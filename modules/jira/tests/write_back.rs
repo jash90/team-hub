@@ -1454,6 +1454,41 @@ async fn comments_and_work_edited_or_deleted_in_jira_are_here_too() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_came_from_a_file_is_not_deleted_for_not_being_in_jira() {
+    let setup = on().await;
+    let app = &setup.app;
+    let id = id_of(app, "WEB-7");
+    let here = || {
+        count(app, &format!("SELECT count(*) FROM comment WHERE issue_id = {id}"))
+            + count(app, &format!("SELECT count(*) FROM worklog WHERE issue_id = {id}"))
+    };
+
+    change(&setup, |tx| add_comment(tx, id, "From a file"));
+    change(&setup, |tx| add_worklog(tx, id, 45, Some("2024-04-02T10:00:00.000Z"), "From a file"));
+    sent(app).await;
+
+    // As the import of a file knows them: by digests, which no comment in Jira has.
+    app.db
+        .write(|tx| {
+            tx.execute("UPDATE jira_item SET remote_id = 'a1b2' || remote_id WHERE issue_id = ?1 AND kind IN ('comment', 'worklog')", [id])?;
+            Ok(())
+        })
+        .unwrap();
+    setup.fake.with(|upstream| {
+        let issue = upstream.issue("WEB-7");
+
+        issue.comments.clear();
+        issue.worklogs.clear();
+        issue.updated = "2031-01-01T10:00:00.000+0100".to_string();
+    });
+    edit(&setup, "WEB-7", &titled("Read on its own"));
+    round(app, true).await;
+    round(app, true).await;
+
+    assert_eq!(here(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_only_a_search_lacks_is_not_deleted_here() {
     let setup = on().await;
     let app = &setup.app;

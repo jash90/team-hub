@@ -2762,7 +2762,8 @@ impl Importer {
 
     /// Deletes here the comments and work logs that were deleted in Jira. A search may answer
     /// with an issue as it was a moment ago, without what was only just added: what it lacks is
-    /// in doubt until the issue itself is read. A comment edited here stays. Says whether
+    /// in doubt until the issue itself is read. A comment edited here stays, and so does what came
+    /// from a file, or is on its way: only an id of Jira's says that something was there. Says whether
     /// anything was deleted, and whether anything is in doubt.
     fn drop_items(&self, tx: &Tx, issue: &RemoteIssue, id: Id) -> ApiResult<(bool, bool)> {
         if issue.missing.is_some() {
@@ -2772,7 +2773,7 @@ impl Importer {
         let known: Vec<(String, String, Id, Option<String>)> = query_all(
             tx,
             "SELECT kind, remote_id, local_id, body_digest FROM jira_item
-             WHERE issue_id = ?1 AND kind IN ('comment', 'worklog') AND local_id > 0 AND remote_id NOT LIKE 'sending:%'",
+             WHERE issue_id = ?1 AND kind IN ('comment', 'worklog') AND local_id > 0 AND remote_id NOT GLOB '*[^0-9]*'",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
