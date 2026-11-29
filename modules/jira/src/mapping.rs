@@ -7,7 +7,7 @@ use hub_app::ApiResult;
 use hub_core::{BoardMode, Id, StatusCategory, TypeLevel};
 
 use crate::client::Client;
-use crate::remote::{RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion};
+use crate::remote::{RemoteComponent, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion};
 use crate::types::{JiraMapping, JiraPriorityMapping, JiraStatusMapping, JiraTypeMapping, JiraUserMapping};
 
 const MAX_NAME: usize = 60;
@@ -27,11 +27,13 @@ pub struct Structure {
     pub off_board: Option<HashSet<String>>,
     /// Highest first.
     pub priorities: Vec<String>,
-    pub components: Vec<(String, String)>,
+    pub components: Vec<RemoteComponent>,
     pub versions: Vec<RemoteVersion>,
     pub sprints: Vec<RemoteSprint>,
     pub people: Vec<RemoteUser>,
     pub scrum: bool,
+    /// The scrum board new sprints go to.
+    pub board: Option<String>,
     /// Whether boards and sprints could be read from the agile API.
     pub agile: bool,
 }
@@ -104,6 +106,7 @@ pub fn fetch(client: &Client, key: &str) -> ApiResult<Structure> {
         priorities: client.priorities().unwrap_or_default(),
         components: project.components,
         versions: project.versions,
+        board: boards.iter().find(|board| board.scrum).map(|board| board.id.clone()),
         scrum: boards.iter().any(|board| board.scrum) || !sprints.is_empty(),
         sprints,
         // Not every Jira lets a token list people; they are then matched as issues arrive.

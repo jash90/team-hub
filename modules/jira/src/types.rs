@@ -361,3 +361,68 @@ pub struct JiraIssuePanel {
     /// When the issue was last changed in Jira, as of the last import.
     pub remote_updated: Option<String>,
 }
+
+/// Whether a project's changes go to Jira, and what stands in the way.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraWriteBack {
+    pub project_key: String,
+    pub project_name: String,
+    /// The project's key in Jira.
+    pub remote_key: String,
+    pub on: bool,
+    /// Who switched it on.
+    pub by: Option<String>,
+    /// Why nothing goes to Jira at the moment.
+    pub error: Option<String>,
+    /// Issues with something still to send.
+    pub waiting: i64,
+    pub last_import_at: Option<String>,
+    pub conflicts: Vec<JiraConflict>,
+    pub problems: Vec<JiraProblem>,
+    /// Keys of the issues that are only here.
+    pub local_issues: Vec<String>,
+}
+
+/// A field changed here and in Jira to different values.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraConflict {
+    pub issue_key: String,
+    /// The field's name, or `comment:` and the comment's id.
+    pub field: String,
+    pub here: String,
+    pub in_jira: String,
+    pub since: String,
+}
+
+/// Something Jira would not take.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraProblem {
+    pub id: Id,
+    pub issue_key: Option<String>,
+    pub subject: String,
+    pub reason: String,
+    pub since: String,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraWriteBackUpdate {
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraDecision {
+    pub issue_key: String,
+    pub field: String,
+    /// The value here goes to Jira; otherwise Jira's is taken.
+    pub keep_here: bool,
+}

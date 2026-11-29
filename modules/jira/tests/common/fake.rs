@@ -13,10 +13,14 @@ use axum::extract::State;
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
+use chrono_tz::Tz;
 use serde_json::{json, Value};
 
 pub const POINTS_FIELD: &str = "customfield_10016";
 pub const SPRINT_FIELD: &str = "customfield_10020";
+/// The account behind the token.
+pub const OWN: &str = "acc-own";
 pub const EPIC_LINK_FIELD: &str = "customfield_10014";
 
 /// A text in both of Jira's formats; the fake serves the one its flavour stores.
@@ -166,10 +170,22 @@ pub struct Upstream {
     pub page_size: usize,
     /// Whether the agile API exists (boards, sprints).
     pub agile: bool,
-    /// How many comments a search result carries per issue; the rest must be asked for.
+    /// How many comments, work logs and changelog entries a search result carries per issue;
+    /// the rest must be asked for.
     pub embedded_comments: usize,
+    pub embedded_worklogs: usize,
+    pub embedded_history: usize,
+    /// `total` of an embedded list says how many are on the page, as Atlassian describes it,
+    /// not how many the issue has.
+    pub no_totals: bool,
+    /// Embedded lists come without `maxResults`.
+    pub no_max_results: bool,
+    /// Changed in Jira, but not in its search index yet, so a search does not find them.
+    pub unindexed: Vec<String>,
     /// Answers to give the coming requests instead of the proper ones: status and `Retry-After`.
     pub failures: Vec<(u16, Option<u64>)>,
+    /// The same, for the coming requests for one issue on its own only.
+    pub issue_failures: Vec<(u16, Option<u64>)>,
     /// Every request, as `METHOD path?query`.
     pub requests: Vec<String>,
     /// Milliseconds every answer takes.
@@ -178,6 +194,55 @@ pub struct Upstream {
     pub users: Vec<FakeUser>,
     pub projects: Vec<FakeProject>,
     pub issues: Vec<FakeIssue>,
+    /// Audit only.
+    pub overrides: HashMap<String, Value>,
+    /// Comments and work logs with a `visibility` object, and comments a service desk keeps
+    /// from the customer (`jsdPublic: false`): by id.
+    pub restricted: Vec<i64>,
+    pub restricted_worklogs: Vec<i64>,
+    pub internal_comments: Vec<i64>,
+    pub hierarchy: HashMap<String, i64>,
+    pub jql_shift_hours: i64,
+    pub forbidden: Vec<String>,
+    /// The time zone of the account behind the token, as `/myself` names it (empty: Jira does
+    /// not say). An absolute JQL date is read in it.
+    pub time_zone: String,
+    /// Seconds east of UTC of the offset Jira reads an absolute JQL date in when the account's
+    /// zone is not named or is no zone of the list: the one it writes its timestamps with there.
+    pub no_zone_offset_seconds: i64,
+    /// Whether `serverInfo` says what time Jira has.
+    pub server_time: bool,
+    /// How far Jira's clock is ahead of this machine's (negative: behind it), and how much
+    /// further it moves with every page a search is asked for (a run that takes long): a relative
+    /// JQL date is read against it.
+    pub clock_ahead: chrono::Duration,
+    pub clock_step: chrono::Duration,
+    /// Pages of searches asked for so far.
+    pub searches: usize,
+    /// Changed in Jira while an import runs, too late for its search: key, summary, and minutes
+    /// ahead of Jira's clock then. Applied when a search is asked for a page other than its first;
+    /// from then on the issues are `unindexed`, until the test says otherwise.
+    pub changed_mid_run: Vec<(String, String, i64)>,
+    /// Issues Jira sends without a key.
+    pub keyless: Vec<String>,
+    /// Every body of a change, in order: `METHOD path`, and what it said.
+    pub writes: Vec<(String, Value)>,
+    /// Changes whose path holds one of these are made, but the answer is lost. Each counts once.
+    pub lost_answers: Vec<String>,
+    /// Fields Jira refuses a value for.
+    pub refused_fields: Vec<String>,
+    /// Statuses no step of the workflow leads to.
+    pub unreachable: Vec<String>,
+    /// What somebody else does in Jira right after the next edit of an issue: key and summary.
+    pub meddle: Option<(String, String)>,
+    /// The references of the issues created through the API.
+    pub references: HashMap<String, Value>,
+    /// Descriptions of components and versions written through the API, by name.
+    pub described: HashMap<String, String>,
+    pub next_id: i64,
+    pub default_assignee: Option<String>,
+    pub stubborn: Option<(String, String)>,
+    pub down_after_lost: bool,
 }
 
 impl Upstream {
@@ -188,13 +253,45 @@ impl Upstream {
             page_size: 50,
             agile: true,
             embedded_comments: 1000,
+            embedded_worklogs: 20,
+            embedded_history: 100,
+            no_max_results: false,
+            unindexed: Vec::new(),
             failures: Vec::new(),
+            issue_failures: Vec::new(),
             requests: Vec::new(),
             delay: 0,
             base_url: String::new(),
             users: Vec::new(),
             projects: Vec::new(),
             issues: Vec::new(),
+            overrides: HashMap::new(),
+            restricted: Vec::new(),
+            restricted_worklogs: Vec::new(),
+            internal_comments: Vec::new(),
+            hierarchy: HashMap::new(),
+            jql_shift_hours: 0,
+            no_totals: false,
+            forbidden: Vec::new(),
+            time_zone: "Europe/Warsaw".to_string(),
+            no_zone_offset_seconds: 3600,
+            server_time: true,
+            clock_ahead: chrono::Duration::zero(),
+            clock_step: chrono::Duration::zero(),
+            searches: 0,
+            changed_mid_run: Vec::new(),
+            keyless: Vec::new(),
+            writes: Vec::new(),
+            lost_answers: Vec::new(),
+            refused_fields: Vec::new(),
+            unreachable: Vec::new(),
+            meddle: None,
+            references: HashMap::new(),
+            described: HashMap::new(),
+            next_id: 70_000,
+            default_assignee: None,
+            stubborn: None,
+            down_after_lost: false,
         }
     }
 
@@ -211,6 +308,10 @@ impl Upstream {
     }
 
     fn user(&self, account: &str) -> Value {
+        if account == OWN {
+            return json!({ "accountId": OWN, "displayName": "The token's owner", "active": true });
+        }
+
         let Some(user) = self.users.iter().find(|user| user.account == account) else { return Value::Null };
         let mut value = if self.cloud {
             json!({ "accountId": user.account, "displayName": user.name, "active": true, "accountType": "atlassian" })
@@ -295,6 +396,8 @@ impl Upstream {
             "body": self.text(&comment.body),
             "created": comment.created,
             "updated": comment.updated,
+            "visibility": self.restricted.contains(&comment.id).then(|| json!({ "type": "role", "value": "Administrators" })),
+            "jsdPublic": self.internal_comments.contains(&comment.id).then(|| false),
         })
     }
 
@@ -305,6 +408,7 @@ impl Upstream {
             "timeSpentSeconds": worklog.seconds,
             "started": worklog.started,
             "comment": worklog.comment.as_ref().map(|text| self.text(text)),
+            "visibility": self.restricted_worklogs.contains(&worklog.id).then(|| json!({ "type": "group", "value": "jira-software-users" })),
         })
     }
 
@@ -363,11 +467,8 @@ impl Upstream {
             "created": issue.created,
             "updated": issue.updated,
             "resolutiondate": issue.resolved,
-            "comment": {
-                "comments": issue.comments.iter().take(self.embedded_comments).map(|comment| self.comment(&issue.key, comment)).collect::<Vec<_>>(),
-                "maxResults": self.embedded_comments, "total": issue.comments.len(), "startAt": 0,
-            },
-            "worklog": { "worklogs": issue.worklogs.iter().map(|worklog| self.worklog(worklog)).collect::<Vec<_>>(), "maxResults": 20, "total": issue.worklogs.len(), "startAt": 0 },
+            "comment": embedded(issue.comments.iter().map(|comment| self.comment(&issue.key, comment)).collect(), self.embedded_comments, "comments", self),
+            "worklog": embedded(issue.worklogs.iter().map(|worklog| self.worklog(worklog)).collect(), self.embedded_worklogs, "worklogs", self),
             "issuelinks": issue.links.iter().enumerate().map(|(index, (kind, outward, other))| {
                 let side = if *outward { "outwardIssue" } else { "inwardIssue" };
                 let mut link = json!({ "id": (id * 10 + index as i64).to_string(), "type": { "name": kind, "inward": "is affected by", "outward": "affects" } });
@@ -387,6 +488,10 @@ impl Upstream {
             ids => json!(ids.iter().filter_map(|id| self.sprint(*id)).map(|sprint| self.sprint_value(sprint)).collect::<Vec<_>>()),
         };
 
+        for (name, value) in self.overrides.get(&issue.key).and_then(Value::as_object).into_iter().flatten() {
+            fields[name.as_str()] = value.clone();
+        }
+
         // Cloud names every parent in `parent`; Server keeps an epic in the "Epic Link" field.
         match &issue.parent {
             Some(parent) if !self.cloud && parent_is_epic => fields[EPIC_LINK_FIELD] = json!(parent),
@@ -396,11 +501,61 @@ impl Upstream {
 
         json!({
             "id": id.to_string(),
-            "key": issue.key,
+            "key": if self.keyless.contains(&issue.key) { Value::Null } else { json!(issue.key) },
             "self": format!("{}/rest/api/{}/issue/{id}", self.base_url, self.api()),
             "fields": fields,
-            "changelog": { "startAt": 0, "maxResults": histories.len(), "total": histories.len(), "histories": histories },
+            // Server and Data Center put the whole changelog into the search result; Cloud the
+            // newest entries, the newest first.
+            "changelog": if self.cloud {
+                embedded(histories, self.embedded_history, "histories", self)
+            } else {
+                json!({ "startAt": 0, "maxResults": histories.len(), "total": histories.len(), "histories": histories })
+            },
         })
+    }
+
+    /// Jira's clock, for a relative JQL date.
+    fn clock(&self) -> DateTime<Utc> {
+        Utc::now() + self.clock_ahead + self.clock_step * self.searches as i32
+    }
+
+    /// An absolute JQL date, as the instant Jira reads it at: a local time in the zone of the
+    /// account behind the token. One in an hour that exists twice (the clocks go back) is the
+    /// earlier of its two instants; one in an hour that does not exist (they spring forward) is
+    /// moved back to before the jump.
+    fn read_date(&self, text: &str) -> Option<DateTime<Utc>> {
+        let local = NaiveDateTime::parse_from_str(&text.replace(' ', "T"), "%Y-%m-%dT%H:%M").ok()? - chrono::Duration::hours(self.jql_shift_hours);
+
+        // Without a usable zone Jira keeps the one its timestamps are written in here.
+        let Ok(zone) = self.time_zone.parse::<Tz>() else {
+            return chrono::FixedOffset::east_opt(self.no_zone_offset_seconds as i32)?
+                .from_local_datetime(&local)
+                .single()
+                .map(|at| at.with_timezone(&Utc));
+        };
+
+        match zone.from_local_datetime(&local) {
+            LocalResult::Single(at) => Some(at.with_timezone(&Utc)),
+            LocalResult::Ambiguous(earlier, _) => Some(earlier.with_timezone(&Utc)),
+            LocalResult::None => (1..=1440)
+                .find_map(|minutes| zone.from_local_datetime(&(local - chrono::Duration::minutes(minutes))).single())
+                .map(|at| at.with_timezone(&Utc)),
+        }
+    }
+
+    /// The changes made in Jira while an import runs, once its search is past the first page:
+    /// the key, the new summary, and how many minutes ahead of Jira's clock at that moment the
+    /// issue is then dated.
+    fn change_mid_run(&mut self) {
+        let now = self.clock();
+
+        for (key, summary, ahead) in std::mem::take(&mut self.changed_mid_run) {
+            let Some(issue) = self.issues.iter_mut().find(|issue| issue.key == key) else { continue };
+
+            issue.summary = summary;
+            issue.updated = (now + chrono::Duration::minutes(ahead)).format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string();
+            self.unindexed.push(key);
+        }
     }
 
     /// The issues a JQL query of the kind the import writes matches, ordered by key.
@@ -409,13 +564,24 @@ impl Upstream {
         let (Some(project), true) = (quoted.get(1), jql.starts_with("project = \"") && jql.contains("ORDER BY key")) else {
             return Err(format!("The fake does not understand this JQL: {jql}"));
         };
-        let since = jql.contains("updated >= ").then(|| quoted.get(3).map(|minute| minute.replace(' ', "T"))).flatten();
+        let operand = quoted.get(3).copied();
+        // A relative date (`updated >= "-90m"`) is worked out from Jira's own clock on every page.
+        let since = jql
+            .contains("updated >= \"-")
+            .then(|| operand.and_then(|operand| operand.strip_prefix('-')))
+            .flatten()
+            .and_then(|relative| relative.strip_suffix('m'))
+            .and_then(|minutes| minutes.parse::<i64>().ok())
+            .map(|minutes| self.clock() - chrono::Duration::minutes(minutes));
+        // An absolute one (`updated >= "2024-03-20 11:45"`) is a local time in the zone of the
+        // account behind the token.
+        let since = if jql.contains("updated >= \"2") { operand.and_then(|operand| self.read_date(operand)) } else { since };
         let number = |issue: &FakeIssue| issue.key.rsplit('-').next().and_then(|number| number.parse::<i64>().ok()).unwrap_or(0);
         let mut found: Vec<&FakeIssue> = self
             .issues
             .iter()
-            .filter(|issue| issue.key.starts_with(&format!("{project}-")))
-            .filter(|issue| since.as_ref().is_none_or(|since| issue.updated.get(..16).is_some_and(|updated| updated >= since.as_str())))
+            .filter(|issue| issue.key.starts_with(&format!("{project}-")) && !self.unindexed.contains(&issue.key))
+            .filter(|issue| since.is_none_or(|since| instant(&issue.updated).is_some_and(|updated| updated >= since)))
             .collect();
 
         found.sort_by_key(|issue| number(issue));
@@ -487,6 +653,34 @@ fn not_found() -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "errorMessages": ["No such thing here"], "errors": {} }))).into_response()
 }
 
+/// Jira's way of writing an instant, as an instant in UTC.
+fn instant(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .or_else(|_| chrono::DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z"))
+        .ok()
+        .map(|at| at.with_timezone(&chrono::Utc))
+}
+
+/// A list Jira embeds in a search result: the first `shown` of its entries (the newest
+/// changelog entries first, as Cloud lists them), and what Jira says of it.
+fn embedded(all: Vec<Value>, shown: usize, list: &str, upstream: &Upstream) -> Value {
+    let total = all.len();
+    let page: Vec<Value> = all.into_iter().take(shown).collect();
+    let on_page = page.len();
+    let mut block = json!({ list: page, "startAt": 0 });
+
+    if !upstream.no_max_results {
+        block["maxResults"] = json!(shown);
+    }
+    if upstream.no_totals {
+        block["total"] = json!(on_page);
+    } else {
+        block["total"] = json!(total);
+    }
+
+    block
+}
+
 fn page(query: &HashMap<String, String>, limit: usize, all: Vec<Value>, list: &str) -> Value {
     let start: usize = query.get("startAt").and_then(|value| value.parse().ok()).unwrap_or(0);
     let size = query.get("maxResults").and_then(|value| value.parse().ok()).unwrap_or(50).min(limit);
@@ -533,6 +727,8 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
             "version": if upstream.cloud { "1001.0.0-SNAPSHOT" } else { "9.12.4" },
             "deploymentType": if upstream.cloud { "Cloud" } else { "Server" },
             "serverTitle": if upstream.cloud { "Jira" } else { "Jira Data Center" },
+            // The clock Jira dates its issues by, as Jira writes a moment.
+            "serverTime": upstream.server_time.then(|| upstream.clock().format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string()),
         }))
         .into_response();
     }
@@ -543,6 +739,14 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
 
     let limit = upstream.page_size;
 
+    if upstream.forbidden.iter().any(|part| path.contains(part.as_str())) {
+        return (StatusCode::FORBIDDEN, "refused").into_response();
+    }
+
+    if let Some(response) = upstream.written(&method, &path, &segments, &body, &headers) {
+        return response;
+    }
+
     match (method.as_str(), segments.as_slice()) {
         ("GET", ["rest", "api", "2", "field"]) => Json(json!([
             { "id": "summary", "name": "Summary", "custom": false, "schema": { "type": "string", "system": "summary" } },
@@ -552,7 +756,7 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
         ]))
         .into_response(),
         ("GET", ["rest", "api", version, rest @ ..]) | ("POST", ["rest", "api", version, rest @ ..]) if *version == api => match (method.as_str(), rest) {
-            ("GET", ["myself"]) => Json(json!({ "displayName": "The token's owner", "active": true })).into_response(),
+            ("GET", ["myself"]) => Json(json!({ "accountId": upstream.cloud.then_some(OWN), "displayName": "The token's owner", "active": true, "timeZone": (!upstream.time_zone.is_empty()).then(|| upstream.time_zone.clone()) })).into_response(),
             ("GET", ["project", "search"]) if upstream.cloud => {
                 let all = upstream.projects.iter().map(|project| json!({ "id": "1", "key": project.key, "name": project.name })).collect();
 
@@ -569,12 +773,12 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                     "description": project.description,
                     "lead": project.lead.as_ref().map(|account| upstream.user(account)),
                     "issueTypes": project.types.iter().map(|(name, subtask, epic)| json!({
-                        "id": "1", "name": name, "subtask": subtask, "hierarchyLevel": if *subtask { -1 } else if *epic { 1 } else { 0 },
+                        "id": "1", "name": name, "subtask": subtask, "hierarchyLevel": if let Some(level) = upstream.hierarchy.get(name) { *level } else if *subtask { -1 } else if *epic { 1 } else { 0 },
                     })).collect::<Vec<_>>(),
-                    "components": project.components.iter().map(|name| json!({ "id": "1", "name": name, "description": format!("Everything about {name}") })).collect::<Vec<_>>(),
-                    "versions": project.versions.iter().map(|version| json!({
-                        "id": "1", "name": version.name, "released": version.released, "archived": version.archived,
-                        "startDate": version.start, "releaseDate": version.release, "description": "",
+                    "components": project.components.iter().enumerate().map(|(index, name)| json!({ "id": (500 + index).to_string(), "name": name, "description": upstream.described.get(name).cloned().unwrap_or(format!("Everything about {name}")) })).collect::<Vec<_>>(),
+                    "versions": project.versions.iter().enumerate().map(|(index, version)| json!({
+                        "id": (900 + index).to_string(), "name": version.name, "released": version.released, "archived": version.archived,
+                        "startDate": version.start, "releaseDate": version.release, "description": upstream.described.get(&version.name).cloned().unwrap_or_default(),
                     })).collect::<Vec<_>>(),
                 }))
                 .into_response(),
@@ -598,26 +802,36 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
 
                 Json(json!(all.into_iter().skip(start).take(limit).collect::<Vec<_>>())).into_response()
             }
-            ("GET", ["search", "jql"]) if upstream.cloud => match upstream.search(query.get("jql").map_or("", String::as_str)) {
-                Ok(found) => {
-                    let start: usize = query.get("nextPageToken").and_then(|token| token.strip_prefix("page-")).and_then(|start| start.parse().ok()).unwrap_or(0);
-                    let size = query.get("maxResults").and_then(|value| value.parse().ok()).unwrap_or(50).min(limit);
-                    let issues: Vec<Value> = found.iter().skip(start).take(size).map(|issue| upstream.render(issue)).collect();
-                    let last = start + issues.len() >= found.len();
-                    let mut answer = json!({ "issues": issues, "isLast": last });
-
-                    if !last {
-                        answer["nextPageToken"] = json!(format!("page-{}", start + size));
-                    }
-
-                    if query.get("expand").map(String::as_str) != Some("changelog") || !query.contains_key("fields") {
-                        return (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": ["The import must ask for its fields and the changelog"] }))).into_response();
-                    }
-
-                    Json(answer).into_response()
+            ("GET", ["search", "jql"]) if upstream.cloud => {
+                if query.contains_key("nextPageToken") {
+                    upstream.change_mid_run();
                 }
-                Err(message) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": [message] }))).into_response(),
-            },
+
+                let answer = match upstream.search(query.get("jql").map_or("", String::as_str)) {
+                    Ok(found) => {
+                        let start: usize = query.get("nextPageToken").and_then(|token| token.strip_prefix("page-")).and_then(|start| start.parse().ok()).unwrap_or(0);
+                        let size = query.get("maxResults").and_then(|value| value.parse().ok()).unwrap_or(50).min(limit);
+                        let issues: Vec<Value> = found.iter().skip(start).take(size).map(|issue| upstream.render(issue)).collect();
+                        let last = start + issues.len() >= found.len();
+                        let mut answer = json!({ "issues": issues, "isLast": last });
+
+                        if !last {
+                            answer["nextPageToken"] = json!(format!("page-{}", start + size));
+                        }
+
+                        if query.get("expand").map(String::as_str) != Some("changelog") || !query.contains_key("fields") {
+                            return (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": ["The import must ask for its fields and the changelog"] }))).into_response();
+                        }
+
+                        Json(answer).into_response()
+                    }
+                    Err(message) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": [message] }))).into_response(),
+                };
+
+                upstream.searches += 1;
+
+                answer
+            }
             ("POST", ["search", "approximate-count"]) if upstream.cloud => {
                 let jql = serde_json::from_slice::<Value>(&body).ok().and_then(|body| body["jql"].as_str().map(String::from)).unwrap_or_default();
 
@@ -629,12 +843,43 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
             ("GET", ["search"]) if !upstream.cloud => {
                 let jql = query.get("jql").cloned().unwrap_or_default();
                 let jql = if jql.contains("ORDER BY") { jql } else { format!("{jql} ORDER BY key") };
+                // Without `maxResults=0`, which only asks how many there are.
+                if query.get("maxResults").map(String::as_str) != Some("0") {
+                    if query.get("startAt").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0) > 0 {
+                        upstream.change_mid_run();
+                    }
+
+                    let answer = match upstream.search(&jql) {
+                        Ok(found) => Json(page(&query, limit, found.iter().map(|issue| upstream.render(issue)).collect(), "issues")).into_response(),
+                        Err(message) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": [message] }))).into_response(),
+                    };
+
+                    upstream.searches += 1;
+
+                    return answer;
+                }
 
                 match upstream.search(&jql) {
                     Ok(found) => Json(page(&query, limit, found.iter().map(|issue| upstream.render(issue)).collect(), "issues")).into_response(),
                     Err(message) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": [message] }))).into_response(),
                 }
             }
+            ("GET", ["issue", key]) if !upstream.issue_failures.is_empty() => {
+                let (status, retry_after) = upstream.issue_failures.remove(0);
+                let mut response = (StatusCode::from_u16(status).expect("a status"), "try later").into_response();
+
+                if let Some(seconds) = retry_after {
+                    response.headers_mut().insert(header::RETRY_AFTER, seconds.into());
+                }
+
+                response
+            }
+            ("GET", ["issue", key]) => match upstream.issues.iter().find(|issue| issue.key == *key) {
+                // One issue on its own, with everything a search result has: asked for the same way.
+                Some(issue) if query.get("expand").map(String::as_str) == Some("changelog") && query.contains_key("fields") => Json(upstream.render(issue)).into_response(),
+                Some(_) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": ["The import must ask for its fields and the changelog"] }))).into_response(),
+                None => not_found(),
+            },
             ("GET", ["issue", key, what @ ("comment" | "worklog" | "changelog")]) => match upstream.issues.iter().find(|issue| issue.key == *key) {
                 Some(issue) => match *what {
                     "comment" => Json(page(&query, limit, issue.comments.iter().map(|comment| upstream.comment(key, comment)).collect(), "comments")).into_response(),
@@ -702,6 +947,437 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
             _ => not_found(),
         },
         _ => not_found(),
+    }
+}
+
+// ---------- changes ----------
+
+fn refusal(status: StatusCode, field: &str, message: &str) -> Response {
+    (status, Json(json!({ "errorMessages": [], "errors": { field: message } }))).into_response()
+}
+
+fn text_of(value: &Value) -> Option<String> {
+    value.as_str().map(String::from)
+}
+
+fn adf(value: &Value) -> Option<Text> {
+    (!value.is_null()).then(|| Text { adf: value.clone(), wiki: String::new() })
+}
+
+impl Upstream {
+    fn fresh_id(&mut self) -> i64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn now(&self) -> String {
+        self.clock().format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string()
+    }
+
+    /// Somebody changes an issue's summary in Jira.
+    pub fn retitle(&mut self, key: &str, author: &str, summary: &str) {
+        let (id, at) = (self.fresh_id(), self.now());
+        let issue = self.issue(key);
+        let items = vec![change("summary", None, Some(&issue.summary.clone()), None, Some(summary))];
+
+        issue.summary = summary.to_string();
+        issue.updated = at.clone();
+        issue.history.push(FakeHistory { id, author: author.to_string(), created: at, items });
+    }
+
+    /// Answers a change; none for what only reads.
+    fn written(&mut self, method: &Method, path: &str, segments: &[&str], body: &Bytes, headers: &HeaderMap) -> Option<Response> {
+        let said: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let made = self.change_made(method.as_str(), segments, &said, body, headers)?;
+
+        self.writes.push((format!("{method} {path}"), said));
+
+        if let Some(position) = self.lost_answers.iter().position(|part| path.contains(part.as_str())) {
+            self.lost_answers.remove(position);
+            if self.down_after_lost {
+                self.failures = vec![(503, Some(0)); 40];
+            }
+
+            return Some((StatusCode::GATEWAY_TIMEOUT, "lost").into_response());
+        }
+
+        Some(made)
+    }
+
+    fn change_made(&mut self, method: &str, segments: &[&str], said: &Value, raw: &Bytes, headers: &HeaderMap) -> Option<Response> {
+        let ok = |value: Value| Some(Json(value).into_response());
+        let done = Some(StatusCode::NO_CONTENT.into_response());
+
+        if segments.first() != Some(&"rest") || !self.cloud {
+            return None;
+        }
+
+        match (method, &segments[1..]) {
+            ("POST", ["api", "3", "issue"]) => {
+                let fields = &said["fields"];
+                let project = text_of(&fields["project"]["key"])?;
+
+                for field in ["summary", "issuetype"] {
+                    if fields[field].is_null() {
+                        return Some(refusal(StatusCode::BAD_REQUEST, field, "It is required."));
+                    }
+                }
+
+                if let Some(field) = self.refused_fields.iter().find(|field| !fields[field.as_str()].is_null()) {
+                    return Some(refusal(StatusCode::BAD_REQUEST, field, "It is not on the appropriate screen."));
+                }
+
+                let last =
+                    self.issues.iter().filter_map(|issue| issue.key.strip_prefix(&format!("{project}-"))?.parse::<i64>().ok()).max().unwrap_or(0);
+                let (key, at) = (format!("{project}-{}", last + 1), self.now());
+
+                self.issues.push(FakeIssue {
+                    key: key.clone(),
+                    kind: text_of(&fields["issuetype"]["name"])?,
+                    status: "Open".to_string(),
+                    priority: text_of(&fields["priority"]["name"]).or(Some("Medium".to_string())),
+                    summary: text_of(&fields["summary"])?,
+                    description: adf(&fields["description"]),
+                    assignee: text_of(&fields["assignee"]["accountId"]).or(self.default_assignee.clone()),
+                    reporter: Some(OWN.to_string()),
+                    labels: serde_json::from_value(fields["labels"].clone()).unwrap_or_default(),
+                    due: text_of(&fields["duedate"]),
+                    parent: text_of(&fields["parent"]["key"]),
+                    created: at.clone(),
+                    updated: at,
+                    ..Default::default()
+                });
+                self.references.insert(key.clone(), said["properties"][0].clone());
+
+                Some((StatusCode::CREATED, Json(json!({ "id": (10_000 + last + 1).to_string(), "key": key, "self": format!("{}/rest/api/3/issue/{}", self.base_url, 10_001 + last) }))).into_response())
+            }
+            ("POST", ["api", "3", "search", "jql"]) => {
+                let found: Vec<Value> = self
+                    .references
+                    .iter()
+                    .filter(|(key, _)| !self.unindexed.contains(key))
+                    .map(|(key, property)| json!({ "id": "1", "key": key, "self": "", "properties": { property["key"].as_str().unwrap_or(""): property["value"] } }))
+                    .collect();
+
+                ok(json!({ "issues": found, "isLast": true }))
+            }
+            ("PUT", ["api", "3", "issue", key]) => {
+                if let Some(field) = self.refused_fields.iter().find(|field| !said["fields"][field.as_str()].is_null()) {
+                    return Some(refusal(StatusCode::BAD_REQUEST, field, "It is not on the appropriate screen."));
+                }
+
+                let (id, at) = (self.fresh_id(), self.now());
+                let names = |kind: &str, id: &str| -> Option<String> {
+                    let index: usize = id.parse::<usize>().ok()?;
+                    let project = self.projects.first()?;
+
+                    match kind {
+                        "fixVersions" => Some(project.versions.get(index.checked_sub(900)?)?.name.clone()),
+                        _ => project.components.get(index.checked_sub(500)?).cloned(),
+                    }
+                };
+                let mut lists: Vec<(String, bool, String)> = Vec::new();
+                let mut orphan = false;
+
+                for (field, operations) in said["update"].as_object().into_iter().flatten() {
+                    for operation in operations.as_array().into_iter().flatten() {
+                        let adds = !operation["add"].is_null();
+                        let value = if adds { &operation["add"] } else { &operation["remove"] };
+
+                        if field == "parent" {
+                            orphan = operation["set"]["none"] == true;
+                        } else {
+                            let name = text_of(value).or_else(|| names(field, value["id"].as_str()?))?;
+
+                            lists.push((field.clone(), adds, name));
+                        }
+                    }
+                }
+
+                let issue = self.issues.iter_mut().find(|issue| issue.key == *key)?;
+                let mut items = Vec::new();
+
+                for (field, value) in said["fields"].as_object().into_iter().flatten() {
+                    items.push(change(field, None, None, None, None));
+
+                    match field.as_str() {
+                        "summary" => issue.summary = text_of(value)?,
+                        "description" => issue.description = adf(value),
+                        "priority" => issue.priority = text_of(&value["name"]),
+                        "issuetype" => issue.kind = text_of(&value["name"])?,
+                        "assignee" => issue.assignee = text_of(&value["accountId"]),
+                        "reporter" => issue.reporter = text_of(&value["accountId"]),
+                        "duedate" => issue.due = text_of(value),
+                        "parent" => issue.parent = text_of(&value["key"]),
+                        "timetracking" => {
+                            issue.estimate = value["originalEstimate"].as_str()?.strip_suffix('m')?.parse::<i64>().ok().map(|minutes| minutes * 60)
+                        }
+                        POINTS_FIELD => issue.points = value.as_f64(),
+                        other => return Some(refusal(StatusCode::BAD_REQUEST, other, "The fake does not know it.")),
+                    }
+                }
+
+                if orphan {
+                    issue.parent = None;
+                }
+
+                for (field, adds, name) in lists {
+                    let list = match field.as_str() {
+                        "labels" => &mut issue.labels,
+                        "components" => &mut issue.components,
+                        _ => &mut issue.versions,
+                    };
+
+                    list.retain(|known| *known != name);
+
+                    if adds {
+                        list.push(name);
+                    }
+
+                    items.push(change(&field, None, None, None, None));
+                }
+
+                issue.updated = at.clone();
+                issue.history.push(FakeHistory { id, author: OWN.to_string(), created: at, items });
+
+                if let Some((author, summary)) = self.stubborn.clone() {
+                    self.retitle(key, &author, &summary);
+                }
+
+                if let Some((author, summary)) = self.meddle.take() {
+                    self.retitle(key, &author, &summary);
+                }
+
+                done
+            }
+            ("GET", ["api", "3", "issue", _, "transitions"]) => {
+                let statuses = self.projects.first()?.statuses.clone();
+                let steps: Vec<Value> = statuses
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (name, _))| !self.unreachable.contains(name))
+                    .map(|(index, (name, _))| json!({ "id": (11 + index).to_string(), "name": format!("To {name}"), "to": { "name": name } }))
+                    .collect();
+
+                ok(json!({ "transitions": steps }))
+            }
+            ("POST", ["api", "3", "issue", key, "transitions"]) => {
+                let index: usize = said["transition"]["id"].as_str()?.parse().ok()?;
+                let name = self.projects.first()?.statuses.get(index.checked_sub(11)?)?.0.clone();
+                let (id, at) = (self.fresh_id(), self.now());
+                let target = self.status_id(&name);
+                let before = self.issue(key).status.clone();
+                let source = self.status_id(&before);
+                let issue = self.issue(key);
+
+                issue.status = name.clone();
+                issue.updated = at.clone();
+                issue.history.push(FakeHistory {
+                    id,
+                    author: OWN.to_string(),
+                    created: at,
+                    items: vec![change("status", Some(&source), Some(&before), Some(&target), Some(&name))],
+                });
+
+                done
+            }
+            ("POST", ["api", "3", "issue", key, "comment"]) => {
+                let (id, at) = (self.fresh_id(), self.now());
+                let comment = FakeComment { id, author: OWN.to_string(), body: adf(&said["body"])?, created: at.clone(), updated: at.clone() };
+                let issue = self.issue(key);
+
+                issue.comments.push(comment.clone());
+                issue.updated = at;
+                ok(self.comment(key, &comment))
+            }
+            ("PUT", ["api", "3", "issue", key, "comment", id]) => {
+                let (id, at): (i64, String) = (id.parse().ok()?, self.now());
+                let issue = self.issue(key);
+                let comment = issue.comments.iter_mut().find(|comment| comment.id == id)?;
+
+                comment.body = adf(&said["body"])?;
+                comment.updated = at.clone();
+
+                let comment = comment.clone();
+
+                issue.updated = at;
+                ok(self.comment(key, &comment))
+            }
+            ("POST", ["api", "3", "issue", key, "worklog"]) => {
+                let (id, at) = (self.fresh_id(), self.now());
+                let worklog = FakeWorklog {
+                    id,
+                    author: OWN.to_string(),
+                    seconds: said["timeSpentSeconds"].as_i64()?,
+                    started: text_of(&said["started"])?,
+                    comment: adf(&said["comment"]),
+                };
+                let issue = self.issue(key);
+
+                issue.worklogs.push(worklog.clone());
+                issue.updated = at;
+                ok(self.worklog(&worklog))
+            }
+            ("POST", ["api", "3", "issue", key, "attachments"]) => {
+                let sent = String::from_utf8_lossy(raw);
+
+                if headers.get("X-Atlassian-Token").is_none() {
+                    return Some(StatusCode::FORBIDDEN.into_response());
+                }
+
+                let name = sent.split("filename=\"").nth(1)?.split('"').next()?.to_string();
+                let content = sent.split("\r\n\r\n").nth(1)?.split("\r\n--").next()?;
+                let (size, at) = (content.len() as i64, self.now());
+                let issue = self.issue(key);
+                let number: i64 = key.rsplit('-').next()?.parse().ok()?;
+                let id = (10_000 + number) * 10 + issue.attachments.len() as i64;
+
+                issue.attachments.push((name.clone(), size));
+                issue.updated = at;
+                ok(json!([{ "id": id.to_string(), "filename": name, "size": size }]))
+            }
+            ("GET", ["api", "3", "issueLinkType"]) => {
+                let types: Vec<Value> = ["Blocks", "Cloners", "Duplicate", "Relates"].iter().map(|name| json!({ "name": name })).collect();
+
+                ok(json!({ "issueLinkTypes": types }))
+            }
+            ("POST", ["api", "3", "issueLink"]) => {
+                // "A blocks B" is asked for with A as the inward issue.
+                let (kind, source, target) =
+                    (text_of(&said["type"]["name"])?, text_of(&said["inwardIssue"]["key"])?, text_of(&said["outwardIssue"]["key"])?);
+
+                self.issue(&source).links.push((kind.clone(), true, target.clone()));
+                self.issue(&target).links.push((kind, false, source));
+                Some(StatusCode::CREATED.into_response())
+            }
+            ("DELETE", ["api", "3", "issueLink", id]) => {
+                let id: i64 = id.parse().ok()?;
+                let (number, index) = (id / 10 - 10_000, (id % 10) as usize);
+                let key = format!("WEB-{number}");
+                let (kind, outward, other) = self.issue(&key).links.remove(index);
+
+                self.issue(&other).links.retain(|link| *link != (kind.clone(), !outward, key.clone()));
+                done
+            }
+            ("POST", ["api", "3", "version"]) => {
+                let project = self.projects.first_mut()?;
+
+                project.versions.push(FakeVersion {
+                    name: text_of(&said["name"])?,
+                    released: said["released"] == true,
+                    archived: said["archived"] == true,
+                    start: text_of(&said["startDate"]),
+                    release: text_of(&said["releaseDate"]),
+                });
+                ok(json!({ "id": (899 + project.versions.len()).to_string() }))
+            }
+            ("PUT", ["api", "3", "version", id]) => {
+                let version = self.projects.first_mut()?.versions.get_mut(id.parse::<usize>().ok()? - 900)?;
+
+                for (field, value) in said.as_object()? {
+                    match field.as_str() {
+                        "name" => version.name = text_of(value)?,
+                        "released" => version.released = value == true,
+                        "archived" => version.archived = value == true,
+                        "startDate" => version.start = text_of(value),
+                        "releaseDate" => version.release = text_of(value),
+                        _ => {}
+                    }
+                }
+
+                ok(json!({}))
+            }
+            ("POST", ["api", "3", "component"]) => {
+                let name = text_of(&said["name"])?;
+
+                self.described.insert(name.clone(), text_of(&said["description"]).unwrap_or_default());
+                self.projects.first_mut()?.components.push(name);
+                ok(json!({ "id": (499 + self.projects[0].components.len()).to_string() }))
+            }
+            ("PUT", ["api", "3", "component", id]) => {
+                let index = id.parse::<usize>().ok()? - 500;
+                let before = self.projects[0].components[index].clone();
+                let name = text_of(&said["name"]).unwrap_or(before.clone());
+                let text = text_of(&said["description"]).or(self.described.remove(&before)).unwrap_or(format!("Everything about {before}"));
+
+                self.described.insert(name.clone(), text);
+                self.projects[0].components[index] = name.clone();
+
+                for issue in &mut self.issues {
+                    issue.components.iter_mut().filter(|known| **known == before).for_each(|known| *known = name.clone());
+                }
+
+                ok(json!({}))
+            }
+            ("POST", ["agile", "1.0", "sprint"]) => {
+                let id = self.fresh_id();
+
+                self.projects.first_mut()?.sprints.push(FakeSprint {
+                    id,
+                    board: said["originBoardId"].as_i64()?,
+                    name: text_of(&said["name"])?,
+                    state: "future".to_string(),
+                    start: text_of(&said["startDate"]),
+                    end: text_of(&said["endDate"]),
+                    complete: None,
+                    goal: text_of(&said["goal"]).unwrap_or_default(),
+                });
+                Some((StatusCode::CREATED, Json(json!({ "id": id }))).into_response())
+            }
+            ("POST", ["agile", "1.0", "sprint", id]) => {
+                let (id, at): (i64, String) = (id.parse().ok()?, self.now());
+                let sprint = self.projects.first_mut()?.sprints.iter_mut().find(|sprint| sprint.id == id)?;
+
+                for (field, value) in said.as_object()? {
+                    match field.as_str() {
+                        "name" => sprint.name = text_of(value)?,
+                        "goal" => sprint.goal = text_of(value)?,
+                        "startDate" => sprint.start = text_of(value),
+                        "endDate" => sprint.end = text_of(value),
+                        "state" => {
+                            let wanted = text_of(value)?;
+
+                            match (sprint.state.as_str(), wanted.as_str()) {
+                                ("future", "active") if !said["startDate"].is_null() && !said["endDate"].is_null() => {}
+                                ("active", "closed") => sprint.complete = Some(at.clone()),
+                                _ => return Some(refusal(StatusCode::BAD_REQUEST, "state", "Not from there.")),
+                            }
+
+                            sprint.state = wanted;
+                        }
+                        _ => {}
+                    }
+                }
+
+                ok(json!({ "id": id }))
+            }
+            ("POST", ["agile", "1.0", "sprint", id, "issue"]) => {
+                let (id, at): (i64, String) = (id.parse().ok()?, self.now());
+
+                if self.sprint(id)?.state == "closed" {
+                    return Some(refusal(StatusCode::BAD_REQUEST, "sprint", "It is completed."));
+                }
+
+                let closed: Vec<i64> = self.projects[0].sprints.iter().filter(|sprint| sprint.state == "closed").map(|sprint| sprint.id).collect();
+                let issue = self.issue(said["issues"][0].as_str()?);
+
+                issue.sprints.retain(|known| closed.contains(known));
+                issue.sprints.push(id);
+                issue.updated = at;
+                done
+            }
+            ("POST", ["agile", "1.0", "backlog", "issue"]) => {
+                let at = self.now();
+                let closed: Vec<i64> = self.projects[0].sprints.iter().filter(|sprint| sprint.state == "closed").map(|sprint| sprint.id).collect();
+                let issue = self.issue(said["issues"][0].as_str()?);
+
+                issue.sprints.retain(|known| closed.contains(known));
+                issue.updated = at;
+                done
+            }
+            ("PUT", ["agile", "1.0", "issue", "rank"]) => done,
+            _ => None,
+        }
     }
 }
 

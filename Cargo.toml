@@ -26,6 +26,7 @@ ureq = { version = "3", features = ["json"] }
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false }
 hub-core = { path = "crates/hub-core" }
 hub-app = { path = "crates/hub-app" }
 

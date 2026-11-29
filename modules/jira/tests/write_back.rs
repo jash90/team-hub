@@ -1,0 +1,1326 @@
+//! What changes here goes to Jira: every kind of change, once, and only where it was asked for.
+mod common;
+
+use common::{connected, fake, small, Setup};
+use fake::OWN;
+use hub_app::access::ProjectAccess;
+use hub_app::db::{query_all, query_one};
+use hub_app::services::issues::{
+    add_attachment, add_comment, add_link, add_worklog, create_issue, delete_comment, delete_issue, delete_link, move_issue, update_comment,
+    update_issue, MoveRequest,
+};
+use hub_app::services::projects::{add_component, update_component, ComponentInput};
+use hub_app::services::sprints::{complete_sprint, create_sprint, start_sprint, update_sprint, SprintInput};
+use hub_app::services::versions::{create_version, update_version, VersionInput};
+use hub_app::{ApiResult, App};
+use hub_core::{Id, IssuePatch, LinkType, NewIssue, ProjectRole};
+use hub_mod_jira::push;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+fn count(app: &App, sql: &str) -> i64 {
+    app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get(0))?)).unwrap()
+}
+
+fn list(app: &App, sql: &str) -> Vec<String> {
+    app.read(|connection| query_all(connection, sql, [], |row| row.get(0))).unwrap()
+}
+
+fn text(app: &App, sql: &str) -> Option<String> {
+    app.read(|connection| query_one(connection, sql, [], |row| row.get(0))).unwrap().flatten()
+}
+
+fn id_of(app: &App, key: &str) -> Id {
+    count(app, &format!("SELECT id FROM issue WHERE key = '{key}'"))
+}
+
+fn named(app: &App, table: &str, name: &str) -> Id {
+    count(app, &format!("SELECT id FROM {table} WHERE name = '{name}'"))
+}
+
+fn summary(app: &App, key: &str) -> String {
+    text(app, &format!("SELECT summary FROM issue WHERE key = '{key}'")).unwrap_or_default()
+}
+
+fn problems(app: &App) -> Vec<String> {
+    list(app, "SELECT subject || ': ' || reason FROM jira_problem ORDER BY id")
+}
+
+fn conflicts(app: &App) -> Vec<String> {
+    list(app, "SELECT i.key || ' ' || c.field || ' ' || c.local || ' ' || c.remote FROM jira_conflict c JOIN issue i ON i.id = c.issue_id ORDER BY 1")
+}
+
+fn access(app: &App) -> ProjectAccess {
+    let (id, key): (i64, String) =
+        app.read(|connection| Ok(connection.query_row("SELECT id, key FROM project", [], |row| Ok((row.get(0)?, row.get(1)?)))?)).unwrap();
+
+    ProjectAccess { id, key, role: ProjectRole::Admin }
+}
+
+fn titled(summary: &str) -> IssuePatch {
+    IssuePatch { summary: Some(summary.to_string()), ..Default::default() }
+}
+
+/// A round of the worker, with its sessions made anew; `pulling` also brings Jira's changes.
+async fn round(app: &App, pulling: bool) -> Option<String> {
+    let app = app.clone();
+
+    tokio::task::spawn_blocking(move || {
+        push::round(&app, &mut HashMap::new(), &|_| pulling).unwrap();
+        text(&app, "SELECT write_back_error FROM jira_project")
+    })
+    .await
+    .unwrap()
+}
+
+async fn sent(app: &App) {
+    assert_eq!(round(app, false).await, None);
+}
+
+async fn last_job(setup: &Setup) -> Value {
+    let jobs = setup.admin.get("/jira/jobs").await;
+
+    setup.admin.finished(&jobs[0]).await
+}
+
+/// The small project, imported, with its changes going to Jira.
+async fn on() -> Setup {
+    let setup = connected(small(true)).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(conflicts(&setup.app), Vec::<String>::new());
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+
+    setup
+}
+
+async fn switch_on(setup: &Setup) {
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": true })).await;
+
+    let job = last_job(setup).await;
+
+    assert_eq!(job["state"], "done", "{job}");
+}
+
+/// The changes Jira was asked for since the last call.
+fn writes(setup: &Setup) -> Vec<String> {
+    bodies(setup).into_iter().map(|(call, _)| call).filter(|call| !call.starts_with("GET") && !call.ends_with("search/jql")).collect()
+}
+
+fn bodies(setup: &Setup) -> Vec<(String, Value)> {
+    setup.fake.with(|upstream| std::mem::take(&mut upstream.writes))
+}
+
+fn there<T>(setup: &Setup, key: &str, read: impl FnOnce(&fake::FakeIssue) -> T) -> T {
+    setup.fake.with(|upstream| read(upstream.issue(key)))
+}
+
+fn change<T>(setup: &Setup, work: impl FnOnce(&hub_app::Tx) -> ApiResult<T>) -> T {
+    setup.app.write(setup.admin.user.actor(), work).unwrap()
+}
+
+fn edit(setup: &Setup, key: &str, patch: &IssuePatch) {
+    let id = id_of(&setup.app, key);
+
+    change(setup, |tx| update_issue(tx, id, patch));
+}
+
+async fn create(setup: &Setup, fields: IssuePatch) -> ApiResult<Id> {
+    let (app, actor) = (setup.app.clone(), setup.admin.user.actor());
+
+    tokio::task::spawn_blocking(move || {
+        app.write_creating(actor, |tx| create_issue(tx, &NewIssue { project_key: "WEB".to_string(), fields: fields.clone() }))
+    })
+    .await
+    .unwrap()
+}
+
+/// Nothing is left to send, and neither side has anything the other does not.
+async fn in_step(setup: &Setup) {
+    writes(setup);
+    assert_eq!(round(&setup.app, true).await, None);
+    assert_eq!(writes(setup), Vec::<String>::new());
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_dirty"), 0);
+    assert_eq!(conflicts(&setup.app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_goes_to_jira_unless_it_is_switched_on() {
+    let setup = connected(small(true)).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    edit(&setup, "WEB-2", &titled("Edited here"));
+    change(&setup, |tx| add_comment(tx, id_of(&setup.app, "WEB-2"), "Only here"));
+    assert_eq!(round(&setup.app, true).await, None);
+    assert_eq!(writes(&setup), Vec::<String>::new());
+
+    // A new issue needs no key from Jira.
+    create(&setup, titled("New")).await.unwrap();
+    assert_eq!(summary(&setup.app, "WEB-10"), "New");
+    assert_eq!(writes(&setup), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_of_a_project_whose_changes_go_to_jira_sends_nothing() {
+    let setup = on().await;
+
+    for full in [true, false] {
+        setup.admin.import(json!({ "projectKey": "WEB", "full": full })).await;
+    }
+
+    sent(&setup.app).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_dirty"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_field_of_an_issue_goes_to_jira() {
+    let setup = on().await;
+    let app = &setup.app;
+    let type_id = named(app, "issue_type", "Bug");
+    let patch = IssuePatch {
+        summary: Some("Cart, again".to_string()),
+        description: Some("## Goal\n\nA **worse** cart".to_string()),
+        type_id: Some(type_id),
+        priority: Some(1),
+        assignee_id: Some(Some(setup.admin.user.id)),
+        parent_key: Some(Some("WEB-9".to_string())),
+        sprint_id: Some(Some(named(app, "sprint", "Sprint 3"))),
+        version_id: Some(Some(named(app, "version", "1.1"))),
+        points: Some(Some(8.0)),
+        due_date: Some(Some("2024-05-01".to_string())),
+        estimate_minutes: Some(Some(90)),
+        labels: Some(vec!["mvp".to_string(), "new".to_string()]),
+        component_ids: Some(vec![named(app, "component", "Payments")]),
+        ..Default::default()
+    };
+
+    edit(&setup, "WEB-7", &patch);
+    sent(app).await;
+    assert_eq!(problems(app), Vec::<String>::new());
+    there(&setup, "WEB-7", |issue| {
+        assert_eq!(issue.summary, "Cart, again");
+        assert_eq!(issue.description.as_ref().unwrap().adf["content"][0]["type"], "heading");
+        assert_eq!(issue.kind, "Bug");
+        assert_eq!(issue.assignee.as_deref(), Some("acc-ada"));
+        assert_eq!(issue.parent.as_deref(), Some("WEB-9"));
+        assert_eq!(issue.sprints, vec![43]);
+        assert_eq!(issue.versions, vec!["1.1"]);
+        assert_eq!(issue.points, Some(8.0));
+        assert_eq!(issue.due.as_deref(), Some("2024-05-01"));
+        assert_eq!(issue.estimate, Some(5400));
+        assert_eq!(issue.labels, vec!["mvp", "new"]);
+        assert_eq!(issue.components, vec!["Payments"]);
+        assert_ne!(issue.priority.as_deref(), Some("Low"));
+    });
+    in_step(&setup).await;
+
+    // And all of it away again.
+    let none = IssuePatch {
+        description: Some(String::new()),
+        assignee_id: Some(None),
+        parent_key: Some(None),
+        sprint_id: Some(None),
+        version_id: Some(None),
+        points: Some(None),
+        due_date: Some(None),
+        estimate_minutes: Some(None),
+        labels: Some(vec![]),
+        component_ids: Some(vec![]),
+        ..Default::default()
+    };
+
+    edit(&setup, "WEB-7", &none);
+    sent(app).await;
+    assert_eq!(problems(app), Vec::<String>::new());
+    there(&setup, "WEB-7", |issue| {
+        assert!(issue.description.is_none());
+        assert_eq!((issue.assignee.as_ref(), issue.parent.as_ref(), issue.points, issue.due.as_ref()), (None, None, None, None));
+        assert!(issue.sprints.is_empty() && issue.versions.is_empty() && issue.labels.is_empty() && issue.components.is_empty());
+        assert_eq!(issue.estimate.unwrap_or(0), 0);
+    });
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_changed_is_sent_and_what_jira_changed_meanwhile_is_kept() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| {
+        let issue = upstream.issue("WEB-7");
+
+        issue.labels.push("from-jira".to_string());
+        issue.due = Some("2024-06-01".to_string());
+        issue.updated = common::local("04-02T10:00");
+    });
+    edit(&setup, "WEB-7", &titled("Edited here"));
+    sent(&setup.app).await;
+
+    let edits: Vec<(String, Value)> = bodies(&setup).into_iter().filter(|(call, _)| call.starts_with("PUT")).collect();
+
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].1["fields"], json!({ "summary": "Edited here" }));
+    there(&setup, "WEB-7", |issue| assert_eq!((issue.summary.as_str(), issue.labels.len()), ("Edited here", 1)));
+    assert_eq!(text(&setup.app, "SELECT due_date FROM issue WHERE key = 'WEB-7'").as_deref(), Some("2024-06-01"));
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_goes_through_jiras_workflow() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    edit(&setup, "WEB-7", &IssuePatch { status_id: Some(named(app, "status", "In Review")), ..Default::default() });
+    sent(app).await;
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.status, "In Review"));
+    assert_eq!(problems(app), Vec::<String>::new());
+    // One change of status, not one of ours and one brought back from Jira.
+    assert_eq!(count(app, &format!("SELECT count(*) FROM change WHERE field = 'status' AND issue_id = {}", id_of(app, "WEB-7"))), 1);
+    in_step(&setup).await;
+
+    // A step the workflow does not have is a person's matter, and said once.
+    setup.fake.with(|upstream| upstream.unreachable.push("Done".to_string()));
+    edit(
+        &setup,
+        "WEB-7",
+        &IssuePatch { status_id: Some(named(app, "status", "Done")), summary: Some("Also this".to_string()), ..Default::default() },
+    );
+    sent(app).await;
+    there(&setup, "WEB-7", |issue| assert_eq!((issue.status.as_str(), issue.summary.as_str()), ("In Review", "Also this")));
+    assert_eq!(problems(app).len(), 1, "{:?}", problems(app));
+    assert_eq!(text(app, "SELECT s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.key = 'WEB-7'").as_deref(), Some("Done"));
+    writes(&setup);
+    sent(app).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+
+    // Once there is a way, it can be tried again.
+    setup.fake.with(|upstream| upstream.unreachable.clear());
+
+    let problem = count(app, "SELECT id FROM jira_problem");
+
+    setup.admin.post(&format!("/jira/write-back/problems/{problem}/retry"), json!({})).await;
+    sent(app).await;
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.status, "Done"));
+    assert_eq!(problems(app), Vec::<String>::new());
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_jira_refuses_does_not_hold_up_the_others() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.refused_fields.push("duedate".to_string()));
+    edit(&setup, "WEB-7", &IssuePatch { due_date: Some(Some("2024-05-01".to_string())), points: Some(Some(3.0)), ..titled("Edited here") });
+    sent(&setup.app).await;
+    there(&setup, "WEB-7", |issue| assert_eq!((issue.summary.as_str(), issue.points, issue.due.as_ref()), ("Edited here", Some(3.0), None)));
+
+    let said = problems(&setup.app);
+
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("due: "), "{said:?}");
+    // The value stays here: an import does not take it back.
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!(text(&setup.app, "SELECT due_date FROM issue WHERE key = 'WEB-7'").as_deref(), Some("2024-05-01"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_description_with_what_markdown_cannot_hold_is_left_alone() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| {
+        upstream.issue("WEB-7").description = Some(fake::Text::new(
+            json!({ "type": "doc", "version": 1, "content": [
+                { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "id": "1", "type": "file", "collection": "" } }] },
+                { "type": "paragraph", "content": [{ "type": "text", "text": "Text" }] },
+            ] }),
+            "",
+        ));
+        upstream.issue("WEB-7").updated = common::local("04-02T10:00");
+    });
+    assert_eq!(round(&setup.app, true).await, None);
+    edit(&setup, "WEB-7", &IssuePatch { description: Some("Another text".to_string()), ..Default::default() });
+    sent(&setup.app).await;
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.description.as_ref().unwrap().adf["content"][0]["type"], "mediaSingle"));
+    assert_eq!(problems(&setup.app).len(), 1, "{:?}", problems(&setup.app));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_issue_has_the_key_jira_gave_it_and_then_all_its_fields() {
+    let setup = on().await;
+    let app = &setup.app;
+    let fields = IssuePatch {
+        description: Some("A text".to_string()),
+        type_id: Some(named(app, "issue_type", "Story")),
+        parent_key: Some(Some("WEB-9".to_string())),
+        points: Some(Some(2.0)),
+        sprint_id: Some(Some(named(app, "sprint", "Sprint 2"))),
+        status_id: Some(named(app, "status", "In Progress")),
+        labels: Some(vec!["fresh".to_string()]),
+        ..titled("Made here")
+    };
+
+    // Jira is ahead of what is known here.
+    setup.fake.with(|upstream| {
+        let mut other = upstream.issue("WEB-9").clone();
+
+        other.key = "WEB-30".to_string();
+        upstream.issues.push(other);
+    });
+
+    let id = create(&setup, fields).await.unwrap();
+
+    assert_eq!(id, id_of(app, "WEB-31"));
+    there(&setup, "WEB-31", |issue| assert_eq!((issue.summary.as_str(), issue.status.as_str()), ("Made here", "Open")));
+    sent(app).await;
+    there(&setup, "WEB-31", |issue| {
+        assert_eq!((issue.status.as_str(), issue.points, issue.sprints.as_slice()), ("In Progress", Some(2.0), [42].as_slice()));
+        assert_eq!((issue.parent.as_deref(), issue.labels.as_slice()), (Some("WEB-9"), ["fresh".to_string()].as_slice()));
+    });
+    assert_eq!(problems(app), Vec::<String>::new());
+    assert_eq!(count(app, "SELECT count(*) FROM jira_creation"), 0);
+    in_step(&setup).await;
+    assert_eq!(count(app, "SELECT count(*) FROM issue WHERE summary = 'Made here'"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creation_jira_refuses_makes_nothing_anywhere() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.refused_fields.push("labels".to_string()));
+
+    let error = create(&setup, IssuePatch { labels: Some(vec!["fresh".to_string()]), ..titled("Made here") }).await.unwrap_err();
+
+    assert!(error.message.contains("appropriate screen"), "{}", error.message);
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM issue"), 7);
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_creation"), 0);
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creation_whose_answer_is_lost_makes_one_issue() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.lost_answers.push("/issue".to_string()));
+    create(&setup, titled("Made here")).await.unwrap();
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 8);
+    assert_eq!(summary(&setup.app, "WEB-10"), "Made here");
+    sent(&setup.app).await;
+    in_step(&setup).await;
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM issue"), 8);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creation_without_jira_is_refused() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.failures = vec![(503, None); 12]);
+    assert!(create(&setup, titled("Made here")).await.is_err());
+    setup.fake.with(|upstream| upstream.failures.clear());
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM issue"), 7);
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 7);
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_creation"), 0);
+
+    // And by a way that cannot ask Jira.
+    let project = NewIssue { project_key: "WEB".to_string(), fields: titled("Made here") };
+
+    assert!(setup.app.write(setup.admin.user.actor(), |tx| create_issue(tx, &project)).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comments_go_to_jira_once() {
+    let setup = on().await;
+    let app = &setup.app;
+    let id = id_of(app, "WEB-7");
+    let comment = change(&setup, |tx| add_comment(tx, id, "Written **here**"));
+
+    sent(app).await;
+    sent(app).await;
+    there(&setup, "WEB-7", |issue| {
+        assert_eq!(issue.comments.len(), 1);
+        assert_eq!(issue.comments[0].author, OWN);
+        // The account is not the author's: the text says whose it is.
+        assert!(issue.comments[0].body.adf.to_string().contains("Ada Admin"), "{}", issue.comments[0].body.adf);
+    });
+    in_step(&setup).await;
+    assert_eq!(list(app, &format!("SELECT body FROM comment WHERE issue_id = {id}")), vec!["Written **here**"]);
+
+    change(&setup, |tx| update_comment(tx, &setup.admin.user, comment.id, "Written anew"));
+    sent(app).await;
+    there(&setup, "WEB-7", |issue| {
+        assert_eq!(issue.comments.len(), 1);
+        assert!(issue.comments[0].body.adf.to_string().contains("Written anew"));
+    });
+    in_step(&setup).await;
+    assert_eq!(list(app, &format!("SELECT body FROM comment WHERE issue_id = {id}")), vec!["Written anew"]);
+
+    // What is deleted here stays in Jira, and does not come back.
+    change(&setup, |tx| delete_comment(tx, &setup.admin.user, comment.id));
+    sent(app).await;
+    in_step(&setup).await;
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.comments.len(), 1));
+    assert_eq!(count(app, &format!("SELECT count(*) FROM comment WHERE issue_id = {id}")), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_sent_without_an_answer_is_not_sent_again() {
+    let setup = on().await;
+    let app = &setup.app;
+    let id = id_of(app, "WEB-7");
+
+    change(&setup, |tx| add_comment(tx, id, "A comment"));
+    setup.fake.with(|upstream| upstream.lost_answers.push("/comment".to_string()));
+    assert!(round(app, false).await.is_some());
+    change(&setup, |tx| add_worklog(tx, id, 30, Some("2024-04-02T10:00:00.000Z"), "Work"));
+    setup.fake.with(|upstream| upstream.lost_answers.push("/worklog".to_string()));
+    assert!(round(app, false).await.is_some());
+    change(&setup, |tx| add_attachment(app, tx, id, "notes.txt", "text/plain", b"some notes"));
+    setup.fake.with(|upstream| upstream.lost_answers.push("/attachments".to_string()));
+    assert!(round(app, false).await.is_some());
+    // All is well again only once Jira was read.
+    assert!(round(app, false).await.is_some());
+    there(&setup, "WEB-7", |issue| assert_eq!((issue.comments.len(), issue.worklogs.len(), issue.attachments.len()), (1, 1, 1)));
+    assert_eq!(round(app, true).await, None);
+    in_step(&setup).await;
+    assert_eq!(count(app, &format!("SELECT count(*) FROM comment WHERE issue_id = {id}")), 1);
+    assert_eq!(count(app, &format!("SELECT count(*) FROM worklog WHERE issue_id = {id}")), 1);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_item WHERE remote_id LIKE 'sending:%'"), 0);
+
+    // An edit can be sent again: it says what there is to be.
+    setup.fake.with(|upstream| upstream.lost_answers.push("/issue/WEB-7".to_string()));
+    edit(&setup, "WEB-7", &titled("Edited here"));
+    sent(app).await;
+    in_step(&setup).await;
+    assert_eq!(summary(app, "WEB-7"), "Edited here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_files_and_links_go_to_jira() {
+    let setup = on().await;
+    let app = &setup.app;
+    let id = id_of(app, "WEB-7");
+
+    change(&setup, |tx| add_worklog(tx, id, 45, Some("2024-04-02T10:00:00.000Z"), "Reading"));
+    change(&setup, |tx| add_attachment(app, tx, id, "notes.txt", "text/plain", b"some notes"));
+    change(&setup, |tx| add_link(tx, &setup.admin.user, id, LinkType::Blocks, "WEB-9"));
+    sent(app).await;
+    assert_eq!(problems(app), Vec::<String>::new());
+    there(&setup, "WEB-7", |issue| {
+        assert_eq!(issue.worklogs.iter().map(|worklog| worklog.seconds).collect::<Vec<_>>(), vec![2700]);
+        assert_eq!(issue.worklogs[0].started, "2024-04-02T10:00:00.000+0000");
+        assert_eq!(issue.attachments, vec![("notes.txt".to_string(), 10)]);
+        assert!(issue.links.contains(&("Blocks".to_string(), true, "WEB-9".to_string())), "{:?}", issue.links);
+    });
+    in_step(&setup).await;
+    assert_eq!(count(app, &format!("SELECT count(*) FROM worklog WHERE issue_id = {id}")), 1);
+    assert_eq!(count(app, &format!("SELECT count(*) FROM attachment WHERE issue_id = {id}")), 1);
+    // The file is here: the description does not name it as one that is only in Jira.
+    assert!(!text(app, "SELECT description FROM issue WHERE key = 'WEB-7'").unwrap().contains("notes.txt"));
+
+    // A link taken away here goes in Jira too; one only Jira could have stays.
+    let link = count(app, &format!("SELECT id FROM issue_link WHERE source_id = {id} AND type = 'blocks'"));
+
+    change(&setup, |tx| delete_link(tx, &setup.admin.user, link));
+    sent(app).await;
+    there(&setup, "WEB-7", |issue| {
+        assert!(!issue.links.iter().any(|(_, _, other)| other == "WEB-9"), "{:?}", issue.links);
+        assert_eq!(issue.links.len(), 3);
+    });
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sprints_versions_and_components_go_to_jira() {
+    let setup = on().await;
+    let app = &setup.app;
+    let access = access(app);
+    let day = |text: &str| Some(text.to_string());
+
+    let sprint = change(&setup, |tx| create_sprint(tx, &access, &SprintInput { name: day("Sprint 4"), goal: day("More"), ..Default::default() }));
+    change(&setup, |tx| create_version(tx, &access, &VersionInput { name: day("2.0"), release_date: day("2024-09-01"), ..Default::default() }));
+    change(&setup, |tx| add_component(tx, &access, &ComponentInput { name: day("Search"), description: day("Finding"), ..Default::default() }));
+    edit(
+        &setup,
+        "WEB-7",
+        &IssuePatch {
+            sprint_id: Some(Some(sprint.id)),
+            version_id: Some(Some(named(app, "version", "2.0"))),
+            component_ids: Some(vec![named(app, "component", "Search")]),
+            ..Default::default()
+        },
+    );
+    sent(app).await;
+    assert_eq!(problems(app), Vec::<String>::new());
+
+    let made = setup.fake.with(|upstream| upstream.projects[0].sprints.last().cloned().unwrap());
+
+    assert_eq!((made.name.as_str(), made.state.as_str(), made.goal.as_str()), ("Sprint 4", "future", "More"));
+    there(&setup, "WEB-7", |issue| {
+        assert_eq!((issue.sprints.as_slice(), issue.versions.as_slice()), ([made.id].as_slice(), ["2.0".to_string()].as_slice()));
+        assert_eq!(issue.components, vec!["Search"]);
+    });
+    in_step(&setup).await;
+
+    // Renamed, described, ended and started here.
+    change(&setup, |tx| {
+        update_version(tx, &setup.admin.user, named(app, "version", "2.0"), &VersionInput { name: day("2.1"), ..Default::default() })
+    });
+    change(&setup, |tx| {
+        update_component(tx, &access, named(app, "component", "Search"), &ComponentInput { description: day("Finding it"), ..Default::default() })
+    });
+    change(&setup, |tx| update_sprint(tx, &setup.admin.user, sprint.id, &SprintInput { name: day("Sprint four"), ..Default::default() }));
+    change(&setup, |tx| complete_sprint(tx, &setup.admin.user, named(app, "sprint", "Sprint 2"), Some(sprint.id)));
+    change(&setup, |tx| {
+        start_sprint(
+            tx,
+            &setup.admin.user,
+            sprint.id,
+            &SprintInput { start_date: day("2024-04-02"), end_date: day("2024-04-16"), ..Default::default() },
+        )
+    });
+    sent(app).await;
+    assert_eq!(problems(app), Vec::<String>::new());
+    setup.fake.with(|upstream| {
+        let project = &upstream.projects[0];
+        let state = |id: i64| project.sprints.iter().find(|sprint| sprint.id == id).unwrap();
+
+        assert_eq!((state(42).state.as_str(), state(made.id).state.as_str(), state(made.id).name.as_str()), ("closed", "active", "Sprint four"));
+        assert_eq!(project.versions.last().unwrap().name, "2.1");
+        assert_eq!(upstream.described["Search"], "Finding it");
+    });
+    // The issues the end of the sprint moved.
+    there(&setup, "WEB-3", |issue| assert!(issue.sprints.contains(&made.id), "{:?}", issue.sprints));
+    in_step(&setup).await;
+    assert_eq!(count(app, "SELECT count(*) FROM sprint"), 4);
+    assert_eq!(count(app, "SELECT count(*) FROM version"), 3);
+    assert_eq!(count(app, "SELECT count(*) FROM component"), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_order_goes_to_jira() {
+    let setup = on().await;
+    let request = MoveRequest { before_key: Some("WEB-1".to_string()), ..Default::default() };
+
+    change(&setup, |tx| move_issue(tx, id_of(&setup.app, "WEB-7"), &request));
+    sent(&setup.app).await;
+
+    let ranks: Vec<Value> = bodies(&setup).into_iter().filter(|(call, _)| call.ends_with("/rank")).map(|(_, body)| body).collect();
+
+    assert_eq!(ranks, vec![json!({ "issues": ["WEB-7"], "rankBeforeIssue": "WEB-1" })]);
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_changed_on_both_sides_is_decided_by_a_person() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    for (key, here, jira) in [("WEB-7", "Here 7", "Jira 7"), ("WEB-9", "Here 9", "Jira 9")] {
+        edit(&setup, key, &titled(here));
+        setup.fake.with(|upstream| upstream.retitle(key, "acc-zofia", jira));
+    }
+
+    sent(app).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(conflicts(app), vec!["WEB-7 summary \"Here 7\" \"Jira 7\"", "WEB-9 summary \"Here 9\" \"Jira 9\""]);
+
+    let shown = setup.admin.get("/jira/write-back").await;
+
+    assert_eq!(shown[0]["conflicts"][0]["here"], "Here 7");
+    assert_eq!(shown[0]["conflicts"][0]["inJira"], "Jira 7");
+    setup.admin.post("/jira/write-back/conflicts/decide", json!({ "issueKey": "WEB-7", "field": "summary", "keepHere": true })).await;
+    setup.admin.post("/jira/write-back/conflicts/decide", json!({ "issueKey": "WEB-9", "field": "summary", "keepHere": false })).await;
+    sent(app).await;
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.summary, "Here 7"));
+    there(&setup, "WEB-9", |issue| assert_eq!(issue.summary, "Jira 9"));
+    assert_eq!((summary(app, "WEB-7"), summary(app, "WEB-9")), ("Here 7".to_string(), "Jira 9".to_string()));
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_in_jira_at_the_moment_of_sending_is_not_lost_silently() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.meddle = Some(("acc-zofia".to_string(), "Theirs".to_string())));
+    edit(&setup, "WEB-7", &titled("Ours"));
+    sent(&setup.app).await;
+    // Theirs came after ours: both are there to choose from.
+    assert_eq!(conflicts(&setup.app), vec!["WEB-7 summary \"Ours\" \"Theirs\""]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changes_in_jira_comes_here_by_itself() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.retitle("WEB-7", "acc-zofia", "From Jira"));
+    assert_eq!(round(&setup.app, true).await, None);
+    assert_eq!(summary(&setup.app, "WEB-7"), "From Jira");
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_changed_on_both_sides_is_decided_by_a_person() {
+    for keep_here in [true, false] {
+        let setup = on().await;
+        let app = &setup.app;
+        let id = count(app, "SELECT id FROM comment WHERE body = 'Merged.'");
+
+        change(&setup, |tx| update_comment(tx, &setup.admin.user, id, "Merged here"));
+        setup.fake.with(|upstream| {
+            let issue = upstream.issue("WEB-2");
+
+            issue.comments[1].body = fake::Text::plain("Merged there");
+            issue.comments[1].updated = common::local("04-02T10:00");
+            issue.updated = common::local("04-02T10:00");
+        });
+        sent(app).await;
+        assert_eq!(conflicts(app).len(), 1, "{:?}", conflicts(app));
+        assert_eq!(writes(&setup), Vec::<String>::new());
+
+        let field = format!("comment:{id}");
+
+        setup.admin.post("/jira/write-back/conflicts/decide", json!({ "issueKey": "WEB-2", "field": field, "keepHere": keep_here })).await;
+        sent(app).await;
+
+        let wanted = if keep_here { "Merged here" } else { "Merged there" };
+
+        there(&setup, "WEB-2", |issue| assert!(issue.comments[1].body.adf.to_string().contains(wanted)));
+        assert_eq!(text(app, &format!("SELECT body FROM comment WHERE id = {id}")).as_deref(), Some(wanted));
+        in_step(&setup).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_here_before_stays_here_and_edits_made_before_are_decided_by_a_person() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    edit(&setup, "WEB-7", &titled("Edited before"));
+    change(&setup, |tx| add_comment(tx, id_of(app, "WEB-7"), "Said before"));
+    change(&setup, |tx| add_worklog(tx, id_of(app, "WEB-7"), 10, None, ""));
+    change(&setup, |tx| add_link(tx, &setup.admin.user, id_of(app, "WEB-7"), LinkType::Blocks, "WEB-9"));
+    change(&setup, |tx| create_version(tx, &access(app), &VersionInput { name: Some("0.1".to_string()), ..Default::default() }));
+    change(&setup, |tx| create_sprint(tx, &access(app), &SprintInput { name: Some("Own".to_string()), ..Default::default() }));
+    switch_on(&setup).await;
+    sent(app).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(conflicts(app), vec!["WEB-7 summary \"Edited before\" \"Refunds\""]);
+    assert_eq!(summary(app, "WEB-7"), "Edited before");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_only_here_stays_here_and_its_key_is_not_given_to_another() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    create(&setup, titled("Only here")).await.unwrap();
+    switch_on(&setup).await;
+    edit(&setup, "WEB-10", &titled("Only here, edited"));
+    sent(app).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+
+    // Jira would call the next one WEB-10.
+    let error = create(&setup, titled("New")).await.unwrap_err();
+
+    assert!(error.message.contains("WEB-10"), "{}", error.message);
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 7);
+    assert_eq!(setup.admin.get("/jira/write-back").await[0]["localIssues"], json!(["WEB-10"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_deleted_here_stays_in_jira_and_does_not_come_back() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    change(&setup, |tx| delete_issue(tx, id_of(app, "WEB-7")));
+    sent(app).await;
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(count(app, "SELECT count(*) FROM issue WHERE key = 'WEB-7'"), 0);
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 7);
+
+    // The whole project can still be deleted.
+    let id = access(app).id;
+
+    change(&setup, |tx| Ok(tx.execute("DELETE FROM project WHERE id = ?1", [id])?));
+    assert_eq!(count(app, "SELECT count(*) FROM jira_deleted"), 0);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_dirty"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_made_while_jira_does_not_answer_go_there_later() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    setup.fake.with(|upstream| upstream.failures = vec![(503, None); 50]);
+    edit(&setup, "WEB-7", &titled("Edited here"));
+    assert!(round(app, false).await.is_some());
+    assert_eq!(count(app, "SELECT count(*) FROM jira_dirty"), 1);
+    assert_eq!(problems(app), Vec::<String>::new());
+    setup.fake.with(|upstream| upstream.failures.clear());
+    round(app, false).await;
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.summary, "Edited here"));
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_no_event_spoke_of_is_found() {
+    let setup = on().await;
+
+    // As if the process had ended between the change and the note of it.
+    change(&setup, |tx| Ok(tx.execute("UPDATE issue SET summary = 'Unheard' WHERE key = 'WEB-7'", [])?));
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_dirty"), 0);
+    sent(&setup.app).await;
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.summary, "Unheard"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switched_off_nothing_is_sent_and_an_import_works_as_before() {
+    let setup = on().await;
+
+    edit(&setup, "WEB-7", &titled("Edited here"));
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+    assert_eq!(round(&setup.app, true).await, None);
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_dirty"), 0);
+    create(&setup, titled("New")).await.unwrap();
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    assert_eq!(summary(&setup.app, "WEB-7"), "Edited here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_administrator_decides_and_only_for_a_project_from_jira_cloud() {
+    let setup = connected(small(true)).await;
+    let (status, _) = setup.member.refused(axum::http::Method::PUT, "/jira/write-back/WEB", Some(json!({ "on": true }))).await;
+
+    assert_eq!(status, 403);
+
+    let (status, _) = setup.admin.refused(axum::http::Method::PUT, "/jira/write-back/WEB", Some(json!({ "on": true }))).await;
+
+    assert_eq!(status, 409);
+
+    let server = connected(small(false)).await;
+
+    server.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    let (status, message) = server.admin.refused(axum::http::Method::PUT, "/jira/write-back/WEB", Some(json!({ "on": true }))).await;
+
+    assert_eq!(status, 409);
+    assert!(message.contains("Cloud"), "{message}");
+}
+
+/// The small project, imported, with changes still staying here.
+async fn off() -> Setup {
+    let setup = connected(small(true)).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    setup
+}
+
+async fn switch_off(setup: &Setup) {
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sprint_completed_before_the_switch_is_not_completed_in_jira() {
+    let setup = off().await;
+    let (sprint, user) = (named(&setup.app, "sprint", "Sprint 2"), setup.admin.user.clone());
+
+    change(&setup, |tx| complete_sprint(tx, &user, sprint, None));
+    switch_on(&setup).await;
+    round(&setup.app, true).await;
+
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(problems(&setup.app), [format!("sprint:{sprint}: Sprint “Sprint 2” differs from Jira's; make them the same on either side")]);
+    assert_eq!(conflicts(&setup.app), ["WEB-3 sprint null 2", "WEB-5 sprint null 2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_edited_before_the_switch_is_decided_by_a_person() {
+    let setup = off().await;
+
+    change(&setup, |tx| Ok(tx.execute("UPDATE comment SET body = 'Edited before' WHERE body = 'Merged.'", [])?));
+    switch_on(&setup).await;
+    edit(&setup, "WEB-2", &titled("After"));
+    round(&setup.app, true).await;
+
+    assert_eq!(writes(&setup), ["PUT /rest/api/3/issue/WEB-2"]);
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_conflict WHERE field LIKE 'comment:%'"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changed_while_it_was_off_is_not_sent_once_it_is_on_again() {
+    let setup = on().await;
+
+    switch_off(&setup).await;
+
+    let user = setup.admin.user.clone();
+    let link = count(&setup.app, "SELECT id FROM issue_link WHERE type = 'blocks'");
+    let version = named(&setup.app, "version", "1.1");
+
+    change(&setup, |tx| delete_link(tx, &user, link));
+    change(&setup, |tx| update_version(tx, &user, version, &VersionInput { name: Some("Renamed".to_string()), ..Default::default() }));
+    switch_on(&setup).await;
+    round(&setup.app, true).await;
+
+    for key in ["WEB-3", "WEB-5", "WEB-7"] {
+        edit(&setup, key, &titled(&format!("{key} after")));
+    }
+
+    round(&setup.app, true).await;
+
+    assert!(writes(&setup).iter().all(|call| call.starts_with("PUT /rest/api/3/issue/WEB-")));
+    assert_eq!(setup.fake.with(|upstream| upstream.projects[0].versions[1].name.clone()), "1.1");
+    assert_eq!(problems(&setup.app).len(), 1);
+    assert!(problems(&setup.app)[0].starts_with(&format!("version:{version}:name: “Renamed” differs from Jira's")));
+
+    // Made the same, it follows again.
+    change(&setup, |tx| update_version(tx, &user, version, &VersionInput { name: Some("1.1".to_string()), ..Default::default() }));
+    round(&setup.app, true).await;
+    change(&setup, |tx| update_version(tx, &user, version, &VersionInput { name: Some("1.2".to_string()), ..Default::default() }));
+    round(&setup.app, true).await;
+
+    assert_eq!(setup.fake.with(|upstream| upstream.projects[0].versions[1].name.clone()), "1.2");
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_it_on_while_it_is_on_forgets_nothing_that_waits() {
+    let setup = on().await;
+    let id = id_of(&setup.app, "WEB-2");
+
+    change(&setup, |tx| add_comment(tx, id, "Waiting to be sent"));
+    change(&setup, |tx| add_worklog(tx, id, 30, None, "Work"));
+    edit(&setup, "WEB-2", &titled("Waiting title"));
+    switch_on(&setup).await;
+    round(&setup.app, true).await;
+
+    assert_eq!(writes(&setup), ["PUT /rest/api/3/issue/WEB-2", "POST /rest/api/3/issue/WEB-2/comment", "POST /rest/api/3/issue/WEB-2/worklog"]);
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_creation_that_jira_may_have_made_says_so() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| {
+        upstream.lost_answers.push("3/issue".to_string());
+        upstream.down_after_lost = true;
+    });
+
+    let error = create(&setup, titled("Perhaps")).await.unwrap_err();
+
+    assert!(error.message.starts_with("Jira did not say whether it created the issue"), "{}", error.message);
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_creation"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_created_before_a_refusal_is_named() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.refused_fields.push("duedate".to_string()));
+
+    let (app, actor) = (setup.app.clone(), setup.admin.user.actor());
+    let error = tokio::task::spawn_blocking(move || {
+        app.write_creating(actor, |tx| {
+            create_issue(tx, &NewIssue { project_key: "WEB".to_string(), fields: titled("First") })?;
+            create_issue(
+                tx,
+                &NewIssue {
+                    project_key: "WEB".to_string(),
+                    fields: IssuePatch { due_date: Some(Some("2026-01-01".to_string())), ..titled("Second") },
+                },
+            )
+        })
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
+
+    assert!(error.message.ends_with("(already created in Jira, and here with the next import: WEB-10)"), "{}", error.message);
+    round(&setup.app, true).await;
+    assert_eq!(list(&setup.app, "SELECT summary FROM issue WHERE key = 'WEB-10'"), ["First"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_jira_gives_a_new_issue_by_itself_is_kept() {
+    let setup = on().await;
+
+    setup.fake.with(|upstream| upstream.default_assignee = Some("acc-marek".to_string()));
+    create(&setup, titled("New one")).await.unwrap();
+    setup.fake.with(|upstream| upstream.retitle("WEB-10", "acc-ada", "By a rule"));
+    round(&setup.app, true).await;
+
+    assert_eq!(there(&setup, "WEB-10", |issue| issue.assignee.clone()), Some("acc-marek".to_string()));
+    assert_eq!(list(&setup.app, "SELECT u.name FROM issue i JOIN user u ON u.id = i.assignee_id WHERE i.key = 'WEB-10'"), ["Marek Member"]);
+    assert_eq!((summary(&setup.app, "WEB-10").as_str(), there(&setup, "WEB-10", |issue| issue.summary.clone()).as_str()), ("By a rule", "By a rule"));
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_with_what_markdown_cannot_hold_is_left_alone() {
+    let mut upstream = small(true);
+
+    upstream.issue("WEB-2").comments[1].body = fake::Text::new(
+        json!({ "type": "doc", "version": 1, "content": [
+            { "type": "paragraph", "content": [{ "type": "text", "text": "See" }] },
+            { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "type": "file", "id": "abc", "collection": "" } }] },
+        ] }),
+        "See",
+    );
+
+    let setup = connected(upstream).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+
+    let comment = count(&setup.app, "SELECT id FROM comment WHERE body LIKE 'See%'");
+    let user = setup.admin.user.clone();
+
+    change(&setup, |tx| update_comment(tx, &user, comment, "See it"));
+    sent(&setup.app).await;
+
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(
+        problems(&setup.app),
+        [format!("comment:{comment}: The comment in Jira holds pictures, macros or formatting that would be lost; change the text in Jira")]
+    );
+
+    // Put back as it was, there is nothing to say of it.
+    let before = list(&setup.app, "SELECT body_digest FROM jira_item WHERE kind = 'comment'");
+    change(&setup, |tx| {
+        Ok(tx.execute("UPDATE comment SET body = 'See' || char(10) || char(10) || '\\[attachment: abc\\]' WHERE id = ?1", [comment])?)
+    });
+    edit(&setup, "WEB-2", &titled("Touched"));
+    sent(&setup.app).await;
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+    assert_eq!(list(&setup.app, "SELECT body_digest FROM jira_item WHERE kind = 'comment'"), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_field_changed_in_jira_right_after_it_was_sent_is_decided_by_a_person() {
+    let setup = on().await;
+    let (id, status) = (id_of(&setup.app, "WEB-2"), named(&setup.app, "status", "Open"));
+
+    // By somebody else, between the edit and the step of the workflow.
+    setup.fake.with(|upstream| upstream.stubborn = Some(("acc-ada".to_string(), "Theirs".to_string())));
+    edit(&setup, "WEB-2", &titled("Ours"));
+    change(&setup, |tx| move_issue(tx, id, &MoveRequest { status_id: Some(status), ..Default::default() }));
+
+    for _ in 0..3 {
+        round(&setup.app, true).await;
+    }
+
+    assert_eq!(writes(&setup).iter().filter(|call| call.starts_with("PUT")).count(), 1);
+    assert_eq!(conflicts(&setup.app), ["WEB-2 summary \"Ours\" \"Theirs\""]);
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_sent_without_an_answer_is_known_again_whatever_became_of_it_here() {
+    for (body, edited) in
+        [("Regretted", None), ("First words", Some("First words, corrected")), ("Ping @Ada.Admin please", Some("Ping @ada.admin please"))]
+    {
+        let setup = on().await;
+        let (id, user) = (id_of(&setup.app, "WEB-2"), setup.admin.user.clone());
+
+        setup.fake.with(|upstream| upstream.lost_answers.push("/comment".to_string()));
+
+        let made = change(&setup, |tx| add_comment(tx, id, body));
+
+        assert!(round(&setup.app, false).await.is_some());
+
+        match edited {
+            Some(text) => {
+                change(&setup, |tx| update_comment(tx, &user, made.id, text));
+            }
+            None => change(&setup, |tx| delete_comment(tx, &user, made.id)),
+        }
+
+        for _ in 0..3 {
+            round(&setup.app, true).await;
+        }
+
+        let here = if edited.is_some() { 3 } else { 2 };
+
+        assert_eq!(there(&setup, "WEB-2", |issue| issue.comments.len()), 3, "{body}");
+        assert_eq!(count(&setup.app, &format!("SELECT count(*) FROM comment WHERE issue_id = {id}")), here, "{body}");
+        assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_item WHERE remote_id LIKE 'sending:%'"), 0);
+        in_step(&setup).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_problem_does_not_hold_up_what_a_completed_sprint_moves() {
+    let setup = on().await;
+    let (sprint, user, id) = (named(&setup.app, "sprint", "Sprint 2"), setup.admin.user.clone(), id_of(&setup.app, "WEB-5"));
+
+    change(&setup, |tx| {
+        Ok(tx.execute(
+            "INSERT INTO jira_problem (project_id, issue_id, subject, reason, since) SELECT id, ?1, 'overwritten', 'x', '2026' FROM project",
+            [id],
+        )?)
+    });
+    change(&setup, |tx| complete_sprint(tx, &user, sprint, None));
+    sent(&setup.app).await;
+
+    assert_eq!(writes(&setup), ["POST /rest/agile/1.0/backlog/issue", "POST /rest/agile/1.0/backlog/issue", "POST /rest/agile/1.0/sprint/42"]);
+    assert_eq!(there(&setup, "WEB-5", |issue| issue.sprints.contains(&42)), false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sprint_is_not_completed_in_jira_before_its_issues_are_moved() {
+    let setup = on().await;
+    let (sprint, user) = (named(&setup.app, "sprint", "Sprint 2"), setup.admin.user.clone());
+    let state = |setup: &Setup| setup.fake.with(|upstream| upstream.projects[0].sprints.iter().find(|known| known.id == 42).unwrap().state.clone());
+
+    // Moved in Jira as well, to another sprint: that is for a person, and the sprint waits.
+    setup.fake.with(|upstream| upstream.issue("WEB-5").sprints = vec![43]);
+    change(&setup, |tx| complete_sprint(tx, &user, sprint, None));
+
+    for _ in 0..2 {
+        sent(&setup.app).await;
+    }
+
+    assert_eq!(state(&setup), "active");
+    assert_eq!(
+        problems(&setup.app),
+        [format!("sprint:{sprint}:issues: Sprint “Sprint 2” is completed in Jira once the issues moved out of it here are moved there")]
+    );
+
+    setup.admin.post("/jira/write-back/conflicts/decide", json!({ "issueKey": "WEB-5", "field": "sprint", "keepHere": false })).await;
+
+    for _ in 0..2 {
+        sent(&setup.app).await;
+    }
+
+    assert_eq!(state(&setup), "closed");
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_renamed_in_jira_to_a_name_taken_here_stays_renamed_there() {
+    let setup = on().await;
+
+    change(&setup, |tx| create_version(tx, &access(&setup.app), &VersionInput { name: Some("2.0".to_string()), ..Default::default() }));
+    setup.fake.with(|upstream| upstream.projects[0].versions[1].name = "2.0".to_string());
+
+    for _ in 0..2 {
+        round(&setup.app, true).await;
+    }
+
+    assert!(writes(&setup).iter().all(|call| !call.starts_with("PUT")));
+    assert_eq!(setup.fake.with(|upstream| upstream.projects[0].versions[1].name.clone()), "2.0");
+    assert!(problems(&setup.app).iter().any(|problem| problem.contains("Jira renamed “1.1” to “2.0”")), "{:?}", problems(&setup.app));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_of_a_type_only_jira_has_does_not_come_back() {
+    let mut upstream = small(true);
+
+    upstream.issue("WEB-2").links.push(("Cloners".to_string(), false, "WEB-7".to_string()));
+
+    let setup = connected(upstream).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+
+    let (link, user) = (count(&setup.app, "SELECT id FROM issue_link WHERE type = 'relates'"), setup.admin.user.clone());
+
+    change(&setup, |tx| delete_link(tx, &user, link));
+    round(&setup.app, true).await;
+    setup.fake.with(|upstream| upstream.retitle("WEB-7", "acc-ada", "Touched"));
+    round(&setup.app, true).await;
+
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM issue_link WHERE type = 'relates'"), 0);
+    assert!(problems(&setup.app).iter().all(|problem| problem.contains("is of the type “Cloners”, which only Jira has")));
+    assert_eq!(problems(&setup.app).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_error_stays_until_jira_was_read_again() {
+    let setup = on().await;
+    let accepts = setup.fake.with(|upstream| std::mem::replace(&mut upstream.accepts, "changed".to_string()));
+
+    for pulling in [true, false] {
+        assert_eq!(round(&setup.app, pulling).await.as_deref(), Some("Jira rejected the token"));
+    }
+
+    setup.fake.with(|upstream| upstream.accepts = accepts);
+    assert!(round(&setup.app, false).await.is_some());
+    assert_eq!(round(&setup.app, true).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sprint_renamed_and_completed_at_once_is_completed_in_jira() {
+    let setup = on().await;
+    let (sprint, user) = (named(&setup.app, "sprint", "Sprint 2"), setup.admin.user.clone());
+
+    change(&setup, |tx| update_sprint(tx, &user, sprint, &SprintInput { name: Some("Renamed".to_string()), ..Default::default() }));
+    change(&setup, |tx| complete_sprint(tx, &user, sprint, None));
+    sent(&setup.app).await;
+
+    let state = setup
+        .fake
+        .with(|upstream| upstream.projects[0].sprints.iter().find(|known| known.id == 42).map(|known| format!("{} {}", known.name, known.state)));
+
+    assert_eq!(state.as_deref(), Some("Renamed closed"));
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_changed_right_after_an_issue_was_made_goes_to_jira_too() {
+    let setup = on().await;
+    let id = create(&setup, titled("New one")).await.unwrap();
+    let (marek, status) = (count(&setup.app, "SELECT id FROM user WHERE name = 'Marek Member'"), named(&setup.app, "status", "In Progress"));
+    let version = named(&setup.app, "version", "1.1");
+
+    writes(&setup);
+    edit(
+        &setup,
+        "WEB-10",
+        &IssuePatch {
+            labels: Some(vec!["fresh".to_string()]),
+            points: Some(Some(3.0)),
+            assignee_id: Some(Some(marek)),
+            version_id: Some(Some(version)),
+            due_date: Some(Some("2026-12-24".to_string())),
+            ..titled("Renamed at once")
+        },
+    );
+    change(&setup, |tx| move_issue(tx, id, &MoveRequest { status_id: Some(status), ..Default::default() }));
+    sent(&setup.app).await;
+
+    assert_eq!(conflicts(&setup.app), Vec::<String>::new());
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+    there(&setup, "WEB-10", |issue| {
+        assert_eq!((issue.summary.as_str(), issue.status.as_str()), ("Renamed at once", "In Progress"));
+        assert_eq!((issue.labels.clone(), issue.assignee.as_deref()), (vec!["fresh".to_string()], Some("acc-marek")));
+        assert_eq!((issue.versions.clone(), issue.due.as_deref()), (vec!["1.1".to_string()], Some("2026-12-24")));
+        assert_eq!(issue.points, Some(3.0));
+    });
+    in_step(&setup).await;
+}
+
+fn steps(app: &App, key: &str) -> Vec<String> {
+    list(
+        app,
+        &format!(
+            "SELECT coalesce(c.old_value, '') || '>' || coalesce(c.new_value, '') FROM change c JOIN issue i ON i.id = c.issue_id WHERE i.key = '{key}' ORDER BY c.id"
+        ),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_sent_is_history_once_and_an_older_answer_does_not_undo_it() {
+    let setup = on().await;
+    let app = &setup.app;
+    let before = there(&setup, "WEB-2", |issue| (issue.summary.clone(), issue.updated.clone()));
+    let imported = steps(app, "WEB-2").len();
+    let remote_updated = |app: &App| text(app, "SELECT j.remote_updated FROM jira_issue j JOIN issue i ON i.id = j.issue_id WHERE i.key = 'WEB-2'");
+
+    edit(&setup, "WEB-2", &titled("Sent from here"));
+    sent(app).await;
+
+    let version = remote_updated(app);
+
+    assert!(there(&setup, "WEB-2", |issue| issue.history.iter().any(|entry| entry.items.iter().any(|item| item.0 == "summary"))));
+
+    for options in [json!({ "projectKey": "WEB" }), json!({ "projectKey": "WEB", "full": true })] {
+        setup.admin.import(options).await;
+        assert_eq!(steps(app, "WEB-2").len(), imported + 1, "the edit made here, and not Jira's entry of it");
+    }
+
+    // Jira's search has not caught up: it answers with the version from before.
+    let after = setup.fake.with(|upstream| {
+        let issue = upstream.issue("WEB-2");
+        let after = (issue.summary.clone(), issue.updated.clone());
+
+        (issue.summary, issue.updated) = before;
+        after
+    });
+
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!((summary(app, "WEB-2").as_str(), remote_updated(app)), ("Sent from here", version));
+
+    setup.fake.with(|upstream| {
+        let issue = upstream.issue("WEB-2");
+
+        (issue.summary, issue.updated) = after;
+        upstream.retitle("WEB-2", "acc-ada", "Changed there later");
+    });
+    round(app, true).await;
+    assert_eq!((summary(app, "WEB-2").as_str(), steps(app, "WEB-2").len()), ("Changed there later", imported + 2));
+    in_step(&setup).await;
+    assert_eq!(steps(app, "WEB-2").len(), imported + 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_that_does_not_come_through_whole_is_sent_once_it_does() {
+    for (forbidden, history) in [("/comment", 0), ("/changelog", 100)] {
+        let mut upstream = small(true);
+
+        upstream.embedded_comments = 1;
+
+        if history > 0 {
+            upstream.embedded_comments = 100;
+            upstream.issue("WEB-2").history = (1..=history)
+                .map(|step| fake::FakeHistory {
+                    id: 1000 + step,
+                    author: "acc-ada".into(),
+                    created: format!("2024-03-{:02}T{:02}:00:00.000+0000", 1 + (step - 1) / 12, ((step - 1) % 12) * 2),
+                    items: vec![(
+                        "status".to_string(),
+                        None,
+                        Some(if step % 2 == 1 { "Open" } else { "In Progress" }.to_string()),
+                        None,
+                        Some(if step % 2 == 1 { "In Progress" } else { "Open" }.to_string()),
+                    )],
+                })
+                .collect();
+        }
+
+        upstream.forbidden = vec![forbidden.into()];
+
+        let setup = connected(upstream).await;
+        let app = &setup.app;
+
+        setup.admin.import(json!({ "projectKey": "WEB" })).await;
+        switch_on(&setup).await;
+        edit(&setup, "WEB-2", &titled("Edited here"));
+
+        // What is not known to be in Jira would be sent once more, so nothing is.
+        assert!(round(app, true).await.is_some(), "{forbidden}");
+        assert_eq!(writes(&setup), Vec::<String>::new(), "{forbidden}");
+
+        // Nor by a round that only sends.
+        round(app, false).await;
+        assert_eq!(writes(&setup), Vec::<String>::new(), "{forbidden}");
+        assert_eq!(
+            count(app, "SELECT count(*) FROM jira_issue j JOIN issue i ON i.id = j.issue_id WHERE i.key = 'WEB-2' AND j.remote_updated IS NOT NULL"),
+            0,
+            "{forbidden}"
+        );
+        assert_eq!(list(app, "SELECT remote_key FROM jira_pending"), ["WEB-2"], "{forbidden}");
+
+        setup.fake.with(|upstream| upstream.forbidden.clear());
+        round(app, true).await;
+        round(app, true).await;
+        assert_eq!(there(&setup, "WEB-2", |issue| issue.summary.clone()), "Edited here", "{forbidden}");
+        assert_eq!(count(app, "SELECT count(*) FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'WEB-2'"), 2, "{forbidden}");
+
+        let flips = steps(app, "WEB-2").iter().filter(|step| ["Open>In Progress", "In Progress>Open"].contains(&step.as_str())).count();
+
+        assert!(history == 0 || flips == 100, "{forbidden}: {flips}");
+        assert_eq!(steps(app, "WEB-2").iter().filter(|step| step.ends_with(">Edited here")).count(), 1, "{forbidden}");
+        assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0, "{forbidden}");
+        in_step(&setup).await;
+    }
+}

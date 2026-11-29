@@ -4,14 +4,19 @@
 
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use base64::Engine;
+use chrono::{DateTime, Utc};
+use chrono_tz::Tz;
 use hub_app::app::get_setting;
 use hub_app::secrets::get_secret;
 use hub_app::{ApiError, ApiResult};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::remote::{self, Fields, RemoteComment, RemoteHistory, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion, RemoteWorklog};
+use crate::remote::{
+    self, Fields, RemoteComment, RemoteComponent, RemoteHistory, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion, RemoteWorklog,
+};
 
 pub const BASE_URL_SETTING: &str = "jira:base_url";
 pub const EMAIL_SETTING: &str = "jira:email";
@@ -27,6 +32,89 @@ const MAX_ANSWER_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PAGES: usize = 2000;
 
 pub const REJECTED: &str = "Jira rejected the token";
+
+/// The code of an error that says nothing about what was asked for: Jira rejected the token,
+/// kept refusing or failing, or could not be reached. Any other request at that moment would
+/// have ended the same way, so an import does not go on to the next issue.
+pub const NOT_ANSWERED: &str = "jira_not_answered";
+
+fn not_answered(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_GATEWAY, NOT_ANSWERED, message)
+}
+
+/// The code of an error of a call that creates something: Jira may have created it all the same.
+pub const AMBIGUOUS: &str = "jira_ambiguous";
+
+/// The code of an error of a change to something Jira does not have.
+pub const NOT_THERE: &str = "jira_not_there";
+
+/// A file's name as it is sent to Jira.
+pub fn file_name(name: &str) -> String {
+    name.chars().map(|character| if character.is_control() || matches!(character, '"' | '\\') { '_' } else { character }).collect()
+}
+
+fn ambiguous(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::BAD_GATEWAY, AMBIGUOUS, message)
+}
+
+fn unreached(error: ureq::Error) -> ApiError {
+    not_answered(format!("Could not reach Jira: {error}"))
+}
+
+/// Jira's words for what was wrong, those about single fields included.
+fn complaint(answer: &Value) -> Option<String> {
+    let general = items(&answer["errorMessages"]).iter().filter_map(|message| message.as_str().map(String::from));
+    let fields = answer["errors"].as_object().into_iter().flatten().filter_map(|(field, message)| Some(format!("{field}: {}", message.as_str()?)));
+    let all: Vec<String> = general.chain(fields).filter(|message| !message.trim().is_empty()).collect();
+
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// A value of a query, percent-encoded whole.
+fn percent(value: &str) -> String {
+    value.bytes().fold(String::with_capacity(value.len()), |mut out, byte| {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+
+        out
+    })
+}
+
+enum Payload<'a> {
+    None,
+    Json(&'a Value),
+    File { kind: String, bytes: Vec<u8> },
+}
+
+struct Call<'a> {
+    method: &'static str,
+    path: &'a str,
+    query: &'a [(&'a str, String)],
+    body: Payload<'a>,
+    /// Asked twice it would be there twice.
+    creates: bool,
+}
+
+/// An issue Jira has just created.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreatedIssue {
+    pub id: String,
+    pub key: String,
+    pub self_url: String,
+}
+
+/// A step of a workflow an issue can take now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteTransition {
+    pub id: String,
+    pub to: String,
+}
+
+/// The name of the property an issue created from here carries in Jira.
+pub const REFERENCE: &str = "teamhub.ref";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -116,7 +204,7 @@ pub struct RemoteProjectDetail {
     pub description: String,
     pub lead: Option<RemoteUser>,
     pub types: Vec<RemoteType>,
-    pub components: Vec<(String, String)>,
+    pub components: Vec<RemoteComponent>,
     pub versions: Vec<RemoteVersion>,
 }
 
@@ -159,6 +247,14 @@ pub struct Client {
     base: String,
     authorization: String,
     pub cloud: bool,
+    /// The time zone of the account behind the token, when Jira names one that can be used: it
+    /// is the zone Jira reads an absolute date of a JQL query in.
+    pub time_zone: Option<Tz>,
+    /// When Jira says it is (`serverInfo.serverTime`), as an instant, from the last `detect`.
+    /// None when Jira does not say.
+    pub server_time: Option<DateTime<Utc>>,
+    /// The account behind the token, from the last `detect`.
+    pub account: Option<String>,
 }
 
 impl Client {
@@ -183,6 +279,9 @@ impl Client {
             agent: config.build().new_agent(),
             authorization: authorization(&settings.email, token),
             cloud: !settings.email.trim().is_empty(),
+            time_zone: None,
+            server_time: None,
+            account: None,
             base,
         })
     }
@@ -199,10 +298,11 @@ impl Client {
         }
     }
 
-    /// One request, answered with JSON. 429 and 5xx are tried again after a pause (the one
-    /// Jira asks for, when it does); a 401 is final.
-    fn request(&self, path: &str, query: &[(&str, String)], body: Option<&Value>) -> ApiResult<Value> {
-        let url = format!("{}{path}", self.base);
+    /// One request, answered with its status and, where there is one, Jira's JSON. 429 and 5xx
+    /// are tried again after a pause (the one Jira asks for, when it does); every other status
+    /// is final. What creates something is not tried again after a 5xx: Jira may have created it.
+    fn exchange(&self, call: &Call<'_>) -> ApiResult<(u16, Value)> {
+        let url = format!("{}{}", self.base, call.path);
         let mut pause = BACKOFF;
         let mut last_status = 0;
 
@@ -212,34 +312,65 @@ impl Client {
                 pause = BACKOFF * 2u32.pow(attempt);
             }
 
-            let sent = match body {
-                Some(body) => self.agent.post(&url).header("Authorization", &self.authorization).header("Accept", "application/json").send_json(body),
-                None => {
-                    let mut request = self.agent.get(&url).header("Authorization", &self.authorization).header("Accept", "application/json");
+            let mut request = ureq::http::Request::builder().method(call.method);
+            let mut address = url.clone();
 
-                    for (name, value) in query {
-                        request = request.query(*name, value);
-                    }
+            for (index, (name, value)) in call.query.iter().enumerate() {
+                address.push(if index == 0 { '?' } else { '&' });
+                address.push_str(name);
+                address.push('=');
+                address.push_str(&percent(value));
+            }
 
-                    request.call()
-                }
+            request = request.uri(address).header("Authorization", &self.authorization).header("Accept", "application/json");
+
+            let sent = match &call.body {
+                Payload::None => request
+                    .body(())
+                    .map_err(|error| ApiError::internal(error.to_string()))
+                    .and_then(|request| self.agent.run(request).map_err(unreached)),
+                Payload::Json(body) => request
+                    .header("Content-Type", "application/json")
+                    .body(body.to_string())
+                    .map_err(|error| ApiError::internal(error.to_string()))
+                    .and_then(|request| self.agent.run(request).map_err(unreached)),
+                // Jira takes a file only from a caller that says it is no form of a web page.
+                Payload::File { kind, bytes } => request
+                    .header("Content-Type", kind)
+                    .header("X-Atlassian-Token", "no-check")
+                    .body(bytes.as_slice())
+                    .map_err(|error| ApiError::internal(error.to_string()))
+                    .and_then(|request| self.agent.run(request).map_err(unreached)),
             };
-            let mut response = sent.map_err(|error| ApiError::upstream(format!("Could not reach Jira: {error}")))?;
+            let mut response = match sent {
+                Ok(response) => response,
+                Err(error) if call.creates && error.code == NOT_ANSWERED => return Err(ambiguous(error.message)),
+                Err(error) => return Err(error),
+            };
             let status = response.status().as_u16();
 
             match status {
+                // Jira answers a change with nothing.
+                204 => return Ok((status, Value::Null)),
                 200..=299 => {
-                    return response
-                        .body_mut()
-                        .with_config()
-                        .limit(MAX_ANSWER_BYTES)
-                        .read_json::<Value>()
-                        .map_err(|error| ApiError::upstream(format!("Jira sent an answer that is not JSON ({error}); check the address")));
+                    let text = response.body_mut().with_config().limit(MAX_ANSWER_BYTES).read_to_string();
+                    let answer = match text {
+                        Ok(text) if text.trim().is_empty() && call.method != "GET" => Ok(Value::Null),
+                        Ok(text) => serde_json::from_str::<Value>(&text).map_err(|error| error.to_string()),
+                        Err(error) => Err(error.to_string()),
+                    };
+
+                    return match answer {
+                        Ok(answer) => Ok((status, answer)),
+                        Err(error) if call.creates => Err(ambiguous(format!("Jira's answer could not be read ({error})"))),
+                        Err(error) => Err(not_answered(format!("Jira sent an answer that is not JSON ({error}); check the address"))),
+                    };
                 }
-                401 => return Err(ApiError::upstream(REJECTED)),
-                403 => return Err(ApiError::upstream("Jira refused access; the token's account may not be allowed to see this")),
-                404 => return Err(ApiError::upstream("Jira has nothing at that address; check the address and the project key")),
                 429 | 500..=599 => {
+                    if call.creates && status != 429 {
+                        return Err(ambiguous(format!("Jira answered with status {status}")));
+                    }
+
                     last_status = status;
 
                     let asked = response
@@ -252,17 +383,68 @@ impl Client {
                         pause = Duration::from_secs(seconds).min(MAX_RETRY_AFTER);
                     }
                 }
-                400 => {
+                401 | 404 => return Ok((status, Value::Null)),
+                // Says what was wrong with what was asked for.
+                other => {
                     let answer = response.body_mut().with_config().limit(64 * 1024).read_json::<Value>().unwrap_or(Value::Null);
-                    let message = items(&answer["errorMessages"]).first().and_then(Value::as_str).unwrap_or("the request was not understood");
 
-                    return Err(ApiError::upstream(format!("Jira answered: {message}")));
+                    return Ok((other, answer));
                 }
-                other => return Err(ApiError::upstream(format!("Jira answered with status {other}"))),
             }
         }
 
-        Err(ApiError::upstream(format!("Jira kept answering with status {last_status}; try again later")))
+        Err(not_answered(format!("Jira kept answering with status {last_status}; try again later")))
+    }
+
+    fn send(&self, path: &str, query: &[(&str, String)], body: Option<&Value>) -> ApiResult<(u16, Value)> {
+        let (method, body) = match body {
+            Some(body) => ("POST", Payload::Json(body)),
+            None => ("GET", Payload::None),
+        };
+
+        self.exchange(&Call { method, path, query, body, creates: false })
+    }
+
+    /// What Jira's answer means for the caller, as an error where it is not the answer asked for.
+    /// Only what is marked `NOT_ANSWERED` is Jira's doing and not the request's.
+    fn checked(status: u16, answer: Value) -> ApiResult<Value> {
+        let message = complaint(&answer);
+
+        match status {
+            200..=299 => Ok(answer),
+            401 => Err(not_answered(REJECTED)),
+            403 => Err(ApiError::upstream("Jira refused access; the token's account may not be allowed to see this")),
+            404 => Err(ApiError::upstream("Jira has nothing at that address; check the address and the project key")),
+            400 => Err(ApiError::upstream(format!("Jira answered: {}", message.unwrap_or_else(|| "the request was not understood".to_string())))),
+            other => Err(ApiError::upstream(format!("Jira answered with status {other}"))),
+        }
+    }
+
+    /// A change to something in Jira. Refused, it says why in Jira's words.
+    fn change(&self, method: &'static str, path: &str, body: Payload<'_>, creates: bool) -> ApiResult<Value> {
+        let (status, answer) = self.exchange(&Call { method, path, query: &[], body, creates })?;
+
+        match status {
+            200..=299 => Ok(answer),
+            401 => Err(not_answered(REJECTED)),
+            403 => Err(ApiError::upstream(match complaint(&answer) {
+                Some(message) => format!("Jira refused the change: {message}"),
+                None => "Jira refused the change; the token's account may not be allowed to make it".to_string(),
+            })),
+            404 => Err(ApiError::new(StatusCode::BAD_GATEWAY, NOT_THERE, "Jira no longer has it, or does not show it to the token's account")),
+            other => Err(ApiError::upstream(match complaint(&answer) {
+                Some(message) => format!("Jira refused the change: {message}"),
+                None => format!("Jira refused the change with status {other}"),
+            })),
+        }
+    }
+
+    /// One request, answered with JSON. 429 and 5xx are tried again after a pause (the one
+    /// Jira asks for, when it does); a 401 is final.
+    fn request(&self, path: &str, query: &[(&str, String)], body: Option<&Value>) -> ApiResult<Value> {
+        let (status, answer) = self.send(path, query, body)?;
+
+        Self::checked(status, answer)
     }
 
     fn get(&self, path: &str, query: &[(&str, String)]) -> ApiResult<Value> {
@@ -309,8 +491,14 @@ impl Client {
         let cloud = info["deploymentType"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("cloud"));
 
         self.cloud = cloud;
-        // serverInfo answers anonymous callers too; this one needs the token to be right.
-        self.get(&format!("{}/myself", self.api()), &[])?;
+        // serverInfo answers anonymous callers too; this one needs the token to be right. It also
+        // says in what time zone the account reads dates.
+        let myself = self.get(&format!("{}/myself", self.api()), &[])?;
+
+        self.time_zone = myself["timeZone"].as_str().and_then(|zone| zone.trim().parse().ok());
+        self.account = text_of(&myself["accountId"]).or_else(|| text_of(&myself["key"]));
+        // Jira says what time it has there: the clock its issues are dated by.
+        self.server_time = info["serverTime"].as_str().and_then(remote::moment);
 
         Ok(ServerInfo {
             cloud,
@@ -361,7 +549,13 @@ impl Client {
             types: items(&project["issueTypes"]).iter().filter_map(remote::issue_type).collect(),
             components: items(&project["components"])
                 .iter()
-                .filter_map(|component| Some((text_of(&component["name"])?, component["description"].as_str().unwrap_or("").to_string())))
+                .filter_map(|component| {
+                    Some(RemoteComponent {
+                        id: text_of(&component["id"]).unwrap_or_default(),
+                        name: text_of(&component["name"])?,
+                        description: component["description"].as_str().unwrap_or("").to_string(),
+                    })
+                })
                 .collect(),
             versions: items(&project["versions"]).iter().filter_map(remote::version).collect(),
         })
@@ -434,9 +628,8 @@ impl Client {
             .collect())
     }
 
-    /// The next page of a search, with every field the import reads and the changelog.
-    /// Cloud pages with `nextPageToken` (`/search/jql`), Server with `startAt` (`/search`).
-    pub fn search(&self, jql: &str, fields: &Fields, cursor: &mut SearchCursor) -> ApiResult<SearchPage> {
+    /// Every field the import reads of an issue.
+    fn wanted(fields: &Fields) -> String {
         let mut wanted = "summary,description,issuetype,status,priority,assignee,reporter,labels,components,fixVersions,duedate,timeoriginalestimate,parent,created,updated,resolutiondate,comment,worklog,issuelinks,attachment".to_string();
 
         for id in fields.points.iter().chain(&fields.sprint).chain(&fields.epic_link) {
@@ -444,8 +637,18 @@ impl Client {
             wanted.push_str(id);
         }
 
-        let mut query =
-            vec![("jql", jql.to_string()), ("maxResults", PAGE_SIZE.to_string()), ("fields", wanted), ("expand", "changelog".to_string())];
+        wanted
+    }
+
+    /// The next page of a search, with every field the import reads and the changelog.
+    /// Cloud pages with `nextPageToken` (`/search/jql`), Server with `startAt` (`/search`).
+    pub fn search(&self, jql: &str, fields: &Fields, cursor: &mut SearchCursor) -> ApiResult<SearchPage> {
+        let mut query = vec![
+            ("jql", jql.to_string()),
+            ("maxResults", PAGE_SIZE.to_string()),
+            ("fields", Self::wanted(fields)),
+            ("expand", "changelog".to_string()),
+        ];
 
         let answer = if self.cloud {
             query.extend(cursor.token.clone().map(|token| ("nextPageToken", token)));
@@ -464,6 +667,20 @@ impl Client {
         cursor.done = issues.is_empty() || if self.cloud { cursor.token.is_none() } else { total.is_none_or(|total| cursor.start as i64 >= total) };
 
         Ok(SearchPage { issues, total })
+    }
+
+    /// One issue on its own, with everything a search result has: the same fields, and the
+    /// changelog. None when Jira answers 404: it no longer has the issue under that key, or will
+    /// not show it to this account. An error with the code `NOT_ANSWERED` is not about the issue.
+    pub fn issue(&self, key: &str, fields: &Fields) -> ApiResult<Option<Value>> {
+        let query = [("fields", Self::wanted(fields)), ("expand", "changelog".to_string())];
+        let (status, answer) = self.send(&format!("{}/issue/{key}", self.api()), &query, None)?;
+
+        if status == 404 {
+            return Ok(None);
+        }
+
+        Self::checked(status, answer).map(Some)
     }
 
     /// All comments of an issue, for when the search result carried only the first ones.
@@ -491,6 +708,186 @@ impl Client {
         history.sort_by(|left: &RemoteHistory, right| left.created.cmp(&right.created).then(left.id.cmp(&right.id)));
 
         Ok(history)
+    }
+
+    // ---------- changes ----------
+
+    fn post(&self, path: &str, body: &Value) -> ApiResult<Value> {
+        self.change("POST", path, Payload::Json(body), true)
+    }
+
+    /// Creates an issue, once: an answer that does not come is `AMBIGUOUS`.
+    pub fn create_issue(&self, body: &Value) -> ApiResult<CreatedIssue> {
+        let answer = self.post("/rest/api/3/issue", body)?;
+
+        match (text_of(&answer["id"]), text_of(&answer["key"])) {
+            (Some(id), Some(key)) => Ok(CreatedIssue { id, key, self_url: answer["self"].as_str().unwrap_or("").to_string() }),
+            _ => Err(ambiguous("Jira did not say which issue it created")),
+        }
+    }
+
+    /// The issue of the project that this account created since a while ago with this reference,
+    /// when there is one. Jira does not search by such a property; it is read and compared. What
+    /// was created just now may not be found yet.
+    pub fn find_created(&self, project: &str, reference: &str) -> ApiResult<Option<CreatedIssue>> {
+        let body = json!({
+            "jql": format!("project = \"{project}\" AND creator = currentUser() AND created >= -30m ORDER BY created DESC"),
+            "maxResults": PAGE_SIZE,
+            "fields": ["summary"],
+            "properties": [REFERENCE],
+        });
+        let answer = self.request("/rest/api/3/search/jql", &[], Some(&body))?;
+
+        Ok(items(&answer["issues"]).iter().find(|issue| issue["properties"][REFERENCE]["id"] == reference).and_then(|issue| {
+            Some(CreatedIssue {
+                id: text_of(&issue["id"])?,
+                key: text_of(&issue["key"])?,
+                self_url: issue["self"].as_str().unwrap_or("").to_string(),
+            })
+        }))
+    }
+
+    pub fn edit_issue(&self, key: &str, body: &Value) -> ApiResult<()> {
+        self.change("PUT", &format!("/rest/api/3/issue/{key}"), Payload::Json(body), false).map(|_| ())
+    }
+
+    pub fn transitions(&self, key: &str) -> ApiResult<Vec<RemoteTransition>> {
+        let answer = self.get(&format!("/rest/api/3/issue/{key}/transitions"), &[])?;
+
+        Ok(items(&answer["transitions"])
+            .iter()
+            .filter_map(|transition| Some(RemoteTransition { id: text_of(&transition["id"])?, to: text_of(&transition["to"]["name"])? }))
+            .collect())
+    }
+
+    pub fn transition(&self, key: &str, id: &str) -> ApiResult<()> {
+        self.post(&format!("/rest/api/3/issue/{key}/transitions"), &json!({ "transition": { "id": id } })).map(|_| ())
+    }
+
+    pub fn add_comment(&self, key: &str, body: &Value) -> ApiResult<RemoteComment> {
+        let answer = self.post(&format!("/rest/api/3/issue/{key}/comment"), &json!({ "body": body }))?;
+
+        remote::comment(&answer).ok_or_else(|| ambiguous("Jira did not say which comment it added"))
+    }
+
+    pub fn edit_comment(&self, key: &str, id: &str, body: &Value) -> ApiResult<RemoteComment> {
+        let body = json!({ "body": body });
+        let answer = self.change("PUT", &format!("/rest/api/3/issue/{key}/comment/{id}"), Payload::Json(&body), false)?;
+
+        remote::comment(&answer).ok_or_else(|| ApiError::upstream("Jira did not answer with the comment"))
+    }
+
+    pub fn add_worklog(&self, key: &str, body: &Value) -> ApiResult<RemoteWorklog> {
+        let answer = self.post(&format!("/rest/api/3/issue/{key}/worklog"), body)?;
+
+        remote::worklog(&answer).ok_or_else(|| ambiguous("Jira did not say which work log it added"))
+    }
+
+    /// Jira answers without saying what it made.
+    pub fn add_link(&self, type_name: &str, outward: &str, inward: &str) -> ApiResult<()> {
+        let body = json!({ "type": { "name": type_name }, "outwardIssue": { "key": outward }, "inwardIssue": { "key": inward } });
+
+        // Asked twice, Jira keeps one link.
+        self.change("POST", "/rest/api/3/issueLink", Payload::Json(&body), false).map(|_| ())
+    }
+
+    pub fn delete_link(&self, id: &str) -> ApiResult<()> {
+        self.change("DELETE", &format!("/rest/api/3/issueLink/{id}"), Payload::None, false).map(|_| ())
+    }
+
+    /// The names of the link types Jira has.
+    pub fn link_types(&self) -> ApiResult<Vec<String>> {
+        let answer = self.get("/rest/api/3/issueLinkType", &[])?;
+
+        Ok(items(&answer["issueLinkTypes"]).iter().filter_map(|kind| text_of(&kind["name"])).collect())
+    }
+
+    /// The project's id, which a new version is created with.
+    pub fn project_id(&self, key: &str) -> ApiResult<i64> {
+        let project = self.get(&format!("/rest/api/3/project/{key}"), &[])?;
+
+        text_of(&project["id"]).and_then(|id| id.parse().ok()).ok_or_else(|| ApiError::upstream("Jira did not say the project's id"))
+    }
+
+    pub fn create_version(&self, body: &Value) -> ApiResult<Value> {
+        self.post("/rest/api/3/version", body)
+    }
+
+    pub fn edit_version(&self, id: &str, body: &Value) -> ApiResult<()> {
+        self.change("PUT", &format!("/rest/api/3/version/{id}"), Payload::Json(body), false).map(|_| ())
+    }
+
+    pub fn create_component(&self, body: &Value) -> ApiResult<Value> {
+        self.post("/rest/api/3/component", body)
+    }
+
+    pub fn edit_component(&self, id: &str, body: &Value) -> ApiResult<()> {
+        self.change("PUT", &format!("/rest/api/3/component/{id}"), Payload::Json(body), false).map(|_| ())
+    }
+
+    pub fn create_sprint(&self, body: &Value) -> ApiResult<Value> {
+        self.post("/rest/agile/1.0/sprint", body)
+    }
+
+    /// Changes what the body names and leaves the rest of the sprint as it is.
+    pub fn edit_sprint(&self, id: &str, body: &Value) -> ApiResult<()> {
+        self.change("POST", &format!("/rest/agile/1.0/sprint/{id}"), Payload::Json(body), false).map(|_| ())
+    }
+
+    pub fn move_to_sprint(&self, sprint: &str, key: &str) -> ApiResult<()> {
+        let body = json!({ "issues": [key] });
+
+        self.change("POST", &format!("/rest/agile/1.0/sprint/{sprint}/issue"), Payload::Json(&body), false).map(|_| ())
+    }
+
+    pub fn move_to_backlog(&self, key: &str) -> ApiResult<()> {
+        let body = json!({ "issues": [key] });
+
+        self.change("POST", "/rest/agile/1.0/backlog/issue", Payload::Json(&body), false).map(|_| ())
+    }
+
+    /// Puts an issue right before or right after another in Jira's order.
+    pub fn rank(&self, key: &str, before: Option<&str>, after: Option<&str>) -> ApiResult<()> {
+        let body = match (before, after) {
+            (Some(before), _) => json!({ "issues": [key], "rankBeforeIssue": before }),
+            (None, Some(after)) => json!({ "issues": [key], "rankAfterIssue": after }),
+            (None, None) => return Ok(()),
+        };
+
+        self.change("PUT", "/rest/agile/1.0/issue/rank", Payload::Json(&body), false).map(|_| ())
+    }
+
+    /// Attaches a file to an issue; answers with Jira's id of it.
+    pub fn attach(&self, key: &str, filename: &str, bytes: &[u8]) -> ApiResult<String> {
+        let name = file_name(filename);
+        let mut boundary = "team-hub-file".to_string();
+
+        while bytes.windows(boundary.len()).any(|window| window == boundary.as_bytes()) {
+            boundary.push('x');
+        }
+
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let payload = Payload::File { kind: format!("multipart/form-data; boundary={boundary}"), bytes: body };
+        let answer = self.change("POST", &format!("/rest/api/3/issue/{key}/attachments"), payload, true)?;
+
+        items(&answer).first().and_then(|file| text_of(&file["id"])).ok_or_else(|| ambiguous("Jira did not say which file it attached"))
+    }
+
+    /// The account of the person with this e-mail address, when Jira shows it.
+    pub fn account_of(&self, project: &str, email: &str) -> ApiResult<Option<String>> {
+        let people = self.get("/rest/api/3/user/assignable/search", &[("project", project.to_string()), ("query", email.to_string())])?;
+
+        Ok(items(&people)
+            .iter()
+            .filter_map(remote::user)
+            .find(|person| person.email.as_deref().is_some_and(|known| known.eq_ignore_ascii_case(email)))
+            .map(|person| person.account))
     }
 }
 
