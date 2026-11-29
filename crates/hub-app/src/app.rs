@@ -2,7 +2,7 @@
 //! `run` (move a request onto the Rayon pool) and `write` (a transaction that emits events).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, RwLock};
@@ -16,7 +16,7 @@ use tokio::sync::broadcast;
 use crate::config::Config;
 use crate::db::{now_iso, query_one, Db};
 use crate::error::{ApiError, ApiResult};
-use crate::module::Module;
+use crate::module::{IssueDraft, IssueTicket, KeySource, Module};
 use crate::schema;
 
 /// Who is doing something: a signed-in person, or a system acting under a label.
@@ -61,11 +61,27 @@ pub struct Event {
 /// A transaction in progress. Dereferences to the connection, and collects the events to
 /// announce once it commits.
 pub struct Tx<'a> {
+    app: &'a App,
     connection: &'a Connection,
     pub actor: Actor,
     pub now: String,
     events: RefCell<Vec<Event>>,
+    keys: RefCell<Keys>,
 }
+
+/// Where the numbers of new issues come from in projects whose keys another system gives out.
+enum Keys {
+    /// Nowhere: such an issue cannot be created in this transaction.
+    Refused,
+    /// The transaction is a rehearsal: the next free number stands in, and the issues made are
+    /// remembered, each with its project.
+    Rehearsed(Vec<(Id, Id)>),
+    /// The tickets the other systems gave, in the order the rehearsal made its issues in, and the
+    /// issues made with one of them.
+    Given { waiting: VecDeque<(Id, IssueTicket)>, made: Vec<(Id, Id, IssueTicket)> },
+}
+
+const CHANGED_MEANWHILE: &str = "What this was created from changed meanwhile; try again";
 
 impl Deref for Tx<'_> {
     type Target = Connection;
@@ -76,6 +92,38 @@ impl Deref for Tx<'_> {
 }
 
 impl Tx<'_> {
+    /// The number of a new issue, whose project would have `next` for it: another system's, for
+    /// a project whose keys come from there.
+    pub(crate) fn issue_number(&self, project_id: Id, next: i64) -> ApiResult<i64> {
+        if self.app.key_source(self.connection, project_id)?.is_none() {
+            return Ok(next);
+        }
+
+        match &*self.keys.borrow() {
+            Keys::Refused => Err(ApiError::conflict("The keys of this project come from another system; an issue cannot be created in it this way")),
+            Keys::Rehearsed(_) => Ok(next),
+            Keys::Given { waiting, .. } => match waiting.front() {
+                Some((project, ticket)) if *project == project_id => Ok(ticket.number),
+                _ => Err(ApiError::conflict(CHANGED_MEANWHILE)),
+            },
+        }
+    }
+
+    /// Notes that the issue `issue_number` was asked for is there.
+    pub(crate) fn issue_made(&self, project_id: Id, issue_id: Id) -> ApiResult<()> {
+        if self.app.key_source(self.connection, project_id)?.is_none() {
+            return Ok(());
+        }
+
+        match &mut *self.keys.borrow_mut() {
+            Keys::Refused => {}
+            Keys::Rehearsed(made) => made.push((project_id, issue_id)),
+            Keys::Given { waiting, made } => made.extend(waiting.pop_front().map(|(project, ticket)| (project, issue_id, ticket))),
+        }
+
+        Ok(())
+    }
+
     pub fn emit(&self, kind: &str, project_id: Option<Id>, issue_id: Option<Id>, payload: serde_json::Value) -> ApiResult<()> {
         self.announce(kind, project_id, issue_id, payload, false)
     }
@@ -169,6 +217,18 @@ impl App {
         receiver.await.map_err(|_| ApiError::internal("the worker pool dropped the request"))?
     }
 
+    /// `run` for work that may wait for another system: on a thread that may block, so that the
+    /// pool goes on answering other requests.
+    pub async fn run_blocking<T, F>(&self, work: F) -> ApiResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&App) -> ApiResult<T> + Send + 'static,
+    {
+        let app = self.clone();
+
+        tokio::task::spawn_blocking(move || work(&app)).await.map_err(|_| ApiError::internal("the request handler panicked"))?
+    }
+
     pub fn read<T>(&self, work: impl FnOnce(&Connection) -> ApiResult<T>) -> ApiResult<T> {
         self.db.read(work)
     }
@@ -182,7 +242,7 @@ impl App {
     /// `write` with the clock set to `now`; for imports and example data that happened earlier.
     pub fn write_at<T>(&self, actor: Actor, now: String, work: impl FnOnce(&Tx) -> ApiResult<T>) -> ApiResult<T> {
         let (result, events) = self.db.write(|transaction| {
-            let tx = Tx { connection: transaction, actor, now, events: RefCell::new(Vec::new()) };
+            let tx = self.begin(transaction, actor, now, Keys::Refused);
             let result = work(&tx)?;
 
             Ok((result, tx.events.into_inner()))
@@ -191,6 +251,134 @@ impl App {
         self.dispatch(events);
 
         Ok(result)
+    }
+
+    /// `write` for work that may create issues. In a project whose keys another system gives
+    /// out the work is run twice: first as a rehearsal that is taken back, to learn what issues
+    /// it makes; then, once the other system has created them, for good and under the numbers
+    /// it gave. So the work must do nothing outside its transaction, and may be refused between
+    /// the two when what it reads has changed. Waits for the other system's answer: call it from
+    /// a thread that may block (`run_blocking`).
+    pub fn write_creating<T>(&self, actor: Actor, work: impl Fn(&Tx) -> ApiResult<T>) -> ApiResult<T> {
+        let now = now_iso();
+        // Without a project that another system gives the keys of there is nothing to rehearse.
+        let managed = self.read(|connection| {
+            let projects = crate::db::query_all(connection, "SELECT id FROM project", [], |row| row.get::<_, Id>(0))?;
+
+            projects.into_iter().try_fold(false, |found, id| Ok(found || self.key_source(connection, id)?.is_some()))
+        })?;
+
+        if !managed {
+            return self.write_at(actor, now, work);
+        }
+
+        let drafts = self.db.rehearse(|transaction| {
+            let tx = self.begin(transaction, actor.clone(), now.clone(), Keys::Rehearsed(Vec::new()));
+            work(&tx)?;
+
+            let made = match tx.keys.replace(Keys::Refused) {
+                Keys::Rehearsed(made) => made,
+                _ => Vec::new(),
+            };
+
+            made.into_iter().map(|(project_id, issue_id)| self.draft(transaction, project_id, issue_id)).collect::<ApiResult<Vec<_>>>()
+        })?;
+        let tickets = self.tickets(&actor, &drafts)?;
+        let outcome = self.db.write(|transaction| {
+            let waiting = tickets.iter().cloned().collect();
+            let tx = self.begin(transaction, actor, now, Keys::Given { waiting, made: Vec::new() });
+            let result = work(&tx)?;
+
+            let Keys::Given { waiting, made } = tx.keys.replace(Keys::Refused) else {
+                return Err(ApiError::internal("the numbers of the new issues were lost"));
+            };
+
+            if !waiting.is_empty() || made.len() != drafts.len() {
+                return Err(ApiError::conflict(CHANGED_MEANWHILE));
+            }
+
+            for ((project_id, issue_id, ticket), draft) in made.iter().zip(&drafts) {
+                if self.draft(transaction, *project_id, *issue_id)? != *draft {
+                    return Err(ApiError::conflict(CHANGED_MEANWHILE));
+                }
+
+                let source = self.key_source(transaction, *project_id)?.ok_or_else(|| ApiError::conflict(CHANGED_MEANWHILE))?;
+                source.settle(&tx, *issue_id, ticket)?;
+            }
+
+            Ok((result, tx.events.into_inner()))
+        });
+
+        match outcome {
+            Ok((result, events)) => {
+                self.dispatch(events);
+
+                Ok(result)
+            }
+            Err(error) => Err(self.abandon(&tickets, error)),
+        }
+    }
+
+    fn begin<'a>(&'a self, connection: &'a Connection, actor: Actor, now: String, keys: Keys) -> Tx<'a> {
+        Tx { app: self, connection, actor, now, events: RefCell::new(Vec::new()), keys: RefCell::new(keys) }
+    }
+
+    /// The module whose system gives out the keys of the project, if any does.
+    fn key_source(&self, connection: &Connection, project_id: Id) -> ApiResult<Option<&dyn KeySource>> {
+        for module in self.enabled_modules() {
+            let Some(source) = module.key_source() else { continue };
+
+            if source.gives_keys(connection, project_id)?
+                && !crate::services::project_modules::disabled_modules(connection, project_id)?.iter().any(|id| id == module.meta().id)
+            {
+                return Ok(Some(source));
+            }
+        }
+
+        Ok(None)
+    }
+
+    fn draft(&self, connection: &Connection, project_id: Id, issue_id: Id) -> ApiResult<IssueDraft> {
+        let source = self.key_source(connection, project_id)?.ok_or_else(|| ApiError::conflict(CHANGED_MEANWHILE))?;
+
+        Ok(IssueDraft { project_id, body: source.draft(connection, issue_id)? })
+    }
+
+    /// A ticket for each draft, in order. Drafts of one project go to its system together; when
+    /// one is refused, the others are abandoned.
+    fn tickets(&self, actor: &Actor, drafts: &[IssueDraft]) -> ApiResult<Vec<(Id, IssueTicket)>> {
+        let mut tickets: Vec<(Id, IssueTicket)> = Vec::with_capacity(drafts.len());
+
+        for group in drafts.chunk_by(|left, right| left.project_id == right.project_id) {
+            let project_id = group[0].project_id;
+            let given = self
+                .read(|connection| self.key_source(connection, project_id))
+                .and_then(|source| source.ok_or_else(|| ApiError::conflict(CHANGED_MEANWHILE))?.create(self, actor, group))
+                .and_then(
+                    |given| if given.len() == group.len() { Ok(given) } else { Err(ApiError::internal("a new issue was left without a number")) },
+                );
+
+            match given {
+                Ok(given) => tickets.extend(given.into_iter().map(|ticket| (project_id, ticket))),
+                Err(error) => return Err(self.abandon(&tickets, error)),
+            }
+        }
+
+        Ok(tickets)
+    }
+
+    fn abandon(&self, tickets: &[(Id, IssueTicket)], mut error: ApiError) -> ApiError {
+        for group in tickets.chunk_by(|left, right| left.0 == right.0) {
+            let given: Vec<IssueTicket> = group.iter().map(|(_, ticket)| ticket.clone()).collect();
+
+            match self.read(|connection| self.key_source(connection, group[0].0)) {
+                Ok(Some(source)) => error = source.abandon(self, &given, error),
+                Ok(None) => {}
+                Err(error) => tracing::error!("an issue that was not created could not be given back: {}", error.message),
+            }
+        }
+
+        error
     }
 
     fn dispatch(&self, events: Vec<Event>) {

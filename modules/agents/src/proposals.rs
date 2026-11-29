@@ -662,7 +662,7 @@ pub fn decide(app: &App, user: &AuthUser, id: Id, decision: &Decision) -> ApiRes
     let applying = Cell::new(false);
     let found = Cell::new(None);
 
-    let outcome = app.write(actor(), |tx| {
+    let outcome = app.write_creating(actor(), |tx| {
         let proposal = stored(tx, "id = ?1", id)?.pop().ok_or_else(|| ApiError::not_found("Proposal"))?.proposal;
         let (row, access) = runs::run_access(tx, user, proposal.run_id).map_err(|_| ApiError::not_found("Proposal"))?;
         access.require_edit()?;

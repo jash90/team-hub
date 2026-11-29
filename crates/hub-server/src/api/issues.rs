@@ -22,8 +22,8 @@ pub fn routes() -> Router<App> {
 }
 
 async fn create_issue(State(app): State<App>, user: AuthUser, Json(new): Json<NewIssue>) -> Reply<IssueRow> {
-    app.run(move |app| {
-        app.write(user.actor(), |tx| {
+    app.run_blocking(move |app| {
+        app.write_creating(user.actor(), |tx| {
             project_access(tx, &user, &new.project_key)?.require_edit()?;
             let id = issues::create_issue(tx, &new)?;
 

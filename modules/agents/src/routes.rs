@@ -82,7 +82,7 @@ async fn answer(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json
 }
 
 async fn decide(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(decision): Json<Decision>) -> Reply<AgentRunDetail> {
-    app.run(move |app| proposals::decide(app, &user, id, &decision)).await.map(Json)
+    app.run_blocking(move |app| proposals::decide(app, &user, id, &decision)).await.map(Json)
 }
 
 async fn runners(State(app): State<App>, user: AuthUser) -> Reply<Vec<AgentRunner>> {
@@ -165,7 +165,7 @@ struct NewProposal {
 }
 
 async fn add_proposal(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(new): Json<NewProposal>) -> Reply<AgentProposal> {
-    app.run(move |app| {
+    app.run_blocking(move |app| {
         app.write(agent(), |tx| runs::held(tx, &user, id).map(|_| ()))?;
 
         proposals::submit(app, agent(), id, new.kind, &new.payload)

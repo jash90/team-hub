@@ -91,6 +91,16 @@ impl Db {
         Ok(result)
     }
 
+    /// Runs `work` in a transaction and takes everything back, also when it succeeded.
+    pub fn rehearse<T>(&self, work: impl FnOnce(&Transaction) -> ApiResult<T>) -> ApiResult<T> {
+        let mut writer = self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let transaction = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let result = work(&transaction)?;
+        transaction.rollback()?;
+
+        Ok(result)
+    }
+
     /// Applies the migrations of `namespace` that have not run yet, in order.
     pub fn migrate(&self, namespace: &str, migrations: &[&str]) -> ApiResult<()> {
         for (index, sql) in migrations.iter().enumerate() {
