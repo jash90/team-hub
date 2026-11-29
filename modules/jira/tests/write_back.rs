@@ -332,7 +332,7 @@ async fn a_description_with_what_markdown_cannot_hold_is_left_alone() {
     setup.fake.with(|upstream| {
         upstream.issue("WEB-7").description = Some(fake::Text::new(
             json!({ "type": "doc", "version": 1, "content": [
-                { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "id": "1", "type": "file", "collection": "" } }] },
+                { "type": "expand", "attrs": { "title": "More" }, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Inside" }] }] },
                 { "type": "paragraph", "content": [{ "type": "text", "text": "Text" }] },
             ] }),
             "",
@@ -342,7 +342,7 @@ async fn a_description_with_what_markdown_cannot_hold_is_left_alone() {
     assert_eq!(round(&setup.app, true).await, None);
     edit(&setup, "WEB-7", &IssuePatch { description: Some("Another text".to_string()), ..Default::default() });
     sent(&setup.app).await;
-    there(&setup, "WEB-7", |issue| assert_eq!(issue.description.as_ref().unwrap().adf["content"][0]["type"], "mediaSingle"));
+    there(&setup, "WEB-7", |issue| assert_eq!(issue.description.as_ref().unwrap().adf["content"][0]["type"], "expand"));
     assert_eq!(problems(&setup.app).len(), 1, "{:?}", problems(&setup.app));
 }
 
@@ -970,7 +970,7 @@ async fn a_comment_with_what_markdown_cannot_hold_is_left_alone() {
     upstream.issue("WEB-2").comments[1].body = fake::Text::new(
         json!({ "type": "doc", "version": 1, "content": [
             { "type": "paragraph", "content": [{ "type": "text", "text": "See" }] },
-            { "type": "mediaSingle", "content": [{ "type": "media", "attrs": { "type": "file", "id": "abc", "collection": "" } }] },
+            { "type": "expand", "attrs": { "title": "abc" }, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "in" }] }] },
         ] }),
         "See",
     );
@@ -995,7 +995,10 @@ async fn a_comment_with_what_markdown_cannot_hold_is_left_alone() {
     // Put back as it was, there is nothing to say of it.
     let before = list(&setup.app, "SELECT body_digest FROM jira_item WHERE kind = 'comment'");
     change(&setup, |tx| {
-        Ok(tx.execute("UPDATE comment SET body = 'See' || char(10) || char(10) || '\\[attachment: abc\\]' WHERE id = ?1", [comment])?)
+        Ok(tx.execute(
+            "UPDATE comment SET body = 'See' || char(10) || char(10) || '**abc**' || char(10) || char(10) || 'in' WHERE id = ?1",
+            [comment],
+        )?)
     });
     edit(&setup, "WEB-2", &titled("Touched"));
     sent(&setup.app).await;
@@ -1323,4 +1326,244 @@ async fn an_issue_that_does_not_come_through_whole_is_sent_once_it_does() {
         assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0, "{forbidden}");
         in_step(&setup).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_stay_in_a_text_edited_here() {
+    let picture = json!({ "type": "mediaSingle", "attrs": { "layout": "center" }, "content": [{ "type": "media", "attrs": { "type": "file", "id": "abc", "collection": "", "alt": "shot.png" } }] });
+    let said = || {
+        fake::Text::new(
+            json!({ "type": "doc", "version": 1, "content": [
+                { "type": "paragraph", "content": [{ "type": "text", "text": "See" }] },
+                picture,
+                { "type": "paragraph", "content": [{ "type": "text", "text": "The end.\n" }] },
+            ] }),
+            "See",
+        )
+    };
+    let mut upstream = small(true);
+
+    upstream.issue("WEB-2").comments[1].body = said();
+    upstream.issue("WEB-2").description = Some(said());
+
+    let setup = connected(upstream).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+
+    let comment = count(&setup.app, "SELECT id FROM comment WHERE body LIKE 'See%'");
+    let body = text(&setup.app, "SELECT body FROM comment WHERE body LIKE 'See%'").unwrap();
+    let user = setup.admin.user.clone();
+
+    assert!(body.ends_with("The end."), "{body:?}");
+    change(&setup, |tx| update_comment(tx, &user, comment, &body.replace("See", "Look")));
+    edit(&setup, "WEB-2", &IssuePatch { description: Some(body.replace("See", "Watch")), ..Default::default() });
+    sent(&setup.app).await;
+
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+    there(&setup, "WEB-2", |issue| {
+        for (text, word) in [(&issue.comments[1].body, "Look"), (issue.description.as_ref().unwrap(), "Watch")] {
+            assert_eq!(text.adf["content"][1], picture);
+            assert!(text.adf.to_string().contains(word), "{}", text.adf);
+        }
+    });
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_of_a_team_managed_project_takes_sprints() {
+    let mut upstream = small(true);
+
+    upstream.team_managed = true;
+
+    let setup = connected(upstream).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+
+    let access = access(&setup.app);
+
+    change(&setup, |tx| create_sprint(tx, &access, &SprintInput { name: Some("Made here".into()), ..Default::default() }));
+    sent(&setup.app).await;
+
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+    assert!(setup.fake.with(|upstream| upstream.projects[0].sprints.iter().any(|sprint| sprint.name == "Made here")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_jira_accepts_and_does_not_make_is_told_of() {
+    let setup = connected(small(true)).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+    setup.fake.with(|upstream| upstream.deaf_to = Some("duedate".to_string()));
+
+    edit(&setup, "WEB-2", &IssuePatch { due_date: Some(Some("2031-01-02".to_string())), ..Default::default() });
+    sent(&setup.app).await;
+
+    assert!(writes(&setup).iter().any(|write| write.contains("WEB-2")));
+    assert_eq!(problems(&setup.app), vec!["due: Jira accepted the change and did not make it".to_string()]);
+
+    // It is not sent over and over.
+    sent(&setup.app).await;
+
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(text(&setup.app, "SELECT due_date FROM issue WHERE key = 'WEB-2'").as_deref(), Some("2031-01-02"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn comments_and_work_edited_or_deleted_in_jira_are_here_too() {
+    let setup = on().await;
+    let app = &setup.app;
+    let id = id_of(app, "WEB-7");
+    let bodies = || list(app, &format!("SELECT body FROM comment WHERE issue_id = {id} ORDER BY id"));
+    let minutes = || list(app, &format!("SELECT CAST(minutes AS TEXT) FROM worklog WHERE issue_id = {id} ORDER BY id"));
+    let touch = |upstream: &mut fake::Upstream, at: &str| upstream.issue("WEB-7").updated = at.to_string();
+
+    for text in ["Stays", "Goes", "Edited here"] {
+        change(&setup, |tx| add_comment(tx, id, text));
+    }
+
+    for minutes in [45, 30] {
+        change(&setup, |tx| add_worklog(tx, id, minutes, Some("2024-04-02T10:00:00.000Z"), "Reading"));
+    }
+
+    sent(app).await;
+    in_step(&setup).await;
+
+    let third = count(app, "SELECT id FROM comment WHERE body = 'Edited here'");
+
+    setup.fake.with(|upstream| {
+        touch(upstream, "2031-01-01T10:00:00.000+0100");
+
+        let issue = upstream.issue("WEB-7");
+
+        issue.comments.drain(1..);
+        issue.worklogs.remove(1);
+        issue.worklogs[0].seconds = 3600;
+    });
+    app.write(setup.admin.user.actor(), |tx| update_comment(tx, &setup.admin.user, third, "Edited anew")).unwrap();
+    round(app, true).await;
+    round(app, true).await;
+
+    assert_eq!(bodies(), vec!["Stays", "Edited anew"]);
+    assert_eq!(minutes(), vec!["60"]);
+    there(&setup, "WEB-7", |issue| assert_eq!((issue.comments.len(), issue.worklogs.len()), (1, 1)));
+    // What was edited here of a comment that is gone there is told of.
+    assert_eq!(problems(app).len(), 1, "{:?}", problems(app));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_only_a_search_lacks_is_not_deleted_here() {
+    let setup = on().await;
+    let app = &setup.app;
+    let id = id_of(app, "WEB-7");
+    let here = || {
+        (
+            count(app, &format!("SELECT count(*) FROM comment WHERE issue_id = {id}")),
+            count(app, &format!("SELECT count(*) FROM worklog WHERE issue_id = {id}")),
+        )
+    };
+    let touch = |minute: i64| setup.fake.with(|upstream| upstream.issue("WEB-7").updated = format!("2031-01-01T10:{minute:02}:00.000+0100"));
+
+    change(&setup, |tx| add_comment(tx, id, "Just added"));
+    change(&setup, |tx| add_worklog(tx, id, 45, Some("2024-04-02T10:00:00.000Z"), "Reading"));
+    sent(app).await;
+
+    setup.fake.with(|upstream| upstream.search_lags = true);
+    touch(1);
+    round(app, true).await;
+    assert_eq!(here(), (1, 1));
+
+    // Nor is it, when the issue itself says it is there, read over and over.
+    setup.fake.with(|upstream| upstream.search_lags = false);
+    in_step(&setup).await;
+
+    // Deleted there, and nothing changed here that would be a reason to read the issue.
+    setup.fake.with(|upstream| {
+        upstream.issue("WEB-7").comments.clear();
+        upstream.issue("WEB-7").worklogs.clear();
+    });
+    touch(2);
+    round(app, true).await;
+    round(app, false).await;
+    assert_eq!(here(), (0, 0));
+    assert_eq!(problems(app), Vec::<String>::new());
+    in_step(&setup).await;
+}
+
+fn order(app: &App) -> Vec<String> {
+    list(app, "SELECT i.key FROM issue i JOIN status s ON s.id = i.status_id WHERE s.category != 'done' ORDER BY i.rank")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_order_of_jira_comes_here() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    round(app, true).await;
+
+    let first = order(app);
+    let done = || list(app, "SELECT i.key || i.rank FROM issue i JOIN status s ON s.id = i.status_id WHERE s.category = 'done' ORDER BY i.key");
+    let kept = done();
+    let mut reversed = first.clone();
+
+    reversed.reverse();
+    setup.fake.with(|upstream| upstream.order = reversed.clone());
+    round(app, true).await;
+    assert_eq!(order(app), reversed);
+    assert_eq!(done(), kept);
+    in_step(&setup).await;
+
+    // Moved here: the search answering with the order of before does not take it back.
+    let request = MoveRequest { before_key: Some(reversed[0].clone()), ..Default::default() };
+    let last = reversed.last().unwrap().clone();
+
+    change(&setup, |tx| move_issue(tx, id_of(app, &last), &request));
+
+    let moved = order(app);
+
+    assert_eq!(moved[0], last);
+    sent(app).await;
+
+    let sent_order = setup.fake.with(|upstream| std::mem::replace(&mut upstream.order, reversed.clone()));
+
+    round(app, true).await;
+    assert_eq!(order(app), moved);
+    setup.fake.with(|upstream| upstream.order = sent_order);
+    round(app, true).await;
+    assert_eq!(order(app), moved);
+    in_step(&setup).await;
+
+    // Moved here, and not sent yet: Jira's order waits.
+    change(&setup, |tx| move_issue(tx, id_of(app, &reversed[1]), &MoveRequest { before_key: Some(last.clone()), ..Default::default() }));
+
+    let mine = order(app);
+
+    setup.fake.with(|upstream| upstream.order = first.clone());
+    push::pull(app, 1, "WEB").unwrap();
+    assert_eq!(order(app), mine);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_sprint_completed_in_jira_leaves_undone_is_out_of_it_here() {
+    let setup = on().await;
+    let app = &setup.app;
+    let left = || {
+        list(app, "SELECT i.key FROM issue i JOIN sprint p ON p.id = i.sprint_id JOIN status s ON s.id = i.status_id WHERE p.name = 'Sprint 2' AND s.category != 'done'")
+    };
+
+    assert!(!left().is_empty());
+
+    // Jira says so of the sprint, and of none of its issues.
+    setup.fake.with(|upstream| {
+        let sprint = upstream.projects[0].sprints.iter_mut().find(|sprint| sprint.name == "Sprint 2").unwrap();
+
+        sprint.state = "closed".to_string();
+        sprint.complete = Some("2031-01-01T10:00:00.000+0100".to_string());
+    });
+    round(app, true).await;
+
+    assert_eq!(left(), Vec::<String>::new());
+    in_step(&setup).await;
 }

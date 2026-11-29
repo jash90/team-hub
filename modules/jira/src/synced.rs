@@ -141,7 +141,12 @@ pub struct Merged {
     pub ahead: Vec<String>,
     /// Fields changed here and in Jira, to different values.
     pub conflicts: Vec<String>,
+    /// Fields just sent that Jira has as they were before.
+    pub ignored: Vec<String>,
 }
+
+/// Fields of one value each, which Jira either takes as it is sent or does not take.
+const TAKEN_AS_SENT: [&str; 7] = ["type", "priority", "assignee", "parent", "points", "due", "estimate"];
 
 /// Puts together the issue as it is here and as Jira has it. `agreed` are values that were just
 /// sent to Jira: what it has of those fields now is what became of them. With `unknown` nothing
@@ -151,7 +156,16 @@ pub fn merge(base: &Synced, local: &Snapshot, remote: &Snapshot, agreed: &HashMa
 
     for (field, theirs) in remote {
         let ours = local.get(field).unwrap_or(&Value::Null);
-        let sent = agreed.get(field);
+        let ignored = TAKEN_AS_SENT.contains(&field.as_str())
+            && agreed.get(field).is_some_and(|sent| !equal(field, sent, theirs))
+            && base.remote.get(field) == Some(theirs)
+            && base.local.contains_key(field);
+
+        if ignored {
+            merged.ignored.push(field.clone());
+        }
+
+        let sent = agreed.get(field).filter(|_| !ignored);
         let base_local = sent.or_else(|| base.local.get(field)).cloned().unwrap_or_else(|| if unknown { Value::Null } else { theirs.clone() });
         let base_remote = match sent {
             Some(_) => theirs.clone(),
@@ -265,6 +279,17 @@ mod tests {
         let merged = one(("ours", "theirs"), "ours", "theirs");
 
         assert_eq!((merged.state["summary"].clone(), merged.ahead.len(), merged.conflicts.len()), (json!("ours"), 0, 0));
+    }
+
+    #[test]
+    fn what_jira_did_not_make_stays_to_be_sent() {
+        let synced = Synced { local: state(&[("parent", json!(4))]), remote: state(&[("parent", json!(4))]) };
+        let sent = HashMap::from([("parent".to_string(), Value::Null)]);
+        let after = |theirs: Value| merge(&synced, &state(&[("parent", Value::Null)]), &state(&[("parent", theirs)]), &sent, false);
+
+        assert_eq!((after(json!(4)).ignored, after(json!(4)).ahead), (vec!["parent".to_string()], vec!["parent".to_string()]));
+        assert_eq!((after(Value::Null).ignored, after(Value::Null).ahead), (vec![], vec![]));
+        assert_eq!(after(json!(5)).ignored, Vec::<String>::new());
     }
 
     #[test]

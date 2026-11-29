@@ -3511,3 +3511,22 @@ async fn an_edit_made_while_another_project_was_imported_is_kept() {
         assert_eq!(bodies(&app, "WEB-2")[0], kept, "{project}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_status_of_the_history_is_known_by_its_id() {
+    let mut upstream = small(true);
+
+    // Jira translates the names of statuses, and not those in the changelog.
+    for entry in &mut upstream.issue("WEB-2").history {
+        for item in entry.items.iter_mut().filter(|item| item.0 == "status") {
+            item.2 = item.2.as_ref().map(|name| format!("{name} in English"));
+            item.4 = item.4.as_ref().map(|name| format!("{name} in English"));
+        }
+    }
+
+    let Setup { app, admin, .. } = connected(upstream).await;
+    let job = again(&admin, json!({})).await;
+
+    assert_eq!(count(&app, "SELECT count(*) FROM status WHERE name LIKE '%in English'"), 0, "{job}");
+    assert!(steps(&app, "WEB-2").iter().any(|(step, _)| step == "Open>In Progress"), "{:?}", steps(&app, "WEB-2"));
+}

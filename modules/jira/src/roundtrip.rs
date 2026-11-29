@@ -9,7 +9,69 @@ use crate::md::link_target;
 use crate::to_adf::markdown_to_adf;
 
 pub fn survives_markdown(document: &Value) -> bool {
-    blocks(&document["content"]) == blocks(&markdown_to_adf(&adf_to_markdown(document), &|_| None)["content"])
+    written_over(document, markdown_to_adf(&adf_to_markdown(document), &|_| None))
+        .is_some_and(|back| blocks(&document["content"]) == blocks(&back["content"]))
+}
+
+/// `document`, which is to stand in place of `original`, with the pictures and files of that one
+/// put back where the text here names them. One no longer named is gone. None where it cannot be
+/// told which one is meant.
+pub fn written_over(original: &Value, mut document: Value) -> Option<Value> {
+    let mut held: Vec<(Vec<Value>, Vec<Value>)> = Vec::new();
+
+    for node in pictures(original) {
+        let named = blocks(&markdown_to_adf(&adf_to_markdown(&json!({ "type": "doc", "version": 1, "content": [node] })), &|_| None)["content"]);
+
+        if named.is_empty() {
+            continue;
+        }
+
+        match held.iter_mut().find(|(known, _)| *known == named) {
+            Some((_, nodes)) => nodes.push(node.clone()),
+            None => held.push((named, vec![node.clone()])),
+        }
+    }
+
+    for (named, nodes) in held {
+        let places = count_of(&document, &named);
+
+        // Fewer than there were, or more: which one of several is not said.
+        if nodes.len() > 1 && places != 0 && places != nodes.len() && nodes.iter().any(|node| *node != nodes[0]) {
+            return None;
+        }
+
+        let mut next = nodes.iter().cycle();
+
+        put_back(&mut document, &named, &mut || next.next().cloned().unwrap_or_default());
+    }
+
+    Some(document)
+}
+
+fn pictures(node: &Value) -> Vec<&Value> {
+    if matches!(kind(node), "mediaSingle" | "mediaGroup") {
+        return vec![node];
+    }
+
+    node["content"].as_array().into_iter().flatten().flat_map(pictures).collect()
+}
+
+fn names(node: &Value, named: &[Value]) -> bool {
+    kind(node) == "paragraph" && block(node).is_some_and(|said| *named == [said])
+}
+
+fn count_of(node: &Value, named: &[Value]) -> usize {
+    node["content"].as_array().into_iter().flatten().map(|child| if names(child, named) { 1 } else { count_of(child, named) }).sum()
+}
+
+fn put_back(node: &mut Value, named: &[Value], next: &mut dyn FnMut() -> Value) {
+    for child in node["content"].as_array_mut().into_iter().flatten() {
+        if names(child, named) {
+            *child = next();
+        } else if child.get("content").is_some() {
+            put_back(child, named, next);
+        }
+    }
 }
 
 fn kind(node: &Value) -> &str {
@@ -79,7 +141,7 @@ fn inline(nodes: &[&Value]) -> Vec<Value> {
         };
         let marks = marks(node);
 
-        for character in text.chars() {
+        for character in text.chars().map(|character| if character == '\u{a0}' { ' ' } else { character }) {
             let under = if character.is_whitespace() && !marks.iter().any(|mark| mark == "code") { Vec::new() } else { marks.clone() };
 
             match runs.last_mut() {
@@ -111,6 +173,13 @@ fn inline(nodes: &[&Value]) -> Vec<Value> {
 
     if let Some((last, _)) = runs.last_mut().filter(|(_, marks)| marks.is_empty()) {
         *last = last.trim_end().to_string();
+    }
+
+    // Nor does a space a line ends with.
+    for (text, _) in runs.iter_mut().filter(|(_, marks)| marks.is_empty()) {
+        while text.contains(" \n") {
+            *text = text.replace(" \n", "\n");
+        }
     }
 
     runs.into_iter().filter(|(text, _)| !text.is_empty()).map(|(text, marks)| json!([text, marks])).collect()
@@ -293,7 +362,6 @@ mod tests {
         assert!(survives(vec![table(vec![paragraph("a")])]));
 
         for lost in [
-            node("mediaSingle", vec![json!({ "type": "media", "attrs": { "id": "abc", "type": "file", "collection": "" } })]),
             json!({ "type": "extension", "attrs": { "extensionKey": "toc" } }),
             json!({ "type": "expand", "attrs": { "title": "More" }, "content": [paragraph("Inside")] }),
             node("layoutSection", vec![node("layoutColumn", vec![paragraph("Left")])]),
@@ -313,5 +381,67 @@ mod tests {
         ] {
             assert!(!survives(vec![paragraph("Before"), lost.clone()]), "{lost}");
         }
+    }
+
+    fn picture(id: &str, name: &str) -> Value {
+        json!({ "type": "mediaSingle", "attrs": { "layout": "align-start" }, "content": [
+            { "type": "media", "attrs": { "id": id, "type": "file", "collection": "", "alt": name, "width": 10, "height": 20 } }
+        ] })
+    }
+
+    fn document(content: Vec<Value>) -> Value {
+        json!({ "type": "doc", "version": 1, "content": content })
+    }
+
+    fn edited(original: &Value, edit: impl Fn(String) -> String) -> Option<Value> {
+        written_over(original, markdown_to_adf(&edit(adf_to_markdown(original)), &|_| None))
+    }
+
+    #[test]
+    fn lines_broken_anywhere_in_a_paragraph_survive() {
+        assert!(survives(vec![paragraph("The end.\n")]));
+        assert!(survives(vec![paragraph("\nThe start\n\nand the end\n\n")]));
+        assert!(survives(vec![node("paragraph", vec![marked("Bold\n", &["strong"]), text("\n "), json!({ "type": "hardBreak" })])]));
+        assert!(survives(vec![node(
+            "paragraph",
+            vec![marked("Bold", &["strong"]), json!({ "type": "hardBreak", "marks": [{ "type": "strong" }] }), text("plain")]
+        )]));
+        assert!(survives(vec![paragraph("\n"), paragraph("List: \n  - one\n    - two\n1. three")]));
+        assert!(!adf_to_markdown(&document(vec![paragraph("The end.\n")])).contains('\\'));
+    }
+
+    #[test]
+    fn pictures_stay_where_the_text_names_them() {
+        let original = document(vec![
+            paragraph("Before"),
+            picture("1", "a_shot [1].png"),
+            node("bulletList", vec![node("listItem", vec![paragraph("In a list"), picture("2", "b.png")])]),
+            node("blockquote", vec![picture("3", "c.png")]),
+            node("mediaGroup", vec![json!({ "type": "media", "attrs": { "id": "4", "type": "file", "collection": "" } })]),
+        ]);
+
+        assert!(survives_markdown(&original));
+
+        let changed = edited(&original, |text| text.replace("Before", "After")).unwrap();
+
+        assert_eq!(pictures(&changed), pictures(&original));
+        assert!(changed.to_string().contains("After"));
+
+        // One that is taken out of the text is taken out.
+        let fewer = edited(&original, |text| text.replace("\\[attachment: b.png\\]", "")).unwrap();
+
+        assert_eq!(pictures(&fewer).len(), 3);
+        assert!(!fewer.to_string().contains("b.png"));
+    }
+
+    #[test]
+    fn of_pictures_that_share_a_name_all_stay_or_none() {
+        let original = document(vec![picture("1", "image.png"), paragraph("Between"), picture("2", "image.png")]);
+        let named = "\\[attachment: image.png\\]";
+
+        assert!(survives_markdown(&original));
+        assert_eq!(pictures(&edited(&original, |text| text.replace("Between", "Among")).unwrap()), pictures(&original));
+        assert!(pictures(&edited(&original, |_| "Nothing".into()).unwrap()).is_empty());
+        assert_eq!(edited(&original, |text| text.replacen(named, "", 1)), None);
     }
 }

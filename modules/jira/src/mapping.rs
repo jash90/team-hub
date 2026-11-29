@@ -62,12 +62,16 @@ pub fn fetch(client: &Client, key: &str) -> ApiResult<Structure> {
     let mut statuses = client.statuses(key)?;
     let boards = client.boards(key);
     let agile = boards.is_ok();
-    let boards = boards.unwrap_or_default();
+    let mut boards = boards.unwrap_or_default();
     let mut sprints: Vec<RemoteSprint> = Vec::new();
 
-    for board in &boards {
+    for board in &mut boards {
         // A kanban board answers that it has no sprints; that is not a failure of the import.
-        for sprint in client.sprints(&board.id).unwrap_or_default() {
+        let Ok(found) = client.sprints(&board.id) else { continue };
+
+        board.scrum |= board.simple;
+
+        for sprint in found {
             if !sprints.iter().any(|known| known.id == sprint.id) {
                 sprints.push(sprint);
             }

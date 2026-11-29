@@ -302,6 +302,7 @@ export const exact: Record<string, string> = {
   'Jira sent the issue without a creation date': 'Jira przysłała zadanie bez daty utworzenia',
   'The description in Jira holds pictures, macros or formatting that would be lost; change the text in Jira':
     'Opis w Jirze zawiera obrazy, makra lub formatowanie, które by przepadły; zmień tekst w Jirze',
+  'Jira accepted the change and did not make it': 'Jira przyjęła zmianę, ale jej nie wykonała',
   'The comment in Jira holds pictures, macros or formatting that would be lost; change the text in Jira':
     'Komentarz w Jirze zawiera obrazy, makra lub formatowanie, które by przepadły; zmień tekst w Jirze',
   'Jira has no priority that stands for this one': 'Jira nie ma priorytetu odpowiadającego temu',

@@ -14,8 +14,9 @@ use crate::client::{file_name, load_settings, Client, AMBIGUOUS};
 use crate::import::{self, body_digest, complete, link_kind, read, stored, Importer, Options, Request, LABEL};
 use crate::jobs::NO_JOB;
 use crate::mapping::{self, clean_name, fold, Structure};
+use crate::order;
 use crate::remote::{file_fingerprint, fingerprint, work_fingerprint, Body, Fields, RemoteIssue};
-use crate::roundtrip::survives_markdown;
+use crate::roundtrip::{survives_markdown, written_over};
 use crate::structure::{self, about_this, Kind};
 use crate::synced::{self, ahead, snapshot, split_files, Snapshot, Synced};
 use crate::to_adf::markdown_to_adf;
@@ -151,6 +152,19 @@ pub fn document(connection: &Connection, text: &str) -> ApiResult<Value> {
     Ok(markdown_to_adf(text, &|handle| people.get(handle).cloned()))
 }
 
+/// Whether what Jira has can be written here and sent back.
+fn keeps(body: &Body) -> bool {
+    !matches!(body, Body::Adf(document) if !survives_markdown(document))
+}
+
+/// `document` as it goes to Jira in place of `body`.
+fn over(body: &Body, document: Value) -> Option<Value> {
+    match body {
+        Body::Adf(original) => written_over(original, document),
+        _ => Some(document),
+    }
+}
+
 /// How a field gets to Jira.
 enum Way {
     /// A part of the edit of the issue: under `fields` or under `update`.
@@ -188,16 +202,20 @@ impl Session {
         Ok(match field {
             "summary" => Way::Field(field.to_string(), json!(text)),
             "description" => {
-                if matches!(&theirs.description, Body::Adf(document) if !survives_markdown(document)) {
-                    return Ok(Way::Refused(
-                        "The description in Jira holds pictures, macros or formatting that would be lost; change the text in Jira".to_string(),
-                    ));
-                }
-
                 let full = text.unwrap_or_default();
                 let text = split_files(&full).0;
+                let written = if text.trim().is_empty() {
+                    Some(Value::Null)
+                } else {
+                    over(&theirs.description, app.read(|connection| document(connection, text))?)
+                };
 
-                Way::Field(field.to_string(), if text.trim().is_empty() { Value::Null } else { app.read(|connection| document(connection, text))? })
+                match written {
+                    Some(written) if keeps(&theirs.description) => Way::Field(field.to_string(), written),
+                    _ => Way::Refused(
+                        "The description in Jira holds pictures, macros or formatting that would be lost; change the text in Jira".to_string(),
+                    ),
+                }
             }
             "priority" => match self.mapping.priorities.iter().find(|entry| Some(entry.priority) == id) {
                 Some(entry) => Way::Field(field.to_string(), json!({ "name": entry.jira_name })),
@@ -223,7 +241,8 @@ impl Session {
                 },
             },
             "parent" => match id {
-                None => Way::Operations(field.to_string(), vec![json!({ "set": { "none": true } })]),
+                // Jira answers `update: parent: set: none` with success, and does nothing.
+                None => Way::Field(field.to_string(), Value::Null),
                 Some(parent_id) => {
                     let key: Option<String> = app.read(|connection| remote_key(connection, parent_id))?;
 
@@ -513,7 +532,11 @@ impl Session {
                 continue;
             };
 
-            if matches!(&known.body, Body::Adf(document) if !survives_markdown(document)) {
+            // What its author wrote in Jira needs no line saying who did.
+            let from_here = known.author.as_ref().map(|author| &author.account) == self.client.account.as_ref();
+            let body = body_of(comment.author_id, &comment.author, &comment.text, !from_here)?;
+
+            let Some(body) = over(&known.body, body).filter(|_| keeps(&known.body)) else {
                 app.write(Actor::system(LABEL), |tx| {
                     note_problem(
                         tx,
@@ -525,11 +548,7 @@ impl Session {
                 })?;
 
                 continue;
-            }
-
-            // What its author wrote in Jira needs no line saying who did.
-            let from_here = known.author.as_ref().map(|author| &author.account) == self.client.account.as_ref();
-            let body = body_of(comment.author_id, &comment.author, &comment.text, !from_here)?;
+            };
 
             match self.client.edit_comment(&issue.key, &remote_id, &body) {
                 Ok(answer) => {
@@ -568,8 +587,9 @@ impl Session {
 
             let sent_as = work_fingerprint(worklog.minutes * 60, &worklog.started, body.get("comment"));
 
-            sent |=
-                self.send_once(app, issue.id, "worklog", worklog.id, &sent_as, None, || Ok((self.client.add_worklog(&issue.key, &body)?.id, None)))?;
+            sent |= self.send_once(app, issue.id, "worklog", worklog.id, &sent_as, Some(sent_as.clone()), || {
+                Ok((self.client.add_worklog(&issue.key, &body)?.id, None))
+            })?;
         }
 
         Ok(sent)
@@ -1218,7 +1238,17 @@ fn send(app: &App, session: &mut Session, waiting: &[(Id, i64, bool)], structura
 
 /// Brings what changed in Jira since the last import.
 pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
-    import::run_unattended(app, &request(app, project_id, remote_key)?)
+    import::run_unattended(app, &request(app, project_id, remote_key)?)?;
+
+    let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+
+    client.detect()?;
+
+    // A Jira without ranks has no order to bring.
+    match order::pull(app, &client, project_id, remote_key) {
+        Err(error) if about_this(error.code) => Ok(()),
+        outcome => outcome,
+    }
 }
 
 /// One round for every project whose changes go to Jira: what changed here goes there and, with

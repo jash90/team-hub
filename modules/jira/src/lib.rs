@@ -10,6 +10,7 @@ mod import;
 mod jobs;
 mod mapping;
 mod md;
+mod order;
 pub mod push;
 mod remote;
 pub mod roundtrip;
@@ -54,6 +55,8 @@ const WRITE_BACK: &str = r#"
 ALTER TABLE jira_project ADD COLUMN write_back INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE jira_project ADD COLUMN write_back_by INTEGER REFERENCES user (id) ON DELETE SET NULL;
 ALTER TABLE jira_project ADD COLUMN write_back_error TEXT;
+-- The order Jira last had its open issues in: their keys.
+ALTER TABLE jira_project ADD COLUMN remote_order TEXT;
 
 -- The state of the issue both sides last agreed on (synced.rs).
 ALTER TABLE jira_issue ADD COLUMN synced TEXT;

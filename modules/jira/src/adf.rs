@@ -34,6 +34,10 @@ fn attr<'a>(node: &'a Value, name: &str) -> &'a str {
     node["attrs"][name].as_str().unwrap_or("")
 }
 
+fn attr_text(node: &Value) -> &str {
+    node["text"].as_str().unwrap_or("")
+}
+
 fn is_inline(node: &Value) -> bool {
     matches!(
         kind(node),
@@ -87,11 +91,58 @@ fn blocks(nodes: &[Value], depth: usize) -> String {
     md::join_blocks(parts)
 }
 
-fn paragraph(nodes: &[&Value]) -> String {
-    let mut text = String::new();
-    inline(nodes, 0, &mut text);
+fn lines_of(node: &Value) -> Vec<Value> {
+    if kind(node) != "text" || has_code(node) || !attr_text(node).contains('\n') {
+        return vec![node.clone()];
+    }
 
-    text.lines().map(md::guard_line).collect::<Vec<_>>().join("\n").trim().to_string()
+    let mut lines = Vec::new();
+
+    for (index, line) in attr_text(node).split('\n').enumerate() {
+        if index > 0 {
+            lines.push(serde_json::json!({ "type": "hardBreak" }));
+        }
+
+        if !line.is_empty() {
+            let mut text = node.clone();
+
+            text["text"] = line.into();
+            lines.push(text);
+        }
+    }
+
+    lines
+}
+
+fn paragraph(nodes: &[&Value]) -> String {
+    // A line broken inside a text is one broken beside it.
+    let nodes: Vec<Value> = nodes.iter().flat_map(|node| lines_of(node)).collect();
+    let nodes: Vec<&Value> = nodes.iter().collect();
+    // At an end of a paragraph it shows nowhere; Markdown would read the backslash as one.
+    let blank = |node: &&Value| kind(node) == "hardBreak" || (kind(node) == "text" && !has_code(node) && attr_text(node).trim().is_empty());
+    let first = nodes.iter().position(|node| !blank(node)).unwrap_or(nodes.len());
+    let last = nodes.iter().rposition(|node| !blank(node)).map_or(first, |last| last + 1);
+    let mut text = String::new();
+
+    inline(&nodes[first..last], 0, &mut text);
+
+    text.trim()
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let said = line.trim_start_matches(' ');
+
+            // Spaces a line starts with are dropped by Markdown, and indent it in Jira.
+            if index == 0 || said.is_empty() {
+                md::guard_line(line)
+            } else {
+                format!("{}{}", "\u{a0}".repeat(line.len() - said.len()), md::guard_line(said))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_matches([' ', '\n'])
+        .to_string()
 }
 
 fn inline_of(node: &Value) -> String {
@@ -343,6 +394,11 @@ fn media(node: &Value) -> String {
 
 /// What a node's mark of this kind says: the address for a link, empty for the others.
 fn mark<'a>(node: &'a Value, wanted: &str) -> Option<&'a str> {
+    // A broken line looks the same under any.
+    if kind(node) == "hardBreak" {
+        return None;
+    }
+
     node["marks"].as_array()?.iter().find(|mark| mark["type"] == wanted).map(|mark| {
         if wanted == "link" {
             mark["attrs"]["href"].as_str().unwrap_or("")

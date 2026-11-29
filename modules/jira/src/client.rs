@@ -213,6 +213,8 @@ pub struct RemoteBoard {
     pub id: String,
     pub name: String,
     pub scrum: bool,
+    /// Of a team-managed project: what it is shows in whether it has sprints.
+    pub simple: bool,
 }
 
 /// Where a search continues: a token on Cloud, an offset on Server.
@@ -603,7 +605,12 @@ impl Client {
 
         self.paged("/rest/agile/1.0/board", &[("projectKeyOrId", key.to_string())], "values", |board| {
             if let Some(id) = text_of(&board["id"]) {
-                boards.push(RemoteBoard { id, name: board["name"].as_str().unwrap_or("").to_string(), scrum: board["type"] == "scrum" });
+                boards.push(RemoteBoard {
+                    id,
+                    name: board["name"].as_str().unwrap_or("").to_string(),
+                    scrum: board["type"] == "scrum",
+                    simple: board["type"] == "simple",
+                });
             }
         })?;
 
@@ -844,6 +851,31 @@ impl Client {
         let body = json!({ "issues": [key] });
 
         self.change("POST", "/rest/agile/1.0/backlog/issue", Payload::Json(&body), false).map(|_| ())
+    }
+
+    /// The keys of a project's open issues, in Jira's order. Cloud only.
+    pub fn order(&self, project: &str) -> ApiResult<Vec<String>> {
+        let mut keys = Vec::new();
+        let mut token: Option<String> = None;
+
+        loop {
+            let mut query = vec![
+                ("jql", format!("project = \"{project}\" AND statusCategory != Done ORDER BY Rank ASC")),
+                ("maxResults", "1000".to_string()),
+                ("fields", "key".to_string()),
+            ];
+
+            query.extend(token.take().map(|token| ("nextPageToken", token)));
+
+            let answer = self.get("/rest/api/3/search/jql", &query)?;
+
+            keys.extend(items(&answer["issues"]).iter().filter_map(|issue| issue["key"].as_str().map(String::from)));
+            token = answer["nextPageToken"].as_str().map(String::from);
+
+            if token.is_none() {
+                return Ok(keys);
+            }
+        }
     }
 
     /// Puts an issue right before or right after another in Jira's order.

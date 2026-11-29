@@ -740,6 +740,8 @@ pub(crate) struct Importer {
     /// Jira's name (folded) to the name and meaning here.
     type_names: HashMap<String, (String, TypeLevel)>,
     status_names: HashMap<String, (String, StatusCategory)>,
+    /// The statuses' names by their ids: the changelog has them untranslated, or as they were.
+    status_ids: HashMap<String, String>,
     priorities: HashMap<String, i64>,
     user_choices: HashMap<String, Id>,
     sprint_info: HashMap<String, RemoteSprint>,
@@ -842,6 +844,12 @@ impl Importer {
             fields,
             type_names: mapping.types.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.level))).collect(),
             status_names: mapping.statuses.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.category))).collect(),
+            status_ids: structure
+                .statuses
+                .iter()
+                .filter(|status| !status.id.is_empty())
+                .map(|status| (status.id.clone(), status.name.clone()))
+                .collect(),
             priorities: mapping.priorities.iter().map(|entry| (fold(&entry.jira_name), entry.priority.clamp(1, 5))).collect(),
             user_choices: mapping.users.iter().filter_map(|entry| Some((entry.account.clone(), entry.user_id?))).collect(),
             sprint_info: structure.sprints.iter().map(|sprint| (sprint.id.clone(), sprint.clone())).collect(),
@@ -1682,6 +1690,23 @@ impl Importer {
                 )?;
                 name = plan.jira.name.clone();
 
+                // Jira moves what was not done out of a completed sprint, and says so on none
+                // of the issues: they are read once more.
+                if self.merging && plan.state == "closed" && plan.local.state != "closed" {
+                    let left: Vec<Id> = query_all(
+                        tx,
+                        "SELECT i.id FROM issue i JOIN jira_issue j ON j.issue_id = i.id JOIN status s ON s.id = i.status_id
+                         WHERE i.sprint_id = ?1 AND s.category != 'done'",
+                        [plan.id],
+                        |row| row.get(0),
+                    )?;
+
+                    for id in left {
+                        tx.execute("UPDATE jira_issue SET remote_updated = NULL WHERE issue_id = ?1", [id])?;
+                        write_back::mark(tx, id, false)?;
+                    }
+                }
+
                 // A sprint that ran here is planned only when Jira has it planned and won, or
                 // because another sprint runs here; either way the report says it.
                 if plan.local.state == "active" && plan.state == "future" {
@@ -1961,7 +1986,9 @@ impl Importer {
 
                 if field == "status" {
                     let (Some(from), Some(to)) = (&item.from_text, &item.to_text) else { continue };
-                    let (old, new) = (self.status(tx, from)?, self.status(tx, to)?);
+                    let named = |id: &Option<String>, text: &String| id.as_ref().and_then(|id| self.status_ids.get(id)).unwrap_or(text).clone();
+                    let (from, to) = (named(&item.from, from), named(&item.to, to));
+                    let (old, new) = (self.status(tx, &from)?, self.status(tx, &to)?);
 
                     if moves.is_empty() {
                         initially_done = old.category == StatusCategory::Done;
@@ -2400,6 +2427,10 @@ impl Importer {
             ahead = !merged.ahead.is_empty() || !merged.conflicts.is_empty();
             synced = merged.synced;
 
+            for field in &merged.ignored {
+                write_back::note_problem(tx, self.project_id, Some(id), field, "Jira accepted the change and did not make it")?;
+            }
+
             // One that is just being sent is marked already.
             if !merged.ahead.is_empty() && !self.always {
                 write_back::mark(tx, id, false)?;
@@ -2414,7 +2445,9 @@ impl Importer {
         let touched_comments = self.write_comments(tx, issue, converted, id)?;
         self.write_worklogs(tx, issue, converted, id)?;
 
-        if touched_comments {
+        let (dropped, in_doubt) = if self.merging { self.drop_items(tx, issue, id)? } else { (false, false) };
+
+        if touched_comments || dropped {
             reindex_issue(tx, id)?;
         }
 
@@ -2439,7 +2472,7 @@ impl Importer {
         // Until its parent is in, or all of it came through, the issue counts as not imported,
         // so that a run that stops half-way, or Jira, gets another go at it.
         let whole = issue.missing.is_none();
-        let version = (whole && !waits_for_parent).then(|| kept_version(self.has_history, &issue.updated));
+        let version = (whole && !waits_for_parent && !in_doubt).then(|| kept_version(self.has_history, &issue.updated));
 
         tx.execute(
             "INSERT INTO jira_issue (issue_id, remote_id, remote_key, self_url, browse_url, imported_at, remote_updated, fingerprint, last_history, history_through)
@@ -2468,6 +2501,10 @@ impl Importer {
 
         if !whole && !self.incomplete.contains(&id) {
             self.incomplete.push(id);
+        }
+
+        if in_doubt {
+            write_back::mark(tx, id, false)?;
         }
 
         if waits_for_parent {
@@ -2687,14 +2724,89 @@ impl Importer {
                 let local_id = import_worklog(tx, id, user_id, ((worklog.seconds + 30) / 60).max(1), &worklog.started, note)?;
 
                 tx.execute(
-                    "INSERT INTO jira_item (issue_id, kind, remote_id, local_id) VALUES (?1, 'worklog', ?2, ?3)",
-                    (id, &worklog.id, local_id),
+                    "INSERT INTO jira_item (issue_id, kind, remote_id, local_id, body_digest) VALUES (?1, 'worklog', ?2, ?3, ?4)",
+                    (id, &worklog.id, local_id, &sent_as),
                 )?;
                 self.report.worklogs += 1;
+                continue;
+            }
+
+            // Edited in Jira since: a work log cannot be edited here.
+            if let Some(local_id) = before.filter(|local_id| self.merging && *local_id > 0) {
+                let digest: Option<String> = tx.query_row(
+                    "SELECT body_digest FROM jira_item WHERE issue_id = ?1 AND kind = 'worklog' AND remote_id = ?2",
+                    (id, &worklog.id),
+                    |row| row.get(0),
+                )?;
+
+                if digest.as_ref() == Some(&sent_as) {
+                    continue;
+                }
+
+                if !is_it(local_id)? {
+                    tx.execute(
+                        "UPDATE worklog SET minutes = ?1, started_at = ?2, note = ?3 WHERE id = ?4",
+                        (((worklog.seconds + 30) / 60).max(1), &worklog.started, note.trim(), local_id),
+                    )?;
+                }
+
+                tx.execute(
+                    "UPDATE jira_item SET body_digest = ?1 WHERE issue_id = ?2 AND kind = 'worklog' AND remote_id = ?3",
+                    (&sent_as, id, &worklog.id),
+                )?;
             }
         }
 
         Ok(())
+    }
+
+    /// Deletes here the comments and work logs that were deleted in Jira. A search may answer
+    /// with an issue as it was a moment ago, without what was only just added: what it lacks is
+    /// in doubt until the issue itself is read. A comment edited here stays. Says whether
+    /// anything was deleted, and whether anything is in doubt.
+    fn drop_items(&self, tx: &Tx, issue: &RemoteIssue, id: Id) -> ApiResult<(bool, bool)> {
+        if issue.missing.is_some() {
+            return Ok((false, false));
+        }
+
+        let known: Vec<(String, String, Id, Option<String>)> = query_all(
+            tx,
+            "SELECT kind, remote_id, local_id, body_digest FROM jira_item
+             WHERE issue_id = ?1 AND kind IN ('comment', 'worklog') AND local_id > 0 AND remote_id NOT LIKE 'sending:%'",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        let (mut dropped, mut in_doubt) = (false, false);
+
+        for (kind, remote_id, local_id, digest) in known {
+            let there = match kind.as_str() {
+                "comment" => issue.comments.iter().any(|comment| comment.id == remote_id),
+                _ => issue.worklogs.iter().any(|worklog| worklog.id == remote_id),
+            };
+
+            if there {
+                continue;
+            }
+
+            if kind == "comment" {
+                let text: Option<String> = query_one(tx, "SELECT body FROM comment WHERE id = ?1", [local_id], |row| row.get(0))?;
+
+                if text.is_some_and(|text| digest != Some(body_digest(&text))) {
+                    continue;
+                }
+            }
+
+            if !self.always {
+                in_doubt = true;
+                continue;
+            }
+
+            tx.execute(&format!("DELETE FROM {kind} WHERE id = ?1 AND issue_id = ?2"), (local_id, id))?;
+            tx.execute("DELETE FROM jira_conflict WHERE issue_id = ?1 AND field = ?2", (id, format!("comment:{local_id}")))?;
+            dropped = true;
+        }
+
+        Ok((dropped, in_doubt))
     }
 
     /// Jira's version of an issue that did not come through whole, as it was stored: kept with

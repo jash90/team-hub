@@ -240,6 +240,14 @@ pub struct Upstream {
     /// Descriptions of components and versions written through the API, by name.
     pub described: HashMap<String, String>,
     pub next_id: i64,
+    /// Its projects are team-managed: the type of their boards says nothing.
+    pub team_managed: bool,
+    /// A field whose edits are answered with success and not made.
+    pub deaf_to: Option<String>,
+    /// The search does not know of any comments or work logs yet.
+    pub search_lags: bool,
+    /// The order of the issues, where it is not that of their numbers.
+    pub order: Vec<String>,
     pub default_assignee: Option<String>,
     pub stubborn: Option<(String, String)>,
     pub down_after_lost: bool,
@@ -289,6 +297,10 @@ impl Upstream {
             references: HashMap::new(),
             described: HashMap::new(),
             next_id: 70_000,
+            team_managed: false,
+            deaf_to: None,
+            search_lags: false,
+            order: Vec::new(),
             default_assignee: None,
             stubborn: None,
             down_after_lost: false,
@@ -434,7 +446,15 @@ impl Upstream {
         json!({ "id": entry.id.to_string(), "author": self.user(&entry.author), "created": entry.created, "items": items })
     }
 
-    /// An issue as a search result has it.
+    /// An issue as a search has it.
+    fn found(&self, issue: &FakeIssue) -> Value {
+        match self.search_lags {
+            true => self.render(&FakeIssue { comments: Vec::new(), worklogs: Vec::new(), ..issue.clone() }),
+            false => self.render(issue),
+        }
+    }
+
+    /// An issue as Jira has it.
     fn render(&self, issue: &FakeIssue) -> Value {
         let id = 10_000 + issue.key.rsplit('-').next().and_then(|number| number.parse::<i64>().ok()).unwrap_or(0);
         let project = self.project_of(&issue.key);
@@ -561,7 +581,9 @@ impl Upstream {
     /// The issues a JQL query of the kind the import writes matches, ordered by key.
     fn search(&self, jql: &str) -> Result<Vec<&FakeIssue>, String> {
         let quoted: Vec<&str> = jql.split('"').collect();
-        let (Some(project), true) = (quoted.get(1), jql.starts_with("project = \"") && jql.contains("ORDER BY key")) else {
+        let (Some(project), true) =
+            (quoted.get(1), jql.starts_with("project = \"") && (jql.contains("ORDER BY key") || jql.contains("ORDER BY Rank")))
+        else {
             return Err(format!("The fake does not understand this JQL: {jql}"));
         };
         let operand = quoted.get(3).copied();
@@ -585,6 +607,11 @@ impl Upstream {
             .collect();
 
         found.sort_by_key(|issue| number(issue));
+
+        if jql.contains("ORDER BY Rank") {
+            found.retain(|issue| self.status(&issue.status)["statusCategory"]["key"] != "done");
+            found.sort_by_key(|issue| self.order.iter().position(|key| *key == issue.key));
+        }
 
         Ok(found)
     }
@@ -811,7 +838,7 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                     Ok(found) => {
                         let start: usize = query.get("nextPageToken").and_then(|token| token.strip_prefix("page-")).and_then(|start| start.parse().ok()).unwrap_or(0);
                         let size = query.get("maxResults").and_then(|value| value.parse().ok()).unwrap_or(50).min(limit);
-                        let issues: Vec<Value> = found.iter().skip(start).take(size).map(|issue| upstream.render(issue)).collect();
+                        let issues: Vec<Value> = found.iter().skip(start).take(size).map(|issue| upstream.found(issue)).collect();
                         let last = start + issues.len() >= found.len();
                         let mut answer = json!({ "issues": issues, "isLast": last });
 
@@ -819,7 +846,9 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                             answer["nextPageToken"] = json!(format!("page-{}", start + size));
                         }
 
-                        if query.get("expand").map(String::as_str) != Some("changelog") || !query.contains_key("fields") {
+                        if query.get("fields").map(String::as_str) != Some("key")
+                            && (query.get("expand").map(String::as_str) != Some("changelog") || !query.contains_key("fields"))
+                        {
                             return (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": ["The import must ask for its fields and the changelog"] }))).into_response();
                         }
 
@@ -898,7 +927,7 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                     .iter()
                     .filter(|project| project.key == wanted)
                     .flat_map(|project| &project.boards)
-                    .map(|board| json!({ "id": board.id, "name": board.name, "type": if board.scrum { "scrum" } else { "kanban" } }))
+                    .map(|board| json!({ "id": board.id, "name": board.name, "type": if upstream.team_managed { "simple" } else if board.scrum { "scrum" } else { "kanban" } }))
                     .collect();
 
                 Json(page(&query, limit, all, "values")).into_response()
@@ -1077,16 +1106,14 @@ impl Upstream {
                     }
                 };
                 let mut lists: Vec<(String, bool, String)> = Vec::new();
-                let mut orphan = false;
 
                 for (field, operations) in said["update"].as_object().into_iter().flatten() {
                     for operation in operations.as_array().into_iter().flatten() {
                         let adds = !operation["add"].is_null();
                         let value = if adds { &operation["add"] } else { &operation["remove"] };
 
-                        if field == "parent" {
-                            orphan = operation["set"]["none"] == true;
-                        } else {
+                        // Jira answers this with success, and does nothing.
+                        if field != "parent" {
                             let name = text_of(value).or_else(|| names(field, value["id"].as_str()?))?;
 
                             lists.push((field.clone(), adds, name));
@@ -1098,6 +1125,10 @@ impl Upstream {
                 let mut items = Vec::new();
 
                 for (field, value) in said["fields"].as_object().into_iter().flatten() {
+                    if self.deaf_to.as_ref() == Some(field) {
+                        continue;
+                    }
+
                     items.push(change(field, None, None, None, None));
 
                     match field.as_str() {
@@ -1115,10 +1146,6 @@ impl Upstream {
                         POINTS_FIELD => issue.points = value.as_f64(),
                         other => return Some(refusal(StatusCode::BAD_REQUEST, other, "The fake does not know it.")),
                     }
-                }
-
-                if orphan {
-                    issue.parent = None;
                 }
 
                 for (field, adds, name) in lists {
@@ -1375,7 +1402,21 @@ impl Upstream {
                 issue.updated = at;
                 done
             }
-            ("PUT", ["agile", "1.0", "issue", "rank"]) => done,
+            ("PUT", ["agile", "1.0", "issue", "rank"]) => {
+                let key = text_of(&said["issues"][0])?;
+
+                if self.order.is_empty() {
+                    self.order = self.search("project = \"WEB\" ORDER BY key").ok()?.into_iter().map(|issue| issue.key.clone()).collect();
+                }
+
+                self.order.retain(|known| *known != key);
+
+                let beside = |name: &str| text_of(&said[name]).and_then(|other| self.order.iter().position(|known| *known == other));
+                let place = beside("rankBeforeIssue").or_else(|| beside("rankAfterIssue").map(|place| place + 1))?;
+
+                self.order.insert(place, key);
+                done
+            }
             _ => None,
         }
     }
@@ -1442,7 +1483,8 @@ pub fn demo(cloud: bool, accepts: &str) -> Upstream {
             }
         })
         .collect();
-    let statuses = ["Backlog", "To Do", "In Progress", "In Review", "Done"];
+    // In the order the project has them, which its ids come from.
+    let statuses = ["To Do", "In Progress", "Done", "In Review", "Backlog"];
     let status_id = |name: &str| (10000 + statuses.iter().position(|known| *known == name).unwrap_or(0)).to_string();
 
     upstream.projects.push(FakeProject {
