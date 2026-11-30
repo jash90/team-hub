@@ -2196,12 +2196,48 @@ td > .picker-field {
   white-space: nowrap;
 }
 
+.cell-actions > .button + .button {
+  margin-left: 6px;
+}
+
 .row-selected,
 .row-selected:hover {
   background: var(--accent-soft) !important;
 }
 
-.row-muted {
+.people-note {
+  flex-wrap: wrap;
+  margin: 0 14px 10px;
+}
+
+@media (max-width: 760px) {
+  .people-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .people-table tr > td {
+    border: 0;
+  }
+
+  .people-table tr > td:first-child {
+    flex-basis: 100%;
+    overflow-wrap: anywhere;
+  }
+}
+
+.people-invitation {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.row-muted > :not(.cell-actions) {
   opacity: 0.55;
 }
 

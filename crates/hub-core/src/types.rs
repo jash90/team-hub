@@ -489,6 +489,47 @@ pub struct ApiToken {
     pub last_used_at: Option<String>,
 }
 
+/// How this instance sends e-mail, without the key itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MailSettings {
+    pub ready: bool,
+    pub key_hint: Option<String>,
+    pub from: String,
+    /// What the links in messages start with.
+    pub base_url: String,
+}
+
+/// An invitation that has been sent and not answered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Invitation {
+    pub email: String,
+    pub sent_at: String,
+    pub expires_at: String,
+}
+
+/// Whether an account can be signed in to, and the invitation to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PersonAccess {
+    pub user_id: Id,
+    pub has_password: bool,
+    pub invitation: Option<Invitation>,
+}
+
+/// What somebody who opened an invitation sees before answering it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InvitationOffer {
+    pub name: String,
+    pub email: String,
+}
+
 /// A desktop app that asks to be connected to the account of whoever reads this.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

@@ -51,7 +51,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
     .map(Json)
 }
 
-fn signed_in(app: &App, user: User, session: auth::Session) -> Response {
+pub(super) fn signed_in(app: &App, user: User, session: auth::Session) -> Response {
     let secure = app.config.base_url.starts_with("https://");
 
     ([(SET_COOKIE, auth::session_cookie(&session.token, secure))], Json(json!({ "user": user, "csrf": session.csrf }))).into_response()

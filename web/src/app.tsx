@@ -15,7 +15,7 @@ import { loadModules, useModules, type NavEntry, type WebModule } from './module
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
 import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
-import { LoginView, SetupView } from './views/auth.tsx';
+import { InviteView, LoginView, SetupView } from './views/auth.tsx';
 import {
   BacklogView,
   BoardView,
@@ -34,6 +34,7 @@ import {
 } from './views/lazy.ts';
 
 export function App() {
+  const path = usePath();
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);
@@ -115,6 +116,15 @@ export function App() {
     return (
       <>
         <SetupView onDone={refresh} tokenRequired={boot.setupTokenRequired} />
+        <Toaster />
+      </>
+    );
+  }
+
+  if (path === '/invite') {
+    return (
+      <>
+        <InviteView signedIn={boot.user} />
         <Toaster />
       </>
     );

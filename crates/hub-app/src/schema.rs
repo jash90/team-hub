@@ -352,4 +352,16 @@ CREATE TABLE desktop_pairing (
     expires_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- An invitation somebody has not answered yet: one for each account. Of the link only the
+-- digest is kept. `email` becomes the account's once its owner has come in through it.
+CREATE TABLE invitation (
+    user_id INTEGER PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    invited_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    sent_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+"#,
 ];

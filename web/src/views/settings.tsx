@@ -4,13 +4,14 @@ import { api } from '../api.ts';
 import type { ApiToken } from '../bindings/ApiToken.ts';
 import type { ModuleInfo } from '../bindings/ModuleInfo.ts';
 import type { PersonalKeyState } from '../bindings/PersonalKeyState.ts';
-import type { User } from '../bindings/User.ts';
-import { Avatar, Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
+import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
 import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
+import { MailCard } from './settings-mail.tsx';
+import { People } from './settings-people.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
   const { user } = useSession();
@@ -24,6 +25,7 @@ export function SettingsView({ tab }: { tab?: string }) {
     ...(admin
       ? [
           { id: 'users', label: t('People') },
+          { id: 'mail', label: t('E-mail') },
           { id: 'modules', label: t('Modules') },
         ]
       : []),
@@ -44,6 +46,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'tokens' && <Tokens />}
         {active === 'keys' && <Keys />}
         {active === 'users' && admin && <People />}
+        {active === 'mail' && admin && <MailCard />}
         {active === 'modules' && admin && <Modules />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>
@@ -266,119 +269,6 @@ function Tokens() {
         </Dialog>
       )}
     </SettingsCard>
-  );
-}
-
-function People() {
-  const { boot, refresh, user: me } = useSession();
-  const [adding, setAdding] = useState(false);
-
-  async function change(user: User, patch: Record<string, unknown>): Promise<void> {
-    await attempt(() => api.patch(`/api/users/${user.id}`, patch));
-    await refresh();
-  }
-
-  return (
-    <SettingsCard
-      title={t('People')}
-      lead={t('Everyone with an account on this instance.')}
-      action={
-        <Button icon="plus" onClick={() => setAdding(true)}>
-          {t('Add person')}
-        </Button>
-      }
-    >
-      <table className="table table-plain">
-        <tbody>
-          {boot.users.map((user) => (
-            <tr key={user.id} className={user.active ? undefined : 'row-muted'}>
-              <td>
-                <span className="with-avatar">
-                  <Avatar user={user} size={26} />
-                  <span>
-                    <strong>{user.name}</strong>
-                    <br />
-                    <span className="muted">{user.email}</span>
-                  </span>
-                </span>
-              </td>
-              <td>
-                <Picker
-                  value={user.role}
-                  disabled={user.id === me.id}
-                  options={[
-                    { value: 'admin', label: t('Administrator') },
-                    { value: 'member', label: t('Member') },
-                  ]}
-                  onChange={(role) => void change(user, { role })}
-                />
-              </td>
-              <td>{user.active ? <Tag tone="green">{t('active')}</Tag> : <Tag>{t('deactivated')}</Tag>}</td>
-              <td className="cell-actions">
-                {user.id !== me.id && (
-                  <Button size="sm" onClick={() => void change(user, { active: !user.active })}>
-                    {user.active ? t('Deactivate') : t('Reactivate')}
-                  </Button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {adding && <AddPersonDialog onClose={() => setAdding(false)} />}
-    </SettingsCard>
-  );
-}
-
-function AddPersonDialog({ onClose }: { onClose: () => void }) {
-  const { refresh } = useSession();
-  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'member' });
-  const [busy, run] = useBusy();
-
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/users', form);
-      await refresh();
-      onClose();
-    }, t('Account created'));
-  }
-
-  return (
-    <Dialog
-      title={t('Add person')}
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" type="submit" form="add-person" disabled={busy}>
-            {t('Create account')}
-          </Button>
-        </>
-      }
-    >
-      <form id="add-person" className="form" onSubmit={submit}>
-        <Field label={t('Name')}>
-          <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
-        </Field>
-        <Field label={t('E-mail')}>
-          <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
-        </Field>
-        <Field label={t('Initial password')} hint={t('Give it to them directly; they can change it in their profile.')}>
-          <input className="input" required minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
-        </Field>
-        <Field label={t('Role')}>
-          <Picker
-            value={form.role}
-            options={[
-              { value: 'member', label: t('Member') },
-              { value: 'admin', label: t('Administrator') },
-            ]}
-            onChange={(role) => setForm({ ...form, role })}
-          />
-        </Field>
-      </form>
-    </Dialog>
   );
 }
 

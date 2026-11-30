@@ -1,7 +1,9 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
-import { api } from '../api.ts';
-import { Button, Field, useBusy } from '../components/ui.tsx';
+import { api, errorMessage } from '../api.ts';
+import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
+import type { User } from '../bindings/User.ts';
+import { Button, ErrorNote, Field, Spinner, useBusy } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 
 function AuthFrame({ title, lead, children }: { title: string; lead: string; children: ReactNode }) {
@@ -91,6 +93,65 @@ export function LoginView({ onDone }: { onDone: () => Promise<void> }) {
         </Field>
         <Button variant="primary" type="submit" disabled={busy}>
           {t('Sign in')}
+        </Button>
+      </form>
+    </AuthFrame>
+  );
+}
+
+/** Opened from the link of an invitation, which carries its token after the `#`. */
+export function InviteView({ signedIn }: { signedIn: User | null }) {
+  const [token] = useState(() => window.location.hash.slice(1));
+  const [offer, setOffer] = useState<InvitationOffer | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [password, setPassword] = useState('');
+  const [busy, run] = useBusy();
+
+  useEffect(() => {
+    api
+      .post<InvitationOffer>('/api/invitations/offer', { token })
+      .then(setOffer)
+      .catch((caught) => setFailure(errorMessage(caught)));
+  }, [token]);
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    void run(async () => {
+      await api.post('/api/invitations/accept', { token, password });
+      // Everything on the page belonged to whoever was signed in before.
+      window.location.replace('/');
+    });
+  }
+
+  if (failure) {
+    return (
+      <AuthFrame title={t('Invitation')} lead={t('It cannot be used.')}>
+        <ErrorNote message={failure} />
+        <a href="/">{t('Go to TeamHub')}</a>
+      </AuthFrame>
+    );
+  }
+
+  if (!offer) {
+    return (
+      <div className="center-screen">
+        <Spinner />
+      </div>
+    );
+  }
+
+  return (
+    <AuthFrame title={t('Hello, {name}', { name: offer.name })} lead={t('Set a password for your account; from then on you sign in with it and this address.')}>
+      {signedIn && <p className="note">{t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}</p>}
+      <form className="form" onSubmit={submit}>
+        <Field label={t('E-mail')}>
+          <input className="input" type="email" readOnly value={offer.email} autoComplete="username" />
+        </Field>
+        <Field label={t('Password')} hint={t('At least 8 characters')}>
+          <input className="input" type="password" autoFocus required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
+        </Field>
+        <Button variant="primary" type="submit" disabled={busy}>
+          {t('Set a password and come in')}
         </Button>
       </form>
     </AuthFrame>

@@ -6,6 +6,7 @@ export const polish: Record<string, string> = {
   'read {when}': 'odczytano {when}',
 
   // The settings tab.
+  'Invite them': 'Zaproś te osoby',
   'Import from Jira': 'Importuj z Jiry',
   'Jira import': 'Import z Jiry',
   Connection: 'Połączenie',
