@@ -157,6 +157,10 @@ pub fn list_spaces(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<Wi
     records.into_iter().map(|space| describe(connection, &access_to(connection, user, space)?)).collect()
 }
 
+pub fn of_project(connection: &Connection, project_id: Id) -> ApiResult<Vec<SpaceRecord>> {
+    query_all(connection, &format!("{SPACE_SELECT} WHERE s.project_id = ?1"), [project_id], map_space)
+}
+
 pub fn clean_key(key: &str) -> ApiResult<String> {
     let key = key.trim().to_uppercase();
 

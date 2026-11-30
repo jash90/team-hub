@@ -1,16 +1,21 @@
 //! Projects: the list, one with its configuration, and its own fields.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
+use hub_app::access::project_access;
 use hub_app::services::projects::{self, NewProject, ProjectPatch};
 use hub_app::{App, AuthUser};
 use hub_core::{Project, ProjectSummary};
+use serde::Deserialize;
+use serde_json::Value;
 
-use super::shared::{configure, Reply};
+use super::shared::{configure, Reply, OK};
 
 pub fn routes() -> Router<App> {
-    Router::new().route("/projects", get(list_projects).post(create_project)).route("/projects/{key}", get(get_project).patch(update_project))
+    Router::new()
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{key}", get(get_project).patch(update_project).delete(delete_project))
 }
 
 async fn list_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<ProjectSummary>> {
@@ -27,4 +32,29 @@ async fn get_project(State(app): State<App>, user: AuthUser, Path(key): Path<Str
 
 async fn update_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(patch): Json<ProjectPatch>) -> Reply<Project> {
     configure(app, user, key, move |tx, access| projects::update_project(tx, access, &patch)).await
+}
+
+#[derive(Deserialize)]
+struct Deletion {
+    /// The project's key, as the person typed it.
+    confirm: String,
+}
+
+async fn delete_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Query(deletion): Query<Deletion>) -> Reply<Value> {
+    app.run(move |app| {
+        let files = app.write(user.actor(), |tx| {
+            let access = project_access(tx, &user, &key)?;
+
+            projects::delete_project(app, tx, &access, &deletion.confirm)
+        })?;
+
+        for file in files {
+            let _ = std::fs::remove_file(app.config.attachments_dir().join(file));
+        }
+
+        Ok(())
+    })
+    .await?;
+
+    Ok(OK)
 }

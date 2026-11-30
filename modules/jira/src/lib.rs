@@ -24,8 +24,8 @@ pub mod write_back;
 
 use axum::Router;
 use hub_app::db::query_one;
-use hub_app::{ApiResult, App, AuthUser, Event, KeySource, Module, ModuleMeta};
-use hub_core::IssueRow;
+use hub_app::{ApiResult, App, AuthUser, Event, KeySource, Module, ModuleMeta, Tx};
+use hub_core::{Id, IssueRow};
 use rusqlite::Connection;
 
 use crate::types::JiraIssuePanel;
@@ -400,6 +400,11 @@ impl Module for JiraModule {
 
     fn key_source(&self) -> Option<&dyn KeySource> {
         Some(&create::JiraKeys)
+    }
+
+    /// Nothing is deleted in Jira. While the project is being read from there or sent, it stays.
+    fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
+        write_back::let_go(tx, project_id)
     }
 
     /// Says where to look for what is to be sent; the sending is the worker's.

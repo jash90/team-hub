@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use hub_app::access::project_access;
 use hub_app::services::issues::{issue_access, row_by_id};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec};
+use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec, Tx};
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
 use hub_core::{DemoLanguage, Id, IssueRow};
 use rusqlite::types::Value as SqlValue;
@@ -110,9 +110,18 @@ impl Module for E2eModule {
         Some(routes::routes())
     }
 
-    /// A deleted issue takes its test links with it.
+    /// The secrets of a project's test runs are kept under its id.
+    fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
+        settings::forget_secrets(tx, project_id)
+    }
+
+    /// A deleted issue takes its test links with it, and a deleted project the files of its runs.
     fn on_event(&self, app: &App, event: &Event) {
-        if event.kind != "issue.deleted" {
+        if event.kind == "project.deleted" {
+            if let Err(error) = artifacts::sweep(app) {
+                tracing::warn!("could not remove the test artifacts of a deleted project: {}", error.message);
+            }
+        } else if event.kind != "issue.deleted" {
             return;
         }
 
@@ -203,7 +212,12 @@ impl Module for E2eModule {
         scheduled::kinds()
     }
 
-    fn start_task(&self, app: &App, task: &hub_core::schedule::ScheduledTask, actor: &AuthUser) -> Option<ApiResult<hub_core::schedule::TaskStarted>> {
+    fn start_task(
+        &self,
+        app: &App,
+        task: &hub_core::schedule::ScheduledTask,
+        actor: &AuthUser,
+    ) -> Option<ApiResult<hub_core::schedule::TaskStarted>> {
         (task.kind == scheduled::JOB_KIND).then(|| scheduled::start(app, task, actor))
     }
 

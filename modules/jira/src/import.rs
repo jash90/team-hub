@@ -1133,6 +1133,8 @@ impl Importer {
 
                 id
             }
+            // The worker was about to read a project that has just been deleted here.
+            None if self.job_id == jobs::NO_JOB => return Err(ApiError::not_found("Project")),
             None => {
                 let lead_email = structure.lead.as_ref().and_then(|lead| lead.email.clone()).unwrap_or_default();
                 let lead: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND active = 1", [lead_email.trim()], |row| row.get(0))?;

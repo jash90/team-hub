@@ -253,7 +253,6 @@ export const pl: Record<string, string> = {
   'Hello, {name}': 'Cześć, {name}',
   'assigned to you': 'przypisanych do Ciebie',
   'No projects yet': 'Nie ma jeszcze projektów',
-  'Create the first project': 'Utwórz pierwszy projekt',
   issues: 'zadań',
   'ends {when}': 'koniec {when}',
   'Nothing in progress. Pick something from below.': 'Nic w toku. Wybierz coś z listy poniżej.',
@@ -281,7 +280,12 @@ export const pl: Record<string, string> = {
 
   // projects
   'New project': 'Nowy projekt',
-  'A project holds issues, a board, sprints and releases.': 'Projekt to zadania, tablica, sprinty i wydania.',
+  'A project holds issues, a board, sprints and releases. Start one here or bring one from elsewhere.':
+    'Projekt to zadania, tablica, sprinty i wydania. Możesz założyć nowy albo przenieść istniejący z innego narzędzia.',
+  'All projects': 'Wszystkie projekty',
+  'There is no project {key}': 'Nie ma projektu {key}',
+  'It may have been deleted, or only its members can see it.': 'Mógł zostać usunięty albo widzą go tylko jego członkowie.',
+  '{name} is archived': 'Projekt {name} jest zarchiwizowany',
   private: 'prywatny',
   archived: 'zarchiwizowany',
   'Create project': 'Utwórz projekt',
@@ -305,6 +309,12 @@ export const pl: Record<string, string> = {
   'Show archived ({count})': 'Pokaż zarchiwizowane ({count})',
   'Hide archived': 'Ukryj zarchiwizowane',
   'Restore project': 'Przywróć projekt',
+  'Delete project': 'Usuń projekt',
+  'Deletes the project with everything in it, for good. Nothing is deleted in Jira, GitHub or Confluence.':
+    'Usuwa projekt ze wszystkim, co w nim jest, na stałe. W Jirze, GitHubie i Confluence nic nie znika.',
+  'Comments, work logs, attachments, sprints, releases, test and agent runs and the project’s wiki spaces go too. This cannot be undone.':
+    'Znikną też komentarze, czas pracy, załączniki, sprinty, wydania, uruchomienia testów i agentów oraz przestrzenie wiki projektu. Tego nie da się cofnąć.',
+  'Type {key} to confirm': 'Wpisz {key}, aby potwierdzić',
   'Archive project': 'Zarchiwizuj projekt',
   'Archive {name}?': 'Zarchiwizować {name}?',
   'Nothing is deleted; the project can be restored here at any time.': 'Nic nie jest usuwane; projekt można tu przywrócić w każdej chwili.',

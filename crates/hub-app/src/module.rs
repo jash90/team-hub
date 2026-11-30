@@ -103,6 +103,13 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
+    /// Called in the transaction that deletes a project, while the project is still there, and
+    /// for switched-off modules too. What refers to the project by a foreign key goes with it;
+    /// this is for the rest. An error refuses the deletion.
+    fn project_deleting(&self, _tx: &Tx, _project_id: Id) -> ApiResult<()> {
+        Ok(())
+    }
+
     /// Called after the transaction that produced the event has committed.
     fn on_event(&self, _app: &App, _event: &Event) {}
 

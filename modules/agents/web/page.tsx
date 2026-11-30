@@ -2,6 +2,7 @@ import { api } from '@/api.ts';
 import type { AgentRun } from '@/bindings/AgentRun.ts';
 import type { AgentRunner } from '@/bindings/AgentRunner.ts';
 import { canEdit } from '@/components/issue-bits.tsx';
+import { NoProjects, useCurrentProjects } from '@/components/no-projects.tsx';
 import { Empty, ErrorNote, Picker, Spinner } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { useRemote, useSession, useStored } from '@/session.tsx';
@@ -13,6 +14,7 @@ const RECENT = 20;
 /** Everything agents are doing across the projects the viewer can see. */
 export function AgentsPage() {
   const { boot, userById } = useSession();
+  const current = useCurrentProjects();
   const settings = useAgentSettings();
   const [project, setProject] = useStored<string | null>('agents-project', null);
   const [mine, setMine] = useStored('agents-mine', false);
@@ -55,7 +57,8 @@ export function AgentsPage() {
       </div>
       {runs.error && !runs.data && <ErrorNote message={runs.error} />}
       {!runs.data && !runs.error && <Spinner />}
-      {runs.data && all.length === 0 && (
+      {runs.data && all.length === 0 && current.length === 0 && <NoProjects />}
+      {runs.data && all.length === 0 && current.length > 0 && (
         <Empty icon="bot" title={t('No agent has been given work yet')}>
           {t('Open an issue and use the “AI agent” section: refine its description, break it down, or delegate the implementation.')}
         </Empty>

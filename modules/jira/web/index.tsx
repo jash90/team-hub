@@ -1159,6 +1159,7 @@ const jiraModule: WebModule = {
   id: 'jira',
   issuePanel: IssuePanel,
   settings: [{ id: 'jira', label: () => t('Jira import'), adminOnly: true, render: () => <AdminSettings /> }],
+  projectSource: { label: () => t('Import from Jira'), path: '/settings/jira', adminOnly: true },
   polish,
 };
 

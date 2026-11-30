@@ -6,6 +6,7 @@ import type { SavedFilter } from '../../bindings/SavedFilter.ts';
 import type { SearchResult } from '../../bindings/SearchResult.ts';
 import { Icon } from '../../components/icon.tsx';
 import { PRIORITIES } from '../../components/issue-bits.tsx';
+import { NoProjects } from '../../components/no-projects.tsx';
 import { Button, Empty, ErrorNote, Menu, Spinner } from '../../components/ui.tsx';
 import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
@@ -141,9 +142,9 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
               </>
             )}
           </div>
-          {issues.length === 0 ? (
-            <Empty icon="search" title={t('No issues match')} />
-          ) : (
+          {issues.length === 0 && boot.projects.length === 0 && <NoProjects />}
+          {issues.length === 0 && boot.projects.length > 0 && <Empty icon="search" title={t('No issues match')} />}
+          {issues.length > 0 && (
             <ResultsTable issues={issues} projects={projects} selected={selected} setSelected={setSelected} />
           )}
           {issues.length < result.data.total && (

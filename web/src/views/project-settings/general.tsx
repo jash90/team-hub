@@ -3,15 +3,17 @@ import { useState, type FormEvent } from 'react';
 import { api } from '../../api.ts';
 import type { Project } from '../../bindings/Project.ts';
 import { UserPicker } from '../../components/issue-bits.tsx';
-import { Button, ConfirmDialog, Field, Picker } from '../../components/ui.tsx';
-import { t } from '../../i18n/index.ts';
+import { Button, ConfirmDialog, Dialog, Field, Picker, useBusy } from '../../components/ui.tsx';
+import { countOf, t } from '../../i18n/index.ts';
 import { navigate } from '../../router.tsx';
+import { useSession } from '../../session.tsx';
 import { Card, useChange } from './parts.tsx';
 
 export function General({ project }: { project: Project }) {
   const change = useChange();
   const [form, setForm] = useState({ name: project.name, description: project.description });
   const [archiving, setArchiving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -59,6 +61,12 @@ export function General({ project }: { project: Project }) {
           {project.archived ? t('Restore project') : t('Archive project')}
         </Button>
       </Card>
+      <Card title={t('Delete')} lead={t('Deletes the project with everything in it, for good. Nothing is deleted in Jira, GitHub or Confluence.')}>
+        <Button variant="danger" onClick={() => setDeleting(true)}>
+          {t('Delete project')}
+        </Button>
+      </Card>
+      {deleting && <DeleteDialog project={project} onClose={() => setDeleting(false)} />}
       {archiving && (
         <ConfirmDialog
           title={t('Archive {name}?', { name: project.name })}
@@ -80,5 +88,46 @@ export function General({ project }: { project: Project }) {
         />
       )}
     </>
+  );
+}
+
+// The key has to be typed: this cannot be taken back.
+function DeleteDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+  const { refresh } = useSession();
+  const [typed, setTyped] = useState('');
+  const [busy, run] = useBusy();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => {
+      await api.del(`/api/projects/${project.key}?confirm=${encodeURIComponent(typed.trim())}`);
+      navigate('/projects');
+      await refresh();
+    });
+  }
+
+  return (
+    <Dialog
+      title={t('Delete {name}?', { name: project.name })}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="danger" type="submit" form="delete-project" disabled={busy || typed.trim() !== project.key}>
+            {t('Delete project')}
+          </Button>
+        </>
+      }
+    >
+      <form id="delete-project" className="form" onSubmit={submit}>
+        <p>
+          {countOf(project.issueCount, 'issue', 'issues')}. {t('Comments, work logs, attachments, sprints, releases, test and agent runs and the project’s wiki spaces go too. This cannot be undone.')}
+        </p>
+        <Field label={t('Type {key} to confirm', { key: project.key })}>
+          <input className="input input-mono" autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} />
+        </Field>
+      </form>
+    </Dialog>
   );
 }

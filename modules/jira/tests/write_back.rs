@@ -1602,3 +1602,37 @@ async fn what_a_sprint_completed_in_jira_leaves_undone_is_out_of_it_here() {
     assert_eq!(left(), Vec::<String>::new());
     in_step(&setup).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_deleted_here_stays_in_jira_and_can_be_imported_again() {
+    let setup = on().await;
+    let access = || setup.app.read(|connection| hub_app::access::project_access(connection, &setup.admin.user, "WEB")).unwrap();
+    let delete = || {
+        let access = access();
+        setup.app.write(setup.admin.user.actor(), |tx| hub_app::services::projects::delete_project(&setup.app, tx, &access, "WEB"))
+    };
+
+    assert!(delete().unwrap_err().message.contains("switch that off first"));
+    let id = access().id;
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+
+    setup.app.db.write(|tx| Ok(tx.execute("UPDATE jira_job SET state = 'running'", [])?)).unwrap();
+    assert!(delete().unwrap_err().message.contains("being imported"));
+    setup.app.db.write(|tx| Ok(tx.execute("UPDATE jira_job SET state = 'done'", [])?)).unwrap();
+
+    let before = setup.fake.with(|upstream| upstream.issues.len());
+    delete().unwrap();
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), before);
+
+    // A round that had already chosen the project does not bring it back.
+    assert!(push::pull(&setup.app, id, "WEB").is_err());
+    assert_eq!(setup.app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM project", [], |row| row.get::<_, i64>(0))?)).unwrap(), 0);
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(job["report"]["created"], before as i64, "{job}");
+    assert!(access().id > id);
+    switch_on(&setup).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+}
