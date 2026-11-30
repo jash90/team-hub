@@ -758,16 +758,17 @@ impl Session {
     fn send_place(&self, app: &App, issue: &Outgoing) -> ApiResult<()> {
         let Some((board, on_board)) = app.read(|connection| placement::to_send(connection, self.project_id, issue.id))? else { return Ok(()) };
 
+        // Jira has just answered for the issue: whatever stands in the way is about the move, and
+        // holds up nothing else. Made all the same, the next read of the board shows it.
         match self.client.place(&board, &issue.key, on_board) {
             Ok(()) => app.write(Actor::system(LABEL), |tx| {
                 placement::sent(tx, issue.id, on_board)?;
                 clear_problem(tx, self.project_id, Some(issue.id), "board")
             }),
-            Err(error) if about_this(error.code) => app.write(Actor::system(LABEL), |tx| {
+            Err(error) => app.write(Actor::system(LABEL), |tx| {
                 placement::take_back(tx, self.project_id, issue.id, on_board)?;
                 note_problem(tx, self.project_id, Some(issue.id), "board", &error.message)
             }),
-            Err(error) => Err(error),
         }
     }
 

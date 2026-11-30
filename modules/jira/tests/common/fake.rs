@@ -1438,8 +1438,18 @@ impl Upstream {
                 done
             }
             ("POST", ["agile", "1.0", to @ ("board" | "backlog"), _, "issue"]) => {
+                if self.backlog_down {
+                    return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+
+                if self.backlog_english_only && headers.get(header::ACCEPT_LANGUAGE).is_none_or(|language| language != "en") {
+                    return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+
                 if self.immovable {
-                    return Some(refusal(StatusCode::BAD_REQUEST, "issues", "It cannot be moved."));
+                    let entry = json!({ "issueKey": said["issues"][0], "status": 403, "errors": ["It cannot be moved."] });
+
+                    return Some((StatusCode::MULTI_STATUS, Json(json!({ "entries": [entry] }))).into_response());
                 }
 
                 let key = text_of(&said["issues"][0])?;

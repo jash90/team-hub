@@ -1846,7 +1846,7 @@ async fn a_move_between_board_and_backlog_goes_to_jira() {
     put(&setup, "WEB-7", true);
     sent(app).await;
     assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
-    assert_eq!(problems(app), ["board: Jira refused the change: issues: It cannot be moved."]);
+    assert_eq!(problems(app), ["board: Jira refused the change: It cannot be moved."]);
     in_step(&setup).await;
 }
 
@@ -1925,4 +1925,26 @@ async fn of_the_last_column_jira_says_nothing() {
     });
     in_step(&setup).await;
     assert_eq!(in_backlog(app), ["WEB-2", "WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_jira_fails_holds_up_nothing_else() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    round(app, true).await;
+    setup.fake.with(|upstream| upstream.backlog_down = true);
+    put(&setup, "WEB-5", true);
+    edit(&setup, "WEB-7", &titled("Sent all the same"));
+
+    assert_eq!(round(app, false).await, None);
+    assert_eq!(there(&setup, "WEB-7", |issue| issue.summary.clone()), "Sent all the same");
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+    assert_eq!(problems(app).len(), 1);
+    assert!(problems(app)[0].starts_with("board: "));
+
+    // Nor is it tried for ever.
+    writes(&setup);
+    assert_eq!(round(app, false).await, None);
+    assert_eq!(writes(&setup), Vec::<String>::new());
 }

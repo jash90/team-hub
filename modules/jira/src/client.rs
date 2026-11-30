@@ -431,7 +431,11 @@ impl Client {
 
     /// A change to something in Jira. Refused, it says why in Jira's words.
     fn change(&self, method: &'static str, path: &str, body: Payload<'_>, creates: bool) -> ApiResult<Value> {
-        let (status, answer) = self.exchange(&Call { method, path, query: &[], body, creates, english: false })?;
+        self.change_in(false, method, path, body, creates)
+    }
+
+    fn change_in(&self, english: bool, method: &'static str, path: &str, body: Payload<'_>, creates: bool) -> ApiResult<Value> {
+        let (status, answer) = self.exchange(&Call { method, path, query: &[], body, creates, english })?;
 
         match status {
             200..=299 => Ok(answer),
@@ -891,11 +895,22 @@ impl Client {
         self.change("POST", "/rest/agile/1.0/backlog/issue", Payload::Json(&body), false).map(|_| ())
     }
 
-    /// Puts an issue of a board's backlog on the board, or the other way around.
+    /// Puts an issue of a board's backlog on the board, or the other way around. Asked in English
+    /// for the reason `board_backlog` is.
     pub fn place(&self, board_id: &str, key: &str, on_board: bool) -> ApiResult<()> {
         let path = if on_board { format!("/rest/agile/1.0/board/{board_id}/issue") } else { format!("/rest/agile/1.0/backlog/{board_id}/issue") };
 
-        self.change("POST", &path, Payload::Json(&json!({ "issues": [key] })), false).map(|_| ())
+        let answer = self.change_in(true, "POST", &path, Payload::Json(&json!({ "issues": [key] })), false)?;
+
+        // Of several issues some may be refused, and that is a success (207) even of a single one.
+        match items(&answer["entries"]).iter().find(|entry| entry["status"].as_u64().is_some_and(|status| status >= 400)) {
+            Some(entry) => {
+                let reasons: Vec<&str> = items(&entry["errors"]).iter().filter_map(Value::as_str).collect();
+
+                Err(ApiError::upstream(format!("Jira refused the change: {}", reasons.join("; "))))
+            }
+            None => Ok(()),
+        }
     }
 
     /// The keys of a project's open issues, in Jira's order. Cloud only.
