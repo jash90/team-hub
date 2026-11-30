@@ -222,9 +222,10 @@ function Shell() {
   // The address names the project, or else the page on screen may (see `shell.ts`).
   const claimedProject = useClaimedProject();
   const pathProject = projectKeyOf(path) ?? claimedProject;
-  const projectKey = [pathProject, lastProject, boot.projects.find((project) => !project.archived)?.key ?? null].find(
-    (key) => key && boot.projects.some((project) => project.key === key),
-  );
+  // An archived project is in the sidebar only while it is the one on screen.
+  const current = boot.projects.filter((project) => !project.archived);
+  const projectKey =
+    boot.projects.find((project) => project.key === pathProject)?.key ?? current.find((project) => project.key === lastProject)?.key ?? current[0]?.key;
   const project = boot.projects.find((candidate) => candidate.key === projectKey);
   const projectModules = useModules(project?.key);
 

@@ -28,7 +28,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hub_app::access::visible_projects;
+use hub_app::access::{not_archived, visible_projects};
 use hub_app::db::{placeholders, query_all};
 use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
@@ -111,8 +111,8 @@ impl Module for AgentsModule {
     fn dashboard(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Option<Value>> {
         let (visible, mut params) = visible_projects(viewer, "r.project_id");
         params.push(SqlValue::Integer(viewer.id));
-        // Projects that have this module switched off stay out of the section.
-        let on = hub_app::services::project_modules::on_in_project("agents", "r.project_id");
+        // Archived projects, and those that have this module switched off, stay out of the section.
+        let on = format!("{} AND {}", hub_app::services::project_modules::on_in_project("agents", "r.project_id"), not_archived("r.project_id"));
         let tail = format!(
             "WHERE {visible} AND {on} AND r.requested_by = ? AND r.state != 'cancelled'
                AND (r.question_pending = 1 OR EXISTS (SELECT 1 FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'))

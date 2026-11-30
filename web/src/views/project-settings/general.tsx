@@ -5,6 +5,7 @@ import type { Project } from '../../bindings/Project.ts';
 import { UserPicker } from '../../components/issue-bits.tsx';
 import { Button, ConfirmDialog, Field, Picker } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
+import { navigate } from '../../router.tsx';
 import { Card, useChange } from './parts.tsx';
 
 export function General({ project }: { project: Project }) {
@@ -53,7 +54,7 @@ export function General({ project }: { project: Project }) {
           </div>
         </form>
       </Card>
-      <Card title={t('Archive')} lead={t('An archived project is read as before but disappears from pickers and “My work”.')}>
+      <Card title={t('Archive')} lead={t('An archived project can be read as before but disappears from the list of projects, pickers and “My work”.')}>
         <Button variant={project.archived ? 'default' : 'danger'} onClick={() => (project.archived ? void change(() => api.patch(`/api/projects/${project.key}`, { archived: false })) : setArchiving(true))}>
           {project.archived ? t('Restore project') : t('Archive project')}
         </Button>
@@ -65,7 +66,17 @@ export function General({ project }: { project: Project }) {
           confirm={t('Archive project')}
           danger
           onClose={() => setArchiving(false)}
-          onConfirm={() => change(() => api.patch(`/api/projects/${project.key}`, { archived: true }))}
+          onConfirm={async () => {
+            let archived = false;
+            await change(async () => {
+              await api.patch(`/api/projects/${project.key}`, { archived: true });
+              archived = true;
+            });
+
+            if (archived) {
+              navigate('/projects');
+            }
+          }}
         />
       )}
     </>

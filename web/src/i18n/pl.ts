@@ -299,7 +299,11 @@ export const pl: Record<string, string> = {
   'Only project administrators can change these settings.': 'Te ustawienia mogą zmieniać tylko administratorzy projektu.',
   Details: 'Szczegóły',
   'Project lead': 'Lider projektu',
-  'An archived project is read as before but disappears from pickers and “My work”.': 'Zarchiwizowany projekt można dalej czytać, ale znika z list wyboru i z „Mojej pracy”.',
+  'An archived project can be read as before but disappears from the list of projects, pickers and “My work”.':
+    'Zarchiwizowany projekt można dalej czytać, ale znika z listy projektów, list wyboru i z „Mojej pracy”.',
+  'Every project is archived': 'Wszystkie projekty są zarchiwizowane',
+  'Show archived ({count})': 'Pokaż zarchiwizowane ({count})',
+  'Hide archived': 'Ukryj zarchiwizowane',
   'Restore project': 'Przywróć projekt',
   'Archive project': 'Zarchiwizuj projekt',
   'Archive {name}?': 'Zarchiwizować {name}?',

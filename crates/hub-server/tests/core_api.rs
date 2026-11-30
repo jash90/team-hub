@@ -376,6 +376,52 @@ async fn people_hear_about_what_concerns_them() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_archived_project_leaves_my_work_and_the_activity() {
+    let mut admin = fresh().await;
+    let me = admin.get("/api/bootstrap").await["user"]["id"].clone();
+
+    for key in ["WEB", "OLD"] {
+        let project = admin.post("/api/projects", json!({ "key": key, "name": key })).await;
+        let sprint = admin.post(&format!("/api/projects/{key}/sprints"), json!({ "name": format!("{key} 1") })).await;
+        let done = id_named(&project["statuses"], "Done");
+
+        admin.post("/api/issues", json!({ "projectKey": key, "summary": "Mine", "assigneeId": me, "sprintId": sprint["id"] })).await;
+        admin.post("/api/issues", json!({ "projectKey": key, "summary": "Reported" })).await;
+        admin.post("/api/issues", json!({ "projectKey": key, "summary": "Done", "assigneeId": me })).await;
+        admin.patch(&format!("/api/issues/{key}-3"), json!({ "statusId": done })).await;
+        admin.post(&format!("/api/sprints/{}/start", sprint["id"]), json!({})).await;
+    }
+
+    let shown = |dashboard: &Value| {
+        let mut all = keys(&dashboard["assigned"]);
+        all.extend(keys(&dashboard["reported"]));
+        all.extend(keys(&dashboard["recentlyDone"]));
+        all.sort();
+        (all, dashboard["activeSprints"].as_array().unwrap().len())
+    };
+    let projects = |items: &Value| {
+        let mut seen: Vec<String> = items.as_array().unwrap().iter().map(|item| item["projectKey"].as_str().unwrap().to_string()).collect();
+        seen.sort();
+        seen.dedup();
+        seen
+    };
+    let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+
+    let before = shown(&admin.get("/api/dashboard").await);
+    assert_eq!(before, (names(&["OLD-1", "OLD-2", "OLD-3", "WEB-1", "WEB-2", "WEB-3"]), 2));
+
+    admin.patch("/api/projects/OLD", json!({ "archived": true })).await;
+
+    assert_eq!(shown(&admin.get("/api/dashboard").await), (names(&["WEB-1", "WEB-2", "WEB-3"]), 1));
+    assert_eq!(projects(&admin.get("/api/activity?limit=200").await), ["WEB"]);
+    assert_eq!(projects(&admin.get("/api/activity?project=OLD").await), ["OLD"], "it can be read as before");
+    assert_eq!(admin.get("/api/issues/OLD-1").await["summary"], "Mine");
+
+    admin.patch("/api/projects/OLD", json!({ "archived": false })).await;
+    assert_eq!(shown(&admin.get("/api/dashboard").await), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn api_tokens_work_without_a_session() {
     let mut client = fresh().await;
     let token = client.post("/api/me/tokens", json!({ "name": "ci" })).await["token"].as_str().unwrap().to_string();

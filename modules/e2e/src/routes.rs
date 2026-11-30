@@ -4,7 +4,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::HeaderMap;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
-use hub_app::access::{project_access, project_access_by_id, visible_projects};
+use hub_app::access::{not_archived, project_access, project_access_by_id, visible_projects};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
@@ -267,8 +267,8 @@ pub fn dashboard(connection: &Connection, viewer: &AuthUser) -> ApiResult<Option
     let (visible, mut params) = visible_projects(viewer, "i.project_id");
     params.insert(0, SqlValue::Integer(viewer.id));
 
-    // Projects that have this module switched off stay out of the section.
-    let on = hub_app::services::project_modules::on_in_project("e2e", "i.project_id");
+    // Archived projects, and those that have this module switched off, stay out of the section.
+    let on = format!("{} AND {}", hub_app::services::project_modules::on_in_project("e2e", "i.project_id"), not_archived("i.project_id"));
     let failing = tests_of_issues(connection, viewer, &format!("i.assignee_id = ? AND t.last_status = 'failed' AND {visible} AND {on}"), params)?;
 
     if failing.is_empty() {

@@ -26,6 +26,9 @@ function suggestKey(name: string): string {
 export function ProjectsView() {
   const { boot, userById } = useSession();
   const [creating, setCreating] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const archived = boot.projects.filter((project) => project.archived);
+  const listed = showArchived ? boot.projects : boot.projects.filter((project) => !project.archived);
 
   return (
     <div className="view">
@@ -33,18 +36,23 @@ export function ProjectsView() {
         <div>
           <h1>{t('Projects')}</h1>
         </div>
+        {archived.length > 0 && (
+          <Button variant="ghost" onClick={() => setShowArchived(!showArchived)}>
+            {showArchived ? t('Hide archived') : t('Show archived ({count})', { count: archived.length })}
+          </Button>
+        )}
         <Button variant="primary" icon="plus" onClick={() => setCreating(true)}>
           {t('New project')}
         </Button>
       </header>
 
-      {boot.projects.length === 0 ? (
-        <Empty icon="folder" title={t('No projects yet')}>
+      {listed.length === 0 ? (
+        <Empty icon="folder" title={archived.length > 0 ? t('Every project is archived') : t('No projects yet')}>
           {t('A project holds issues, a board, sprints and releases.')}
         </Empty>
       ) : (
         <div className="project-grid">
-          {boot.projects.map((project) => (
+          {listed.map((project) => (
             <Link key={project.id} href={`/p/${project.key}/board`} className="project-card">
               <span className="project-card-head">
                 <span className="project-badge">{project.key}</span>

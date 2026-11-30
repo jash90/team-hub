@@ -41,7 +41,7 @@ export function AgentsPage() {
         <Picker
           label={t('Project')}
           value={project}
-          options={[{ value: null as string | null, label: t('All projects') }, ...boot.projects.map((candidate) => ({ value: candidate.key as string | null, label: `${candidate.key} · ${candidate.name}` }))]}
+          options={[{ value: null as string | null, label: t('All projects') }, ...boot.projects.filter((candidate) => !candidate.archived || candidate.key === project).map((candidate) => ({ value: candidate.key as string | null, label: `${candidate.key} · ${candidate.name}` }))]}
           onChange={setProject}
         />
         <div className="agents-switch" role="group" aria-label={t('Whose runs')}>
