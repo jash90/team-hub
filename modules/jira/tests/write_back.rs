@@ -661,6 +661,32 @@ async fn what_changes_in_jira_comes_here_by_itself() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn open_pages_hear_of_what_changed_in_jira_and_of_nothing_else() {
+    let setup = on().await;
+    let project = count(&setup.app, "SELECT id FROM project WHERE key = 'WEB'");
+    let mut events = setup.app.subscribe();
+    let mut announced = || {
+        let mut issues = Vec::new();
+
+        while let Ok(event) = events.try_recv() {
+            if event.issue_id.is_some() {
+                issues.push((event.project_id, event.issue_id, event.kind));
+            }
+        }
+
+        issues
+    };
+
+    setup.fake.with(|upstream| upstream.retitle("WEB-7", "acc-zofia", "From Jira"));
+    assert_eq!(round(&setup.app, true).await, None);
+    assert_eq!(announced(), vec![(Some(project), Some(id_of(&setup.app, "WEB-7")), "jira.issue".to_string())]);
+
+    // Nothing new in Jira: nothing to show. And it is no change to send back.
+    in_step(&setup).await;
+    assert_eq!(announced(), Vec::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_comment_changed_on_both_sides_is_decided_by_a_person() {
     for keep_here in [true, false] {
         let setup = on().await;

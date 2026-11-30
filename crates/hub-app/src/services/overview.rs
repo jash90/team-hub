@@ -119,7 +119,7 @@ pub fn dashboard(app: &App, user: &AuthUser) -> ApiResult<Dashboard> {
 /// archived project come only when it is the one asked for.
 pub fn activity(connection: &Connection, user: &AuthUser, project_key: Option<&str>, before: Option<Id>, limit: i64) -> ApiResult<Vec<ActivityItem>> {
     let (visible, mut params) = visible_projects(user, "e.project_id");
-    let mut condition = format!("e.project_id IS NOT NULL AND {visible} AND e.kind NOT IN ('issue.ranked', 'project.updated')");
+    let mut condition = format!("e.project_id IS NOT NULL AND {visible} AND e.kind NOT IN ('issue.ranked', 'project.updated', 'jira.issue')");
 
     if let Some(key) = project_key {
         let access = access::project_access(connection, user, key)?;

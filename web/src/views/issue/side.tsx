@@ -1,11 +1,10 @@
 import { useState, type ReactNode } from 'react';
 
-import { api } from '../../api.ts';
 import type { Issue } from '../../bindings/Issue.ts';
-import type { IssueRow } from '../../bindings/IssueRow.ts';
 import type { Project } from '../../bindings/Project.ts';
 import { PriorityPicker, SprintPicker, StatusPicker, TypePicker, UserPicker, VersionPicker } from '../../components/issue-bits.tsx';
 import { Picker, Popover } from '../../components/ui.tsx';
+import { epicTypesKey, loadEpics } from '../../epics.ts';
 import { formatDateTime, formatMinutes, t, timeAgo } from '../../i18n/index.ts';
 import { useRemote, useSession } from '../../session.tsx';
 import type { Patch } from './patch.ts';
@@ -218,10 +217,7 @@ function ComponentsField({ issue, project, editable, onSave }: { issue: Issue; p
 }
 
 function EpicField({ issue, project, editable, onChange }: { issue: Issue; project: Project; editable: boolean; onChange: (parentKey: string | null) => void }) {
-  const epics = useRemote(
-    () => api.get<{ issues: IssueRow[] }>(`/api/search?limit=200&q=${encodeURIComponent(`project = ${project.key} AND type = Epic ORDER BY key`)}`).then((found) => found.issues),
-    [project.key],
-  );
+  const epics = useRemote(() => loadEpics(project), [project.key, epicTypesKey(project)]);
   const options = [
     { value: null as string | null, label: t('None') },
     ...(epics.data ?? []).map((epic) => ({ value: epic.key as string | null, label: `${epic.key} ${epic.summary}` })),
