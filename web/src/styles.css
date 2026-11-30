@@ -764,7 +764,8 @@ a.issue-key:hover {
 .tabs {
   display: flex;
   gap: 2px;
-  border-bottom: 1px solid var(--line);
+  /* The line is drawn inside: a tab that reached over a border would make the row scroll up and down. */
+  box-shadow: inset 0 -1px 0 var(--line);
   overflow-x: auto;
 }
 
@@ -775,7 +776,6 @@ a.issue-key:hover {
   padding: 8px 12px;
   border: 0;
   border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
   background: none;
   color: var(--muted);
   font: inherit;
@@ -786,6 +786,10 @@ a.issue-key:hover {
 
 .tab:hover {
   color: var(--ink);
+}
+
+.tab:focus-visible {
+  outline-offset: -2px;
 }
 
 .tab-active {
