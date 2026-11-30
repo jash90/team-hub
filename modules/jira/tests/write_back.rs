@@ -1673,6 +1673,8 @@ fn split_upstream() -> fake::Upstream {
     upstream.backlog_english_only = true;
     upstream.features = vec!["jsw.agility.board".to_string(), "jsw.agility.backlog".to_string()];
     upstream.backlog = vec!["WEB-5".to_string(), "WEB-7".to_string()];
+    upstream.projects[0].statuses.push(("Rejected".to_string(), "done".to_string()));
+    upstream.projects[0].boards[0].columns.push(vec!["Rejected".to_string()]);
     upstream
 }
 
@@ -1901,4 +1903,26 @@ async fn a_new_issue_put_on_the_board_at_once_gets_there() {
     setup.fake.with(|upstream| upstream.backlog = now);
     in_step(&setup).await;
     assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn of_the_last_column_jira_says_nothing() {
+    let mut upstream = split_upstream();
+
+    upstream.issue("WEB-2").status = "Rejected".to_string();
+
+    let setup = kanban(upstream).await;
+    let app = &setup.app;
+
+    // Not on Jira's board, and not in its backlog's answer either.
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-2", "WEB-5", "WEB-7"]);
+
+    // One that was on the board stays there.
+    setup.fake.with(|upstream| {
+        upstream.issue("WEB-8").status = "Rejected".to_string();
+        upstream.issue("WEB-8").updated = "2031-01-01T10:00:00.000+0100".to_string();
+    });
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-2", "WEB-5", "WEB-7"]);
 }

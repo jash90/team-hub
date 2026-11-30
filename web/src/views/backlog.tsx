@@ -114,6 +114,8 @@ export function BacklogView() {
 
   const data = backlog.data;
   const kanban = project.boardMode === 'kanban';
+  // Finished work is on the board only: moved to the backlog, it would be nowhere.
+  const movable = (issue: IssueRow) => editable && (!data.board || doneCount(project, [issue]) === 0);
   const activeExists = data.sprints.some((entry) => entry.sprint.state === 'active');
 
   function rows(zone: string, issues: IssueRow[]) {
@@ -124,9 +126,9 @@ export function BacklogView() {
         {visible.map((issue) => (
           <Fragment key={issue.key}>
             {drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
-            <div className={drag.dragging === issue.key ? 'backlog-row card-dragging' : 'backlog-row'} {...drag.item(issue.key, editable)}>
+            <div className={drag.dragging === issue.key ? 'backlog-row card-dragging' : 'backlog-row'} {...drag.item(issue.key, movable(issue))}>
               <IssueLine issue={issue} project={project} />
-              {data.board && editable && (
+              {data.board && movable(issue) && (
                 <Button size="sm" onClick={() => void attempt(() => api.post(`/api/issues/${issue.key}/move`, { onBoard: zone !== 'board' })).then(() => backlog.reload())}>
                   {zone === 'board' ? t('Move to backlog') : t('Move to board')}
                 </Button>

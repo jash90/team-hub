@@ -628,6 +628,12 @@ impl Upstream {
             found.sort_by_key(|issue| self.order.iter().position(|key| *key == issue.key));
         }
 
+        if let Some((_, rest)) = jql.split_once("status NOT IN (") {
+            let left_out: Vec<&str> = rest.split(')').next().unwrap_or("").split(", ").collect();
+
+            found.retain(|issue| !left_out.contains(&self.status_id(&issue.status).as_str()));
+        }
+
         Ok(found)
     }
 }

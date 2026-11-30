@@ -55,7 +55,10 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
         return app.write(Actor::system(LABEL), |tx| join(tx, project_id));
     }
 
-    let listed: HashSet<String> = client.keys(&format!("project = \"{remote_key}\" AND {SHOWN} ORDER BY Rank ASC"))?.into_iter().collect();
+    // Jira leaves what is in the last column out of the backlog wherever it is: that says nothing.
+    let silent = client.columns(&board.id)?.pop().filter(|statuses| !statuses.is_empty());
+    let told = silent.map(|statuses| format!(" AND status NOT IN ({})", statuses.join(", "))).unwrap_or_default();
+    let listed: HashSet<String> = client.keys(&format!("project = \"{remote_key}\" AND {SHOWN}{told} ORDER BY Rank ASC"))?.into_iter().collect();
     let waiting: HashSet<String> = client.board_backlog(&board.id, SHOWN)?.into_iter().collect();
 
     app.write(Actor::system(LABEL), |tx| {
@@ -71,7 +74,8 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
         let mut moved = false;
 
         for issue in placed(tx, project_id)? {
-            // Moved here while Jira was asked, or not sent yet; not in the search's index yet.
+            // Moved here while Jira was asked, or not sent yet; nothing said of it, or not in the
+            // search's index yet.
             if issue.sending || !before.contains(&issue) || !listed.contains(&issue.remote_key) {
                 continue;
             }

@@ -3161,6 +3161,18 @@ td > .picker-field {
     flex-direction: column;
   }
 
+  .backlog-row {
+    flex-wrap: wrap;
+  }
+
+  .backlog-row .issue-line {
+    flex-basis: 100%;
+  }
+
+  .backlog-row > .button {
+    margin: 0 14px 8px auto;
+  }
+
   .issue-line-meta .label,
   .issue-line-meta .epic-chip {
     display: none;
