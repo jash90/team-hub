@@ -201,8 +201,10 @@ impl Module for GithubModule {
 
     /// My open pull requests, and my issues whose status disagrees with their code.
     fn dashboard(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Option<Value>> {
-        // Projects that have this module switched off stay out of the section.
-        let on = |column: &str| hub_app::services::project_modules::on_in_project("github", column);
+        // Archived projects, and those that have this module switched off, stay out of the section.
+        let on = |column: &str| {
+            format!("{} AND {}", hub_app::services::project_modules::on_in_project("github", column), hub_app::access::not_archived(column))
+        };
         let login: Option<String> = connection.query_row("SELECT github_login FROM user WHERE id = ?1", [viewer.id], |row| row.get(0))?;
         let pulls = match login.filter(|login| login.chars().all(|character| character.is_ascii_alphanumeric() || character == '-')) {
             Some(login) => {

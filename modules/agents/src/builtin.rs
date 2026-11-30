@@ -2,7 +2,7 @@
 //! the web interface, as the person whose token the agent carries: their permissions apply,
 //! and history, notifications and events come out the same.
 
-use hub_app::access::{project_access, visible_projects};
+use hub_app::access::{not_archived, project_access, visible_projects};
 use hub_app::services::{issues, projects, search, users};
 use hub_app::{ApiError, ApiResult, App, AuthUser, ToolSpec};
 use hub_core::text::{format_duration, parse_duration};
@@ -476,8 +476,9 @@ fn my_work(app: &App, user: &AuthUser) -> ApiResult<Value> {
     params.push(SqlValue::Integer(user.id));
     params.push(SqlValue::Integer(MAX_MY_WORK));
     let tail = format!(
-        "WHERE {visible} AND i.assignee_id = ? AND i.status_id IN (SELECT id FROM status WHERE category != 'done')
-         ORDER BY i.priority, i.updated_at DESC LIMIT ?"
+        "WHERE {visible} AND {} AND i.assignee_id = ? AND i.status_id IN (SELECT id FROM status WHERE category != 'done')
+         ORDER BY i.priority, i.updated_at DESC LIMIT ?",
+        not_archived("i.project_id")
     );
 
     app.read(|connection| {

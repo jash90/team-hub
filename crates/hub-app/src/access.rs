@@ -111,3 +111,9 @@ pub fn visible_projects(user: &AuthUser, column: &str) -> (String, Vec<Value>) {
 
     (condition, params)
 }
+
+/// A condition limiting `column` (a project id) to the projects that are not archived. For
+/// what is gathered across projects without anybody naming one, such as "My work".
+pub fn not_archived(column: &str) -> String {
+    format!("{column} NOT IN (SELECT id FROM project WHERE archived = 1)")
+}

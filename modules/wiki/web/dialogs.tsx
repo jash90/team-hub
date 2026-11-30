@@ -41,7 +41,7 @@ function ProjectField({ value, onChange, disabled }: { value: string | null; onC
       <Picker
         value={value}
         disabled={disabled}
-        options={[{ value: null as string | null, label: t('No project: for everybody') }, ...boot.projects.map((project) => ({ value: project.key as string | null, label: `${project.name} (${project.key})` }))]}
+        options={[{ value: null as string | null, label: t('No project: for everybody') }, ...boot.projects.filter((project) => !project.archived || project.key === value).map((project) => ({ value: project.key as string | null, label: `${project.name} (${project.key})` }))]}
         onChange={onChange}
       />
     </Field>

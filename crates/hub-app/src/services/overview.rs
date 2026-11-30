@@ -7,7 +7,7 @@ use rusqlite::types::Value;
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use crate::access::{self, visible_projects};
+use crate::access::{self, not_archived, visible_projects};
 use crate::app::App;
 use crate::auth::AuthUser;
 use crate::db::{now_iso, query_all, query_one};
@@ -20,7 +20,11 @@ const OPEN: &str = "i.status_id IN (SELECT id FROM status WHERE category != 'don
 
 fn my_rows(app: &App, user: &AuthUser, condition: &str, order: &str, limit: i64) -> ApiResult<Vec<hub_core::IssueRow>> {
     let (visible, mut params) = visible_projects(user, "i.project_id");
-    let tail = format!("WHERE {visible} AND {} ORDER BY {order} LIMIT {limit}", condition.replace("{me}", &user.id.to_string()));
+    let tail = format!(
+        "WHERE {visible} AND {} AND {} ORDER BY {order} LIMIT {limit}",
+        not_archived("i.project_id"),
+        condition.replace("{me}", &user.id.to_string())
+    );
     params.retain(|_| true);
 
     app.read(|connection| load_rows(app, connection, &tail, params))
@@ -76,7 +80,8 @@ pub fn dashboard(app: &App, user: &AuthUser) -> ApiResult<Dashboard> {
                     (SELECT coalesce(sum(i.points), 0) FROM issue i WHERE i.sprint_id = s.id),
                     (SELECT coalesce(sum(i.points), 0) FROM issue i JOIN status st ON st.id = i.status_id WHERE i.sprint_id = s.id AND st.category = 'done')
                  FROM sprint s JOIN project p ON p.id = s.project_id
-                 WHERE s.state = 'active' AND p.archived = 0 AND {visible} ORDER BY p.key"
+                 WHERE s.state = 'active' AND {} AND {visible} ORDER BY p.key",
+                not_archived("s.project_id")
             ),
             rusqlite::params_from_iter(params),
             |row| {
@@ -110,7 +115,8 @@ pub fn dashboard(app: &App, user: &AuthUser) -> ApiResult<Dashboard> {
     Ok(Dashboard { assigned: assigned?, reported: reported?, watching: watching?, recently_done: recently_done?, active_sprints, ext })
 }
 
-/// Recent events the caller may see, newest first, optionally for one project or one issue.
+/// Recent events the caller may see, newest first, optionally for one project. Those of an
+/// archived project come only when it is the one asked for.
 pub fn activity(connection: &Connection, user: &AuthUser, project_key: Option<&str>, before: Option<Id>, limit: i64) -> ApiResult<Vec<ActivityItem>> {
     let (visible, mut params) = visible_projects(user, "e.project_id");
     let mut condition = format!("e.project_id IS NOT NULL AND {visible} AND e.kind NOT IN ('issue.ranked', 'project.updated')");
@@ -119,6 +125,8 @@ pub fn activity(connection: &Connection, user: &AuthUser, project_key: Option<&s
         let access = access::project_access(connection, user, key)?;
         condition.push_str(" AND e.project_id = ?");
         params.push(Value::Integer(access.id));
+    } else {
+        condition.push_str(&format!(" AND {}", not_archived("e.project_id")));
     }
 
     if let Some(before) = before {
