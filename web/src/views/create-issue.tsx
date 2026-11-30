@@ -7,6 +7,7 @@ import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssu
 import { MarkdownEditor } from '../components/markdown.tsx';
 import { NoProjects } from '../components/no-projects.tsx';
 import { Button, Dialog, Field, Picker, Spinner, toast, useBusy } from '../components/ui.tsx';
+import { epicTypesKey, loadEpics } from '../epics.ts';
 import { t } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
 
@@ -56,11 +57,8 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
   }, [loaded?.id]);
 
   const epics = useRemote<IssueRow[]>(
-    () =>
-      loaded && type?.level === 'standard'
-        ? api.get<{ issues: IssueRow[] }>(`/api/search?limit=200&q=${encodeURIComponent(`project = ${loaded.key} AND type = Epic AND category != done ORDER BY key`)}`).then((found) => found.issues)
-        : Promise.resolve([]),
-    [loaded?.id, type?.level],
+    () => (loaded && type?.level === 'standard' ? loadEpics(loaded, { open: true }) : Promise.resolve([])),
+    [loaded && epicTypesKey(loaded), loaded?.id, type?.level],
   );
 
   function submit(event: FormEvent): void {

@@ -42,6 +42,9 @@ use crate::types::{JiraJobState, JiraJobStep, JiraMapping, JiraNote, JiraReport}
 use crate::write_back;
 
 pub(crate) const LABEL: &str = "Jira";
+
+/// An issue was written as Jira has it. For the open pages only: the activity feed leaves it out.
+const ISSUE_READ_EVENT: &str = "jira.issue";
 const MAX_SUMMARY: usize = 255;
 /// Lists in a report stop here; the counters keep counting.
 const MAX_NOTES: usize = 500;
@@ -1854,6 +1857,20 @@ impl Importer {
         self.cache = Cache::default();
     }
 
+    /// Tells the open pages that an issue is not what they show any more. Only once it is stored
+    /// for good: what is rolled back must not be announced.
+    fn announce(&self, tx: &Tx, number: i64) -> ApiResult<()> {
+        let id: Option<Id> =
+            query_one(tx, "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2", (self.project_id, number), |row| row.get(0))?;
+
+        match id {
+            Some(id) => {
+                tx.emit(ISSUE_READ_EVENT, Some(self.project_id), Some(id), serde_json::json!({ "key": format!("{}-{number}", self.project_key) }))
+            }
+            None => Ok(()),
+        }
+    }
+
     fn store_one(&mut self, tx: &Tx, issue: &RemoteIssue, converted: &Converted) -> ApiResult<()> {
         let marks = self.marks();
         let marks_deferred = marks.deferred;
@@ -1863,6 +1880,10 @@ impl Importer {
         let outcome = self.store_issue(tx, issue, converted);
 
         match &outcome {
+            Ok(Outcome::Created | Outcome::Updated) => {
+                tx.execute_batch("RELEASE jira_issue")?;
+                self.announce(tx, issue.number)?;
+            }
             Ok(_) => tx.execute_batch("RELEASE jira_issue")?,
             Err(_) => {
                 tx.execute_batch("ROLLBACK TO jira_issue; RELEASE jira_issue")?;
@@ -3162,6 +3183,7 @@ impl Importer {
             match parent {
                 Some((parent_id, parent_level)) if fits(level, TypeLevel::parse(&parent_level).unwrap_or(TypeLevel::Standard)) => {
                     self.give_parent(tx, deferred.id, parent_id)?;
+                    tx.emit(ISSUE_READ_EVENT, Some(self.project_id), Some(deferred.id), serde_json::json!({ "key": deferred.key }))?;
                 }
                 Some(_) => self.note(format!(
                     "{}: {} cannot be its parent here (epics hold stories, tasks and bugs; those hold subtasks)",

@@ -213,6 +213,30 @@ async fn a_sprint_is_planned_run_and_completed() {
     );
 }
 
+/// As the epic pickers ask for them: by the names of the types, whatever those are.
+#[tokio::test(flavor = "multi_thread")]
+async fn epics_are_found_by_whatever_their_types_are_called() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    let epic = id_named(&project["types"], "Epic");
+
+    for name in ["Epik", "Duży \"epik\" \\ (nowy)"] {
+        client.post("/api/projects/WEB/types", json!({ "name": name, "level": "epic" })).await;
+    }
+
+    let types = client.get("/api/projects/WEB").await["types"].clone();
+
+    for type_id in [epic, id_named(&types, "Epik"), id_named(&types, "Duży \"epik\" \\ (nowy)")] {
+        client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "An epic", "typeId": type_id })).await;
+    }
+
+    client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "No epic" })).await;
+
+    let query = r#"project = WEB AND type in ("Epic", "Epik", "Duży \"epik\" \\ (nowy)") AND category != done ORDER BY key"#;
+
+    assert_eq!(client.search_keys(query).await, ["WEB-1", "WEB-2", "WEB-3"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn queries_filter_and_order() {
     let mut client = fresh().await;
