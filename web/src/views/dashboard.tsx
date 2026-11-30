@@ -6,7 +6,8 @@ import type { Dashboard } from '../bindings/Dashboard.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
 import { IssueKey, IssueLine } from '../components/issue-bits.tsx';
-import { Avatar, Empty, ErrorNote, ProgressBar, Spinner } from '../components/ui.tsx';
+import { NoProjects, useCurrentProjects } from '../components/no-projects.tsx';
+import { Avatar, ErrorNote, ProgressBar, Spinner } from '../components/ui.tsx';
 import { countOf, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { useModules } from '../modules.ts';
 import { Link } from '../router.tsx';
@@ -111,7 +112,7 @@ export function ActivityFeed({ items }: { items: ActivityItem[] }) {
 }
 
 export function DashboardView() {
-  const { user, boot } = useSession();
+  const { user } = useSession();
   const modules = useModules();
   const dashboard = useRemote(
     () => api.get<Dashboard>('/api/dashboard'),
@@ -124,6 +125,7 @@ export function DashboardView() {
     () => true,
   );
   const data = dashboard.data;
+  const current = useCurrentProjects();
   const issues = useMemo(() => (data ? [...data.assigned, ...data.reported, ...data.watching, ...data.recentlyDone] : []), [data]);
   const projects = useProjectsOf(issues);
 
@@ -133,6 +135,19 @@ export function DashboardView() {
 
   if (!data) {
     return <Spinner />;
+  }
+
+  if (current.length === 0) {
+    return (
+      <div className="view">
+        <header className="view-head">
+          <div>
+            <h1>{t('Hello, {name}', { name: user.name.split(' ')[0] })}</h1>
+          </div>
+        </header>
+        <NoProjects />
+      </div>
+    );
   }
 
   const category = (issue: IssueRow) => projects.get(issue.projectId)?.statuses.find((status) => status.id === issue.statusId)?.category;
@@ -150,12 +165,6 @@ export function DashboardView() {
           </p>
         </div>
       </header>
-
-      {boot.projects.length === 0 && (
-        <Empty icon="folder" title={t('No projects yet')}>
-          <Link href="/projects">{t('Create the first project')}</Link>
-        </Empty>
-      )}
 
       {data.activeSprints.length > 0 && (
         <div className="sprint-cards">

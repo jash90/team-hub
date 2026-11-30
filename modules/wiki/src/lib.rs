@@ -14,8 +14,8 @@ pub mod types;
 
 use axum::Router;
 use hub_app::db::query_all;
-use hub_app::{ApiResult, App, AuthUser, Event, Module, ModuleMeta, ToolSpec};
-use hub_core::{DemoLanguage, IssueRow, QuickHit};
+use hub_app::{ApiResult, App, AuthUser, Event, Module, ModuleMeta, ToolSpec, Tx};
+use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
 use rusqlite::types::Value;
 use rusqlite::Connection;
 
@@ -102,6 +102,15 @@ impl Module for WikiModule {
 
     fn routes(&self) -> Option<Router<App>> {
         Some(routes::router())
+    }
+
+    /// The project's spaces go with it: without it they would be open to everybody.
+    fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
+        for space in spaces::of_project(tx, project_id)? {
+            spaces::delete_space(tx, &space)?;
+        }
+
+        Ok(())
     }
 
     fn on_event(&self, app: &App, event: &Event) {

@@ -63,6 +63,7 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | Routes for signed-in people | `fn routes() -> Router<App>`, mounted at `/api/m/<id>`. Take `AuthUser` as an extractor. |
 | Routes other systems call | `fn hooks()`, mounted at `/hooks/<id>`. The module authenticates the caller (signature, token). |
 | Reacting to changes | `fn on_event(&App, &Event)`, called after the transaction committed. |
+| A project being deleted | `fn project_deleting(&Tx, project_id)`, in its transaction. Rows with a foreign key to the project go by themselves; this is for the rest, or to refuse. |
 | Badges on issue cards and rows | `fn decorate_issues`: put a JSON value into `row.ext["<id>"]`. |
 | A panel on the issue page | `fn issue_panel` → JSON, delivered as `issue.panels["<id>"]`. |
 | Query language fields | `fn query_fields` (for the editor) and `fn compile_field` (SQL on the issue aliased `i`). |

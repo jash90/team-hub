@@ -79,6 +79,13 @@ fn secret_prefix(project_id: Id) -> String {
     format!("e2e:{project_id}:")
 }
 
+pub fn forget_secrets(connection: &Connection, project_id: Id) -> ApiResult<()> {
+    let prefix = secret_prefix(project_id);
+    connection.execute("DELETE FROM secret WHERE substr(name, 1, length(?1)) = ?1", [&prefix])?;
+
+    Ok(())
+}
+
 fn secret_names(connection: &Connection, project_id: Id) -> ApiResult<Vec<String>> {
     let prefix = secret_prefix(project_id);
 
@@ -149,7 +156,9 @@ fn one_line(text: &str, what: &str, max_chars: usize) -> ApiResult<String> {
 /// `owner/name`, as GitHub writes a repository; blank for none.
 fn checked_repo(text: &str) -> ApiResult<Option<String>> {
     let text = text.trim().trim_end_matches(".git");
-    let allowed = |part: &str| !part.is_empty() && part.len() <= 100 && !part.starts_with('.') && part.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let allowed = |part: &str| {
+        !part.is_empty() && part.len() <= 100 && !part.starts_with('.') && part.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
 
     if text.is_empty() {
         return Ok(None);
@@ -331,7 +340,12 @@ async fn read_settings(State(app): State<App>, user: AuthUser, Path(key): Path<S
     app.run(move |app| app.read(|connection| load(connection, project_access(connection, &user, &key)?.id))).await.map(Json)
 }
 
-async fn write_settings(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(input): Json<SettingsInput>) -> ApiResult<Json<E2eSettings>> {
+async fn write_settings(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(key): Path<String>,
+    Json(input): Json<SettingsInput>,
+) -> ApiResult<Json<E2eSettings>> {
     app.run(move |app| app.write(user.actor(), |tx| save(app, tx, &user, &key, &input))).await.map(Json)
 }
 

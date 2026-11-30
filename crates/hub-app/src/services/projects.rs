@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::access::{self, visible_projects, ProjectAccess};
-use crate::app::Tx;
+use crate::app::{get_setting, set_setting, App, Tx};
 use crate::auth::AuthUser;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
@@ -165,6 +165,9 @@ pub struct NewProject {
     pub lead_id: Option<Id>,
 }
 
+/// The highest id a deleted project had.
+const LAST_DELETED: &str = "projects.lastDeleted";
+
 pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<Project> {
     let key = new.key.trim().to_uppercase();
     let name = new.name.trim();
@@ -185,11 +188,14 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
 
     let mode = new.board_mode.unwrap_or(BoardMode::Scrum);
 
+    // Never the id of a deleted project: what still holds that id is not about this one.
+    let last: Id = tx.query_row("SELECT coalesce(max(id), 0) FROM project", [], |row| row.get(0))?;
+    let project_id = last.max(get_setting(tx, LAST_DELETED)?.unwrap_or(0)) + 1;
+
     tx.execute(
-        "INSERT INTO project (key, name, description, lead_id, board_mode, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (&key, name, new.description.trim(), new.lead_id.unwrap_or(user.id), mode.as_str(), new.is_private, &tx.now),
+        "INSERT INTO project (id, key, name, description, lead_id, board_mode, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        (project_id, &key, name, new.description.trim(), new.lead_id.unwrap_or(user.id), mode.as_str(), new.is_private, &tx.now),
     )?;
-    let project_id = tx.last_insert_rowid();
 
     for (position, template) in DEFAULT_TYPES.iter().enumerate() {
         tx.execute(
@@ -211,6 +217,42 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
     tx.emit("project.created", Some(project_id), None, json!({ "key": key, "name": name }))?;
 
     get_project(tx, user, &key)
+}
+
+/// Deletes a project with everything in it. Answers with the files of its attachments, which
+/// the caller removes once this has committed. `confirmed` is the key as the person typed it.
+pub fn delete_project(app: &App, tx: &Tx, access: &ProjectAccess, confirmed: &str) -> ApiResult<Vec<String>> {
+    access.require_admin()?;
+
+    if confirmed.trim() != access.key {
+        return Err(ApiError::bad_request("Type the project's key to delete it"));
+    }
+
+    for module in &app.modules {
+        module.project_deleting(tx, access.id)?;
+    }
+
+    let files: Vec<String> =
+        query_all(tx, "SELECT path FROM attachment WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)", [access.id], |row| row.get(0))?;
+    let last: Id = get_setting(tx, LAST_DELETED)?.unwrap_or(0);
+    set_setting(tx, LAST_DELETED, &last.max(access.id))?;
+
+    // The numbers of the events must go on rising, so this one is there before the others go.
+    // It is about no project: nobody may see this one any more, and everybody is to ask again.
+    tx.emit("project.deleted", None, None, json!({}))?;
+
+    let mine = "(SELECT id FROM issue WHERE project_id = ?1)";
+    let mine_as_text = "(SELECT CAST(id AS TEXT) FROM issue WHERE project_id = ?1)";
+
+    tx.execute("DELETE FROM event WHERE project_id = ?1", [access.id])?;
+    tx.execute(&format!("UPDATE event SET issue_id = NULL WHERE issue_id IN {mine}"), [access.id])?;
+    tx.execute(&format!("DELETE FROM link WHERE from_kind = 'issue' AND from_id IN {mine_as_text}"), [access.id])?;
+    tx.execute(&format!("DELETE FROM link WHERE to_kind = 'issue' AND to_id IN {mine_as_text}"), [access.id])?;
+    tx.execute(&format!("DELETE FROM issue_fts WHERE rowid IN {mine}"), [access.id])?;
+    tx.execute("DELETE FROM project WHERE id = ?1", [access.id])?;
+    tracing::info!("the project {} was deleted", access.key);
+
+    Ok(files)
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

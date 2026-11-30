@@ -2,9 +2,10 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { Project } from '../bindings/Project.ts';
-import { Avatar, Button, Dialog, Empty, Field, Picker, Tag, useBusy } from '../components/ui.tsx';
+import { Avatar, Button, Dialog, Field, Picker, Tag, useBusy } from '../components/ui.tsx';
 import { countOf, t } from '../i18n/index.ts';
-import { Link, navigate } from '../router.tsx';
+import { NoProjects } from '../components/no-projects.tsx';
+import { Link, navigate, setParam, useSearchParams } from '../router.tsx';
 import { useSession } from '../session.tsx';
 
 function suggestKey(name: string): string {
@@ -25,8 +26,9 @@ function suggestKey(name: string): string {
 
 export function ProjectsView() {
   const { boot, userById } = useSession();
-  const [creating, setCreating] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
+  const params = useSearchParams();
+  const creating = params.has('new');
+  const showArchived = params.has('archived');
   const archived = boot.projects.filter((project) => project.archived);
   const listed = showArchived ? boot.projects : boot.projects.filter((project) => !project.archived);
 
@@ -36,20 +38,20 @@ export function ProjectsView() {
         <div>
           <h1>{t('Projects')}</h1>
         </div>
-        {archived.length > 0 && (
-          <Button variant="ghost" onClick={() => setShowArchived(!showArchived)}>
-            {showArchived ? t('Hide archived') : t('Show archived ({count})', { count: archived.length })}
+        <div className="view-head-side">
+          {archived.length > 0 && listed.length > 0 && (
+            <Button variant="ghost" onClick={() => setParam('archived', showArchived ? null : '1', { replace: true })}>
+              {showArchived ? t('Hide archived') : t('Show archived ({count})', { count: archived.length })}
+            </Button>
+          )}
+          <Button variant="primary" icon="plus" onClick={() => setParam('new', '1', { replace: true })}>
+            {t('New project')}
           </Button>
-        )}
-        <Button variant="primary" icon="plus" onClick={() => setCreating(true)}>
-          {t('New project')}
-        </Button>
+        </div>
       </header>
 
       {listed.length === 0 ? (
-        <Empty icon="folder" title={archived.length > 0 ? t('Every project is archived') : t('No projects yet')}>
-          {t('A project holds issues, a board, sprints and releases.')}
-        </Empty>
+        <NoProjects />
       ) : (
         <div className="project-grid">
           {listed.map((project) => (
@@ -72,7 +74,7 @@ export function ProjectsView() {
         </div>
       )}
 
-      {creating && <NewProjectDialog onClose={() => setCreating(false)} />}
+      {creating && <NewProjectDialog onClose={() => setParam('new', null, { replace: true })} />}
     </div>
   );
 }

@@ -6,6 +6,7 @@ export const polish: Record<string, string> = {
   'read {when}': 'odczytano {when}',
 
   // The settings tab.
+  'Import from Jira': 'Importuj z Jiry',
   'Jira import': 'Import z Jiry',
   Connection: 'Połączenie',
   'Jira Cloud: the address of the site, the e-mail of an account and an API token of that account. Jira Server or Data Center: the address and a personal access token, without an e-mail. Nothing is changed in Jira unless sending is switched on for a project.':

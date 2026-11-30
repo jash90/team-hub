@@ -5,6 +5,7 @@ import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
 import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { MarkdownEditor } from '../components/markdown.tsx';
+import { NoProjects } from '../components/no-projects.tsx';
 import { Button, Dialog, Field, Picker, Spinner, toast, useBusy } from '../components/ui.tsx';
 import { t } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
@@ -110,7 +111,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
       }
     >
       {projects.length === 0 ? (
-        <p className="muted">{t('There is no project you can create issues in yet.')}</p>
+        <>{boot.projects.every((candidate) => candidate.archived) ? <NoProjects onLeave={onClose} /> : <p className="muted">{t('There is no project you can create issues in yet.')}</p>}</>
       ) : (
         <form id="create-issue" className="form" onSubmit={submit}>
           <div className="form-row">

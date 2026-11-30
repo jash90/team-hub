@@ -35,6 +35,8 @@ export type WebModule = {
   projectSettings?: { id: string; label: () => string; render: (project: Project) => ReactNode }[];
   /** Tabs in the instance settings. */
   settings?: { id: string; label: () => string; adminOnly?: boolean; render: () => ReactNode }[];
+  /** Where projects can be brought from, offered while there is none. */
+  projectSource?: { label: () => string; path: string; adminOnly?: boolean };
   /** What a runner does for this module, in a few words, for the list of runners. */
   runnerWork?: (work: RunnerWork) => string;
   /** Polish for the module's phrases. */

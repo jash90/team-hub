@@ -30,7 +30,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::access::{not_archived, visible_projects};
 use hub_app::db::{placeholders, query_all};
-use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta};
+use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta, Tx};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
 use hub_core::{DemoLanguage, Id, IssueRow};
 use rusqlite::types::Value as SqlValue;
@@ -95,6 +95,11 @@ impl Module for AgentsModule {
         }
 
         Ok(())
+    }
+
+    /// What the project lets agents do by themselves is kept under its id.
+    fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
+        proposals::forget_trust(tx, project_id)
     }
 
     /// The issue's runs, newest first.

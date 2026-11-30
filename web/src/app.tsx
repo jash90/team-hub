@@ -3,13 +3,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { api, errorMessage } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Notification } from './bindings/Notification.ts';
+import type { ProjectSummary } from './bindings/ProjectSummary.ts';
 import type { QuickHit } from './bindings/QuickHit.ts';
 import { Icon, type IconName } from './components/icon.tsx';
+import { NoSuchProject, useCurrentProjects } from './components/no-projects.tsx';
 import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, Spinner, Toaster, attempt, toast } from './components/ui.tsx';
 import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
-import { loadModules, useModules, type NavEntry } from './modules.ts';
+import { loadModules, useModules, type NavEntry, type WebModule } from './modules.ts';
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
 import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
@@ -138,7 +140,21 @@ export function App() {
 type Route = { pattern: string; render: (params: Params) => ReactNode };
 
 function ProjectScope({ projectKey, children }: { projectKey: string; children: ReactNode }) {
+  const { boot } = useSession();
   const remote = useProjectData(projectKey);
+  const listed = boot.projects.some((project) => project.key === projectKey);
+  const seen = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (listed) {
+      seen.current = projectKey;
+    }
+  }, [listed, projectKey]);
+
+  // One that was there and is not any more has been deleted while somebody looked at it.
+  if (!listed && (remote.error || seen.current === projectKey)) {
+    return <NoSuchProject projectKey={projectKey} />;
+  }
 
   if (remote.error && !remote.data) {
     return <ErrorNote message={remote.error} />;
@@ -210,6 +226,35 @@ function NavLink({ entry, path }: { entry: NavEntry; path: string }) {
   );
 }
 
+function pagesOf(key: string, modules: WebModule[]): NavEntry[] {
+  return [
+    { id: 'board', label: () => t('Board'), icon: 'board', path: `/p/${key}/board` },
+    { id: 'backlog', label: () => t('Backlog'), icon: 'list', path: `/p/${key}/backlog` },
+    { id: 'issues', label: () => t('Issues'), icon: 'filter', path: `/p/${key}/issues` },
+    { id: 'releases', label: () => t('Releases'), icon: 'rocket', path: `/p/${key}/releases` },
+    { id: 'schedule', label: () => t('Schedule'), icon: 'clock', path: `/p/${key}/schedule` },
+    ...modules.flatMap((module) => module.projectNav?.(key) ?? []),
+    { id: 'settings', label: () => t('Project settings'), icon: 'settings', path: `/p/${key}/settings` },
+  ];
+}
+
+/** Over the pages of an archived project, which the sidebar does not lead to. */
+function ArchivedBar({ project, pages }: { project: ProjectSummary; pages: NavEntry[] }) {
+  return (
+    <div className="note archived-bar" role="status">
+      <Icon name="folder" />
+      <strong>{t('{name} is archived', { name: project.name })}</strong>
+      {pages.map((page) => (
+        <Link key={page.id} href={page.path}>
+          {page.label()}
+        </Link>
+      ))}
+      <span className="filter-spacer" />
+      <Link href="/projects">{t('All projects')}</Link>
+    </div>
+  );
+}
+
 function Shell() {
   const { boot, user } = useSession();
   const modules = useModules();
@@ -222,15 +267,15 @@ function Shell() {
   // The address names the project, or else the page on screen may (see `shell.ts`).
   const claimedProject = useClaimedProject();
   const pathProject = projectKeyOf(path) ?? claimedProject;
-  // An archived project is in the sidebar only while it is the one on screen.
-  const current = boot.projects.filter((project) => !project.archived);
-  const projectKey =
-    boot.projects.find((project) => project.key === pathProject)?.key ?? current.find((project) => project.key === lastProject)?.key ?? current[0]?.key;
-  const project = boot.projects.find((candidate) => candidate.key === projectKey);
+  // The sidebar has the projects people work in. An archived one is read under a bar of its own.
+  const current = useCurrentProjects();
+  const project = current.find((candidate) => candidate.key === pathProject) ?? current.find((candidate) => candidate.key === lastProject) ?? current[0];
   const projectModules = useModules(project?.key);
+  const archived = boot.projects.find((candidate) => candidate.archived && candidate.key === pathProject);
+  const archivedModules = useModules(archived?.key);
 
   useEffect(() => {
-    if (pathProject && pathProject !== lastProject && boot.projects.some((candidate) => candidate.key === pathProject)) {
+    if (pathProject && pathProject !== lastProject && boot.projects.some((candidate) => candidate.key === pathProject && !candidate.archived)) {
       setLastProject(pathProject);
     }
   }, [pathProject, lastProject, boot.projects, setLastProject]);
@@ -305,17 +350,7 @@ function Shell() {
     { id: 'search', label: () => t('Search'), icon: 'search', path: '/search' },
     ...modules.flatMap((module) => module.globalNav?.() ?? []),
   ];
-  const projectNav: NavEntry[] = project
-    ? [
-        { id: 'board', label: () => t('Board'), icon: 'board', path: `/p/${project.key}/board` },
-        { id: 'backlog', label: () => t('Backlog'), icon: 'list', path: `/p/${project.key}/backlog` },
-        { id: 'issues', label: () => t('Issues'), icon: 'filter', path: `/p/${project.key}/issues` },
-        { id: 'releases', label: () => t('Releases'), icon: 'rocket', path: `/p/${project.key}/releases` },
-        { id: 'schedule', label: () => t('Schedule'), icon: 'clock', path: `/p/${project.key}/schedule` },
-        ...projectModules.flatMap((module) => module.projectNav?.(project.key) ?? []),
-        { id: 'settings', label: () => t('Project settings'), icon: 'settings', path: `/p/${project.key}/settings` },
-      ]
-    : [];
+  const projectNav = project ? pagesOf(project.key, projectModules) : [];
 
   return (
     <div className={collapsed ? 'shell shell-collapsed' : 'shell'}>
@@ -335,18 +370,22 @@ function Shell() {
             <NavLink key={entry.id} entry={entry} path={path} />
           ))}
         </nav>
+        {!project && (
+          <div className="nav-empty">
+            <p className="muted">{boot.projects.length > 0 ? t('Every project is archived') : t('No projects yet')}</p>
+            <Link href="/projects?new=1">{t('New project')}</Link>
+          </div>
+        )}
         {project && (
           <>
             <div className="nav-project">
               <span className="project-badge">{project.key}</span>
               <select className="project-select" value={project.key} aria-label={t('Project')} onChange={(event) => navigate(`/p/${event.target.value}/board`)}>
-                {boot.projects
-                  .filter((candidate) => !candidate.archived || candidate.key === project.key)
-                  .map((candidate) => (
-                    <option key={candidate.key} value={candidate.key}>
-                      {candidate.name}
-                    </option>
-                  ))}
+                {current.map((candidate) => (
+                  <option key={candidate.key} value={candidate.key}>
+                    {candidate.name}
+                  </option>
+                ))}
               </select>
             </div>
             <nav className="nav">
@@ -380,6 +419,7 @@ function Shell() {
             <Avatar user={boot.users.find((candidate) => candidate.id === user.id)} size={28} />
           </Menu>
         </header>
+        {archived && <ArchivedBar project={archived} pages={pagesOf(archived.key, archivedModules)} />}
         <main className="content">{view ?? <Empty icon="search" title={t('Page not found')} />}</main>
       </div>
       {openKey && (

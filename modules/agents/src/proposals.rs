@@ -540,6 +540,12 @@ fn trust_setting(project_id: Id) -> String {
     format!("agents:trust:{project_id}")
 }
 
+pub fn forget_trust(connection: &Connection, project_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM setting WHERE key = ?1", [trust_setting(project_id)])?;
+
+    Ok(())
+}
+
 /// The proposal kinds this project applies without waiting for a person. None by default.
 pub fn trust(connection: &Connection, project_id: Id) -> ApiResult<AgentTrust> {
     let kinds: Vec<String> = get_setting(connection, &trust_setting(project_id))?.unwrap_or_default();

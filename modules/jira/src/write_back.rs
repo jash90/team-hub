@@ -31,6 +31,28 @@ pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     Ok(on.unwrap_or(false))
 }
 
+/// Refuses to let a project be deleted that an import or the worker is busy with, or will be.
+pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    if is_on(tx, project_id)? {
+        return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
+    }
+
+    let importing: Option<i64> = query_one(
+        tx,
+        "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running')
+            AND (project_key = (SELECT key FROM project WHERE id = ?1) COLLATE NOCASE
+                OR project_key = (SELECT remote_key FROM jira_project WHERE project_id = ?1) COLLATE NOCASE)",
+        [project_id],
+        |row| row.get(0),
+    )?;
+
+    if importing.is_some() {
+        return Err(ApiError::conflict("This project is being imported from Jira; wait until that is done or cancel it"));
+    }
+
+    Ok(())
+}
+
 /// The projects whose changes go to Jira: id, key here, and the same in Jira.
 pub fn projects(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String, String)>> {
     if !app.module_enabled("jira") {

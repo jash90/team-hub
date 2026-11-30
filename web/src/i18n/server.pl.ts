@@ -297,6 +297,10 @@ export const exact: Record<string, string> = {
   'Jira did not say whether it created the issue. Look in Jira before trying again: if it did, it comes here with the next import': 'Jira nie odpowiedziała, czy utworzyła zadanie. Zanim spróbujesz ponownie, sprawdź w Jirze: jeśli powstało, pojawi się tu przy następnym imporcie',
   'What changes in this project goes to Jira; a file cannot be imported into it': 'Zmiany w tym projekcie trafiają do Jiry; nie można do niego importować pliku',
   'An issue is being created in Jira from here right now; this one comes with the next import': 'Właśnie trwa tworzenie stąd zadania w Jirze; to zadanie pojawi się przy następnym imporcie',
+  'Type the project\'s key to delete it': 'Aby usunąć projekt, wpisz jego klucz',
+  'Changes in this project go to Jira; switch that off first': 'Zmiany z tego projektu trafiają do Jiry; najpierw wyłącz ich wysyłanie',
+  'This project is being imported from Jira; wait until that is done or cancel it':
+    'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
   'Whoever switched on sending changes to Jira is no longer an administrator; switch it on again': 'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już administratorem; włącz je ponownie',
   'Changes can be sent to Jira Cloud only': 'Zmiany można wysyłać tylko do Jira Cloud',
   'Jira sent the issue without a creation date': 'Jira przysłała zadanie bez daty utworzenia',
