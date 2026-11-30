@@ -63,6 +63,12 @@ impl Hub {
     }
 }
 
+/// A moment by today's clock: a pull request is stale a week after its last change, so one with
+/// a date written down becomes so some day.
+fn days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 fn pull(number: i64, title: &str, branch: &str, action: &str, extra: Value) -> Value {
     let mut pr = json!({
         "number": number,
@@ -75,7 +81,7 @@ fn pull(number: i64, title: &str, branch: &str, action: &str, extra: Value) -> V
         "head": { "ref": branch, "sha": format!("sha-{number}") },
         "base": { "ref": "main" },
         "html_url": format!("https://github.com/acme/web/pull/{number}"),
-        "updated_at": "2026-11-12T10:00:00Z",
+        "updated_at": days_ago(0),
     });
 
     for (key, value) in extra.as_object().cloned().unwrap_or_default() {
@@ -177,6 +183,17 @@ async fn code_moves_the_issue_through_the_workflow() {
 
     let history = hub.client.get(&format!("/api/issues/{key}")).await["changes"].clone();
     assert!(history.as_array().unwrap().iter().all(|change| change["actorLabel"] == "GitHub"), "the history says who moved it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_nobody_touched_for_a_week_is_stale() {
+    let mut hub = Hub::new().await;
+    let key = hub.issue("Card payments").await;
+
+    for (days, drift) in [(8, json!(["stale_pr"])), (6, json!([]))] {
+        hub.deliver("pull_request", pull(7, "WEB-1 Card payments", "a", "opened", json!({ "updated_at": days_ago(days) }))).await;
+        assert_eq!(hub.client.get(&format!("/api/issues/{key}")).await["ext"]["github"]["drift"], drift, "{days} days");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
