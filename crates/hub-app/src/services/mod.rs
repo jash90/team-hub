@@ -1,6 +1,8 @@
 pub mod board;
 pub mod history;
+pub mod invitations;
 pub mod issues;
+pub mod mail;
 pub mod notifications;
 pub mod overview;
 pub mod pairing;

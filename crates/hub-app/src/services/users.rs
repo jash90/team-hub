@@ -7,6 +7,7 @@ use crate::app::{App, Tx};
 use crate::auth::{self, AuthUser, Session};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::invitations;
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 const COLORS: [&str; 10] = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed", "#0891b2", "#dc2626", "#4d7c0f", "#c026d3", "#475569"];
@@ -46,7 +47,7 @@ pub fn setup_required(connection: &Connection) -> ApiResult<bool> {
     Ok(count == 0)
 }
 
-fn clean_email(email: &str) -> ApiResult<String> {
+pub(crate) fn clean_email(email: &str) -> ApiResult<String> {
     let email = email.trim().to_lowercase();
     let valid =
         email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.') && !email.contains(char::is_whitespace));
@@ -142,7 +143,15 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     }
 
     if let Some(email) = &patch.email {
-        tx.execute("UPDATE user SET email = ?1 WHERE id = ?2", (clean_email(email)?, id))?;
+        let email = clean_email(email)?;
+        let taken: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND id != ?2", (&email, id), |row| row.get(0))?;
+
+        if taken.is_some() {
+            return Err(ApiError::conflict("Somebody already uses that e-mail address"));
+        }
+
+        tx.execute("UPDATE user SET email = ?1 WHERE id = ?2", (email, id))?;
+        invitations::forget(tx, id)?;
     }
 
     if let Some(role) = patch.role {
@@ -154,6 +163,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
         if !active {
             tx.execute("DELETE FROM session WHERE user_id = ?1", [id])?;
+            invitations::forget(tx, id)?;
         }
     }
 
@@ -172,6 +182,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
     if let Some(password) = &patch.password {
         tx.execute("UPDATE user SET password_hash = ?1 WHERE id = ?2", (auth::hash_password(password)?, id))?;
+        invitations::forget(tx, id)?;
     }
 
     if let Some(login) = &patch.github_login {

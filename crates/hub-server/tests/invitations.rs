@@ -1,0 +1,311 @@
+mod common;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use axum::http::{Method, StatusCode};
+use common::Client;
+use hub_app::{App, Config};
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+
+/// Stands in for Resend: keeps what it was sent and answers what it is told to.
+#[derive(Default)]
+struct Resend {
+    sent: Mutex<Vec<(Vec<String>, Value)>>,
+    answers: Mutex<Vec<(u16, Value)>>,
+}
+
+impl Resend {
+    fn start() -> (Arc<Self>, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let resend = Arc::new(Self::default());
+        let it = resend.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = Vec::new();
+
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+
+                    if line.trim().is_empty() {
+                        break;
+                    }
+
+                    head.push(line.trim().to_string());
+                }
+
+                let length =
+                    head.iter().find_map(|line| line.to_lowercase().strip_prefix("content-length: ").map(|n| n.parse().unwrap())).unwrap_or(0);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                it.sent.lock().unwrap().push((head, serde_json::from_slice(&body).unwrap()));
+
+                let mut answers = it.answers.lock().unwrap();
+                let (status, answer) = if answers.is_empty() { (200, json!({ "id": "1" })) } else { answers.remove(0) };
+                let answer = answer.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+
+        (resend, url)
+    }
+
+    fn answer(&self, status: u16, body: Value) {
+        self.answers.lock().unwrap().push((status, body));
+    }
+
+    fn count(&self) -> usize {
+        self.sent.lock().unwrap().len()
+    }
+
+    fn last(&self) -> Value {
+        self.sent.lock().unwrap().last().unwrap().1.clone()
+    }
+
+    fn token(&self) -> String {
+        let text = self.last()["text"].as_str().unwrap().to_string();
+
+        text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string()
+    }
+}
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+async fn start() -> (App, Client, Arc<Resend>) {
+    let (resend, url) = Resend::start();
+    let directory = std::env::temp_dir().join(format!("team-hub-invite-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    let config = Config { resend_url: url, base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
+    let app = App::new(config, modules()).unwrap();
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(true).await;
+
+    (app, admin, resend)
+}
+
+/// The way an import leaves somebody: no password, switched off, an address that cannot exist.
+fn imported(app: &App) -> i64 {
+    app.db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO user (email, name, role, active, color, created_at) VALUES ('jira-1@imported.invalid', 'Zofia <b>Maj</b>', 'member', 0, '#fff', '2026-01-01');
+                 UPDATE issue SET assignee_id = (SELECT max(id) FROM user) WHERE key = 'WEB-10';",
+            )?;
+
+            Ok(tx.query_row("SELECT max(id) FROM user", [], |row| row.get(0))?)
+        })
+        .unwrap()
+}
+
+async fn connect(admin: &mut Client) {
+    let saved = admin.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "TeamHub <hello@hub.dev>" })).await;
+    assert_eq!(saved["ready"], true, "{saved}");
+    assert!(!saved.to_string().contains("re_secret"), "{saved}");
+}
+
+async fn access(admin: &mut Client, id: i64) -> Value {
+    admin.get("/api/admin/access").await.as_array().unwrap().iter().find(|one| one["userId"] == id).unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_person_comes_in_through_an_invitation() {
+    let (app, mut admin, resend) = start().await;
+    let id = imported(&app);
+    let invite = format!("/api/users/{id}/invitation");
+
+    assert_eq!(admin.refused(Method::POST, &invite, Some(json!({ "email": "zofia@hub.dev" }))).await, StatusCode::CONFLICT);
+    connect(&mut admin).await;
+
+    let sent = admin.post(&invite, json!({ "email": " Zofia@Hub.dev ", "language": "pl" })).await;
+    assert_eq!(sent["email"], "zofia@hub.dev", "{sent}");
+    assert_eq!(resend.count(), 1);
+
+    let (head, message) = resend.sent.lock().unwrap()[0].clone();
+    assert_eq!(head[0], "POST /emails HTTP/1.1");
+    assert!(head.iter().any(|line| line.eq_ignore_ascii_case("authorization: Bearer re_secret_1234")), "{head:?}");
+    assert!(head.iter().any(|line| line.to_lowercase().starts_with("idempotency-key: ")), "{head:?}");
+    assert_eq!(message["from"], "TeamHub <hello@hub.dev>");
+    assert_eq!(message["to"], json!(["zofia@hub.dev"]));
+    assert!(message["subject"].as_str().unwrap().contains("zaprasza Cię do TeamHub"));
+    assert!(message["text"].as_str().unwrap().contains("przeniesione"), "{message}");
+    assert!(message["html"].as_str().unwrap().contains("&lt;b&gt;Maj"), "{message}");
+
+    // Nothing but the message has the link.
+    let token = resend.token();
+    let pending = access(&mut admin, id).await;
+    assert_eq!((&pending["hasPassword"], &pending["invitation"]["email"]), (&json!(false), &json!("zofia@hub.dev")));
+    assert!(!sent.to_string().contains(&token) && !pending.to_string().contains(&token));
+    let stored: i64 = app.read(|c| Ok(c.query_row("SELECT count(*) FROM invitation WHERE token_hash = ?1", [&token], |row| row.get(0))?)).unwrap();
+    assert_eq!(stored, 0, "only its digest is kept");
+
+    // Nothing has changed until the link is used.
+    let before = admin.get("/api/users").await.as_array().unwrap().iter().find(|user| user["id"] == id).unwrap().clone();
+    assert_eq!((&before["active"], &before["email"]), (&json!(false), &json!("jira-1@imported.invalid")));
+
+    let mut guest = Client::new(build_router(app.clone()));
+    let offer = guest.post("/api/invitations/offer", json!({ "token": token })).await;
+    assert_eq!(offer, json!({ "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev" }));
+    assert_eq!(
+        guest.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "short" }))).await,
+        StatusCode::BAD_REQUEST
+    );
+
+    let accepted = guest.post("/api/invitations/accept", json!({ "token": token, "password": "long enough" })).await;
+    assert_eq!(
+        (&accepted["user"]["id"], &accepted["user"]["email"], &accepted["user"]["active"]),
+        (&json!(id), &json!("zofia@hub.dev"), &json!(true))
+    );
+
+    // Signed in, with what was hers, and able to work.
+    assert_eq!(guest.search_keys("assignee = currentUser()").await, ["WEB-10"]);
+    let made = guest.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Mine" })).await;
+    assert_eq!(made["reporterId"], id, "{made}");
+
+    // The link works once, and who can sign in is not invited again.
+    assert_eq!(
+        guest.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "another one" }))).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(admin.refused(Method::POST, &invite, Some(json!({ "email": "zofia@hub.dev" }))).await, StatusCode::CONFLICT);
+    assert_eq!(resend.count(), 1);
+
+    let mut again = Client::new(build_router(app.clone()));
+    again.post("/api/login", json!({ "email": "zofia@hub.dev", "password": "long enough" })).await;
+    assert_eq!(again.get("/api/bootstrap").await["user"]["id"], id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_newest_link_works_and_only_while_it_may() {
+    let (app, mut admin, resend) = start().await;
+    let id = imported(&app);
+    let invite = format!("/api/users/{id}/invitation");
+    connect(&mut admin).await;
+    let mut guest = Client::new(build_router(app.clone()));
+    let works = async |guest: &mut Client, token: &str| {
+        guest.send(Method::POST, "/api/invitations/offer", Some(json!({ "token": token }))).await.0 == StatusCode::OK
+    };
+
+    admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
+    let first = resend.token();
+    assert!(works(&mut guest, &first).await);
+
+    // What Resend did not take leaves the link that went out before.
+    resend.answer(403, json!({ "message": "The hub.dev domain is not verified" }));
+    let (status, refused) = admin.send(Method::POST, &invite, Some(json!({ "email": "zofia@hub.dev" }))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(refused["error"]["message"], "Resend did not send the message: The hub.dev domain is not verified");
+    assert!(!refused.to_string().contains("re_secret"));
+    assert!(works(&mut guest, &first).await);
+
+    // A server that is busy is asked once more, for the same message.
+    resend.answer(500, json!({}));
+    let before = resend.count();
+    admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
+    let key =
+        |index: usize| resend.sent.lock().unwrap()[index].0.iter().find(|line| line.to_lowercase().starts_with("idempotency-key")).unwrap().clone();
+    assert_eq!(resend.count(), before + 2);
+    assert_eq!(key(before), key(before + 1));
+    assert_ne!(key(0), key(before));
+
+    let second = resend.token();
+    assert!(!works(&mut guest, &first).await);
+    assert!(works(&mut guest, &second).await);
+
+    app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET expires_at = '2026-01-01T00:00:00.000Z'", [])?)).unwrap();
+    assert!(!works(&mut guest, &second).await);
+
+    for change in [json!({ "active": false }), json!({ "email": "other@hub.dev" }), json!({ "password": "long enough" })] {
+        admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
+        assert!(works(&mut guest, &resend.token()).await);
+        admin.patch(&format!("/api/users/{id}"), change.clone()).await;
+        assert!(!works(&mut guest, &resend.token()).await, "{change}");
+    }
+
+    admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
+    admin.delete(&invite).await;
+    assert!(!works(&mut guest, &resend.token()).await);
+    assert!(access(&mut admin, id).await["invitation"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_invite_whom_and_where() {
+    let (app, mut admin, resend) = start().await;
+    let id = imported(&app);
+    let invite = format!("/api/users/{id}/invitation");
+    connect(&mut admin).await;
+    let (mut member, member_id) = admin.member("Anna Nowak", "anna@hub.dev").await;
+
+    for (method, path, body) in [
+        (Method::POST, invite.as_str(), Some(json!({ "email": "zofia@hub.dev" }))),
+        (Method::DELETE, invite.as_str(), None),
+        (Method::GET, "/api/admin/access", None),
+        (Method::GET, "/api/admin/mail", None),
+        (Method::PUT, "/api/admin/mail", Some(json!({ "from": "x@hub.dev" }))),
+        (Method::POST, "/api/admin/mail/test", Some(json!({}))),
+    ] {
+        assert_eq!(member.refused(method, path, body).await, StatusCode::FORBIDDEN, "{path}");
+    }
+
+    for email in ["jira-1@imported.invalid", "somebody@example.com", "nobody", ""] {
+        assert_eq!(admin.refused(Method::POST, &invite, Some(json!({ "email": email }))).await, StatusCode::BAD_REQUEST, "{email}");
+    }
+
+    assert_eq!(admin.refused(Method::POST, &invite, Some(json!({ "email": "ANNA@hub.dev" }))).await, StatusCode::CONFLICT);
+    let (status, refused) = admin.send(Method::PATCH, &format!("/api/users/{id}"), Some(json!({ "email": "anna@hub.dev" }))).await;
+    assert_eq!((status, &refused["error"]["message"]), (StatusCode::CONFLICT, &json!("Somebody already uses that e-mail address")));
+    assert_eq!(
+        admin.refused(Method::POST, &format!("/api/users/{member_id}/invitation"), Some(json!({ "email": "a@hub.dev" }))).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(admin.refused(Method::POST, "/api/users/9999/invitation", Some(json!({ "email": "a@hub.dev" }))).await, StatusCode::NOT_FOUND);
+    assert_eq!(resend.count(), 0);
+
+    // The address was taken after the message had gone out.
+    admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
+    admin.member("Somebody Else", "zofia@hub.dev").await;
+    let mut guest = Client::new(build_router(app.clone()));
+    let body = json!({ "token": resend.token(), "password": "long enough" });
+    let (status, refused) = guest.send(Method::POST, "/api/invitations/accept", Some(body)).await;
+    assert_eq!((status, &refused["error"]["message"]), (StatusCode::CONFLICT, &json!("Somebody already uses that e-mail address")));
+
+    // A test message goes to whoever asks, and nowhere else.
+    admin.post("/api/admin/mail/test", json!({ "to": "zofia@hub.dev" })).await;
+    let own = admin.get("/api/bootstrap").await["user"]["email"].clone();
+    assert_eq!(resend.last()["to"], json!([own]));
+
+    for from in ["TeamHub", "TeamHub <nobody>", "a@hub.dev\r\nBcc: b@hub.dev"] {
+        assert_eq!(admin.refused(Method::PUT, "/api/admin/mail", Some(json!({ "from": from }))).await, StatusCode::BAD_REQUEST, "{from}");
+    }
+
+    let kept = admin.put("/api/admin/mail", json!({ "from": "other@hub.dev" })).await;
+    assert_eq!((&kept["ready"], &kept["from"]), (&json!(true), &json!("other@hub.dev")));
+    assert_eq!(admin.put("/api/admin/mail", json!({ "apiKey": "" })).await["ready"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_let_go_comes_back_without_their_old_tokens() {
+    let (app, mut admin, resend) = start().await;
+    connect(&mut admin).await;
+    let (mut member, id) = admin.member("Anna Nowak", "anna@hub.dev").await;
+    let token = member.post("/api/me/tokens", json!({ "name": "old" })).await["token"].as_str().unwrap().to_string();
+    admin.patch(&format!("/api/users/{id}"), json!({ "active": false })).await;
+    admin.post(&format!("/api/users/{id}/invitation"), json!({ "email": "anna@hub.dev" })).await;
+
+    let mut guest = Client::new(build_router(app.clone()));
+    guest.post("/api/invitations/accept", json!({ "token": resend.token(), "password": "a new password" })).await;
+
+    let mut old = Client { bearer: Some(token), ..Client::new(build_router(app.clone())) };
+    assert_eq!(old.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
+}

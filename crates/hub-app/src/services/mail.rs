@@ -1,0 +1,130 @@
+//! Messages to people, sent through Resend (https://resend.com/docs/api-reference/emails/send-email).
+
+use std::thread;
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use hub_core::MailSettings;
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::app::{get_setting, set_setting, App};
+use crate::auth;
+use crate::error::{ApiError, ApiResult};
+use crate::secrets::{clear_secret, get_secret, secret_hint, set_secret};
+
+const KEY_SECRET: &str = "mail:resend";
+const FROM_SETTING: &str = "mail.from";
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+pub struct Message {
+    pub to: String,
+    pub subject: String,
+    pub text: String,
+    pub html: String,
+}
+
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+pub fn settings(app: &App, connection: &Connection) -> ApiResult<MailSettings> {
+    let key_hint = secret_hint(connection, KEY_SECRET)?;
+    let from = get_setting::<String>(connection, FROM_SETTING)?.unwrap_or_default();
+
+    Ok(MailSettings {
+        ready: key_hint.is_some() && !from.is_empty(),
+        key_hint,
+        from,
+        base_url: app.config.base_url.trim_end_matches('/').to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MailPatch {
+    /// An empty one forgets the key.
+    pub api_key: Option<String>,
+    pub from: Option<String>,
+}
+
+pub fn save_settings(app: &App, connection: &Connection, patch: &MailPatch) -> ApiResult<MailSettings> {
+    if let Some(from) = patch.from.as_deref().map(str::trim) {
+        let address = from.rsplit_once('<').map_or(from, |(_, rest)| rest.trim_end_matches('>'));
+
+        if !from.is_empty() && (super::users::clean_email(address).is_err() || from.chars().any(char::is_control)) {
+            return Err(ApiError::bad_request("The sender has to be an address, or a name with an address: TeamHub <hello@example.com>"));
+        }
+
+        set_setting(connection, FROM_SETTING, &from)?;
+    }
+
+    match patch.api_key.as_deref().map(str::trim) {
+        Some("") => clear_secret(connection, KEY_SECRET)?,
+        Some(key) => set_secret(connection, &app.config.secret_key, KEY_SECRET, key)?,
+        None => {}
+    }
+
+    settings(app, connection)
+}
+
+/// Sends a message and returns once Resend has taken it. Never inside a transaction: it can
+/// take as long as the network does.
+pub fn send(app: &App, message: &Message) -> ApiResult<()> {
+    let (key, from) = app.read(|connection| {
+        Ok((get_secret(connection, &app.config.secret_key, KEY_SECRET)?, get_setting::<String>(connection, FROM_SETTING)?.unwrap_or_default()))
+    })?;
+    let (Some(key), false) = (key, from.is_empty()) else {
+        return Err(ApiError::conflict("Sending e-mail is not set up; an administrator can do that in Settings → E-mail"));
+    };
+    let url = format!("{}/emails", app.config.resend_url.trim_end_matches('/'));
+    let mut config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(TIMEOUT)).user_agent("team-hub").max_redirects(0);
+
+    if url.starts_with("http://127.0.0.1") {
+        config = config.proxy(None);
+    }
+
+    let agent = ureq::Agent::new_with_config(config.build());
+    let body = json!({ "from": from, "to": [message.to], "subject": message.subject, "text": message.text, "html": message.html });
+    // Asked again after a lost answer, Resend does not send a second message.
+    let once = auth::random_token()?;
+    let mut again = true;
+
+    loop {
+        let answer = agent.post(&url).header("Authorization", &format!("Bearer {key}")).header("Idempotency-Key", &once).send_json(&body);
+        let failed = answer.as_ref().map_or(true, |answer| answer.status().is_server_error() || answer.status() == StatusCode::TOO_MANY_REQUESTS);
+
+        if failed && again {
+            again = false;
+            thread::sleep(Duration::from_secs(1));
+
+            continue;
+        }
+
+        let mut answer = answer.map_err(|error| ApiError::upstream(format!("Could not reach Resend: {error}")))?;
+
+        if answer.status().is_success() {
+            return Ok(());
+        }
+
+        let status = answer.status().as_u16();
+        let told: Value = answer.body_mut().with_config().limit(64 * 1024).read_json().unwrap_or_default();
+        let said = told["message"].as_str().map(str::trim).filter(|said| !said.is_empty());
+
+        return Err(ApiError::upstream(match said {
+            Some(said) => format!("Resend did not send the message: {said}"),
+            None => format!("Resend did not send the message: HTTP {status}"),
+        }));
+    }
+}
+
+/// To whoever asks, so that they see the settings work.
+pub fn send_test(app: &App, to: &str, language: &str) -> ApiResult<()> {
+    let (subject, text) = match language {
+        "pl" => ("Wiadomość próbna z TeamHub", "Wysyłanie wiadomości z TeamHub działa."),
+        _ => ("A test message from TeamHub", "Sending messages from TeamHub works."),
+    };
+
+    send(app, &Message { to: to.to_string(), subject: subject.to_string(), text: text.to_string(), html: format!("<p>{text}</p>") })
+}

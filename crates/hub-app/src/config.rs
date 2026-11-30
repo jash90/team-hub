@@ -21,6 +21,8 @@ pub struct Config {
     /// When set, the first account can only be created by someone who knows it. For an
     /// instance that is reachable by others before its owner has set it up.
     pub setup_token: Option<String>,
+    /// Where Resend answers. Only tests and a trial against a stand-in change it.
+    pub resend_url: String,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -86,6 +88,7 @@ impl Config {
             port,
             secret_key,
             setup_token: env("TEAM_HUB_SETUP_TOKEN").map(|token| token.trim().to_string()),
+            resend_url: env("TEAM_HUB_RESEND_URL").unwrap_or_else(|| "https://api.resend.com".to_string()),
         })
     }
 
@@ -100,6 +103,8 @@ impl Config {
             landing_dir: None,
             secret_key: [7; 32],
             setup_token: None,
+            // Nothing listens there: no test sends a message by accident.
+            resend_url: "http://127.0.0.1:9".to_string(),
         }
     }
 

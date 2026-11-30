@@ -78,6 +78,11 @@ export const exact: Record<string, string> = {
   'An app is connected in the browser, signed in, not with an API token': 'Aplikację łączy się w przeglądarce, po zalogowaniu, a nie tokenem API',
   'Somebody else has connected this app already': 'Tę aplikację połączył już ktoś inny',
   'This is not the app that asked to be connected': 'To nie ta aplikacja prosiła o połączenie',
+  'This person can sign in already': 'Ta osoba może się już zalogować',
+  'No message can reach that address; type the one this person reads': 'Pod ten adres nic nie dojdzie; wpisz ten, który ta osoba czyta',
+  'This invitation does not work any more; ask for a new one': 'To zaproszenie już nie działa; poproś o nowe',
+  'The sender has to be an address, or a name with an address: TeamHub <hello@example.com>': 'Nadawcą musi być adres albo nazwa z adresem: TeamHub <hello@example.com>',
+  'Sending e-mail is not set up; an administrator can do that in Settings → E-mail': 'Wysyłanie e-maili nie jest skonfigurowane; administrator może to zrobić w Ustawienia → E-mail',
   'Wrong e-mail or password': 'Nieprawidłowy e-mail lub hasło',
   'Too many attempts; try again in a few minutes': 'Zbyt wiele prób; spróbuj ponownie za kilka minut',
   'Missing or stale CSRF token; reload the page': 'Brak tokenu CSRF albo token jest nieaktualny; odśwież stronę',
@@ -623,6 +628,9 @@ export const patterns: Record<string, string> = {
   'Somebody changed it in Jira at the same moment; the value from here was written over theirs ({fields})': 'Ktoś zmienił to w Jirze w tej samej chwili; wartość stąd nadpisała tamtą ({fields})',
 
   // ---- Jira import: errors ----
+  'Could not reach Resend: {error}': 'Nie udało się połączyć z Resend: {error}',
+  'Resend did not send the message: HTTP {status}': 'Resend nie wysłał wiadomości: HTTP {status}',
+  'Resend did not send the message: {said}': 'Resend nie wysłał wiadomości: {said}',
   'Could not reach Jira: {error}': 'Nie udało się połączyć z Jirą: {error}',
   'Jira sent an answer that is not JSON ({error}); check the address': 'Jira przysłała odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
   'Jira answered: {message}': 'Jira odpowiedziała: {t:message}',

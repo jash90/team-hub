@@ -805,7 +805,7 @@ function JobCard({ job, onClose }: { job: JiraJob; onClose: () => void }) {
           />
           {report.usersCreated.length > 0 && (
             <p className="muted">
-              {t('Accounts created, switched off:')} {report.usersCreated.join(', ')}
+              {t('Accounts created, switched off:')} {report.usersCreated.join(', ')}. <Link href="/settings/users">{t('Invite them')}</Link>
             </p>
           )}
           <Notes title={t('Skipped')} notes={report.skipped} />
