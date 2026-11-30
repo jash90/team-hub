@@ -7,7 +7,7 @@ use hub_app::ApiResult;
 use hub_core::{BoardMode, Id, StatusCategory, TypeLevel};
 
 use crate::client::Client;
-use crate::remote::{RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion};
+use crate::remote::{RemoteComponent, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion};
 use crate::types::{JiraMapping, JiraPriorityMapping, JiraStatusMapping, JiraTypeMapping, JiraUserMapping};
 
 const MAX_NAME: usize = 60;
@@ -27,11 +27,13 @@ pub struct Structure {
     pub off_board: Option<HashSet<String>>,
     /// Highest first.
     pub priorities: Vec<String>,
-    pub components: Vec<(String, String)>,
+    pub components: Vec<RemoteComponent>,
     pub versions: Vec<RemoteVersion>,
     pub sprints: Vec<RemoteSprint>,
     pub people: Vec<RemoteUser>,
     pub scrum: bool,
+    /// The scrum board new sprints go to.
+    pub board: Option<String>,
     /// Whether boards and sprints could be read from the agile API.
     pub agile: bool,
 }
@@ -60,12 +62,16 @@ pub fn fetch(client: &Client, key: &str) -> ApiResult<Structure> {
     let mut statuses = client.statuses(key)?;
     let boards = client.boards(key);
     let agile = boards.is_ok();
-    let boards = boards.unwrap_or_default();
+    let mut boards = boards.unwrap_or_default();
     let mut sprints: Vec<RemoteSprint> = Vec::new();
 
-    for board in &boards {
+    for board in &mut boards {
         // A kanban board answers that it has no sprints; that is not a failure of the import.
-        for sprint in client.sprints(&board.id).unwrap_or_default() {
+        let Ok(found) = client.sprints(&board.id) else { continue };
+
+        board.scrum |= board.simple;
+
+        for sprint in found {
             if !sprints.iter().any(|known| known.id == sprint.id) {
                 sprints.push(sprint);
             }
@@ -104,6 +110,7 @@ pub fn fetch(client: &Client, key: &str) -> ApiResult<Structure> {
         priorities: client.priorities().unwrap_or_default(),
         components: project.components,
         versions: project.versions,
+        board: boards.iter().find(|board| board.scrum).map(|board| board.id.clone()),
         scrum: boards.iter().any(|board| board.scrum) || !sprints.is_empty(),
         sprints,
         // Not every Jira lets a token list people; they are then matched as issues arrive.

@@ -4,19 +4,27 @@
 
 pub mod adf;
 mod client;
+mod create;
 pub mod csv;
 mod import;
 mod jobs;
 mod mapping;
 mod md;
+mod order;
+pub mod push;
 mod remote;
+pub mod roundtrip;
 mod routes;
+pub mod structure;
+pub mod synced;
+pub mod to_adf;
 pub mod types;
 pub mod wiki;
+pub mod write_back;
 
 use axum::Router;
 use hub_app::db::query_one;
-use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta};
+use hub_app::{ApiResult, App, AuthUser, Event, KeySource, Module, ModuleMeta};
 use hub_core::IssueRow;
 use rusqlite::Connection;
 
@@ -24,7 +32,204 @@ use crate::types::JiraIssuePanel;
 
 pub struct JiraModule;
 
-const MIGRATIONS: &[&str] = &[r#"
+/// Run once, over what the importer before the versions said their zone left behind. An issue
+/// from a file has no address in Jira's API.
+pub const FILE_VERSIONS_SAY_NO_ZONE: &str = r#"
+UPDATE jira_issue SET remote_updated = rtrim(remote_updated, 'Z') WHERE self_url = '';
+"#;
+
+/// What imports before the write-back left wrong. Public for the tests, which live outside the crate.
+pub const MEND_IMPORTS: &str = r#"
+-- Items whose comment or work log was deleted before anything here noticed.
+UPDATE jira_item SET local_id = 0 WHERE
+    (kind = 'comment' AND NOT EXISTS (SELECT 1 FROM comment WHERE id = jira_item.local_id AND issue_id = jira_item.issue_id))
+    OR (kind = 'worklog' AND NOT EXISTS (SELECT 1 FROM worklog WHERE id = jira_item.local_id AND issue_id = jira_item.issue_id));
+
+-- The mark went on past issues that were skipped, and no list of them was kept: the next import
+-- reads the whole project once.
+UPDATE jira_project SET cursor = NULL;
+"#;
+
+/// The order Jira last had a project's open issues in: their keys.
+const ORDER: &str = "ALTER TABLE jira_project ADD COLUMN remote_order TEXT;";
+
+const WRITE_BACK: &str = r#"
+-- Whether changes made here go to Jira, who said so, and what stands in the way of it now.
+ALTER TABLE jira_project ADD COLUMN write_back INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jira_project ADD COLUMN write_back_by INTEGER REFERENCES user (id) ON DELETE SET NULL;
+ALTER TABLE jira_project ADD COLUMN write_back_error TEXT;
+
+-- The state of the issue both sides last agreed on (synced.rs).
+ALTER TABLE jira_issue ADD COLUMN synced TEXT;
+
+-- Issues that may have something for Jira; `rank` says that their place in the order is part of it.
+CREATE TABLE jira_dirty (
+    issue_id INTEGER PRIMARY KEY REFERENCES issue (id) ON DELETE CASCADE,
+    since TEXT NOT NULL,
+    -- Counts the changes, so that one made while the issue is being sent is not forgotten.
+    serial INTEGER NOT NULL DEFAULT 1,
+    rank INTEGER NOT NULL DEFAULT 0,
+    tried_at TEXT
+);
+
+-- Fields changed here and in Jira to different values, until a person decides.
+CREATE TABLE jira_conflict (
+    issue_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE,
+    field TEXT NOT NULL,
+    local TEXT NOT NULL,
+    remote TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (issue_id, field)
+);
+
+-- What Jira would not take, and why.
+CREATE TABLE jira_problem (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    issue_id INTEGER REFERENCES issue (id) ON DELETE CASCADE,
+    subject TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    since TEXT NOT NULL
+);
+
+CREATE INDEX jira_problem_by_issue ON jira_problem (issue_id);
+
+-- Issues being created in Jira. Without a key it is not known yet what became of it; while
+-- there is such a row, an import leaves issues it has never seen for the next one.
+CREATE TABLE jira_creation (
+    reference TEXT PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    remote_key TEXT,
+    created_at TEXT NOT NULL
+);
+
+-- What was here before the project's changes went to Jira, and stays here.
+CREATE TABLE jira_local (
+    kind TEXT NOT NULL,
+    local_id INTEGER NOT NULL,
+    PRIMARY KEY (kind, local_id)
+);
+
+CREATE INDEX jira_item_by_local ON jira_item (kind, local_id);
+
+-- The id of something deleted may be given out again; what was said of the one is not about the other.
+CREATE TRIGGER jira_comment_gone AFTER DELETE ON comment BEGIN
+    UPDATE jira_item SET local_id = 0 WHERE kind = 'comment' AND local_id = OLD.id;
+    DELETE FROM jira_local WHERE kind = 'comment' AND local_id = OLD.id;
+END;
+
+CREATE TRIGGER jira_worklog_gone AFTER DELETE ON worklog BEGIN
+    UPDATE jira_item SET local_id = 0 WHERE kind = 'worklog' AND local_id = OLD.id;
+    DELETE FROM jira_local WHERE kind = 'worklog' AND local_id = OLD.id;
+END;
+
+CREATE TRIGGER jira_attachment_gone AFTER DELETE ON attachment BEGIN
+    UPDATE jira_item SET local_id = 0 WHERE kind = 'attachment' AND local_id = OLD.id;
+    DELETE FROM jira_local WHERE kind = 'attachment' AND local_id = OLD.id;
+END;
+
+CREATE TRIGGER jira_issue_link_gone AFTER DELETE ON issue_link BEGIN
+    DELETE FROM jira_local WHERE kind = 'link' AND local_id = OLD.id;
+END;
+
+CREATE TRIGGER jira_version_gone AFTER DELETE ON version BEGIN
+    DELETE FROM jira_local WHERE kind = 'version' AND local_id = OLD.id;
+END;
+
+CREATE TRIGGER jira_component_gone AFTER DELETE ON component BEGIN
+    DELETE FROM jira_local WHERE kind = 'component' AND local_id = OLD.id;
+END;
+
+CREATE TRIGGER jira_sprint_gone AFTER DELETE ON sprint BEGIN
+    DELETE FROM jira_local WHERE kind = 'sprint' AND local_id = OLD.id;
+END;
+
+CREATE TRIGGER jira_issue_gone AFTER DELETE ON issue BEGIN
+    DELETE FROM jira_local WHERE kind = 'issue' AND local_id = OLD.id;
+END;
+
+-- Links both sides have.
+CREATE TABLE jira_link (
+    source_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE,
+    target_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    PRIMARY KEY (source_id, target_id, type)
+);
+
+-- What was deleted here and Jira still has (an issue by its key, the others as `kind:id`): an
+-- import does not bring it back.
+CREATE TABLE jira_deleted (
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    remote_key TEXT NOT NULL,
+    PRIMARY KEY (project_id, remote_key)
+);
+
+-- Deleted along with its project there is nothing to remember: the project is gone by then.
+CREATE TRIGGER jira_issue_deleted BEFORE DELETE ON issue
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id AND write_back = 1)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key) SELECT OLD.project_id, remote_key FROM jira_issue WHERE issue_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(synced, '$.local.parent', NULL, '$.remote.parent', NULL)
+    WHERE json_extract(synced, '$.local.parent') = OLD.id;
+END;
+
+-- Versions and components and what both sides last agreed they were.
+CREATE TABLE jira_version (
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    remote_id TEXT NOT NULL,
+    version_id INTEGER NOT NULL REFERENCES version (id) ON DELETE CASCADE,
+    snapshot TEXT NOT NULL,
+    PRIMARY KEY (project_id, remote_id)
+);
+
+CREATE TABLE jira_component (
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    remote_id TEXT NOT NULL,
+    component_id INTEGER NOT NULL REFERENCES component (id) ON DELETE CASCADE,
+    snapshot TEXT NOT NULL,
+    PRIMARY KEY (project_id, remote_id)
+);
+
+-- Deleted here, a version, component or sprint stays in Jira, and so do the issues in it there:
+-- both sides then agree that the issue has none.
+CREATE TRIGGER jira_version_deleted BEFORE DELETE ON version
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id AND write_back = 1)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
+    SELECT project_id, 'version:' || remote_id FROM jira_version WHERE version_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(synced, '$.local.version', NULL, '$.remote.version', NULL)
+    WHERE json_extract(synced, '$.local.version') = OLD.id;
+END;
+
+CREATE TRIGGER jira_sprint_deleted BEFORE DELETE ON sprint
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id AND write_back = 1)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
+    SELECT project_id, 'sprint:' || remote_id FROM jira_sprint WHERE sprint_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(synced, '$.local.sprint', NULL, '$.remote.sprint', NULL)
+    WHERE json_extract(synced, '$.local.sprint') = OLD.id;
+END;
+
+CREATE TRIGGER jira_component_deleted BEFORE DELETE ON component
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id AND write_back = 1)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
+    SELECT project_id, 'component:' || remote_id FROM jira_component WHERE component_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(
+        synced,
+        '$.local.components', (SELECT json_group_array(value) FROM json_each(synced, '$.local.components') WHERE value != OLD.id),
+        '$.remote.components', (SELECT json_group_array(value) FROM json_each(synced, '$.remote.components') WHERE value != OLD.id)
+    )
+    WHERE EXISTS (SELECT 1 FROM json_each(synced, '$.local.components') WHERE value = OLD.id);
+END;
+"#;
+
+const MIGRATIONS: &[&str] = &[
+    r#"
 -- A project that was imported: where from, how its vocabulary was mapped, and the mark the
 -- next import continues from.
 CREATE TABLE jira_project (
@@ -107,7 +312,50 @@ CREATE TABLE jira_upload (
     uploaded_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
     created_at TEXT NOT NULL
 );
-"#];
+"#,
+    r#"
+-- What the import last wrote to a comment: a digest of the body. When the comment no longer
+-- matches it, somebody has edited it here.
+ALTER TABLE jira_item ADD COLUMN body_digest TEXT;
+"#,
+    r#"
+-- What the import last wrote to a sprint (name, goal, state, dates, completion), and the
+-- state Jira's sprint had. When the row no longer matches it, the sprint was planned here.
+ALTER TABLE jira_sprint ADD COLUMN snapshot TEXT;
+"#,
+    r#"
+-- Issues an import from Jira did not get through whole: skipped, failed, or with comments, work
+-- logs, history or a parent missing. The mark goes on past them; the next import reads each again
+-- on its own, the one that waited longest since it was last tried first. `remote_updated` is
+-- Jira's version of the issue as its fields were stored here, and only then: an issue Jira left
+-- alone since is only made whole, never overwritten. `missing` counts how many imports in a row
+-- Jira answered that it no longer has the issue; `awaits_parent` says that its parent is (also)
+-- what it waits for.
+CREATE TABLE jira_pending (
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    remote_key TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    remote_updated TEXT,
+    since TEXT NOT NULL,
+    tried_at TEXT,
+    missing INTEGER NOT NULL DEFAULT 0,
+    awaits_parent INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id, remote_key)
+);
+
+-- Entries of Jira's changelog made by a push from here. They are history here already; how far
+-- the written history goes says nothing of them, as older entries may not have come through yet.
+CREATE TABLE jira_pushed_change (
+    issue_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE,
+    history_id INTEGER NOT NULL,
+    PRIMARY KEY (issue_id, history_id)
+);
+"#,
+    FILE_VERSIONS_SAY_NO_ZONE,
+    WRITE_BACK,
+    MEND_IMPORTS,
+    ORDER,
+];
 
 impl Module for JiraModule {
     fn meta(&self) -> ModuleMeta {
@@ -150,6 +398,17 @@ impl Module for JiraModule {
         Ok(panel.map(serde_json::to_value).transpose()?)
     }
 
+    fn key_source(&self) -> Option<&dyn KeySource> {
+        Some(&create::JiraKeys)
+    }
+
+    /// Says where to look for what is to be sent; the sending is the worker's.
+    fn on_event(&self, app: &App, event: &Event) {
+        if let Err(error) = write_back::heard(app, event) {
+            tracing::error!("a change was not noted for Jira: {}", error.message);
+        }
+    }
+
     /// An import runs on a thread of the process that started it; one that was running when
     /// the server stopped is over.
     fn start(&self, app: &App) {
@@ -158,5 +417,7 @@ impl Module for JiraModule {
             Ok(count) => tracing::warn!("{count} Jira import(s) were interrupted by the restart"),
             Err(error) => tracing::error!("could not look for interrupted Jira imports: {}", error.message),
         }
+
+        write_back::start(app);
     }
 }

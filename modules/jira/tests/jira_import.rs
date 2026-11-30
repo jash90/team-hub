@@ -385,8 +385,9 @@ async fn imports_again_without_duplicates(cloud: bool) {
     let before = totals(&app);
     let ranks: Vec<String> = app.read(|connection| query_all(connection, "SELECT rank FROM issue ORDER BY number", [], |row| row.get(0))).unwrap();
 
-    // Nothing changed in Jira: only what was touched at or after the last known change is
-    // asked for, and nothing is written twice.
+    // Nothing changed in Jira: only what was touched since a quarter of an hour before the
+    // last known change is asked for, by an absolute date in the zone of the account (the mark
+    // is 12:00 Warsaw time), nothing is read again on its own, and nothing is written twice.
     fake.take_requests();
 
     let again = admin.import(json!({ "projectKey": "WEB" })).await;
@@ -395,9 +396,13 @@ async fn imports_again_without_duplicates(cloud: bool) {
     assert_eq!(counts(&again), (0, 0, 1, 0, 0));
     assert_eq!(again["report"]["projectCreated"], false);
     assert!(
-        requests.iter().any(|request| request.contains("/search") && request.contains("updated%20%3E%3D%20%222024-03-20%2012%3A00%22")),
+        requests
+            .iter()
+            .any(|request| request.contains("/search")
+                && request.contains("AND%20updated%20%3E%3D%20%222024-03-20%2011%3A45%22%20ORDER%20BY%20key%20ASC")),
         "{requests:?}"
     );
+    assert!(!requests.iter().any(|request| request.starts_with("GET ") && request.contains("/issue/")), "{requests:?}");
     assert_eq!(totals(&app), before);
 
     // A full run reads everything again and still changes nothing.
@@ -584,11 +589,12 @@ async fn an_existing_project_is_only_written_into_when_asked() {
     );
     assert!(project.types.iter().any(|kind| kind.name == "Task"));
 
-    // Once imported, importing again needs no permission, and Jira's WEB-1 still does not
-    // replace the local one unless that is asked for.
+    // Once imported, importing again needs no permission, and Jira's WEB-1 never replaces the
+    // local one: not even where the administrator lets Jira win over local edits, which is
+    // for issues the import brought.
     assert_eq!(counts(&admin.import(json!({ "projectKey": "WEB", "full": true })).await), (0, 0, 6, 1, 0));
-    assert_eq!(counts(&admin.import(json!({ "projectKey": "WEB", "full": true, "overwriteLocal": true })).await), (0, 1, 6, 0, 0));
-    assert_eq!(state(&app, "WEB-1").0, "Checkout");
+    assert_eq!(counts(&admin.import(json!({ "projectKey": "WEB", "full": true, "overwriteLocal": true })).await), (0, 0, 6, 1, 0));
+    assert_eq!(state(&app, "WEB-1").0, "Our own epic");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -685,6 +691,7 @@ async fn without_the_agile_api_sprints_come_from_the_issues() {
 #[tokio::test(flavor = "multi_thread")]
 async fn comments_beyond_those_in_the_search_result_are_fetched() {
     let mut upstream = small(true);
+    // A search result carries one comment per issue.
     upstream.embedded_comments = 1;
 
     let Setup { app, admin, fake, .. } = connected(upstream).await;
@@ -697,7 +704,9 @@ async fn comments_beyond_those_in_the_search_result_are_fetched() {
     assert_eq!(job["report"]["comments"], 3);
     assert_eq!(count(&app, "SELECT count(*) FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'WEB-2'"), 2);
     assert_eq!(requests.iter().filter(|request| request.contains("/issue/WEB-2/comment")).count(), 1, "{requests:?}");
+    // WEB-5's one comment is all Jira says there are, and does not fill a page of Jira's: it is not asked for. Nor is an issue without comments.
     assert!(!requests.iter().any(|request| request.contains("/issue/WEB-5/comment")), "{requests:?}");
+    assert!(!requests.iter().any(|request| request.contains("/issue/WEB-7/comment")), "{requests:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -337,7 +337,7 @@ struct CreateInput {
 }
 
 fn create_issue(app: &App, user: &AuthUser, input: CreateInput) -> ApiResult<Value> {
-    app.write(user.actor(), |tx| {
+    app.write_creating(user.actor(), |tx| {
         let access = project_access(tx, user, &input.project_key)?;
         access.require_edit()?;
 

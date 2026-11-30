@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '@/api.ts';
 import type { BoardMode } from '@/bindings/BoardMode.ts';
 import type { Issue } from '@/bindings/Issue.ts';
+import type { JiraConflict } from '@/bindings/JiraConflict.ts';
 import type { JiraCsvColumn } from '@/bindings/JiraCsvColumn.ts';
 import type { JiraCsvPreview } from '@/bindings/JiraCsvPreview.ts';
 import type { JiraCsvRequest } from '@/bindings/JiraCsvRequest.ts';
@@ -17,11 +18,12 @@ import type { JiraPreview } from '@/bindings/JiraPreview.ts';
 import type { JiraRemoteProject } from '@/bindings/JiraRemoteProject.ts';
 import type { JiraSettings } from '@/bindings/JiraSettings.ts';
 import type { JiraTestResult } from '@/bindings/JiraTestResult.ts';
+import type { JiraWriteBack } from '@/bindings/JiraWriteBack.ts';
 import type { StatusCategory } from '@/bindings/StatusCategory.ts';
 import type { TypeLevel } from '@/bindings/TypeLevel.ts';
 import { Icon } from '@/components/icon.tsx';
 import { PRIORITIES } from '@/components/issue-bits.tsx';
-import { Button, ErrorNote, Field, Picker, SettingsCard, Spinner, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, Spinner, Tag, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -306,7 +308,7 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
   return (
     <SettingsCard
       title={t('Connection')}
-      lead={t('Jira Cloud: the address of the site, the e-mail of an account and an API token of that account. Jira Server or Data Center: the address and a personal access token, without an e-mail. The import only reads from Jira.')}
+      lead={t('Jira Cloud: the address of the site, the e-mail of an account and an API token of that account. Jira Server or Data Center: the address and a personal access token, without an e-mail. Nothing is changed in Jira unless sending is switched on for a project.')}
     >
       <form
         className="form"
@@ -961,6 +963,7 @@ function AdminSettings() {
     <>
       <Connection settings={settings.data} onSaved={settings.set} />
       {settings.data.configured && <FromJira blocked={Boolean(running)} onStarted={started} />}
+      {settings.data.configured && <WriteBack round={running?.id ?? 0} />}
       <FromCsv blocked={Boolean(running)} onStarted={started} />
       <div ref={card} className="jira-job">
         {job && <JobCard job={job} onClose={() => setShown(null)} />}
@@ -974,6 +977,181 @@ function AdminSettings() {
         }}
       />
     </>
+  );
+}
+
+// ---------- sending changes to Jira ----------
+
+const SUBJECT_TEXT: Record<string, string> = {
+  summary: 'Summary',
+  description: 'Description',
+  type: 'Issue type',
+  status: 'Status',
+  priority: 'Priority',
+  assignee: 'Assignee',
+  reporter: 'Reporter',
+  parent: 'Parent',
+  sprint: 'Sprint',
+  version: 'Fix version',
+  points: 'Story points',
+  due: 'Due date',
+  estimate: 'Original estimate',
+  labels: 'Labels',
+  components: 'Components',
+  component: 'Component',
+  comment: 'A comment',
+  worklog: 'Work log',
+  attachment: 'Attachment',
+  link: 'Link',
+  rank: 'Order on the board',
+  issue: 'The issue',
+  overwritten: 'Changed at the same time',
+};
+
+/** What a conflict or a refusal is about: a field, or a kind of thing and its id. */
+function subjectText(subject: string): string {
+  const name = subject.split(':')[0] ?? subject;
+
+  return t(SUBJECT_TEXT[name] ?? name);
+}
+
+function ConflictRow({ conflict, busy, onDecide }: { conflict: JiraConflict; busy: boolean; onDecide: (keepHere: boolean) => void }) {
+  const nothing = <span className="muted">{t('nothing')}</span>;
+
+  return (
+    <tr>
+      <td>
+        <Link href={`/issue/${conflict.issueKey}`} className="mono">
+          {conflict.issueKey}
+        </Link>
+      </td>
+      <td>{subjectText(conflict.field)}</td>
+      <td className="jira-side">{conflict.here || nothing}</td>
+      <td className="jira-side">{conflict.inJira || nothing}</td>
+      <td className="cell-actions">
+        <Button size="sm" disabled={busy} onClick={() => onDecide(true)}>
+          {t('Send this one to Jira')}
+        </Button>
+        <Button size="sm" disabled={busy} onClick={() => onDecide(false)}>
+          {t('Take the one in Jira')}
+        </Button>
+      </td>
+    </tr>
+  );
+}
+
+function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy: boolean; act: (request: () => Promise<JiraWriteBack[]>) => void }) {
+  const [asking, setAsking] = useState(false);
+  const toSwitch = (on: boolean) => api.put<JiraWriteBack[]>(`${BASE}/write-back/${encodeURIComponent(project.projectKey)}`, { on });
+
+  return (
+    <div className="jira-write-back">
+      <div className="inline-form">
+        <p className="jira-preview-title">
+          <span className="mono">{project.projectKey}</span> {project.projectName}
+        </p>
+        <Tag tone={project.on ? 'green' : 'neutral'}>{project.on ? t('changes go to Jira') : t('only read from Jira')}</Tag>
+        {project.on && (
+          <Button size="sm" disabled={busy} onClick={() => act(() => api.post<JiraWriteBack[]>(`${BASE}/write-back/${encodeURIComponent(project.projectKey)}/sync`, {}))}>
+            {t('Synchronise now')}
+          </Button>
+        )}
+        <Button size="sm" variant={project.on ? 'danger' : 'default'} disabled={busy} onClick={() => setAsking(true)}>
+          {project.on ? t('Stop sending') : t('Send changes to Jira')}
+        </Button>
+      </div>
+      {project.on && (
+        <Facts
+          items={[
+            [t('Switched on by'), project.by ?? '–'],
+            [t('Last read from Jira'), project.lastImportAt ? timeAgo(project.lastImportAt) : '–'],
+            [t('Waiting to be sent'), project.waiting],
+            [t('To decide'), project.conflicts.length],
+            [t('Not accepted by Jira'), project.problems.length],
+          ]}
+        />
+      )}
+      {project.error && <ErrorNote message={translateServer(project.error)} />}
+      {project.conflicts.length > 0 && (
+        <MapTable
+          title={t('Changed here and in Jira')}
+          lead={t('Nothing is sent or overwritten until somebody chooses which value stays.')}
+          head={[t('Issue'), t('What'), t('Here'), t('In Jira'), '']}
+        >
+          {project.conflicts.map((conflict) => (
+            <ConflictRow
+              key={`${conflict.issueKey} ${conflict.field}`}
+              conflict={conflict}
+              busy={busy}
+              onDecide={(keepHere) => act(() => api.post<JiraWriteBack[]>(`${BASE}/write-back/conflicts/decide`, { issueKey: conflict.issueKey, field: conflict.field, keepHere }))}
+            />
+          ))}
+        </MapTable>
+      )}
+      {project.problems.length > 0 && (
+        <MapTable title={t('Not accepted by Jira')} lead={t('The value stays here. It is sent again once it is changed, or at your word.')} head={[t('Issue'), t('What'), t('Why'), '']}>
+          {project.problems.map((problem) => (
+            <tr key={problem.id}>
+              <td>
+                {problem.issueKey ? (
+                  <Link href={`/issue/${problem.issueKey}`} className="mono">
+                    {problem.issueKey}
+                  </Link>
+                ) : (
+                  <span className="muted">{t('the project')}</span>
+                )}
+              </td>
+              <td>{subjectText(problem.subject)}</td>
+              <td>{translateServer(problem.reason)}</td>
+              <td className="cell-actions">
+                <Button size="sm" disabled={busy} onClick={() => act(() => api.post<JiraWriteBack[]>(`${BASE}/write-back/problems/${problem.id}/retry`, {}))}>
+                  {t('Try again')}
+                </Button>
+              </td>
+            </tr>
+          ))}
+        </MapTable>
+      )}
+      {project.localIssues.length > 0 && <p className="jira-info">{t('Only here, and not sent to Jira: {keys}', { keys: project.localIssues.join(', ') })}</p>}
+      {asking && (
+        <ConfirmDialog
+          title={project.on ? t('Stop sending changes to Jira?') : t('Send changes to Jira?')}
+          body={
+            project.on
+              ? t('What was not sent yet stays only here. What was sent stays in Jira.')
+              : t('From now on every change to the issues of {key} is made in Jira too, with the account of the token. New issues get their keys from Jira, so they cannot be created while Jira does not answer. What is only here now stays only here, and nothing deleted here is deleted in Jira.', {
+                  key: project.projectKey,
+                })
+          }
+          confirm={project.on ? t('Stop sending') : t('Send changes to Jira')}
+          danger={project.on}
+          onConfirm={() => act(() => toSwitch(!project.on))}
+          onClose={() => setAsking(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Which projects' changes go to Jira, and what stands in their way. */
+function WriteBack({ round }: { round: unknown }) {
+  const projects = useRemote(() => api.get<JiraWriteBack[]>(`${BASE}/write-back`), [round]);
+  const [busy, run] = useBusy();
+  const list = projects.data ?? [];
+
+  if (list.length === 0) {
+    return null;
+  }
+
+  return (
+    <SettingsCard
+      title={t('Changes from here to Jira')}
+      lead={t('For a project imported from Jira Cloud. Changes in Jira are then read every few minutes, and changes here are sent within seconds. Comments and work logs are added by the account of the token and say who wrote them.')}
+    >
+      {list.map((project) => (
+        <WriteBackProject key={project.projectKey} project={project} busy={busy} act={(request) => void run(async () => projects.set(await request()))} />
+      ))}
+    </SettingsCard>
   );
 }
 

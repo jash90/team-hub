@@ -281,6 +281,42 @@ export const exact: Record<string, string> = {
   'Confluence sent no body for this page': 'Confluence nie przysłało treści tej strony',
   'The page could not be converted to Markdown': 'Nie udało się przekształcić strony na Markdown',
 
+  // ---- Jira: sending changes ----
+  'The keys of this project come from another system; an issue cannot be created in it this way': 'Klucze tego projektu nadaje inny system; w ten sposób nie można w nim utworzyć zadania',
+  'What this was created from changed meanwhile; try again': 'To, z czego miało powstać, zmieniło się w międzyczasie; spróbuj ponownie',
+  "Jira refused the change; the token's account may not be allowed to make it": 'Jira odrzuciła zmianę; konto, do którego należy token, może nie mieć do niej uprawnień',
+  "Jira no longer has it, or does not show it to the token's account": 'Nie ma tego już w Jirze albo konto, do którego należy token, tego nie widzi',
+  'Jira did not say which issue it created': 'Jira nie podała, które zadanie utworzyła',
+  'Jira did not say which comment it added': 'Jira nie podała, który komentarz dodała',
+  'Jira did not answer with the comment': 'Jira nie odesłała komentarza',
+  'Jira did not say which work log it added': 'Jira nie podała, który wpis czasu pracy dodała',
+  "Jira did not say the project's id": 'Jira nie podała identyfikatora projektu',
+  'Jira did not say which file it attached': 'Jira nie podała, który plik dołączyła',
+  'Its parent is not in Jira; an issue below it cannot be made there': 'Zadania nadrzędnego nie ma w Jirze, więc nie można tam pod nim utworzyć zadania',
+  'Jira makes a subtask only under a parent it has; create the parent first': 'Jira tworzy podzadanie tylko pod zadaniem, które ma; najpierw utwórz zadanie nadrzędne',
+  'Jira did not say whether it created the issue. Look in Jira before trying again: if it did, it comes here with the next import': 'Jira nie odpowiedziała, czy utworzyła zadanie. Zanim spróbujesz ponownie, sprawdź w Jirze: jeśli powstało, pojawi się tu przy następnym imporcie',
+  'What changes in this project goes to Jira; a file cannot be imported into it': 'Zmiany w tym projekcie trafiają do Jiry; nie można do niego importować pliku',
+  'An issue is being created in Jira from here right now; this one comes with the next import': 'Właśnie trwa tworzenie stąd zadania w Jirze; to zadanie pojawi się przy następnym imporcie',
+  'Whoever switched on sending changes to Jira is no longer an administrator; switch it on again': 'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już administratorem; włącz je ponownie',
+  'Changes can be sent to Jira Cloud only': 'Zmiany można wysyłać tylko do Jira Cloud',
+  'Jira sent the issue without a creation date': 'Jira przysłała zadanie bez daty utworzenia',
+  'The description in Jira holds pictures, macros or formatting that would be lost; change the text in Jira':
+    'Opis w Jirze zawiera obrazy, makra lub formatowanie, które by przepadły; zmień tekst w Jirze',
+  'Jira accepted the change and did not make it': 'Jira przyjęła zmianę, ale jej nie wykonała',
+  'The comment in Jira holds pictures, macros or formatting that would be lost; change the text in Jira':
+    'Komentarz w Jirze zawiera obrazy, makra lub formatowanie, które by przepadły; zmień tekst w Jirze',
+  'Jira has no priority that stands for this one': 'Jira nie ma priorytetu odpowiadającego temu',
+  'Its parent is not in Jira': 'Zadania nadrzędnego nie ma w Jirze',
+  'Jira has no field for story points': 'Jira nie ma pola na story pointy',
+  'A comment changed here is no longer in Jira': 'Komentarza zmienionego tutaj nie ma już w Jirze',
+  'Jira has no link type that stands for this one': 'Jira nie ma rodzaju powiązania odpowiadającego temu',
+  'Jira no longer has the issue under this key, or does not show it to the account': 'W Jirze nie ma już zadania o tym kluczu albo konto go nie widzi',
+  'Import the project from Jira first': 'Najpierw zaimportuj projekt z Jiry',
+  'Changes of this project do not go to Jira': 'Zmiany tego projektu nie trafiają do Jiry',
+  'Jira did not say what it made': 'Jira nie podała, co utworzyła',
+  Conflict: 'konflikt',
+  Problem: 'problem',
+
   // ---- Jira import ----
   Upload: 'przesłany plik',
   // Names the import gives to what it creates stay as they are.
@@ -302,6 +338,10 @@ export const exact: Record<string, string> = {
   'Jira sent it without a key or a creation date': 'Jira przysłała je bez klucza albo bez daty utworzenia',
   'An issue with this key already exists here and did not come from Jira': 'Zadanie o tym kluczu już tu istnieje i nie pochodzi z Jiry',
   'Edited here after it was imported; the newer version in Jira was not applied': 'Edytowane tutaj po imporcie; nowsza wersja z Jiry nie została zastosowana',
+  'its comments or work logs are missing': 'brakuje komentarzy lub wpisów czasu pracy tego zadania',
+  'its history is missing': 'brakuje historii tego zadania',
+  'What was imported from Jira may be newer than this file; it was left as it is here':
+    'To, co zaimportowano z Jiry, może być nowsze niż ten plik; zostało bez zmian',
   'The server stopped while this import was running. Run it again: what was already imported is kept.':
     'Serwer zatrzymał się w trakcie tego importu. Uruchom go ponownie: to, co już zaimportowano, zostaje.',
   'The import stopped unexpectedly; what it had imported is kept': 'Import zatrzymał się nieoczekiwanie; to, co zaimportował, zostaje',
@@ -549,6 +589,35 @@ export const patterns: Record<string, string> = {
     'Przestrzeń {space} już istnieje i nie jest importem z Confluence; wybierz inny klucz przestrzeni docelowej',
   'Connected to {address}': 'Połączono z {address}',
 
+  // ---- Jira: sending changes ----
+  "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',
+  'Jira refused the change: {message}': 'Jira odrzuciła zmianę: {message}',
+  'Jira refused the change with status {status}': 'Jira odrzuciła zmianę kodem {status}',
+  'Jira has no issue type that stands for “{name}”; choose one Jira has': 'Jira nie ma typu zadania odpowiadającego „{name}”; wybierz taki, który ma',
+  '{key} exists only here, and Jira would give its key to another issue; delete it, or create issues in Jira until their keys are past it': '{key} istnieje tylko tutaj, a Jira nadałaby ten klucz innemu zadaniu; usuń je albo twórz zadania w Jirze, aż ich klucze go miną',
+  "Jira created {key}, but an issue here that is not Jira's has that key; delete it and import from Jira again": 'Jira utworzyła {key}, ale ten klucz ma już tutaj zadanie spoza Jiry; usuń je i ponownie zaimportuj z Jiry',
+  'Jira created the issue as {key}, which is no key of this project': 'Jira utworzyła zadanie jako {key}, a to nie jest klucz tego projektu',
+  "Jira's workflow has no step from where the issue is to “{wanted}”": 'Workflow w Jirze nie ma przejścia z obecnego statusu zadania do „{wanted}”',
+  '{message} (already created in Jira, and here with the next import: {keys})': '{t:message} (w Jirze powstały już, a tu pojawią się z następnym importem: {keys})',
+  'The link to {key} is of the type “{type}”, which only Jira has; remove it in Jira': 'Powiązanie z {key} jest typu „{type}”, który ma tylko Jira; usuń je w Jirze',
+  '“{name}” differs from Jira\'s ({here} here, {there} in Jira); make them the same on either side':
+    '„{name}” różni się od tego w Jirze (tutaj {here}, w Jirze {there}); wyrównaj po jednej ze stron',
+  'Jira renamed “{name}” to “{new}”, a name another one here has; give one of them another name':
+    'Jira zmieniła nazwę „{name}” na „{new}”, a taką nazwę ma tu już co innego; zmień jedną z nich',
+  'Sprint “{name}” is completed in Jira once the issues moved out of it here are moved there':
+    'Sprint „{name}” zostanie zakończony w Jirze, gdy zadania, które go tu opuściły, zostaną tam przeniesione',
+  '“{name}” was changed here and in Jira ({here} here, {there} in Jira); make them the same on either side': '„{name}” zmieniono tutaj i w Jirze (tutaj: {here}, w Jirze: {there}); zrób je takie same po jednej ze stron',
+  'Sprint “{name}” was changed here and in Jira; make them the same on either side': 'Sprint „{name}” zmieniono tutaj i w Jirze; zrób je takie same po jednej ze stron',
+  "Sprint “{name}” differs from Jira's; make them the same on either side": 'Sprint „{name}” różni się od tego w Jirze; zrób je takie same po jednej ze stron',
+  "Jira's project has no scrum board that “{name}” could be made on": 'Projekt w Jirze nie ma tablicy scrumowej, na której mógłby powstać „{name}”',
+  'Jira has no issue type that stands for “{name}”': 'Jira nie ma typu zadania odpowiadającego „{name}”',
+  '{name} has no account in Jira that is known here': 'Nie znamy konta tej osoby w Jirze: {name}',
+  'The sprint “{name}” is not in Jira': 'Sprintu „{name}” nie ma w Jirze',
+  'The version “{name}” is not in Jira': 'Wersji „{name}” nie ma w Jirze',
+  'The component “{name}” is not in Jira': 'Komponentu „{name}” nie ma w Jirze',
+  'The file “{filename}” could not be read': 'Nie udało się odczytać pliku „{filename}”',
+  'Somebody changed it in Jira at the same moment; the value from here was written over theirs ({fields})': 'Ktoś zmienił to w Jirze w tej samej chwili; wartość stąd nadpisała tamtą ({fields})',
+
   // ---- Jira import: errors ----
   'Could not reach Jira: {error}': 'Nie udało się połączyć z Jirą: {error}',
   'Jira sent an answer that is not JSON ({error}); check the address': 'Jira przysłała odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
@@ -585,9 +654,29 @@ export const patterns: Record<string, string> = {
   'Sprint {id}': 'Sprint {id}',
   'Jira runs “{running}” and “{name}” at the same time; a project here runs one sprint at a time, so “{planned}” is planned, not running':
     'W Jirze sprinty „{running}” i „{name}” trwają jednocześnie; tutaj w projekcie trwa jeden sprint naraz, więc „{planned}” jest zaplanowany, a nie trwający',
+  '“{running}” runs here but not in Jira; a project here runs one sprint at a time, so “{planned}” is planned, not running':
+    'Sprint „{running}” trwa tutaj, ale nie w Jirze; tutaj w projekcie trwa jeden sprint naraz, więc „{planned}” jest zaplanowany, a nie trwający',
+  'Sprint “{name}” ran here before the import and is planned now, as Jira has it':
+    'Sprint „{name}” trwał tutaj przed importem, a teraz jest zaplanowany, tak jak w Jirze',
+  'Sprint “{name}” differs from Jira and may have been planned here; it was left as it is here':
+    'Sprint „{name}” różni się od tego w Jirze i mógł zostać zaplanowany tutaj; został zostawiony taki, jaki jest tutaj',
+  'Sprint “{name}” was changed here and in Jira; it was left as it is here':
+    'Sprint „{name}” zmieniono tutaj i w Jirze; został zostawiony taki, jaki jest tutaj',
   'Links of the type “{type}” were imported as “relates to”': 'Powiązania typu „{type}” zaimportowano jako „dotyczy”',
   '{count} links point to issues that are not here (other projects, or issues that were not imported)':
     'Powiązania prowadzące do zadań, których tu nie ma (inne projekty albo zadania, których nie zaimportowano): {count}',
+  '{key}: 1 comment was edited here and in Jira; the text here was kept':
+    '{key}: 1 komentarz edytowano tutaj i w Jirze; tekst został zostawiony taki, jaki jest tutaj',
+  '{key}: {kept} comments were edited here and in Jira; the texts here were kept':
+    '{key}: komentarze edytowane tutaj i w Jirze ({kept}); ich teksty zostały zostawione takie, jakie są tutaj',
+  '{key}: Jira no longer has it under this key; it is not read again':
+    '{key}: Jira nie ma już tego zadania pod tym kluczem; nie będzie ono wczytywane ponownie',
+  '{key}: Jira says it no longer has it under this key ({times} of {most}); after the third such answer it is not read again':
+    '{key}: Jira odpowiada, że nie ma już tego zadania pod tym kluczem ({times} z {most}); po trzeciej takiej odpowiedzi nie będzie ono wczytywane ponownie',
+  'Jira did not answer while the issues that did not come through whole were read again: {problem}. The others wait for the next import ({left} of them)':
+    'Jira nie odpowiedziała podczas ponownego wczytywania zadań, które nie przeszły w całości: {problem}. Pozostałe czekają na następny import ({left})',
+  'An import reads at most {most} issues again that did not come through whole; {behind} more of them wait for the next one':
+    'Import wczytuje ponownie najwyżej {most} zadań, które nie przeszły w całości; więcej z nich czeka do następnego importu ({behind})',
 
   // ---- GitHub ----
   'GitHub is unreachable: {error}': 'Nie udało się połączyć z GitHubem: {error}',

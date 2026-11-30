@@ -49,6 +49,7 @@ const ROOTS = [
   { owner: 'QueryError', fn: 'new', arg: 0, what: 'error' },
   { owner: null, fn: 'notify', arg: 4, what: 'notification' },
   { owner: null, fn: 'add_event', arg: 3, what: 'run event' },
+  { owner: null, fn: 'note_problem', arg: 4, what: 'what Jira would not take' },
 ];
 /** The same for texts that travel in a struct: `NewEvent { text: … }`, `result.outcome = …`. */
 const FIELD_ROOTS = [
@@ -71,6 +72,7 @@ const CALL_ROOTS = [
   { call: 'unmapped.push', arg: 0, unit: 'modules/jira', what: 'import report' },
   { call: 'problems.push', arg: 0, unit: 'modules/jira', what: 'import report' },
   { call: 'Outcome::Skipped', arg: 0, unit: 'modules/jira', what: 'import report' },
+  { call: 'Way::Refused', arg: 0, unit: 'modules/jira', what: 'what Jira would not take' },
 ];
 /** Constructors whose texts are diagnostics for the log, never shown as they are. */
 const EXEMPT = [{ owner: 'ApiError', fn: 'internal' }];

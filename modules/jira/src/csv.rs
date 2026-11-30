@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 
 use crate::mapping::{category_of, default_priority, fold, Structure};
 use crate::remote::{
-    self, Body, RemoteAttachment, RemoteComment, RemoteIssue, RemoteLink, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion,
-    RemoteWorklog,
+    self, Body, RemoteAttachment, RemoteComment, RemoteComponent, RemoteIssue, RemoteLink, RemoteSprint, RemoteStatus, RemoteType, RemoteUser,
+    RemoteVersion, RemoteWorklog,
 };
 use crate::types::JiraCsvColumn;
 
@@ -307,8 +307,11 @@ fn attachment(cell: &str) -> RemoteAttachment {
     let parts: Vec<&str> = cell.splitn(4, ';').collect();
 
     match parts.as_slice() {
-        [_, _, filename, url] => RemoteAttachment { filename: filename.trim().to_string(), url: url.trim().to_string(), size: None },
+        [_, _, filename, url] => {
+            RemoteAttachment { id: String::new(), filename: filename.trim().to_string(), url: url.trim().to_string(), size: None }
+        }
         _ => RemoteAttachment {
+            id: String::new(),
             filename: cell.rsplit('/').next().unwrap_or(cell).to_string(),
             url: if cell.contains("://") { cell.to_string() } else { String::new() },
             size: None,
@@ -479,6 +482,7 @@ pub fn read(table: &Table, columns: &[JiraCsvColumn], project_key: &str, project
                 .iter()
                 .filter(|(target, _, _)| matches!(*target, "linkInward" | "linkOutward"))
                 .map(|(target, header, cell)| RemoteLink {
+                    id: String::new(),
                     type_name: link_type(header),
                     outward: *target == "linkOutward",
                     other_key: cell.to_string(),
@@ -570,7 +574,7 @@ pub fn read(table: &Table, columns: &[JiraCsvColumn], project_key: &str, project
             .collect(),
         statuses,
         priorities,
-        components: components.into_iter().map(|name| (name, String::new())).collect(),
+        components: components.into_iter().map(|name| RemoteComponent { name, ..Default::default() }).collect(),
         versions: versions.into_iter().map(|name| RemoteVersion { name, ..Default::default() }).collect(),
         scrum: !sprints.is_empty(),
         sprints,
@@ -690,11 +694,16 @@ Broken row,not a key,,,,,,,,,,,,,,,,,,,,,,,,\r\n";
             story.sprints.iter().map(|sprint| (sprint.name.as_str(), sprint.state.as_str())).collect::<Vec<_>>(),
             vec![("Sprint 1", "closed"), ("Sprint 2", "future")]
         );
-        assert_eq!(story.links, vec![RemoteLink { type_name: "Blocks".into(), outward: true, other_key: "SHOP-3".into() }]);
+        assert_eq!(story.links, vec![RemoteLink { id: String::new(), type_name: "Blocks".into(), outward: true, other_key: "SHOP-3".into() }]);
         assert_eq!((story.worklogs[0].seconds, story.worklogs[0].started.as_str()), (5400, "2024-03-08T13:00:00.000Z"));
         assert_eq!(
             story.attachments[0],
-            RemoteAttachment { filename: "spec.pdf".into(), url: "https://jira.example.com/secure/attachment/7/spec.pdf".into(), size: None }
+            RemoteAttachment {
+                id: String::new(),
+                filename: "spec.pdf".into(),
+                url: "https://jira.example.com/secure/attachment/7/spec.pdf".into(),
+                size: None
+            }
         );
         assert_eq!(parsed.issues[2].created, "2024-03-03T08:00:00.000Z");
 

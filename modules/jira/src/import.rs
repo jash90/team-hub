@@ -8,10 +8,12 @@
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 
+use chrono::{DateTime, FixedOffset, Offset, TimeZone, Utc};
+use chrono_tz::Tz;
 use hub_app::access::ProjectAccess;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::history::FieldChange;
-use hub_app::services::issues::{import_change, import_comment, import_issue, import_worklog, reindex_issue, update_comment, ImportedIssue};
+use hub_app::services::issues::{import_change, import_comment, import_issue, import_worklog, reindex_issue, ImportedIssue};
 use hub_app::services::projects::{
     add_component, add_status, add_type, create_project, delete_status, delete_type, update_status, ComponentInput, NewProject, StatusInput,
     TypeInput,
@@ -25,19 +27,29 @@ use hub_core::text::{slugify, truncate};
 use hub_core::{Id, LinkType, ProjectRole, Role, StatusCategory, TypeLevel, DEFAULT_PRIORITY};
 use rayon::prelude::*;
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::client::{load_settings, Client, SearchCursor, PAGE_SIZE};
+use crate::client::{file_name, load_settings, Client, SearchCursor, NOT_ANSWERED, PAGE_SIZE};
 use crate::csv::Parsed;
 use crate::jobs;
 use crate::mapping::{self, clean_name, default_priority, default_type, fold, guess_category, type_icon, Structure};
-use crate::remote::{self, Fields, RemoteHistory, RemoteIssue, RemoteSprint, RemoteType, RemoteUser, RemoteVersion};
+use crate::remote::{self, Fields, Missing, RemoteAttachment, RemoteHistory, RemoteIssue, RemoteSprint, RemoteType, RemoteUser, RemoteVersion};
+use crate::structure::{self, Kind, Remote};
+use crate::synced::{merge, note_conflict, note_conflicts, same_text, snapshot, split_files, Snapshot, Synced};
 use crate::types::{JiraJobState, JiraJobStep, JiraMapping, JiraNote, JiraReport};
+use crate::write_back;
 
-const LABEL: &str = "Jira";
+pub(crate) const LABEL: &str = "Jira";
 const MAX_SUMMARY: usize = 255;
 /// Lists in a report stop here; the counters keep counting.
 const MAX_NOTES: usize = 500;
+/// How many issues that did not come through whole an import reads again on their own. The one
+/// that waited longest since an import last tried it comes first; the rest wait for the next one.
+const MAX_REREADS: usize = 500;
+/// After how many imports in a row Jira answered that it no longer has an issue, it is given up.
+const GIVEN_UP: i64 = 3;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
@@ -119,51 +131,154 @@ fn announce(app: &App, request: &Request, step: JiraJobStep) -> ApiResult<()> {
     app.write(Actor::system(LABEL), |tx| jobs::progress(tx, request.job_id, step, None, 0, &JiraReport::default()))
 }
 
-fn jql(project_key: &str, since: Option<&str>) -> String {
-    // The cursor is Jira's own text (`2024-03-12T09:15:30.000+0100`), in the time zone JQL
-    // reads dates in: the one of the account behind the token.
-    let since = since.and_then(|cursor| cursor.get(..16)).map(|minute| minute.replace('T', " ")).filter(|minute| remote::instant(minute).is_some());
+/// How much further back than the mark an import reads, in minutes: Jira's search index does
+/// not show every change at once (Atlassian says recent updates may not be visible yet).
+const OVERLAP_MINUTES: i64 = 15;
 
+/// How much further back still the window starts when Jira named no time zone that can be used:
+/// the mark's own offset stands in for the zone, and the clocks may have changed since Jira
+/// wrote the mark, so that Jira reads the date an hour from where it was meant.
+const UNKNOWN_ZONE_MINUTES: i64 = 60;
+
+/// The mark of a project's last import from Jira: where the next one goes on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mark {
+    /// The instant of the newest change that was read.
+    at: DateTime<Utc>,
+    /// The offset Jira wrote that moment with.
+    own: FixedOffset,
+    /// The time zone of the account behind the token, when Jira named one that can be used.
+    zone: Option<Tz>,
+}
+
+impl Mark {
+    fn new(text: &str, zone: Option<Tz>) -> Option<Self> {
+        Some(Self { at: remote::moment(text)?, own: remote::offset(text)?, zone })
+    }
+}
+
+/// The query of an import: every issue of the project, or those changed from the quarter of an
+/// hour before the mark on. One text, made before the first page: a relative date would be
+/// worked out anew by Jira, from its own clock, for every page.
+fn jql(project_key: &str, since: Option<&Mark>) -> String {
     match since {
-        Some(minute) => format!("project = \"{project_key}\" AND updated >= \"{minute}\" ORDER BY key ASC"),
+        Some(mark) => format!("project = \"{project_key}\" AND updated >= \"{}\" ORDER BY key ASC", window_start(mark)),
         None => format!("project = \"{project_key}\" ORDER BY key ASC"),
     }
 }
 
-/// Fetches what a search result left out: Jira caps the comments, work logs and changelog
-/// entries it embeds. A failure here is reported on the issue rather than stopping the import.
-fn complete(client: &Client, issue: &mut RemoteIssue) -> Option<String> {
-    let mut problem = None;
+/// Where the window of an import starts, as Jira reads a date in a query: a local time, to the
+/// minute, in the time zone of the account behind the token. Jira named none that can be used:
+/// the offset it wrote the mark with stands in for it, and an hour more is read.
+///
+/// The mark is an instant, and so is the start: it is worked out as one, never on the clock
+/// face. Across a change of the clocks those are not the same, and the local time worked out on
+/// the face may not even exist.
+///
+/// In the hour the clocks go back a local time exists twice. Taken as the later of its two
+/// instants, the start would be an hour later than meant, past the mark: what changed in
+/// between would not be read. The last minute before that hour is asked for instead, and the
+/// window is longer than a quarter of an hour.
+fn window_start(mark: &Mark) -> String {
+    let start = mark.at - chrono::Duration::minutes(OVERLAP_MINUTES);
+    // A date in a query has no seconds: to the minute, rounded down.
+    let start = start - chrono::Duration::nanoseconds(i64::from(start.timestamp_subsec_nanos()));
+    let Some(zone) = mark.zone else {
+        // Jira reads the date in the zone of the account all the same, which that offset only
+        // comes near: written in summer and read in winter, it is an hour past where it was meant.
+        let start = start - chrono::Duration::minutes(UNKNOWN_ZONE_MINUTES);
 
-    if issue.comment_total > issue.comments.len() {
+        return start.with_timezone(&mark.own).format("%Y-%m-%d %H:%M").to_string();
+    };
+
+    let mut start = start;
+
+    // No hour exists twice for longer than this.
+    for _ in 0..(4 * 60) {
+        if !matches!(zone.from_local_datetime(&start.with_timezone(&zone).naive_local()), chrono::LocalResult::Ambiguous(..)) {
+            break;
+        }
+
+        start -= chrono::Duration::minutes(1);
+    }
+
+    start.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// One issue of Jira's answer, as the import stores it. None when Jira sent it without what an
+/// issue cannot do without.
+pub(crate) fn read(client: &Client, value: &serde_json::Value, fields: &Fields) -> Option<RemoteIssue> {
+    let mut issue = remote::issue(value, fields)?;
+
+    // Server and Data Center put the whole changelog into a search result, however long: there
+    // is nothing to ask for.
+    issue.history_short &= client.cloud;
+
+    Some(issue)
+}
+
+/// Fetches what a search result left out: Jira caps the comments, work logs and changelog
+/// entries it embeds. A failure here is reported on the issue rather than stopping the import:
+/// the issue is then stored as not fully imported, and read again by the next import.
+pub(crate) fn complete(client: &Client, issue: &mut RemoteIssue) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut history = false;
+
+    if issue.comments_short {
         match client.comments(&issue.key) {
             Ok(comments) => issue.comments = comments,
-            Err(error) => problem = Some(format!("only the first {} comments came through: {}", issue.comments.len(), error.message)),
+            Err(error) => problems.push(format!("only the first {} comments came through: {}", issue.comments.len(), error.message)),
         }
     }
 
-    if issue.worklog_total > issue.worklogs.len() {
+    if issue.worklogs_short {
         match client.worklogs(&issue.key) {
             Ok(worklogs) => issue.worklogs = worklogs,
-            Err(error) => problem = Some(format!("only the first {} work logs came through: {}", issue.worklogs.len(), error.message)),
+            Err(error) => problems.push(format!("only the first {} work logs came through: {}", issue.worklogs.len(), error.message)),
         }
     }
 
-    if issue.history_total > issue.history.len() {
+    if issue.history_short {
         match client.changelog(&issue.key) {
-            Ok(history) => issue.history = history,
-            Err(error) => problem = Some(format!("its history is incomplete: {}", error.message)),
+            Ok(entries) => issue.history = entries,
+            Err(error) => {
+                problems.push(format!("its history is incomplete: {}", error.message));
+                history = true;
+            }
         }
     }
 
-    problem
+    if !problems.is_empty() {
+        issue.missing = Some(if history { Missing::History } else { Missing::Items });
+    }
+
+    problems
+}
+
+/// An import nobody asked for and nobody watches.
+pub fn run_unattended(app: &App, request: &Request) -> ApiResult<()> {
+    run_api(app, request).map(|_| ())
 }
 
 fn run_api(app: &App, request: &Request) -> ApiResult<End> {
+    let sending = app.read(|connection| {
+        query_one(
+            connection,
+            "SELECT write_back FROM jira_project WHERE remote_key = ?1 COLLATE NOCASE AND write_back = 1",
+            [&request.project_key],
+            |row| row.get::<_, bool>(0),
+        )
+    })?;
+    let _exclusive = sending.map(|_| write_back::exclusive());
+
     announce(app, request, JiraJobStep::Connecting)?;
 
     let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
     client.detect()?;
+
+    // Nothing read after this may date the mark (see `Importer::mark`). The start of the run is
+    // taken from Jira's clock, by which Jira dates its issues: this machine's may differ from it.
+    let clock = Utc::now();
 
     announce(app, request, JiraJobStep::Structure)?;
 
@@ -171,7 +286,13 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
     let fields = client.fields()?;
     let known = app.read(|connection| stored(connection, &structure.key))?.unwrap_or_default();
     let mut importer = Importer::prepare(app, request, &structure, known.mapping.as_ref(), fields.clone(), client.base(), true)?;
-    let query = jql(&structure.key, if request.options.full { None } else { known.cursor.as_deref() });
+
+    importer.started = client.server_time;
+    importer.account = client.account.clone();
+    importer.clock = clock;
+
+    let mark = (!request.options.full).then(|| known.cursor.as_deref()).flatten().and_then(|cursor| Mark::new(cursor, client.time_zone));
+    let query = jql(&structure.key, mark.as_ref());
 
     importer.total = client.count(&query);
     importer.save(app, JiraJobStep::Issues)?;
@@ -192,19 +313,26 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
             for value in &page.issues {
                 let key = value["key"].as_str().unwrap_or("?").to_string();
 
-                match remote::issue(value, &fields) {
+                importer.read.insert(key.clone());
+
+                match read(&client, value, &fields) {
                     Some(mut issue) => {
-                        if let Some(problem) = complete(&client, &mut issue) {
+                        for problem in complete(&client, &mut issue) {
                             importer.note(format!("{key}: {problem}"));
                         }
 
                         issues.push(issue);
                     }
-                    None => importer.fail(&key, "Jira sent it without a key or a creation date"),
+                    // No issue came of it, but Jira may have said when it changed.
+                    None => importer.fail(&key, "Jira sent it without a key or a creation date", value["fields"]["updated"].as_str()),
                 }
             }
 
             importer.store_page(app, &issues)?;
+        }
+
+        if !importer.reread(app, request, &client, &fields)? {
+            return Ok(End::Cancelled);
         }
 
         Ok(End::Done)
@@ -329,7 +457,6 @@ struct Timeline {
 
 /// An issue whose parent had not been imported yet when it was.
 struct Deferred {
-    issue: ImportedIssue,
     id: Id,
     key: String,
     parent_key: String,
@@ -340,7 +467,38 @@ enum Outcome {
     Created,
     Updated,
     Unchanged,
+    /// Nothing of it is applied, and what waits for the next import waits on: Jira's answer is
+    /// older than the version of the issue stored here, or all the issue lacks is a parent that
+    /// is not here yet.
+    Waits,
+    /// Left as it is although Jira has something for it: it stays on the list of what the next
+    /// import reads on its own.
     Skipped(&'static str),
+}
+
+/// What the next import from Jira is to do about an issue this one did not get through whole.
+enum Left {
+    /// Nothing: it is whole now, or was found whole.
+    Nothing,
+    /// Read it again on its own, for this reason.
+    Again(String),
+    /// Leave it as it was: this import learned nothing new of it.
+    AsItWas,
+}
+
+/// What an issue has here beside its fields, for when its status stays as it is.
+struct Kept {
+    updated_at: String,
+    status_since: String,
+    resolved_at: Option<String>,
+}
+
+impl Kept {
+    fn of(connection: &Connection, id: Id) -> ApiResult<Self> {
+        Ok(connection.query_row("SELECT updated_at, status_since, resolved_at FROM issue WHERE id = ?1", [id], |row| {
+            Ok(Self { updated_at: row.get(0)?, status_since: row.get(1)?, resolved_at: row.get(2)? })
+        })?)
+    }
 }
 
 /// How far the report had got, to take back what a rolled-back issue added to it.
@@ -349,6 +507,7 @@ struct Marks {
     unmapped: usize,
     counters: [i64; 7],
     deferred: usize,
+    incomplete: usize,
     links: usize,
 }
 
@@ -360,7 +519,7 @@ struct Known {
     history_through: String,
 }
 
-fn link_kind(type_name: &str) -> (LinkType, bool) {
+pub(crate) fn link_kind(type_name: &str) -> (LinkType, bool) {
     let name = fold(type_name);
 
     if name.contains("block") {
@@ -403,9 +562,106 @@ fn file_size(bytes: i64) -> String {
     }
 }
 
+/// A sprint as a row has it: what the import writes to one for Jira's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SprintValues {
+    pub(crate) name: String,
+    pub(crate) goal: String,
+    pub(crate) state: String,
+    pub(crate) start: Option<String>,
+    pub(crate) end: Option<String>,
+    pub(crate) completed: Option<String>,
+}
+
+impl SprintValues {
+    /// Jira's sprint as it is written here. Anything that is not `active` or `closed` is planned.
+    pub(crate) fn of(sprint: &RemoteSprint) -> Self {
+        let name = sprint.name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let day = |instant: &Option<String>| instant.as_deref().and_then(remote::day);
+        let state = match sprint.state.as_str() {
+            "active" | "closed" => sprint.state.as_str(),
+            _ => "future",
+        };
+
+        Self {
+            name: if name.is_empty() { format!("Sprint {}", sprint.id) } else { name },
+            goal: sprint.goal.trim().to_string(),
+            state: state.to_string(),
+            start: day(&sprint.start),
+            end: day(&sprint.end),
+            completed: if state == "closed" { sprint.completed.clone().or(sprint.end.clone()) } else { None },
+        }
+    }
+
+    /// A row of the sprint table.
+    pub(crate) fn of_row(row: &rusqlite::Row) -> rusqlite::Result<Self> {
+        Ok(Self { name: row.get(0)?, goal: row.get(1)?, state: row.get(2)?, start: row.get(3)?, end: row.get(4)?, completed: row.get(5)? })
+    }
+
+    /// Whether all that became of `before` is that it was started or completed, with the days
+    /// that were open filled in.
+    fn follows(&self, before: &Self) -> bool {
+        let stage = |values: &Self| ["future", "active", "closed"].iter().position(|state| *state == values.state);
+        let same = |now: &Option<String>, then: &Option<String>| then.is_none() || now == then;
+
+        stage(self) > stage(before)
+            && self.name == before.name
+            && self.goal == before.goal
+            && same(&self.start, &before.start)
+            && same(&self.end, &before.end)
+    }
+
+    /// The same, in the state that is written, which may be planned where Jira's runs.
+    fn written(&self, state: &str) -> Self {
+        Self { state: state.to_string(), ..self.clone() }
+    }
+}
+
+/// What the import last wrote to a sprint, and the state Jira's sprint had then. When the row
+/// no longer matches, the sprint was planned here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SprintSnapshot {
+    /// The row as the import left it.
+    #[serde(flatten)]
+    pub(crate) written: SprintValues,
+    /// Jira's state of the sprint: `active` also when another sprint kept it planned here.
+    pub(crate) remote_state: String,
+}
+
+impl SprintSnapshot {
+    /// Jira's sprint as it was when the row was written.
+    pub(crate) fn remote(&self) -> SprintValues {
+        SprintValues { state: self.remote_state.clone(), ..self.written.clone() }
+    }
+}
+
+/// One of Jira's sprints on its way to the row here that stands for it.
+struct SprintPlan<'a> {
+    id: Id,
+    remote_id: &'a str,
+    jira: SprintValues,
+    /// The row as it is before the import touches it.
+    local: SprintValues,
+    snapshot: Option<SprintSnapshot>,
+    /// Jira's values are written; otherwise the row is left as it is.
+    apply: bool,
+    /// The state that is written: Jira's, unless another sprint runs here.
+    state: String,
+    /// What the report says of the sprint, if anything.
+    note: Option<String>,
+}
+
+/// Names the sprint that runs here, if none was yet: whichever runs before the import does,
+/// then the first of Jira's. `jira_runs` says whether Jira runs it too.
+fn claim(running: &mut Option<(Id, String, bool)>, id: Id, name: &str, jira_runs: bool) {
+    running.get_or_insert((id, name.to_string(), jira_runs));
+}
+
 /// A digest of the fields an import writes. When it no longer matches what the import left,
 /// somebody has edited the issue here.
-fn fingerprint(connection: &Connection, issue_id: Id) -> ApiResult<String> {
+pub(crate) fn fingerprint(connection: &Connection, issue_id: Id) -> ApiResult<String> {
     let values: Vec<rusqlite::types::Value> = connection.query_row(
         "SELECT type_id, status_id, priority, summary, description, assignee_id, reporter_id, parent_id, sprint_id, version_id, points,
                 due_date, estimate_minutes,
@@ -425,7 +681,52 @@ fn fingerprint(connection: &Connection, issue_id: Id) -> ApiResult<String> {
     Ok(hex::encode(&hasher.finalize()[..16]))
 }
 
-struct Importer {
+/// The version of an issue as it is kept here (`jira_issue.remote_updated`). Jira's says its
+/// zone. The times of a file come without theirs and are read as if Jira's clock kept UTC, so
+/// one is kept without a zone too: the same file is known again, and a file's version never
+/// passes for Jira's. Jira's answers are not measured against it (`older`), and the first
+/// import from Jira reads the issue whole.
+fn kept_version(history: bool, updated: &str) -> &str {
+    if history {
+        updated
+    } else {
+        updated.trim_end_matches('Z')
+    }
+}
+
+/// A moment that says its zone, as Jira writes one; none without one.
+fn dated(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z"))
+        .map(|moment| moment.with_timezone(&Utc))
+        .ok()
+}
+
+/// Whether Jira's answer is older than the version of the issue stored here, compared as
+/// instants. Jira's search index may still hold the issue from before a change, and something
+/// may have been pushed to it while an import was reading a page it is on: such an answer must
+/// not overwrite what is here, nor move the version back. One that is as old is not older: a
+/// full import, or one with Jira set to win, still applies Jira's fields to the same version.
+/// Only Jira's version counts, the one that says its zone: a version kept from a file
+/// (`kept_version`) is that of another clock, and one that cannot be read as an instant is
+/// compared by nothing.
+fn older(stored: Option<&str>, updated: &str) -> bool {
+    stored.and_then(dated).zip(remote::moment(updated)).is_some_and(|(stored, updated)| updated < stored)
+}
+
+/// A moment as Jira writes one, in the offset of the text `raw` came in: the zone of the account
+/// as Jira last wrote it. Without one that can be used, that offset is the nearest there is to
+/// the zone Jira reads a date of a query in.
+fn capped(at: DateTime<Utc>, raw: &str) -> String {
+    at.with_timezone(&remote::offset(raw).unwrap_or_else(|| Utc.fix())).format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string()
+}
+
+/// A digest of the body the import writes to a comment, as `import_comment` stores it.
+pub(crate) fn body_digest(body: &str) -> String {
+    hex::encode(&Sha256::digest(body.trim().as_bytes())[..16])
+}
+
+pub(crate) struct Importer {
     job_id: Id,
     admin: AuthUser,
     overwrite_local: bool,
@@ -439,6 +740,8 @@ struct Importer {
     /// Jira's name (folded) to the name and meaning here.
     type_names: HashMap<String, (String, TypeLevel)>,
     status_names: HashMap<String, (String, StatusCategory)>,
+    /// The statuses' names by their ids: the changelog has them untranslated, or as they were.
+    status_ids: HashMap<String, String>,
     priorities: HashMap<String, i64>,
     user_choices: HashMap<String, Id>,
     sprint_info: HashMap<String, RemoteSprint>,
@@ -449,15 +752,67 @@ struct Importer {
     total: Option<i64>,
     processed: i64,
     deferred: Vec<Deferred>,
+    /// Issues Jira gave only part of. They stay not fully imported to the end of the run,
+    /// also when they waited for a parent.
+    incomplete: Vec<Id>,
     links: Vec<(String, String, LinkType)>,
-    /// The newest change Jira reported in this run: as an instant, and as Jira wrote it.
-    newest: Option<(String, String)>,
+    /// The newest change the run read: as an instant, and as Jira wrote it.
+    newest: Option<(DateTime<Utc>, String)>,
+    /// When the run began by Jira's own clock, when Jira said what time it has. The mark never
+    /// passes it.
+    started: Option<DateTime<Utc>>,
+    /// When the run began by the clock here, for when Jira did not say.
+    clock: DateTime<Utc>,
+    /// An issue the run could neither date nor ask for again by its key: the mark then stays
+    /// where it is.
+    undated: bool,
+    /// Issues Jira sent that there was nothing to store of, to be read again by the next import.
+    unstored: Vec<Unstored>,
+    /// Issues Jira no longer has under the key they were known by here: not to be read again.
+    gone: Vec<String>,
+    /// Issues Jira said it no longer had under their key: to be asked again, a while.
+    unfound: Vec<String>,
+    /// The issues the search of this run brought: they are not read again on their own.
+    read: HashSet<String>,
+    /// The account behind the token: what was sent from here is under it in Jira.
+    pub(crate) account: Option<String>,
+    /// Whether the project's changes go to Jira: what was edited here and in Jira is then put
+    /// together field by field (`synced.rs`).
+    merging: bool,
+    /// An issue is put together although Jira's version of it is the one stored here.
+    always: bool,
+    /// The values of an issue's fields that were just sent to Jira.
+    agreed: HashMap<String, serde_json::Value>,
+    /// The rows that stand for Jira's versions and components, by Jira's names of them (folded);
+    /// none for one deleted here.
+    names: HashMap<(&'static str, String), Option<Id>>,
 }
+
+/// An issue Jira sent that there was nothing to store of: the next import reads it again on its own.
+struct Unstored {
+    key: String,
+    reason: String,
+}
+
+/// What an issue that did not come through whole lacks.
+fn lacking(missing: Missing) -> &'static str {
+    match missing {
+        Missing::Items => "its comments or work logs are missing",
+        Missing::History => "its history is missing",
+    }
+}
+
+/// No place's clock is further ahead of UTC.
+const LARGEST_OFFSET_HOURS: i64 = 14;
+const NOT_NEWER: &str = "What was imported from Jira may be newer than this file; it was left as it is here";
+
+/// Why an issue whose parent is not here yet waits for the next import.
+const PARENT_MISSING: &str = "its parent is not here yet";
 
 impl Importer {
     /// Creates or finds the project and gives it what Jira's project has: statuses in
     /// workflow order, types, components, versions and sprints.
-    fn prepare(
+    pub(crate) fn prepare(
         app: &App,
         request: &Request,
         structure: &Structure,
@@ -489,6 +844,12 @@ impl Importer {
             fields,
             type_names: mapping.types.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.level))).collect(),
             status_names: mapping.statuses.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.category))).collect(),
+            status_ids: structure
+                .statuses
+                .iter()
+                .filter(|status| !status.id.is_empty())
+                .map(|status| (status.id.clone(), status.name.clone()))
+                .collect(),
             priorities: mapping.priorities.iter().map(|entry| (fold(&entry.jira_name), entry.priority.clamp(1, 5))).collect(),
             user_choices: mapping.users.iter().filter_map(|entry| Some((entry.account.clone(), entry.user_id?))).collect(),
             sprint_info: structure.sprints.iter().map(|sprint| (sprint.id.clone(), sprint.clone())).collect(),
@@ -499,8 +860,21 @@ impl Importer {
             total: None,
             processed: 0,
             deferred: Vec::new(),
+            incomplete: Vec::new(),
             links: Vec::new(),
             newest: None,
+            started: None,
+            clock: Utc::now(),
+            undated: false,
+            unstored: Vec::new(),
+            gone: Vec::new(),
+            unfound: Vec::new(),
+            read: HashSet::new(),
+            account: None,
+            merging: false,
+            always: false,
+            agreed: HashMap::new(),
+            names: HashMap::new(),
         };
 
         app.write(Actor::user_via(request.admin.id, LABEL), |tx| importer.structure(tx, request, structure, &mapping))?;
@@ -518,9 +892,225 @@ impl Importer {
         }
     }
 
-    fn fail(&mut self, key: &str, reason: &str) {
+    /// An issue there is nothing to store of. `updated` is Jira's text of when it changed, when
+    /// Jira said.
+    fn fail(&mut self, key: &str, reason: &str, updated: Option<&str>) {
         self.processed += 1;
         self.report.failed.push(JiraNote { key: key.to_string(), reason: reason.to_string() });
+
+        // An issue there is no saying when it changed can only be kept inside the next window by
+        // leaving the mark where it is, and only one that cannot be asked for again needs that:
+        // any other is read again on its own.
+        match (parse_issue_key(key), updated.and_then(remote::instant)) {
+            (Some(_), _) => self.unstored.push(Unstored { key: key.to_string(), reason: reason.to_string() }),
+            (None, None) => self.undated = true,
+            (None, Some(_)) => {}
+        }
+    }
+
+    /// Notes that an issue did not come through whole, for the next import from Jira to read it
+    /// again on its own: the mark goes on. `updated` is Jira's version of it whose fields were
+    /// stored here, when they were: an issue Jira left alone since is only made whole, never
+    /// overwritten. Only an import from Jira keeps the list: a file says nothing of what will
+    /// come from there. The row says when it was last tried, and the next import reads the issue
+    /// that waited longest first.
+    fn wait(&self, tx: &Tx, key: &str, reason: &str, updated: Option<&str>) -> ApiResult<()> {
+        if !self.has_history || parse_issue_key(key).is_none() {
+            return Ok(());
+        }
+
+        tx.execute(
+            "INSERT INTO jira_pending (project_id, remote_key, reason, remote_updated, since, tried_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT (project_id, remote_key) DO UPDATE SET reason = ?3, remote_updated = coalesce(?4, remote_updated), tried_at = ?5, missing = 0",
+            (self.project_id, key, reason, updated, &tx.now),
+        )?;
+
+        Ok(())
+    }
+
+    /// An issue came through whole, or was found whole and unchanged: nothing is left to read again.
+    fn through(&self, tx: &Tx, key: &str) -> ApiResult<()> {
+        if self.has_history {
+            tx.execute("DELETE FROM jira_pending WHERE project_id = ?1 AND remote_key = ?2", (self.project_id, key))?;
+        }
+
+        Ok(())
+    }
+
+    /// Whether all or part of what an issue waits for is its parent. Kept apart from the reason:
+    /// whatever else is said of the issue, it goes on waiting for its parent.
+    fn awaits_parent(&self, tx: &Tx, key: &str, awaits: bool) -> ApiResult<()> {
+        tx.execute("UPDATE jira_pending SET awaits_parent = ?3 WHERE project_id = ?1 AND remote_key = ?2", (self.project_id, key, awaits))?;
+
+        Ok(())
+    }
+
+    /// Jira answered once more that it no longer has an issue under its key. It answers so too
+    /// for an issue the account may not see just now (a permission or a security level was
+    /// changed, and may be changed back): the issue is asked again, and given up after
+    /// `GIVEN_UP` such answers in a row. Each is said.
+    fn note_unfound(&mut self, tx: &Tx, key: &str) -> ApiResult<()> {
+        tx.execute(
+            "UPDATE jira_pending SET missing = missing + 1, tried_at = ?3 WHERE project_id = ?1 AND remote_key = ?2",
+            (self.project_id, key, &tx.now),
+        )?;
+
+        let times: Option<i64> =
+            query_one(tx, "SELECT missing FROM jira_pending WHERE project_id = ?1 AND remote_key = ?2", (self.project_id, key), |row| row.get(0))?;
+
+        if let Some(times) = times.filter(|times| *times < GIVEN_UP) {
+            self.note(format!(
+                "{key}: Jira says it no longer has it under this key ({times} of {GIVEN_UP}); after the third such answer it is not read again"
+            ));
+        } else if times.is_some() {
+            self.through(tx, key)?;
+            self.note(format!("{key}: Jira no longer has it under this key; it is not read again"));
+        }
+
+        Ok(())
+    }
+
+    /// Reads again, each on its own, the issues that did not come through whole in an earlier
+    /// import and that the search of this one did not already bring. They may come through now:
+    /// what failed in Jira then may answer, and an issue left alone because it was edited here
+    /// is free again once the edit is undone or Jira is set to win. The one that waited longest
+    /// since an import last tried it comes first, and at most `MAX_REREADS` of them. What fails
+    /// here is said of the issue and does not stop the import. False once a cancel is asked for.
+    fn reread(&mut self, app: &App, request: &Request, client: &Client, fields: &Fields) -> ApiResult<bool> {
+        // By when each was last tried, not since when it waits: rows that never come through (a
+        // collision, an edit made here) are tried in every import, and ordered by `since` alone
+        // they would be read first in every one, and a newer issue never.
+        let waiting: Vec<String> = app.read(|connection| {
+            query_all(
+                connection,
+                "SELECT remote_key FROM jira_pending WHERE project_id = ?1 ORDER BY tried_at, since, remote_key",
+                [self.project_id],
+                |row| row.get(0),
+            )
+        })?;
+        let mut waiting: Vec<String> = waiting.into_iter().filter(|key| !self.read.contains(key)).collect();
+        let behind = waiting.len().saturating_sub(MAX_REREADS);
+
+        waiting.truncate(MAX_REREADS);
+
+        if behind > 0 {
+            self.note(format!(
+                "An import reads at most {MAX_REREADS} issues again that did not come through whole; {behind} more of them wait for the next one"
+            ));
+        }
+
+        if waiting.is_empty() {
+            return Ok(true);
+        }
+
+        if let Some(total) = self.total {
+            self.total = Some(total.max(self.processed) + waiting.len() as i64);
+        }
+
+        self.save(app, JiraJobStep::Issues)?;
+
+        let mut issues = Vec::with_capacity(waiting.len().min(PAGE_SIZE));
+
+        // A cancel is looked for before each, not after a page of them: each may take long.
+        for (key, position) in waiting.iter().zip(0..) {
+            if app.read(|connection| jobs::cancel_requested(connection, request.job_id))? {
+                // What was read to here is kept.
+                self.store_page(app, &issues)?;
+
+                return Ok(false);
+            }
+
+            // Jira answers for an issue that moved to another project under its new key.
+            match client.issue(key, fields) {
+                Ok(Some(value)) if value["key"].as_str().is_none_or(|answered| answered == key) => match read(client, &value, fields) {
+                    Some(mut issue) => {
+                        for problem in complete(client, &mut issue) {
+                            self.note(format!("{key}: {problem}"));
+                        }
+
+                        issues.push(issue);
+
+                        if issues.len() == PAGE_SIZE {
+                            self.store_page(app, &std::mem::take(&mut issues))?;
+                        }
+                    }
+                    None => self.fail(key, "Jira sent it without a key or a creation date", value["fields"]["updated"].as_str()),
+                },
+                // Moved to another project: not this project's any more.
+                Ok(Some(_)) => {
+                    self.gone.push(key.to_string());
+                    self.note(format!("{key}: Jira no longer has it under this key; it is not read again"));
+                    self.processed += 1;
+                }
+                Ok(None) => {
+                    self.unfound.push(key.to_string());
+                    self.processed += 1;
+                }
+                // Not about this issue: the token was rejected, Jira is busy or unreachable. The
+                // next would end the same, so none is asked for; what waits waits as it was.
+                Err(error) if error.code == NOT_ANSWERED => {
+                    // Jira may fail on this one issue only: it goes to the end of the line, so that
+                    // it does not hold up the others in every import.
+                    app.write(Actor::system(LABEL), |tx| {
+                        tx.execute(
+                            "UPDATE jira_pending SET tried_at = ?3 WHERE project_id = ?1 AND remote_key = ?2",
+                            (self.project_id, key, &tx.now),
+                        )?;
+
+                        Ok(())
+                    })?;
+
+                    let left = waiting.len() - position;
+
+                    self.note(format!(
+                        "Jira did not answer while the issues that did not come through whole were read again: {}. The others wait for the next import ({left} of them)",
+                        error.message
+                    ));
+                    self.total = self.total.map(|total| total.saturating_sub(left as i64));
+
+                    break;
+                }
+                Err(error) => self.fail(key, &error.message, None),
+            }
+        }
+
+        self.store_page(app, &issues)?;
+
+        Ok(true)
+    }
+
+    /// Writes down what the run has noted so far: the issues to read again and those never again.
+    fn keep(&mut self, tx: &Tx) -> ApiResult<()> {
+        for key in std::mem::take(&mut self.gone) {
+            self.through(tx, &key)?;
+        }
+
+        for key in std::mem::take(&mut self.unfound) {
+            self.note_unfound(tx, &key)?;
+        }
+
+        for unstored in std::mem::take(&mut self.unstored) {
+            self.wait(tx, &unstored.key, &unstored.reason, None)?;
+        }
+
+        Ok(())
+    }
+
+    /// The mark for the next import: the newest change the run read, as Jira wrote it, but
+    /// never a moment after the run began by Jira's own clock. An issue dated after that may
+    /// have changed too late for the search of this run to see it: it has to stay inside the
+    /// next window. When Jira said nothing of its clock, this machine's stands in, and the
+    /// earlier of it and the newest change is the limit: an issue dated later may be dated by a
+    /// clock ahead of this one.
+    fn mark(&self) -> Option<String> {
+        if self.undated {
+            return None;
+        }
+
+        let (newest, raw) = self.newest.as_ref()?;
+        let started = self.started.unwrap_or(self.clock);
+
+        Some(if *newest > started { capped(started, raw) } else { raw.clone() })
     }
 
     fn save(&self, app: &App, step: JiraJobStep) -> ApiResult<()> {
@@ -561,6 +1151,12 @@ impl Importer {
                 create_project(tx, &self.admin, &new)?.summary.id
             }
         };
+
+        self.merging = write_back::is_on(tx, self.project_id)?;
+
+        if self.merging && !self.has_history {
+            return Err(ApiError::conflict("What changes in this project goes to Jira; a file cannot be imported into it"));
+        }
 
         let access = self.access();
         let created = self.report.project_created;
@@ -630,21 +1226,49 @@ impl Importer {
             self.cache.types.clear();
         }
 
-        for (name, description) in &structure.components {
-            self.component(tx, name, description)?;
+        for component in &structure.components {
+            let theirs = Remote::component(component);
+
+            if !self.merging || self.agreed_row(tx, Kind::Component, &theirs)?.is_none() {
+                let made = self.component(tx, &component.name, &component.description)?;
+
+                self.pair_row(tx, Kind::Component, &theirs, made)?;
+            }
         }
 
         for version in &structure.versions {
-            self.version(tx, version)?;
+            let theirs = Remote::version(version);
+
+            if !self.merging || self.agreed_row(tx, Kind::Version, &theirs)?.is_none() {
+                let made = self.version(tx, version)?;
+
+                self.pair_row(tx, Kind::Version, &theirs, made)?;
+            }
         }
 
+        // Oldest first: a sprint that never started counts as planned to start last.
         let mut sprints: Vec<&RemoteSprint> = structure.sprints.iter().collect();
         sprints
             .sort_by_key(|sprint| (sprint.start.is_none() && sprint.state != "closed", sprint.start.clone(), sprint.id.parse::<i64>().unwrap_or(0)));
 
-        for sprint in sprints {
-            let local = self.ensure_sprint(tx, sprint)?;
-            self.cache.sprints.insert(sprint.id.clone(), Some(local));
+        if self.merging {
+            let mut kept = Vec::new();
+
+            for sprint in sprints {
+                if structure::is_deleted(tx, self.project_id, &format!("sprint:{}", sprint.id))? {
+                    self.cache.sprints.insert(sprint.id.clone(), None);
+                } else {
+                    kept.push(sprint);
+                }
+            }
+
+            sprints = kept;
+        }
+
+        let rows = self.sync_sprints(tx, &sprints)?;
+
+        for (sprint, (id, name)) in sprints.iter().zip(rows) {
+            self.cache.sprints.insert(sprint.id.clone(), Some((id, name)));
         }
 
         tx.execute(
@@ -822,7 +1446,33 @@ impl Importer {
         Ok(found)
     }
 
+    /// The row here of one of Jira's versions or components, brought up to date with it; none
+    /// when there is none yet. Whether it has another name here, or was deleted here, its name
+    /// in Jira stands for it from then on.
+    fn agreed_row(&mut self, tx: &Tx, kind: Kind, theirs: &Remote) -> ApiResult<Option<Option<Id>>> {
+        let row = structure::pull(tx, kind, self.project_id, theirs)?;
+
+        if let Some(id) = row {
+            self.names.insert((kind.table(), fold(&theirs.name)), id);
+        }
+
+        Ok(row)
+    }
+
+    fn pair_row(&mut self, tx: &Tx, kind: Kind, theirs: &Remote, made: Option<Id>) -> ApiResult<()> {
+        if let Some(id) = made.filter(|_| self.merging && !theirs.id.is_empty()) {
+            structure::adopt(tx, kind, self.project_id, theirs, id)?;
+            self.names.insert((kind.table(), fold(&theirs.name)), Some(id));
+        }
+
+        Ok(())
+    }
+
     fn component(&mut self, tx: &Tx, name: &str, description: &str) -> ApiResult<Option<Id>> {
+        if let Some(known) = self.names.get(&("component", fold(name))) {
+            return Ok(*known);
+        }
+
         let name = clean_name(name);
         let folded = fold(&name);
 
@@ -851,6 +1501,10 @@ impl Importer {
     }
 
     fn version(&mut self, tx: &Tx, version: &RemoteVersion) -> ApiResult<Option<Id>> {
+        if let Some(known) = self.names.get(&("version", fold(&version.name))) {
+            return Ok(*known);
+        }
+
         let name = version.name.split_whitespace().collect::<Vec<_>>().join(" ");
         let folded = fold(&name);
 
@@ -907,62 +1561,218 @@ impl Importer {
         Ok(Some(id))
     }
 
-    /// The sprint here for one of Jira's, created or brought up to date with Jira's state.
+    /// The sprint here for one of Jira's that the project's boards did not list (one of another
+    /// board, that an issue has been in), brought in under the same rules as the others.
     fn ensure_sprint(&mut self, tx: &Tx, sprint: &RemoteSprint) -> ApiResult<(Id, String)> {
-        let name = sprint.name.split_whitespace().collect::<Vec<_>>().join(" ");
-        let name = if name.is_empty() { format!("Sprint {}", sprint.id) } else { name };
+        Ok(self.sync_sprints(tx, std::slice::from_ref(&sprint))?[0].clone())
+    }
+
+    /// Brings the sprints here for Jira's `sprints` up to date with them, and writes down what
+    /// it wrote. Jira's values reach a row only while it still is what the import last left:
+    /// a sprint planned here is left as it is, silently while Jira's did not change, and said
+    /// in the report where it did. A row the import remembers nothing of (from before it wrote
+    /// snapshots, or taken for Jira's sprint by its name) is left as soon as it differs from
+    /// Jira's, for it may have been planned here. One sprint runs at a time here, whichever Jira
+    /// runs; the one that ran here before the import keeps running, and a sprint that ran here
+    /// and is planned afterwards is said. Returns each sprint's id and the name its row has
+    /// afterwards.
+    fn sync_sprints(&mut self, tx: &Tx, sprints: &[&RemoteSprint]) -> ApiResult<Vec<(Id, String)>> {
+        let mut plans = Vec::new();
+
+        for sprint in sprints {
+            let jira = SprintValues::of(sprint);
+            let (id, created) = self.sprint_row(tx, sprint, &jira.name)?;
+            let local =
+                query_one(tx, "SELECT name, goal, state, start_date, end_date, completed_at FROM sprint WHERE id = ?1", [id], SprintValues::of_row)?
+                    .unwrap_or_default();
+            let snapshot: Option<SprintSnapshot> =
+                query_one(tx, "SELECT snapshot FROM jira_sprint WHERE project_id = ?1 AND remote_id = ?2", (self.project_id, &sprint.id), |row| {
+                    Ok(row.get::<_, Option<String>>(0)?.and_then(|snapshot| serde_json::from_str(&snapshot).ok()))
+                })?
+                .flatten();
+            // An import from before it wrote snapshots planned a sprint here whenever Jira ran
+            // it next to another. A planned row is nothing planned here as long as Jira runs it.
+            let as_written = jira.written(if local.state == "future" && jira.state == "active" { "future" } else { &jira.state });
+            let changed_here = snapshot.as_ref().map_or(local != as_written && !jira.follows(&local), |snapshot| snapshot.written != local);
+
+            plans.push(SprintPlan {
+                id,
+                remote_id: sprint.id.as_str(),
+                state: jira.state.clone(),
+                jira,
+                local,
+                snapshot,
+                apply: created || self.overwrite_local || !changed_here,
+                note: None,
+            });
+        }
+
+        // One sprint runs at a time here. The one that runs before the import keeps running,
+        // whether Jira runs it too or it was started here; then one Jira runs.
+        let mut running: Option<(Id, String, bool)> = None;
+
+        for plan in plans.iter().filter(|plan| !plan.apply && plan.local.state == "active") {
+            claim(&mut running, plan.id, &plan.local.name, plan.jira.state == "active");
+        }
+
+        let listed: Vec<Id> = plans.iter().map(|plan| plan.id).collect();
+        let elsewhere: Vec<(Id, String, Option<String>, Option<SprintSnapshot>)> = query_all(
+            tx,
+            "SELECT s.id, s.name, j.remote_id, j.snapshot FROM sprint s LEFT JOIN jira_sprint j ON j.sprint_id = s.id AND j.project_id = ?1
+             WHERE s.project_id = ?1 AND s.state = 'active'",
+            [self.project_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, Option<String>>(3)?.and_then(|snapshot| serde_json::from_str(&snapshot).ok()),
+                ))
+            },
+        )?;
+
+        for (id, name, remote_id, snapshot) in elsewhere.into_iter().filter(|(id, _, _, _)| !listed.contains(id)) {
+            // Whether Jira runs it too: the structure says of the boards' sprints, and what the
+            // import last wrote says of the others (a sprint of another board an issue is in).
+            let jira_runs = remote_id.as_deref().is_some_and(|id| {
+                self.sprint_info
+                    .get(id)
+                    .map_or(snapshot.as_ref().is_some_and(|snapshot| snapshot.remote_state == "active"), |sprint| sprint.state == "active")
+            });
+
+            claim(&mut running, id, &name, jira_runs);
+        }
+
+        for plan in plans.iter().filter(|plan| plan.apply && plan.local.state == "active" && plan.jira.state == "active") {
+            claim(&mut running, plan.id, &plan.jira.name, true);
+        }
+
+        for plan in plans.iter_mut().filter(|plan| plan.apply && plan.jira.state == "active") {
+            plan.state = "active".to_string();
+
+            match &running {
+                Some((id, name, jira_runs)) if *id != plan.id => {
+                    plan.state = "future".to_string();
+                    plan.note = Some(if *jira_runs {
+                        format!(
+                            "Jira runs “{name}” and “{}” at the same time; a project here runs one sprint at a time, so “{}” is planned, not running",
+                            plan.jira.name, plan.jira.name
+                        )
+                    } else {
+                        format!(
+                            "“{name}” runs here but not in Jira; a project here runs one sprint at a time, so “{}” is planned, not running",
+                            plan.jira.name
+                        )
+                    });
+                }
+                None => running = Some((plan.id, plan.jira.name.clone(), true)),
+                _ => {}
+            }
+        }
+
+        let mut rows = Vec::new();
+
+        for plan in plans.iter_mut() {
+            let mut name = plan.local.name.clone();
+
+            if plan.apply {
+                // The services start and complete sprints at the present moment; a sprint that
+                // ran in Jira keeps Jira's state and dates, so they are written as they were.
+                let written = plan.jira.written(&plan.state);
+
+                tx.execute(
+                    "UPDATE sprint SET name = ?1, goal = ?2, state = ?3, start_date = ?4, end_date = ?5, completed_at = ?6 WHERE id = ?7",
+                    (&written.name, &written.goal, &written.state, &written.start, &written.end, &written.completed, plan.id),
+                )?;
+                tx.execute(
+                    "UPDATE jira_sprint SET snapshot = ?1 WHERE project_id = ?2 AND remote_id = ?3",
+                    (serde_json::to_string(&SprintSnapshot { written, remote_state: plan.jira.state.clone() })?, self.project_id, plan.remote_id),
+                )?;
+                name = plan.jira.name.clone();
+
+                // Jira moves what was not done out of a completed sprint, and says so on none
+                // of the issues: they are read once more.
+                if self.merging && plan.state == "closed" && plan.local.state != "closed" {
+                    let left: Vec<Id> = query_all(
+                        tx,
+                        "SELECT i.id FROM issue i JOIN jira_issue j ON j.issue_id = i.id JOIN status s ON s.id = i.status_id
+                         WHERE i.sprint_id = ?1 AND s.category != 'done'",
+                        [plan.id],
+                        |row| row.get(0),
+                    )?;
+
+                    for id in left {
+                        tx.execute("UPDATE jira_issue SET remote_updated = NULL WHERE issue_id = ?1", [id])?;
+                        write_back::mark(tx, id, false)?;
+                    }
+                }
+
+                // A sprint that ran here is planned only when Jira has it planned and won, or
+                // because another sprint runs here; either way the report says it.
+                if plan.local.state == "active" && plan.state == "future" {
+                    plan.note
+                        .get_or_insert_with(|| format!("Sprint “{}” ran here before the import and is planned now, as Jira has it", plan.local.name));
+                }
+            } else if plan.snapshot.is_none() {
+                if self.merging {
+                    write_back::note_problem(
+                        tx,
+                        self.project_id,
+                        None,
+                        &format!("sprint:{}", plan.id),
+                        &format!("Sprint “{name}” differs from Jira's; make them the same on either side"),
+                    )?;
+                }
+
+                plan.note
+                    .get_or_insert_with(|| format!("Sprint “{name}” differs from Jira and may have been planned here; it was left as it is here"));
+            } else if plan.snapshot.as_ref().is_some_and(|snapshot| snapshot.remote() != plan.jira) {
+                plan.note.get_or_insert_with(|| format!("Sprint “{name}” was changed here and in Jira; it was left as it is here"));
+            }
+
+            if let Some(note) = &plan.note {
+                self.note(note.clone());
+            }
+
+            rows.push((plan.id, name));
+        }
+
+        Ok(rows)
+    }
+
+    /// The sprint here that stands for one of Jira's, and whether the import made it just now,
+    /// so that nothing can have been planned in it here since. In a project that existed before,
+    /// a sprint of the same name is the same sprint; it may have been planned here, so it is
+    /// treated like any row the import remembers nothing of.
+    fn sprint_row(&mut self, tx: &Tx, sprint: &RemoteSprint, name: &str) -> ApiResult<(Id, bool)> {
         let mapped: Option<Id> =
             query_one(tx, "SELECT sprint_id FROM jira_sprint WHERE project_id = ?1 AND remote_id = ?2", (self.project_id, &sprint.id), |row| {
                 row.get(0)
             })?;
-        let id = match mapped {
+
+        if let Some(id) = mapped {
+            return Ok((id, false));
+        }
+
+        let same_name: Option<Id> = query_one(
+            tx,
+            "SELECT id FROM sprint WHERE project_id = ?1 AND name = ?2 AND id NOT IN (SELECT sprint_id FROM jira_sprint WHERE project_id = ?1)",
+            (self.project_id, &name),
+            |row| row.get(0),
+        )?;
+        let created = same_name.is_none();
+        let id = match same_name {
             Some(id) => id,
             None => {
-                // In a project that existed before, a sprint of the same name is the same sprint.
-                let same_name: Option<Id> = query_one(
-                    tx,
-                    "SELECT id FROM sprint WHERE project_id = ?1 AND name = ?2 AND id NOT IN (SELECT sprint_id FROM jira_sprint WHERE project_id = ?1)",
-                    (self.project_id, &name),
-                    |row| row.get(0),
-                )?;
-                let id = match same_name {
-                    Some(id) => id,
-                    None => {
-                        self.report.sprints += 1;
+                self.report.sprints += 1;
 
-                        create_sprint(tx, &self.access(), &SprintInput { name: Some(name.clone()), ..Default::default() })?.id
-                    }
-                };
-
-                tx.execute("INSERT INTO jira_sprint (project_id, remote_id, sprint_id) VALUES (?1, ?2, ?3)", (self.project_id, &sprint.id, id))?;
-
-                id
+                create_sprint(tx, &self.access(), &SprintInput { name: Some(name.to_string()), ..Default::default() })?.id
             }
         };
-        let running: Option<String> =
-            query_one(tx, "SELECT name FROM sprint WHERE project_id = ?1 AND state = 'active' AND id != ?2 LIMIT 1", (self.project_id, id), |row| {
-                row.get(0)
-            })?;
-        let state = match (sprint.state.as_str(), running) {
-            ("active", Some(running)) => {
-                self.note(format!("Jira runs “{running}” and “{name}” at the same time; a project here runs one sprint at a time, so “{name}” is planned, not running"));
-                "future"
-            }
-            ("active", None) => "active",
-            ("closed", _) => "closed",
-            _ => "future",
-        };
-        let day = |instant: &Option<String>| instant.as_deref().and_then(remote::day);
-        let completed = (state == "closed").then(|| sprint.completed.clone().or(sprint.end.clone())).flatten();
 
-        // The services start and complete sprints at the present moment; a sprint that ran
-        // in Jira keeps Jira's state and dates, so they are written as they were.
-        tx.execute(
-            "UPDATE sprint SET name = ?1, goal = ?2, state = ?3, start_date = ?4, end_date = ?5, completed_at = ?6 WHERE id = ?7",
-            (&name, sprint.goal.trim(), state, day(&sprint.start), day(&sprint.end), completed, id),
-        )?;
+        tx.execute("INSERT INTO jira_sprint (project_id, remote_id, sprint_id) VALUES (?1, ?2, ?3)", (self.project_id, &sprint.id, id))?;
 
-        Ok((id, name))
+        Ok((id, created))
     }
 
     fn sprint(&mut self, tx: &Tx, remote_id: &str) -> ApiResult<Option<(Id, String)>> {
@@ -978,6 +1788,7 @@ impl Importer {
         )?;
         let found = match (mapped, self.sprint_info.get(remote_id).cloned()) {
             (Some(found), _) => Some(found),
+            (None, Some(info)) if self.merging && structure::is_deleted(tx, self.project_id, &format!("sprint:{}", info.id))? => None,
             // A sprint of another board that the issue has been in.
             (None, Some(info)) => Some(self.ensure_sprint(tx, &info)?),
             (None, None) => None,
@@ -1001,9 +1812,15 @@ impl Importer {
         let converted: Vec<Converted> = issues.par_iter().map(Converted::of).collect();
 
         app.write(Actor::system(LABEL), |tx| {
+            self.keep(tx)?;
+
             for (issue, converted) in issues.iter().zip(&converted) {
                 self.store_one(tx, issue, converted)?;
             }
+
+            // With the page: an import that stops here finds these issues unchanged the next
+            // time, and their links would never be read again.
+            self.links = self.write_links(tx)?;
 
             jobs::progress(tx, self.job_id, JiraJobStep::Issues, self.total, self.processed, &self.report)
         })
@@ -1017,6 +1834,7 @@ impl Importer {
             unmapped: report.unmapped.len(),
             counters: [report.comments, report.worklogs, report.changes, report.sprints, report.versions, report.components, report.users_matched],
             deferred: self.deferred.len(),
+            incomplete: self.incomplete.len(),
             links: self.links.len(),
         }
     }
@@ -1028,6 +1846,7 @@ impl Importer {
         report.unmapped.truncate(marks.unmapped);
         [report.comments, report.worklogs, report.changes, report.sprints, report.versions, report.components, report.users_matched] = marks.counters;
         self.deferred.truncate(marks.deferred);
+        self.incomplete.truncate(marks.incomplete);
         self.links.truncate(marks.links);
         self.matched.clear();
         self.cache = Cache::default();
@@ -1035,34 +1854,120 @@ impl Importer {
 
     fn store_one(&mut self, tx: &Tx, issue: &RemoteIssue, converted: &Converted) -> ApiResult<()> {
         let marks = self.marks();
+        let marks_deferred = marks.deferred;
 
         tx.execute_batch("SAVEPOINT jira_issue")?;
 
-        match self.store_issue(tx, issue, converted) {
-            Ok(outcome) => {
-                tx.execute_batch("RELEASE jira_issue")?;
+        let outcome = self.store_issue(tx, issue, converted);
 
-                match outcome {
-                    Outcome::Created => self.report.created += 1,
-                    Outcome::Updated => self.report.updated += 1,
-                    Outcome::Unchanged => self.report.unchanged += 1,
-                    Outcome::Skipped(reason) => self.report.skipped.push(JiraNote { key: issue.key.clone(), reason: reason.to_string() }),
-                }
-            }
-            Err(error) => {
+        match &outcome {
+            Ok(_) => tx.execute_batch("RELEASE jira_issue")?,
+            Err(_) => {
                 tx.execute_batch("ROLLBACK TO jira_issue; RELEASE jira_issue")?;
                 self.rewind(marks);
-                self.report.failed.push(JiraNote { key: issue.key.clone(), reason: error.message });
             }
+        }
+
+        // Why the issue is not whole, when it is not: what the report says of it, and what the
+        // next import is to do.
+        //
+        // Jira's version of the issue goes with what waits only when its fields were written now.
+        // Of one that was skipped, or failed here, no version was stored: were Jira's passed for
+        // stored, the next import would find the issue unchanged, make it whole with Jira's
+        // answer and forget that Jira's change was never applied.
+        let left = match &outcome {
+            Ok(Outcome::Created) => {
+                self.report.created += 1;
+                issue.missing.map(|missing| Left::Again(lacking(missing).to_string())).unwrap_or(Left::Nothing)
+            }
+            Ok(Outcome::Updated) => {
+                self.report.updated += 1;
+                issue.missing.map(|missing| Left::Again(lacking(missing).to_string())).unwrap_or(Left::Nothing)
+            }
+            Ok(Outcome::Unchanged) => {
+                self.report.unchanged += 1;
+                Left::Nothing
+            }
+            Ok(Outcome::Waits) => {
+                self.report.unchanged += 1;
+                Left::AsItWas
+            }
+            Ok(Outcome::Skipped(reason)) => {
+                self.report.skipped.push(JiraNote { key: issue.key.clone(), reason: reason.to_string() });
+                Left::Again(reason.to_string())
+            }
+            Err(error) => {
+                self.report.failed.push(JiraNote { key: issue.key.clone(), reason: error.message.clone() });
+                Left::Again(error.message.clone())
+            }
+        };
+        let written = matches!(outcome, Ok(Outcome::Created | Outcome::Updated));
+        // Until `relations` has given it its parent, it waits for it: the import may stop first.
+        let deferred = self.deferred.len() > marks_deferred;
+        let left = match left {
+            Left::Nothing if deferred => Left::Again(PARENT_MISSING.to_string()),
+            left => left,
+        };
+
+        // What did not come through whole is read again by the next import, on its own: the
+        // mark goes on.
+        match left {
+            Left::Nothing => self.through(tx, &issue.key)?,
+            Left::Again(reason) => {
+                self.wait(tx, &issue.key, &reason, (written && (issue.missing.is_some() || deferred)).then_some(&issue.updated))?
+            }
+            // A try all the same: what never gets further must not be read first every time.
+            Left::AsItWas => {
+                tx.execute(
+                    "UPDATE jira_pending SET tried_at = ?3, missing = 0 WHERE project_id = ?1 AND remote_key = ?2",
+                    (self.project_id, &issue.key, &tx.now),
+                )?;
+            }
+        }
+
+        if deferred {
+            self.awaits_parent(tx, &issue.key, true)?;
         }
 
         self.processed += 1;
 
-        if self.newest.as_ref().is_none_or(|(newest, _)| *newest < issue.updated) && !issue.updated_raw.is_empty() {
-            self.newest = Some((issue.updated.clone(), issue.updated_raw.clone()));
+        if let Some(at) = remote::moment(&issue.updated).filter(|_| !issue.updated_raw.is_empty()) {
+            if self.newest.as_ref().is_none_or(|(newest, _)| *newest < at) {
+                self.newest = Some((at, issue.updated_raw.clone()));
+            }
         }
 
         Ok(())
+    }
+
+    /// Whether Jira changed a comment of the issue since it was last read here.
+    fn comments_changed(&self, tx: &Tx, issue_id: Id, issue: &RemoteIssue) -> ApiResult<bool> {
+        for comment in issue.comments.iter().filter(|comment| !comment.body.to_markdown().trim().is_empty()) {
+            let seen: Option<Option<String>> = query_one(
+                tx,
+                "SELECT remote_updated FROM jira_item WHERE issue_id = ?1 AND kind = 'comment' AND remote_id = ?2",
+                (issue_id, &comment.id),
+                |row| row.get(0),
+            )?;
+
+            if seen.flatten().as_deref() != Some(comment.updated.as_str()) {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
+    /// Whether an import was running at `at`. What one wrote then is no edit made here.
+    fn during_import(&self, tx: &Tx, at: &str) -> ApiResult<bool> {
+        let running: Option<Id> = query_one(
+            tx,
+            "SELECT id FROM jira_job WHERE ?1 BETWEEN created_at AND coalesce(finished_at, created_at) AND project_key = ?2 COLLATE NOCASE LIMIT 1",
+            (at, &self.project_key),
+            |row| row.get(0),
+        )?;
+
+        Ok(running.is_some())
     }
 
     /// The issue's history as entries to write, the sprint it ends up in, and since when it
@@ -1081,7 +1986,9 @@ impl Importer {
 
                 if field == "status" {
                     let (Some(from), Some(to)) = (&item.from_text, &item.to_text) else { continue };
-                    let (old, new) = (self.status(tx, from)?, self.status(tx, to)?);
+                    let named = |id: &Option<String>, text: &String| id.as_ref().and_then(|id| self.status_ids.get(id)).unwrap_or(text).clone();
+                    let (from, to) = (named(&item.from, from), named(&item.to, to));
+                    let (old, new) = (self.status(tx, &from)?, self.status(tx, &to)?);
 
                     if moves.is_empty() {
                         initially_done = old.category == StatusCategory::Done;
@@ -1261,19 +2168,89 @@ impl Importer {
             None => None,
         };
 
+        let mut edited_since = false;
+
         match (local, &known) {
-            (Some(_), None) if !self.overwrite_local => {
-                return Ok(Outcome::Skipped("An issue with this key already exists here and did not come from Jira"))
+            (None, _) if self.merging => {
+                // Deleted here: it is kept in Jira, and nothing of it comes back.
+                if structure::is_deleted(tx, self.project_id, &issue.key)? {
+                    return Ok(Outcome::Waits);
+                }
+
+                // Being created from here, or it may be: whoever creates it writes it down.
+                let creating: Option<i64> = query_one(
+                    tx,
+                    "SELECT 1 FROM jira_creation WHERE project_id = ?1 AND (remote_key IS NULL OR remote_key = ?2)",
+                    (self.project_id, &issue.key),
+                    |row| row.get(0),
+                )?;
+
+                if creating.is_some() {
+                    return Ok(Outcome::Skipped("An issue is being created in Jira from here right now; this one comes with the next import"));
+                }
             }
+            // Not even with `overwrite_local`: that lets Jira win over an edit of an issue the
+            // import brought, and this one never was one of them.
+            (Some(_), None) => return Ok(Outcome::Skipped("An issue with this key already exists here and did not come from Jira")),
             (Some(id), Some(known)) => {
                 let edited = fingerprint(tx, id)? != known.fingerprint;
-                let changed = known.remote_updated.as_deref() != Some(issue.updated.as_str());
+                edited_since = edited;
+                // Jira's version of the issue as it was last stored here, whole or not.
+                let incomplete_version = self.stored_incomplete(tx, &issue.key)?;
+                let stored = match &known.remote_updated {
+                    Some(stored) => Some(stored.as_str()),
+                    None => incomplete_version.as_deref(),
+                };
 
-                if !changed && !(edited && self.overwrite_local) {
+                // Only Jira's answers are compared as versions, and only with Jira's own.
+                if self.has_history && older(stored, &issue.updated) {
+                    return Ok(Outcome::Waits);
+                }
+
+                // A file's times do not say their zone, so whether it is newer than what Jira's
+                // import left is only sure past the largest offset there is.
+                if !self.has_history {
+                    if let Some((kept, moment)) = stored.and_then(dated).zip(remote::moment(&issue.updated)) {
+                        if moment != kept && moment - kept <= chrono::Duration::hours(LARGEST_OFFSET_HOURS) {
+                            return Ok(Outcome::Skipped(NOT_NEWER));
+                        }
+                    }
+                }
+
+                // Jira's are compared as Jira wrote them. A file's by the moment its time reads
+                // as: one kept from Jira may be the same, where Jira's clock keeps UTC.
+                let changed = if self.has_history {
+                    stored != Some(issue.updated.as_str())
+                } else {
+                    stored.and_then(remote::moment) != remote::moment(&issue.updated)
+                };
+
+                let incomplete = known.remote_updated.is_none();
+                let overwrite = self.overwrite_local;
+
+                // One that did not come through whole, and was edited here since, gets now what it
+                // lacked then, and nothing else: Jira left it alone, so there is nothing of its
+                // fields to apply, and what was edited here stays.
+                if self.has_history && incomplete && !changed && edited && !overwrite && !self.merging {
+                    return self.make_whole(tx, issue, converted, id, known);
+                }
+
+                // What both sides agree on is known from the first time they are put together.
+                let never_compared = self.merging && Synced::load(tx, id)?.is_none();
+
+                // With `overwrite_local` an issue Jira left alone is still read for the comments
+                // it changed since they were read here.
+                if !changed
+                    && !incomplete
+                    && !self.always
+                    && !never_compared
+                    && !(edited && overwrite)
+                    && !(overwrite && self.comments_changed(tx, id, issue)?)
+                {
                     return Ok(Outcome::Unchanged);
                 }
 
-                if edited && !self.overwrite_local {
+                if edited && !overwrite && !self.merging {
                     return Ok(Outcome::Skipped("Edited here after it was imported; the newer version in Jira was not applied"));
                 }
             }
@@ -1308,6 +2285,8 @@ impl Importer {
                             "{}: {parent_key} cannot be its parent here (epics hold stories, tasks and bugs; those hold subtasks)",
                             issue.key
                         )),
+                        // Deleted here: it has none here.
+                        None if self.merging && structure::is_deleted(tx, self.project_id, parent_key)? => {}
                         None => waits_for_parent = true,
                     }
                 }
@@ -1350,9 +2329,41 @@ impl Importer {
 
         let mut description = converted.description.clone();
 
-        if !issue.attachments.is_empty() {
-            let files: Vec<String> = issue
-                .attachments
+        if let Some(id) = local {
+            for file in &issue.attachments {
+                let is_it = |local_id: Id| -> ApiResult<bool> {
+                    let known: Option<(String, i64)> =
+                        query_one(tx, "SELECT filename, size FROM attachment WHERE id = ?1", [local_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+                    Ok(known.is_some_and(|(filename, size)| file_name(&filename) == file.filename && file.size.is_none_or(|known| known == size)))
+                };
+                let account = self.account.clone().map(|account| RemoteUser { account, ..Default::default() });
+                let known: Option<Id> = query_one(
+                    tx,
+                    "SELECT local_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment' AND remote_id = ?2",
+                    (id, &file.id),
+                    |row| row.get(0),
+                )?;
+
+                if known.is_none() {
+                    let sent_as = remote::file_fingerprint(&file.filename, file.size.unwrap_or(-1));
+
+                    self.arrived(tx, id, "attachment", &file.id, account.as_ref(), &sent_as, is_it, None)?;
+                }
+            }
+        }
+
+        // Files that came from here are here already.
+        let own: HashSet<String> = match local {
+            Some(id) => query_all(tx, "SELECT remote_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment'", [id], |row| row.get(0))?
+                .into_iter()
+                .collect(),
+            None => HashSet::new(),
+        };
+        let attachments: Vec<&RemoteAttachment> = issue.attachments.iter().filter(|file| !own.contains(&file.id)).collect();
+
+        if !attachments.is_empty() {
+            let files: Vec<String> = attachments
                 .iter()
                 .map(|file| {
                     let size = file.size.map(|bytes| format!(" ({})", file_size(bytes))).unwrap_or_default();
@@ -1393,15 +2404,268 @@ impl Importer {
             status_since: timeline.status_since.clone(),
             resolved_at: timeline.resolved_at.clone(),
         };
+        let before = match local {
+            Some(id) => Some((snapshot(tx, id)?, Kept::of(tx, id)?)),
+            None => None,
+        };
         let id = import_issue(tx, &imported)?;
+        let theirs = snapshot(tx, id)?;
+        let mut synced = Synced::same(theirs.clone());
+        let mut ahead = false;
 
-        // History: only what is new since the last import of this issue.
+        if let Some((ours, kept)) = before.filter(|_| self.merging && !self.overwrite_local) {
+            let (base, unknown) = match Synced::load(tx, id)? {
+                Some(base) => (base, false),
+                None if edited_since => (Synced::default(), true),
+                // What is here is what the last import left, of both sides.
+                None => (Synced::same(ours.clone()), false),
+            };
+            let merged = merge(&base, &ours, &theirs, &self.agreed, unknown);
+
+            self.restore(tx, id, &imported, &merged.state, &theirs, &kept)?;
+            note_conflicts(tx, id, &merged.conflicts, &ours, &theirs)?;
+            ahead = !merged.ahead.is_empty() || !merged.conflicts.is_empty();
+            synced = merged.synced;
+
+            for field in &merged.ignored {
+                write_back::note_problem(tx, self.project_id, Some(id), field, "Jira accepted the change and did not make it")?;
+            }
+
+            // One that is just being sent is marked already.
+            if !merged.ahead.is_empty() && !self.always {
+                write_back::mark(tx, id, false)?;
+            }
+        } else if self.merging {
+            note_conflicts(tx, id, &[], &theirs, &theirs)?;
+        }
+
         let last_history = known.as_ref().map_or(0, |known| known.last_history);
         let history_through = known.as_ref().map_or(String::new(), |known| known.history_through.clone());
-        let (mut newest_history, mut newest_step) = (last_history, history_through.clone());
+        let (newest_history, newest_step) = self.write_history(tx, issue, id, &timeline.steps, last_history, &history_through)?;
+        let touched_comments = self.write_comments(tx, issue, converted, id)?;
+        self.write_worklogs(tx, issue, converted, id)?;
 
-        for step in &timeline.steps {
-            let fresh = if step.history > 0 { step.history > last_history } else { step.at > history_through };
+        let (dropped, in_doubt) = if self.merging { self.drop_items(tx, issue, id)? } else { (false, false) };
+
+        if touched_comments || dropped {
+            reindex_issue(tx, id)?;
+        }
+
+        if self.merging {
+            self.drop_links(tx, issue, id)?;
+        }
+
+        for link in &issue.links {
+            let (kind, known_type) = link_kind(&link.type_name);
+            let (source, target) =
+                if link.outward { (issue.key.clone(), link.other_key.clone()) } else { (link.other_key.clone(), issue.key.clone()) };
+
+            if !known_type {
+                self.note(format!("Links of the type “{}” were imported as “relates to”", link.type_name));
+            }
+
+            self.links.push((source, target, kind));
+        }
+
+        let browse_url = if self.base_url.is_empty() { String::new() } else { format!("{}/browse/{}", self.base_url, issue.key) };
+
+        // Until its parent is in, or all of it came through, the issue counts as not imported,
+        // so that a run that stops half-way, or Jira, gets another go at it.
+        let whole = issue.missing.is_none();
+        let version = (whole && !waits_for_parent && !in_doubt).then(|| kept_version(self.has_history, &issue.updated));
+
+        tx.execute(
+            "INSERT INTO jira_issue (issue_id, remote_id, remote_key, self_url, browse_url, imported_at, remote_updated, fingerprint, last_history, history_through)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT (issue_id) DO UPDATE SET remote_id = ?2, remote_key = ?3, self_url = ?4,
+                 browse_url = CASE WHEN ?5 = '' THEN browse_url ELSE ?5 END, imported_at = ?6, remote_updated = ?7, fingerprint = ?8,
+                 last_history = ?9, history_through = ?10",
+            rusqlite::params![
+                id,
+                issue.id,
+                issue.key,
+                issue.self_url,
+                browse_url,
+                tx.now,
+                version,
+                // Something here Jira does not have: edited here, whatever it looks like.
+                if ahead { String::new() } else { fingerprint(tx, id)? },
+                newest_history,
+                newest_step
+            ],
+        )?;
+
+        if self.has_history {
+            synced.store(tx, id)?;
+        }
+
+        if !whole && !self.incomplete.contains(&id) {
+            self.incomplete.push(id);
+        }
+
+        if in_doubt {
+            write_back::mark(tx, id, false)?;
+        }
+
+        if waits_for_parent {
+            let parent_key = issue.parent_key.clone().unwrap_or_default();
+
+            self.deferred.push(Deferred { id, key: issue.key.clone(), parent_key, updated: issue.updated.clone() });
+        }
+
+        Ok(if local.is_some() { Outcome::Updated } else { Outcome::Created })
+    }
+
+    /// The comments of an issue: those Jira has since it was last read here, and the new text of
+    /// those Jira edited since. A comment deleted here stays deleted; one edited here keeps its
+    /// text here, unless Jira is set to win. Says whether a text here changed.
+    fn write_comments(&mut self, tx: &Tx, issue: &RemoteIssue, converted: &Converted, id: Id) -> ApiResult<bool> {
+        let mut touched_comments = false;
+        let mut kept = 0;
+
+        for (comment, body) in issue.comments.iter().zip(&converted.comments) {
+            // One that went out under another name came without it.
+            let body = &write_back::unsigned(body);
+
+            if body.trim().is_empty() {
+                continue;
+            }
+
+            let before: Option<(Id, Option<String>, Option<String>)> = query_one(
+                tx,
+                "SELECT local_id, remote_updated, body_digest FROM jira_item WHERE issue_id = ?1 AND kind = 'comment' AND remote_id = ?2",
+                (id, &comment.id),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+
+            let Some((local_id, seen, digest)) = before else {
+                let is_it = |local_id: Id| -> ApiResult<bool> {
+                    let text: Option<String> = query_one(tx, "SELECT body FROM comment WHERE id = ?1", [local_id], |row| row.get(0))?;
+
+                    Ok(text.is_some_and(|text| same_text(&text, body)))
+                };
+
+                let sent_as = comment.body.fingerprint();
+
+                if self.arrived(tx, id, "comment", &comment.id, comment.author.as_ref(), &sent_as, is_it, Some(&comment.updated))? {
+                    continue;
+                }
+
+                let author = self.actor(tx, comment.author.as_ref())?;
+                let local_id = import_comment(tx, id, &author, body, &comment.created, &comment.updated)?;
+
+                tx.execute(
+                    "INSERT INTO jira_item (issue_id, kind, remote_id, local_id, remote_updated, body_digest) VALUES (?1, 'comment', ?2, ?3, ?4, ?5)",
+                    (id, &comment.id, local_id, &comment.updated, body_digest(body)),
+                )?;
+                self.report.comments += 1;
+                touched_comments = true;
+                continue;
+            };
+
+            let local: Option<(String, String)> =
+                query_one(tx, "SELECT body, updated_at FROM comment WHERE id = ?1 AND issue_id = ?2", (local_id, id), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+
+            // Unchanged in Jira since it was read.
+            if seen.as_deref() == Some(comment.updated.as_str()) {
+                // A comment of an import that remembered no body gets its digest as soon as
+                // its text is seen to be Jira's.
+                if digest.is_none() && local.as_ref().is_some_and(|(text, _)| text == body) {
+                    tx.execute(
+                        "UPDATE jira_item SET body_digest = ?1 WHERE issue_id = ?2 AND kind = 'comment' AND remote_id = ?3",
+                        (body_digest(body), id, &comment.id),
+                    )?;
+                }
+
+                continue;
+            }
+
+            // Edited in Jira since. A comment deleted here stays deleted.
+            let Some((text, updated_at)) = local else {
+                tx.execute(
+                    "UPDATE jira_item SET remote_updated = ?1 WHERE issue_id = ?2 AND kind = 'comment' AND remote_id = ?3",
+                    (&comment.updated, id, &comment.id),
+                )?;
+                continue;
+            };
+
+            // Edited here too: the body is no longer the one the import wrote. A comment of an
+            // import that remembered no body counts as edited here when it differs from what
+            // Jira sends now and was touched since the import read it, but not by an import:
+            // the older one wrote the time of its own run into a comment Jira had edited.
+            let edited_here = match &digest {
+                Some(digest) => body_digest(&text) != *digest,
+                None => text != *body && updated_at != seen.as_deref().unwrap_or_default() && !self.during_import(tx, &updated_at)?,
+            };
+
+            // The text here is kept, and so is what is known of Jira's comment: the edit there
+            // is not forgotten.
+            if edited_here && !self.overwrite_local {
+                if self.merging {
+                    if same_text(&text, body) {
+                        // The same change on both sides.
+                        tx.execute(
+                            "UPDATE jira_item SET remote_updated = ?1, body_digest = ?2 WHERE issue_id = ?3 AND kind = 'comment' AND remote_id = ?4",
+                            (&comment.updated, body_digest(&text), id, &comment.id),
+                        )?;
+                    } else {
+                        note_conflict(tx, id, &format!("comment:{local_id}"), &json!(text), &json!({ "text": body, "updated": &comment.updated }))?;
+                    }
+
+                    continue;
+                }
+
+                kept += 1;
+                continue;
+            }
+
+            // Jira's text, at Jira's time, so that it is not taken for an edit made here.
+            tx.execute("UPDATE comment SET body = ?1, updated_at = ?2 WHERE id = ?3", (body, &comment.updated, local_id))?;
+            tx.execute(
+                "UPDATE jira_item SET remote_updated = ?1, body_digest = ?2 WHERE issue_id = ?3 AND kind = 'comment' AND remote_id = ?4",
+                (&comment.updated, body_digest(body), id, &comment.id),
+            )?;
+            touched_comments = true;
+        }
+
+        // The text here is kept, and the report says so.
+        if kept == 1 {
+            self.note(format!("{}: 1 comment was edited here and in Jira; the text here was kept", issue.key));
+        } else if kept > 1 {
+            self.note(format!("{}: {kept} comments were edited here and in Jira; the texts here were kept", issue.key));
+        }
+
+        Ok(touched_comments)
+    }
+
+    /// The history of an issue: only what is new since it was last read here, and only all of
+    /// it. From a changelog that is not whole, the entries it lacks would never be written:
+    /// nothing is, and the count of what was stays where it was. Says how far the history
+    /// written goes then.
+    fn write_history(
+        &mut self,
+        tx: &Tx,
+        issue: &RemoteIssue,
+        id: Id,
+        steps: &[Step],
+        last_history: i64,
+        history_through: &str,
+    ) -> ApiResult<(i64, String)> {
+        let (mut newest_history, mut newest_step) = (last_history, history_through.to_string());
+
+        // Entries Jira made of pushes from here: that history is here already.
+        let pushed: HashSet<i64> =
+            query_all(tx, "SELECT history_id FROM jira_pushed_change WHERE issue_id = ?1", [id], |row| row.get(0))?.into_iter().collect();
+
+        for step in steps.iter().filter(|_| issue.missing != Some(Missing::History)) {
+            if pushed.contains(&step.history) {
+                newest_history = newest_history.max(step.history);
+                continue;
+            }
+
+            let fresh = if step.history > 0 { step.history > last_history } else { step.at.as_str() > history_through };
 
             if !fresh {
                 continue;
@@ -1425,50 +2689,13 @@ impl Importer {
             }
         }
 
-        let mut touched_comments = false;
+        Ok((newest_history, newest_step))
+    }
 
-        for (comment, body) in issue.comments.iter().zip(&converted.comments) {
-            if body.trim().is_empty() {
-                continue;
-            }
-
-            let before: Option<(Id, Option<String>)> = query_one(
-                tx,
-                "SELECT local_id, remote_updated FROM jira_item WHERE issue_id = ?1 AND kind = 'comment' AND remote_id = ?2",
-                (id, &comment.id),
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
-
-            match before {
-                None => {
-                    let author = self.actor(tx, comment.author.as_ref())?;
-                    let local_id = import_comment(tx, id, &author, body, &comment.created, &comment.updated)?;
-
-                    tx.execute(
-                        "INSERT INTO jira_item (issue_id, kind, remote_id, local_id, remote_updated) VALUES (?1, 'comment', ?2, ?3, ?4)",
-                        (id, &comment.id, local_id, &comment.updated),
-                    )?;
-                    self.report.comments += 1;
-                    touched_comments = true;
-                }
-                // Edited in Jira since. A comment deleted here stays deleted.
-                Some((local_id, seen)) if seen.as_deref() != Some(comment.updated.as_str()) => {
-                    let exists: Option<Id> = query_one(tx, "SELECT id FROM comment WHERE id = ?1", [local_id], |row| row.get(0))?;
-
-                    if exists.is_some() {
-                        update_comment(tx, &self.admin, local_id, body)?;
-                    }
-
-                    tx.execute(
-                        "UPDATE jira_item SET remote_updated = ?1 WHERE issue_id = ?2 AND kind = 'comment' AND remote_id = ?3",
-                        (&comment.updated, id, &comment.id),
-                    )?;
-                }
-                Some(_) => {}
-            }
-        }
-
+    /// The work logs of an issue that Jira has since it was last read here.
+    fn write_worklogs(&mut self, tx: &Tx, issue: &RemoteIssue, converted: &Converted, id: Id) -> ApiResult<()> {
         for (worklog, note) in issue.worklogs.iter().zip(&converted.worklogs) {
+            let note = &write_back::unsigned(note);
             let before: Option<Id> = query_one(
                 tx,
                 "SELECT local_id FROM jira_item WHERE issue_id = ?1 AND kind = 'worklog' AND remote_id = ?2",
@@ -1476,7 +2703,20 @@ impl Importer {
                 |row| row.get(0),
             )?;
 
-            if before.is_none() {
+            let is_it = |local_id: Id| -> ApiResult<bool> {
+                let known: Option<(i64, String, String)> =
+                    query_one(tx, "SELECT minutes, started_at, note FROM worklog WHERE id = ?1", [local_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?;
+
+                Ok(known.is_some_and(|(minutes, started, text)| {
+                    minutes * 60 == worklog.seconds && remote::moment(&started) == remote::moment(&worklog.started) && same_text(&text, note)
+                }))
+            };
+
+            let sent_as = worklog.fingerprint();
+
+            if before.is_none() && !self.arrived(tx, id, "worklog", &worklog.id, worklog.author.as_ref(), &sent_as, is_it, None)? {
                 let user_id = match &worklog.author {
                     Some(person) => self.user(tx, person)?,
                     None => None,
@@ -1484,102 +2724,366 @@ impl Importer {
                 let local_id = import_worklog(tx, id, user_id, ((worklog.seconds + 30) / 60).max(1), &worklog.started, note)?;
 
                 tx.execute(
-                    "INSERT INTO jira_item (issue_id, kind, remote_id, local_id) VALUES (?1, 'worklog', ?2, ?3)",
-                    (id, &worklog.id, local_id),
+                    "INSERT INTO jira_item (issue_id, kind, remote_id, local_id, body_digest) VALUES (?1, 'worklog', ?2, ?3, ?4)",
+                    (id, &worklog.id, local_id, &sent_as),
                 )?;
                 self.report.worklogs += 1;
+                continue;
+            }
+
+            // Edited in Jira since: a work log cannot be edited here.
+            if let Some(local_id) = before.filter(|local_id| self.merging && *local_id > 0) {
+                let digest: Option<String> = tx.query_row(
+                    "SELECT body_digest FROM jira_item WHERE issue_id = ?1 AND kind = 'worklog' AND remote_id = ?2",
+                    (id, &worklog.id),
+                    |row| row.get(0),
+                )?;
+
+                if digest.as_ref() == Some(&sent_as) {
+                    continue;
+                }
+
+                if !is_it(local_id)? {
+                    tx.execute(
+                        "UPDATE worklog SET minutes = ?1, started_at = ?2, note = ?3 WHERE id = ?4",
+                        (((worklog.seconds + 30) / 60).max(1), &worklog.started, note.trim(), local_id),
+                    )?;
+                }
+
+                tx.execute(
+                    "UPDATE jira_item SET body_digest = ?1 WHERE issue_id = ?2 AND kind = 'worklog' AND remote_id = ?3",
+                    (&sent_as, id, &worklog.id),
+                )?;
             }
         }
+
+        Ok(())
+    }
+
+    /// Deletes here the comments and work logs that were deleted in Jira. A search may answer
+    /// with an issue as it was a moment ago, without what was only just added: what it lacks is
+    /// in doubt until the issue itself is read. A comment edited here stays, and so does what came
+    /// from a file, or is on its way: only an id of Jira's says that something was there. Says whether
+    /// anything was deleted, and whether anything is in doubt.
+    fn drop_items(&self, tx: &Tx, issue: &RemoteIssue, id: Id) -> ApiResult<(bool, bool)> {
+        if issue.missing.is_some() {
+            return Ok((false, false));
+        }
+
+        let known: Vec<(String, String, Id, Option<String>)> = query_all(
+            tx,
+            "SELECT kind, remote_id, local_id, body_digest FROM jira_item
+             WHERE issue_id = ?1 AND kind IN ('comment', 'worklog') AND local_id > 0 AND remote_id NOT GLOB '*[^0-9]*'",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        let (mut dropped, mut in_doubt) = (false, false);
+
+        for (kind, remote_id, local_id, digest) in known {
+            let there = match kind.as_str() {
+                "comment" => issue.comments.iter().any(|comment| comment.id == remote_id),
+                _ => issue.worklogs.iter().any(|worklog| worklog.id == remote_id),
+            };
+
+            if there {
+                continue;
+            }
+
+            if kind == "comment" {
+                let text: Option<String> = query_one(tx, "SELECT body FROM comment WHERE id = ?1", [local_id], |row| row.get(0))?;
+
+                if text.is_some_and(|text| digest != Some(body_digest(&text))) {
+                    continue;
+                }
+            }
+
+            if !self.always {
+                in_doubt = true;
+                continue;
+            }
+
+            tx.execute(&format!("DELETE FROM {kind} WHERE id = ?1 AND issue_id = ?2"), (local_id, id))?;
+            tx.execute("DELETE FROM jira_conflict WHERE issue_id = ?1 AND field = ?2", (id, format!("comment:{local_id}")))?;
+            dropped = true;
+        }
+
+        Ok((dropped, in_doubt))
+    }
+
+    /// Jira's version of an issue that did not come through whole, as it was stored: kept with
+    /// what waits for the next import.
+    fn stored_incomplete(&self, tx: &Tx, key: &str) -> ApiResult<Option<String>> {
+        let stored: Option<Option<String>> =
+            query_one(tx, "SELECT remote_updated FROM jira_pending WHERE project_id = ?1 AND remote_key = ?2", (self.project_id, key), |row| {
+                row.get(0)
+            })?;
+
+        Ok(stored.flatten())
+    }
+
+    /// Makes whole an issue that did not come through whole and was edited here since: its
+    /// history, comments and work logs, as far as Jira has them. No field of the issue is touched,
+    /// and no sprint: Jira left it alone, so there is nothing of its own to apply. Only the parent
+    /// it was waiting for, which nobody here could have chosen or taken away, it is given.
+    fn make_whole(&mut self, tx: &Tx, issue: &RemoteIssue, converted: &Converted, id: Id, known: &Known) -> ApiResult<Outcome> {
+        let status = self.status(tx, &issue.status_name)?;
+        let timeline = self.timeline(tx, issue, &status, Some(id))?;
+        let (newest_history, newest_step) = self.write_history(tx, issue, id, &timeline.steps, known.last_history, &known.history_through)?;
+        let touched_comments = self.write_comments(tx, issue, converted, id)?;
+        self.write_worklogs(tx, issue, converted, id)?;
 
         if touched_comments {
             reindex_issue(tx, id)?;
         }
 
-        for link in &issue.links {
-            let (kind, known_type) = link_kind(&link.type_name);
-            let (source, target) =
-                if link.outward { (issue.key.clone(), link.other_key.clone()) } else { (link.other_key.clone(), issue.key.clone()) };
-
-            if !known_type {
-                self.note(format!("Links of the type “{}” were imported as “relates to”", link.type_name));
-            }
-
-            self.links.push((source, target, kind));
-        }
-
-        let browse_url = if self.base_url.is_empty() { String::new() } else { format!("{}/browse/{}", self.base_url, issue.key) };
-
-        // Until its parent is in, the issue counts as not imported, so that a run that
-        // stops half-way picks it up again.
-        tx.execute(
-            "INSERT INTO jira_issue (issue_id, remote_id, remote_key, self_url, browse_url, imported_at, remote_updated, fingerprint, last_history, history_through)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT (issue_id) DO UPDATE SET remote_id = ?2, remote_key = ?3, self_url = ?4,
-                 browse_url = CASE WHEN ?5 = '' THEN browse_url ELSE ?5 END, imported_at = ?6, remote_updated = ?7, fingerprint = ?8,
-                 last_history = ?9, history_through = ?10",
-            rusqlite::params![
-                id,
-                issue.id,
-                issue.key,
-                issue.self_url,
-                browse_url,
-                tx.now,
-                (!waits_for_parent).then_some(&issue.updated),
-                fingerprint(tx, id)?,
-                newest_history,
-                newest_step
-            ],
+        // A parent of another project never comes: nothing waits for it.
+        let parent_number =
+            issue.parent_key.as_deref().and_then(parse_issue_key).filter(|(project, _)| *project == self.project_key).map(|(_, number)| number);
+        let parent: Option<(Id, String)> = match parent_number {
+            Some(number) => query_one(
+                tx,
+                "SELECT i.id, t.level FROM issue i JOIN issue_type t ON t.id = i.type_id WHERE i.project_id = ?1 AND i.number = ?2",
+                (self.project_id, number),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?,
+            None => None,
+        };
+        let waits_for_parent = parent_number.is_some() && parent.is_none();
+        let awaited: Option<bool> = query_one(
+            tx,
+            "SELECT awaits_parent FROM jira_pending WHERE project_id = ?1 AND remote_key = ?2",
+            (self.project_id, &issue.key),
+            |row| row.get(0),
         )?;
 
-        if waits_for_parent {
-            let parent_key = issue.parent_key.clone().unwrap_or_default();
+        if let Some((parent_id, parent_level)) = parent.filter(|_| awaited == Some(true)) {
+            let level: String =
+                tx.query_row("SELECT t.level FROM issue i JOIN issue_type t ON t.id = i.type_id WHERE i.id = ?1", [id], |row| row.get(0))?;
 
-            self.deferred.push(Deferred { issue: imported, id, key: issue.key.clone(), parent_key, updated: issue.updated.clone() });
-        }
-
-        Ok(if local.is_some() { Outcome::Updated } else { Outcome::Created })
-    }
-
-    /// Parents that were imported after their children, and the links between issues.
-    fn relations(&mut self, tx: &Tx) -> ApiResult<()> {
-        for mut deferred in std::mem::take(&mut self.deferred) {
-            let parent: Option<(Id, String)> = match parse_issue_key(&deferred.parent_key) {
-                Some((_, number)) => query_one(
-                    tx,
-                    "SELECT i.id, t.level FROM issue i JOIN issue_type t ON t.id = i.type_id WHERE i.project_id = ?1 AND i.number = ?2",
-                    (self.project_id, number),
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?,
-                None => None,
-            };
-            let level: String = tx.query_row("SELECT level FROM issue_type WHERE id = ?1", [deferred.issue.type_id], |row| row.get(0))?;
-            let level = TypeLevel::parse(&level).unwrap_or(TypeLevel::Standard);
-
-            match parent {
-                Some((parent_id, parent_level)) if fits(level, TypeLevel::parse(&parent_level).unwrap_or(TypeLevel::Standard)) => {
-                    deferred.issue.parent_id = Some(parent_id);
-                    import_issue(tx, &deferred.issue)?;
-                }
-                Some(_) => self.note(format!(
-                    "{}: {} cannot be its parent here (epics hold stories, tasks and bugs; those hold subtasks)",
-                    deferred.key, deferred.parent_key
-                )),
-                None => self.note(format!("{}: its parent {} was not imported", deferred.key, deferred.parent_key)),
+            if fits(TypeLevel::parse(&level).unwrap_or(TypeLevel::Standard), TypeLevel::parse(&parent_level).unwrap_or(TypeLevel::Standard)) {
+                self.give_parent(tx, id, parent_id)?;
             }
 
-            tx.execute(
-                "UPDATE jira_issue SET remote_updated = ?1, fingerprint = ?2 WHERE issue_id = ?3",
-                (&deferred.updated, fingerprint(tx, deferred.id)?, deferred.id),
-            )?;
+            self.awaits_parent(tx, &issue.key, false)?;
         }
 
-        let mut elsewhere = 0;
+        if waits_for_parent {
+            self.awaits_parent(tx, &issue.key, true)?;
+        }
+
+        // Whole now, when nothing is missing any more. The issue itself is left as it is here.
+        let whole = issue.missing.is_none() && !waits_for_parent;
+
+        tx.execute(
+            "UPDATE jira_issue SET remote_updated = ?1, last_history = ?2, history_through = ?3 WHERE issue_id = ?4",
+            (whole.then_some(&issue.updated), newest_history, newest_step, id),
+        )?;
+
+        if issue.missing.is_none() && waits_for_parent {
+            tx.execute(
+                "UPDATE jira_pending SET reason = ?3 WHERE project_id = ?1 AND remote_key = ?2",
+                (self.project_id, &issue.key, PARENT_MISSING),
+            )?;
+
+            return Ok(Outcome::Waits);
+        }
+
+        Ok(Outcome::Updated)
+    }
+
+    /// Stores one issue as Jira has it now, put together with what is here. `agreed` are values
+    /// just sent to Jira, and `own` the changelog entries that made.
+    pub(crate) fn put(&mut self, app: &App, issue: &RemoteIssue, agreed: HashMap<String, serde_json::Value>, own: &[i64]) -> ApiResult<()> {
+        let converted = Converted::of(issue);
+
+        self.always = true;
+        self.agreed = agreed;
+
+        let failed = self.report.failed.len();
+        let stored = app.write(Actor::system(LABEL), |tx| {
+            let local: Option<Id> = query_one(tx, "SELECT issue_id FROM jira_issue WHERE remote_key = ?1", [&issue.key], |row| row.get(0))?;
+
+            for (id, change) in local.iter().flat_map(|id| own.iter().map(move |change| (id, change))) {
+                tx.execute("INSERT OR IGNORE INTO jira_pushed_change (issue_id, history_id) VALUES (?1, ?2)", (id, change))?;
+            }
+
+            self.store_one(tx, issue, &converted)?;
+            self.relations(tx)
+        });
+
+        self.always = false;
+        self.agreed.clear();
+        self.links.clear();
+        self.report.unmapped.clear();
+        stored?;
+
+        match self.report.failed.drain(failed..).next() {
+            Some(failure) => Err(ApiError::conflict(failure.reason)),
+            None => Ok(()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// Takes something in Jira for what is on its way there from here, if it is that: it is
+    /// there, and only the answer was lost. Answers whether it was.
+    fn arrived(
+        &self,
+        tx: &Tx,
+        issue_id: Id,
+        kind: &str,
+        remote_id: &str,
+        author: Option<&RemoteUser>,
+        sent_as: &str,
+        is_it: impl Fn(Id) -> ApiResult<bool>,
+        updated: Option<&str>,
+    ) -> ApiResult<bool> {
+        if self.account.is_none() || author.map(|author| &author.account) != self.account.as_ref() {
+            return Ok(false);
+        }
+
+        let sending: Vec<(Id, String)> = query_all(
+            tx,
+            "SELECT local_id, remote_id FROM jira_item WHERE issue_id = ?1 AND kind = ?2 AND remote_id LIKE 'sending:%' ORDER BY local_id",
+            (issue_id, kind),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        for (local_id, marker) in sending {
+            // As it was sent, whatever became of it here since; or as it is here.
+            if marker.ends_with(&format!(":{sent_as}")) || (local_id > 0 && is_it(local_id)?) {
+                tx.execute(
+                    "UPDATE jira_item SET remote_id = ?1, remote_updated = ?2 WHERE issue_id = ?3 AND kind = ?4 AND remote_id = ?5",
+                    (remote_id, updated, issue_id, kind, marker),
+                )?;
+
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
+    /// Puts back what is kept here of an issue after Jira's values were written over it.
+    fn restore(&self, tx: &Tx, id: Id, imported: &ImportedIssue, state: &Snapshot, theirs: &Snapshot, kept: &Kept) -> ApiResult<()> {
+        if state == theirs {
+            return Ok(());
+        }
+
+        let id_of = |field: &str| state[field].as_i64();
+        let text_of = |field: &str| state[field].as_str().map(String::from);
+        let status_id = id_of("status").unwrap_or(imported.status_id);
+        let own_status = status_id != imported.status_id;
+        // The list of files is Jira's, whoever wrote the text above it.
+        let description = match text_of("description") {
+            Some(text) => {
+                let files = split_files(&imported.description).1;
+
+                format!("{}\n\n{files}", split_files(&text).0).trim().to_string()
+            }
+            None => imported.description.clone(),
+        };
+        let description = if state["description"] == theirs["description"] { imported.description.clone() } else { description };
+        let names: Vec<String> = serde_json::from_value(state["labels"].clone()).unwrap_or_default();
+        let component_ids: Vec<Id> = serde_json::from_value(state["components"].clone()).unwrap_or_default();
+
+        // As they are here: some of it an import would not write (a parent it does not know).
+        import_issue(
+            tx,
+            &ImportedIssue {
+                type_id: id_of("type").unwrap_or(imported.type_id),
+                status_id,
+                priority: id_of("priority").unwrap_or(imported.priority),
+                summary: text_of("summary").unwrap_or_else(|| imported.summary.clone()),
+                description,
+                assignee_id: id_of("assignee"),
+                reporter_id: id_of("reporter"),
+                parent_id: id_of("parent"),
+                sprint_id: id_of("sprint"),
+                version_id: id_of("version"),
+                points: state["points"].as_f64(),
+                due_date: text_of("due"),
+                estimate_minutes: id_of("estimate"),
+                labels: names,
+                component_ids,
+                updated_at: imported.updated_at.clone().max(kept.updated_at.clone()),
+                status_since: if own_status { kept.status_since.clone() } else { imported.status_since.clone() },
+                resolved_at: if own_status { kept.resolved_at.clone() } else { imported.resolved_at.clone() },
+                ..imported.clone()
+            },
+        )?;
+        reindex_issue(tx, id)
+    }
+
+    /// Whether a link of Jira's is written here: not when it was here before and was taken away
+    /// since. Both sides have it then.
+    fn agree_link(&self, tx: &Tx, source_id: Id, target_id: Id, kind: LinkType) -> ApiResult<bool> {
+        let exists =
+            |sql: &str| -> ApiResult<bool> { Ok(query_one(tx, sql, (source_id, target_id, kind.as_str()), |row| row.get::<_, i64>(0))?.is_some()) };
+        let (known, here) = match kind {
+            LinkType::Relates => (
+                exists("SELECT 1 FROM jira_link WHERE type = ?3 AND ((source_id = ?1 AND target_id = ?2) OR (source_id = ?2 AND target_id = ?1))")?,
+                exists("SELECT 1 FROM issue_link WHERE type = ?3 AND ((source_id = ?1 AND target_id = ?2) OR (source_id = ?2 AND target_id = ?1))")?,
+            ),
+            _ => (
+                exists("SELECT 1 FROM jira_link WHERE source_id = ?1 AND target_id = ?2 AND type = ?3")?,
+                exists("SELECT 1 FROM issue_link WHERE source_id = ?1 AND target_id = ?2 AND type = ?3")?,
+            ),
+        };
+
+        if known && !here {
+            return Ok(false);
+        }
+
+        if !known {
+            tx.execute("INSERT OR IGNORE INTO jira_link (source_id, target_id, type) VALUES (?1, ?2, ?3)", (source_id, target_id, kind.as_str()))?;
+        }
+
+        Ok(true)
+    }
+
+    /// Links of an issue that both sides had and Jira no longer has.
+    fn drop_links(&mut self, tx: &Tx, issue: &RemoteIssue, id: Id) -> ApiResult<()> {
+        let known: Vec<(Id, Id, String, String)> = query_all(
+            tx,
+            "SELECT l.source_id, l.target_id, l.type, o.key FROM jira_link l
+             JOIN issue o ON o.id = CASE WHEN l.source_id = ?1 THEN l.target_id ELSE l.source_id END
+             WHERE l.source_id = ?1 OR l.target_id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+
+        for (source_id, target_id, kind, other) in known {
+            let still = issue.links.iter().any(|link| {
+                let theirs = link_kind(&link.type_name).0;
+
+                link.other_key == other && theirs.as_str() == kind && (theirs == LinkType::Relates || link.outward == (source_id == id))
+            });
+
+            if !still {
+                tx.execute("DELETE FROM jira_link WHERE source_id = ?1 AND target_id = ?2 AND type = ?3", (source_id, target_id, &kind))?;
+                tx.execute(
+                    "DELETE FROM issue_link WHERE type = ?3 AND ((source_id = ?1 AND target_id = ?2) OR (?3 = 'relates' AND source_id = ?2 AND target_id = ?1))",
+                    (source_id, target_id, &kind),
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Writes the links both ends of which are here by now; returns the others.
+    fn write_links(&mut self, tx: &Tx) -> ApiResult<Vec<(String, String, LinkType)>> {
+        let mut elsewhere = Vec::new();
 
         for (source, target, kind) in std::mem::take(&mut self.links) {
             let id_of = |key: &str| -> ApiResult<Option<Id>> { query_one(tx, "SELECT id FROM issue WHERE key = ?1", [key], |row| row.get(0)) };
 
             match (id_of(&source)?, id_of(&target)?) {
                 (Some(source_id), Some(target_id)) if source_id != target_id => {
+                    if self.merging && !self.agree_link(tx, source_id, target_id, kind)? {
+                        continue;
+                    }
+
                     // "Relates" has no direction: one row whichever side it was read from.
                     let mirrored: Option<Id> = match kind {
                         LinkType::Relates => query_one(
@@ -1601,9 +3105,94 @@ impl Importer {
                     }
                 }
                 (Some(_), Some(_)) => {}
-                _ => elsewhere += 1,
+                _ => elsewhere.push((source, target, kind)),
             }
         }
+
+        Ok(elsewhere)
+    }
+
+    /// Gives an issue the parent it was waiting for, which both sides have then.
+    fn give_parent(&self, tx: &Tx, id: Id, parent_id: Id) -> ApiResult<()> {
+        let given = tx.execute("UPDATE issue SET parent_id = ?1 WHERE id = ?2 AND parent_id IS NULL", (parent_id, id))?;
+
+        if let Some(mut synced) = Synced::load(tx, id)?.filter(|_| given > 0) {
+            synced.local.insert("parent".to_string(), json!(parent_id));
+            synced.remote.insert("parent".to_string(), json!(parent_id));
+            synced.store(tx, id)?;
+        }
+
+        Ok(())
+    }
+
+    /// Parents that were imported after their children, and the links between issues that were
+    /// not both here when their pages were written.
+    fn relations(&mut self, tx: &Tx) -> ApiResult<()> {
+        for deferred in std::mem::take(&mut self.deferred) {
+            let parent: Option<(Id, String)> = match parse_issue_key(&deferred.parent_key) {
+                Some((_, number)) => query_one(
+                    tx,
+                    "SELECT i.id, t.level FROM issue i JOIN issue_type t ON t.id = i.type_id WHERE i.project_id = ?1 AND i.number = ?2",
+                    (self.project_id, number),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?,
+                None => None,
+            };
+            let Some((level, kept)): Option<(String, String)> = query_one(
+                tx,
+                "SELECT t.level, j.fingerprint FROM issue i JOIN issue_type t ON t.id = i.type_id JOIN jira_issue j ON j.issue_id = i.id WHERE i.id = ?1",
+                [deferred.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            else {
+                // Deleted here while the import ran.
+                continue;
+            };
+            // Its page was committed a while ago: somebody may have edited it here since. Only the
+            // parent is written, and an edit stays one.
+            let edited = fingerprint(tx, deferred.id)? != kept;
+            let level = TypeLevel::parse(&level).unwrap_or(TypeLevel::Standard);
+            // One whose parent is not here stays not fully imported, whole as Jira gave it: the
+            // parent may come with the next import, and the child is read again on its own then.
+            let waits = parent.is_none();
+            let incomplete = self.incomplete.contains(&deferred.id) || waits;
+
+            match parent {
+                Some((parent_id, parent_level)) if fits(level, TypeLevel::parse(&parent_level).unwrap_or(TypeLevel::Standard)) => {
+                    self.give_parent(tx, deferred.id, parent_id)?;
+                }
+                Some(_) => self.note(format!(
+                    "{}: {} cannot be its parent here (epics hold stories, tasks and bugs; those hold subtasks)",
+                    deferred.key, deferred.parent_key
+                )),
+                None => self.note(format!("{}: its parent {} was not imported", deferred.key, deferred.parent_key)),
+            }
+
+            // What was pushed meanwhile is a later version than the one the page had.
+            let version = match self.stored_incomplete(tx, &deferred.key)? {
+                Some(version) if !older(Some(&version), &deferred.updated) => deferred.updated.clone(),
+                Some(version) => version,
+                None => deferred.updated.clone(),
+            };
+
+            if !incomplete {
+                tx.execute("UPDATE jira_issue SET remote_updated = ?1 WHERE issue_id = ?2", (kept_version(self.has_history, &version), deferred.id))?;
+            }
+
+            if !edited {
+                tx.execute("UPDATE jira_issue SET fingerprint = ?1 WHERE issue_id = ?2", (fingerprint(tx, deferred.id)?, deferred.id))?;
+            }
+
+            if self.has_history && !waits {
+                if incomplete {
+                    self.awaits_parent(tx, &deferred.key, false)?;
+                } else {
+                    self.through(tx, &deferred.key)?;
+                }
+            }
+        }
+
+        let elsewhere = self.write_links(tx)?.len();
 
         if elsewhere > 0 {
             self.note(format!("{elsewhere} links point to issues that are not here (other projects, or issues that were not imported)"));
@@ -1621,13 +3210,16 @@ impl Importer {
 
         app.write(Actor::system(LABEL), |tx| {
             self.relations(tx)?;
+            self.keep(tx)?;
 
             if complete {
-                let cursor = self.newest.as_ref().map(|(_, raw)| raw.clone());
+                // None keeps the mark where it is: nothing was read, or something could not be dated.
+                // Only Jira moves the mark: a file says nothing of what changed since it.
+                let mark = self.has_history.then(|| self.mark()).flatten();
 
                 tx.execute(
                     "UPDATE jira_project SET cursor = coalesce(?1, cursor), last_import_at = ?2 WHERE project_id = ?3",
-                    (cursor, now_iso(), self.project_id),
+                    (mark, now_iso(), self.project_id),
                 )?;
             }
 
@@ -1635,5 +3227,144 @@ impl Importer {
         })?;
 
         pages
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{capped, jql, kept_version, older, window_start, Mark};
+    use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
+
+    fn mark(text: &str, zone: Option<&str>) -> Mark {
+        Mark::new(text, zone.and_then(|zone| zone.parse().ok())).unwrap()
+    }
+
+    #[test]
+    fn without_a_mark_the_whole_project_is_read() {
+        assert_eq!(jql("WEB", None), "project = \"WEB\" ORDER BY key ASC");
+    }
+
+    #[test]
+    fn with_a_mark_the_window_starts_a_quarter_of_an_hour_before_it_in_the_zone_of_the_account() {
+        // Jira wrote the mark with Warsaw's offset. The account behind the token is in Tokyo
+        // now, nine hours ahead of UTC that day.
+        let tokyo = mark("2024-03-20T12:00:00.000+0100", Some("Asia/Tokyo"));
+
+        assert_eq!(jql("WEB", Some(&tokyo)), "project = \"WEB\" AND updated >= \"2024-03-20 19:45\" ORDER BY key ASC");
+
+        // The other way: Chicago, five hours behind UTC. Read as if the mark were a local time
+        // there, the window would start six hours after the mark.
+        assert_eq!(window_start(&mark("2024-03-20T12:00:00.000+0100", Some("America/Chicago"))), "2024-03-20 05:45");
+    }
+
+    #[test]
+    fn the_start_of_the_window_is_to_the_minute_rounded_down() {
+        // 11:44:59.500 less a quarter of an hour is 11:29:59.500: the minute 11:29.
+        assert_eq!(window_start(&mark("2024-03-20T11:44:59.500Z", Some("UTC"))), "2024-03-20 11:29");
+        assert_eq!(window_start(&mark("2024-03-20T11:45:00.000Z", Some("UTC"))), "2024-03-20 11:30");
+    }
+
+    #[test]
+    fn without_a_usable_zone_the_window_starts_an_hour_and_a_quarter_before_the_mark_in_its_own_offset() {
+        // Jira says nothing of the account's zone (older Servers), or names one that is no zone
+        // of the list: the mark keeps the offset it came with, an hour ahead of UTC that day.
+        for zone in [None, Some(""), Some("GMT+01:00"), Some("Mars/Olympus")] {
+            assert_eq!(window_start(&mark("2024-03-20T12:00:00.000+0100", zone)), "2024-03-20 10:45");
+        }
+    }
+
+    #[test]
+    fn without_a_usable_zone_the_window_still_starts_before_the_mark_once_the_clocks_changed() {
+        // The mark was written in summer, with Warsaw's summer offset. The next import runs after
+        // the clocks went back, and Jira reads the date with the winter offset, an hour behind it.
+        let mark = mark("2024-10-26T02:50:00.000+0200", None);
+        let text = window_start(&mark);
+        let naive = NaiveDateTime::parse_from_str(&text.replace(' ', "T"), "%Y-%m-%dT%H:%M").unwrap();
+        let warsaw: chrono_tz::Tz = "Europe/Warsaw".parse().unwrap();
+        let winter = warsaw.offset_from_utc_datetime(&(mark.at + chrono::Duration::days(2)).naive_utc());
+
+        assert_eq!(text, "2024-10-26 01:35");
+        // Read with the winter offset, that is the quarter of an hour before the mark: where the
+        // window was meant to start. With only that quarter taken off ("2024-10-26 02:35"), Jira
+        // would read an instant 45 minutes past the mark.
+        assert_eq!(winter.fix().from_local_datetime(&naive).single().unwrap(), mark.at - chrono::Duration::minutes(15));
+    }
+
+    #[test]
+    fn a_capped_mark_is_written_in_the_offset_of_the_text_it_takes_the_place_of() {
+        // Jira wrote the newest change with Warsaw's offset; the cap, the start of the run, gets
+        // the same: never UTC, the zone Jira reads it in being the account's.
+        let at = "2024-03-20T10:00:00.000Z".parse::<DateTime<Utc>>().unwrap();
+
+        assert_eq!(capped(at, "2024-03-20T12:00:00.000+0100"), "2024-03-20T11:00:00.000+0100");
+        assert_eq!(capped(at, "2026-06-28T20:50:00.000-0500"), "2024-03-20T05:00:00.000-0500");
+        // Without an offset to take, UTC.
+        assert_eq!(capped(at, "2024-03-20T10:00:00Z"), "2024-03-20T10:00:00.000+0000");
+        assert_eq!(capped(at, ""), "2024-03-20T10:00:00.000+0000");
+    }
+
+    #[test]
+    fn only_an_answer_older_than_the_stored_version_is_stale() {
+        let stored = Some("2024-03-20T11:00:00.000Z");
+
+        assert!(older(stored, "2024-03-20T10:59:59.999Z"));
+        // As old, written with Warsaw's offset, or newer: not stale. Jira's fields can be
+        // applied to the same version.
+        assert!(!older(stored, "2024-03-20T11:00:00.000Z"));
+        assert!(!older(stored, "2024-03-20T12:00:00.000+0100"));
+        assert!(!older(stored, "2024-03-20T11:00:00.001Z"));
+        // Nothing stored, or nothing that reads as an instant.
+        assert!(!older(None, "2020-01-01T00:00:00.000Z"));
+        assert!(!older(Some("25/Mar/24 10:00 AM"), "2020-01-01T00:00:00.000Z"));
+        // Kept from a file, so without a zone: no version of Jira's, whatever Jira answers.
+        assert!(!older(Some("2024-03-20T12:00:00.000"), "2024-03-20T10:00:00.000Z"));
+    }
+
+    #[test]
+    fn a_file_gives_a_version_that_says_no_zone() {
+        assert_eq!(kept_version(true, "2024-03-20T11:00:00.000Z"), "2024-03-20T11:00:00.000Z");
+        assert_eq!(kept_version(false, "2024-03-20T11:00:00.000Z"), "2024-03-20T11:00:00.000");
+    }
+
+    #[test]
+    fn across_the_clocks_springing_forward_the_window_starts_where_it_should() {
+        // Warsaw, 31 March 2024: 02:00 becomes 03:00. The mark is 02:50 summer time (00:50 UTC);
+        // a quarter of an hour before it is 01:35 winter time, which exists. Taken off the clock
+        // face, 02:35, it would be read as after the jump: 45 minutes after the mark.
+        assert_eq!(window_start(&mark("2024-03-31T02:50:00.000+0200", Some("Europe/Warsaw"))), "2024-03-31 01:35");
+    }
+
+    #[test]
+    fn across_the_clocks_going_back_the_window_starts_before_the_hour_that_exists_twice() {
+        // Warsaw, 27 October 2024: 03:00 summer time becomes 02:00 winter time. The mark is the
+        // first 02:30 (00:30 UTC); a quarter of an hour before it is 02:15, which exists twice.
+        let warsaw: chrono_tz::Tz = "Europe/Warsaw".parse().unwrap();
+        let twice = warsaw.from_local_datetime(&NaiveDate::from_ymd_opt(2024, 10, 27).unwrap().and_hms_opt(2, 15, 0).unwrap());
+
+        assert!(matches!(twice, LocalResult::Ambiguous(..)), "02:15 exists twice");
+
+        // So the window starts at the last minute before that hour, and is longer.
+        assert_eq!(window_start(&mark("2024-10-27T02:30:00.000+0200", Some("Europe/Warsaw"))), "2024-10-27 01:59");
+        assert_eq!(window_start(&mark("2024-10-27T02:30:00.000+0100", Some("Europe/Warsaw"))), "2024-10-27 01:59");
+
+        // Past that hour there is nothing to step back from.
+        assert_eq!(window_start(&mark("2024-10-27T03:30:00.000+0100", Some("Europe/Warsaw"))), "2024-10-27 03:15");
+    }
+
+    #[test]
+    fn a_zone_that_does_not_keep_the_clocks_change_never_steps_back() {
+        // Tokyo has no summer time: whatever the day, the window is the quarter of an hour.
+        let tokyo = mark("2026-06-28T23:50:00.000+0900", Some("Asia/Tokyo"));
+
+        assert_eq!(jql("WEB", Some(&tokyo)), "project = \"WEB\" AND updated >= \"2026-06-28 23:35\" ORDER BY key ASC");
+    }
+
+    #[test]
+    fn a_mark_jira_wrote_without_an_offset_is_read_as_utc() {
+        let utc = mark("2026-06-28T23:50:00Z", None);
+
+        // An hour and a quarter before it: Jira named no zone that can be used.
+        assert_eq!(window_start(&utc), "2026-06-28 22:35");
+        assert_eq!(utc.at, "2026-06-28T23:50:00Z".parse::<DateTime<Utc>>().unwrap());
     }
 }

@@ -6,13 +6,13 @@ use chrono::{DateTime, Utc};
 use hub_core::query::{Clause, QueryFieldInfo};
 use hub_core::runners::{PersonalKey, Runner};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
-use hub_core::{DemoLanguage, IssueRow, QuickHit};
+use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
 use rusqlite::types::Value;
 use rusqlite::Connection;
 
-use crate::app::{App, Event};
+use crate::app::{Actor, App, Event, Tx};
 use crate::auth::AuthUser;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleMeta {
@@ -45,6 +45,44 @@ pub struct ToolSpec {
 pub struct QueryScope<'a> {
     pub user: &'a AuthUser,
     pub now: DateTime<Utc>,
+}
+
+/// An issue about to be created in a project whose keys another system gives out: what that
+/// system is to be told of it, as the module wrote it down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueDraft {
+    pub project_id: Id,
+    pub body: serde_json::Value,
+}
+
+/// The number another system gave an issue, and what the module has to remember of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IssueTicket {
+    pub number: i64,
+    pub data: serde_json::Value,
+}
+
+/// A module that keeps projects in step with another system, which then gives out the keys of
+/// their issues: an issue exists there before it exists here (`App::write_creating`).
+pub trait KeySource: Send + Sync {
+    /// Whether the keys of this project come from the other system.
+    fn gives_keys(&self, connection: &Connection, project_id: Id) -> ApiResult<bool>;
+
+    /// What the other system is to be told of an issue, read inside the transaction that made
+    /// it. The same issue must give the same draft each time, whatever its number and id.
+    fn draft(&self, connection: &Connection, issue_id: Id) -> ApiResult<serde_json::Value>;
+
+    /// Creates the issues in the other system and answers with a ticket for each, in order.
+    /// Blocks on the network, outside any transaction. An error means that none is to be
+    /// created here; what the other system has of them by then is the module's to deal with.
+    fn create(&self, app: &App, actor: &Actor, drafts: &[IssueDraft]) -> ApiResult<Vec<IssueTicket>>;
+
+    /// Ties an issue to its ticket, in the transaction that creates it under that number.
+    fn settle(&self, tx: &Tx, issue_id: Id, ticket: &IssueTicket) -> ApiResult<()>;
+
+    /// The issues of these tickets were not created here after all, for `error`. Answers with
+    /// what to say of it, which may name what they are known by there.
+    fn abandon(&self, app: &App, tickets: &[IssueTicket], error: ApiError) -> ApiError;
 }
 
 pub trait Module: Send + Sync + 'static {
@@ -137,6 +175,11 @@ pub trait Module: Send + Sync + 'static {
     /// (`services::personal_keys`); a key two modules name is listed once.
     fn personal_keys(&self) -> Vec<PersonalKey> {
         Vec::new()
+    }
+
+    /// Set by a module that keeps projects in step with a system that gives out their keys.
+    fn key_source(&self) -> Option<&dyn KeySource> {
+        None
     }
 
     /// Background work; called once the application is up.

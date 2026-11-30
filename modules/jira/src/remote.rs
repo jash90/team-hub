@@ -1,7 +1,7 @@
 //! What Jira has, in one shape whichever way it arrived: REST v3 with ADF (Cloud), REST v2
 //! with wiki markup (Server and Data Center), or a CSV export. Parsing only; no network.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, SecondsFormat, Utc};
 use serde_json::Value;
 
 /// A description or comment as Jira stored it; converted to Markdown later, in parallel.
@@ -56,12 +56,20 @@ pub struct RemoteStatus {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteVersion {
+    pub id: String,
     pub name: String,
     pub description: String,
     pub released: bool,
     pub archived: bool,
     pub start_date: Option<String>,
     pub release_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RemoteComponent {
+    pub id: String,
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -94,8 +102,73 @@ pub struct RemoteWorklog {
     pub comment: Body,
 }
 
+/// What a document says, however it is written: its words and the people in it. Jira adds to a
+/// document it is given, and may leave things out.
+fn words(node: &Value, into: &mut String) {
+    let attribute = |name: &str| node["attrs"][name].as_str().unwrap_or_default();
+
+    match node["type"].as_str().unwrap_or_default() {
+        "text" => into.push_str(node["text"].as_str().unwrap_or_default()),
+        "mention" => into.push_str(&format!(" @{} ", attribute("id"))),
+        "inlineCard" | "blockCard" => into.push_str(&format!(" {} ", attribute("url"))),
+        "hardBreak" => into.push(' '),
+        _ => {
+            for child in node["content"].as_array().into_iter().flatten() {
+                words(child, into);
+            }
+
+            into.push(' ');
+        }
+    }
+}
+
+fn digest(text: &str) -> String {
+    crate::import::body_digest(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// What tells a comment that went out from here when it is met in Jira.
+pub fn fingerprint(document: &Value) -> String {
+    let mut text = String::new();
+
+    words(document, &mut text);
+    digest(&text)
+}
+
+/// The same of a work log.
+pub fn work_fingerprint(seconds: i64, started: &str, comment: Option<&Value>) -> String {
+    let at = moment(started).map(|at| at.timestamp_millis()).unwrap_or_default();
+
+    digest(&format!("{seconds} {at} {}", comment.map(fingerprint).unwrap_or_else(|| fingerprint(&Value::Null))))
+}
+
+/// The same of a file.
+pub fn file_fingerprint(name: &str, size: i64) -> String {
+    digest(&format!("{size} {name}"))
+}
+
+impl Body {
+    pub fn fingerprint(&self) -> String {
+        match self {
+            Self::Adf(document) => fingerprint(document),
+            _ => fingerprint(&Value::Null),
+        }
+    }
+}
+
+impl RemoteWorklog {
+    pub fn fingerprint(&self) -> String {
+        let comment = match &self.comment {
+            Body::Adf(document) => Some(document),
+            _ => None,
+        };
+
+        work_fingerprint(self.seconds, &self.started, comment)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteLink {
+    pub id: String,
     pub type_name: String,
     /// True when this issue is the one that blocks, duplicates or relates to `other_key`.
     pub outward: bool,
@@ -104,6 +177,7 @@ pub struct RemoteLink {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteAttachment {
+    pub id: String,
     pub filename: String,
     pub url: String,
     pub size: Option<i64>,
@@ -127,6 +201,16 @@ pub struct RemoteHistory {
     pub author: Option<RemoteUser>,
     pub created: String,
     pub items: Vec<RemoteChange>,
+}
+
+/// What of an issue Jira would not give. It is stored all the same, as not fully imported,
+/// and read again by the next import.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Missing {
+    /// Comments or work logs.
+    Items,
+    /// Changelog entries.
+    History,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -162,11 +246,13 @@ pub struct RemoteIssue {
     pub links: Vec<RemoteLink>,
     pub attachments: Vec<RemoteAttachment>,
     pub history: Vec<RemoteHistory>,
-    /// How many comments, work logs and changelog entries Jira says there are; when more
-    /// than came with the search result, the rest is fetched per issue.
-    pub comment_total: usize,
-    pub worklog_total: usize,
-    pub history_total: usize,
+    /// Whether the search result may hold less than all of the issue's comments, work logs or
+    /// changelog entries; the rest is then fetched per issue.
+    pub comments_short: bool,
+    pub worklogs_short: bool,
+    pub history_short: bool,
+    /// Set once it is known that Jira gave only part of the issue.
+    pub missing: Option<Missing>,
 }
 
 /// The ids of the custom fields that matter, which differ from one Jira to the next.
@@ -211,10 +297,11 @@ impl Fields {
     }
 }
 
-/// An instant in UTC the way team-hub stores them. Jira writes `2024-03-12T09:15:30.000+0100`.
-pub fn instant(text: &str) -> Option<String> {
+/// An instant in UTC. Jira writes `2024-03-12T09:15:30.000+0100`; what has no offset is UTC.
+pub fn moment(text: &str) -> Option<DateTime<Utc>> {
     let text = text.trim();
-    let parsed = DateTime::parse_from_rfc3339(text)
+
+    DateTime::parse_from_rfc3339(text)
         .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z"))
         .map(|instant| instant.with_timezone(&Utc))
         .ok()
@@ -224,9 +311,23 @@ pub fn instant(text: &str) -> Option<String> {
                 .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok())
                 .or_else(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().and_then(|date| date.and_hms_opt(0, 0, 0)))
                 .map(|naive| naive.and_utc())
-        })?;
+        })
+}
 
-    Some(parsed.to_rfc3339_opts(SecondsFormat::Millis, true))
+/// An instant in UTC the way team-hub stores them. Jira writes `2024-03-12T09:15:30.000+0100`.
+pub fn instant(text: &str) -> Option<String> {
+    Some(moment(text)?.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+/// The offset Jira wrote a moment with; none, or none that can be told, is UTC.
+pub fn offset(text: &str) -> Option<FixedOffset> {
+    let text = text.trim();
+
+    DateTime::parse_from_rfc3339(text)
+        .or_else(|_| DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z"))
+        .map(|moment| *moment.offset())
+        .ok()
+        .or_else(|| moment(text).is_some().then(|| Utc.fix()))
 }
 
 /// The `YYYY-MM-DD` at the start of a date or instant.
@@ -269,6 +370,7 @@ pub fn status(value: &Value) -> Option<RemoteStatus> {
 
 pub fn version(value: &Value) -> Option<RemoteVersion> {
     Some(RemoteVersion {
+        id: text_of(&value["id"]).unwrap_or_default(),
         name: text_of(&value["name"])?,
         description: text_of(&value["description"]).unwrap_or_default(),
         released: value["released"].as_bool().unwrap_or(false),
@@ -387,6 +489,24 @@ pub fn number_of(key: &str) -> Option<i64> {
     hub_core::keys::parse_issue_key(key).map(|(_, number)| number)
 }
 
+/// How many comments or work logs a search result embeds at most; Jira Cloud's page.
+const EMBEDDED_ITEMS: usize = 20;
+/// How many changelog entries a search result embeds at most.
+const EMBEDDED_HISTORY: usize = 100;
+
+/// Whether a list Jira embeds in a search result may hold more than it shows: when it says so,
+/// or when its page is full. Atlassian describes its `total` as the number on the page, so that
+/// alone proves nothing; a page is full at Jira's own size, or at one at least as big that the
+/// list names itself. A `maxResults` that merely equals the count says there is no more: Server
+/// and Data Center put the whole changelog into a search result, described that way.
+fn short(block: &Value, shown: usize, page: usize) -> bool {
+    let count = |name: &str| block[name].as_u64().map(|count| count as usize);
+    let more = count("total").is_some_and(|total| total > shown);
+    let full = shown >= page || count("maxResults").is_some_and(|max| max >= page && shown >= max);
+
+    more || (shown > 0 && full)
+}
+
 /// One issue of a search result. None when it lacks what an issue cannot do without.
 pub fn issue(value: &Value, fields: &Fields) -> Option<RemoteIssue> {
     let key = text_of(&value["key"])?;
@@ -401,10 +521,11 @@ pub fn issue(value: &Value, fields: &Fields) -> Option<RemoteIssue> {
         .iter()
         .filter_map(|link| {
             let type_name = text_of(&link["type"]["name"]).unwrap_or_default();
+            let id = text_of(&link["id"]).unwrap_or_default();
 
             match (text_of(&link["outwardIssue"]["key"]), text_of(&link["inwardIssue"]["key"])) {
-                (Some(other_key), _) => Some(RemoteLink { type_name, outward: true, other_key }),
-                (None, Some(other_key)) => Some(RemoteLink { type_name, outward: false, other_key }),
+                (Some(other_key), _) => Some(RemoteLink { id, type_name, outward: true, other_key }),
+                (None, Some(other_key)) => Some(RemoteLink { id, type_name, outward: false, other_key }),
                 _ => None,
             }
         })
@@ -413,6 +534,7 @@ pub fn issue(value: &Value, fields: &Fields) -> Option<RemoteIssue> {
         .iter()
         .filter_map(|file| {
             Some(RemoteAttachment {
+                id: text_of(&file["id"]).unwrap_or_default(),
                 filename: text_of(&file["filename"])?,
                 url: text_of(&file["content"]).unwrap_or_default(),
                 size: file["size"].as_i64(),
@@ -422,7 +544,9 @@ pub fn issue(value: &Value, fields: &Fields) -> Option<RemoteIssue> {
     let comments: Vec<RemoteComment> = items(&data["comment"]["comments"]).iter().filter_map(comment).collect();
     let worklogs: Vec<RemoteWorklog> = items(&data["worklog"]["worklogs"]).iter().filter_map(worklog).collect();
     let mut history: Vec<RemoteHistory> = items(&value["changelog"]["histories"]).iter().filter_map(history).collect();
-    let total = |value: &Value, have: usize| value.as_u64().map_or(have, |total| total as usize);
+    let comments_short = short(&data["comment"], comments.len(), EMBEDDED_ITEMS);
+    let worklogs_short = short(&data["worklog"], worklogs.len(), EMBEDDED_ITEMS);
+    let history_short = short(&value["changelog"], history.len(), EMBEDDED_HISTORY);
 
     // Cloud lists the newest change first; the import reads them oldest first.
     history.sort_by(|left, right| left.created.cmp(&right.created).then(left.id.cmp(&right.id)));
@@ -448,9 +572,10 @@ pub fn issue(value: &Value, fields: &Fields) -> Option<RemoteIssue> {
         updated: instant(&updated_raw).unwrap_or_else(|| created.clone()),
         updated_raw,
         resolved: data["resolutiondate"].as_str().and_then(instant),
-        comment_total: total(&data["comment"]["total"], comments.len()),
-        worklog_total: total(&data["worklog"]["total"], worklogs.len()),
-        history_total: total(&value["changelog"]["total"], history.len()),
+        comments_short,
+        worklogs_short,
+        history_short,
+        missing: None,
         comments,
         worklogs,
         links,
@@ -494,6 +619,35 @@ mod tests {
         assert_eq!(fields.sprint.as_deref(), Some("customfield_10020"));
         assert_eq!(fields.epic_link.as_deref(), Some("customfield_10014"));
         assert_eq!(Fields::discover(&json!({ "not": "a list" })), Fields::default());
+    }
+
+    #[test]
+    fn an_embedded_list_is_short_only_when_more_is_known_or_its_page_is_full() {
+        let block = |total: u64, max: Option<u64>| match max {
+            Some(max) => json!({ "total": total, "maxResults": max }),
+            None => json!({ "total": total }),
+        };
+
+        // Said to be more than are shown.
+        assert!(short(&block(25, Some(20)), 20, 20));
+        assert!(short(&block(7, None), 0, 20));
+        // Jira's own page, full: Atlassian describes `total` as the number on the page, so a full page says nothing about what follows it.
+        assert!(short(&block(20, Some(20)), 20, 20));
+        assert!(short(&block(100, Some(100)), 100, 100));
+        assert!(short(&block(20, None), 20, 20));
+        assert!(short(&block(100, None), 100, 100));
+        // A list that names a page at least as big, and has filled it.
+        assert!(short(&block(50, Some(50)), 50, 20));
+        // Short of the page, nothing says there is more. Server and Data Center put the whole changelog into a search result and say so, `maxResults` equalling the count: that is no sign of more, nor is a page smaller than Jira's.
+        assert!(!short(&block(5, Some(5)), 5, 100));
+        assert!(!short(&block(3, Some(20)), 3, 20));
+        assert!(!short(&block(5, Some(20)), 5, 100));
+        assert!(!short(&block(19, None), 19, 20));
+        assert!(!short(&block(99, None), 99, 100));
+        assert!(!short(&block(10, Some(10)), 10, 20));
+        // Nothing shown and nothing said: an issue without comments.
+        assert!(!short(&json!({}), 0, 20));
+        assert!(!short(&block(0, Some(0)), 0, 20));
     }
 
     #[test]

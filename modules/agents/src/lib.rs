@@ -216,7 +216,7 @@ async fn call_tool(app: &App, user: AuthUser, params: &Value) -> Result<Value, R
     };
     let tool = name.clone();
     let outcome = app
-        .run(move |app| Ok(catalog::call(app, &user, &tool, &arguments)))
+        .run_blocking(move |app| Ok(catalog::call(app, &user, &tool, &arguments)))
         .await
         .map_err(|error| RpcError::new(rpc::INTERNAL_ERROR, error.message))?;
 

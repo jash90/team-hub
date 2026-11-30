@@ -12,6 +12,9 @@ use crate::types::{JiraJob, JiraJobState, JiraJobStep, JiraReport};
 const COLUMNS: &str = "id, kind, project_key, state, step, total, processed, error, started_by, created_at, finished_at, report";
 pub const EVENT: &str = "jira.job";
 
+/// What stands for a job where there is none.
+pub const NO_JOB: Id = 0;
+
 fn map_job(row: &rusqlite::Row) -> rusqlite::Result<JiraJob> {
     let state: String = row.get(3)?;
     let step: String = row.get(4)?;
@@ -82,6 +85,11 @@ fn announce(tx: &Tx, job: &JiraJob) -> ApiResult<()> {
 
 /// Records where a running job is, and announces it.
 pub fn progress(tx: &Tx, id: Id, step: JiraJobStep, total: Option<i64>, processed: i64, report: &JiraReport) -> ApiResult<()> {
+    // Issues read for a push are read without a job.
+    if id == NO_JOB {
+        return Ok(());
+    }
+
     tx.execute(
         "UPDATE jira_job SET state = 'running', step = ?1, total = ?2, processed = ?3, created = ?4, updated = ?5, unchanged = ?6,
                 skipped = ?7, failed = ?8, report = ?9
@@ -116,6 +124,10 @@ pub fn finish(app: &App, id: Id, state: JiraJobState, error: Option<&str>) -> Ap
 }
 
 pub fn cancel_requested(connection: &Connection, id: Id) -> ApiResult<bool> {
+    if id == NO_JOB {
+        return Ok(false);
+    }
+
     Ok(query_one(connection, "SELECT cancel FROM jira_job WHERE id = ?1", [id], |row| row.get::<_, bool>(0))?.unwrap_or(true))
 }
 

@@ -34,6 +34,10 @@ fn attr<'a>(node: &'a Value, name: &str) -> &'a str {
     node["attrs"][name].as_str().unwrap_or("")
 }
 
+fn attr_text(node: &Value) -> &str {
+    node["text"].as_str().unwrap_or("")
+}
+
 fn is_inline(node: &Value) -> bool {
     matches!(
         kind(node),
@@ -58,6 +62,7 @@ fn plain(node: &Value, out: &mut String) {
 fn blocks(nodes: &[Value], depth: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut run: Vec<&Value> = Vec::new();
+    let mut previous = "";
 
     // Inline nodes that sit directly among blocks (it happens in list items) form a paragraph.
     for node in nodes {
@@ -68,9 +73,15 @@ fn blocks(nodes: &[Value], depth: usize) -> String {
 
         if !run.is_empty() {
             parts.push(paragraph(&std::mem::take(&mut run)));
+            previous = "paragraph";
         }
 
-        parts.push(block(node, depth));
+        let rendered = block(node, depth);
+
+        if !rendered.trim().is_empty() {
+            parts.push(behind_list(rendered, node, previous));
+            previous = kind(node);
+        }
     }
 
     if !run.is_empty() {
@@ -80,11 +91,58 @@ fn blocks(nodes: &[Value], depth: usize) -> String {
     md::join_blocks(parts)
 }
 
-fn paragraph(nodes: &[&Value]) -> String {
-    let mut text = String::new();
-    inline(nodes, 0, &mut text);
+fn lines_of(node: &Value) -> Vec<Value> {
+    if kind(node) != "text" || has_code(node) || !attr_text(node).contains('\n') {
+        return vec![node.clone()];
+    }
 
-    text.lines().map(md::guard_line).collect::<Vec<_>>().join("\n").trim().to_string()
+    let mut lines = Vec::new();
+
+    for (index, line) in attr_text(node).split('\n').enumerate() {
+        if index > 0 {
+            lines.push(serde_json::json!({ "type": "hardBreak" }));
+        }
+
+        if !line.is_empty() {
+            let mut text = node.clone();
+
+            text["text"] = line.into();
+            lines.push(text);
+        }
+    }
+
+    lines
+}
+
+fn paragraph(nodes: &[&Value]) -> String {
+    // A line broken inside a text is one broken beside it.
+    let nodes: Vec<Value> = nodes.iter().flat_map(|node| lines_of(node)).collect();
+    let nodes: Vec<&Value> = nodes.iter().collect();
+    // At an end of a paragraph it shows nowhere; Markdown would read the backslash as one.
+    let blank = |node: &&Value| kind(node) == "hardBreak" || (kind(node) == "text" && !has_code(node) && attr_text(node).trim().is_empty());
+    let first = nodes.iter().position(|node| !blank(node)).unwrap_or(nodes.len());
+    let last = nodes.iter().rposition(|node| !blank(node)).map_or(first, |last| last + 1);
+    let mut text = String::new();
+
+    inline(&nodes[first..last], 0, &mut text);
+
+    text.trim()
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let said = line.trim_start_matches(' ');
+
+            // Spaces a line starts with are dropped by Markdown, and indent it in Jira.
+            if index == 0 || said.is_empty() {
+                md::guard_line(line)
+            } else {
+                format!("{}{}", "\u{a0}".repeat(line.len() - said.len()), md::guard_line(said))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_matches([' ', '\n'])
+        .to_string()
 }
 
 fn inline_of(node: &Value) -> String {
@@ -104,12 +162,12 @@ fn block(node: &Value, depth: usize) -> String {
         "paragraph" => inline_of(node),
         "heading" => {
             let level = node["attrs"]["level"].as_u64().unwrap_or(1).clamp(1, 6) as usize;
-            let title = inline_of(node).replace("\\\n", " ").replace('\n', " ");
+            let title = heading_title(&inline_of(node));
 
             if title.is_empty() {
                 String::new()
             } else {
-                format!("{} {}", "#".repeat(level), title.trim_start_matches('\\'))
+                format!("{} {}", "#".repeat(level), title)
             }
         }
         "bulletList" => list(node, depth, |_| "- ".to_string()),
@@ -172,16 +230,82 @@ fn block(node: &Value, depth: usize) -> String {
     }
 }
 
+/// The title of a heading as Markdown keeps it whole. `md::guard_line` escapes a line that opens
+/// with what Markdown would read as markup, to keep it what it says; in a heading the level is in
+/// front, so that backslash comes off, and only that one: one the text itself starts with stays,
+/// as in a path. A hash is escaped where Markdown would take it for the end of the heading: a row
+/// of them alone, or one at the end after a space.
+fn heading_title(text: &str) -> String {
+    let whole = text.replace("\\\n", " ").replace('\n', " ");
+    let title = match whole.strip_prefix('\\') {
+        Some(rest) if rest.starts_with(['#', '>', '-', '+', '=']) && !rest.chars().all(|character| character == '#') => rest,
+        _ => whole.as_str(),
+    };
+    let hashes = title.len() - title.trim_end_matches('#').len();
+
+    match (hashes, title[..title.len() - hashes].chars().last().is_none_or(char::is_whitespace)) {
+        (0, _) | (_, false) => title.to_string(),
+        (hashes, true) => format!("{}\\{}", &title[..title.len() - hashes], &title[title.len() - hashes..]),
+    }
+}
+
+/// Whether the first item of a list as written says nothing. Markdown reads an empty item that
+/// follows a paragraph as text of the paragraph, or as the line under which it is a heading, so
+/// a blank line is put before such a list.
+fn opens_empty(list: &str) -> bool {
+    list.lines().next().is_some_and(|line| line.trim_start() == "-")
+}
+
+/// Whether an ordered list right behind the text of an item would be read as text of that text:
+/// Markdown makes a list of a number that does not interrupt a paragraph only where it starts
+/// with 1. Such a list is written behind a blank line.
+fn continues_text(node: &Value, previous: &str) -> bool {
+    kind(node) == "orderedList" && previous == "paragraph" && node["attrs"]["order"].as_u64().is_some_and(|first| first != 1)
+}
+
+/// An ordered list written right behind another one: with the other of its two delimiters,
+/// since Markdown reads two ordered lists written with one delimiter as one list.
+fn behind_list(rendered: String, node: &Value, previous: &str) -> String {
+    if kind(node) == "orderedList" && previous == "orderedList" {
+        bracketed(&rendered)
+    } else {
+        rendered
+    }
+}
+
+/// An ordered list with its numbers closed by a bracket instead of a dot: those of its own
+/// lines, not of the lines of the lists in its items.
+fn bracketed(list: &str) -> String {
+    list.lines()
+        .map(|line| {
+            let digits = line.chars().take_while(char::is_ascii_digit).count();
+
+            if digits > 0 && line[digits..].starts_with(". ") {
+                format!("{}{}", &line[..digits], &line[digits..].replacen(". ", ") ", 1))
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn list(node: &Value, depth: usize, marker: impl Fn(usize) -> String) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut index = 0;
+    let mut previous = "";
 
     for child in children(node) {
         // A task list nested in a task list is a child of the list, not of an item.
         if matches!(kind(child), "taskList" | "bulletList" | "orderedList") {
-            let nested = block(child, depth + 1);
+            let nested = behind_list(block(child, depth + 1), child, previous);
+
+            if opens_empty(&nested) {
+                lines.push(String::new());
+            }
 
             lines.push(nested.lines().map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n"));
+            previous = kind(child);
             continue;
         }
 
@@ -196,6 +320,16 @@ fn list(node: &Value, depth: usize, marker: impl Fn(usize) -> String) -> String 
 
         lines.push(format!("{marker}{check}{body}").trim_end().to_string());
         index += 1;
+        previous = kind(child);
+    }
+
+    // An item that is a chain of empty items comes to a line of markers alone, which is a rule in
+    // Markdown. Its marker is then the other one of a bullet, which makes it a list of its own
+    // there, read as this one all the same.
+    for line in &mut lines {
+        if line.chars().all(|character| matches!(character, '-' | ' ')) && line.matches('-').count() >= 3 {
+            line.replace_range(..1, "+");
+        }
     }
 
     lines.join("\n")
@@ -210,19 +344,24 @@ fn item(node: &Value, depth: usize) -> String {
     }
 
     let mut text = String::new();
+    let mut previous = "";
 
     for child in inside {
-        let rendered = if is_inline(child) { paragraph(&[child]) } else { block(child, depth + 1) };
+        let rendered = if is_inline(child) { paragraph(&[child]) } else { behind_list(block(child, depth + 1), child, previous) };
 
         if rendered.trim().is_empty() {
             continue;
         }
 
         if !text.is_empty() {
-            text.push_str(if matches!(kind(child), "bulletList" | "orderedList" | "taskList") { "\n" } else { "\n\n" });
+            let tight =
+                matches!(kind(child), "bulletList" | "orderedList" | "taskList") && !opens_empty(&rendered) && !continues_text(child, previous);
+
+            text.push_str(if tight { "\n" } else { "\n\n" });
         }
 
         text.push_str(&rendered);
+        previous = if is_inline(child) { "paragraph" } else { kind(child) };
     }
 
     text
@@ -255,6 +394,11 @@ fn media(node: &Value) -> String {
 
 /// What a node's mark of this kind says: the address for a link, empty for the others.
 fn mark<'a>(node: &'a Value, wanted: &str) -> Option<&'a str> {
+    // A broken line looks the same under any.
+    if kind(node) == "hardBreak" {
+        return None;
+    }
+
     node["marks"].as_array()?.iter().find(|mark| mark["type"] == wanted).map(|mark| {
         if wanted == "link" {
             mark["attrs"]["href"].as_str().unwrap_or("")
@@ -446,7 +590,70 @@ mod tests {
             ],
         )]);
 
-        assert_eq!(markdown, "- one\n- two\n  3. first\n  4. second\n     - deep\n- three\n\n  with a second paragraph");
+        // The list in the second item starts with 3: right under the text of the item Markdown would read it as text of it.
+        assert_eq!(markdown, "- one\n- two\n\n  3. first\n  4. second\n     - deep\n- three\n\n  with a second paragraph");
+    }
+
+    #[test]
+    fn a_heading_keeps_whole_what_it_says() {
+        let heading = |level: usize, title: &str| convert(vec![json!({ "type": "heading", "attrs": { "level": level }, "content": [text(title)] })]);
+
+        // Before a heading `md::guard_line` puts a backslash, which a reader takes off again: one
+        // the title starts with itself stays, since the second is what was written.
+        assert_eq!(heading(1, "# not a heading"), "# # not a heading");
+        assert_eq!(heading(2, "> not a quote"), "## > not a quote");
+        assert_eq!(heading(1, "- not a list"), "# - not a list");
+        assert_eq!(heading(1, "= = ="), "# = = =");
+        assert_eq!(heading(1, "12. not a list"), "# 12\\. not a list");
+        assert_eq!(heading(2, "\\path\\to\\file"), "## \\\\path\\\\to\\\\file");
+        assert_eq!(heading(1, "&copy; 2026"), "# \\&copy; 2026");
+        assert_eq!(heading(1, "`a`"), "# \\`a\\`");
+        assert_eq!(heading(1, "\\"), "# \\\\");
+
+        // Hashes at the end of a heading would end it in Markdown: they are escaped, be they the
+        // whole title or the end of it after a space.
+        assert_eq!(heading(1, "###"), "# \\###");
+        assert_eq!(heading(1, "Issue #"), "# Issue \\#");
+        assert_eq!(heading(1, "## #"), "# ## \\#");
+        assert_eq!(heading(1, "a #b"), "# a #b");
+        assert_eq!(heading(1, "\\###"), "# \\\\###");
+    }
+
+    #[test]
+    fn lists_are_written_as_markdown_reads_them() {
+        let item = |content: Vec<Value>| node("listItem", content);
+        let said = |value: &str| paragraph(vec![text(value)]);
+        let blank = || paragraph(vec![text(" ")]);
+        let empty = node("bulletList", vec![item(vec![blank()])]);
+        let in_another = |list: Value| node("bulletList", vec![item(vec![list])]);
+
+        // An empty item right under a paragraph would be read as text of the paragraph, or as the
+        // line under which it is a heading: it is written behind a blank line.
+        assert_eq!(convert(vec![node("bulletList", vec![item(vec![said("two"), empty.clone()])])]), "- two\n\n  -");
+
+        // Three empty lists one in another are a line of markers, which Markdown reads as a rule:
+        // the first marker is the other one of a bullet.
+        assert_eq!(convert(vec![empty.clone()]), "-");
+        assert_eq!(convert(vec![in_another(empty.clone())]), "- -");
+        assert_eq!(convert(vec![in_another(in_another(empty.clone()))]), "+ - -");
+        assert_eq!(convert(vec![node("bulletList", vec![item(vec![said("one")]), item(vec![in_another(empty.clone())])])]), "- one\n+ - -");
+
+        // An ordered list right behind another one is written with the other of the two
+        // delimiters, since Markdown reads two written with one as one list.
+        let numbers = |first: u64, items: &[&str]| {
+            let items: Vec<Value> = items.iter().map(|value| item(vec![said(value)])).collect();
+
+            json!({ "type": "orderedList", "attrs": { "order": first }, "content": items })
+        };
+
+        assert_eq!(convert(vec![numbers(3, &["x"]), numbers(1, &["a", "b"])]), "3. x\n\n1) a\n2) b");
+        assert_eq!(convert(vec![numbers(1, &["a"]), blank(), numbers(1, &["b"])]), "1. a\n\n1) b");
+        assert_eq!(convert(vec![node("bulletList", vec![item(vec![numbers(3, &["x"]), numbers(1, &["a"])])])]), "- 3. x\n  1) a");
+
+        // An ordered list that does not start with 1, right behind the text of an item, would be
+        // read as text of it: it is written behind a blank line. One that starts with 1 need not.
+        assert_eq!(convert(vec![node("bulletList", vec![item(vec![said("text"), numbers(3, &["x"])])])]), "- text\n\n  3. x");
+        assert_eq!(convert(vec![node("bulletList", vec![item(vec![said("text"), numbers(1, &["x"])])])]), "- text\n  1. x");
     }
 
     #[test]

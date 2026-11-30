@@ -17,7 +17,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::history::clean_date;
 use crate::services::notifications::{notify, notify_mentions};
 
-/// Creates an issue. The caller has already checked that the actor may do so.
+/// Creates an issue. The caller has already checked that the actor may do so. In a project whose
+/// keys another system gives out this takes a transaction of `App::write_creating`.
 pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
     let fields = &new.fields;
     let (project_id, project_key, sequence): (Id, String, i64) =
@@ -87,12 +88,12 @@ pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
         require_version(tx, version_id, project_id)?;
     }
 
-    let number = sequence + 1;
+    let number = tx.issue_number(project_id, sequence + 1)?;
     let key = format!("{project_key}-{number}");
     let last_rank: Option<String> = tx.query_row("SELECT max(rank) FROM issue WHERE project_id = ?1", [project_id], |row| row.get(0))?;
     let description = fields.description.clone().unwrap_or_default();
 
-    tx.execute("UPDATE project SET issue_seq = ?1 WHERE id = ?2", (number, project_id))?;
+    tx.execute("UPDATE project SET issue_seq = max(issue_seq, ?1) WHERE id = ?2", (number, project_id))?;
     tx.execute(
         "INSERT INTO issue (project_id, number, key, type_id, status_id, priority, summary, description, assignee_id, reporter_id,
                             parent_id, sprint_id, version_id, points, due_date, estimate_minutes, rank, status_since, resolved_at,
@@ -121,6 +122,7 @@ pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
         ],
     )?;
     let id = tx.last_insert_rowid();
+    tx.issue_made(project_id, id)?;
 
     if let Some(labels) = &fields.labels {
         set_labels(tx, id, &clean_labels(labels))?;

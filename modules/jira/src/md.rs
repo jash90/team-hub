@@ -97,7 +97,10 @@ pub fn code_span(text: &str) -> String {
     }
 
     let ticks = "`".repeat(longest + 1);
-    let pad = if text.starts_with('`') || text.ends_with('`') || text.trim().is_empty() { " " } else { "" };
+    // A space is put in where reading would not give the text back: around backticks, and inside
+    // a space at both ends, of which reading takes one off.
+    let pad =
+        if text.starts_with('`') || text.ends_with('`') || text.trim().is_empty() || text.starts_with(' ') && text.ends_with(' ') { " " } else { "" };
 
     format!("{ticks}{pad}{text}{pad}{ticks}")
 }
@@ -260,6 +263,10 @@ mod tests {
     fn code_tables_and_links() {
         assert_eq!(code_span("a `b` c"), "``a `b` c``");
         assert_eq!(code_span("`x`"), "`` `x` ``");
+        // A space at one end of the code is what was written: one at both ends is padded to stay.
+        assert_eq!(code_span(" a "), "`  a  `");
+        assert_eq!(code_span("a "), "`a `");
+        assert_eq!(code_span(" a"), "` a`");
         assert_eq!(fence("Java", "a\n```\nb"), "````java\na\n```\nb\n````");
         assert_eq!(table(&[vec!["a".into(), "b|c".into()], vec!["1".into()]], true), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         assert_eq!(table(&[vec!["1".into(), "2".into()]], false), "|  |  |\n| --- | --- |\n| 1 | 2 |");

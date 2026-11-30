@@ -288,8 +288,8 @@ async fn tasks_to_issues(
     Path(id): Path<Id>,
     Json(request): Json<WikiTasksRequest>,
 ) -> Reply<WikiTasksResult> {
-    app.run(move |app| {
-        let keys = app.write(user.actor(), |tx| {
+    app.run_blocking(move |app| {
+        let keys = app.write_creating(user.actor(), |tx| {
             let (page, access) = pages::page_access(tx, &user, id)?;
             access.require_edit()?;
             project_access(tx, &user, &request.project_key)?.require_edit()?;

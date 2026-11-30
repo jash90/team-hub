@@ -16,7 +16,7 @@
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::HeaderMap;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::app::set_setting;
 use hub_app::db::{now_iso, query_all, query_one};
@@ -30,10 +30,12 @@ use crate::csv::{self, Parsed};
 use crate::import::{self, Options, Request, Source};
 use crate::jobs;
 use crate::mapping::{self, Structure};
+use crate::push;
 use crate::types::{
-    JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping, JiraPreview, JiraRemoteProject,
-    JiraSettings, JiraSettingsUpdate, JiraTestResult,
+    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping,
+    JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack, JiraWriteBackUpdate,
 };
+use crate::write_back;
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -52,6 +54,11 @@ pub fn router() -> Router<App> {
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}", get(get_job))
         .route("/jobs/{id}/cancel", post(cancel_job))
+        .route("/write-back", get(list_write_back))
+        .route("/write-back/{key}", put(switch_write_back))
+        .route("/write-back/{key}/sync", post(sync_now))
+        .route("/write-back/conflicts/decide", post(decide_conflict))
+        .route("/write-back/problems/{id}/retry", post(retry_problem))
         .route("/csv", post(upload_csv).layer(DefaultBodyLimit::max(MAX_CSV_BYTES)))
         .route("/csv/{id}/preview", post(preview_csv))
         .route("/csv/{id}/import", post(import_csv))
@@ -441,4 +448,209 @@ async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
     import::spawn(&app, Request { job_id: job.id, admin, project_key: job.project_key.clone(), options, mapping }, Source::Csv(Box::new(parsed)))?;
 
     Ok(Json(job))
+}
+
+/// A value of a conflict as a person reads it.
+fn shown(connection: &Connection, field: &str, value: &str) -> ApiResult<String> {
+    let value: serde_json::Value = serde_json::from_str(value).unwrap_or_default();
+    let table = match field {
+        "type" => Some("issue_type"),
+        "status" | "sprint" | "version" => Some(field),
+        "assignee" | "reporter" => Some("user"),
+        _ => None,
+    };
+    let name = |table: &str, id: Id| query_one(connection, &format!("SELECT name FROM {table} WHERE id = ?1"), [id], |row| row.get::<_, String>(0));
+
+    Ok(match (&value, table) {
+        (serde_json::Value::Null, _) => String::new(),
+        (value, Some(table)) if value.is_i64() => name(table, value.as_i64().unwrap_or_default())?.unwrap_or_default(),
+        (value, _) if field == "parent" && value.is_i64() => {
+            query_one(connection, "SELECT key FROM issue WHERE id = ?1", [value.as_i64()], |row| row.get(0))?.unwrap_or_default()
+        }
+        (serde_json::Value::Array(entries), _) => {
+            let mut texts = Vec::new();
+
+            for entry in entries {
+                texts.push(match entry.as_i64() {
+                    Some(id) => name("component", id)?.unwrap_or_default(),
+                    None => entry.as_str().unwrap_or_default().to_string(),
+                });
+            }
+
+            texts.join(", ")
+        }
+        (serde_json::Value::String(text), _) => text.clone(),
+        (value @ serde_json::Value::Object(_), _) => value["text"].as_str().unwrap_or_default().to_string(),
+        (value, _) => value.to_string(),
+    })
+}
+
+fn describe_write_back(connection: &Connection) -> ApiResult<Vec<JiraWriteBack>> {
+    let mut projects: Vec<(Id, JiraWriteBack)> = query_all(
+        connection,
+        "SELECT p.id, p.key, p.name, j.remote_key, j.write_back, u.name, j.write_back_error, j.last_import_at,
+                (SELECT count(*) FROM jira_dirty d JOIN issue i ON i.id = d.issue_id WHERE i.project_id = p.id)
+         FROM jira_project j JOIN project p ON p.id = j.project_id LEFT JOIN user u ON u.id = j.write_back_by ORDER BY p.key",
+        [],
+        |row| {
+            Ok((
+                row.get(0)?,
+                JiraWriteBack {
+                    project_key: row.get(1)?,
+                    project_name: row.get(2)?,
+                    remote_key: row.get(3)?,
+                    on: row.get(4)?,
+                    by: row.get(5)?,
+                    error: row.get(6)?,
+                    last_import_at: row.get(7)?,
+                    waiting: row.get(8)?,
+                    conflicts: Vec::new(),
+                    problems: Vec::new(),
+                    local_issues: Vec::new(),
+                },
+            ))
+        },
+    )?;
+
+    for (id, project) in projects.iter_mut().filter(|(_, project)| project.on) {
+        let conflicts: Vec<JiraConflict> = query_all(
+            connection,
+            "SELECT i.key, c.field, c.local, c.remote, c.since FROM jira_conflict c JOIN issue i ON i.id = c.issue_id
+             WHERE i.project_id = ?1 ORDER BY i.number, c.field",
+            [*id],
+            |row| Ok(JiraConflict { issue_key: row.get(0)?, field: row.get(1)?, here: row.get(2)?, in_jira: row.get(3)?, since: row.get(4)? }),
+        )?;
+
+        for mut conflict in conflicts {
+            conflict.here = shown(connection, &conflict.field, &conflict.here)?;
+            conflict.in_jira = shown(connection, &conflict.field, &conflict.in_jira)?;
+            project.conflicts.push(conflict);
+        }
+
+        project.problems = query_all(
+            connection,
+            "SELECT b.id, i.key, b.subject, b.reason, b.since FROM jira_problem b LEFT JOIN issue i ON i.id = b.issue_id
+             WHERE b.project_id = ?1 ORDER BY i.number, b.id",
+            [*id],
+            |row| Ok(JiraProblem { id: row.get(0)?, issue_key: row.get(1)?, subject: row.get(2)?, reason: row.get(3)?, since: row.get(4)? }),
+        )?;
+        project.local_issues = query_all(
+            connection,
+            "SELECT key FROM issue WHERE project_id = ?1 AND id NOT IN (SELECT issue_id FROM jira_issue) ORDER BY number",
+            [*id],
+            |row| row.get(0),
+        )?;
+    }
+
+    Ok(projects.into_iter().map(|(_, project)| project).collect())
+}
+
+async fn list_write_back(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraWriteBack>> {
+    user.require_admin()?;
+
+    app.run(|app| app.read(describe_write_back)).await.map(Json)
+}
+
+/// Switches sending a project's changes to Jira on or off. Switched on, the whole project is
+/// read once, which says what each side has.
+async fn switch_write_back(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(key): Path<String>,
+    Json(update): Json<JiraWriteBackUpdate>,
+) -> Reply<Vec<JiraWriteBack>> {
+    user.require_admin()?;
+
+    app.run_blocking(move |app| {
+        let (project_id, remote_key): (Id, String) = app
+            .read(|connection| {
+                query_one(
+                    connection,
+                    "SELECT p.id, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE p.key = ?1 COLLATE NOCASE",
+                    [&key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })?
+            .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
+
+        if update.on {
+            let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+            client.detect()?;
+
+            if !client.cloud {
+                return Err(ApiError::conflict("Changes can be sent to Jira Cloud only"));
+            }
+
+            let _exclusive = write_back::exclusive();
+            let job = app.write(user.actor(), |tx| {
+                write_back::switch_on(tx, project_id, &user)?;
+                jobs::create(tx, "api", &remote_key, user.id)
+            })?;
+            let options = Options { into_existing: true, overwrite_local: false, full: true };
+            let request = Request { job_id: job.id, admin: user.clone(), project_key: remote_key, options, mapping: None };
+
+            import::spawn(app, request, Source::Api)?;
+        } else {
+            let _exclusive = write_back::exclusive();
+
+            app.write(user.actor(), |tx| write_back::switch_off(tx, project_id))?;
+        }
+
+        app.read(describe_write_back)
+    })
+    .await
+    .map(Json)
+}
+
+/// Does not wait for the worker to get there by itself.
+async fn sync_now(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<JiraWriteBack>> {
+    user.require_admin()?;
+
+    app.run_blocking(move |app| {
+        let mut sessions = std::collections::HashMap::new();
+        let wanted: Vec<Id> = app
+            .read(|connection| write_back::projects(app, connection))?
+            .into_iter()
+            .filter(|(_, known, _)| known.eq_ignore_ascii_case(&key))
+            .map(|(id, _, _)| id)
+            .collect();
+
+        if wanted.is_empty() {
+            return Err(ApiError::conflict("Changes of this project do not go to Jira"));
+        }
+
+        push::round(app, &mut sessions, &|id| wanted.contains(&id))?;
+        app.read(describe_write_back)
+    })
+    .await
+    .map(Json)
+}
+
+async fn decide_conflict(State(app): State<App>, user: AuthUser, Json(decision): Json<JiraDecision>) -> Reply<Vec<JiraWriteBack>> {
+    user.require_admin()?;
+
+    app.run(move |app| {
+        app.write(user.actor(), |tx| {
+            let issue_id: Id = query_one(tx, "SELECT id FROM issue WHERE key = ?1 COLLATE NOCASE", [&decision.issue_key], |row| row.get(0))?
+                .ok_or_else(|| ApiError::not_found("Issue"))?;
+
+            write_back::decide(tx, issue_id, &decision.field, decision.keep_here)
+        })?;
+        write_back::wake();
+        app.read(describe_write_back)
+    })
+    .await
+    .map(Json)
+}
+
+async fn retry_problem(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Vec<JiraWriteBack>> {
+    user.require_admin()?;
+
+    app.run(move |app| {
+        app.write(user.actor(), |tx| write_back::try_again(tx, id))?;
+        write_back::wake();
+        app.read(describe_write_back)
+    })
+    .await
+    .map(Json)
 }
