@@ -1662,3 +1662,243 @@ async fn a_project_deleted_here_stays_in_jira_and_can_be_imported_again() {
     switch_on(&setup).await;
     assert_eq!(writes(&setup), Vec::<String>::new());
 }
+
+// ---------- the board and the backlog of a kanban project ----------
+
+/// The small project with a team-managed kanban board: WEB-5 and WEB-7 are in its backlog.
+fn split_upstream() -> fake::Upstream {
+    let mut upstream = small(true);
+
+    upstream.team_managed = true;
+    upstream.backlog_english_only = true;
+    upstream.features = vec!["jsw.agility.board".to_string(), "jsw.agility.backlog".to_string()];
+    upstream.backlog = vec!["WEB-5".to_string(), "WEB-7".to_string()];
+    upstream
+}
+
+async fn kanban(upstream: fake::Upstream) -> Setup {
+    let setup = connected(upstream).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    change(&setup, |tx| Ok(tx.execute("UPDATE project SET board_mode = 'kanban'", [])?));
+    switch_on(&setup).await;
+
+    setup
+}
+
+fn is_split(app: &App) -> bool {
+    count(app, "SELECT kanban_backlog FROM project") == 1
+}
+
+fn in_backlog(app: &App) -> Vec<String> {
+    list(app, "SELECT i.key FROM issue i JOIN issue_type t ON t.id = i.type_id WHERE i.on_board = 0 AND t.level = 'standard' ORDER BY i.number")
+}
+
+fn put(setup: &Setup, key: &str, on_board: bool) {
+    let id = id_of(&setup.app, key);
+
+    change(setup, |tx| move_issue(tx, id, &MoveRequest { on_board: Some(on_board), ..Default::default() }));
+}
+
+fn announced(app: &App) -> i64 {
+    count(app, "SELECT count(*) FROM event WHERE kind = 'issue.placed'")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_board_is_split_as_in_jira() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    assert_eq!(round(app, true).await, None);
+    assert!(is_split(app));
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+    assert_eq!(problems(app), Vec::<String>::new());
+    assert_eq!(writes(&setup), Vec::<String>::new());
+
+    // Nothing changed there, nothing is said here.
+    let before = announced(app);
+
+    in_step(&setup).await;
+    assert_eq!(announced(app), before);
+
+    // Moved in Jira, one each way.
+    setup.fake.with(|upstream| upstream.backlog = vec!["WEB-7".to_string(), "WEB-8".to_string()]);
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
+    assert_eq!(announced(app), before + 1);
+
+    // Whoever switched it off here is not overruled.
+    change(&setup, |tx| Ok(tx.execute("UPDATE project SET kanban_backlog = 0", [])?));
+    in_step(&setup).await;
+    assert!(!is_split(app));
+
+    // Jira's backlog is switched off, and on again.
+    change(&setup, |tx| Ok(tx.execute("UPDATE project SET kanban_backlog = 1", [])?));
+    let features = setup.fake.with(|upstream| std::mem::take(&mut upstream.features));
+    in_step(&setup).await;
+    assert!(!is_split(app));
+    setup.fake.with(|upstream| upstream.features = features);
+    in_step(&setup).await;
+    assert!(is_split(app));
+    assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backlog_jira_does_not_tell_of_changes_nothing() {
+    let mut upstream = split_upstream();
+
+    upstream.backlog_down = true;
+
+    let setup = kanban(upstream).await;
+    let app = &setup.app;
+
+    assert_eq!(round(app, true).await, None, "the round is not failed by it");
+    assert!(!is_split(app));
+    assert!(problems(app)[0].starts_with("board: "), "{:?}", problems(app));
+
+    // Changes still go both ways.
+    edit(&setup, "WEB-7", &titled("Still sent"));
+    sent(app).await;
+    assert_eq!(there(&setup, "WEB-7", |issue| issue.summary.clone()), "Still sent");
+
+    setup.fake.with(|upstream| upstream.backlog_down = false);
+    in_step(&setup).await;
+    assert!(is_split(app));
+    assert_eq!(problems(app), Vec::<String>::new());
+
+    let kept = in_backlog(app);
+
+    setup.fake.with(|upstream| {
+        upstream.backlog_down = true;
+        upstream.backlog.clear();
+    });
+    assert_eq!(round(app, true).await, None);
+    assert_eq!(in_backlog(app), kept);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_boards_are_not_split() {
+    let mut with_sprints = split_upstream();
+
+    with_sprints.features.push("jsw.agility.sprints".to_string());
+
+    let setup = kanban(with_sprints).await;
+
+    in_step(&setup).await;
+    assert!(!is_split(&setup.app));
+
+    let mut company_managed = split_upstream();
+
+    company_managed.team_managed = false;
+
+    let setup = kanban(company_managed).await;
+
+    in_step(&setup).await;
+    assert!(!is_split(&setup.app));
+
+    // A scrum project is not even asked about.
+    let setup = connected(split_upstream()).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+    setup.fake.take_requests();
+    in_step(&setup).await;
+    assert!(!is_split(&setup.app));
+    assert!(!setup.fake.take_requests().iter().any(|request| request.contains("/features") || request.contains("/backlog")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_between_board_and_backlog_goes_to_jira() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    round(app, true).await;
+    writes(&setup);
+
+    put(&setup, "WEB-5", true);
+    put(&setup, "WEB-8", false);
+    // Once more the same is no change.
+    put(&setup, "WEB-8", false);
+
+    // Read before it is sent: Jira's answer of before does not take it back.
+    let jira = app.clone();
+
+    tokio::task::spawn_blocking(move || push::pull(&jira, count(&jira, "SELECT id FROM project"), "WEB").unwrap()).await.unwrap();
+    assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
+
+    sent(app).await;
+
+    assert_eq!(writes(&setup), ["POST /rest/agile/1.0/board/7/issue", "POST /rest/agile/1.0/backlog/7/issue"]);
+
+    // Nor does a listing that lags behind.
+    let now = setup.fake.with(|upstream| std::mem::replace(&mut upstream.backlog, vec!["WEB-5".to_string(), "WEB-7".to_string()]));
+
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
+    setup.fake.with(|upstream| upstream.backlog = now);
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
+
+    // Refused, it goes back, and somebody is told.
+    setup.fake.with(|upstream| upstream.immovable = true);
+    put(&setup, "WEB-7", true);
+    sent(app).await;
+    assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
+    assert_eq!(problems(app), ["board: Jira refused the change: issues: It cannot be moved."]);
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_the_search_does_not_know_yet_stays_where_it_is() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    round(app, true).await;
+    setup.fake.with(|upstream| upstream.unindexed.push("WEB-5".to_string()));
+    setup.fake.with(|upstream| upstream.backlog.retain(|key| key != "WEB-5"));
+    round(app, true).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn being_on_the_board_is_no_edit() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+    let state = || list(app, "SELECT remote_key || fingerprint || coalesce(synced, '') FROM jira_issue ORDER BY remote_key");
+    let before = state();
+
+    round(app, true).await;
+    assert!(is_split(app));
+    assert_eq!(state(), before);
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_issue_put_on_the_board_at_once_gets_there() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    round(app, true).await;
+
+    let id = create(&setup, titled("Urgent")).await.unwrap();
+    let key = text(app, &format!("SELECT key FROM issue WHERE id = {id}")).unwrap();
+
+    // As Jira does with a new issue.
+    setup.fake.with(|upstream| upstream.backlog.push(key.clone()));
+    put(&setup, &key, true);
+
+    let before = setup.fake.with(|upstream| upstream.backlog.clone());
+
+    // Read before the move is sent, and from a listing that lags behind after that.
+    assert_eq!(round(app, true).await, None);
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+
+    let now = setup.fake.with(|upstream| std::mem::replace(&mut upstream.backlog, before));
+
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+    assert_eq!(now, ["WEB-5", "WEB-7"]);
+    setup.fake.with(|upstream| upstream.backlog = now);
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+}

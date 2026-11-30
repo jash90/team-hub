@@ -45,6 +45,12 @@ export function General({ project }: { project: Project }) {
               />
             </Field>
           </div>
+          {project.boardMode === 'kanban' && (
+            <label className="check">
+              <input type="checkbox" checked={project.kanbanBacklog} onChange={(event) => void change(() => api.patch(`/api/projects/${project.key}`, { kanbanBacklog: event.target.checked }))} />
+              <span>{t('Backlog: the board shows only the issues put on it')}</span>
+            </label>
+          )}
           <label className="check">
             <input type="checkbox" checked={project.isPrivate} onChange={(event) => void change(() => api.patch(`/api/projects/${project.key}`, { isPrivate: event.target.checked }))} />
             <span>{t('Private: only members can see it')}</span>

@@ -251,6 +251,15 @@ pub struct Upstream {
     pub default_assignee: Option<String>,
     pub stubborn: Option<(String, String)>,
     pub down_after_lost: bool,
+    /// The features of the boards that are on, as Jira names them.
+    pub features: Vec<String>,
+    /// The issues in the backlog of the boards, finished ones among them.
+    pub backlog: Vec<String>,
+    /// Boards' backlogs fail whoever asks in another language than English, or everybody.
+    pub backlog_english_only: bool,
+    pub backlog_down: bool,
+    /// Moves between a board and its backlog are refused.
+    pub immovable: bool,
 }
 
 impl Upstream {
@@ -304,6 +313,11 @@ impl Upstream {
             default_assignee: None,
             stubborn: None,
             down_after_lost: false,
+            features: Vec::new(),
+            backlog: Vec::new(),
+            backlog_english_only: false,
+            backlog_down: false,
+            immovable: false,
         }
     }
 
@@ -609,7 +623,8 @@ impl Upstream {
         found.sort_by_key(|issue| number(issue));
 
         if jql.contains("ORDER BY Rank") {
-            found.retain(|issue| self.status(&issue.status)["statusCategory"]["key"] != "done");
+            // With a clause for the finished ones, those are found too.
+            found.retain(|issue| jql.contains("resolved >= ") || self.status(&issue.status)["statusCategory"]["key"] != "done");
             found.sort_by_key(|issue| self.order.iter().position(|key| *key == issue.key));
         }
 
@@ -956,6 +971,20 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                     Some(_) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": ["The board does not support sprints"] }))).into_response(),
                     None => not_found(),
                 }
+            }
+            ["board", _, "features"] => {
+                let features: Vec<Value> = upstream.features.iter().map(|feature| json!({ "feature": feature, "state": "ENABLED" })).collect();
+
+                Json(json!({ "features": features })).into_response()
+            }
+            ["board", _, "backlog"] => {
+                if upstream.backlog_down || (upstream.backlog_english_only && headers.get(header::ACCEPT_LANGUAGE).is_none_or(|language| language != "en")) {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "errorMessages": ["No field of that name"] }))).into_response();
+                }
+
+                let all = upstream.backlog.iter().map(|key| json!({ "key": key })).collect();
+
+                Json(page(&query, limit, all, "issues")).into_response()
             }
             ["board", id, "configuration"] => {
                 let id: i64 = id.parse().unwrap_or(0);
@@ -1400,6 +1429,21 @@ impl Upstream {
 
                 issue.sprints.retain(|known| closed.contains(known));
                 issue.updated = at;
+                done
+            }
+            ("POST", ["agile", "1.0", to @ ("board" | "backlog"), _, "issue"]) => {
+                if self.immovable {
+                    return Some(refusal(StatusCode::BAD_REQUEST, "issues", "It cannot be moved."));
+                }
+
+                let key = text_of(&said["issues"][0])?;
+
+                self.backlog.retain(|known| *known != key);
+
+                if *to == "backlog" {
+                    self.backlog.push(key);
+                }
+
                 done
             }
             ("PUT", ["agile", "1.0", "issue", "rank"]) => {

@@ -1,12 +1,13 @@
-//! Dragging an issue: its place in the order, and with it its sprint or status.
+//! Dragging an issue: its place in the order, and with it its sprint or status, or whether it is on
+//! the board.
 
 use hub_core::rank::rank_between;
-use hub_core::{Id, IssuePatch};
+use hub_core::{Id, IssuePatch, TypeLevel};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::current::load_current;
+use super::current::{load_current, type_level};
 use super::update::update_issue;
 use crate::app::Tx;
 use crate::db::query_one;
@@ -22,6 +23,8 @@ pub struct MoveRequest {
     #[serde(deserialize_with = "hub_core::double_option")]
     pub sprint_id: Option<Option<Id>>,
     pub status_id: Option<Id>,
+    /// Onto the board of a kanban project, or back to its backlog.
+    pub on_board: Option<bool>,
 }
 
 fn rank_of(connection: &Connection, key: &str, project_id: Id) -> ApiResult<String> {
@@ -29,11 +32,35 @@ fn rank_of(connection: &Connection, key: &str, project_id: Id) -> ApiResult<Stri
         .ok_or_else(|| ApiError::bad_request(format!("{key} is not in this project")))
 }
 
+/// Puts an issue on the board of a kanban project, or back in its backlog. A subtask goes where its
+/// parent goes, and an epic is on neither.
+fn place(tx: &Tx, id: Id, project_id: Id, key: &str, type_id: Id, on_board: bool) -> ApiResult<()> {
+    if type_level(tx, type_id, project_id)? != TypeLevel::Standard {
+        return Err(ApiError::bad_request("Only an issue that is no epic and no subtask can be moved between the board and the backlog"));
+    }
+
+    let split: bool = tx.query_row("SELECT board_mode = 'kanban' AND kanban_backlog FROM project WHERE id = ?1", [project_id], |row| row.get(0))?;
+
+    if !split {
+        return Err(ApiError::bad_request("The board of this project has no backlog of its own"));
+    }
+
+    if tx.execute("UPDATE issue SET on_board = ?1 WHERE id = ?2 AND on_board != ?1", (on_board, id))? == 0 {
+        return Ok(());
+    }
+
+    tx.emit("issue.placed", Some(project_id), Some(id), json!({ "key": key, "onBoard": on_board }))
+}
+
 /// A drag on a board or backlog: a new place in the order, and possibly a new sprint or status.
 pub fn move_issue(tx: &Tx, id: Id, request: &MoveRequest) -> ApiResult<()> {
     let current = load_current(tx, id)?;
     let patch = IssuePatch { sprint_id: request.sprint_id, status_id: request.status_id, ..Default::default() };
     update_issue(tx, id, &patch)?;
+
+    if let Some(on_board) = request.on_board {
+        place(tx, id, current.project_id, &current.key, current.type_id, on_board)?;
+    }
 
     let above = request.after_key.as_deref().map(|key| rank_of(tx, key, current.project_id)).transpose()?;
     let below = request.before_key.as_deref().map(|key| rank_of(tx, key, current.project_id)).transpose()?;

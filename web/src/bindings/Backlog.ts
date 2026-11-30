@@ -2,4 +2,8 @@
 import type { IssueRow } from "./IssueRow";
 import type { SprintIssues } from "./SprintIssues";
 
-export type Backlog = { sprints: Array<SprintIssues>, backlog: Array<IssueRow>, };
+export type Backlog = { sprints: Array<SprintIssues>, 
+/**
+ * What was put on the board, where that is for people to say (`kanban_backlog`).
+ */
+board: Array<IssueRow> | null, backlog: Array<IssueRow>, };

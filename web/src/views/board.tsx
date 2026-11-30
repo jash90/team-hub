@@ -324,7 +324,7 @@ export function BoardView() {
                         ))}
                         {drag.lineBefore(zone, null) && <div className="drop-line" />}
                         {editable && column.status.id === firstColumn && (
-                          <button type="button" className="column-add" onClick={() => setCreating({ sprintId: sprint?.id ?? null, statusId: column.status.id })}>
+                          <button type="button" className="column-add" onClick={() => setCreating({ sprintId: sprint?.id ?? null, statusId: column.status.id, onBoard: true })}>
                             <Icon name="plus" size={14} /> {t('Create issue')}
                           </button>
                         )}

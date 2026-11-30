@@ -1004,6 +1004,7 @@ const SUBJECT_TEXT: Record<string, string> = {
   attachment: 'Attachment',
   link: 'Link',
   rank: 'Order on the board',
+  board: 'Board or backlog',
   issue: 'The issue',
   overwritten: 'Changed at the same time',
 };

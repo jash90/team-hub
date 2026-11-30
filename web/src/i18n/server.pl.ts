@@ -90,6 +90,9 @@ export const exact: Record<string, string> = {
   'This instance is already set up': 'Ta instancja jest już skonfigurowana',
   'The example data comes in English (en) or Polish (pl)': 'Przykładowe dane są dostępne po angielsku (en) albo po polsku (pl)',
   'You can only view this project': 'Ten projekt możesz tylko przeglądać',
+  'Only an issue that is no epic and no subtask can be moved between the board and the backlog':
+    'Między tablicą a backlogiem można przenosić tylko zadania, które nie są epikami ani podzadaniami',
+  'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
   'Only an administrator can do that': 'To może zrobić tylko administrator',
   'Only an administrator can change roles': 'Role może zmieniać tylko administrator',

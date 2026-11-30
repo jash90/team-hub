@@ -499,6 +499,57 @@ async fn the_demo_instance_has_weeks_of_history() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_kanban_board_with_a_backlog_shows_only_what_was_put_on_it() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
+    let doing = id_named(&project["statuses"], "In Progress");
+    let done = id_named(&project["statuses"], "Done");
+    let subtask = id_named(&project["types"], "Subtask");
+    let ready = id_named(&project["statuses"], "To Do");
+    let on_board =
+        |board: &Value| -> Vec<String> { board["columns"].as_array().unwrap().iter().flat_map(|column| keys(&column["issues"])).collect() };
+
+    for (summary, status) in [("Waiting", ready), ("Started", doing), ("Finished", done)] {
+        client.post("/api/issues", json!({ "projectKey": "OPS", "summary": summary, "statusId": status })).await;
+    }
+
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Part", "statusId": ready, "typeId": subtask, "parentKey": "OPS-1" })).await;
+
+    // Without it nothing is split, and nothing can be moved.
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await).len(), 4);
+    assert!(client.get("/api/projects/OPS/backlog").await["board"].is_null());
+    assert_eq!(client.refused(Method::POST, "/api/issues/OPS-1/move", Some(json!({ "onBoard": true }))).await, StatusCode::BAD_REQUEST);
+
+    // Switched on, the board keeps what was begun.
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    assert_eq!(client.get("/api/projects/OPS").await["kanbanBacklog"], true);
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-2", "OPS-3"]);
+
+    let backlog = client.get("/api/projects/OPS/backlog").await;
+
+    assert_eq!(keys(&backlog["board"]), ["OPS-2", "OPS-3"]);
+    assert_eq!(keys(&backlog["backlog"]), ["OPS-1"]);
+
+    // A subtask goes where its parent goes, and nowhere else.
+    assert_eq!(client.refused(Method::POST, "/api/issues/OPS-4/move", Some(json!({ "onBoard": true }))).await, StatusCode::BAD_REQUEST);
+    client.post("/api/issues/OPS-1/move", json!({ "onBoard": true })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-1", "OPS-4", "OPS-2", "OPS-3"]);
+    assert_eq!(keys(&client.get("/api/projects/OPS/backlog").await["backlog"]), Vec::<String>::new());
+
+    // Its status does not bring an issue back to the board.
+    client.post("/api/issues/OPS-2/move", json!({ "onBoard": false })).await;
+    client.patch("/api/issues/OPS-2", json!({ "statusId": ready })).await;
+    client.patch("/api/issues/OPS-2", json!({ "statusId": doing })).await;
+    assert_eq!(keys(&client.get("/api/projects/OPS/backlog").await["backlog"]), ["OPS-2"]);
+
+    // What was put there before stays so when it is switched off and on.
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": false })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await).len(), 4);
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    assert_eq!(keys(&client.get("/api/projects/OPS/backlog").await["backlog"]), ["OPS-2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changing_your_own_password_needs_the_current_one() {
     let mut admin = fresh().await;
     let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;

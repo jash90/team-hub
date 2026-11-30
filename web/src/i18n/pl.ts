@@ -209,6 +209,9 @@ export const pl: Record<string, string> = {
   'Nothing matches the filter.': 'Nic nie pasuje do filtra.',
   'Issues waiting in statuses that are not on the board. Move one to a board status to start it.':
     'Zadania czekające w statusach, których nie ma na tablicy. Przenieś zadanie do statusu z tablicy, żeby je zacząć.',
+  'Only what is put on the board shows there; everything else waits here.': 'Na tablicy widać tylko to, co się na nią przeniesie; reszta czeka tutaj.',
+  'Move to board': 'Na tablicę',
+  'Move to backlog': 'Do backlogu',
   'Drag issues to order them and to plan sprints.': 'Przeciągaj zadania, żeby ustalić kolejność i zaplanować sprinty.',
   'Sprint created': 'Sprint utworzony',
   'Create sprint': 'Utwórz sprint',
@@ -290,6 +293,7 @@ export const pl: Record<string, string> = {
   archived: 'zarchiwizowany',
   'Create project': 'Utwórz projekt',
   'The prefix of issue keys, e.g. WEB-12. It cannot be changed later.': 'Przedrostek kluczy zadań, np. WEB-12. Później nie da się go zmienić.',
+  'Backlog: the board shows only the issues put on it': 'Backlog: na tablicy są tylko zadania, które się na nią przeniesie',
   'How the team works': 'Jak pracuje zespół',
   'Scrum: sprints, a backlog to plan them from': 'Scrum: sprinty planowane z backlogu',
   'Kanban: a continuous flow, no sprints': 'Kanban: ciągły przepływ, bez sprintów',

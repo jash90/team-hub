@@ -166,6 +166,9 @@ pub struct ProjectSummary {
     pub description: String,
     pub lead_id: Option<Id>,
     pub board_mode: BoardMode,
+    /// In kanban mode: the board shows only what was put on it, the rest waits in the backlog.
+    #[serde(default)]
+    pub kanban_backlog: bool,
     pub is_private: bool,
     pub archived: bool,
     /// The caller's role in this project; none when they can only see it.
@@ -406,6 +409,8 @@ pub struct SprintIssues {
 #[ts(export)]
 pub struct Backlog {
     pub sprints: Vec<SprintIssues>,
+    /// What was put on the board, where that is for people to say (`kanban_backlog`).
+    pub board: Option<Vec<IssueRow>>,
     pub backlog: Vec<IssueRow>,
 }
 

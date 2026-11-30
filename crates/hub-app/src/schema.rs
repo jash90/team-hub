@@ -364,4 +364,10 @@ CREATE TABLE invitation (
     expires_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- A kanban project with a backlog: its board shows only what was put on it (`issue.on_board`),
+-- whatever the status, and everything else waits in the backlog.
+ALTER TABLE project ADD COLUMN kanban_backlog INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE issue ADD COLUMN on_board INTEGER NOT NULL DEFAULT 0;
+"#,
 ];

@@ -9,7 +9,11 @@ import type { Status } from "./Status";
 import type { Transition } from "./Transition";
 import type { Version } from "./Version";
 
-export type Project = { strictWorkflow: boolean, statuses: Array<Status>, types: Array<IssueType>, transitions: Array<Transition>, components: Array<Component>, versions: Array<Version>, sprints: Array<Sprint>, members: Array<ProjectMember>, labels: Array<string>, id: number, key: string, name: string, description: string, leadId: number | null, boardMode: BoardMode, isPrivate: boolean, archived: boolean, 
+export type Project = { strictWorkflow: boolean, statuses: Array<Status>, types: Array<IssueType>, transitions: Array<Transition>, components: Array<Component>, versions: Array<Version>, sprints: Array<Sprint>, members: Array<ProjectMember>, labels: Array<string>, id: number, key: string, name: string, description: string, leadId: number | null, boardMode: BoardMode, 
+/**
+ * In kanban mode: the board shows only what was put on it, the rest waits in the backlog.
+ */
+kanbanBacklog: boolean, isPrivate: boolean, archived: boolean, 
 /**
  * The caller's role in this project; none when they can only see it.
  */

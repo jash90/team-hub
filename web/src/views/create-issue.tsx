@@ -25,7 +25,7 @@ type Draft = {
 
 const EMPTY: Draft = { summary: '', description: '', typeId: null, priority: 3, assigneeId: null, sprintId: null, parentKey: null, points: '', labels: '' };
 
-export type CreateDefaults = Partial<Pick<Draft, 'sprintId' | 'parentKey' | 'typeId'>> & { statusId?: number };
+export type CreateDefaults = Partial<Pick<Draft, 'sprintId' | 'parentKey' | 'typeId'>> & { statusId?: number; onBoard?: boolean };
 
 export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKey: string | null; onClose: () => void; defaults?: CreateDefaults }) {
   const { boot } = useSession();
@@ -78,6 +78,10 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
         points: draft.points.trim() ? Number(draft.points.replace(',', '.')) : null,
         labels: draft.labels.split(/[\s,]+/).filter(Boolean),
       });
+
+      if (defaults?.onBoard && loaded?.kanbanBacklog && type?.level === 'standard') {
+        await api.post(`/api/issues/${created.key}/move`, { onBoard: true });
+      }
 
       toast(t('{key} created', { key: created.key }));
 
