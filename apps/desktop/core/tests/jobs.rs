@@ -44,7 +44,10 @@ if (mode === 'slow') {
   // Leaves a child behind on purpose: ending the job has to take it along.
   spawn('sleep', ['600'], { stdio: 'ignore' });
   let count = 0;
-  setInterval(() => console.log(`step ${++count}`), 100);
+  setInterval(() => {
+    console.log(`step ${++count}`);
+    if (count === 5 && process.env.SUITE_STARTED) fs.writeFileSync(process.env.SUITE_STARTED, '');
+  }, 100);
 } else {
   fs.mkdirSync(path.join(attempt, 'screenshots'), { recursive: true });
   fs.mkdirSync(path.join(attempt, 'video'), { recursive: true });
@@ -338,24 +341,43 @@ async fn a_job_past_its_time_is_stopped_and_one_without_a_report_fails_with_the_
     let folders = hub_desktop_core::headless::Folders::under(bench.data.path());
     let mut options = hub_desktop_core::jobs::JobOptions::new(folders, JobUser::Same);
 
-    // A minute that lasts a tenth of a second: thirty of them are three seconds.
-    options.minute = Duration::from_millis(100);
     options.log_every = Duration::from_millis(200);
     options.look_every = Duration::from_millis(500);
 
-    let runner = hub_desktop_core::jobs::JobRunner::new(std::sync::Arc::clone(bench.desktop.core()), options);
+    let core = std::sync::Arc::clone(bench.desktop.core());
     let (_stop, mut stopped) = tokio::sync::watch::channel(false);
-    let job = hub.queue_job(None, None, "on", None);
-    let started = std::time::Instant::now();
+    // Written by the suite itself after a few lines, whatever becomes of them.
+    let printed = bench.data.path().join("suite-printed");
 
-    assert!(runner.run_next(&mut stopped).await.unwrap());
+    hub.state().e2e.settings["env"]["SUITE_STARTED"] = json!(printed);
 
-    let done = hub.job(job);
+    // The limit counts from the start of the job, so on a busy machine the checkout and the
+    // install may use it up. Minutes of a tenth of a second (three seconds in all), then longer
+    // ones, until the suite was printing when it was stopped. Every one is to be stopped in time.
+    for minute in [100, 200, 400, 800, 1600].map(Duration::from_millis) {
+        options.minute = minute;
 
-    assert_eq!((&done["state"], &done["error"]), (&json!("failed"), &json!("Stopped after 30 minutes, the project's limit for a job.")));
-    assert!(started.elapsed() < Duration::from_secs(8), "{:?}", started.elapsed());
-    assert!(hub.job_log(job).iter().any(|line| line.starts_with("step ")));
-    assert!(hub.job_log(job).last().unwrap().contains("Stopped after 30 minutes"));
+        let runner = hub_desktop_core::jobs::JobRunner::new(std::sync::Arc::clone(&core), options.clone());
+        let job = hub.queue_job(None, None, "on", None);
+        let started = std::time::Instant::now();
+
+        assert!(runner.run_next(&mut stopped).await.unwrap());
+
+        let (done, took) = (hub.job(job), started.elapsed());
+
+        assert_eq!((&done["state"], &done["error"]), (&json!("failed"), &json!("Stopped after 30 minutes, the project's limit for a job.")));
+        assert!(took >= minute * 30 && took < minute * 30 + Duration::from_secs(10), "{took:?}");
+        assert!(hub.job_log(job).last().unwrap().contains("Stopped after 30 minutes"));
+
+        if printed.exists() {
+            assert!(hub.job_log(job).iter().any(|line| line.starts_with("step ")), "{:?}", hub.job_log(job));
+            break;
+        }
+    }
+
+    assert!(printed.exists(), "the suite was never reached");
+
+    let runner = hub_desktop_core::jobs::JobRunner::new(core, options);
 
     // No report: the suite's exit code and where the report was looked for.
     hub.state().e2e.settings["env"]["SUITE_MODE"] = json!("no-report");
