@@ -777,7 +777,7 @@ impl Session {
                 clear_problem(tx, self.project_id, Some(issue_id), "board")
             }
             Err(error) => {
-                placement::take_back(tx, self.project_id, issue_id, &request)?;
+                placement::take_back(tx, self.project_id, issue_id, &request, error)?;
                 note_problem(tx, self.project_id, Some(issue_id), "board", &error.message)
             }
         })?;

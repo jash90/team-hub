@@ -2118,6 +2118,26 @@ async fn a_move_there_and_back_sends_nothing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_move_there_and_back_after_a_refusal_sends_nothing() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    setup.fake.with(|upstream| upstream.immovable = true);
+    put(&setup, "WEB-5", true);
+    sent(app).await;
+    writes(&setup);
+
+    for on_board in [true, false] {
+        put(&setup, "WEB-5", on_board);
+    }
+
+    sent(app).await;
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_does_not_take_back_a_later_move() {
     let setup = kanban(split_upstream()).await;
     let app = &setup.app;
@@ -2319,15 +2339,11 @@ async fn a_move_back_is_sent_where_the_first_one_may_have_arrived() {
     let app = &setup.app;
 
     in_step(&setup).await;
-    setup.fake.with(|upstream| upstream.immovable = true);
     // Moved back while the answer, which never comes, is waited for.
-    meanwhile(&setup, ONTO_BOARD, |setup, upstream| {
-        put(setup, "WEB-5", false);
-        upstream.backlog.retain(|key| key != "WEB-5");
-    });
+    setup.fake.with(|upstream| upstream.lost_answers = vec!["board/7/issue".to_string(); 4]);
+    meanwhile(&setup, ONTO_BOARD, |setup, _| put(setup, "WEB-5", false));
     put(&setup, "WEB-5", true);
     sent(app).await;
-    setup.fake.with(|upstream| upstream.immovable = false);
     sent(app).await;
     assert_eq!(setup.fake.with(|upstream| upstream.backlog.iter().filter(|key| *key == "WEB-5").count()), 1);
     assert!(writes(&setup).contains(&TO_BACKLOG.to_string()));

@@ -11,7 +11,7 @@ use hub_core::{BoardMode, Id};
 use rusqlite::Connection;
 use serde_json::json;
 
-use crate::client::Client;
+use crate::client::{Client, NOT_ANSWERED};
 use crate::import::LABEL;
 use crate::write_back;
 
@@ -215,9 +215,11 @@ pub fn done(tx: &Tx, issue_id: Id, sent: &Move) -> ApiResult<()> {
 }
 
 /// What Jira would not move goes back to where it is there. What was changed meanwhile may have been
-/// moved again: that is sent first. It may have been moved all the same, and only the answer lost.
-pub fn take_back(tx: &Tx, project_id: Id, issue_id: Id, refused: &Move) -> ApiResult<()> {
-    tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id = ?1", [issue_id])?;
+/// moved again: that is sent first. Where the answer is lost, it may have been moved all the same.
+pub fn take_back(tx: &Tx, project_id: Id, issue_id: Id, refused: &Move, error: &ApiError) -> ApiResult<()> {
+    if error.code == NOT_ANSWERED {
+        tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id = ?1", [issue_id])?;
+    }
 
     if tx.execute("UPDATE jira_dirty SET placed = 0 WHERE issue_id = ?1 AND serial = ?2", (issue_id, refused.serial))? == 0 {
         return Ok(());
