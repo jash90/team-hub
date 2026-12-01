@@ -2426,3 +2426,150 @@
     width: 128px;
   }
 }
+
+/* ---------- a test as its whole flow: the setups before it, then the test ---------- */
+
+.e2e-group-path {
+  font-size: 12px;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.e2e-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.e2e-flow-parts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 12.5px;
+}
+
+.e2e-flow-part {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.e2e-flow-part a {
+  color: inherit;
+}
+
+.e2e-flow-part a:hover {
+  color: var(--accent);
+}
+
+.e2e-flow-arrow {
+  color: var(--muted);
+}
+
+.e2e-flow-number {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--green-soft);
+  color: var(--green);
+  flex: none;
+}
+
+.e2e-flow-setup .e2e-flow-number,
+.e2e-flow-stage-setup .e2e-flow-number {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+.e2e-flow-bar {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+  max-width: 320px;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.e2e-flow-bar i {
+  display: block;
+  flex-basis: 0;
+  height: 100%;
+  opacity: 0.75;
+}
+
+.e2e-flow-bar-setup {
+  background: var(--purple);
+}
+
+.e2e-flow-bar-test {
+  background: var(--green);
+}
+
+.e2e-flow-strip {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+
+.e2e-flow-stage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-basis: 0;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-bottom: 3px solid color-mix(in srgb, var(--green) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.e2e-flow-stage-setup {
+  border-bottom-color: color-mix(in srgb, var(--purple) 60%, transparent);
+}
+
+.e2e-flow-stage:hover:not(:disabled) {
+  background: var(--sunk);
+}
+
+.e2e-flow-stage[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.e2e-flow-stage:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.e2e-flow-stage-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+@media (max-width: 640px) {
+  .e2e-flow-strip {
+    flex-direction: column;
+  }
+}

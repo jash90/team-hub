@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { countsOf, groupByModule, moduleOf, splitTitle } from '../../web/grouping.ts';
+import { countsOf, groupByModule, moduleOf, pathInModule, splitTitle } from '../../web/grouping.ts';
 
 type Item = { file: string; title: string; status: 'passed' | 'failed' | 'flaky' | 'skipped' | null };
 
@@ -14,10 +14,23 @@ test('the module is the first folder under tests/', () => {
   assert.deepEqual(moduleOf('./tests/auth/sign-in.e2e.ts'), { name: 'auth', dir: 'tests/auth' });
 });
 
-test('a file right in tests/, or outside it, has no module', () => {
-  assert.equal(moduleOf('tests/clients.e2e.ts'), null);
+test('a file right in tests/ is the module of its name, the same as the folder of that name', () => {
+  assert.deepEqual(moduleOf('tests/clients.e2e.ts'), { name: 'clients', dir: 'tests/clients' });
+  assert.deepEqual(moduleOf('tests/auth.setup.e2e.ts'), { name: 'auth', dir: 'tests/auth' });
+});
+
+test('a file outside tests/ has no module', () => {
   assert.equal(moduleOf('e2e/clients/list.e2e.ts'), null);
   assert.equal(moduleOf('list.e2e.ts'), null);
+  assert.equal(moduleOf('tests/.e2e.ts'), null);
+});
+
+test('a path inside its module is said from the folder, or by its name when right in tests/', () => {
+  const clients = moduleOf('tests/clients.e2e.ts');
+
+  assert.equal(pathInModule('tests/clients/list.e2e.ts', clients), 'list.e2e.ts');
+  assert.equal(pathInModule('tests/clients.e2e.ts', clients), 'clients.e2e.ts');
+  assert.equal(pathInModule('e2e/list.e2e.ts', null), 'e2e/list.e2e.ts');
 });
 
 test('a title splits into its describe titles and its own', () => {
@@ -36,14 +49,15 @@ test('tests group by module, then file, then describe block', () => {
     item('tests/clients/list.e2e.ts', 'Clients > removes a client'),
     item('tests/clients/edit.e2e.ts', 'renames a client'),
     item('tests/clients/list.e2e.ts', 'Filters > by name'),
+    item('e2e/loose.e2e.ts', 'outside'),
   ]);
 
   assert.deepEqual(
     groups.map((group) => group.module?.name ?? null),
-    ['clients', null],
+    ['auth', 'clients', null],
   );
 
-  const [clients, loose] = groups;
+  const [, clients, loose] = groups;
 
   assert.deepEqual(
     clients.files.map((file) => file.file),
@@ -63,13 +77,23 @@ test('tests group by module, then file, then describe block', () => {
   );
   assert.deepEqual(
     loose.files.map((file) => file.file),
-    ['tests/auth.setup.e2e.ts'],
+    ['e2e/loose.e2e.ts'],
+  );
+});
+
+test('a file right in tests/ joins the folder of the same name', () => {
+  const [clients] = groupByModule([item('tests/clients.e2e.ts', 'adds a client'), item('tests/clients/list.e2e.ts', 'lists')]);
+
+  assert.equal(clients.module?.name, 'clients');
+  assert.deepEqual(
+    clients.files.map((file) => file.file),
+    ['tests/clients.e2e.ts', 'tests/clients/list.e2e.ts'],
   );
 });
 
 test('the worst result comes first, among modules and among files; files without a module come last', () => {
   const groups = groupByModule([
-    item('tests/zz.e2e.ts', 'loose', 'failed'),
+    item('zz/loose.e2e.ts', 'loose', 'failed'),
     item('tests/auth/sign-in.e2e.ts', 'signs in'),
     item('tests/billing/pay.e2e.ts', 'pays', 'flaky'),
     item('tests/billing/refund.e2e.ts', 'refunds', 'failed'),

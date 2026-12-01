@@ -271,11 +271,12 @@ export function GroupCounts({ counts }: { counts: Counts }) {
 }
 
 /** The head of a module or a file in a list of tests: it folds the group, and says how many tests it has and how they did. */
-export function GroupHead({ level, label, mono, total, counts, open, onToggle }: { level: 'module' | 'file'; label: string; mono?: boolean; total: number; counts: Counts; open: boolean; onToggle: () => void }) {
+export function GroupHead({ level, label, mono, path, total, counts, open, onToggle }: { level: 'module' | 'file'; label: string; mono?: boolean; path?: string; total: number; counts: Counts; open: boolean; onToggle: () => void }) {
   return (
     <button type="button" className={`e2e-${level}-head`} aria-expanded={open} onClick={onToggle}>
       <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
       <span className={mono ? 'mono' : undefined}>{label}</span>
+      {path && <span className="mono muted e2e-group-path">{path}</span>}
       <span className="tab-count" title={t('{count} tests', { count: total })}>
         {total}
       </span>
@@ -284,7 +285,7 @@ export function GroupHead({ level, label, mono, total, counts, open, onToggle }:
   );
 }
 
-/** A module's name in a list of tests; the files right in `tests/` share one group. */
+/** A module's name in a list of tests; the files outside `tests/` share one group. */
 export function moduleLabel(name: string | undefined): string {
   return name ?? t('Without a module');
 }

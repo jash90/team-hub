@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
@@ -9,6 +9,8 @@ import { Button, Spinner } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 
+import { partLabel } from './flow.tsx';
+import { partsOf, type Flow } from './flows.ts';
 import { Player, recordingsOf, type Recording } from './player.tsx';
 import { nextPlayable, partsToWatch } from './recordings.ts';
 import { BASE, StatusMark, sessionPath } from './shared.tsx';
@@ -17,14 +19,33 @@ import { BASE, StatusMark, sessionPath } from './shared.tsx';
 type Loaded = Recording[] | 'failed';
 
 /**
+ * A flow's recordings, its setups' before its test's, once all of them are fetched. A part
+ * that could not be fetched adds nothing. The same file can be a part of several flows, so
+ * each part is told apart by the result it belongs to.
+ */
+function flowRecordings(flow: Flow<E2eRunResult>, loaded: Record<number, Loaded>): Recording[] | undefined {
+  const parts = partsOf(flow);
+
+  if (parts.some((part) => loaded[part.id] === undefined)) {
+    return undefined;
+  }
+
+  return parts.flatMap((part) => {
+    const found = loaded[part.id];
+
+    return Array.isArray(found) ? found.map((recording) => ({ ...recording, artifact: { ...recording.artifact, ref: `${part.id}:${recording.artifact.ref}` } })) : [];
+  });
+}
+
+/**
  * The recordings of a run's tests, one test after another, as one long watch. The framework
- * records each attempt on its own, so this is a playlist: of each result the latest attempt
- * that has a recording, all its parts in order. The player stays the same element from test to
+ * records each attempt on its own, so this is a playlist: each test after its setups, of each
+ * the latest attempt that has a recording, all its parts in order. The player stays the same element from test to
  * test, so full screen and the speed carry over. A result's session is fetched when it is about to play (and the next
  * one with it), so a large run costs no more than what is watched. A result whose recording
  * has not arrived is passed over.
  */
-export function RunPlayer({ results, project, onClose }: { results: E2eRunResult[]; project: Project; onClose: () => void }) {
+export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResult>[]; project: Project; onClose: () => void }) {
   const [at, setAt] = useState(0);
   const [part, setPart] = useState(0);
   // After a recording has played to its end, the next one starts by itself.
@@ -34,8 +55,9 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
   const videoRef = useRef<HTMLVideoElement>(null);
   // Which way a result with nothing to play is passed over: on, back, or not at all when it was picked from the list.
   const direction = useRef<1 | -1 | 0>(1);
-  const result = results[at];
-  const recordings = result ? loaded[result.id] : undefined;
+  const flow = flows[at];
+  // The same array while nothing new arrives, so the player is not handed a new one each render.
+  const recordings = useMemo(() => (flow ? flowRecordings(flow, loaded) : undefined), [flow, loaded]);
 
   const alive = useRef(true);
 
@@ -47,9 +69,9 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
     };
   }, []);
 
-  // The result playing and the two after it are fetched; each once.
+  // The parts of the flow playing and of the two after it are fetched; each once.
   useEffect(() => {
-    for (const wanted of [results[at], results[at + 1], results[at + 2]]) {
+    for (const wanted of [flows[at], flows[at + 1], flows[at + 2]].flatMap((next) => (next ? partsOf(next) : []))) {
       if (!wanted || asked.current.has(wanted.id)) {
         continue;
       }
@@ -65,13 +87,13 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
           }
         });
     }
-  }, [at, results]);
+  }, [at, flows]);
 
-  /** Whether a fetched result has nothing to play. */
+  /** Whether a fetched flow has nothing to play. */
   function empty(index: number): boolean {
-    const found = results[index] ? loaded[results[index].id] : undefined;
+    const found = flows[index] ? flowRecordings(flows[index], loaded) : undefined;
 
-    return found === 'failed' || (Array.isArray(found) && nextPlayable(found, -1) === null);
+    return found !== undefined && nextPlayable(found, -1) === null;
   }
 
   /**
@@ -82,11 +104,11 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
   function go(index: number, play: boolean, way: 1 | -1 | 0 = index < at ? -1 : 1): void {
     let target = index;
 
-    while (way !== 0 && empty(target) && target + way >= 0 && target + way < results.length) {
+    while (way !== 0 && empty(target) && target + way >= 0 && target + way < flows.length) {
       target += way;
     }
 
-    const found = results[target] ? loaded[results[target].id] : undefined;
+    const found = flows[target] ? flowRecordings(flows[target], loaded) : undefined;
 
     direction.current = way;
     setCarryOn(play);
@@ -100,7 +122,7 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
   useEffect(() => {
     const next = at + direction.current;
 
-    if (nothing && direction.current !== 0 && next >= 0 && next < results.length) {
+    if (nothing && direction.current !== 0 && next >= 0 && next < flows.length) {
       go(next, carryOn, direction.current);
     }
     // Only arriving at a result with nothing to play moves on; `go` reads the latest state.
@@ -123,27 +145,33 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
     if (next !== null) {
       setCarryOn(true);
       setPart(next);
-    } else if (at < results.length - 1) {
+    } else if (at < flows.length - 1) {
       go(at + 1, true);
     }
   }
 
-  if (!result) {
+  if (!flow) {
     return null;
   }
+
+  const result = flow.test;
+  // Which part of the flow is playing: the recordings are its parts' in order.
+  const shown = Array.isArray(recordings) ? recordings[part] : undefined;
+  const playingPart = shown && flow.setups.length > 0 ? partsOf(flow).find((piece) => shown.artifact.ref.startsWith(`${piece.id}:`)) : undefined;
 
   return (
     <section className="e2e-run-player" aria-label={t('Recordings of the run')}>
       <header className="e2e-run-player-head">
-        <StatusMark status={result.status} label={false} />
+        <StatusMark status={flow.status} label={false} />
         <span className="e2e-run-player-title">
           <strong>{result.title}</strong>
           <span className="muted mono">{result.file}</span>
+          {playingPart && <span className="muted">{t('Now: {part}', { part: partLabel(flow, playingPart) })}</span>}
         </span>
         <span className="filter-spacer" />
-        <span className="muted">{t('{number} of {count}', { number: at + 1, count: results.length })}</span>
+        <span className="muted">{t('{number} of {count}', { number: at + 1, count: flows.length })}</span>
         <Button size="sm" icon="chevronLeft" disabled={at === 0} aria-label={t('Previous test')} title={t('Previous test')} onClick={() => go(at - 1, carryOn)} />
-        <Button size="sm" icon="chevronRight" disabled={at >= results.length - 1} aria-label={t('Next test')} title={t('Next test')} onClick={() => go(at + 1, carryOn)} />
+        <Button size="sm" icon="chevronRight" disabled={at >= flows.length - 1} aria-label={t('Next test')} title={t('Next test')} onClick={() => go(at + 1, carryOn)} />
         <Link href={sessionPath(project.key, result.id)} className="e2e-more">
           {t('Open this test')}
         </Link>
@@ -178,17 +206,22 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
           )}
         </div>
         <ol className="e2e-playlist" aria-label={t('Tests in the order they play')}>
-          {results.map((item, index) => {
+          {flows.map((item, index) => {
             const missing = empty(index);
 
             return (
-              <li key={item.id}>
+              <li key={item.test.id}>
                 <button type="button" className="e2e-playlist-item" aria-current={index === at ? 'true' : undefined} onClick={() => go(index, true, 0)}>
                   <span className="e2e-playlist-number muted">{index + 1}</span>
                   <StatusMark status={item.status} label={false} />
                   <span className="e2e-playlist-title" title={item.title}>
                     {item.title}
                   </span>
+                  {item.setups.length > 0 && (
+                    <span className="muted" title={item.setups.map((setup) => setup.title).join(', ')}>
+                      {t('+ setup')}
+                    </span>
+                  )}
                   {missing && (
                     <span className="muted" title={t('The runner has not sent this file')}>
                       <Icon name="clock" size={12} />

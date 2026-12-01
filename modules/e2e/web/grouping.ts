@@ -1,5 +1,5 @@
-// Tests ordered as a project lays them out: a module (the first folder under `tests/`), its
-// files, and in each file the describe blocks. Pure, so `node --test` checks it without a
+// Tests ordered as a project lays them out: a module (the first folder under `tests/`, or a
+// file right in `tests/` by its name), its files, and in each file the describe blocks. Pure, so `node --test` checks it without a
 // browser (`modules/e2e/tests/web/grouping.test.ts`).
 
 import type { E2eStatus } from '@/bindings/E2eStatus.ts';
@@ -9,7 +9,7 @@ export const TITLE_SEPARATOR = ' > ';
 /** The folder under which each first folder is a module. */
 const TESTS_FOLDER = 'tests';
 
-/** A module: its name, and the folder that selects all of it in `e2e run`. */
+/** A module: its name, and its folder under `tests/` (which a file right in `tests/` is not in). */
 export type ModuleRef = { name: string; dir: string };
 
 /** Something with a file, a title and a result: a test of the project, or a result of a run. */
@@ -20,21 +20,36 @@ export type Counts = Record<E2eStatus | 'none', number>;
 
 export type DescribeGroup<T> = { describe: string[]; items: T[] };
 export type FileGroup<T> = { file: string; items: T[]; counts: Counts; describes: DescribeGroup<T>[] };
-/** `module` is null for the files outside any module, such as those right in `tests/`. */
+/** `module` is null for the files outside `tests/`. */
 export type ModuleGroup<T> = { module: ModuleRef | null; key: string; items: T[]; counts: Counts; files: FileGroup<T>[] };
 
 /** The worst result first: what needs reading is at the top. */
 const RANK: Record<E2eStatus | 'none', number> = { failed: 0, flaky: 1, passed: 2, none: 3, skipped: 4 };
 
-/** The module a file belongs to: `tests/clients/list.e2e.ts` → `clients`. Files right in `tests/` have none. */
+/**
+ * The module a file belongs to: `tests/clients/list.e2e.ts` → `clients`, and a file right in
+ * `tests/` by its name, `tests/clients.e2e.ts` → `clients`, so the two share a module. Files
+ * outside `tests/` have none.
+ */
 export function moduleOf(file: string): ModuleRef | null {
   const parts = file.split('/').filter((part) => part !== '' && part !== '.');
 
-  if (parts.length < 3 || parts[0] !== TESTS_FOLDER) {
+  if (parts.length < 2 || parts[0] !== TESTS_FOLDER) {
     return null;
   }
 
-  return { name: parts[1], dir: `${TESTS_FOLDER}/${parts[1]}` };
+  const name = parts.length === 2 ? parts[1].split('.')[0] : parts[1];
+
+  return name === '' ? null : { name, dir: `${TESTS_FOLDER}/${name}` };
+}
+
+/** A file's path as said inside its module: from the module's folder, or its name when it is right in `tests/`. */
+export function pathInModule(file: string, module: ModuleRef | null): string {
+  if (module && file.startsWith(`${module.dir}/`)) {
+    return file.slice(module.dir.length + 1);
+  }
+
+  return module ? (file.split('/').pop() ?? file) : file;
 }
 
 /** A title's describe titles and the test's own. */
@@ -77,7 +92,7 @@ function describesOf<T extends Grouped>(items: T[]): DescribeGroup<T>[] {
 
 /**
  * Items by module, then file, then describe block. Modules and files with the worst result
- * come first, then by name; files outside a module come last. Inside a file the items keep
+ * come first, then by name; files outside `tests/` come last. Inside a file the items keep
  * the order they came in, gathered under their describe titles.
  */
 export function groupByModule<T extends Grouped>(items: T[]): ModuleGroup<T>[] {

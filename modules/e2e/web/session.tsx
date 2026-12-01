@@ -7,6 +7,7 @@ import type { E2eSessionAttempt } from '@/bindings/E2eSessionAttempt.ts';
 import type { E2eSessionError } from '@/bindings/E2eSessionError.ts';
 import type { E2eSessionLogLine } from '@/bindings/E2eSessionLogLine.ts';
 import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
+import type { E2eStatus } from '@/bindings/E2eStatus.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { Button, Dialog, Empty, Spinner, Tabs, Tag } from '@/components/ui.tsx';
@@ -16,10 +17,14 @@ import { useProject, useRemote, useStored } from '@/session.tsx';
 
 import { Actions, failureOfResult, type Acting } from './actions.tsx';
 import { Filmstrip, type Moment } from './filmstrip.tsx';
+import { FlowParts } from './flow.tsx';
+import { flowsOf } from './flows.ts';
+import { splitTitle } from './grouping.ts';
 import { BackIcon, CameraIcon, VideoIcon } from './icons.tsx';
 import { Player, clock, offsetIn, recordingFor, recordingsOf, stepAt } from './player.tsx';
 import { nextPlayable } from './recordings.ts';
-import { BASE, IssueChips, Origin, StatusMark, artifactUrl, duration, jobPath, runPath } from './shared.tsx';
+import { FlowStrip, useSetups, type SetupPart, type Stage } from './session-flow.tsx';
+import { BASE, IssueChips, Origin, StatusMark, artifactUrl, duration, jobPath, runPath, sessionPath } from './shared.tsx';
 
 /** How an attempt ended, said of the attempt (Polish needs its own forms: "próba" is feminine). */
 const ATTEMPT_TEXT: Record<string, string> = {
@@ -548,8 +553,16 @@ function ModeSwitch({ mode, onMode }: { mode: VideoMode; onMode: (mode: VideoMod
   );
 }
 
-function AttemptPanel({ attempt, active }: { attempt: E2eSessionAttempt; active: boolean }) {
+/**
+ * One attempt: its recording beside its steps, its error and what was left behind. `before`
+ * are the setups that ran before the test: watched whole, their recordings play first.
+ */
+function AttemptPanel({ attempt, active, before, test }: { attempt: E2eSessionAttempt; active: boolean; before: SetupPart[]; test: { status: E2eStatus | null; durationMs: number } }) {
   const recordings = useMemo(() => recordingsOf(attempt), [attempt]);
+  // Watched whole, the setups' recordings come first, then the test's.
+  const setupParts = useMemo(() => before.flatMap((setup) => setup.recordings), [before]);
+  const parts = useMemo(() => [...setupParts, ...recordings], [setupParts, recordings]);
+  const [partIndex, setPartIndex] = useState(() => nextPlayable(parts, -1) ?? 0);
   const shots = useMemo(() => shotsOf(attempt), [attempt]);
   const videoRef = useRef<HTMLVideoElement>(null);
   const list = useRef<HTMLOListElement>(null);
@@ -568,7 +581,20 @@ function AttemptPanel({ attempt, active }: { attempt: E2eSessionAttempt; active:
   const watching = recording !== null && recording.url !== null;
   // Whole: the recording plays from start to end and the steps do not move it.
   const whole = watching && storedMode !== 'steps';
-  const playing = watching ? stepAt(attempt.steps, recording, seconds) : null;
+  // The recording on screen; watched whole, it may be a setup's, which has none of the test's steps.
+  const live = whole ? (parts[partIndex] ?? null) : recording;
+  const inTest = !whole || partIndex >= setupParts.length;
+  const playing = watching && live && inTest ? stepAt(attempt.steps, live, seconds) : null;
+  let next = 0;
+  const stages: Stage[] = [...before.map((setup) => ({ label: splitTitle(setup.result.title).own, status: setup.result.status, durationMs: setup.result.durationMs, count: setup.recordings.length })), { label: t('The test'), status: test.status, durationMs: test.durationMs, count: recordings.length }].map(
+    ({ count, ...stage }) => {
+      const from = next;
+
+      next += count;
+
+      return { ...stage, from, to: next };
+    },
+  );
   const current = whole ? null : watching ? playing : (attempt.steps.find((step) => step.index === picked) ?? null);
   const chosenShot = shots.find((shot) => shot.artifact.ref === shotRef) ?? shots.find((shot) => shot.artifact.ref === attempt.failure?.screenshot) ?? shots[0] ?? null;
   const moments: Moment[] = watching ? attempt.steps.flatMap((step) => (offsetIn(step, recording) === null ? [] : [{ step, seconds: offsetIn(step, recording) ?? 0 }])) : [];
@@ -576,11 +602,11 @@ function AttemptPanel({ attempt, active }: { attempt: E2eSessionAttempt; active:
   /** The playhead moved. It is only taken up when another step is showing: this is told on every frame. */
   const follow = useCallback(
     (at: number) => {
-      if (recording) {
-        setSeconds((before) => (stepAt(attempt.steps, recording, before)?.index === stepAt(attempt.steps, recording, at)?.index ? before : at));
+      if (live) {
+        setSeconds((earlier) => (stepAt(attempt.steps, live, earlier)?.index === stepAt(attempt.steps, live, at)?.index ? earlier : at));
       }
     },
-    [attempt.steps, recording],
+    [attempt.steps, live],
   );
 
   /** Shows a step: the recording goes to its moment; without one, its screenshot is shown. */
@@ -688,28 +714,44 @@ function AttemptPanel({ attempt, active }: { attempt: E2eSessionAttempt; active:
       <div className={whole ? 'e2e-session-main e2e-whole' : 'e2e-session-main'}>
         <div className="e2e-stage">
           {whole ? (
-            <Player
-              recordings={recordings}
-              index={recordingIndex}
-              onIndex={(index) => {
-                setCarryOn(false);
-                setRecordingIndex(index);
-              }}
-              videoRef={videoRef}
-              steps={attempt.steps}
-              current={playing}
-              onTime={follow}
-              autoPlay={carryOn}
-              onEnded={() => {
-                const next = nextPlayable(recordings, recordingIndex);
+            <>
+              {before.length > 0 && (
+                <FlowStrip
+                  stages={stages}
+                  index={partIndex}
+                  onGo={(stage) => {
+                    const first = nextPlayable(parts, stage.from - 1);
 
-                if (next !== null) {
-                  setCarryOn(true);
-                  setRecordingIndex(next);
-                }
-              }}
-              large
-            />
+                    if (first !== null && first < stage.to) {
+                      setCarryOn(true);
+                      setPartIndex(first);
+                    }
+                  }}
+                />
+              )}
+              <Player
+                recordings={parts}
+                index={partIndex}
+                onIndex={(index) => {
+                  setCarryOn(false);
+                  setPartIndex(index);
+                }}
+                videoRef={videoRef}
+                steps={inTest ? attempt.steps : []}
+                current={playing}
+                onTime={follow}
+                autoPlay={carryOn}
+                onEnded={() => {
+                  const following = nextPlayable(parts, partIndex);
+
+                  if (following !== null) {
+                    setCarryOn(true);
+                    setPartIndex(following);
+                  }
+                }}
+                large
+              />
+            </>
           ) : watching ? (
             <>
               <Player recordings={recordings} index={recordingIndex} onIndex={setRecordingIndex} videoRef={videoRef} steps={attempt.steps} current={current} onTime={follow} onStep={select} />
@@ -789,6 +831,8 @@ export function SessionView({ id }: { id: number }) {
   );
   const data: E2eSession | undefined = session.data;
   runId.current = data?.run.id ?? null;
+  // The setups that ran before this test: the first stages of its flow.
+  const setups = useSetups(data);
 
   if (!data) {
     return (
@@ -806,7 +850,10 @@ export function SessionView({ id }: { id: number }) {
   const wanted = Number(params.get('attempt') ?? '') - 1;
   const attempt = attempts[wanted] ?? attempts.at(-1);
   const chosen = attempt ? attempts.indexOf(attempt) : -1;
-  const failed = result.status === 'failed' || result.status === 'flaky';
+  // The test with the setups before it: its status and time are the whole flow's.
+  const flow = flowsOf([...(setups ?? []).map((setup) => setup.result), result]).find((candidate) => candidate.test.id === result.id);
+  const status = flow?.status ?? result.status;
+  const failed = status === 'failed' || status === 'flaky';
 
   return (
     <div className="view e2e-view e2e-session">
@@ -818,7 +865,7 @@ export function SessionView({ id }: { id: number }) {
           </Link>
           <h1>{result.title}</h1>
           <span className="muted e2e-sub">
-            <StatusMark status={result.status} />
+            <StatusMark status={status} />
             <span className="mono">
               {result.file}
               {result.line ? `:${result.line}` : ''}
@@ -830,8 +877,9 @@ export function SessionView({ id }: { id: number }) {
               </span>
             ))}
             <Origin branch={run.branch} commit={run.commit} />
-            <span title={formatDateTime(run.startedAt)}>{duration(result.durationMs)}</span>
+            <span title={formatDateTime(run.startedAt)}>{duration(flow?.durationMs ?? result.durationMs)}</span>
           </span>
+          {flow && <FlowParts flow={flow} href={(part) => (part.id === result.id ? null : sessionPath(project.key, part.id))} />}
           {result.issues.length > 0 && (
             <span className="e2e-sub">
               <span className="muted">{t('Verifies')}</span>
@@ -861,8 +909,10 @@ export function SessionView({ id }: { id: number }) {
         />
       )}
 
-      {attempt ? (
-        <AttemptPanel key={`${id}:${chosen}`} attempt={attempt} active={data.jobActive} />
+      {attempt && setups === undefined ? (
+        <Spinner />
+      ) : attempt ? (
+        <AttemptPanel key={`${id}:${chosen}`} attempt={attempt} active={data.jobActive} before={setups ?? []} test={result} />
       ) : (
         <Empty icon="info" title={run.format === 'junit' ? t('A JUnit report tells results, not steps') : t('This test never ran an attempt')}>
           {run.format === 'junit' ? t('There is no session to watch for this run. Post the framework’s JSON report, or run the tests as a job, to get the steps, the recording and the screenshots.') : result.message}
