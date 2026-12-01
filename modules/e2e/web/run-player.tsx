@@ -10,7 +10,7 @@ import { t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 
 import { Player, recordingsOf, type Recording } from './player.tsx';
-import { nextPlayable } from './recordings.ts';
+import { nextPlayable, partsToWatch } from './recordings.ts';
 import { BASE, StatusMark, sessionPath } from './shared.tsx';
 
 /** What is known of a result's recordings: not yet fetched, fetched, or not to be had. */
@@ -18,8 +18,9 @@ type Loaded = Recording[] | 'failed';
 
 /**
  * The recordings of a run's tests, one test after another, as one long watch. The framework
- * records each attempt on its own, so this is a playlist: the last attempt of each result, all
- * its parts in order. A result's session is fetched when it is about to play (and the next
+ * records each attempt on its own, so this is a playlist: of each result the latest attempt
+ * that has a recording, all its parts in order. The player stays the same element from test to
+ * test, so full screen and the speed carry over. A result's session is fetched when it is about to play (and the next
  * one with it), so a large run costs no more than what is watched. A result whose recording
  * has not arrived is passed over.
  */
@@ -46,9 +47,9 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
     };
   }, []);
 
-  // The result playing and the one after it are fetched; each once.
+  // The result playing and the two after it are fetched; each once.
   useEffect(() => {
-    for (const wanted of [results[at], results[at + 1]]) {
+    for (const wanted of [results[at], results[at + 1], results[at + 2]]) {
       if (!wanted || asked.current.has(wanted.id)) {
         continue;
       }
@@ -56,11 +57,7 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
       asked.current.add(wanted.id);
       api
         .get<E2eSession>(`${BASE}/results/${wanted.id}`)
-        .then((session): Loaded => {
-          const attempt = session.attempts.at(-1);
-
-          return attempt ? recordingsOf(attempt) : [];
-        })
+        .then((session): Loaded => partsToWatch(session.attempts, recordingsOf))
         .catch((): Loaded => 'failed')
         .then((found) => {
           if (alive.current) {
@@ -70,19 +67,35 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
     }
   }, [at, results]);
 
-  /** Goes to a result, at its first part that can be played. `way` is how a result with nothing to play is passed over. */
-  function go(index: number, play: boolean, way: 1 | -1 | 0 = index < at ? -1 : 1): void {
-    direction.current = way;
-    const target = results[index];
-    const found = target ? loaded[target.id] : undefined;
+  /** Whether a fetched result has nothing to play. */
+  function empty(index: number): boolean {
+    const found = results[index] ? loaded[results[index].id] : undefined;
 
+    return found === 'failed' || (Array.isArray(found) && nextPlayable(found, -1) === null);
+  }
+
+  /**
+   * Goes to a result, at its first part that can be played. `way` is how a result with nothing
+   * to play is passed over; the ones already known to be empty are passed over at once, so the
+   * player is not taken down in between.
+   */
+  function go(index: number, play: boolean, way: 1 | -1 | 0 = index < at ? -1 : 1): void {
+    let target = index;
+
+    while (way !== 0 && empty(target) && target + way >= 0 && target + way < results.length) {
+      target += way;
+    }
+
+    const found = results[target] ? loaded[results[target].id] : undefined;
+
+    direction.current = way;
     setCarryOn(play);
-    setAt(index);
+    setAt(target);
     setPart(Array.isArray(found) ? (nextPlayable(found, -1) ?? 0) : 0);
   }
 
   // A result fetched without anything to play is passed over, the way the watcher was going.
-  const nothing = recordings !== undefined && (recordings === 'failed' || nextPlayable(recordings, -1) === null);
+  const nothing = empty(at);
 
   useEffect(() => {
     const next = at + direction.current;
@@ -142,13 +155,12 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
             <div className="e2e-stage-empty">
               <Spinner />
             </div>
-          ) : nothing ? (
+          ) : !Array.isArray(recordings) || nothing ? (
             <div className="e2e-stage-empty">
               <strong>{t('The recording of this test has not arrived')}</strong>
             </div>
           ) : (
             <Player
-              key={result.id}
               recordings={recordings}
               index={part}
               onIndex={(index) => {
@@ -167,8 +179,7 @@ export function RunPlayer({ results, project, onClose }: { results: E2eRunResult
         </div>
         <ol className="e2e-playlist" aria-label={t('Tests in the order they play')}>
           {results.map((item, index) => {
-            const known = loaded[item.id];
-            const missing = known === 'failed' || (Array.isArray(known) && nextPlayable(known, -1) === null);
+            const missing = empty(index);
 
             return (
               <li key={item.id}>

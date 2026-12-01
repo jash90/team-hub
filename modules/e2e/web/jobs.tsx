@@ -149,6 +149,8 @@ function RunDialog({ project, settings, tests, onClose }: { project: Project; se
   const [ref, setRef] = useState('');
   const [filter, setFilter] = useState('');
   const [chosenTests, setChosenTests] = useState<ReadonlySet<number>>(new Set());
+  // Open from the start only when there is nothing to tick; afterwards it is the reader's to fold.
+  const [advancedOpen] = useState(tests.length === 0);
   const typed = filter.trim() !== '';
   // A typed filter wins over the ticked tests; the server still checks it as it always has.
   const picked: ReturnType<typeof filterOf> = typed ? { filter: filter.trim(), error: null } : filterOf(tests, chosenTests);
@@ -200,7 +202,7 @@ function RunDialog({ project, settings, tests, onClose }: { project: Project; se
           <span className="muted">{t('Tick modules, files or single tests. Tick none to run the whole suite.')}</span>
           <TestPicker tests={tests} picked={chosenTests} onChange={setChosenTests} disabled={typed} />
           {typed && tests.length > 0 && <p className="muted e2e-pick-filter">{t('The typed filter is used instead of the ticked tests.')}</p>}
-          <details className="e2e-pick-advanced" open={typed || tests.length === 0}>
+          <details className="e2e-pick-advanced" open={advancedOpen}>
             <summary>{t('Type a filter (advanced)')}</summary>
             <Field label={t('Filter')} hint={t('Test files, folders, file:line, or a --grep pattern. Leave empty to run the whole suite.')}>
               <input className="input input-mono" value={filter} placeholder="tests/checkout.e2e.ts" onChange={(event) => setFilter(event.target.value)} />

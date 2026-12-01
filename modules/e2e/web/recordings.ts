@@ -13,3 +13,15 @@ export function nextPlayable(parts: { url: string | null }[], index: number): nu
 export function playlistOf<T extends { videos: number }>(results: T[]): T[] {
   return results.filter((result) => result.videos > 0);
 }
+
+/**
+ * The parts of the latest attempt that has one to play. A test that passed on a retry under
+ * `retain-on-failure` kept only its failed attempt's recording, so the last attempt can have
+ * none while an earlier one does. None at all gives the last attempt's parts, or nothing.
+ */
+export function partsToWatch<A, P extends { url: string | null }>(attempts: A[], partsOf: (attempt: A) => P[]): P[] {
+  const all = attempts.map(partsOf);
+  const playable = all.findLast((parts) => parts.some((part) => part.url !== null));
+
+  return playable ?? all.at(-1) ?? [];
+}
