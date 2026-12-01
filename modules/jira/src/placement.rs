@@ -117,10 +117,11 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
 
             tx.execute("UPDATE jira_issue SET on_board = ?2, placed_at = NULL WHERE issue_id = ?1", (issue.id, there))?;
 
+            moved |= tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1 AND on_board != ?2", (issue.id, there))? > 0;
+
             // A move that was refused has been made all the same, or by somebody there.
-            if tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1 AND on_board != ?2", (issue.id, there))? > 0 {
+            if tx.execute("UPDATE jira_issue SET refused = NULL WHERE issue_id = ?1 AND refused = ?2", (issue.id, there))? > 0 {
                 write_back::clear_problem(tx, project_id, Some(issue.id), "board")?;
-                moved = true;
             }
         }
 
@@ -147,7 +148,7 @@ fn join(tx: &Tx, project_id: Id) -> ApiResult<()> {
 /// Nothing is known any more of where Jira has the issues.
 pub fn forget(tx: &Tx, project_id: Id) -> ApiResult<()> {
     tx.execute(
-        "UPDATE jira_issue SET on_board = NULL, placed_at = NULL WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)",
+        "UPDATE jira_issue SET on_board = NULL, placed_at = NULL, refused = NULL WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)",
         [project_id],
     )?;
     tx.execute("DELETE FROM jira_problem WHERE project_id = ?1 AND issue_id IS NOT NULL AND subject = 'board'", [project_id])?;
@@ -206,6 +207,7 @@ pub fn sent(tx: &Tx, issue_id: Id, sent: &Move) -> ApiResult<()> {
 
 /// There is nothing left to send of the move, unless the issue was moved again meanwhile.
 pub fn done(tx: &Tx, issue_id: Id, sent: &Move) -> ApiResult<()> {
+    tx.execute("UPDATE jira_issue SET refused = NULL WHERE issue_id = ?1", [issue_id])?;
     tx.execute(
         "UPDATE jira_dirty SET placed = 0 WHERE issue_id = ?1 AND (SELECT on_board FROM issue WHERE id = ?1) = ?2",
         (issue_id, sent.on_board),
@@ -217,37 +219,37 @@ pub fn done(tx: &Tx, issue_id: Id, sent: &Move) -> ApiResult<()> {
 /// What Jira would not move goes back to where it is there. What was changed meanwhile may have been
 /// moved again: that is sent first. Where the answer is lost, it may have been moved all the same.
 pub fn take_back(tx: &Tx, project_id: Id, issue_id: Id, refused: &Move, error: &ApiError) -> ApiResult<()> {
-    if error.code == NOT_ANSWERED {
-        tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id = ?1", [issue_id])?;
-    }
+    let is_lost = error.code == NOT_ANSWERED;
 
     if tx.execute("UPDATE jira_dirty SET placed = 0 WHERE issue_id = ?1 AND serial = ?2", (issue_id, refused.serial))? == 0 {
+        if is_lost {
+            tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id = ?1", [issue_id])?;
+        }
+
         return Ok(());
     }
 
-    let there = refused.known.unwrap_or(!refused.on_board);
+    tx.execute("UPDATE jira_issue SET refused = ?2 WHERE issue_id = ?1", (issue_id, refused.on_board))?;
+
+    let there = refused.known.unwrap_or(refused.on_board == is_lost);
     let changed = tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1 AND on_board != ?2", (issue_id, there))?;
 
     announce(tx, project_id, false, changed > 0)
 }
 
-/// Moves an issue that Jira would not move once more: it was taken back, and not moved since.
+/// Moves an issue once more to where Jira would not move it.
 pub fn try_again(tx: &Tx, issue_id: Id) -> ApiResult<()> {
-    let moved = tx.execute(
-        "UPDATE issue SET on_board = NOT on_board
-         WHERE id = ?1 AND on_board = coalesce((SELECT on_board FROM jira_issue WHERE issue_id = ?1), on_board)
-           AND NOT EXISTS (SELECT 1 FROM jira_dirty WHERE issue_id = ?1 AND placed = 1)",
+    let refused: Option<(Id, String, bool)> = query_one(
+        tx,
+        "SELECT i.project_id, i.key, j.refused FROM issue i JOIN jira_issue j ON j.issue_id = i.id WHERE i.id = ?1 AND j.refused IS NOT NULL",
         [issue_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
+    let Some((project_id, key, on_board)) = refused else { return Ok(()) };
 
-    if moved > 0 {
-        let (project_id, key, on_board): (Id, String, bool) =
-            tx.query_row("SELECT project_id, key, on_board FROM issue WHERE id = ?1", [issue_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-
-        tx.emit("issue.placed", Some(project_id), Some(issue_id), json!({ "key": key, "onBoard": on_board }))?;
-    }
-
-    Ok(())
+    tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1", (issue_id, on_board))?;
+    write_back::mark_placed(tx, issue_id)?;
+    tx.emit("issue.placed", Some(project_id), Some(issue_id), json!({ "key": key, "onBoard": on_board }))
 }
 
 fn placed(connection: &Connection, project_id: Id) -> ApiResult<Vec<Placed>> {

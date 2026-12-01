@@ -12,7 +12,7 @@ use hub_app::services::issues::{
 use hub_app::services::projects::{add_component, update_component, ComponentInput};
 use hub_app::services::sprints::{complete_sprint, create_sprint, start_sprint, update_sprint, SprintInput};
 use hub_app::services::versions::{create_version, update_version, VersionInput};
-use hub_app::{ApiResult, App};
+use hub_app::{Actor, ApiResult, App};
 use hub_core::{Id, IssuePatch, LinkType, NewIssue, ProjectRole};
 use hub_mod_jira::push;
 use serde_json::{json, Value};
@@ -2323,6 +2323,9 @@ async fn a_move_of_an_issue_jira_says_nothing_of_is_made_again_at_a_word() {
     setup.fake.with(|upstream| upstream.immovable = true);
     put(&setup, "WEB-5", true);
     sent(app).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+    round(app, true).await;
+    assert_eq!(problems(app).len(), 1);
     setup.fake.with(|upstream| upstream.immovable = false);
     writes(&setup);
 
@@ -2438,4 +2441,139 @@ async fn a_problem_about_a_move_goes_with_the_split() {
     round(app, true).await;
     assert!(!is_split(app));
     assert_eq!(problems(app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_moved_last_stands_where_no_answer_comes() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    setup.fake.with(|upstream| upstream.lost_answers = [vec!["backlog/7/issue".to_string(); 4], vec!["board/7/issue".to_string(); 4]].concat());
+    meanwhile(&setup, TO_BACKLOG, |setup, _| put(setup, "WEB-8", true));
+    put(&setup, "WEB-8", false);
+    sent(app).await;
+    sent(app).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+
+    // A word sends it once more, and not the other way.
+    writes(&setup);
+
+    let problem = count(app, "SELECT id FROM jira_problem WHERE subject = 'board'");
+
+    setup.admin.post(&format!("/jira/write-back/problems/{problem}/retry"), json!({})).await;
+    sent(app).await;
+    assert_eq!(writes(&setup), [ONTO_BOARD]);
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_about_a_move_never_sends_the_opposite() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    change(&setup, |tx| Ok(tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id = (SELECT id FROM issue WHERE key = 'WEB-5')", [])?));
+    setup.fake.with(|upstream| upstream.immovable = true);
+    put(&setup, "WEB-5", true);
+    sent(app).await;
+
+    // Moved again, which was not sent.
+    put(&setup, "WEB-5", true);
+    change(&setup, |tx| Ok(tx.execute("DELETE FROM jira_dirty", [])?));
+    setup.fake.with(|upstream| upstream.immovable = false);
+    writes(&setup);
+
+    let problem = count(app, "SELECT id FROM jira_problem WHERE subject = 'board'");
+
+    setup.admin.post(&format!("/jira/write-back/problems/{problem}/retry"), json!({})).await;
+    sent(app).await;
+    assert_eq!(writes(&setup), [ONTO_BOARD]);
+    assert_eq!(in_backlog(app), ["WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_about_a_move_is_kept_with_the_move() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    setup.fake.with(|upstream| upstream.immovable = true);
+    put(&setup, "WEB-5", true);
+    sent(app).await;
+
+    let problem = count(app, "SELECT id FROM jira_problem WHERE subject = 'board'");
+
+    // Whatever becomes of the event: this one is not listened to.
+    app.write(Actor::system("Jira"), |tx| hub_mod_jira::write_back::try_again(tx, problem)).unwrap();
+    assert_eq!(count(app, "SELECT count(*) FROM jira_dirty WHERE placed = 1"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backlog_that_lists_an_issue_twice_is_not_believed() {
+    let keys = |numbers: &[i64]| numbers.iter().map(|number| format!("WEB-{number}")).collect::<Vec<_>>();
+    let mut upstream = split_upstream();
+
+    upstream.backlog = keys(&[1, 2, 3, 4, 5, 6, 7]);
+
+    let setup = kanban(upstream).await;
+
+    // As many as before at every page, and never all of them.
+    meanwhile(&setup, BACKLOG, move |_, upstream| {
+        upstream.meanwhile = Some((
+            BACKLOG.to_string(),
+            Box::new(move |upstream| {
+                upstream.backlog = keys(&[9, 1, 2, 3, 4, 5, 6]);
+                upstream.meanwhile = Some((BACKLOG.to_string(), Box::new(move |upstream| upstream.backlog = keys(&[9, 2, 3, 4, 5, 6, 8]))));
+            }),
+        ));
+    });
+    assert_eq!(round(&setup.app, true).await, None);
+    assert!(!is_split(&setup.app));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_back_while_jira_refuses_the_first_one_sends_nothing() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    setup.fake.with(|upstream| upstream.immovable = true);
+    meanwhile(&setup, TO_BACKLOG, |setup, _| put(setup, "WEB-8", true));
+    put(&setup, "WEB-8", false);
+    sent(app).await;
+    sent(app).await;
+    assert!(!writes(&setup).contains(&ONTO_BOARD.to_string()));
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+    assert_eq!(problems(app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_about_a_move_is_not_about_an_older_one() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    setup.fake.with(|upstream| upstream.immovable = true);
+    put(&setup, "WEB-5", true);
+    sent(app).await;
+    setup.fake.with(|upstream| upstream.immovable = false);
+    put(&setup, "WEB-5", true);
+    sent(app).await;
+    assert_eq!(problems(app), Vec::<String>::new());
+
+    // The next one is refused while it is made once more, and what is left to send is lost.
+    setup.fake.with(|upstream| upstream.immovable = true);
+    meanwhile(&setup, TO_BACKLOG, |setup, _| {
+        put(setup, "WEB-5", true);
+        put(setup, "WEB-5", false);
+    });
+    put(&setup, "WEB-5", false);
+    round(app, false).await;
+    change(&setup, |tx| Ok(tx.execute("DELETE FROM jira_dirty", [])?));
+
+    let problem = count(app, "SELECT id FROM jira_problem WHERE subject = 'board'");
+
+    setup.admin.post(&format!("/jira/write-back/problems/{problem}/retry"), json!({})).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
 }
