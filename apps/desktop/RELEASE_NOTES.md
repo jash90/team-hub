@@ -1,36 +1,41 @@
-# TeamHub desktop 0.4.0
+# TeamHub desktop 0.5.0
 
-The desktop app for [team-hub](https://github.com/jash90/team-hub). New in 0.4.0:
+The desktop app for [team-hub](https://github.com/jash90/team-hub). 0.5.0 changes nothing in
+the window itself: it is the app of 0.4.0, built again from today's `main`. What is new is in
+the **tracker**, which the window loads from your server, so it appears once the server runs a
+team-hub of 1 December 2026 or later, with this app or in a browser:
 
-- **The app is called TeamHub**: in the window's title, the menu of its icon, its messages
-  and the name of the installed program. The download files keep their names, and so do the
-  identifier and the data of an installed app: threads and the connection stay.
-- **Views are tabs at the top**: Tracker, Threads, Repositories. The bar that repeated the
-  tracker's own search, theme switch, Runners and Tests is gone; those are in the tracker.
-- **Threads and decisions in one column on the right**, beside every view, one list at a
-  time: what waits for a decision, what is working, every thread. A comment or a change to
-  an issue is approved or rejected on its card, without leaving the page. A push or a pull
-  request is still reviewed in its dialog, from the thread.
-- **Threads have a page of their own**, at the width of the window, with filters.
-- **The language and the theme are in Settings**, and the tracker follows both. The language
-  choice Settings had before did not change the tracker.
-- The column of your work on the server is gone: the tracker's start page is that list.
+- **Jira both ways.** Changes made in TeamHub go to Jira Cloud and Jira's come back, for each
+  imported project an administrator switches it on for; it is off by default. Jira is read
+  every 5 minutes and merged field by field; what changed on both sides waits for a person.
+  Deleting here does not delete in Jira.
+- **A kanban board mirrored from Jira is split from its backlog**, as in Jira, when the Jira
+  board has its backlog on and its sprints off. Moves between board and backlog go to Jira and
+  come back.
+- **Open pages show what Jira changed** without a reload, and the epic pickers find the
+  project's epics whatever their type is called.
+- **Invitations by e-mail**, sent through Resend: Settings → People (invite, invite again,
+  withdraw) and Settings → E-mail (sender and API key, a test message to yourself).
+- **A project can be deleted** for good from its settings, by its administrators, after typing
+  its key; an instance without projects has views for that.
+- **An archived project leaves** the list of projects, the sidebar and "My work"; it can still
+  be read and searched.
+- The row of tabs no longer scrolls up and down by a pixel.
 
-On Windows the program installs under the new name, so an installed 0.3.0 stays beside it:
-uninstall the old "team-hub" from Settings → Apps. On macOS drag the old `team-hub.app` to
-the Trash. The `.deb` and `.rpm` replace the old package.
+Install 0.5.0 over 0.4.0. Coming from 0.3.0 or older, the program installs under its new name
+TeamHub, so on Windows the old one stays beside it: uninstall "team-hub" from Settings → Apps.
+On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm` replace the old
+package.
 
 Signing in with a password or a code needs team-hub on the server from 13 November 2026;
 against an older server, connect with an API token.
 
-**Read this first.** The app was written on Linux and run there. For this release the new
-window was run on macOS 27 (Apple silicon) in a development build: the tabs, the column and
-hiding it, the page of threads, a thread, the theme, the tracker beside the column. It was
-run with no decision waiting, so deciding on a card in the column was not tried. The renamed
+**Read this first.** The app was written on Linux and run there; its window, which has not
+changed since 0.4.0, was run on macOS 27 (Apple silicon) in a development build. The 0.5.0
 installers were built by GitHub's machines (Windows, Linux, the `hub` archives) and on a Mac
 that holds the certificate (the two `.dmg` files); none was installed and tried by a person,
 and the Windows build has never been run at all. The Windows installer is not signed. Treat
-0.4.0 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
+0.5.0 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
 
 ## What it is
 
@@ -113,13 +118,13 @@ needs other versions:
 
 | System | File |
 |---|---|
-| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.4.0-macos-arm64.dmg` |
-| macOS 13 or newer, Intel | `team-hub-desktop-0.4.0-macos-x64.dmg` |
-| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.4.0-windows-x64-setup.exe` |
-| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.4.0-linux-x64.deb` |
-| Fedora (other RPM systems are untried) | `team-hub-desktop-0.4.0-linux-x64.rpm` |
-| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.4.0-linux-x64.AppImage` |
-| The `hub` command line alone | `hub-0.4.0-macos-arm64.tar.gz`, `hub-0.4.0-macos-x64.tar.gz`, `hub-0.4.0-linux-x64.tar.gz`, `hub-0.4.0-windows-x64.zip` |
+| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.5.0-macos-arm64.dmg` |
+| macOS 13 or newer, Intel | `team-hub-desktop-0.5.0-macos-x64.dmg` |
+| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.5.0-windows-x64-setup.exe` |
+| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.5.0-linux-x64.deb` |
+| Fedora (other RPM systems are untried) | `team-hub-desktop-0.5.0-linux-x64.rpm` |
+| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.5.0-linux-x64.AppImage` |
+| The `hub` command line alone | `hub-0.5.0-macos-arm64.tar.gz`, `hub-0.5.0-macos-x64.tar.gz`, `hub-0.5.0-linux-x64.tar.gz`, `hub-0.5.0-windows-x64.zip` |
 | Checksums of all of the above | `SHA256SUMS` |
 
 Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
@@ -128,7 +133,7 @@ Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
 ### macOS
 
 Take the file for your Mac's processor (Apple menu → About This Mac), open the `.dmg` and
-drag **team-hub** to Applications.
+drag **TeamHub** to Applications.
 
 The app is signed with an Apple Developer ID and notarized, so macOS opens it after the usual
 "downloaded from the internet" question. The `hub` command line archives are not signed; see
@@ -144,9 +149,9 @@ needs the internet).
 ### Linux
 
 ```bash
-sudo apt install ./team-hub-desktop-0.4.0-linux-x64.deb      # Debian, Ubuntu
-sudo dnf install ./team-hub-desktop-0.4.0-linux-x64.rpm      # Fedora
-chmod +x team-hub-desktop-0.4.0-linux-x64.AppImage && ./team-hub-desktop-0.4.0-linux-x64.AppImage
+sudo apt install ./team-hub-desktop-0.5.0-linux-x64.deb      # Debian, Ubuntu
+sudo dnf install ./team-hub-desktop-0.5.0-linux-x64.rpm      # Fedora
+chmod +x team-hub-desktop-0.5.0-linux-x64.AppImage && ./team-hub-desktop-0.5.0-linux-x64.AppImage
 ```
 
 The packages need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the `.deb` and `.rpm` ask
