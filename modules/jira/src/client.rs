@@ -2,7 +2,7 @@
 //! agile API for boards and sprints. Everything here blocks on the network: call it from a
 //! plain thread or `spawn_blocking`, never from the worker pool.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -465,12 +465,7 @@ impl Client {
     }
 
     /// Walks a listing paged with `startAt` and `maxResults`, whose entries are under `list`.
-    fn paged(&self, path: &str, query: &[(&str, String)], list: &str, each: impl FnMut(&Value)) -> ApiResult<()> {
-        self.paged_in(false, path, query, list, each)
-    }
-
-    /// The same, in English where the account's language is not wanted.
-    fn paged_in(&self, english: bool, path: &str, query: &[(&str, String)], list: &str, mut each: impl FnMut(&Value)) -> ApiResult<()> {
+    fn paged(&self, path: &str, query: &[(&str, String)], list: &str, mut each: impl FnMut(&Value)) -> ApiResult<()> {
         let mut start = 0;
 
         for _ in 0..MAX_PAGES {
@@ -478,8 +473,7 @@ impl Client {
             query.push(("startAt", start.to_string()));
             query.push(("maxResults", PAGE_SIZE.to_string()));
 
-            let (status, answer) = self.send(path, &query, None, english)?;
-            let answer = Self::checked(status, answer)?;
+            let answer = self.get(path, &query)?;
             // Some listings (people) are a bare array, paged all the same.
             let entries = match &answer {
                 Value::Array(entries) => entries.as_slice(),
@@ -652,29 +646,55 @@ impl Client {
             .collect())
     }
 
-    /// What is switched on of a team-managed project's board.
-    pub fn board_features(&self, board_id: &str) -> ApiResult<HashSet<String>> {
+    /// Whether a feature of a team-managed project's board is switched on. What Jira does not name
+    /// is neither on nor off.
+    pub fn board_features(&self, board_id: &str) -> ApiResult<impl Fn(&str) -> ApiResult<bool>> {
         let answer = self.get(&format!("/rest/agile/1.0/board/{board_id}/features"), &[])?;
-
-        Ok(items(&answer["features"])
+        let states: HashMap<String, bool> = items(&answer["features"])
             .iter()
-            .filter(|feature| feature["state"] == "ENABLED")
-            .filter_map(|feature| feature["feature"].as_str().map(String::from))
-            .collect())
+            .filter_map(|feature| Some((feature["feature"].as_str()?.to_string(), feature["state"] == "ENABLED")))
+            .collect();
+
+        Ok(move |name: &str| states.get(name).copied().ok_or_else(|| ApiError::upstream(format!("Jira does not say whether a board has {name}"))))
     }
 
     /// The keys of the issues in a board's backlog, and only those: Jira looks for a field by its
     /// English name there and fails an account of another language, and what it sends in English
-    /// are other names than everywhere else.
-    pub fn board_backlog(&self, board_id: &str, jql: &str) -> ApiResult<Vec<String>> {
-        let mut keys = Vec::new();
-        let query = [("jql", jql.to_string()), ("fields", "key".to_string())];
+    /// are other names than everywhere else. What is not in it counts as being on the board, so it
+    /// is all of it or nothing.
+    pub fn board_backlog(&self, board_id: &str, jql: &str) -> ApiResult<HashSet<String>> {
+        let path = format!("/rest/agile/1.0/board/{board_id}/backlog");
+        let unclear = || ApiError::upstream("Jira did not send the whole backlog of the board");
+        let mut keys = HashSet::new();
+        let mut expected = None;
 
-        self.paged_in(true, &format!("/rest/agile/1.0/board/{board_id}/backlog"), &query, "issues", |issue| {
-            keys.extend(issue["key"].as_str().map(String::from));
-        })?;
+        loop {
+            let query =
+                [("jql", jql.to_string()), ("fields", "key".to_string()), ("startAt", keys.len().to_string()), ("maxResults", PAGE_SIZE.to_string())];
+            let (status, answer) = self.send(&path, &query, None, true)?;
+            let answer = Self::checked(status, answer)?;
+            let total = answer["total"].as_u64().ok_or_else(unclear)? as usize;
+            let before = keys.len();
 
-        Ok(keys)
+            for issue in answer["issues"].as_array().ok_or_else(unclear)? {
+                // Listed twice: it was changed between the pages, and something else was left out.
+                if !keys.insert(issue["key"].as_str().ok_or_else(unclear)?.to_string()) {
+                    return Err(unclear());
+                }
+            }
+
+            if *expected.get_or_insert(total) != total || keys.len() > total {
+                return Err(unclear());
+            }
+
+            if keys.len() == total {
+                return Ok(keys);
+            }
+
+            if keys.len() == before {
+                return Err(unclear());
+            }
+        }
     }
 
     /// Every field the import reads of an issue.

@@ -754,22 +754,35 @@ impl Session {
         }
     }
 
-    /// Moves the issue onto Jira's board, or to its backlog.
-    fn send_place(&self, app: &App, issue: &Outgoing) -> ApiResult<()> {
-        let Some((board, on_board)) = app.read(|connection| placement::to_send(connection, self.project_id, issue.id))? else { return Ok(()) };
+    /// Moves the issue onto Jira's board, or to its backlog. Answers whether Jira did something.
+    fn send_place(&self, app: &App, issue_id: Id, key: &str) -> ApiResult<bool> {
+        let Some(request) = app.read(|connection| placement::to_send(connection, self.project_id, issue_id))? else { return Ok(false) };
+
+        if !request.is_needed() {
+            app.write(Actor::system(LABEL), |tx| {
+                placement::done(tx, issue_id, &request)?;
+                clear_problem(tx, self.project_id, Some(issue_id), "board")
+            })?;
+
+            return Ok(false);
+        }
 
         // Jira has just answered for the issue: whatever stands in the way is about the move, and
         // holds up nothing else. Made all the same, the next read of the board shows it.
-        match self.client.place(&board, &issue.key, on_board) {
-            Ok(()) => app.write(Actor::system(LABEL), |tx| {
-                placement::sent(tx, issue.id, on_board)?;
-                clear_problem(tx, self.project_id, Some(issue.id), "board")
-            }),
-            Err(error) => app.write(Actor::system(LABEL), |tx| {
-                placement::take_back(tx, self.project_id, issue.id, on_board)?;
-                note_problem(tx, self.project_id, Some(issue.id), "board", &error.message)
-            }),
-        }
+        let outcome = self.client.place(&request.board, key, request.on_board);
+
+        app.write(Actor::system(LABEL), |tx| match &outcome {
+            Ok(()) => {
+                placement::sent(tx, issue_id, &request)?;
+                clear_problem(tx, self.project_id, Some(issue_id), "board")
+            }
+            Err(error) => {
+                placement::take_back(tx, self.project_id, issue_id, &request)?;
+                note_problem(tx, self.project_id, Some(issue_id), "board", &error.message)
+            }
+        })?;
+
+        Ok(outcome.is_ok())
     }
 
     /// Brings one issue of both sides together: what Jira changed comes here, what changed here
@@ -781,7 +794,7 @@ impl Session {
             return Ok(());
         }
 
-        let Some((raw, before)) = self.fetch(&key)? else {
+        let Some((raw, mut before)) = self.fetch(&key)? else {
             return app.write(Actor::system(LABEL), |tx| {
                 note_problem(
                     tx,
@@ -810,17 +823,25 @@ impl Session {
 
         app.write(Actor::system(LABEL), |tx| drop_stale_problems(tx, issue_id))?;
 
-        let agreed = self.send_fields(app, &outgoing, &fields, &raw, &before)?;
-        let mut sent = !agreed.is_empty();
+        // Put on a board, the issue may start over in its first column: before the status it is to
+        // have is sent, and as a change of Jira's, not one from here.
+        let mut sent = placed && self.send_place(app, issue_id, &key)?;
 
+        if sent {
+            if let Some((_, moved)) = self.fetch(&key)? {
+                let known: HashSet<i64> = before.history.iter().map(|entry| entry.id).collect();
+
+                before.history.extend(moved.history.into_iter().filter(|entry| !known.contains(&entry.id) && self.is_mine(entry.author.as_ref())));
+            }
+        }
+
+        let agreed = self.send_fields(app, &outgoing, &fields, &raw, &before)?;
+
+        sent |= !agreed.is_empty();
         sent |= self.send_comments(app, &outgoing, &before)?;
         sent |= self.send_worklogs(app, &outgoing)?;
         sent |= self.send_attachments(app, &outgoing)?;
         sent |= self.send_links(app, &outgoing, &before)?;
-
-        if placed {
-            self.send_place(app, &outgoing)?;
-        }
 
         if rank {
             self.send_rank(app, &outgoing)?;
@@ -835,19 +856,23 @@ impl Session {
         self.settle(app, issue_id, &before, &after, agreed)
     }
 
+    /// Whether the account that writes to Jira did it.
+    fn is_mine(&self, author: Option<&crate::remote::RemoteUser>) -> bool {
+        author.map(|author| &author.account) == self.client.account.as_ref()
+    }
+
     /// Writes down what became of what was sent. What somebody else changed in Jira at the same
     /// time is neither taken for ours nor lost.
     fn settle(&mut self, app: &App, issue_id: Id, before: &RemoteIssue, after: &RemoteIssue, mut agreed: HashMap<String, Value>) -> ApiResult<()> {
         let seen: HashSet<i64> = before.history.iter().map(|entry| entry.id).collect();
         let fresh: Vec<_> = after.history.iter().filter(|entry| !seen.contains(&entry.id)).collect();
-        let is_own = |author: Option<&crate::remote::RemoteUser>| author.map(|author| &author.account) == self.client.account.as_ref();
-        let own: Vec<i64> = fresh.iter().filter(|entry| is_own(entry.author.as_ref())).map(|entry| entry.id).collect();
+        let own: Vec<i64> = fresh.iter().filter(|entry| self.is_mine(entry.author.as_ref())).map(|entry| entry.id).collect();
         // Who changed each field last, and whether somebody else did at all.
         let mut changes: HashMap<&'static str, Vec<(i64, bool)>> = HashMap::new();
 
         for entry in &fresh {
             for field in entry.items.iter().filter_map(|change| field_of(&change.field, &self.fields)) {
-                changes.entry(field).or_default().push((entry.id, is_own(entry.author.as_ref())));
+                changes.entry(field).or_default().push((entry.id, self.is_mine(entry.author.as_ref())));
             }
         }
 

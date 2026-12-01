@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::import::{body_digest, LABEL};
+use crate::placement;
 use crate::push;
 use crate::synced::{snapshot, Synced};
 
@@ -321,7 +322,7 @@ pub fn switch_on(tx: &Tx, project_id: Id, user: &AuthUser) -> ApiResult<()> {
 pub fn switch_off(tx: &Tx, project_id: Id) -> ApiResult<()> {
     tx.execute("UPDATE jira_project SET write_back = 0, write_back_error = NULL WHERE project_id = ?1", [project_id])?;
     // Moves made meanwhile are not sent later: what Jira says then counts.
-    tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)", [project_id])?;
+    placement::forget(tx, project_id)?;
 
     for table in ["jira_dirty", "jira_conflict", "jira_problem"] {
         tx.execute(&format!("DELETE FROM {table} WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)"), [project_id])?;
@@ -393,6 +394,7 @@ pub fn try_again(tx: &Tx, problem_id: Id) -> ApiResult<()> {
     tx.execute("DELETE FROM jira_problem WHERE id = ?1", [problem_id])?;
 
     match issue_id {
+        Some(issue_id) if subject == "board" => placement::try_again(tx, issue_id),
         Some(issue_id) => mark(tx, issue_id, subject == "rank"),
         None => Ok(()),
     }

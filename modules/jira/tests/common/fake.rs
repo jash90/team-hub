@@ -162,6 +162,9 @@ pub struct FakeIssue {
     pub history: Vec<FakeHistory>,
 }
 
+/// A request, as `METHOD /path`, and what happens while it is being answered.
+pub type Meanwhile = (String, Box<dyn FnOnce(&mut Upstream) + Send>);
+
 pub struct Upstream {
     pub cloud: bool,
     /// The only `Authorization` header the server accepts; anything else gets a 401.
@@ -260,6 +263,17 @@ pub struct Upstream {
     pub backlog_down: bool,
     /// Moves between a board and its backlog are refused.
     pub immovable: bool,
+    /// The backlog's listing ends after so many issues, whatever it says there are.
+    pub backlog_cut: Option<usize>,
+    /// What is answered instead of a board's backlog, and whether its features are answered with nothing.
+    pub backlog_odd: Option<Value>,
+    pub features_odd: bool,
+    /// An issue put on a board starts over in its first column.
+    pub starts_over: bool,
+    /// A board somebody made from a filter that finds the project's issues.
+    pub filter_board: bool,
+    /// What happens once while a request is being answered: its method and path, and the work.
+    pub meanwhile: Option<Meanwhile>,
 }
 
 impl Upstream {
@@ -318,6 +332,12 @@ impl Upstream {
             backlog_english_only: false,
             backlog_down: false,
             immovable: false,
+            backlog_cut: None,
+            backlog_odd: None,
+            features_odd: false,
+            starts_over: false,
+            filter_board: false,
+            meanwhile: None,
         }
     }
 
@@ -750,6 +770,13 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
     let mut upstream = state.lock().expect("the fake's state");
     let query = query_of(&uri);
     let path = uri.path().to_string();
+
+    if upstream.meanwhile.as_ref().is_some_and(|(request, _)| *request == format!("{method} {path}")) {
+        if let Some((_, work)) = upstream.meanwhile.take() {
+            work(&mut upstream);
+        }
+    }
+
     let authorization = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
 
     upstream.requests.push(format!("{method} {}", uri.path_and_query().map_or(path.as_str(), |target| target.as_str())));
@@ -943,13 +970,17 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
         ("GET", ["rest", "agile", "1.0", rest @ ..]) if upstream.agile => match rest {
             ["board"] => {
                 let wanted = query.get("projectKeyOrId").cloned().unwrap_or_default();
-                let all = upstream
+                let mut all: Vec<Value> = upstream
                     .projects
                     .iter()
                     .filter(|project| project.key == wanted)
                     .flat_map(|project| &project.boards)
                     .map(|board| json!({ "id": board.id, "name": board.name, "type": if upstream.team_managed { "simple" } else if board.scrum { "scrum" } else { "kanban" } }))
                     .collect();
+
+                if upstream.filter_board {
+                    all.push(json!({ "id": 99, "name": "From a filter", "type": "kanban" }));
+                }
 
                 Json(page(&query, limit, all, "values")).into_response()
             }
@@ -979,7 +1010,14 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                 }
             }
             ["board", _, "features"] => {
-                let features: Vec<Value> = upstream.features.iter().map(|feature| json!({ "feature": feature, "state": "ENABLED" })).collect();
+                if upstream.features_odd {
+                    return Json(json!({})).into_response();
+                }
+
+                let features: Vec<Value> = ["jsw.agility.board", "jsw.agility.backlog", "jsw.agility.sprints"]
+                    .iter()
+                    .map(|name| json!({ "feature": name, "state": if upstream.features.iter().any(|on| on == name) { "ENABLED" } else { "DISABLED" } }))
+                    .collect();
 
                 Json(json!({ "features": features })).into_response()
             }
@@ -988,9 +1026,24 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                     return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "errorMessages": ["No field of that name"] }))).into_response();
                 }
 
-                let all = upstream.backlog.iter().map(|key| json!({ "key": key })).collect();
+                if let Some(odd) = &upstream.backlog_odd {
+                    return Json(odd.clone()).into_response();
+                }
 
-                Json(page(&query, limit, all, "issues")).into_response()
+                let all: Vec<Value> = upstream.backlog.iter().map(|key| json!({ "key": key })).collect();
+                let start: usize = query.get("startAt").and_then(|value| value.parse().ok()).unwrap_or(0);
+                let mut answer = page(&query, limit, all, "issues");
+
+                // Jira says how many there are, and not which page is the last.
+                if let Some(fields) = answer.as_object_mut() {
+                    fields.remove("isLast");
+                }
+
+                if let (Some(cut), Some(issues)) = (upstream.backlog_cut, answer["issues"].as_array_mut()) {
+                    issues.truncate(cut.saturating_sub(start));
+                }
+
+                Json(answer).into_response()
             }
             ["board", id, "configuration"] => {
                 let id: i64 = id.parse().unwrap_or(0);
@@ -1458,6 +1511,24 @@ impl Upstream {
 
                 if *to == "backlog" {
                     self.backlog.push(key);
+                } else if self.starts_over {
+                    let first = self.projects[0].boards[0].columns[0][0].clone();
+                    let (id, at) = (self.fresh_id(), self.now());
+                    let target = self.status_id(&first);
+                    let before = self.issue(&key).status.clone();
+                    let source = self.status_id(&before);
+                    let issue = self.issue(&key);
+
+                    if before != first {
+                        issue.status = first.clone();
+                        issue.updated = at.clone();
+                        issue.history.push(FakeHistory {
+                            id,
+                            author: OWN.to_string(),
+                            created: at,
+                            items: vec![change("status", Some(&source), Some(&before), Some(&target), Some(&first))],
+                        });
+                    }
                 }
 
                 done

@@ -1,40 +1,48 @@
 //! What is on the board of a team-managed kanban project and what waits in its backlog. Jira says
-//! so for a board as a whole and for no issue on its own, so, as with the order (order.rs), all of
-//! it is read and compared with what Jira said the last time.
+//! so for a board as a whole and for no issue on its own, so all of it is read. What nobody moved
+//! here since goes where it is there.
 
 use std::collections::HashSet;
 
+use chrono::{Duration, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
-use hub_app::{Actor, ApiResult, App, Tx};
+use hub_app::{Actor, ApiError, ApiResult, App, Tx};
 use hub_core::{BoardMode, Id};
 use rusqlite::Connection;
 use serde_json::json;
 
 use crate::client::Client;
+use crate::import::LABEL;
+use crate::write_back;
 
-const LABEL: &str = "Jira";
+/// For how long Jira's listings may not know of a move it took.
+const LAG_MINUTES: i64 = 2;
 
 /// What a board may show: finished work leaves it after two weeks.
 const SHOWN: &str = "(statusCategory != Done OR resolved >= -15d OR statusCategoryChangedDate >= -15d)";
 
-/// An issue as it is here: whether it is on the board, what Jira last said of that, and whether a
-/// move is still to be sent.
+/// An issue as it is here: whether it is on the board, what Jira last said of that or was told, when
+/// it was told, and whether a move is still to be sent.
 #[derive(PartialEq, Eq, Hash)]
 struct Placed {
     id: Id,
     remote_key: String,
     on_board: bool,
     known: Option<bool>,
+    told: Option<String>,
     sending: bool,
 }
 
-/// Puts the issues where they are in Jira, as far as Jira changed that since the last time. The
-/// first time, the project's board is split here as well.
+/// Puts the issues where they are in Jira. The first time, the project's board is split here as well.
 pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> ApiResult<()> {
-    let (mode, before): (String, HashSet<Placed>) = app.read(|connection| {
-        let mode = connection.query_row("SELECT board_mode FROM project WHERE id = ?1", [project_id], |row| row.get(0))?;
+    let (mode, kept, before): (String, Option<String>, HashSet<Placed>) = app.read(|connection| {
+        let (mode, kept) = connection.query_row(
+            "SELECT p.board_mode, j.remote_board FROM project p JOIN jira_project j ON j.project_id = p.id WHERE p.id = ?1",
+            [project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
 
-        Ok((mode, placed(connection, project_id)?.into_iter().collect()))
+        Ok((mode, kept, placed(connection, project_id)?.into_iter().collect()))
     })?;
 
     if BoardMode::parse(&mode) != Some(BoardMode::Kanban) {
@@ -43,25 +51,41 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
 
     // The type of a team-managed board says nothing; the backlog of any other is a matter of statuses.
     let boards = client.boards(remote_key)?;
-    let [board] = boards.as_slice() else { return Ok(()) };
+    let board = match boards.as_slice() {
+        [] => return Ok(()),
+        [only] => Some(only),
+        // Others may be made from filters; the one that is split already stays so.
+        many => many.iter().find(|board| Some(&board.id) == kept.as_ref()),
+    };
+    let Some(board) = board.filter(|board| board.simple) else {
+        return app.write(Actor::system(LABEL), |tx| join(tx, project_id));
+    };
 
-    if !board.simple {
-        return Ok(());
-    }
+    let is_on = client.board_features(&board.id)?;
 
-    let features = client.board_features(&board.id)?;
-
-    if !features.contains("jsw.agility.backlog") || features.contains("jsw.agility.sprints") {
+    if !is_on("jsw.agility.backlog")? || is_on("jsw.agility.sprints")? {
         return app.write(Actor::system(LABEL), |tx| join(tx, project_id));
     }
 
     // Jira leaves what is in the last column out of the backlog wherever it is: that says nothing.
-    let silent = client.columns(&board.id)?.pop().filter(|statuses| !statuses.is_empty());
-    let told = silent.map(|statuses| format!(" AND status NOT IN ({})", statuses.join(", "))).unwrap_or_default();
-    let listed: HashSet<String> = client.keys(&format!("project = \"{remote_key}\" AND {SHOWN}{told} ORDER BY Rank ASC"))?.into_iter().collect();
-    let waiting: HashSet<String> = client.board_backlog(&board.id, SHOWN)?.into_iter().collect();
+    let silent = client
+        .columns(&board.id)?
+        .into_iter()
+        .rfind(|statuses| !statuses.is_empty())
+        .ok_or_else(|| ApiError::upstream("Jira did not send the columns of the board"))?;
+    let question = format!("project = \"{remote_key}\" AND {SHOWN} AND status NOT IN ({}) ORDER BY Rank ASC", silent.join(", "));
+    let listed: HashSet<String> = client.keys(&question)?.into_iter().collect();
+    let waiting = client.board_backlog(&board.id, SHOWN)?;
+    // What came to the last column, or left it, in between is in one answer and not in the other.
+    let still: HashSet<String> = client.keys(&question)?.into_iter().collect();
+    let settled = (Utc::now() - Duration::minutes(LAG_MINUTES)).to_rfc3339_opts(SecondsFormat::Millis, true);
 
     app.write(Actor::system(LABEL), |tx| {
+        // Switched off while Jira was asked.
+        if !write_back::is_on(tx, project_id)? {
+            return Ok(());
+        }
+
         let first =
             tx.execute("UPDATE jira_project SET remote_board = ?2 WHERE project_id = ?1 AND remote_board IS NULL", (project_id, &board.id))? > 0;
 
@@ -76,17 +100,22 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
         for issue in placed(tx, project_id)? {
             // Moved here while Jira was asked, or not sent yet; nothing said of it, or not in the
             // search's index yet.
-            if issue.sending || !before.contains(&issue) || !listed.contains(&issue.remote_key) {
+            if issue.sending || !before.contains(&issue) || !listed.contains(&issue.remote_key) || !still.contains(&issue.remote_key) {
                 continue;
             }
 
             let there = !waiting.contains(&issue.remote_key);
 
-            if issue.known == Some(there) {
+            if issue.on_board == there && issue.known == Some(there) && issue.told.is_none() {
                 continue;
             }
 
-            tx.execute("UPDATE jira_issue SET on_board = ?2 WHERE issue_id = ?1", (issue.id, there))?;
+            // Moved here and just sent: the listing may not know yet.
+            if issue.on_board != there && issue.told.as_ref().is_some_and(|told| *told > settled) {
+                continue;
+            }
+
+            tx.execute("UPDATE jira_issue SET on_board = ?2, placed_at = NULL WHERE issue_id = ?1", (issue.id, there))?;
             moved |= tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1 AND on_board != ?2", (issue.id, there))? > 0;
         }
 
@@ -96,14 +125,28 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
 
 /// Jira's board is no longer split: neither is the one here.
 fn join(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    if !write_back::is_on(tx, project_id)? {
+        return Ok(());
+    }
+
     if tx.execute("UPDATE jira_project SET remote_board = NULL WHERE project_id = ?1 AND remote_board IS NOT NULL", [project_id])? == 0 {
         return Ok(());
     }
 
-    tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)", [project_id])?;
+    forget(tx, project_id)?;
     tx.execute("UPDATE project SET kanban_backlog = 0 WHERE id = ?1", [project_id])?;
 
     announce(tx, project_id, true, false)
+}
+
+/// Nothing is known any more of where Jira has the issues.
+pub fn forget(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE jira_issue SET on_board = NULL, placed_at = NULL WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)",
+        [project_id],
+    )?;
+
+    Ok(())
 }
 
 fn announce(tx: &Tx, project_id: Id, split: bool, moved: bool) -> ApiResult<()> {
@@ -120,38 +163,97 @@ fn announce(tx: &Tx, project_id: Id, split: bool, moved: bool) -> ApiResult<()> 
     Ok(())
 }
 
-/// The board to move an issue on, and whether the issue is on it here; nothing where Jira's
-/// board is not split, or not known to be.
-pub fn to_send(connection: &Connection, project_id: Id, issue_id: Id) -> ApiResult<Option<(String, bool)>> {
+/// A move to send: on which of Jira's boards, whether the issue is on it here, what is known of it
+/// there, and the mark it is sent for.
+pub struct Move {
+    pub board: String,
+    pub on_board: bool,
+    known: Option<bool>,
+    serial: i64,
+}
+
+impl Move {
+    /// Moved there and back, it is where Jira has it. Told once more, Jira might do more than nothing.
+    pub fn is_needed(&self) -> bool {
+        self.known != Some(self.on_board)
+    }
+}
+
+/// The move of an issue there is to send; none where Jira's board is not split, or not known to be.
+pub fn to_send(connection: &Connection, project_id: Id, issue_id: Id) -> ApiResult<Option<Move>> {
     query_one(
         connection,
-        "SELECT j.remote_board, i.on_board FROM jira_project j JOIN issue i ON i.id = ?2 WHERE j.project_id = ?1 AND j.remote_board IS NOT NULL",
+        "SELECT p.remote_board, i.on_board, j.on_board, d.serial FROM jira_project p
+         JOIN issue i ON i.id = ?2 JOIN jira_issue j ON j.issue_id = i.id JOIN jira_dirty d ON d.issue_id = i.id
+         WHERE p.project_id = ?1 AND p.remote_board IS NOT NULL",
         (project_id, issue_id),
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok(Move { board: row.get(0)?, on_board: row.get(1)?, known: row.get(2)?, serial: row.get(3)? }),
     )
 }
 
-/// Of an issue Jira has said nothing of yet, it is known now that it was on the other side: its
-/// listings may go on saying so for a while.
-pub fn sent(tx: &Tx, issue_id: Id, on_board: bool) -> ApiResult<()> {
-    tx.execute("UPDATE jira_issue SET on_board = ?2 WHERE issue_id = ?1 AND on_board IS NULL", (issue_id, !on_board))?;
+/// Jira has the issue where it was sent. Its listings may go on saying otherwise for a while.
+pub fn sent(tx: &Tx, issue_id: Id, sent: &Move) -> ApiResult<()> {
+    tx.execute("UPDATE jira_issue SET on_board = ?2, placed_at = ?3 WHERE issue_id = ?1", (issue_id, sent.on_board, &tx.now))?;
+
+    done(tx, issue_id, sent)
+}
+
+/// There is nothing left to send of the move, unless the issue was moved again meanwhile.
+pub fn done(tx: &Tx, issue_id: Id, sent: &Move) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE jira_dirty SET placed = 0 WHERE issue_id = ?1 AND (SELECT on_board FROM issue WHERE id = ?1) = ?2",
+        (issue_id, sent.on_board),
+    )?;
 
     Ok(())
 }
 
-/// What Jira would not move goes back to where it is there.
-pub fn take_back(tx: &Tx, project_id: Id, issue_id: Id, on_board: bool) -> ApiResult<()> {
-    let changed = tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1 AND on_board != ?2", (issue_id, !on_board))?;
+/// What Jira would not move goes back to where it is there. What was changed meanwhile may have been
+/// moved again: that is sent first.
+pub fn take_back(tx: &Tx, project_id: Id, issue_id: Id, refused: &Move) -> ApiResult<()> {
+    if tx.execute("UPDATE jira_dirty SET placed = 0 WHERE issue_id = ?1 AND serial = ?2", (issue_id, refused.serial))? == 0 {
+        return Ok(());
+    }
+
+    let there = refused.known.unwrap_or(!refused.on_board);
+    let changed = tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1 AND on_board != ?2", (issue_id, there))?;
 
     announce(tx, project_id, false, changed > 0)
+}
+
+/// Moves an issue that Jira would not move once more.
+pub fn try_again(tx: &Tx, issue_id: Id) -> ApiResult<()> {
+    let moved = tx.execute(
+        "UPDATE issue SET on_board = NOT on_board WHERE id = ?1 AND on_board = (SELECT on_board FROM jira_issue WHERE issue_id = ?1)",
+        [issue_id],
+    )?;
+
+    if moved > 0 {
+        let (project_id, key): (Id, String) =
+            tx.query_row("SELECT project_id, key FROM issue WHERE id = ?1", [issue_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+        write_back::mark_placed(tx, issue_id)?;
+        tx.emit("issue.placed", Some(project_id), None, json!({ "key": key }))?;
+    }
+
+    Ok(())
 }
 
 fn placed(connection: &Connection, project_id: Id) -> ApiResult<Vec<Placed>> {
     query_all(
         connection,
-        "SELECT i.id, j.remote_key, i.on_board, j.on_board, coalesce(d.placed, 0)
+        "SELECT i.id, j.remote_key, i.on_board, j.on_board, j.placed_at, coalesce(d.placed, 0)
          FROM issue i JOIN jira_issue j ON j.issue_id = i.id LEFT JOIN jira_dirty d ON d.issue_id = i.id WHERE i.project_id = ?1",
         [project_id],
-        |row| Ok(Placed { id: row.get(0)?, remote_key: row.get(1)?, on_board: row.get(2)?, known: row.get(3)?, sending: row.get(4)? }),
+        |row| {
+            Ok(Placed {
+                id: row.get(0)?,
+                remote_key: row.get(1)?,
+                on_board: row.get(2)?,
+                known: row.get(3)?,
+                told: row.get(4)?,
+                sending: row.get(5)?,
+            })
+        },
     )
 }

@@ -55,10 +55,12 @@ UPDATE jira_project SET cursor = NULL;
 const ORDER: &str = "ALTER TABLE jira_project ADD COLUMN remote_order TEXT;";
 
 /// The board of Jira's that is split into what is on it and a backlog, what Jira last said of each
-/// issue (nothing yet: NULL), and the issues whose move from one to the other is to be sent.
+/// issue or was last told (nothing yet: NULL) and when it was told, and the issues whose move from
+/// one to the other is to be sent.
 const PLACEMENT: &str = "
 ALTER TABLE jira_project ADD COLUMN remote_board TEXT;
 ALTER TABLE jira_issue ADD COLUMN on_board INTEGER;
+ALTER TABLE jira_issue ADD COLUMN placed_at TEXT;
 ALTER TABLE jira_dirty ADD COLUMN placed INTEGER NOT NULL DEFAULT 0;
 ";
 

@@ -342,6 +342,8 @@ export const exact: Record<string, string> = {
   "Jira refused access; the token's account may not be allowed to see this": 'Jira odmówiła dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
   'Jira has nothing at that address; check the address and the project key': 'Pod tym adresem Jira nic nie ma; sprawdź adres i klucz projektu',
   'the request was not understood': 'żądanie nie zostało zrozumiane',
+  'Jira did not send the whole backlog of the board': 'Jira nie przysłała całego backlogu tablicy',
+  'Jira did not send the columns of the board': 'Jira nie przysłała kolumn tablicy',
   'Jira keeps sending more pages than a listing can have': 'Jira wciąż przysyła kolejne strony, więcej, niż może mieć jedna lista',
   'That import has already finished': 'Ten import już się zakończył',
   'Name the Jira project by its key, e.g. WEB': 'Podaj klucz projektu w Jirze, np. WEB',
@@ -605,6 +607,7 @@ export const patterns: Record<string, string> = {
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',
   'Jira refused the change: {message}': 'Jira odrzuciła zmianę: {message}',
+  'Jira does not say whether a board has {name}': 'Jira nie mówi, czy tablica ma włączoną funkcję {name}',
   'Jira refused the change with status {status}': 'Jira odrzuciła zmianę kodem {status}',
   'Jira has no issue type that stands for “{name}”; choose one Jira has': 'Jira nie ma typu zadania odpowiadającego „{name}”; wybierz taki, który ma',
   '{key} exists only here, and Jira would give its key to another issue; delete it, or create issues in Jira until their keys are past it': '{key} istnieje tylko tutaj, a Jira nadałaby ten klucz innemu zadaniu; usuń je albo twórz zadania w Jirze, aż ich klucze go miną',
