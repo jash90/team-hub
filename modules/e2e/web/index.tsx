@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eBadge } from '@/bindings/E2eBadge.ts';
@@ -23,6 +23,8 @@ import { useProject, useStored } from '@/session.tsx';
 
 import { Actions, Message, failureOfTest, testMenu, type Acting } from './actions.tsx';
 import { JobView, JobsPanel, RunTestsButton, useJobs, useTestSettings } from './jobs.tsx';
+import { FlowParts } from './flow.tsx';
+import { flowsOf, type Flow } from './flows.ts';
 import { groupByModule, splitTitle } from './grouping.ts';
 import { ModuleSection } from './groups.tsx';
 import { polish } from './pl.ts';
@@ -130,11 +132,15 @@ function IssuePanel({ issue }: { issue: Issue; reload: () => void }) {
 }
 
 // ---------- the project page ----------
-function TestRow({ test, data, project, act, reload }: { test: E2eTest; data: E2eProjectTests; project: Project; act: (acting: Acting) => void; reload: () => void }) {
+function TestRow({ flow, data, project, act, reload }: { flow: Flow<E2eTest>; data: E2eProjectTests; project: Project; act: (acting: Acting) => void; reload: () => void }) {
+  const test = flow.test;
+  // A failed setup tells why the test did not pass.
+  const told = flow.setups.find((setup) => setup.status === 'failed') ?? test;
   const [open, setOpen] = useState(false);
-  const failed = test.status === 'failed' || test.status === 'flaky';
-  const failure = failureOfTest(test);
-  const hasMore = Boolean(test.message);
+  const failed = flow.status === 'failed' || flow.status === 'flaky';
+  const failure = failureOfTest(told);
+  const message = told === test ? test.message : told.message && `${splitTitle(told.title).own}: ${told.message}`;
+  const hasMore = Boolean(message);
   // The describe titles head the block the row is in; the row shows the test's own.
   const { own } = splitTitle(test.title);
 
@@ -144,9 +150,9 @@ function TestRow({ test, data, project, act, reload }: { test: E2eTest; data: E2
   }
 
   return (
-    <div className={`e2e-test e2e-is-${test.status ?? 'none'}`}>
+    <div className={`e2e-test e2e-is-${flow.status ?? 'none'}`}>
       <div className="e2e-test-status">
-        <StatusMark status={test.status} />
+        <StatusMark status={flow.status} />
         {test.unstable && test.status !== 'flaky' && <Tag tone="amber" title={t('Passed and failed by turns in its recent runs')}>{t('unstable')}</Tag>}
       </div>
       <div className="e2e-test-main">
@@ -169,11 +175,12 @@ function TestRow({ test, data, project, act, reload }: { test: E2eTest; data: E2
             </span>
           ))}
         </span>
-        {failed && test.message && !open && <span className={`e2e-oneline e2e-is-${test.status ?? 'none'}`}>{test.message.split('\n')[0]}</span>}
-        {open && test.message && <Message text={test.message} status={test.status} />}
+        <FlowParts flow={flow} />
+        {failed && message && !open && <span className={`e2e-oneline e2e-is-${flow.status ?? 'none'}`}>{message.split('\n')[0]}</span>}
+        {open && message && <Message text={message} status={flow.status} />}
       </div>
       <div className="e2e-test-issues">
-        {test.issues.length === 0 ? <Tag tone="amber">{t('no issue')}</Tag> : <IssueChips issues={test.issues} failing={test.status === 'failed'} onRemove={data.canEdit ? (issue) => void unlink(issue) : undefined} />}
+        {test.issues.length === 0 ? <Tag tone="amber">{t('no issue')}</Tag> : <IssueChips issues={test.issues} failing={flow.status === 'failed'} onRemove={data.canEdit ? (issue) => void unlink(issue) : undefined} />}
       </div>
       <div className="e2e-test-history">
         <History points={test.history} projectKey={project.key} />
@@ -185,9 +192,9 @@ function TestRow({ test, data, project, act, reload }: { test: E2eTest; data: E2
               {timeAgo(test.lastAt)}
             </Link>
             <Origin branch={test.branch} commit={null} />
-            {test.status !== 'skipped' && (
+            {flow.status !== 'skipped' && (
               <span>
-                {duration(test.durationMs)}
+                {duration(flow.durationMs)}
                 {test.attempts !== null && test.attempts > 1 ? ` · ${t('{count} attempts', { count: test.attempts })}` : ''}
               </span>
             )}
@@ -203,14 +210,22 @@ function TestRow({ test, data, project, act, reload }: { test: E2eTest; data: E2
 
 type Filter = 'all' | 'failing' | 'flaky' | 'unlinked';
 
-function matches(test: E2eTest, filter: Filter, words: string[]): boolean {
-  const wanted = filter === 'all' || (filter === 'failing' && test.status === 'failed') || (filter === 'flaky' && test.unstable) || (filter === 'unlinked' && test.issues.length === 0);
+/** The project's tests, each with the setups that ran in its last run: a setup is not a test of its own here. */
+function testFlows(tests: E2eTest[]): Flow<E2eTest>[] {
+  return flowsOf(tests, (setup, test) => setup.lastRunId !== null && setup.lastRunId === test.lastRunId);
+}
 
-  if (!wanted) {
+function wanted(flow: Flow<E2eTest>, filter: Filter): boolean {
+  return filter === 'all' || (filter === 'failing' && flow.status === 'failed') || (filter === 'flaky' && (flow.test.unstable || flow.status === 'flaky')) || (filter === 'unlinked' && flow.test.issues.length === 0);
+}
+
+function matches(flow: Flow<E2eTest>, filter: Filter, words: string[]): boolean {
+  if (!wanted(flow, filter)) {
     return false;
   }
 
-  const text = `${test.title} ${test.file} ${test.tags.join(' ')} ${test.issues.map((issue) => issue.key).join(' ')}`.toLowerCase();
+  const test = flow.test;
+  const text = `${test.title} ${test.file} ${test.tags.join(' ')} ${test.issues.map((issue) => issue.key).join(' ')} ${flow.setups.map((setup) => setup.title).join(' ')}`.toLowerCase();
 
   return words.every((word) => text.includes(word));
 }
@@ -219,18 +234,20 @@ function TestList({ data, project, act, reload }: { data: E2eProjectTests; proje
   const [filter, setFilter] = useStored<Filter>(`e2e-filter:${project.key}`, 'all');
   const [search, setSearch] = useState('');
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = data.tests.filter((test) => matches(test, filter, words));
+  const flows = useMemo(() => testFlows(data.tests), [data.tests]);
+  const shown = flows.filter((flow) => matches(flow, filter, words));
   const groups = groupByModule(shown);
+  const count = (id: Filter) => flows.filter((flow) => wanted(flow, id)).length;
 
   return (
     <section className="panel">
       <div className="e2e-toolbar">
         <Tabs
           tabs={[
-            { id: 'all', label: t('All'), count: data.counts.total },
-            { id: 'failing', label: t('Failing'), count: data.counts.failing },
-            { id: 'flaky', label: t('Flaky'), count: data.counts.flaky },
-            { id: 'unlinked', label: t('Without an issue'), count: data.counts.unlinked },
+            { id: 'all', label: t('All'), count: count('all') },
+            { id: 'failing', label: t('Failing'), count: count('failing') },
+            { id: 'flaky', label: t('Flaky'), count: count('flaky') },
+            { id: 'unlinked', label: t('Without an issue'), count: count('unlinked') },
           ]}
           active={filter}
           onChange={(id) => setFilter(id as Filter)}
@@ -253,7 +270,7 @@ function TestList({ data, project, act, reload }: { data: E2eProjectTests; proje
             <span />
           </div>
           {groups.map((group) => (
-            <ModuleSection key={group.key} group={group} row={(test) => <TestRow key={test.id} test={test} data={data} project={project} act={act} reload={reload} />} />
+            <ModuleSection key={group.key} group={group} row={(flow) => <TestRow key={flow.test.id} flow={flow} data={data} project={project} act={act} reload={reload} />} />
           ))}
         </div>
       )}
@@ -330,7 +347,7 @@ function TestsView() {
             />
             <Tabs
               tabs={[
-                { id: 'tests', label: t('Tests'), count: data.counts.total },
+                { id: 'tests', label: t('Tests'), count: testFlows(data.tests).length },
                 { id: 'runs', label: t('Runs'), count: data.runs.length },
               ]}
               active={tab}

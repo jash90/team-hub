@@ -341,4 +341,11 @@ export const polish: Record<string, string> = {
   'Open this test': 'Otwórz ten test',
   'The recording of this test has not arrived': 'Nagranie tego testu nie dotarło',
   'Tests in the order they play': 'Testy w kolejności odtwarzania',
+  'The test': 'Test',
+  'The whole flow of this test': 'Cały przebieg tego testu',
+  'Now: {part}': 'Teraz: {part}',
+  '+ setup': '+ przygotowanie',
+  '{setups} runs by itself before the tests that need it.': 'Przygotowanie ({setups}) uruchomi się samo przed testami, które go potrzebują.',
+  'Stages of the recording': 'Etapy nagrania',
+  'Nothing was recorded for this stage': 'Z tego etapu nie ma nagrania',
 };

@@ -9,8 +9,8 @@ const tests = [
   { id: 2, file: 'tests/clients/list.e2e.ts', line: 30 },
   { id: 3, file: 'tests/clients/edit.e2e.ts', line: 5 },
   { id: 4, file: 'tests/auth/sign-in.e2e.ts', line: 3 },
-  { id: 5, file: 'tests/auth.setup.e2e.ts', line: 4 },
-  { id: 6, file: 'tests/auth.setup.e2e.ts', line: null },
+  { id: 5, file: 'tests/billing.e2e.ts', line: 4 },
+  { id: 6, file: 'tests/billing.e2e.ts', line: null },
 ];
 
 const pick = (...ids: number[]) => filterOf(tests, new Set(ids));
@@ -26,7 +26,16 @@ test('a whole module is its folder', () => {
 
 test('a whole file is the file', () => {
   assert.deepEqual(pick(1, 2), { filter: 'tests/clients/list.e2e.ts', error: null });
-  assert.deepEqual(pick(5, 6), { filter: 'tests/auth.setup.e2e.ts', error: null });
+});
+
+test('a module that is one file right in tests/ is that file, not a folder that is not there', () => {
+  assert.deepEqual(pick(5, 6), { filter: 'tests/billing.e2e.ts', error: null });
+});
+
+test('a whole module with a file right in tests/ is its folder and that file', () => {
+  const mixed = [...tests, { id: 7, file: 'tests/clients.e2e.ts', line: 9 }];
+
+  assert.deepEqual(filterOf(mixed, new Set([1, 2, 3, 7])), { filter: 'tests/clients tests/clients.e2e.ts', error: null });
 });
 
 test('one test is its file and line', () => {
@@ -34,7 +43,7 @@ test('one test is its file and line', () => {
 });
 
 test('a mix keeps each at its shortest, in a steady order', () => {
-  assert.deepEqual(pick(4, 1, 5), { filter: 'tests/auth.setup.e2e.ts:4 tests/auth tests/clients/list.e2e.ts:12', error: null });
+  assert.deepEqual(pick(4, 1, 5), { filter: 'tests/auth tests/billing.e2e.ts:4 tests/clients/list.e2e.ts:12', error: null });
 });
 
 test('two tests on one line are named once', () => {

@@ -4,7 +4,7 @@ import type { E2eTest } from '@/bindings/E2eTest.ts';
 import { Icon } from '@/components/icon.tsx';
 import { t } from '@/i18n/index.ts';
 
-import { groupByModule, splitTitle, type FileGroup, type ModuleGroup } from './grouping.ts';
+import { groupByModule, pathInModule, splitTitle, type FileGroup, type ModuleGroup, type ModuleRef } from './grouping.ts';
 import { pickable } from './selection.ts';
 import { StatusMark, moduleLabel } from './shared.tsx';
 
@@ -49,8 +49,8 @@ function TestLine({ test, picked, onPick, disabled }: Pick & { test: E2eTest }) 
   );
 }
 
-function FileLine({ group, inside, open, onToggle, ...pick }: Pick & { group: FileGroup<E2eTest>; inside: string | null; open: boolean; onToggle: () => void }) {
-  const label = inside && group.file.startsWith(`${inside}/`) ? group.file.slice(inside.length + 1) : group.file;
+function FileLine({ group, module, open, onToggle, ...pick }: Pick & { group: FileGroup<E2eTest>; module: ModuleRef | null; open: boolean; onToggle: () => void }) {
+  const label = pathInModule(group.file, module);
 
   return (
     <li>
@@ -86,15 +86,25 @@ function ModuleLine({ group, opened, onToggle, ...pick }: Pick & { group: Module
         <label>
           <GroupBox ids={group.items.map((test) => test.id)} label={label} {...pick} />
           <strong>{label}</strong>
-          {group.module && <span className="mono muted">{group.module.dir}</span>}
+          {group.files.length === 1 ? <span className="mono muted">{group.files[0].file}</span> : group.module && <span className="mono muted">{group.module.dir}</span>}
           <span className="tab-count">{group.items.length}</span>
         </label>
       </div>
       {open && (
         <ul className="e2e-pick-files">
-          {group.files.map((file) => (
-            <FileLine key={file.file} group={file} inside={group.module?.dir ?? null} open={opened(`file:${file.file}`)} onToggle={() => onToggle(`file:${file.file}`)} {...pick} />
-          ))}
+          {group.files.length === 1 ? (
+            <li>
+              <ul className="e2e-pick-tests">
+                {group.files[0].items.map((test) => (
+                  <li key={test.id}>
+                    <TestLine test={test} {...pick} />
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ) : (
+            group.files.map((file) => <FileLine key={file.file} group={file} module={group.module} open={opened(`file:${file.file}`)} onToggle={() => onToggle(`file:${file.file}`)} {...pick} />)
+          )}
         </ul>
       )}
     </li>

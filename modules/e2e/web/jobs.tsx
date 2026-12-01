@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { api, query } from '@/api.ts';
 import type { E2eJob } from '@/bindings/E2eJob.ts';
@@ -17,6 +17,8 @@ import { Link, navigate } from '@/router.tsx';
 import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { BackIcon } from './icons.tsx';
+import { flowsOf, isSetup } from './flows.ts';
+import { splitTitle } from './grouping.ts';
 import { TestPicker } from './picker.tsx';
 import { FILTER_MAX, filterOf } from './selection.ts';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
@@ -143,7 +145,10 @@ function FilterLine({ typed, picked }: { typed: boolean; picked: ReturnType<type
   );
 }
 
-function RunDialog({ project, settings, tests, onClose }: { project: Project; settings: E2eSettings; tests: E2eTest[]; onClose: () => void }) {
+function RunDialog({ project, settings, tests: known, onClose }: { project: Project; settings: E2eSettings; tests: E2eTest[]; onClose: () => void }) {
+  // Setups are not ticked: the runner runs the ones the ticked tests need.
+  const tests = useMemo(() => flowsOf(known).map((flow) => flow.test), [known]);
+  const setups = known.filter((test) => isSetup(test.file) && !tests.includes(test));
   const { user, userById } = useSession();
   const runners = useTestRunners(project);
   const [ref, setRef] = useState('');
@@ -201,6 +206,9 @@ function RunDialog({ project, settings, tests, onClose }: { project: Project; se
           <strong>{t('Only these tests (optional)')}</strong>
           <span className="muted">{t('Tick modules, files or single tests. Tick none to run the whole suite.')}</span>
           <TestPicker tests={tests} picked={chosenTests} onChange={setChosenTests} disabled={typed} />
+          {setups.length > 0 && (
+            <p className="muted e2e-pick-filter">{t('{setups} runs by itself before the tests that need it.', { setups: setups.map((setup) => splitTitle(setup.title).own).join(', ') })}</p>
+          )}
           {typed && tests.length > 0 && <p className="muted e2e-pick-filter">{t('The typed filter is used instead of the ticked tests.')}</p>}
           <details className="e2e-pick-advanced" open={advancedOpen}>
             <summary>{t('Type a filter (advanced)')}</summary>

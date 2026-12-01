@@ -1,5 +1,5 @@
-// The tests picked in “Run tests”, as the filter `e2e run` takes: a module's folder, a file,
-// or `file:line` for one test (`e2e/docs/reference/cli.mdx`, “e2e run”). The runner splits
+// The tests picked in “Run tests”, as the filter `e2e run` takes: a module's folder (and its
+// file right in `tests/`, which the folder does not hold), a file, or `file:line` for one test (`e2e/docs/reference/cli.mdx`, “e2e run”). The runner splits
 // the filter into words as a shell would (`apps/desktop/core/src/jobs.rs`, `words`), and the
 // server keeps at most `FILTER_MAX` characters of it. Pure, so `node --test` checks it
 // (`modules/e2e/tests/web/selection.test.ts`).
@@ -31,9 +31,11 @@ export function pickable(test: Pickable): boolean {
 }
 
 /**
- * The shortest filter for the picked tests: a module whose tests are all picked is its folder,
- * a file whose tests are all picked is the file, and any other picked test is `file:line`.
- * A picked test without a line is left out; the picker does not offer it on its own.
+ * The shortest filter for the picked tests: a module whose tests are all picked is its folder
+ * plus its file right in `tests/` (the folder alone when that is all it has, the file alone
+ * when the module is only that file), a file whose tests are all picked is the file, and any
+ * other picked test is `file:line`. A picked test without a line is left out; the picker does
+ * not offer it on its own. Setup tests are not passed in: the runner runs those a test needs.
  */
 export function filterOf(tests: Pickable[], picked: ReadonlySet<number>): Picked {
   const chosen = tests.filter((test) => picked.has(test.id));
@@ -59,7 +61,13 @@ export function filterOf(tests: Pickable[], picked: ReadonlySet<number>): Picked
     const tested = [...files.values()].flat();
 
     if (dir !== '' && all(tested)) {
-      words.push(dir);
+      const paths = [...files.keys()];
+
+      if (paths.some((file) => file.startsWith(`${dir}/`))) {
+        words.push(dir);
+      }
+
+      words.push(...paths.filter((file) => !file.startsWith(`${dir}/`)).sort());
       continue;
     }
 
