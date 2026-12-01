@@ -72,7 +72,8 @@ export function BacklogView() {
       return;
     }
 
-    const sprintId = spot.zone === 'backlog' || spot.zone === 'board' ? null : Number(spot.zone);
+    // A kanban board has no sprints to plan: what is moved there keeps the one it may have.
+    const sprintId = current.board ? moved.sprintId : spot.zone === 'backlog' ? null : Number(spot.zone);
     const wasOnBoard = current.board?.some((issue) => issue.key === key);
     const onBoard = current.board ? spot.zone === 'board' : undefined;
     const place = (issues: IssueRow[], here: boolean) => {
@@ -91,7 +92,7 @@ export function BacklogView() {
     backlog.set({
       sprints: current.sprints.map((entry) => ({ ...entry, issues: place(entry.issues, entry.sprint.id === sprintId) })),
       board: current.board && place(current.board, onBoard === true),
-      backlog: place(current.backlog, sprintId === null && onBoard !== true),
+      backlog: place(current.backlog, spot.zone === 'backlog'),
     });
 
     await attempt(() =>
