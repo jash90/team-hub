@@ -7,13 +7,16 @@ import type { E2eSession } from '@/bindings/E2eSession.ts';
 import type { E2eStatus } from '@/bindings/E2eStatus.ts';
 import { t } from '@/i18n/index.ts';
 
-import { isSetup } from './flows.ts';
+import { isSetup, sameTarget } from './flows.ts';
 import { recordingsOf, type Recording } from './player.tsx';
 import { partsToWatch } from './recordings.ts';
 import { BASE, StatusMark, duration } from './shared.tsx';
 
 /** A setup that ran before a test, and the recording of it to watch before the test's. */
 export type SetupPart = { result: E2eRunResult; recordings: Recording[] };
+
+/** None, the same array each time, so what is built from it is not built again on every render. */
+const NONE: SetupPart[] = [];
 
 /**
  * The setups of the run a result is in, each with its recordings, for a result that is not a
@@ -36,7 +39,8 @@ export function useSetups(session: E2eSession | undefined): SetupPart[] | undefi
 
     async function load(): Promise<SetupPart[]> {
       const detail = await api.get<E2eRunDetail>(`${BASE}/runs/${runId}`);
-      const setups = detail.results.filter((result) => result.id !== resultId && isSetup(result.file));
+      const self = detail.results.find((result) => result.id === resultId);
+      const setups = detail.results.filter((result) => result.id !== resultId && isSetup(result.file) && (!self || sameTarget(result, self)));
 
       return Promise.all(
         setups.map(async (result): Promise<SetupPart> => {
@@ -71,7 +75,7 @@ export function useSetups(session: E2eSession | undefined): SetupPart[] | undefi
     return undefined;
   }
 
-  return own ? [] : found?.key === key ? found.parts : undefined;
+  return own ? NONE : found?.key === key ? found.parts : undefined;
 }
 
 /** A stretch of the whole recording: a setup or the test, and which of the parts are its. */

@@ -66,14 +66,24 @@ function flowOf<T extends Flowing>(test: T, setups: T[]): Flow<T> {
 
 /**
  * Tests as flows: each test that is not a setup, with the setups before it (every one, or
- * those `together` says ran with it). When there are only setups (a run of the sign-in alone),
- * each setup is a flow of its own, so nothing that ran is hidden.
+ * those `together` says ran with it). A setup that is before no test (a run of the sign-in
+ * alone, or a sign-in whose tests ran later) is a flow of its own, so nothing that ran is hidden.
  */
 export function flowsOf<T extends Flowing>(items: T[], together: (setup: T, test: T) => boolean = () => true): Flow<T>[] {
   const setups = items.filter((item) => isSetup(item.file));
-  const tests = items.filter((item) => !isSetup(item.file));
+  const flows = items.filter((item) => !isSetup(item.file)).map((test) => flowOf(test, setups.filter((setup) => together(setup, test))));
+  const alone = setups.filter((setup) => !flows.some((flow) => flow.setups.includes(setup)));
 
-  return tests.length === 0 ? setups.map((setup) => flowOf(setup, [])) : tests.map((test) => flowOf(test, setups.filter((setup) => together(setup, test))));
+  return [...flows, ...alone.map((setup) => flowOf(setup, []))];
+}
+
+/**
+ * Whether a setup ran for a test of the same run: a setup of one target prepares that
+ * target's tests (`chromium` for `chromium` and `chromium · agent`); a setup the run
+ * names no target for prepares every test.
+ */
+export function sameTarget(setup: { variant: string }, test: { variant: string }): boolean {
+  return setup.variant === '' || test.variant === setup.variant || test.variant.startsWith(`${setup.variant} · `);
 }
 
 /** The parts of a flow in the order they ran: its setups, then the test. */

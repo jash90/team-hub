@@ -854,6 +854,8 @@ export function SessionView({ id }: { id: number }) {
   const flow = flowsOf([...(setups ?? []).map((setup) => setup.result), result]).find((candidate) => candidate.test.id === result.id);
   const status = flow?.status ?? result.status;
   const failed = status === 'failed' || status === 'flaky';
+  // A failed setup is what a bug about this test is about.
+  const told = flow?.setups.find((setup) => setup.status === 'failed') ?? result;
 
   return (
     <div className="view e2e-view e2e-session">
@@ -883,7 +885,7 @@ export function SessionView({ id }: { id: number }) {
           {result.issues.length > 0 && (
             <span className="e2e-sub">
               <span className="muted">{t('Verifies')}</span>
-              <IssueChips issues={result.issues} failing={result.status === 'failed'} />
+              <IssueChips issues={result.issues} failing={status === 'failed'} />
             </span>
           )}
         </div>
@@ -894,7 +896,7 @@ export function SessionView({ id }: { id: number }) {
             </Link>
           )}
           {data.canEdit && failed && (
-            <Button icon="plus" onClick={() => setActing({ kind: 'bug', failure: failureOfResult(result, run) })}>
+            <Button icon="plus" onClick={() => setActing({ kind: 'bug', failure: failureOfResult(told, run) })}>
               {data.bugTypeId ? t('Create bug') : t('Create issue')}
             </Button>
           )}

@@ -47,7 +47,7 @@ export function FlowParts<T extends Part>({ flow, href }: { flow: Flow<T>; href?
                 ) : (
                   <span title={part.title}>{label}</span>
                 )}
-                {part.durationMs !== null && <span className="muted">{duration(part.durationMs)}</span>}
+                {part.status === 'skipped' ? <span className="muted">{t('skipped')}</span> : part.durationMs !== null && <span className="muted">{duration(part.durationMs)}</span>}
               </span>
             </Fragment>
           );

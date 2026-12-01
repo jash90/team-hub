@@ -16,7 +16,7 @@ import { useRemote } from '@/session.tsx';
 import { failureOfResult, type Acting } from './actions.tsx';
 import { CameraIcon, VideoIcon } from './icons.tsx';
 import { FlowParts } from './flow.tsx';
-import { flowsOf, partsOf, type Flow } from './flows.ts';
+import { flowsOf, partsOf, sameTarget, type Flow } from './flows.ts';
 import { groupByModule, splitTitle } from './grouping.ts';
 import { ModuleSection } from './groups.tsx';
 import { playlistOf } from './recordings.ts';
@@ -126,7 +126,7 @@ export function RunView({ runId, project, data, act }: { runId: number; project:
   const filter: Filter = FILTERS.some(([id]) => id === wanted) ? (wanted as Filter) : 'all';
   const results = detail.data?.results;
   // Each test with the setups before it: a setup is not a point of its own.
-  const flows = useMemo(() => flowsOf(results ?? []), [results]);
+  const flows = useMemo(() => flowsOf(results ?? [], sameTarget), [results]);
   const groups = useMemo(() => {
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
     const shown = flows.filter((flow) => (filter === 'all' || flow.status === filter) && matches(flow, words));

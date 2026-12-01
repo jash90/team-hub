@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { flowStatus, flowsOf, isSetup, partsOf } from '../../web/flows.ts';
+import { flowStatus, flowsOf, isSetup, partsOf, sameTarget } from '../../web/flows.ts';
 
 type Status = 'passed' | 'failed' | 'flaky' | 'skipped' | null;
 type Item = { id: number; file: string; title: string; status: Status; durationMs: number | null; run?: number };
@@ -63,6 +63,26 @@ test('setups can be kept to those that ran with the test', () => {
     flows.map((flow) => flow.setups.length),
     [1, 0],
   );
+});
+
+test('a setup that is before no test is shown on its own, so a failed sign-in is not hidden', () => {
+  const flows = flowsOf([item(1, 'tests/auth.setup.e2e.ts', 'failed', 1000, 9), item(2, 'tests/clients.e2e.ts', 'passed', 1000, 7)], (setup, one) => setup.run === one.run);
+
+  assert.deepEqual(
+    flows.map((flow) => [flow.test.id, flow.setups.length, flow.status]),
+    [
+      [2, 0, 'passed'],
+      [1, 0, 'failed'],
+    ],
+  );
+});
+
+test("a setup of one target prepares that target's tests; one without a target prepares all", () => {
+  assert.equal(sameTarget({ variant: '' }, { variant: 'firefox' }), true);
+  assert.equal(sameTarget({ variant: 'chromium' }, { variant: 'chromium' }), true);
+  assert.equal(sameTarget({ variant: 'chromium' }, { variant: 'chromium · buyer' }), true);
+  assert.equal(sameTarget({ variant: 'chromium' }, { variant: 'firefox' }), false);
+  assert.equal(sameTarget({ variant: 'chromium' }, { variant: 'chromium-mobile' }), false);
 });
 
 test('a failed setup fails the test the runner skipped after it', () => {
