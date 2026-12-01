@@ -652,6 +652,10 @@ impl Upstream {
             let left_out: Vec<&str> = rest.split(')').next().unwrap_or("").split(", ").collect();
 
             found.retain(|issue| !left_out.contains(&self.status_id(&issue.status).as_str()));
+        } else if let Some((_, rest)) = jql.split_once("status IN (") {
+            let only: Vec<&str> = rest.split(')').next().unwrap_or("").split(", ").collect();
+
+            found.retain(|issue| only.contains(&self.status_id(&issue.status).as_str()));
         }
 
         Ok(found)
@@ -1030,7 +1034,14 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                     return Json(odd.clone()).into_response();
                 }
 
-                let all: Vec<Value> = upstream.backlog.iter().map(|key| json!({ "key": key })).collect();
+                // Jira leaves the last column out, even of an issue moved to the backlog.
+                let last = upstream.projects[0].boards[0].columns.iter().rfind(|statuses| !statuses.is_empty()).cloned().unwrap_or_default();
+                let all: Vec<Value> = upstream
+                    .backlog
+                    .iter()
+                    .filter(|key| upstream.issues.iter().find(|issue| issue.key == **key).is_none_or(|issue| !last.contains(&issue.status)))
+                    .map(|key| json!({ "key": key }))
+                    .collect();
                 let start: usize = query.get("startAt").and_then(|value| value.parse().ok()).unwrap_or(0);
                 let mut answer = page(&query, limit, all, "issues");
 

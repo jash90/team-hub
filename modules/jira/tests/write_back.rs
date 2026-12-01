@@ -1914,15 +1914,23 @@ async fn of_the_last_column_jira_says_nothing() {
     let setup = kanban(upstream).await;
     let app = &setup.app;
 
-    // Not on Jira's board, and not in its backlog's answer either.
+    // Jira says nothing of it, and most of that column came across the board: it goes there.
     in_step(&setup).await;
-    assert_eq!(in_backlog(app), ["WEB-2", "WEB-5", "WEB-7"]);
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+    assert_eq!(writes(&setup), Vec::<String>::new());
 
     // One that was on the board stays there.
     setup.fake.with(|upstream| {
         upstream.issue("WEB-8").status = "Rejected".to_string();
         upstream.issue("WEB-8").updated = "2031-01-01T10:00:00.000+0100".to_string();
     });
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+
+    // Put in the backlog here, it stays there: Jira says nothing against it.
+    put(&setup, "WEB-2", false);
+    sent(app).await;
+    later(&setup);
     in_step(&setup).await;
     assert_eq!(in_backlog(app), ["WEB-2", "WEB-5", "WEB-7"]);
 }
@@ -2013,6 +2021,13 @@ async fn an_empty_column_at_the_end_is_not_the_last() {
 
     let setup = kanban(upstream).await;
 
+    in_step(&setup).await;
+    assert_eq!(in_backlog(&setup.app), ["WEB-5", "WEB-7"]);
+
+    // Of that column Jira says nothing, so a move made here stands.
+    put(&setup, "WEB-2", false);
+    sent(&setup.app).await;
+    later(&setup);
     in_step(&setup).await;
     assert_eq!(in_backlog(&setup.app), ["WEB-2", "WEB-5", "WEB-7"]);
 }

@@ -77,8 +77,12 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
     let question = format!("project = \"{remote_key}\" AND {SHOWN} AND status NOT IN ({}) ORDER BY Rank ASC", silent.join(", "));
     let listed: HashSet<String> = client.keys(&question)?.into_iter().collect();
     let waiting = client.board_backlog(&board.id, SHOWN)?;
-    // What came to the last column, or left it, in between is in one answer and not in the other.
-    let still: HashSet<String> = client.keys(&question)?.into_iter().collect();
+    // Jira leaves the last column out of the backlog wherever it is. What came to it while the
+    // backlog was read is in this answer, so its being left out is not taken for a move.
+    let ending: HashSet<String> = client
+        .keys(&format!("project = \"{remote_key}\" AND {SHOWN} AND status IN ({}) ORDER BY Rank ASC", silent.join(", ")))?
+        .into_iter()
+        .collect();
 
     app.write(Actor::system(LABEL), |tx| {
         // Switched off while Jira was asked.
@@ -98,9 +102,23 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
         let mut moved = false;
 
         for issue in placed(tx, project_id)? {
-            // Moved here while Jira was asked, or not sent yet; nothing said of it, or not in the
-            // search's index yet.
-            if issue.sending || !before.contains(&issue) || !listed.contains(&issue.remote_key) || !still.contains(&issue.remote_key) {
+            // Moved here while Jira was asked, or not sent yet.
+            if issue.sending || !before.contains(&issue) {
+                continue;
+            }
+
+            // Of the last column Jira says nothing. Most of it came across the board, so one never placed
+            // goes there; one placed already stays.
+            if ending.contains(&issue.remote_key) {
+                if issue.known.is_none() {
+                    moved |= tx.execute("UPDATE issue SET on_board = 1 WHERE id = ?1 AND on_board = 0", [issue.id])? > 0;
+                }
+
+                continue;
+            }
+
+            // Nothing said of it, or not in the search's index yet.
+            if !listed.contains(&issue.remote_key) {
                 continue;
             }
 
