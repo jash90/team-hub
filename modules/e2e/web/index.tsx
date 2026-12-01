@@ -180,7 +180,7 @@ function TestRow({ flow, data, project, act, reload }: { flow: Flow<E2eTest>; da
         {open && message && <Message text={message} status={flow.status} />}
       </div>
       <div className="e2e-test-issues">
-        {test.issues.length === 0 ? <Tag tone="amber">{t('no issue')}</Tag> : <IssueChips issues={test.issues} failing={test.status === 'failed'} onRemove={data.canEdit ? (issue) => void unlink(issue) : undefined} />}
+        {test.issues.length === 0 ? <Tag tone="amber">{t('no issue')}</Tag> : <IssueChips issues={test.issues} failing={flow.status === 'failed'} onRemove={data.canEdit ? (issue) => void unlink(issue) : undefined} />}
       </div>
       <div className="e2e-test-history">
         <History points={test.history} projectKey={project.key} />
@@ -210,6 +210,11 @@ function TestRow({ flow, data, project, act, reload }: { flow: Flow<E2eTest>; da
 
 type Filter = 'all' | 'failing' | 'flaky' | 'unlinked';
 
+/** The project's tests, each with the setups that ran in its last run: a setup is not a test of its own here. */
+function testFlows(tests: E2eTest[]): Flow<E2eTest>[] {
+  return flowsOf(tests, (setup, test) => setup.lastRunId !== null && setup.lastRunId === test.lastRunId);
+}
+
 function wanted(flow: Flow<E2eTest>, filter: Filter): boolean {
   return filter === 'all' || (filter === 'failing' && flow.status === 'failed') || (filter === 'flaky' && (flow.test.unstable || flow.status === 'flaky')) || (filter === 'unlinked' && flow.test.issues.length === 0);
 }
@@ -229,8 +234,7 @@ function TestList({ data, project, act, reload }: { data: E2eProjectTests; proje
   const [filter, setFilter] = useStored<Filter>(`e2e-filter:${project.key}`, 'all');
   const [search, setSearch] = useState('');
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-  // Each test with the setups that ran in its last run: a setup is not a test of its own here.
-  const flows = useMemo(() => flowsOf(data.tests, (setup, test) => setup.lastRunId !== null && setup.lastRunId === test.lastRunId), [data.tests]);
+  const flows = useMemo(() => testFlows(data.tests), [data.tests]);
   const shown = flows.filter((flow) => matches(flow, filter, words));
   const groups = groupByModule(shown);
   const count = (id: Filter) => flows.filter((flow) => wanted(flow, id)).length;
@@ -343,7 +347,7 @@ function TestsView() {
             />
             <Tabs
               tabs={[
-                { id: 'tests', label: t('Tests'), count: flowsOf(data.tests).length },
+                { id: 'tests', label: t('Tests'), count: testFlows(data.tests).length },
                 { id: 'runs', label: t('Runs'), count: data.runs.length },
               ]}
               active={tab}

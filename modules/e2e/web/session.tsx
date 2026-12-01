@@ -911,10 +911,9 @@ export function SessionView({ id }: { id: number }) {
         />
       )}
 
-      {attempt && setups === undefined ? (
-        <Spinner />
-      ) : attempt ? (
-        <AttemptPanel key={`${id}:${chosen}`} attempt={attempt} active={data.jobActive} before={setups ?? []} test={result} />
+      {attempt ? (
+        // The panel shows at once; when the run turns out to have setups, it starts again with their recordings first.
+        <AttemptPanel key={`${id}:${chosen}:${setups?.length ? 'flow' : ''}`} attempt={attempt} active={data.jobActive} before={setups ?? []} test={result} />
       ) : (
         <Empty icon="info" title={run.format === 'junit' ? t('A JUnit report tells results, not steps') : t('This test never ran an attempt')}>
           {run.format === 'junit' ? t('There is no session to watch for this run. Post the framework’s JSON report, or run the tests as a job, to get the steps, the recording and the screenshots.') : result.message}
