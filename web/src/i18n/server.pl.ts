@@ -90,6 +90,10 @@ export const exact: Record<string, string> = {
   'This instance is already set up': 'Ta instancja jest już skonfigurowana',
   'The example data comes in English (en) or Polish (pl)': 'Przykładowe dane są dostępne po angielsku (en) albo po polsku (pl)',
   'You can only view this project': 'Ten projekt możesz tylko przeglądać',
+  'Only an issue that is no epic and no subtask can be moved between the board and the backlog':
+    'Między tablicą a backlogiem można przenosić tylko zadania, które nie są epikami ani podzadaniami',
+  'The board shows no status like the one this issue is in': 'Tablica nie pokazuje żadnego statusu podobnego do statusu tego zadania',
+  'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
   'Only an administrator can do that': 'To może zrobić tylko administrator',
   'Only an administrator can change roles': 'Role może zmieniać tylko administrator',
@@ -338,6 +342,9 @@ export const exact: Record<string, string> = {
   "Jira refused access; the token's account may not be allowed to see this": 'Jira odmówiła dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
   'Jira has nothing at that address; check the address and the project key': 'Pod tym adresem Jira nic nie ma; sprawdź adres i klucz projektu',
   'the request was not understood': 'żądanie nie zostało zrozumiane',
+  'Jira did not send the whole backlog of the board': 'Jira nie przysłała całego backlogu tablicy',
+  'Jira did not send the columns of the board': 'Jira nie przysłała kolumn tablicy',
+  'Jira lists no board for the project': 'Jira nie pokazuje żadnej tablicy tego projektu',
   'Jira keeps sending more pages than a listing can have': 'Jira wciąż przysyła kolejne strony, więcej, niż może mieć jedna lista',
   'That import has already finished': 'Ten import już się zakończył',
   'Name the Jira project by its key, e.g. WEB': 'Podaj klucz projektu w Jirze, np. WEB',
@@ -601,6 +608,7 @@ export const patterns: Record<string, string> = {
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',
   'Jira refused the change: {message}': 'Jira odrzuciła zmianę: {message}',
+  'Jira does not say whether a board has {name}': 'Jira nie mówi, czy tablica ma włączoną funkcję {name}',
   'Jira refused the change with status {status}': 'Jira odrzuciła zmianę kodem {status}',
   'Jira has no issue type that stands for “{name}”; choose one Jira has': 'Jira nie ma typu zadania odpowiadającego „{name}”; wybierz taki, który ma',
   '{key} exists only here, and Jira would give its key to another issue; delete it, or create issues in Jira until their keys are past it': '{key} istnieje tylko tutaj, a Jira nadałaby ten klucz innemu zadaniu; usuń je albo twórz zadania w Jirze, aż ich klucze go miną',

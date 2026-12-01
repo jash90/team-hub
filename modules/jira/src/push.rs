@@ -15,6 +15,7 @@ use crate::import::{self, body_digest, complete, link_kind, read, stored, Import
 use crate::jobs::NO_JOB;
 use crate::mapping::{self, clean_name, fold, Structure};
 use crate::order;
+use crate::placement;
 use crate::remote::{file_fingerprint, fingerprint, work_fingerprint, Body, Fields, RemoteIssue};
 use crate::roundtrip::{survives_markdown, written_over};
 use crate::structure::{self, about_this, Kind};
@@ -753,16 +754,47 @@ impl Session {
         }
     }
 
+    /// Moves the issue onto Jira's board, or to its backlog. Answers whether Jira did something.
+    fn send_place(&self, app: &App, issue_id: Id, key: &str) -> ApiResult<bool> {
+        let Some(request) = app.read(|connection| placement::to_send(connection, self.project_id, issue_id))? else { return Ok(false) };
+
+        if !request.is_needed() {
+            app.write(Actor::system(LABEL), |tx| {
+                placement::done(tx, issue_id, &request)?;
+                clear_problem(tx, self.project_id, Some(issue_id), "board")
+            })?;
+
+            return Ok(false);
+        }
+
+        // Jira has just answered for the issue: whatever stands in the way is about the move, and
+        // holds up nothing else. Made all the same, the next read of the board shows it.
+        let outcome = self.client.place(&request.board, key, request.on_board);
+
+        app.write(Actor::system(LABEL), |tx| match &outcome {
+            Ok(()) => {
+                placement::sent(tx, issue_id, &request)?;
+                clear_problem(tx, self.project_id, Some(issue_id), "board")
+            }
+            Err(error) => {
+                placement::take_back(tx, self.project_id, issue_id, &request, error)?;
+                note_problem(tx, self.project_id, Some(issue_id), "board", &error.message)
+            }
+        })?;
+
+        Ok(outcome.is_ok())
+    }
+
     /// Brings one issue of both sides together: what Jira changed comes here, what changed here
     /// goes there.
-    pub fn sync(&mut self, app: &App, issue_id: Id, rank: bool) -> ApiResult<()> {
+    pub fn sync(&mut self, app: &App, issue_id: Id, rank: bool, placed: bool) -> ApiResult<()> {
         let Some(key): Option<String> = app.read(|connection| remote_key(connection, issue_id))? else { return Ok(()) };
 
-        if !rank && !app.read(|connection| has_something(connection, issue_id))? {
+        if !rank && !placed && !app.read(|connection| has_something(connection, issue_id))? {
             return Ok(());
         }
 
-        let Some((raw, before)) = self.fetch(&key)? else {
+        let Some((raw, mut before)) = self.fetch(&key)? else {
             return app.write(Actor::system(LABEL), |tx| {
                 note_problem(
                     tx,
@@ -791,9 +823,21 @@ impl Session {
 
         app.write(Actor::system(LABEL), |tx| drop_stale_problems(tx, issue_id))?;
 
-        let agreed = self.send_fields(app, &outgoing, &fields, &raw, &before)?;
-        let mut sent = !agreed.is_empty();
+        // Put on a board, the issue may start over in its first column: before the status it is to
+        // have is sent, and as a change of Jira's, not one from here.
+        let mut sent = placed && self.send_place(app, issue_id, &key)?;
 
+        if sent {
+            if let Some((_, moved)) = self.fetch(&key)? {
+                let known: HashSet<i64> = before.history.iter().map(|entry| entry.id).collect();
+
+                before.history.extend(moved.history.into_iter().filter(|entry| !known.contains(&entry.id) && self.is_mine(entry.author.as_ref())));
+            }
+        }
+
+        let agreed = self.send_fields(app, &outgoing, &fields, &raw, &before)?;
+
+        sent |= !agreed.is_empty();
         sent |= self.send_comments(app, &outgoing, &before)?;
         sent |= self.send_worklogs(app, &outgoing)?;
         sent |= self.send_attachments(app, &outgoing)?;
@@ -812,19 +856,23 @@ impl Session {
         self.settle(app, issue_id, &before, &after, agreed)
     }
 
+    /// Whether the account that writes to Jira did it.
+    fn is_mine(&self, author: Option<&crate::remote::RemoteUser>) -> bool {
+        author.map(|author| &author.account) == self.client.account.as_ref()
+    }
+
     /// Writes down what became of what was sent. What somebody else changed in Jira at the same
     /// time is neither taken for ours nor lost.
     fn settle(&mut self, app: &App, issue_id: Id, before: &RemoteIssue, after: &RemoteIssue, mut agreed: HashMap<String, Value>) -> ApiResult<()> {
         let seen: HashSet<i64> = before.history.iter().map(|entry| entry.id).collect();
         let fresh: Vec<_> = after.history.iter().filter(|entry| !seen.contains(&entry.id)).collect();
-        let is_own = |author: Option<&crate::remote::RemoteUser>| author.map(|author| &author.account) == self.client.account.as_ref();
-        let own: Vec<i64> = fresh.iter().filter(|entry| is_own(entry.author.as_ref())).map(|entry| entry.id).collect();
+        let own: Vec<i64> = fresh.iter().filter(|entry| self.is_mine(entry.author.as_ref())).map(|entry| entry.id).collect();
         // Who changed each field last, and whether somebody else did at all.
         let mut changes: HashMap<&'static str, Vec<(i64, bool)>> = HashMap::new();
 
         for entry in &fresh {
             for field in entry.items.iter().filter_map(|change| field_of(&change.field, &self.fields)) {
-                changes.entry(field).or_default().push((entry.id, is_own(entry.author.as_ref())));
+                changes.entry(field).or_default().push((entry.id, self.is_mine(entry.author.as_ref())));
             }
         }
 
@@ -1072,7 +1120,7 @@ fn drop_stale_problems(connection: &Connection, issue_id: Id) -> ApiResult<()> {
 
     for subject in refused(connection, issue_id)? {
         // These are not about one thing to send.
-        if !left.contains(&subject) && !["issue", "overwritten", "rank"].contains(&subject.as_str()) {
+        if !left.contains(&subject) && !["issue", "overwritten", "rank", "board"].contains(&subject.as_str()) {
             connection.execute("DELETE FROM jira_problem WHERE issue_id = ?1 AND subject = ?2", (issue_id, &subject))?;
         }
     }
@@ -1137,17 +1185,17 @@ fn send_all(app: &App, project_id: Id, remote_key: &str, session: &mut Option<Se
     app.db.write(|tx| sweep(tx, project_id))?;
 
     let (waiting, structural) = app.read(|connection| {
-        let waiting: Vec<(Id, i64, bool)> = query_all(
+        let waiting: Vec<(Id, i64, bool, bool)> = query_all(
             connection,
-            "SELECT d.issue_id, d.serial, d.rank FROM jira_dirty d JOIN issue i ON i.id = d.issue_id WHERE i.project_id = ?1 ORDER BY d.tried_at, d.since, d.issue_id",
+            "SELECT d.issue_id, d.serial, d.rank, d.placed FROM jira_dirty d JOIN issue i ON i.id = d.issue_id WHERE i.project_id = ?1 ORDER BY d.tried_at, d.since, d.issue_id",
             [project_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
         let mut sending = Vec::new();
 
-        for (id, serial, rank) in waiting {
-            if rank || has_something(connection, id)? {
-                sending.push((id, serial, rank));
+        for (id, serial, rank, placed) in waiting {
+            if rank || placed || has_something(connection, id)? {
+                sending.push((id, serial, rank, placed));
             }
         }
 
@@ -1164,8 +1212,8 @@ fn send_all(app: &App, project_id: Id, remote_key: &str, session: &mut Option<Se
         )?;
 
         for (id, _) in marked {
-            if !waiting.iter().any(|(sending, _, _)| *sending == id) && !has_something(tx, id)? {
-                tx.execute("DELETE FROM jira_dirty WHERE issue_id = ?1 AND rank = 0", [id])?;
+            if !waiting.iter().any(|(sending, ..)| *sending == id) && !has_something(tx, id)? {
+                tx.execute("DELETE FROM jira_dirty WHERE issue_id = ?1 AND rank = 0 AND placed = 0", [id])?;
                 drop_stale_problems(tx, id)?;
             }
         }
@@ -1195,13 +1243,13 @@ fn send_all(app: &App, project_id: Id, remote_key: &str, session: &mut Option<Se
     outcome
 }
 
-fn send(app: &App, session: &mut Session, waiting: &[(Id, i64, bool)], structural: bool) -> ApiResult<()> {
+fn send(app: &App, session: &mut Session, waiting: &[(Id, i64, bool, bool)], structural: bool) -> ApiResult<()> {
     if structural {
         structure::push(app, &session.client, session.project_id, &mut session.structure)?;
     }
 
-    for (issue_id, serial, rank) in waiting {
-        match session.sync(app, *issue_id, *rank) {
+    for (issue_id, serial, rank, placed) in waiting {
+        match session.sync(app, *issue_id, *rank, *placed) {
             Ok(()) => {
                 app.db.write(|tx| {
                     tx.execute("DELETE FROM jira_dirty WHERE issue_id = ?1 AND serial = ?2", (issue_id, serial))?;
@@ -1246,9 +1294,21 @@ pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
 
     // A Jira without ranks has no order to bring.
     match order::pull(app, &client, project_id, remote_key) {
-        Err(error) if about_this(error.code) => Ok(()),
-        outcome => outcome,
+        Err(error) if about_this(error.code) => {}
+        outcome => outcome?,
     }
+
+    // Whatever Jira makes of that question, everything else is in step.
+    let outcome = placement::pull(app, &client, project_id, remote_key);
+
+    if let Err(error) = &outcome {
+        tracing::warn!("the board and the backlog of {remote_key} could not be read from Jira: {}", error.message);
+    }
+
+    app.write(Actor::system(LABEL), |tx| match &outcome {
+        Ok(()) => clear_problem(tx, project_id, None, "board"),
+        Err(error) => note_problem(tx, project_id, None, "board", &error.message),
+    })
 }
 
 /// One round for every project whose changes go to Jira: what changed here goes there and, with

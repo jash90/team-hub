@@ -17,7 +17,7 @@ use crate::services::{sprints, versions};
 
 fn map_summary(row: &rusqlite::Row) -> rusqlite::Result<ProjectSummary> {
     let mode: String = row.get(5)?;
-    let disabled: Option<String> = row.get(10)?;
+    let disabled: Option<String> = row.get(11)?;
 
     Ok(ProjectSummary {
         id: row.get(0)?,
@@ -26,16 +26,17 @@ fn map_summary(row: &rusqlite::Row) -> rusqlite::Result<ProjectSummary> {
         description: row.get(3)?,
         lead_id: row.get(4)?,
         board_mode: BoardMode::parse(&mode).unwrap_or(BoardMode::Scrum),
-        is_private: row.get(6)?,
-        archived: row.get(7)?,
+        kanban_backlog: row.get(6)?,
+        is_private: row.get(7)?,
+        archived: row.get(8)?,
         role: None,
-        issue_count: row.get(8)?,
-        open_count: row.get(9)?,
+        issue_count: row.get(9)?,
+        open_count: row.get(10)?,
         disabled_modules: disabled.map(|ids| ids.split(',').map(String::from).collect()).unwrap_or_default(),
     })
 }
 
-const SUMMARY_SELECT: &str = "SELECT p.id, p.key, p.name, p.description, p.lead_id, p.board_mode, p.is_private, p.archived,
+const SUMMARY_SELECT: &str = "SELECT p.id, p.key, p.name, p.description, p.lead_id, p.board_mode, p.kanban_backlog, p.is_private, p.archived,
         (SELECT count(*) FROM issue WHERE project_id = p.id),
         (SELECT count(*) FROM issue i JOIN status s ON s.id = i.status_id WHERE i.project_id = p.id AND s.category != 'done'),
         (SELECT group_concat(module_id) FROM (SELECT module_id FROM project_module_off WHERE project_id = p.id ORDER BY module_id))
@@ -262,6 +263,7 @@ pub struct ProjectPatch {
     pub description: Option<String>,
     pub lead_id: Option<Id>,
     pub board_mode: Option<BoardMode>,
+    pub kanban_backlog: Option<bool>,
     pub is_private: Option<bool>,
     pub archived: Option<bool>,
     pub strict_workflow: Option<bool>,
@@ -288,6 +290,28 @@ pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> 
 
     if let Some(mode) = patch.board_mode {
         tx.execute("UPDATE project SET board_mode = ?1 WHERE id = ?2", (mode.as_str(), access.id))?;
+    }
+
+    if let Some(backlog) = patch.kanban_backlog {
+        let switched = tx.execute("UPDATE project SET kanban_backlog = ?1 WHERE id = ?2 AND kanban_backlog != ?1", (backlog, access.id))? > 0;
+
+        // Nobody has put anything on the board yet: it starts with what was begun, in a part of it at least.
+        if switched && backlog {
+            tx.execute(
+                "UPDATE issue SET on_board = 1
+                 WHERE project_id = ?1 AND type_id IN (SELECT id FROM issue_type WHERE level = 'standard')
+                   AND NOT EXISTS (SELECT 1 FROM issue i JOIN issue_type t ON t.id = i.type_id
+                       WHERE i.project_id = ?1 AND i.on_board = 1 AND t.level = 'standard')
+                   AND EXISTS (SELECT 1 FROM issue part JOIN status s ON s.id = part.status_id
+                       WHERE (part.id = issue.id OR part.parent_id = issue.id) AND s.category != 'todo')",
+                [access.id],
+            )?;
+        }
+
+        // For the pages that show the board and the backlog.
+        if switched {
+            tx.emit("issue.placed", Some(access.id), None, json!({ "key": access.key }))?;
+        }
     }
 
     if let Some(is_private) = patch.is_private {

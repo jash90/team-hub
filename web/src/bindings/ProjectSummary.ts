@@ -2,7 +2,11 @@
 import type { BoardMode } from "./BoardMode";
 import type { ProjectRole } from "./ProjectRole";
 
-export type ProjectSummary = { id: number, key: string, name: string, description: string, leadId: number | null, boardMode: BoardMode, isPrivate: boolean, archived: boolean, 
+export type ProjectSummary = { id: number, key: string, name: string, description: string, leadId: number | null, boardMode: BoardMode, 
+/**
+ * In kanban mode: the board shows only what was put on it, the rest waits in the backlog.
+ */
+kanbanBacklog: boolean, isPrivate: boolean, archived: boolean, 
 /**
  * The caller's role in this project; none when they can only see it.
  */

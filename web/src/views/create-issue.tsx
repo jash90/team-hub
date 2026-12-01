@@ -6,7 +6,7 @@ import type { Project } from '../bindings/Project.ts';
 import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { MarkdownEditor } from '../components/markdown.tsx';
 import { NoProjects } from '../components/no-projects.tsx';
-import { Button, Dialog, Field, Picker, Spinner, toast, useBusy } from '../components/ui.tsx';
+import { Button, Dialog, Field, Picker, Spinner, attempt, toast, useBusy } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { t } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
@@ -25,7 +25,7 @@ type Draft = {
 
 const EMPTY: Draft = { summary: '', description: '', typeId: null, priority: 3, assigneeId: null, sprintId: null, parentKey: null, points: '', labels: '' };
 
-export type CreateDefaults = Partial<Pick<Draft, 'sprintId' | 'parentKey' | 'typeId'>> & { statusId?: number };
+export type CreateDefaults = Partial<Pick<Draft, 'sprintId' | 'parentKey' | 'typeId'>> & { statusId?: number; onBoard?: boolean };
 
 export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKey: string | null; onClose: () => void; defaults?: CreateDefaults }) {
   const { boot } = useSession();
@@ -78,6 +78,11 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
         points: draft.points.trim() ? Number(draft.points.replace(',', '.')) : null,
         labels: draft.labels.split(/[\s,]+/).filter(Boolean),
       });
+
+      // It is created, whatever becomes of this: sent once more, the form would create another.
+      if (defaults?.onBoard && loaded?.boardMode === 'kanban' && loaded.kanbanBacklog && type?.level === 'standard') {
+        await attempt(() => api.post(`/api/issues/${created.key}/move`, { onBoard: true }));
+      }
 
       toast(t('{key} created', { key: created.key }));
 

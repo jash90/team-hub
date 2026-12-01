@@ -11,6 +11,7 @@ mod jobs;
 mod mapping;
 mod md;
 mod order;
+mod placement;
 pub mod push;
 mod remote;
 pub mod roundtrip;
@@ -52,6 +53,17 @@ UPDATE jira_project SET cursor = NULL;
 
 /// The order Jira last had a project's open issues in: their keys.
 const ORDER: &str = "ALTER TABLE jira_project ADD COLUMN remote_order TEXT;";
+
+/// The board of Jira's that is split into what is on it and a backlog, what Jira last said of each
+/// issue or was last told (nothing yet: NULL) and when it was told, where it would not move the issue,
+/// and the issues whose move from one to the other is to be sent.
+const PLACEMENT: &str = "
+ALTER TABLE jira_project ADD COLUMN remote_board TEXT;
+ALTER TABLE jira_issue ADD COLUMN on_board INTEGER;
+ALTER TABLE jira_issue ADD COLUMN placed_at TEXT;
+ALTER TABLE jira_issue ADD COLUMN refused INTEGER;
+ALTER TABLE jira_dirty ADD COLUMN placed INTEGER NOT NULL DEFAULT 0;
+";
 
 const WRITE_BACK: &str = r#"
 -- Whether changes made here go to Jira, who said so, and what stands in the way of it now.
@@ -355,6 +367,7 @@ CREATE TABLE jira_pushed_change (
     WRITE_BACK,
     MEND_IMPORTS,
     ORDER,
+    PLACEMENT,
 ];
 
 impl Module for JiraModule {

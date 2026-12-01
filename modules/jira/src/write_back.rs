@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::import::{body_digest, LABEL};
+use crate::placement;
 use crate::push;
 use crate::synced::{snapshot, Synced};
 
@@ -75,6 +76,14 @@ pub fn mark(connection: &Connection, issue_id: Id, rank: bool) -> ApiResult<()> 
          ON CONFLICT (issue_id) DO UPDATE SET serial = serial + 1, rank = max(rank, ?3), tried_at = NULL",
         (issue_id, hub_app::db::now_iso(), rank),
     )?;
+
+    Ok(())
+}
+
+/// Notes that an issue was moved between the board and the backlog.
+pub fn mark_placed(connection: &Connection, issue_id: Id) -> ApiResult<()> {
+    mark(connection, issue_id, false)?;
+    connection.execute("UPDATE jira_dirty SET placed = 1 WHERE issue_id = ?1", [issue_id])?;
 
     Ok(())
 }
@@ -209,6 +218,7 @@ pub fn heard(app: &App, event: &Event) -> ApiResult<()> {
 
     app.db.write(|tx| {
         match event.issue_id {
+            Some(issue_id) if event.kind == "issue.placed" => mark_placed(tx, issue_id)?,
             Some(issue_id) => mark(tx, issue_id, event.kind == "issue.ranked")?,
             // Something about the project itself: what was refused of it may go now.
             None => {
@@ -311,6 +321,8 @@ pub fn switch_on(tx: &Tx, project_id: Id, user: &AuthUser) -> ApiResult<()> {
 
 pub fn switch_off(tx: &Tx, project_id: Id) -> ApiResult<()> {
     tx.execute("UPDATE jira_project SET write_back = 0, write_back_error = NULL WHERE project_id = ?1", [project_id])?;
+    // Moves made meanwhile are not sent later: what Jira says then counts.
+    placement::forget(tx, project_id)?;
 
     for table in ["jira_dirty", "jira_conflict", "jira_problem"] {
         tx.execute(&format!("DELETE FROM {table} WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)"), [project_id])?;
@@ -382,6 +394,7 @@ pub fn try_again(tx: &Tx, problem_id: Id) -> ApiResult<()> {
     tx.execute("DELETE FROM jira_problem WHERE id = ?1", [problem_id])?;
 
     match issue_id {
+        Some(issue_id) if subject == "board" => placement::try_again(tx, issue_id),
         Some(issue_id) => mark(tx, issue_id, subject == "rank"),
         None => Ok(()),
     }

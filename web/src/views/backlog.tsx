@@ -18,7 +18,7 @@ function points(issues: IssueRow[]): number {
   return issues.reduce((sum, issue) => sum + (issue.points ?? 0), 0);
 }
 
-function QuickAdd({ project, sprintId, onDone }: { project: Project; sprintId: number | null; onDone: () => void }) {
+function QuickAdd({ project, sprintId, onBoard, onDone }: { project: Project; sprintId: number | null; onBoard?: boolean; onDone: () => void }) {
   const [summary, setSummary] = useState('');
   const [busy, run] = useBusy();
 
@@ -30,7 +30,13 @@ function QuickAdd({ project, sprintId, onDone }: { project: Project; sprintId: n
     }
 
     void run(async () => {
-      await api.post('/api/issues', { projectKey: project.key, summary, sprintId });
+      const created = await api.post<IssueRow>('/api/issues', { projectKey: project.key, summary, sprintId });
+
+      // It is created, whatever becomes of this: entered once more, it would be there twice.
+      if (onBoard) {
+        await attempt(() => api.post(`/api/issues/${created.key}/move`, { onBoard }));
+      }
+
       setSummary('');
       onDone();
     });
@@ -56,7 +62,7 @@ export function BacklogView() {
   const [folded, setFolded] = useStored<number[]>(`backlog-folded:${project.key}`, []);
   const [dialog, setDialog] = useState<{ kind: 'start' | 'edit' | 'complete' | 'delete'; sprint: Sprint } | null>(null);
   const drag = useIssueDrag((key, spot) => void move(key, spot));
-  const all = useMemo(() => [...(backlog.data?.sprints.flatMap((entry) => entry.issues) ?? []), ...(backlog.data?.backlog ?? [])], [backlog.data]);
+  const all = useMemo(() => [...(backlog.data?.sprints.flatMap((entry) => entry.issues) ?? []), ...(backlog.data?.board ?? []), ...(backlog.data?.backlog ?? [])], [backlog.data]);
 
   async function move(key: string, spot: DropSpot): Promise<void> {
     const current = backlog.data;
@@ -66,7 +72,10 @@ export function BacklogView() {
       return;
     }
 
-    const sprintId = spot.zone === 'backlog' ? null : Number(spot.zone);
+    // A kanban board has no sprints to plan: what is moved there keeps the one it may have.
+    const sprintId = current.board ? moved.sprintId : spot.zone === 'backlog' ? null : Number(spot.zone);
+    const wasOnBoard = current.board?.some((issue) => issue.key === key);
+    const onBoard = current.board ? spot.zone === 'board' : undefined;
     const place = (issues: IssueRow[], here: boolean) => {
       const without = issues.filter((issue) => issue.key !== key);
 
@@ -82,10 +91,18 @@ export function BacklogView() {
 
     backlog.set({
       sprints: current.sprints.map((entry) => ({ ...entry, issues: place(entry.issues, entry.sprint.id === sprintId) })),
-      backlog: place(current.backlog, sprintId === null),
+      board: current.board && place(current.board, onBoard === true),
+      backlog: place(current.backlog, spot.zone === 'backlog'),
     });
 
-    await attempt(() => api.post(`/api/issues/${key}/move`, { sprintId: sprintId === moved.sprintId ? undefined : sprintId, afterKey: spot.afterKey, beforeKey: spot.beforeKey }));
+    await attempt(() =>
+      api.post(`/api/issues/${key}/move`, {
+        sprintId: sprintId === moved.sprintId ? undefined : sprintId,
+        onBoard: onBoard === wasOnBoard ? undefined : onBoard,
+        afterKey: spot.afterKey,
+        beforeKey: spot.beforeKey,
+      }),
+    );
     await backlog.reload();
   }
 
@@ -99,6 +116,8 @@ export function BacklogView() {
 
   const data = backlog.data;
   const kanban = project.boardMode === 'kanban';
+  // Finished work is on the board only: moved to the backlog, it would be nowhere.
+  const movable = (issue: IssueRow) => editable && (!data.board || doneCount(project, [issue]) === 0);
   const activeExists = data.sprints.some((entry) => entry.sprint.state === 'active');
 
   function rows(zone: string, issues: IssueRow[]) {
@@ -109,8 +128,13 @@ export function BacklogView() {
         {visible.map((issue) => (
           <Fragment key={issue.key}>
             {drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
-            <div className={drag.dragging === issue.key ? 'backlog-row card-dragging' : 'backlog-row'} {...drag.item(issue.key, editable)}>
+            <div className={drag.dragging === issue.key ? 'backlog-row card-dragging' : 'backlog-row'} {...drag.item(issue.key, movable(issue))}>
               <IssueLine issue={issue} project={project} />
+              {data.board && movable(issue) && (
+                <Button size="sm" onClick={() => void attempt(() => api.post(`/api/issues/${issue.key}/move`, { onBoard: zone !== 'board' })).then(() => backlog.reload())}>
+                  {zone === 'board' ? t('Move to backlog') : t('Move to board')}
+                </Button>
+              )}
             </div>
           </Fragment>
         ))}
@@ -125,7 +149,7 @@ export function BacklogView() {
       <header className="view-head">
         <div>
           <h1>{t('Backlog')}</h1>
-          <p className="muted">{kanban ? t('Issues waiting in statuses that are not on the board. Move one to a board status to start it.') : t('Drag issues to order them and to plan sprints.')}</p>
+          <p className="muted">{data.board ? t('Only what is put on the board shows there; everything else waits here.') : kanban ? t('Issues waiting in statuses that are not on the board. Move one to a board status to start it.') : t('Drag issues to order them and to plan sprints.')}</p>
         </div>
         {!kanban && editable && (
           <Button icon="plus" onClick={() => void attempt(() => api.post(`/api/projects/${project.key}/sprints`, {}), t('Sprint created')).then(() => backlog.reload())}>
@@ -183,6 +207,19 @@ export function BacklogView() {
         );
       })}
 
+      {data.board && (
+        <section className="backlog-section">
+          <header className="backlog-head">
+            <strong>{t('Board')}</strong>
+            <span className="muted">
+              {countOf(data.board.length, 'issue', 'issues')} · {points(data.board)} {t('pts')}
+            </span>
+          </header>
+          {rows('board', data.board)}
+          {editable && <QuickAdd project={project} sprintId={null} onBoard onDone={() => void backlog.reload()} />}
+        </section>
+      )}
+
       <section className="backlog-section">
         <header className="backlog-head">
           <strong>{t('Backlog')}</strong>
@@ -190,7 +227,7 @@ export function BacklogView() {
             {countOf(data.backlog.length, 'issue', 'issues')} · {points(data.backlog)} {t('pts')}
           </span>
         </header>
-        {data.backlog.length === 0 && data.sprints.length === 0 ? <Empty icon="list" title={t('The backlog is empty')} /> : rows('backlog', data.backlog)}
+        {data.backlog.length === 0 && data.sprints.length === 0 && !data.board ? <Empty icon="list" title={t('The backlog is empty')} /> : rows('backlog', data.backlog)}
         {editable && <QuickAdd project={project} sprintId={null} onDone={() => void backlog.reload()} />}
       </section>
 

@@ -1865,7 +1865,20 @@ td > .picker-field {
 }
 
 .backlog-row {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
   cursor: grab;
+}
+
+.backlog-row .issue-line {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+
+.backlog-row > .button {
+  margin-right: 14px;
 }
 
 .backlog-row:hover {
@@ -3146,6 +3159,18 @@ td > .picker-field {
 
   .form-row {
     flex-direction: column;
+  }
+
+  .backlog-row {
+    flex-wrap: wrap;
+  }
+
+  .backlog-row .issue-line {
+    flex-basis: 100%;
+  }
+
+  .backlog-row > .button {
+    margin: 0 14px 8px auto;
   }
 
   .issue-line-meta .label,

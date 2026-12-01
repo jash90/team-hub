@@ -229,6 +229,7 @@ export const polish: Record<string, string> = {
   Component: 'Komponent',
   Link: 'Powiązanie',
   'Order on the board': 'Kolejność na tablicy',
+  'Board or backlog': 'Tablica albo backlog',
   'The issue': 'Zadanie',
   'Changed at the same time': 'Zmienione w tym samym czasie',
 };

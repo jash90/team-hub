@@ -199,6 +199,7 @@ fn project() -> Project {
             description: String::new(),
             lead_id: Some(1),
             board_mode: BoardMode::Scrum,
+            kanban_backlog: false,
             is_private: false,
             archived: false,
             role: Some(hub_core::ProjectRole::Admin),
@@ -464,7 +465,8 @@ async fn start_pairing(State(state): Shared, Json(body): Json<Value>) -> Respons
         approved: None,
         asked: 0,
     };
-    let answer = json!({ "id": format!("pairing-{number}"), "code": pairing.code, "secret": pairing.secret, "expiresAt": "2026-11-13T10:10:00.000Z" });
+    let answer =
+        json!({ "id": format!("pairing-{number}"), "code": pairing.code, "secret": pairing.secret, "expiresAt": "2026-11-13T10:10:00.000Z" });
 
     state.pairings.insert(format!("pairing-{number}"), pairing);
 

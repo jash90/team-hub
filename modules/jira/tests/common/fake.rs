@@ -162,6 +162,9 @@ pub struct FakeIssue {
     pub history: Vec<FakeHistory>,
 }
 
+/// A request, as `METHOD /path`, and what happens while it is being answered.
+pub type Meanwhile = (String, Box<dyn FnOnce(&mut Upstream) + Send>);
+
 pub struct Upstream {
     pub cloud: bool,
     /// The only `Authorization` header the server accepts; anything else gets a 401.
@@ -251,6 +254,26 @@ pub struct Upstream {
     pub default_assignee: Option<String>,
     pub stubborn: Option<(String, String)>,
     pub down_after_lost: bool,
+    /// The features of the boards that are on, as Jira names them.
+    pub features: Vec<String>,
+    /// The issues in the backlog of the boards, finished ones among them.
+    pub backlog: Vec<String>,
+    /// Boards' backlogs fail whoever asks in another language than English, or everybody.
+    pub backlog_english_only: bool,
+    pub backlog_down: bool,
+    /// Moves between a board and its backlog are refused.
+    pub immovable: bool,
+    /// The backlog's listing ends after so many issues, whatever it says there are.
+    pub backlog_cut: Option<usize>,
+    /// What is answered instead of a board's backlog, and whether its features are answered with nothing.
+    pub backlog_odd: Option<Value>,
+    pub features_odd: bool,
+    /// An issue put on a board starts over in its first column.
+    pub starts_over: bool,
+    /// A board somebody made from a filter that finds the project's issues.
+    pub filter_board: bool,
+    /// What happens once while a request is being answered: its method and path, and the work.
+    pub meanwhile: Option<Meanwhile>,
 }
 
 impl Upstream {
@@ -304,6 +327,17 @@ impl Upstream {
             default_assignee: None,
             stubborn: None,
             down_after_lost: false,
+            features: Vec::new(),
+            backlog: Vec::new(),
+            backlog_english_only: false,
+            backlog_down: false,
+            immovable: false,
+            backlog_cut: None,
+            backlog_odd: None,
+            features_odd: false,
+            starts_over: false,
+            filter_board: false,
+            meanwhile: None,
         }
     }
 
@@ -609,8 +643,19 @@ impl Upstream {
         found.sort_by_key(|issue| number(issue));
 
         if jql.contains("ORDER BY Rank") {
-            found.retain(|issue| self.status(&issue.status)["statusCategory"]["key"] != "done");
+            // With a clause for the finished ones, those are found too.
+            found.retain(|issue| jql.contains("resolved >= ") || self.status(&issue.status)["statusCategory"]["key"] != "done");
             found.sort_by_key(|issue| self.order.iter().position(|key| *key == issue.key));
+        }
+
+        if let Some((_, rest)) = jql.split_once("status NOT IN (") {
+            let left_out: Vec<&str> = rest.split(')').next().unwrap_or("").split(", ").collect();
+
+            found.retain(|issue| !left_out.contains(&self.status_id(&issue.status).as_str()));
+        } else if let Some((_, rest)) = jql.split_once("status IN (") {
+            let only: Vec<&str> = rest.split(')').next().unwrap_or("").split(", ").collect();
+
+            found.retain(|issue| only.contains(&self.status_id(&issue.status).as_str()));
         }
 
         Ok(found)
@@ -729,6 +774,13 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
     let mut upstream = state.lock().expect("the fake's state");
     let query = query_of(&uri);
     let path = uri.path().to_string();
+
+    if upstream.meanwhile.as_ref().is_some_and(|(request, _)| *request == format!("{method} {path}")) {
+        if let Some((_, work)) = upstream.meanwhile.take() {
+            work(&mut upstream);
+        }
+    }
+
     let authorization = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
 
     upstream.requests.push(format!("{method} {}", uri.path_and_query().map_or(path.as_str(), |target| target.as_str())));
@@ -922,13 +974,17 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
         ("GET", ["rest", "agile", "1.0", rest @ ..]) if upstream.agile => match rest {
             ["board"] => {
                 let wanted = query.get("projectKeyOrId").cloned().unwrap_or_default();
-                let all = upstream
+                let mut all: Vec<Value> = upstream
                     .projects
                     .iter()
                     .filter(|project| project.key == wanted)
                     .flat_map(|project| &project.boards)
                     .map(|board| json!({ "id": board.id, "name": board.name, "type": if upstream.team_managed { "simple" } else if board.scrum { "scrum" } else { "kanban" } }))
                     .collect();
+
+                if upstream.filter_board {
+                    all.push(json!({ "id": 99, "name": "From a filter", "type": "kanban" }));
+                }
 
                 Json(page(&query, limit, all, "values")).into_response()
             }
@@ -956,6 +1012,49 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                     Some(_) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": ["The board does not support sprints"] }))).into_response(),
                     None => not_found(),
                 }
+            }
+            ["board", _, "features"] => {
+                if upstream.features_odd {
+                    return Json(json!({})).into_response();
+                }
+
+                let features: Vec<Value> = ["jsw.agility.board", "jsw.agility.backlog", "jsw.agility.sprints"]
+                    .iter()
+                    .map(|name| json!({ "feature": name, "state": if upstream.features.iter().any(|on| on == name) { "ENABLED" } else { "DISABLED" } }))
+                    .collect();
+
+                Json(json!({ "features": features })).into_response()
+            }
+            ["board", _, "backlog"] => {
+                if upstream.backlog_down || (upstream.backlog_english_only && headers.get(header::ACCEPT_LANGUAGE).is_none_or(|language| language != "en")) {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "errorMessages": ["No field of that name"] }))).into_response();
+                }
+
+                if let Some(odd) = &upstream.backlog_odd {
+                    return Json(odd.clone()).into_response();
+                }
+
+                // Jira leaves the last column out, even of an issue moved to the backlog.
+                let last = upstream.projects[0].boards[0].columns.iter().rfind(|statuses| !statuses.is_empty()).cloned().unwrap_or_default();
+                let all: Vec<Value> = upstream
+                    .backlog
+                    .iter()
+                    .filter(|key| upstream.issues.iter().find(|issue| issue.key == **key).is_none_or(|issue| !last.contains(&issue.status)))
+                    .map(|key| json!({ "key": key }))
+                    .collect();
+                let start: usize = query.get("startAt").and_then(|value| value.parse().ok()).unwrap_or(0);
+                let mut answer = page(&query, limit, all, "issues");
+
+                // Jira says how many there are, and not which page is the last.
+                if let Some(fields) = answer.as_object_mut() {
+                    fields.remove("isLast");
+                }
+
+                if let (Some(cut), Some(issues)) = (upstream.backlog_cut, answer["issues"].as_array_mut()) {
+                    issues.truncate(cut.saturating_sub(start));
+                }
+
+                Json(answer).into_response()
             }
             ["board", id, "configuration"] => {
                 let id: i64 = id.parse().unwrap_or(0);
@@ -1400,6 +1499,49 @@ impl Upstream {
 
                 issue.sprints.retain(|known| closed.contains(known));
                 issue.updated = at;
+                done
+            }
+            ("POST", ["agile", "1.0", to @ ("board" | "backlog"), _, "issue"]) => {
+                if self.backlog_down {
+                    return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+
+                if self.backlog_english_only && headers.get(header::ACCEPT_LANGUAGE).is_none_or(|language| language != "en") {
+                    return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
+                }
+
+                if self.immovable {
+                    let entry = json!({ "issueKey": said["issues"][0], "status": 403, "errors": ["It cannot be moved."] });
+
+                    return Some((StatusCode::MULTI_STATUS, Json(json!({ "entries": [entry] }))).into_response());
+                }
+
+                let key = text_of(&said["issues"][0])?;
+
+                self.backlog.retain(|known| *known != key);
+
+                if *to == "backlog" {
+                    self.backlog.push(key);
+                } else if self.starts_over {
+                    let first = self.projects[0].boards[0].columns[0][0].clone();
+                    let (id, at) = (self.fresh_id(), self.now());
+                    let target = self.status_id(&first);
+                    let before = self.issue(&key).status.clone();
+                    let source = self.status_id(&before);
+                    let issue = self.issue(&key);
+
+                    if before != first {
+                        issue.status = first.clone();
+                        issue.updated = at.clone();
+                        issue.history.push(FakeHistory {
+                            id,
+                            author: OWN.to_string(),
+                            created: at,
+                            items: vec![change("status", Some(&source), Some(&before), Some(&target), Some(&first))],
+                        });
+                    }
+                }
+
                 done
             }
             ("PUT", ["agile", "1.0", "issue", "rank"]) => {

@@ -2,6 +2,7 @@
 //! agile API for boards and sprints. Everything here blocks on the network: call it from a
 //! plain thread or `spawn_blocking`, never from the worker pool.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -96,6 +97,8 @@ struct Call<'a> {
     body: Payload<'a>,
     /// Asked twice it would be there twice.
     creates: bool,
+    /// In English whatever the language of the account.
+    english: bool,
 }
 
 /// An issue Jira has just created.
@@ -326,6 +329,10 @@ impl Client {
 
             request = request.uri(address).header("Authorization", &self.authorization).header("Accept", "application/json");
 
+            if call.english {
+                request = request.header("Accept-Language", "en").header("X-Force-Accept-Language", "true");
+            }
+
             let sent = match &call.body {
                 Payload::None => request
                     .body(())
@@ -398,13 +405,13 @@ impl Client {
         Err(not_answered(format!("Jira kept answering with status {last_status}; try again later")))
     }
 
-    fn send(&self, path: &str, query: &[(&str, String)], body: Option<&Value>) -> ApiResult<(u16, Value)> {
+    fn send(&self, path: &str, query: &[(&str, String)], body: Option<&Value>, english: bool) -> ApiResult<(u16, Value)> {
         let (method, body) = match body {
             Some(body) => ("POST", Payload::Json(body)),
             None => ("GET", Payload::None),
         };
 
-        self.exchange(&Call { method, path, query, body, creates: false })
+        self.exchange(&Call { method, path, query, body, creates: false, english })
     }
 
     /// What Jira's answer means for the caller, as an error where it is not the answer asked for.
@@ -424,7 +431,11 @@ impl Client {
 
     /// A change to something in Jira. Refused, it says why in Jira's words.
     fn change(&self, method: &'static str, path: &str, body: Payload<'_>, creates: bool) -> ApiResult<Value> {
-        let (status, answer) = self.exchange(&Call { method, path, query: &[], body, creates })?;
+        self.change_in(false, method, path, body, creates)
+    }
+
+    fn change_in(&self, english: bool, method: &'static str, path: &str, body: Payload<'_>, creates: bool) -> ApiResult<Value> {
+        let (status, answer) = self.exchange(&Call { method, path, query: &[], body, creates, english })?;
 
         match status {
             200..=299 => Ok(answer),
@@ -444,7 +455,7 @@ impl Client {
     /// One request, answered with JSON. 429 and 5xx are tried again after a pause (the one
     /// Jira asks for, when it does); a 401 is final.
     fn request(&self, path: &str, query: &[(&str, String)], body: Option<&Value>) -> ApiResult<Value> {
-        let (status, answer) = self.send(path, query, body)?;
+        let (status, answer) = self.send(path, query, body, false)?;
 
         Self::checked(status, answer)
     }
@@ -635,6 +646,57 @@ impl Client {
             .collect())
     }
 
+    /// Whether a feature of a team-managed project's board is switched on. What Jira does not name
+    /// is neither on nor off.
+    pub fn board_features(&self, board_id: &str) -> ApiResult<impl Fn(&str) -> ApiResult<bool>> {
+        let answer = self.get(&format!("/rest/agile/1.0/board/{board_id}/features"), &[])?;
+        let states: HashMap<String, bool> = items(&answer["features"])
+            .iter()
+            .filter_map(|feature| Some((feature["feature"].as_str()?.to_string(), feature["state"] == "ENABLED")))
+            .collect();
+
+        Ok(move |name: &str| states.get(name).copied().ok_or_else(|| ApiError::upstream(format!("Jira does not say whether a board has {name}"))))
+    }
+
+    /// The keys of the issues in a board's backlog, and only those: Jira looks for a field by its
+    /// English name there and fails an account of another language, and what it sends in English
+    /// are other names than everywhere else. What is not in it counts as being on the board, so it
+    /// is all of it or nothing.
+    pub fn board_backlog(&self, board_id: &str, jql: &str) -> ApiResult<HashSet<String>> {
+        let path = format!("/rest/agile/1.0/board/{board_id}/backlog");
+        let unclear = || ApiError::upstream("Jira did not send the whole backlog of the board");
+        let mut keys = HashSet::new();
+        let mut expected = None;
+
+        loop {
+            let query =
+                [("jql", jql.to_string()), ("fields", "key".to_string()), ("startAt", keys.len().to_string()), ("maxResults", PAGE_SIZE.to_string())];
+            let (status, answer) = self.send(&path, &query, None, true)?;
+            let answer = Self::checked(status, answer)?;
+            let total = answer["total"].as_u64().ok_or_else(unclear)? as usize;
+            let before = keys.len();
+
+            for issue in answer["issues"].as_array().ok_or_else(unclear)? {
+                // Listed twice: the pages are not of one listing, and something else was left out.
+                if !keys.insert(issue["key"].as_str().ok_or_else(unclear)?.to_string()) {
+                    return Err(unclear());
+                }
+            }
+
+            if *expected.get_or_insert(total) != total || keys.len() > total {
+                return Err(unclear());
+            }
+
+            if keys.len() == total {
+                return Ok(keys);
+            }
+
+            if keys.len() == before {
+                return Err(unclear());
+            }
+        }
+    }
+
     /// Every field the import reads of an issue.
     fn wanted(fields: &Fields) -> String {
         let mut wanted = "summary,description,issuetype,status,priority,assignee,reporter,labels,components,fixVersions,duedate,timeoriginalestimate,parent,created,updated,resolutiondate,comment,worklog,issuelinks,attachment".to_string();
@@ -681,7 +743,7 @@ impl Client {
     /// not show it to this account. An error with the code `NOT_ANSWERED` is not about the issue.
     pub fn issue(&self, key: &str, fields: &Fields) -> ApiResult<Option<Value>> {
         let query = [("fields", Self::wanted(fields)), ("expand", "changelog".to_string())];
-        let (status, answer) = self.send(&format!("{}/issue/{key}", self.api()), &query, None)?;
+        let (status, answer) = self.send(&format!("{}/issue/{key}", self.api()), &query, None, false)?;
 
         if status == 404 {
             return Ok(None);
@@ -853,17 +915,36 @@ impl Client {
         self.change("POST", "/rest/agile/1.0/backlog/issue", Payload::Json(&body), false).map(|_| ())
     }
 
+    /// Puts an issue of a board's backlog on the board, or the other way around. Asked in English
+    /// for the reason `board_backlog` is.
+    pub fn place(&self, board_id: &str, key: &str, on_board: bool) -> ApiResult<()> {
+        let path = if on_board { format!("/rest/agile/1.0/board/{board_id}/issue") } else { format!("/rest/agile/1.0/backlog/{board_id}/issue") };
+
+        let answer = self.change_in(true, "POST", &path, Payload::Json(&json!({ "issues": [key] })), false)?;
+
+        // Of several issues some may be refused, and that is a success (207) even of a single one.
+        match items(&answer["entries"]).iter().find(|entry| entry["status"].as_u64().is_some_and(|status| status >= 400)) {
+            Some(entry) => {
+                let reasons: Vec<&str> = items(&entry["errors"]).iter().filter_map(Value::as_str).collect();
+
+                Err(ApiError::upstream(format!("Jira refused the change: {}", reasons.join("; "))))
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The keys of a project's open issues, in Jira's order. Cloud only.
     pub fn order(&self, project: &str) -> ApiResult<Vec<String>> {
+        self.keys(&format!("project = \"{project}\" AND statusCategory != Done ORDER BY Rank ASC"))
+    }
+
+    /// The keys of the issues a search finds. Cloud only.
+    pub fn keys(&self, jql: &str) -> ApiResult<Vec<String>> {
         let mut keys = Vec::new();
         let mut token: Option<String> = None;
 
         loop {
-            let mut query = vec![
-                ("jql", format!("project = \"{project}\" AND statusCategory != Done ORDER BY Rank ASC")),
-                ("maxResults", "1000".to_string()),
-                ("fields", "key".to_string()),
-            ];
+            let mut query = vec![("jql", jql.to_string()), ("maxResults", "1000".to_string()), ("fields", "key".to_string())];
 
             query.extend(token.take().map(|token| ("nextPageToken", token)));
 

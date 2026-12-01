@@ -16,29 +16,44 @@ const KANBAN_DONE_DAYS: i64 = 14;
 const NOT_EPIC: &str = "i.type_id IN (SELECT id FROM issue_type WHERE level != 'epic')";
 const PLANNABLE: &str = "i.type_id IN (SELECT id FROM issue_type WHERE level = 'standard')";
 
-fn board_mode(app: &App, project_id: Id) -> ApiResult<BoardMode> {
-    app.read(|connection| {
-        let mode: String = connection.query_row("SELECT board_mode FROM project WHERE id = ?1", [project_id], |row| row.get(0))?;
+/// Put on the board of a kanban project with a backlog. A subtask is where its parent is, and on the
+/// board where no parent of it can be moved.
+const PLACED: &str = "(CASE WHEN i.type_id NOT IN (SELECT id FROM issue_type WHERE level = 'subtask') THEN i.on_board
+    WHEN par.type_id IN (SELECT id FROM issue_type WHERE level = 'standard') THEN par.on_board ELSE 1 END) = 1";
+const IN_COLUMN: &str = "i.status_id IN (SELECT id FROM status WHERE on_board = 1)";
 
-        Ok(BoardMode::parse(&mode).unwrap_or(BoardMode::Scrum))
+/// How a project's board works, and whether a kanban one has a backlog of its own.
+fn board_mode(app: &App, project_id: Id) -> ApiResult<(BoardMode, bool)> {
+    app.read(|connection| {
+        let (mode, backlog): (String, bool) =
+            connection
+                .query_row("SELECT board_mode, kanban_backlog FROM project WHERE id = ?1", [project_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+        Ok((BoardMode::parse(&mode).unwrap_or(BoardMode::Scrum), backlog))
     })
 }
 
+fn kanban_cutoff() -> Value {
+    Value::Text((Utc::now() - Duration::days(KANBAN_DONE_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
 /// The board of a project: the running sprint (or the one asked for) in scrum mode, all
-/// current work in kanban mode.
+/// current work in kanban mode, or what of it was put on the board.
 pub fn board(app: &App, user: &AuthUser, project_key: &str, sprint_id: Option<Id>) -> ApiResult<Board> {
     let access = app.read(|connection| access::project_access(connection, user, project_key))?;
-    let mode = board_mode(app, access.id)?;
+    let (mode, with_backlog) = board_mode(app, access.id)?;
 
     let (statuses, loaded) = rayon::join(
         || app.read(|connection| load_statuses(connection, access.id)),
         || {
             app.read(|connection| {
                 if mode == BoardMode::Kanban {
-                    let cutoff = (Utc::now() - Duration::days(KANBAN_DONE_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
-                    let tail = format!("WHERE i.project_id = ? AND {NOT_EPIC} AND (i.resolved_at IS NULL OR i.resolved_at >= ?) ORDER BY i.rank");
+                    let placed = if with_backlog { PLACED } else { "1" };
+                    let tail = format!(
+                        "WHERE i.project_id = ? AND {NOT_EPIC} AND {placed} AND (i.resolved_at IS NULL OR i.resolved_at >= ?) ORDER BY i.rank"
+                    );
 
-                    return Ok((None, load_rows(app, connection, &tail, vec![Value::Integer(access.id), Value::Text(cutoff)])?));
+                    return Ok((None, load_rows(app, connection, &tail, vec![Value::Integer(access.id), kanban_cutoff()])?));
                 }
 
                 let sprint = match sprint_id {
@@ -70,18 +85,31 @@ pub fn board(app: &App, user: &AuthUser, project_key: &str, sprint_id: Option<Id
     Ok(Board { mode, sprint, columns })
 }
 
-/// What is planned and what is waiting: the open sprints with their issues, and the backlog.
+/// What is planned and what is waiting: the open sprints with their issues, or what was put on
+/// a kanban board, and the backlog.
 pub fn backlog(app: &App, user: &AuthUser, project_key: &str) -> ApiResult<Backlog> {
     let access = app.read(|connection| access::project_access(connection, user, project_key))?;
-    let mode = board_mode(app, access.id)?;
+    let (mode, with_backlog) = board_mode(app, access.id)?;
 
     if mode == BoardMode::Kanban {
+        let waiting = if with_backlog { format!("NOT ({PLACED} AND {IN_COLUMN})") } else { format!("NOT {IN_COLUMN}") };
         let tail = format!(
-            "WHERE i.project_id = ? AND {PLANNABLE} AND i.status_id IN (SELECT id FROM status WHERE on_board = 0 AND category != 'done') ORDER BY i.rank"
+            "WHERE i.project_id = ? AND {PLANNABLE} AND i.status_id IN (SELECT id FROM status WHERE category != 'done') AND {waiting} ORDER BY i.rank"
         );
-        let backlog = app.read(|connection| load_rows(app, connection, &tail, vec![Value::Integer(access.id)]))?;
+        let on_board = format!(
+            "WHERE i.project_id = ? AND {PLANNABLE} AND {PLACED} AND {IN_COLUMN} AND (i.resolved_at IS NULL OR i.resolved_at >= ?) ORDER BY i.rank"
+        );
 
-        return Ok(Backlog { sprints: Vec::new(), backlog });
+        return app.read(|connection| {
+            Ok(Backlog {
+                sprints: Vec::new(),
+                board: match with_backlog {
+                    true => Some(load_rows(app, connection, &on_board, vec![Value::Integer(access.id), kanban_cutoff()])?),
+                    false => None,
+                },
+                backlog: load_rows(app, connection, &tail, vec![Value::Integer(access.id)])?,
+            })
+        });
     }
 
     let mut open: Vec<_> =
@@ -109,5 +137,5 @@ pub fn backlog(app: &App, user: &AuthUser, project_key: &str) -> ApiResult<Backl
         },
     );
 
-    Ok(Backlog { sprints: sprints?, backlog: backlog? })
+    Ok(Backlog { sprints: sprints?, board: None, backlog: backlog? })
 }
