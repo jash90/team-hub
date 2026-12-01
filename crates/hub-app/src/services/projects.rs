@@ -293,19 +293,25 @@ pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> 
     }
 
     if let Some(backlog) = patch.kanban_backlog {
-        // Nobody has put anything on the board yet: it starts with what was begun.
-        if backlog {
-            let placed: i64 = tx.query_row("SELECT count(*) FROM issue WHERE project_id = ?1 AND on_board = 1", [access.id], |row| row.get(0))?;
+        let switched = tx.execute("UPDATE project SET kanban_backlog = ?1 WHERE id = ?2 AND kanban_backlog != ?1", (backlog, access.id))? > 0;
 
-            if placed == 0 {
-                tx.execute(
-                    "UPDATE issue SET on_board = 1 WHERE project_id = ?1 AND status_id IN (SELECT id FROM status WHERE category != 'todo')",
-                    [access.id],
-                )?;
-            }
+        // Nobody has put anything on the board yet: it starts with what was begun, in a part of it at least.
+        if switched && backlog {
+            tx.execute(
+                "UPDATE issue SET on_board = 1
+                 WHERE project_id = ?1 AND type_id IN (SELECT id FROM issue_type WHERE level = 'standard')
+                   AND NOT EXISTS (SELECT 1 FROM issue i JOIN issue_type t ON t.id = i.type_id
+                       WHERE i.project_id = ?1 AND i.on_board = 1 AND t.level = 'standard')
+                   AND EXISTS (SELECT 1 FROM issue part JOIN status s ON s.id = part.status_id
+                       WHERE (part.id = issue.id OR part.parent_id = issue.id) AND s.category != 'todo')",
+                [access.id],
+            )?;
         }
 
-        tx.execute("UPDATE project SET kanban_backlog = ?1 WHERE id = ?2", (backlog, access.id))?;
+        // For the pages that show the board and the backlog.
+        if switched {
+            tx.emit("issue.placed", Some(access.id), None, json!({ "key": access.key }))?;
+        }
     }
 
     if let Some(is_private) = patch.is_private {

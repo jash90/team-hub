@@ -16,9 +16,10 @@ const KANBAN_DONE_DAYS: i64 = 14;
 const NOT_EPIC: &str = "i.type_id IN (SELECT id FROM issue_type WHERE level != 'epic')";
 const PLANNABLE: &str = "i.type_id IN (SELECT id FROM issue_type WHERE level = 'standard')";
 
-/// Put on the board of a kanban project with a backlog. A subtask is where its parent is.
-const PLACED: &str = "(CASE WHEN par.id IS NOT NULL AND i.type_id IN (SELECT id FROM issue_type WHERE level = 'subtask')
-    THEN par.on_board ELSE i.on_board END) = 1";
+/// Put on the board of a kanban project with a backlog. A subtask is where its parent is, and on the
+/// board where no parent of it can be moved.
+const PLACED: &str = "(CASE WHEN i.type_id NOT IN (SELECT id FROM issue_type WHERE level = 'subtask') THEN i.on_board
+    WHEN par.type_id IN (SELECT id FROM issue_type WHERE level = 'standard') THEN par.on_board ELSE 1 END) = 1";
 const IN_COLUMN: &str = "i.status_id IN (SELECT id FROM status WHERE on_board = 1)";
 
 /// How a project's board works, and whether a kanban one has a backlog of its own.

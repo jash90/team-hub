@@ -550,6 +550,65 @@ async fn a_kanban_board_with_a_backlog_shows_only_what_was_put_on_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_issue_in_a_status_off_the_board_gets_one_on_it_when_it_is_put_there() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
+    let on_board =
+        |board: &Value| -> Vec<String> { board["columns"].as_array().unwrap().iter().flat_map(|column| keys(&column["issues"])).collect() };
+
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "As created" })).await;
+
+    let waiting = client.get("/api/issues/OPS-1").await["statusId"].clone();
+
+    assert_eq!(waiting, id_named(&project["statuses"], "Backlog"));
+    client.post("/api/issues/OPS-1/move", json!({ "onBoard": true })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-1"]);
+    assert_eq!(keys(&client.get("/api/projects/OPS/backlog").await["board"]), ["OPS-1"]);
+    assert_eq!(client.get("/api/issues/OPS-1").await["statusId"], id_named(&project["statuses"], "To Do"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtask_whose_parent_is_gone_stays_on_the_board() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
+    let ready = id_named(&project["statuses"], "To Do");
+    let subtask = id_named(&project["types"], "Subtask");
+    let on_board =
+        |board: &Value| -> Vec<String> { board["columns"].as_array().unwrap().iter().flat_map(|column| keys(&column["issues"])).collect() };
+
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Whole", "statusId": ready })).await;
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Part", "statusId": ready, "typeId": subtask, "parentKey": "OPS-1" })).await;
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    client.post("/api/issues/OPS-1/move", json!({ "onBoard": true })).await;
+    client.delete("/api/issues/OPS-1").await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_the_kanban_backlog_on_places_what_was_begun_once() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
+    let ready = id_named(&project["statuses"], "To Do");
+    let doing = id_named(&project["statuses"], "In Progress");
+    let subtask = id_named(&project["types"], "Subtask");
+    let on_board =
+        |board: &Value| -> Vec<String> { board["columns"].as_array().unwrap().iter().flat_map(|column| keys(&column["issues"])).collect() };
+
+    // Begun in one of its parts.
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Whole", "statusId": ready })).await;
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Part", "statusId": doing, "typeId": subtask, "parentKey": "OPS-1" })).await;
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-1", "OPS-2"]);
+
+    // Said once more, it is not switched on once more.
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Begun", "statusId": doing })).await;
+    client.post("/api/issues/OPS-1/move", json!({ "onBoard": false })).await;
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changing_your_own_password_needs_the_current_one() {
     let mut admin = fresh().await;
     let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;

@@ -32,8 +32,9 @@ function QuickAdd({ project, sprintId, onBoard, onDone }: { project: Project; sp
     void run(async () => {
       const created = await api.post<IssueRow>('/api/issues', { projectKey: project.key, summary, sprintId });
 
+      // It is created, whatever becomes of this: entered once more, it would be there twice.
       if (onBoard) {
-        await api.post(`/api/issues/${created.key}/move`, { onBoard });
+        await attempt(() => api.post(`/api/issues/${created.key}/move`, { onBoard }));
       }
 
       setSummary('');

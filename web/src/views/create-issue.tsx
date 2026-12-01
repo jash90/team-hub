@@ -6,7 +6,7 @@ import type { Project } from '../bindings/Project.ts';
 import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { MarkdownEditor } from '../components/markdown.tsx';
 import { NoProjects } from '../components/no-projects.tsx';
-import { Button, Dialog, Field, Picker, Spinner, toast, useBusy } from '../components/ui.tsx';
+import { Button, Dialog, Field, Picker, Spinner, attempt, toast, useBusy } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { t } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
@@ -79,8 +79,9 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
         labels: draft.labels.split(/[\s,]+/).filter(Boolean),
       });
 
-      if (defaults?.onBoard && loaded?.kanbanBacklog && type?.level === 'standard') {
-        await api.post(`/api/issues/${created.key}/move`, { onBoard: true });
+      // It is created, whatever becomes of this: sent once more, the form would create another.
+      if (defaults?.onBoard && loaded?.boardMode === 'kanban' && loaded.kanbanBacklog && type?.level === 'standard') {
+        await attempt(() => api.post(`/api/issues/${created.key}/move`, { onBoard: true }));
       }
 
       toast(t('{key} created', { key: created.key }));

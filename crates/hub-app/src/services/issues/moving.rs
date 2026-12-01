@@ -33,7 +33,7 @@ fn rank_of(connection: &Connection, key: &str, project_id: Id) -> ApiResult<Stri
 }
 
 /// Puts an issue on the board of a kanban project, or back in its backlog. A subtask goes where its
-/// parent goes, and an epic is on neither.
+/// parent goes, and an epic is on neither. A status the board does not show gives way to one it does.
 fn place(tx: &Tx, id: Id, project_id: Id, key: &str, type_id: Id, on_board: bool) -> ApiResult<()> {
     if type_level(tx, type_id, project_id)? != TypeLevel::Standard {
         return Err(ApiError::bad_request("Only an issue that is no epic and no subtask can be moved between the board and the backlog"));
@@ -43,6 +43,20 @@ fn place(tx: &Tx, id: Id, project_id: Id, key: &str, type_id: Id, on_board: bool
 
     if !split {
         return Err(ApiError::bad_request("The board of this project has no backlog of its own"));
+    }
+
+    if on_board {
+        let shown: Option<Id> = query_one(
+            tx,
+            "SELECT s.id FROM issue i JOIN status now ON now.id = i.status_id
+             JOIN status s ON s.project_id = i.project_id AND s.category = now.category AND s.on_board = 1
+             WHERE i.id = ?1 ORDER BY s.id != now.id, s.position, s.id LIMIT 1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let status_id = shown.ok_or_else(|| ApiError::bad_request("The board shows no status like the one this issue is in"))?;
+
+        update_issue(tx, id, &IssuePatch { status_id: Some(status_id), ..Default::default() })?;
     }
 
     if tx.execute("UPDATE issue SET on_board = ?1 WHERE id = ?2 AND on_board != ?1", (on_board, id))? == 0 {

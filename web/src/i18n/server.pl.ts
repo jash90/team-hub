@@ -92,6 +92,7 @@ export const exact: Record<string, string> = {
   'You can only view this project': 'Ten projekt możesz tylko przeglądać',
   'Only an issue that is no epic and no subtask can be moved between the board and the backlog':
     'Między tablicą a backlogiem można przenosić tylko zadania, które nie są epikami ani podzadaniami',
+  'The board shows no status like the one this issue is in': 'Tablica nie pokazuje żadnego statusu podobnego do statusu tego zadania',
   'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
   'Only an administrator can do that': 'To może zrobić tylko administrator',
