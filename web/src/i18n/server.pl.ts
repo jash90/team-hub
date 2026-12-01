@@ -344,6 +344,7 @@ export const exact: Record<string, string> = {
   'the request was not understood': 'żądanie nie zostało zrozumiane',
   'Jira did not send the whole backlog of the board': 'Jira nie przysłała całego backlogu tablicy',
   'Jira did not send the columns of the board': 'Jira nie przysłała kolumn tablicy',
+  'Jira lists no board for the project': 'Jira nie pokazuje żadnej tablicy tego projektu',
   'Jira keeps sending more pages than a listing can have': 'Jira wciąż przysyła kolejne strony, więcej, niż może mieć jedna lista',
   'That import has already finished': 'Ten import już się zakończył',
   'Name the Jira project by its key, e.g. WEB': 'Podaj klucz projektu w Jirze, np. WEB',

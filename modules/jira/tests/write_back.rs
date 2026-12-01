@@ -2736,3 +2736,19 @@ async fn a_board_split_in_jira_has_its_backlog_here_whatever_is_switched() {
     round(&setup.app, true).await;
     assert!(!is_split(&setup.app));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_split_board_jira_no_longer_lists_is_a_problem_and_nothing_is_forgotten() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    let boards = setup.fake.with(|upstream| std::mem::take(&mut upstream.projects[0].boards));
+    round(app, true).await;
+    assert!(is_split(app));
+    assert_eq!(problems(app).len(), 1);
+    setup.fake.with(|upstream| upstream.projects[0].boards = boards);
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+    assert_eq!(problems(app), Vec::<String>::new());
+}

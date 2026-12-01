@@ -58,6 +58,8 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
         Err(error) => return Err(error),
     };
     let board = match boards.as_slice() {
+        // Lost from sight, or deleted: what is known of the split board is kept until somebody looks.
+        [] if kept.is_some() => return Err(ApiError::upstream("Jira lists no board for the project")),
         [] => None,
         [only] => Some(only),
         // Others may be made from filters, which are never team-managed; the one that is split already stays so.
