@@ -335,6 +335,7 @@ export const polish: Record<string, string> = {
   'Watch the whole run': 'Obejrzyj cały przebieg',
   'Watch these recordings': 'Obejrzyj te nagrania',
   'Recordings of the run': 'Nagrania przebiegu',
+  '{number} of {count}': '{number} z {count}',
   'Previous test': 'Poprzedni test',
   'Next test': 'Następny test',
   'Open this test': 'Otwórz ten test',
