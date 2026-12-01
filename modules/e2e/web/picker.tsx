@@ -1,0 +1,172 @@
+import { useEffect, useRef, useState } from 'react';
+
+import type { E2eTest } from '@/bindings/E2eTest.ts';
+import { Icon } from '@/components/icon.tsx';
+import { t } from '@/i18n/index.ts';
+
+import { groupByModule, splitTitle, type FileGroup, type ModuleGroup } from './grouping.ts';
+import { pickable } from './selection.ts';
+import { StatusMark, moduleLabel } from './shared.tsx';
+
+type Pick = { picked: ReadonlySet<number>; onPick: (ids: number[], on: boolean) => void; disabled: boolean };
+
+/** A checkbox for a group: ticked when all of it is picked, half when some is. */
+function GroupBox({ ids, label, picked, onPick, disabled }: Pick & { ids: number[]; label: string }) {
+  const box = useRef<HTMLInputElement>(null);
+  const count = ids.filter((id) => picked.has(id)).length;
+  const all = ids.length > 0 && count === ids.length;
+
+  useEffect(() => {
+    if (box.current) {
+      box.current.indeterminate = count > 0 && !all;
+    }
+  }, [count, all]);
+
+  return <input ref={box} type="checkbox" aria-label={label} checked={all} disabled={disabled || ids.length === 0} onChange={() => onPick(ids, !all)} />;
+}
+
+function Fold({ open, onToggle, label }: { open: boolean; onToggle: () => void; label: string }) {
+  return (
+    <button type="button" className="e2e-pick-fold" aria-expanded={open} aria-label={label} onClick={onToggle}>
+      <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
+    </button>
+  );
+}
+
+function TestLine({ test, picked, onPick, disabled }: Pick & { test: E2eTest }) {
+  const { describe, own } = splitTitle(test.title);
+  const alone = pickable(test);
+
+  return (
+    <label className="e2e-pick-test" title={alone ? test.title : t('Its line is not known, so it runs only with its whole file.')}>
+      <input type="checkbox" checked={picked.has(test.id)} disabled={disabled || !alone} onChange={(event) => onPick([test.id], event.currentTarget.checked)} />
+      <StatusMark status={test.status} label={false} />
+      <span className="e2e-pick-name">
+        {describe.length > 0 && <span className="muted">{describe.join(' › ')} › </span>}
+        {own}
+      </span>
+    </label>
+  );
+}
+
+function FileLine({ group, inside, open, onToggle, ...pick }: Pick & { group: FileGroup<E2eTest>; inside: string | null; open: boolean; onToggle: () => void }) {
+  const label = inside && group.file.startsWith(`${inside}/`) ? group.file.slice(inside.length + 1) : group.file;
+
+  return (
+    <li>
+      <div className="e2e-pick-row e2e-pick-file">
+        <Fold open={open} onToggle={onToggle} label={label} />
+        <label>
+          <GroupBox ids={group.items.map((test) => test.id)} label={group.file} {...pick} />
+          <span className="mono">{label}</span>
+          <span className="tab-count">{group.items.length}</span>
+        </label>
+      </div>
+      {open && (
+        <ul className="e2e-pick-tests">
+          {group.items.map((test) => (
+            <li key={test.id}>
+              <TestLine test={test} {...pick} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+function ModuleLine({ group, opened, onToggle, ...pick }: Pick & { group: ModuleGroup<E2eTest>; opened: (key: string) => boolean; onToggle: (key: string) => void }) {
+  const label = moduleLabel(group.module?.name);
+  const open = opened(group.key);
+
+  return (
+    <li>
+      <div className="e2e-pick-row e2e-pick-module">
+        <Fold open={open} onToggle={() => onToggle(group.key)} label={label} />
+        <label>
+          <GroupBox ids={group.items.map((test) => test.id)} label={label} {...pick} />
+          <strong>{label}</strong>
+          {group.module && <span className="mono muted">{group.module.dir}</span>}
+          <span className="tab-count">{group.items.length}</span>
+        </label>
+      </div>
+      {open && (
+        <ul className="e2e-pick-files">
+          {group.files.map((file) => (
+            <FileLine key={file.file} group={file} inside={group.module?.dir ?? null} open={opened(`file:${file.file}`)} onToggle={() => onToggle(`file:${file.file}`)} {...pick} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/**
+ * The project's tests as a tree to tick: modules, their files, their tests. These are the
+ * tests the project knows from its reports, the same as on the list of tests. A search keeps
+ * the matching tests and opens their groups; ticking a group ticks what of it is shown.
+ * Groups start folded.
+ */
+export function TestPicker({ tests, picked, onChange, disabled }: { tests: E2eTest[]; picked: ReadonlySet<number>; onChange: (picked: Set<number>) => void; disabled: boolean }) {
+  const [search, setSearch] = useState('');
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = tests.filter((test) => words.every((word) => `${test.title} ${test.file}`.toLowerCase().includes(word)));
+  const groups = groupByModule(shown);
+
+  if (tests.length === 0) {
+    return <p className="muted e2e-pick-none">{t('The tests appear here after the first full run. Until then, type a filter below.')}</p>;
+  }
+
+  function onPick(ids: number[], on: boolean): void {
+    const next = new Set(picked);
+
+    for (const id of ids) {
+      if (on) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+    }
+
+    onChange(next);
+  }
+
+  function toggle(key: string): void {
+    const next = new Set(open);
+
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+
+    setOpen(next);
+  }
+
+  const pick = { picked, onPick, disabled };
+
+  return (
+    <div className={disabled ? 'e2e-pick e2e-pick-off' : 'e2e-pick'}>
+      <div className="e2e-pick-tools">
+        <div className="filter-search e2e-search">
+          <Icon name="search" />
+          <input className="input" type="search" placeholder={t('Find a test or a file')} aria-label={t('Find a test or a file')} value={search} disabled={disabled} onChange={(event) => setSearch(event.target.value)} />
+        </div>
+        <label className="e2e-pick-all">
+          <GroupBox ids={shown.map((test) => test.id)} label={t('All shown')} {...pick} />
+          {t('All shown')}
+        </label>
+      </div>
+      {groups.length === 0 ? (
+        <p className="muted e2e-pick-none">{t('No test matches.')}</p>
+      ) : (
+        <ul className="e2e-pick-tree" aria-label={t('Tests to run')}>
+          {groups.map((group) => (
+            <ModuleLine key={group.key} group={group} opened={(key) => (words.length > 0) !== open.has(key)} onToggle={toggle} {...pick} />
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
