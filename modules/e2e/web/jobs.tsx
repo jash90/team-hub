@@ -5,6 +5,7 @@ import type { E2eJob } from '@/bindings/E2eJob.ts';
 import type { E2eJobDetail } from '@/bindings/E2eJobDetail.ts';
 import type { E2eJobState } from '@/bindings/E2eJobState.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
+import type { E2eTest } from '@/bindings/E2eTest.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
@@ -16,6 +17,8 @@ import { Link, navigate } from '@/router.tsx';
 import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { BackIcon } from './icons.tsx';
+import { TestPicker } from './picker.tsx';
+import { FILTER_MAX, filterOf } from './selection.ts';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
 
 /** As many lines as the server keeps of a job's log. */
@@ -107,11 +110,50 @@ function RunnerLine({ runner, owner }: { runner: Runner; owner: string | undefin
   );
 }
 
-function RunDialog({ project, settings, onClose }: { project: Project; settings: E2eSettings; onClose: () => void }) {
+/** What the job will run, as the picker or the typed filter says, or why it cannot start. */
+function FilterLine({ typed, picked }: { typed: boolean; picked: ReturnType<typeof filterOf> }) {
+  if (picked.error === 'too-long') {
+    return (
+      <p className="e2e-hold">
+        <Icon name="alert" size={14} />
+        {t('Too many single tests: the filter would be longer than {max} characters. Tick whole files or modules instead.', { max: FILTER_MAX })}
+      </p>
+    );
+  }
+
+  if (picked.error === 'no-lines') {
+    return (
+      <p className="e2e-hold">
+        <Icon name="alert" size={14} />
+        {t('The ticked tests have no known line. Tick their whole file instead.')}
+      </p>
+    );
+  }
+
+  return (
+    <p className="muted e2e-pick-filter">
+      {picked.filter === null ? (
+        t('The whole suite runs.')
+      ) : (
+        <>
+          {typed ? t('Typed filter:') : t('Filter:')} <code className="mono">{picked.filter}</code>
+        </>
+      )}
+    </p>
+  );
+}
+
+function RunDialog({ project, settings, tests, onClose }: { project: Project; settings: E2eSettings; tests: E2eTest[]; onClose: () => void }) {
   const { user, userById } = useSession();
   const runners = useTestRunners(project);
   const [ref, setRef] = useState('');
   const [filter, setFilter] = useState('');
+  const [chosenTests, setChosenTests] = useState<ReadonlySet<number>>(new Set());
+  // Open from the start only when there is nothing to tick; afterwards it is the reader's to fold.
+  const [advancedOpen] = useState(tests.length === 0);
+  const typed = filter.trim() !== '';
+  // A typed filter wins over the ticked tests; the server still checks it as it always has.
+  const picked: ReturnType<typeof filterOf> = typed ? { filter: filter.trim(), error: null } : filterOf(tests, chosenTests);
   const [video, setVideo] = useState<string>(settings.video);
   // A runner's id when the job is sent to that one; null leaves it to the queue. Inside the
   // desktop app the computer it runs on comes first, when it tests this project.
@@ -126,8 +168,12 @@ function RunDialog({ project, settings, onClose }: { project: Project; settings:
   function submit(event: FormEvent): void {
     event.preventDefault();
 
+    if (picked.error) {
+      return;
+    }
+
     void run(async () => {
-      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, { ref: ref.trim() || null, filter: filter.trim() || null, video, onRunner: chosen?.id ?? null });
+      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, { ref: ref.trim() || null, filter: picked.filter, video, onRunner: chosen?.id ?? null });
       onClose();
       navigate(jobPath(project.key, job.id));
     });
@@ -140,7 +186,7 @@ function RunDialog({ project, settings, onClose }: { project: Project; settings:
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" type="submit" form="e2e-run-form" disabled={busy}>
+          <Button variant="primary" icon="play" type="submit" form="e2e-run-form" disabled={busy || picked.error !== null}>
             {t('Run tests')}
           </Button>
         </>
@@ -151,9 +197,19 @@ function RunDialog({ project, settings, onClose }: { project: Project; settings:
         <Field label={t('Branch, tag or commit')}>
           <input className="input input-mono" value={ref} placeholder={settings.ref} onChange={(event) => setRef(event.target.value)} />
         </Field>
-        <Field label={t('Only these tests (optional)')} hint={t('Test files, or a --grep pattern. Leave empty to run the whole suite.')}>
-          <input className="input input-mono" value={filter} placeholder="tests/checkout.e2e.ts" onChange={(event) => setFilter(event.target.value)} />
-        </Field>
+        <div className="e2e-pick-field">
+          <strong>{t('Only these tests (optional)')}</strong>
+          <span className="muted">{t('Tick modules, files or single tests. Tick none to run the whole suite.')}</span>
+          <TestPicker tests={tests} picked={chosenTests} onChange={setChosenTests} disabled={typed} />
+          {typed && tests.length > 0 && <p className="muted e2e-pick-filter">{t('The typed filter is used instead of the ticked tests.')}</p>}
+          <details className="e2e-pick-advanced" open={advancedOpen}>
+            <summary>{t('Type a filter (advanced)')}</summary>
+            <Field label={t('Filter')} hint={t('Test files, folders, file:line, or a --grep pattern. Leave empty to run the whole suite.')}>
+              <input className="input input-mono" value={filter} placeholder="tests/checkout.e2e.ts" onChange={(event) => setFilter(event.target.value)} />
+            </Field>
+          </details>
+          <FilterLine typed={typed} picked={picked} />
+        </div>
         <Field label={t('Video')}>
           <select className="input" value={video} onChange={(event) => setVideo(event.target.value)}>
             {VIDEO_MODES.map(([mode, label]) => (
@@ -199,7 +255,7 @@ function RunDialog({ project, settings, onClose }: { project: Project; settings:
 }
 
 /** The button that starts a job, with why it cannot when the project names no repository. */
-export function RunTestsButton({ project, settings }: { project: Project; settings: E2eSettings | undefined }) {
+export function RunTestsButton({ project, settings, tests }: { project: Project; settings: E2eSettings | undefined; tests: E2eTest[] }) {
   const [open, setOpen] = useState(false);
 
   if (!canEdit(project) || !settings) {
@@ -218,7 +274,7 @@ export function RunTestsButton({ project, settings }: { project: Project; settin
       <Button variant="primary" icon="play" disabled={missing} title={missing ? t('No repository is set for this project’s tests.') : undefined} onClick={() => setOpen(true)}>
         {t('Run tests')}
       </Button>
-      {open && <RunDialog project={project} settings={settings} onClose={() => setOpen(false)} />}
+      {open && <RunDialog project={project} settings={settings} tests={tests} onClose={() => setOpen(false)} />}
     </span>
   );
 }

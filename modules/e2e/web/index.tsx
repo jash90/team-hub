@@ -23,6 +23,8 @@ import { useProject, useStored } from '@/session.tsx';
 
 import { Actions, Message, failureOfTest, testMenu, type Acting } from './actions.tsx';
 import { JobView, JobsPanel, RunTestsButton, useJobs, useTestSettings } from './jobs.tsx';
+import { groupByModule, splitTitle } from './grouping.ts';
+import { ModuleSection } from './groups.tsx';
 import { polish } from './pl.ts';
 import { RunView } from './run.tsx';
 import { TestSettings } from './settings.tsx';
@@ -133,6 +135,8 @@ function TestRow({ test, data, project, act, reload }: { test: E2eTest; data: E2
   const failed = test.status === 'failed' || test.status === 'flaky';
   const failure = failureOfTest(test);
   const hasMore = Boolean(test.message);
+  // The describe titles head the block the row is in; the row shows the test's own.
+  const { own } = splitTitle(test.title);
 
   async function unlink(issue: E2eIssueRef): Promise<void> {
     await attempt(() => api.del(`${BASE}/tests/${test.id}/issues/${issue.key}`), t('Unlinked {key}', { key: issue.key }));
@@ -149,10 +153,10 @@ function TestRow({ test, data, project, act, reload }: { test: E2eTest; data: E2
         {hasMore ? (
           <button type="button" className="e2e-title e2e-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
             <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
-            <span>{test.title}</span>
+            <span>{own}</span>
           </button>
         ) : (
-          <span className="e2e-title">{test.title}</span>
+          <span className="e2e-title">{own}</span>
         )}
         <span className="muted e2e-sub">
           <span className="mono">
@@ -216,6 +220,7 @@ function TestList({ data, project, act, reload }: { data: E2eProjectTests; proje
   const [search, setSearch] = useState('');
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = data.tests.filter((test) => matches(test, filter, words));
+  const groups = groupByModule(shown);
 
   return (
     <section className="panel">
@@ -247,8 +252,8 @@ function TestList({ data, project, act, reload }: { data: E2eProjectTests; proje
             <span>{t('Last run')}</span>
             <span />
           </div>
-          {shown.map((test) => (
-            <TestRow key={test.id} test={test} data={data} project={project} act={act} reload={reload} />
+          {groups.map((group) => (
+            <ModuleSection key={group.key} group={group} row={(test) => <TestRow key={test.id} test={test} data={data} project={project} act={act} reload={reload} />} />
           ))}
         </div>
       )}
@@ -294,7 +299,7 @@ function TestsView() {
           <p className="muted">{t('End-to-end test runs of this project, and whether the behaviour each issue describes actually works.')}</p>
         </div>
         <div className="view-head-side">
-          <RunTestsButton project={project} settings={settings.data} />
+          <RunTestsButton project={project} settings={settings.data} tests={data?.tests ?? []} />
         </div>
       </header>
 

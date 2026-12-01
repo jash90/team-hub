@@ -15,6 +15,10 @@ import { useRemote } from '@/session.tsx';
 
 import { failureOfResult, type Acting } from './actions.tsx';
 import { CameraIcon, VideoIcon } from './icons.tsx';
+import { groupByModule, splitTitle } from './grouping.ts';
+import { ModuleSection } from './groups.tsx';
+import { playlistOf } from './recordings.ts';
+import { RunPlayer } from './run-player.tsx';
 import { BASE, IssueChips, RunSummary, StatusMark, duration, isOurs, jobPath, sessionPath } from './shared.tsx';
 
 type Filter = 'all' | E2eStatus;
@@ -26,7 +30,6 @@ const FILTERS: [Filter, string][] = [
   ['passed', 'Passed tests'],
   ['skipped', 'Skipped tests'],
 ];
-const RANK: Record<E2eStatus, number> = { failed: 0, flaky: 1, passed: 2, skipped: 3 };
 
 /** Every word of the search is somewhere in the title, the file, the target or an issue key. */
 function matches(result: E2eRunResult, words: string[]): boolean {
@@ -59,16 +62,14 @@ function Recorded({ result }: { result: E2eRunResult }) {
 }
 
 function ResultRow({ result, run, project, data, act }: { result: E2eRunResult; run: E2eRun; project: Project; data: E2eProjectTests | undefined; act: (acting: Acting) => void }) {
-  // The describe titles name the group; the row shows the test's own.
-  const parts = result.title.split(' > ');
-  const own = parts.pop() ?? result.title;
+  // The describe titles head the block the row is in; the row shows the test's own.
+  const { own } = splitTitle(result.title);
 
   return (
     <div className={`e2e-rrow e2e-is-${result.status}`}>
       <StatusMark status={result.status} label={false} />
       <div className="e2e-rrow-main">
         <Link href={sessionPath(project.key, result.id)} className="e2e-rrow-title">
-          {parts.length > 0 && <span className="muted">{parts.join(' › ')} › </span>}
           {own}
         </Link>
         {result.status !== 'passed' && result.message && <span className={`e2e-oneline e2e-is-${result.status}`}>{result.message.split('\n')[0]}</span>}
@@ -93,54 +94,24 @@ function ResultRow({ result, run, project, data, act }: { result: E2eRunResult; 
   );
 }
 
-function FileGroup({ file, results, run, project, data, act }: { file: string; results: E2eRunResult[]; run: E2eRun; project: Project; data: E2eProjectTests | undefined; act: (acting: Acting) => void }) {
-  const [open, setOpen] = useState(true);
-  const count = (status: E2eStatus) => results.filter((result) => result.status === status).length;
-
-  return (
-    <section className="e2e-file" aria-label={file}>
-      <button type="button" className="e2e-file-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
-        <span className="mono">{file}</span>
-        <span className="e2e-file-counts">
-          {(['failed', 'flaky', 'passed', 'skipped'] as E2eStatus[])
-            .filter((status) => count(status) > 0)
-            .map((status) => (
-              <span key={status} className={`e2e-count e2e-is-${status}`}>
-                <StatusMark status={status} label={false} />
-                {count(status)}
-              </span>
-            ))}
-        </span>
-      </button>
-      {open && results.map((result) => <ResultRow key={result.id} result={result} run={run} project={project} data={data} act={act} />)}
-    </section>
-  );
-}
-
-/** One run: its summary, then its tests by file, filtered by result and by a search. */
+/** One run: its summary, then its tests by module and file, filtered by result and by a search. */
 export function RunView({ runId, project, data, act }: { runId: number; project: Project; data: E2eProjectTests | undefined; act: (acting: Acting) => void }) {
   const detail = useRemote(() => api.get<E2eRunDetail>(`${BASE}/runs/${runId}`), [runId], isOurs(project));
   const params = useSearchParams();
   const [removing, setRemoving] = useState(false);
   const [search, setSearch] = useState('');
+  const [watching, setWatching] = useState(false);
   const wanted = params.get('status');
   const filter: Filter = FILTERS.some(([id]) => id === wanted) ? (wanted as Filter) : 'all';
   const results = detail.data?.results;
   const groups = useMemo(() => {
     const words = search.toLowerCase().split(/\s+/).filter(Boolean);
     const shown = (results ?? []).filter((result) => (filter === 'all' || result.status === filter) && matches(result, words));
-    const byFile = new Map<string, E2eRunResult[]>();
 
-    for (const result of shown) {
-      byFile.set(result.file, [...(byFile.get(result.file) ?? []), result]);
-    }
-
-    // The file with the worst result first: what needs reading is at the top.
-    const worst = (list: E2eRunResult[]) => Math.min(...list.map((result) => RANK[result.status]));
-
-    return [...byFile].sort((a, b) => worst(a[1]) - worst(b[1]) || a[0].localeCompare(b[0]));
+    return groupByModule(shown);
   }, [results, filter, search]);
+  // The recordings in the order the tests are shown: what the list shows is what plays.
+  const playlist = useMemo(() => playlistOf(groups.flatMap((group) => group.files.flatMap((file) => file.describes.flatMap((block) => block.items)))), [groups]);
   const back = (
     <Button icon="chevronUp" onClick={() => setParam('run', null)}>
       {t('All runs')}
@@ -181,17 +152,23 @@ export function RunView({ runId, project, data, act }: { runId: number; project:
       <section className="panel">
         <div className="e2e-toolbar">
           <Tabs tabs={FILTERS.filter(([id]) => id === 'all' || count(id) > 0 || id === filter).map(([id, label]) => ({ id, label: t(label), count: count(id) }))} active={filter} onChange={(id) => setParam('status', id === 'all' ? null : id, { replace: true })} />
+          {playlist.length > 0 && (
+            <Button icon="play" aria-pressed={watching} onClick={() => setWatching(!watching)}>
+              {filter === 'all' && search.trim() === '' ? t('Watch the whole run') : t('Watch these recordings')} <span className="tab-count">{playlist.length}</span>
+            </Button>
+          )}
           <div className="filter-search e2e-search">
             <Icon name="search" />
             <input className="input" type="search" placeholder={t('Search tests, files, issues')} aria-label={t('Search tests, files, issues')} value={search} onChange={(event) => setSearch(event.target.value)} />
           </div>
         </div>
+        {watching && playlist.length > 0 && <RunPlayer key={playlist.map((result) => result.id).join(',')} results={playlist} project={project} onClose={() => setWatching(false)} />}
         {groups.length === 0 ? (
           <p className="muted panel-empty">{results.length === 0 ? t('This run has no tests.') : t('No test matches.')}</p>
         ) : (
           <div className="e2e-files">
-            {groups.map(([file, list]) => (
-              <FileGroup key={file} file={file} results={list} run={run} project={project} data={data} act={act} />
+            {groups.map((group) => (
+              <ModuleSection key={group.key} group={group} row={(result) => <ResultRow key={result.id} result={result} run={run} project={project} data={data} act={act} />} />
             ))}
           </div>
         )}

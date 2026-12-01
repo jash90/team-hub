@@ -8,7 +8,8 @@
     "build": "npm run check:boundaries && npm run check:messages && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "check:boundaries": "node scripts/check-boundaries.mjs",
-    "check:messages": "node scripts/check-server-messages.mjs"
+    "check:messages": "node scripts/check-server-messages.mjs",
+    "test": "node --test \"../modules/*/tests/web/*.test.ts\""
   },
   "dependencies": {
     "react": "^19.3.1",

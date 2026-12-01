@@ -84,6 +84,8 @@ export function lengthOf(video: HTMLVideoElement): number {
  * A recording with the application's own controls: play, a timeline marked where each step
  * starts, the clock, the speed, the other recordings of the attempt, full screen. The caller
  * keeps `videoRef` and seeks it from the step list; `onTime` tells it where the playhead is.
+ * Without `onStep` the step being shown is not offered to go to. `autoPlay` starts a recording
+ * as soon as it can play, and `onEnded` says when one has played to its end.
  */
 export function Player({
   recordings,
@@ -94,6 +96,9 @@ export function Player({
   current,
   onTime,
   onStep,
+  autoPlay = false,
+  onEnded,
+  large = false,
 }: {
   recordings: Recording[];
   index: number;
@@ -102,7 +107,11 @@ export function Player({
   steps: E2eSessionStep[];
   current: E2eSessionStep | null;
   onTime: (seconds: number) => void;
-  onStep: (step: E2eSessionStep) => void;
+  onStep?: (step: E2eSessionStep) => void;
+  autoPlay?: boolean;
+  onEnded?: () => void;
+  /** The recording fills the width it is given, as tall as the window allows. */
+  large?: boolean;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [paused, setPaused] = useState(true);
@@ -174,13 +183,22 @@ export function Player({
     video.playbackRate = speed;
   }
 
+  function ready(video: HTMLVideoElement): void {
+    loaded(video);
+
+    if (autoPlay && video.paused) {
+      // A browser may refuse to start on its own; the play button is still there.
+      video.play().catch(() => undefined);
+    }
+  }
+
   function tick(video: HTMLVideoElement): void {
     setTime(video.currentTime);
     onTime(video.currentTime);
   }
 
   return (
-    <div className="e2e-player" ref={frame}>
+    <div className={large ? 'e2e-player e2e-player-large' : 'e2e-player'} ref={frame}>
       {broken ? (
         <div className="e2e-stage-empty">
           <strong>{t('This recording cannot be played here')}</strong>
@@ -202,7 +220,8 @@ export function Player({
           onClick={toggle}
           onPlay={() => setPaused(false)}
           onPause={() => setPaused(true)}
-          onLoadedMetadata={(event) => loaded(event.currentTarget)}
+          onLoadedMetadata={(event) => ready(event.currentTarget)}
+          onEnded={onEnded}
           onDurationChange={(event) => loaded(event.currentTarget)}
           onTimeUpdate={(event) => tick(event.currentTarget)}
           onSeeked={(event) => tick(event.currentTarget)}
@@ -244,11 +263,16 @@ export function Player({
             {clock(time)} / {clock(length)}
           </span>
           <span className="e2e-now" title={current ? `${current.api} ${current.label}` : undefined}>
-            {current && (
-              <button type="button" className="e2e-now-step" onClick={() => onStep(current)}>
-                <span className="mono">{current.api}</span> {current.label}
-              </button>
-            )}
+            {current &&
+              (onStep ? (
+                <button type="button" className="e2e-now-step" onClick={() => onStep(current)}>
+                  <span className="mono">{current.api}</span> {current.label}
+                </button>
+              ) : (
+                <span className="e2e-now-step">
+                  <span className="mono">{current.api}</span> {current.label}
+                </span>
+              ))}
           </span>
           {recordings.length > 1 && (
             <span className="e2e-parts" role="group" aria-label={t('Recordings of this attempt')}>

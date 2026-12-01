@@ -16,6 +16,8 @@ import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, type LiveEvent } from '@/session.tsx';
 
+import type { Counts } from './grouping.ts';
+
 export const BASE = '/api/m/e2e';
 
 export const STATUS_TEXT: Record<E2eStatus, string> = { passed: 'passed', failed: 'failed', flaky: 'flaky', skipped: 'skipped' };
@@ -250,4 +252,39 @@ export function Counts({ run }: { run: E2eRun }) {
         ))}
     </span>
   );
+}
+
+const COUNTED: (E2eStatus | 'none')[] = ['failed', 'flaky', 'passed', 'skipped', 'none'];
+
+/** How many tests of a group have each result, the ones that are there. */
+export function GroupCounts({ counts }: { counts: Counts }) {
+  return (
+    <span className="e2e-file-counts">
+      {COUNTED.filter((status) => counts[status] > 0).map((status) => (
+        <span key={status} className={`e2e-count e2e-is-${status}`}>
+          <StatusMark status={status === 'none' ? null : status} label={false} />
+          {counts[status]}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** The head of a module or a file in a list of tests: it folds the group, and says how many tests it has and how they did. */
+export function GroupHead({ level, label, mono, total, counts, open, onToggle }: { level: 'module' | 'file'; label: string; mono?: boolean; total: number; counts: Counts; open: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" className={`e2e-${level}-head`} aria-expanded={open} onClick={onToggle}>
+      <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
+      <span className={mono ? 'mono' : undefined}>{label}</span>
+      <span className="tab-count" title={t('{count} tests', { count: total })}>
+        {total}
+      </span>
+      <GroupCounts counts={counts} />
+    </button>
+  );
+}
+
+/** A module's name in a list of tests; the files right in `tests/` share one group. */
+export function moduleLabel(name: string | undefined): string {
+  return name ?? t('Without a module');
 }
