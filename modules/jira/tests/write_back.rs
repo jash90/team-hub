@@ -1729,13 +1729,7 @@ async fn the_board_is_split_as_in_jira() {
     assert_eq!(in_backlog(app), ["WEB-7", "WEB-8"]);
     assert_eq!(announced(app), before + 1);
 
-    // Whoever switched it off here is not overruled.
-    change(&setup, |tx| Ok(tx.execute("UPDATE project SET kanban_backlog = 0", [])?));
-    in_step(&setup).await;
-    assert!(!is_split(app));
-
     // Jira's backlog is switched off, and on again.
-    change(&setup, |tx| Ok(tx.execute("UPDATE project SET kanban_backlog = 1", [])?));
     let features = setup.fake.with(|upstream| std::mem::take(&mut upstream.features));
     in_step(&setup).await;
     assert!(!is_split(app));
@@ -2059,7 +2053,7 @@ async fn a_board_from_a_filter_does_not_stop_the_reading() {
     in_step(&setup).await;
     assert_eq!(in_backlog(app), ["WEB-7"]);
 
-    // Where that one was there first, nobody knows which board is meant.
+    // Where that one was there first, the team-managed one is meant: a board from a filter never is.
     let mut upstream = split_upstream();
 
     upstream.filter_board = true;
@@ -2067,7 +2061,8 @@ async fn a_board_from_a_filter_does_not_stop_the_reading() {
     let setup = kanban(upstream).await;
 
     in_step(&setup).await;
-    assert!(!is_split(&setup.app));
+    assert!(is_split(&setup.app));
+    assert_eq!(in_backlog(&setup.app), ["WEB-5", "WEB-7"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2704,4 +2699,40 @@ async fn a_word_about_a_move_is_about_the_last_one_refused() {
     put(&setup, "WEB-5", true);
     round(app, false).await;
     assert_eq!(count(app, "SELECT refused FROM jira_issue WHERE issue_id = (SELECT id FROM issue WHERE key = 'WEB-5')"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jira_without_boards_leaves_the_board_whole_and_says_nothing() {
+    let mut upstream = split_upstream();
+
+    upstream.agile = false;
+
+    let setup = kanban(upstream).await;
+
+    round(&setup.app, true).await;
+    assert!(!is_split(&setup.app));
+    assert_eq!(problems(&setup.app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_split_in_jira_has_its_backlog_here_whatever_is_switched() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    change(&setup, |tx| Ok(tx.execute("UPDATE project SET kanban_backlog = 0", [])?));
+    in_step(&setup).await;
+    assert!(is_split(app));
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+
+    // Not split in Jira, so moves would be sent nowhere.
+    let mut upstream = split_upstream();
+
+    upstream.features = vec!["jsw.agility.board".to_string()];
+
+    let setup = kanban(upstream).await;
+
+    change(&setup, |tx| Ok(tx.execute("UPDATE project SET kanban_backlog = 1", [])?));
+    round(&setup.app, true).await;
+    assert!(!is_split(&setup.app));
 }

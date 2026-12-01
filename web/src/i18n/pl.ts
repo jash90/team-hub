@@ -293,7 +293,8 @@ export const pl: Record<string, string> = {
   archived: 'zarchiwizowany',
   'Create project': 'Utwórz projekt',
   'The prefix of issue keys, e.g. WEB-12. It cannot be changed later.': 'Przedrostek kluczy zadań, np. WEB-12. Później nie da się go zmienić.',
-  'Backlog: the board shows only the issues put on it': 'Backlog: na tablicy są tylko zadania, które się na nią przeniesie',
+  'Backlog: the board shows only the issues put on it. Where changes go to Jira, its board decides.':
+    'Backlog: na tablicy są tylko zadania, które się na nią przeniesie. Gdy zmiany idą do Jiry, decyduje jej tablica.',
   'How the team works': 'Jak pracuje zespół',
   'Scrum: sprints, a backlog to plan them from': 'Scrum: sprinty planowane z backlogu',
   'Kanban: a continuous flow, no sprints': 'Kanban: ciągły przepływ, bez sprintów',

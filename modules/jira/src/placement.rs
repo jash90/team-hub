@@ -51,12 +51,22 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
     }
 
     // The type of a team-managed board says nothing; the backlog of any other is a matter of statuses.
-    let boards = client.boards(remote_key)?;
+    let boards = match client.boards(remote_key) {
+        Ok(boards) => boards,
+        // A Jira without the agile API has no board to split. One split already is meant to be read.
+        Err(_) if kept.is_none() => Vec::new(),
+        Err(error) => return Err(error),
+    };
     let board = match boards.as_slice() {
-        [] => return Ok(()),
+        [] => None,
         [only] => Some(only),
-        // Others may be made from filters; the one that is split already stays so.
-        many => many.iter().find(|board| Some(&board.id) == kept.as_ref()),
+        // Others may be made from filters, which are never team-managed; the one that is split already stays so.
+        many => many.iter().find(|board| Some(&board.id) == kept.as_ref()).or_else(|| {
+            match many.iter().filter(|board| board.simple).collect::<Vec<_>>()[..] {
+                [simple] => Some(simple),
+                _ => None,
+            }
+        }),
     };
     let Some(board) = board.filter(|board| board.simple) else {
         return app.write(Actor::system(LABEL), |tx| join(tx, project_id));
@@ -95,11 +105,12 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
         let first =
             tx.execute("UPDATE jira_project SET remote_board = ?2 WHERE project_id = ?1 AND remote_board IS NULL", (project_id, &board.id))? > 0;
 
-        if first {
-            tx.execute("UPDATE project SET kanban_backlog = 1 WHERE id = ?1", [project_id])?;
-        } else {
+        if !first {
             tx.execute("UPDATE jira_project SET remote_board = ?2 WHERE project_id = ?1", (project_id, &board.id))?;
         }
+
+        // Jira's board says whether there is a backlog; switched off here, nothing would be sent.
+        let switched = tx.execute("UPDATE project SET kanban_backlog = 1 WHERE id = ?1 AND kanban_backlog = 0", [project_id])? > 0;
 
         let mut moved = false;
 
@@ -145,22 +156,27 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
             }
         }
 
-        announce(tx, project_id, first, moved)
+        announce(tx, project_id, first || switched, moved)
     })
 }
 
-/// Jira's board is no longer split: neither is the one here.
+/// Jira's board is not split: neither is the one here, where moves would go nowhere.
 fn join(tx: &Tx, project_id: Id) -> ApiResult<()> {
     if !write_back::is_on(tx, project_id)? {
         return Ok(());
     }
 
-    if tx.execute("UPDATE jira_project SET remote_board = NULL WHERE project_id = ?1 AND remote_board IS NOT NULL", [project_id])? == 0 {
-        return Ok(());
+    let joined = tx.execute("UPDATE jira_project SET remote_board = NULL WHERE project_id = ?1 AND remote_board IS NOT NULL", [project_id])? > 0;
+
+    if joined {
+        forget(tx, project_id)?;
     }
 
-    forget(tx, project_id)?;
-    tx.execute("UPDATE project SET kanban_backlog = 0 WHERE id = ?1", [project_id])?;
+    let switched = tx.execute("UPDATE project SET kanban_backlog = 0 WHERE id = ?1 AND kanban_backlog = 1", [project_id])? > 0;
+
+    if !joined && !switched {
+        return Ok(());
+    }
 
     announce(tx, project_id, true, false)
 }

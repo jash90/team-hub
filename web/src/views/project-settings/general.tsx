@@ -48,7 +48,7 @@ export function General({ project }: { project: Project }) {
           {project.boardMode === 'kanban' && (
             <label className="check">
               <input type="checkbox" checked={project.kanbanBacklog} onChange={(event) => void change(() => api.patch(`/api/projects/${project.key}`, { kanbanBacklog: event.target.checked }))} />
-              <span>{t('Backlog: the board shows only the issues put on it')}</span>
+              <span>{t('Backlog: the board shows only the issues put on it. Where changes go to Jira, its board decides.')}</span>
             </label>
           )}
           <label className="check">
