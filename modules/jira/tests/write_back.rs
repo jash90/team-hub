@@ -2592,3 +2592,116 @@ async fn a_word_about_a_move_is_not_about_an_older_one() {
     setup.admin.post(&format!("/jira/write-back/problems/{problem}/retry"), json!({})).await;
     assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_from_the_last_column_whose_answer_was_lost_stands() {
+    let mut upstream = split_upstream();
+
+    upstream.issue("WEB-2").status = "Rejected".to_string();
+
+    let setup = kanban(upstream).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+
+    // Jira may have made it: nothing it says tells otherwise.
+    setup.fake.with(|upstream| upstream.lost_answers = vec!["backlog/7/issue".to_string(); 4]);
+    put(&setup, "WEB-2", false);
+    sent(app).await;
+    later(&setup);
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-2", "WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_from_the_last_column_outlives_switching_off_and_on() {
+    let mut upstream = split_upstream();
+
+    upstream.issue("WEB-2").status = "Rejected".to_string();
+
+    let setup = kanban(upstream).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    put(&setup, "WEB-2", false);
+    sent(app).await;
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": true })).await;
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-2", "WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_the_backlog_lists_stays_there_though_it_reaches_the_last_column_at_once() {
+    let setup = kanban(split_upstream()).await;
+
+    // Listed in the backlog, then finished before the last search.
+    meanwhile(&setup, BACKLOG, |_, upstream| {
+        upstream.meanwhile = Some((
+            "GET /rest/api/3/search/jql".to_string(),
+            Box::new(|upstream: &mut fake::Upstream| upstream.issue("WEB-5").status = "Rejected".to_string()),
+        ));
+    });
+    in_step(&setup).await;
+    assert_eq!(in_backlog(&setup.app), ["WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_that_leaves_the_search_while_jira_is_asked_stays_where_it_is() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+    meanwhile(&setup, BACKLOG, |_, upstream| {
+        upstream.unindexed.push("WEB-5".to_string());
+        upstream.backlog.retain(|key| key != "WEB-5");
+    });
+    round(app, true).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_back_after_a_lost_answer_is_sent() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+
+    // The move arrives, and the answer is lost.
+    setup.fake.with(|upstream| upstream.lost_answers = vec!["board/7/issue".to_string(); 4]);
+    meanwhile(&setup, ONTO_BOARD, |_, upstream| upstream.backlog.retain(|key| key != "WEB-5"));
+    put(&setup, "WEB-5", true);
+    sent(app).await;
+
+    // Jira may have it on the board, so the way back is sent.
+    setup.fake.with(|upstream| upstream.lost_answers.clear());
+    put(&setup, "WEB-5", true);
+    put(&setup, "WEB-5", false);
+    writes(&setup);
+    sent(app).await;
+    assert_eq!(writes(&setup), [TO_BACKLOG]);
+    later(&setup);
+    in_step(&setup).await;
+    assert_eq!(in_backlog(app), ["WEB-5", "WEB-7"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_about_a_move_is_about_the_last_one_refused() {
+    let setup = kanban(split_upstream()).await;
+    let app = &setup.app;
+
+    in_step(&setup).await;
+
+    // Unsure where Jira has it, with an older word about a move to the backlog.
+    change(&setup, |tx| {
+        Ok(tx.execute("UPDATE jira_issue SET on_board = NULL, refused = 0 WHERE issue_id = (SELECT id FROM issue WHERE key = 'WEB-5')", [])?)
+    });
+
+    // A move to the board is refused while the issue is edited.
+    setup.fake.with(|upstream| upstream.immovable = true);
+    meanwhile(&setup, ONTO_BOARD, |setup, _| edit(setup, "WEB-5", &titled("Edited meanwhile")));
+    put(&setup, "WEB-5", true);
+    round(app, false).await;
+    assert_eq!(count(app, "SELECT refused FROM jira_issue WHERE issue_id = (SELECT id FROM issue WHERE key = 'WEB-5')"), 1);
+}

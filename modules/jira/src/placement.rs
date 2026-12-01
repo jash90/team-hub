@@ -77,6 +77,8 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
     let question = format!("project = \"{remote_key}\" AND {SHOWN} AND status NOT IN ({}) ORDER BY Rank ASC", silent.join(", "));
     let listed: HashSet<String> = client.keys(&question)?.into_iter().collect();
     let waiting = client.board_backlog(&board.id, SHOWN)?;
+    // What came to the last column, or left the search, in between is in one answer and not in the other.
+    let still: HashSet<String> = client.keys(&question)?.into_iter().collect();
     // Jira leaves the last column out of the backlog wherever it is. What came to it while the
     // backlog was read is in this answer, so its being left out is not taken for a move.
     let ending: HashSet<String> = client
@@ -107,10 +109,10 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
                 continue;
             }
 
-            // Of the last column Jira says nothing. Most of it came across the board, so one never placed
-            // goes there; one placed already stays.
+            // Of the last column Jira says nothing. Most of it came across the board, so at the first split
+            // it goes there, unless the backlog has just listed it; afterwards it stays where it is.
             if ending.contains(&issue.remote_key) {
-                if issue.known.is_none() {
+                if first && !waiting.contains(&issue.remote_key) {
                     moved |= tx.execute("UPDATE issue SET on_board = 1 WHERE id = ?1 AND on_board = 0", [issue.id])? > 0;
                 }
 
@@ -118,7 +120,7 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
             }
 
             // Nothing said of it, or not in the search's index yet.
-            if !listed.contains(&issue.remote_key) {
+            if !listed.contains(&issue.remote_key) || !still.contains(&issue.remote_key) {
                 continue;
             }
 
@@ -239,15 +241,17 @@ pub fn done(tx: &Tx, issue_id: Id, sent: &Move) -> ApiResult<()> {
 pub fn take_back(tx: &Tx, project_id: Id, issue_id: Id, refused: &Move, error: &ApiError) -> ApiResult<()> {
     let is_lost = error.code == NOT_ANSWERED;
 
-    if tx.execute("UPDATE jira_dirty SET placed = 0 WHERE issue_id = ?1 AND serial = ?2", (issue_id, refused.serial))? == 0 {
-        if is_lost {
-            tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id = ?1", [issue_id])?;
-        }
+    // The word about it moves the issue where this move was to take it.
+    tx.execute("UPDATE jira_issue SET refused = ?2 WHERE issue_id = ?1", (issue_id, refused.on_board))?;
 
-        return Ok(());
+    // It may have arrived all the same.
+    if is_lost {
+        tx.execute("UPDATE jira_issue SET on_board = NULL WHERE issue_id = ?1", [issue_id])?;
     }
 
-    tx.execute("UPDATE jira_issue SET refused = ?2 WHERE issue_id = ?1", (issue_id, refused.on_board))?;
+    if tx.execute("UPDATE jira_dirty SET placed = 0 WHERE issue_id = ?1 AND serial = ?2", (issue_id, refused.serial))? == 0 {
+        return Ok(());
+    }
 
     let there = refused.known.unwrap_or(refused.on_board == is_lost);
     let changed = tx.execute("UPDATE issue SET on_board = ?2 WHERE id = ?1 AND on_board != ?2", (issue_id, there))?;
