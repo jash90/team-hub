@@ -677,10 +677,7 @@ impl Client {
             let before = keys.len();
 
             for issue in answer["issues"].as_array().ok_or_else(unclear)? {
-                // Listed twice: it was changed between the pages, and something else was left out.
-                if !keys.insert(issue["key"].as_str().ok_or_else(unclear)?.to_string()) {
-                    return Err(unclear());
-                }
+                keys.insert(issue["key"].as_str().ok_or_else(unclear)?.to_string());
             }
 
             if *expected.get_or_insert(total) != total || keys.len() > total {
