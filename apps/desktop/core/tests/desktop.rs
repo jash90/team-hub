@@ -109,7 +109,11 @@ async fn signing_in_with_a_password_makes_the_app_a_token_and_keeps_the_password
     assert_eq!(status.user.unwrap().name, "Ada Nowak");
     assert!(hub.state().made_tokens[0].starts_with("Desktop"));
     assert_eq!(bench.keychain.get("api-token").unwrap().unwrap().expose(), TOKEN);
-    assert_eq!(bench.keychain.get("api-token-id").unwrap().unwrap().expose(), support::PAIRED_TOKEN_ID.to_string(), "the token made now, not the older one");
+    assert_eq!(
+        bench.keychain.get("api-token-id").unwrap().unwrap().expose(),
+        support::PAIRED_TOKEN_ID.to_string(),
+        "the token made now, not the older one"
+    );
 
     // The session is the caller's: the window gives it to the tracker, anyone else ends it.
     assert_eq!((session.cookie.expose(), hub.state().sessions), ("session-of-ada", 1));
@@ -219,12 +223,14 @@ async fn a_request_to_connect_ends_when_declined_or_given_up_and_a_pasted_token_
     let waiter = tokio::spawn(async move { waiting.run(|core| core.pair_wait()).await });
     tokio::time::sleep(Duration::from_millis(300)).await;
     let before = Instant::now();
-    bench.desktop.run(|core| {
-        core.pair_cancel();
-        Ok(())
-    })
-    .await
-    .unwrap();
+    bench
+        .desktop
+        .run(|core| {
+            core.pair_cancel();
+            Ok(())
+        })
+        .await
+        .unwrap();
     assert!(waiter.await.unwrap().unwrap_err().to_string().contains("cancelled"));
     assert!(before.elapsed() < Duration::from_secs(1), "noticed without waiting for the next question");
     hub.answer_pairings(true);
@@ -437,8 +443,12 @@ async fn a_thread_works_in_its_own_tree_and_shows_up_on_the_server_as_a_run() {
     assert!(run["run"]["summary"].as_str().unwrap().starts_with("Implemented WEB-1"));
     assert_eq!(texts(events, "message"), said);
     // The web can decide the comment; the push and the pull request it only shows.
-    let shown: Vec<(&str, &str)> =
-        run["proposals"].as_array().unwrap().iter().map(|proposal| (proposal["kind"].as_str().unwrap(), proposal["state"].as_str().unwrap())).collect();
+    let shown: Vec<(&str, &str)> = run["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|proposal| (proposal["kind"].as_str().unwrap(), proposal["state"].as_str().unwrap()))
+        .collect();
 
     assert_eq!(shown, vec![("comment", "pending"), ("push", "pending"), ("pull_request", "pending")]);
     assert_eq!(run["proposals"][1]["payload"]["branch"], branch);
@@ -902,7 +912,8 @@ async fn a_push_declined_here_is_declined_on_the_run_and_an_older_server_is_simp
     bench.desktop.run(move |core| core.decide_proposal(push_id, false, Some("Not this week."))).await.unwrap();
     hub.state().runs_api = true;
 
-    let on_run = |hub: &FakeHub| hub.run(run_id)["proposals"].as_array().unwrap().iter().find(|proposal| proposal["kind"] == "push").cloned().unwrap();
+    let on_run =
+        |hub: &FakeHub| hub.run(run_id)["proposals"].as_array().unwrap().iter().find(|proposal| proposal["kind"] == "push").cloned().unwrap();
 
     assert_eq!(on_run(&hub)["state"], "pending");
     bench.desktop.tick(true).await.unwrap();

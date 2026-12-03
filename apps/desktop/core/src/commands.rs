@@ -245,11 +245,12 @@ async fn dispatch(desktop: &Desktop, command: &str, args: Value) -> CoreResult<V
         }
         "pair_wait" => desktop.run(|core| answer(core.pair_wait())).await,
         "pair_cancel" => {
-            desktop.run(|core| {
-                core.pair_cancel();
-                answer(Ok(()))
-            })
-            .await
+            desktop
+                .run(|core| {
+                    core.pair_cancel();
+                    answer(Ok(()))
+                })
+                .await
         }
         "settings" => desktop.run(|core| answer(Ok(core.settings()))).await,
         "save_settings" => {

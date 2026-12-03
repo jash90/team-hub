@@ -30,6 +30,19 @@ const results = path.join(output, 'results');
 const attempt = path.join(results, 'login-signs-in-0123456789abcdef', 'attempt-1');
 const probe = (file) => { try { fs.readFileSync(file); return 'read'; } catch (error) { return error.code; } };
 
+if (args[0] === 'list') {
+  // An e2e from before `list` does not know the command.
+  if (mode === 'no-list') {
+    console.error("error: unknown command 'list'");
+    process.exit(1);
+  }
+  console.error('collecting tests');
+  const pair = (target) => ({ id: `p-${target}`, file: 'tests/login.e2e.ts', title: 'signs in', titlePath: ['Login', 'signs in'], kind: 'test',
+    tags: ['smoke'], source: { file: 'tests/login.e2e.ts', line: 7, column: 3 }, sessions: [], target, agent: 'default', disposition: 'run' });
+  console.log(JSON.stringify({ pairs: [pair('chromium'), pair('webkit')] }, null, 2));
+  process.exit(0);
+}
+
 console.log(`e2e ${args.join(' ')}`);
 console.log(`pid ${process.pid}`);
 console.error('a line on standard error');
@@ -226,7 +239,11 @@ async fn a_job_is_checked_out_run_and_its_report_and_files_come_back() {
     // macOS gives the first to every process it starts, and its `sh` counts its depth.
     let added_by_macos = |name: &str| cfg!(target_os = "macos") && ["__CF_USER_TEXT_ENCODING", "SHLVL"].contains(&name);
 
-    assert!(env.keys().all(|name| given.contains(&name.as_str()) || added_by_npx(name) || added_by_macos(name)), "{:?}", env.keys().collect::<Vec<_>>());
+    assert!(
+        env.keys().all(|name| given.contains(&name.as_str()) || added_by_npx(name) || added_by_macos(name)),
+        "{:?}",
+        env.keys().collect::<Vec<_>>()
+    );
     assert!(std::env::var("TEAM_HUB_TOKEN").is_ok(), "the runner's own environment has them");
     assert!(
         !seen.to_string().contains(TOKEN) && !seen.to_string().contains(GITHUB_TOKEN) && !seen.to_string().contains("sk-ant-not-for-test-suites")
@@ -524,4 +541,51 @@ async fn a_shared_runner_checks_a_job_out_with_the_requesters_token_or_fails_wit
     // A token that is not an administrator's: the claim is refused, and that is an answer, not a crash.
     hub.state().refuses_shared = true;
     assert!(runner.run_next(&mut stopped).await.unwrap_err().to_string().contains("administrator"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_job_installs_the_suite_lists_its_tests_and_sends_them_not_to_the_log() {
+    let (bench, hub, _host) = ready("list", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let job = hub.queue_list_job("main");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let ended = hub.job(job);
+    assert_eq!(ended["state"], "succeeded", "{ended:#}");
+    assert_eq!(steps(&hub, job), ["cloning", "installing", "listing", "uploading"]);
+    assert!(ended["commit"].is_string(), "the commit it checked out is said before the tests are sent");
+
+    let listed = hub.state().e2e.lists.get(&job).cloned().expect("the tests found");
+    assert_eq!(listed["pairs"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["pairs"][0]["titlePath"], json!(["Login", "signs in"]));
+
+    let log = hub.job_log(job);
+    let has = |text: &str| log.iter().any(|line| line.contains(text));
+    assert!(has("$ npx --no -- e2e list --reporter json") && has("collecting tests"), "stderr still reaches the log: {log:#?}");
+    assert!(!has("titlePath"), "the listing itself is not the log's: {log:#?}");
+    assert!(!has("e2e-web install"), "listing needs no browser: {log:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suite_whose_e2e_cannot_list_fails_the_list_job_with_the_version_it_needs() {
+    let (bench, hub, _host) = ready("old-e2e", "no-list").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let job = hub.queue_list_job("main");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let ended = hub.job(job);
+    assert_eq!(ended["state"], "failed");
+    assert!(ended["error"].as_str().unwrap().contains("needs e2e 0.23 or newer"), "{ended:#}");
+    assert!(hub.state().e2e.lists.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_says_the_runner_can_list() {
+    let (bench, hub, _host) = ready("kinds", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+
+    assert!(!runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list"]));
 }

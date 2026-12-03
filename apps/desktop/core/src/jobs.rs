@@ -60,6 +60,9 @@ pub struct TestJob {
     pub repo: String,
     #[serde(rename = "ref")]
     pub reference: String,
+    /// "run" runs the suite; "list" only lists its tests. A server from before kinds sends none.
+    #[serde(default = "default_kind")]
+    pub kind: String,
     #[serde(default)]
     pub filter: Option<String>,
     #[serde(default)]
@@ -68,6 +71,16 @@ pub struct TestJob {
     pub trace: String,
     #[serde(default)]
     pub cancel_requested: bool,
+}
+
+fn default_kind() -> String {
+    "run".to_string()
+}
+
+impl TestJob {
+    pub fn lists_tests(&self) -> bool {
+        self.kind == "list"
+    }
 }
 
 fn default_install() -> String {
@@ -677,6 +690,10 @@ impl JobRunner {
             }
         }
 
+        if job.lists_tests() {
+            return self.list_tests(job, &suite, session, stop).await;
+        }
+
         if !session.env.contains_key(OWN_BROWSER_VARIABLE) {
             let installed = self.exec(session, stop, "npx", &owned(&["--no", "--", "e2e-web", "install", "chromium"]), &suite).await?;
 
@@ -720,6 +737,48 @@ impl JobRunner {
             Ok(Ok(lines)) => lines.iter().for_each(|line| session.push(line)),
             Ok(Err(reason)) => return Err(Failure::Because(reason)),
             Err(error) => return Err(Failure::because(format!("Sending the results failed: {error}"))),
+        }
+
+        Ok(())
+    }
+
+    /// A list job, once the suite is installed: `e2e list --reporter json`, whose output is
+    /// sent to the server rather than to the log. No browser, no recording, no run arguments:
+    /// nothing starts but the config, which is loaded to know the tests.
+    async fn list_tests(&self, job: &TestJob, suite: &Path, session: &mut Session, stop: &mut watch::Receiver<bool>) -> Result<(), Failure> {
+        self.step(session, "listing", false).await?;
+
+        let mut listing = Vec::new();
+        let arguments = owned(&["--no", "--", "e2e", "list", "--reporter", "json"]);
+        let ended = self.exec_with(session, stop, "npx", &arguments, suite, Some(&mut listing)).await?;
+
+        if ended != Some(0) {
+            return Err(Failure::because(format!(
+                "e2e list ended with {}. Listing a branch's tests needs e2e 0.23 or newer in the suite.",
+                exit_text(ended)
+            )));
+        }
+
+        if listing.len() >= MAX_LISTING_BYTES {
+            return Err(Failure::because(format!(
+                "e2e list printed more than {} MB; the suite is too large to list.",
+                MAX_LISTING_BYTES / 1024 / 1024
+            )));
+        }
+
+        let pairs = serde_json::from_slice::<serde_json::Value>(&listing).ok().and_then(|listed| listed["pairs"].as_array().map(Vec::len));
+        let Some(pairs) = pairs else {
+            return Err(Failure::because(
+                "e2e list did not print the JSON it prints with --reporter json. Listing a branch's tests needs e2e 0.23 or newer.",
+            ));
+        };
+
+        self.step(session, "uploading", false).await?;
+
+        let id = job.id;
+        match self.api(move |client| client.send_test_list(id, listing)).await {
+            Ok(tests) => session.push(&format!("[runner] {tests} tests found ({pairs} test and target pairs)")),
+            Err(error) => return Err(Failure::because(format!("The tests found could not be sent: {error}"))),
         }
 
         Ok(())
@@ -783,6 +842,20 @@ impl JobRunner {
         arguments: &[String],
         folder: &Path,
     ) -> Result<Option<i32>, Failure> {
+        self.exec_with(session, stop, program, arguments, folder, None).await
+    }
+
+    /// `exec`, with what the command prints on stdout kept in `captured` (up to
+    /// `MAX_LISTING_BYTES`) instead of sent to the log. Its stderr still goes to the log.
+    async fn exec_with(
+        &self,
+        session: &mut Session,
+        stop: &mut watch::Receiver<bool>,
+        program: &str,
+        arguments: &[String],
+        folder: &Path,
+        captured: Option<&mut Vec<u8>>,
+    ) -> Result<Option<i32>, Failure> {
         session.push(&format!("$ {program} {}", arguments.join(" ")));
 
         let job_folder = self.options.folders.jobs.join(session.id.to_string());
@@ -838,9 +911,14 @@ impl JobRunner {
 
         session.groups.extend(group);
 
-        if let Some(output) = child.stdout.take() {
-            tokio::spawn(forward(output, lines.clone()));
-        }
+        let kept = match (child.stdout.take(), captured.is_some()) {
+            (Some(output), true) => Some(tokio::spawn(keep(output))),
+            (Some(output), false) => {
+                tokio::spawn(forward(output, lines.clone()));
+                None
+            }
+            (None, _) => None,
+        };
 
         if let Some(output) = child.stderr.take() {
             tokio::spawn(forward(output, lines.clone()));
@@ -882,8 +960,38 @@ impl JobRunner {
 
         self.send_log(session).await;
 
+        if let (Some(kept), Some(captured)) = (kept, captured) {
+            // The command has ended; its output is read to the end, or given up on.
+            if let Ok(Ok(bytes)) = tokio::time::timeout(Duration::from_secs(5), kept).await {
+                *captured = bytes;
+            }
+        }
+
         ended
     }
+}
+
+/// What a listing may print: more is not read.
+const MAX_LISTING_BYTES: usize = 16 * 1024 * 1024;
+
+/// Reads a command's stdout whole, up to `MAX_LISTING_BYTES`; the rest is drained unread.
+async fn keep(mut output: impl AsyncRead + Unpin) -> Vec<u8> {
+    use tokio::io::AsyncReadExt;
+
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+
+    while let Ok(read) = output.read(&mut chunk).await {
+        if read == 0 {
+            break;
+        }
+
+        if bytes.len() < MAX_LISTING_BYTES {
+            bytes.extend_from_slice(&chunk[..read.min(MAX_LISTING_BYTES - bytes.len())]);
+        }
+    }
+
+    bytes
 }
 
 /// The command inside bubblewrap: the whole disk read-only, a `/tmp` of its own, the job's

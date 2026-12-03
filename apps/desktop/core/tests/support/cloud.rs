@@ -137,6 +137,8 @@ pub struct E2eState {
     pub artifacts: Vec<(i64, String, String, Vec<u8>)>,
     /// The bodies of the claims, as sent.
     pub claims: Vec<Value>,
+    /// Job id → what a list job's runner sent: `e2e list --reporter json` as printed.
+    pub lists: BTreeMap<i64, Value>,
 }
 
 fn job_index(state: &HubState, id: i64) -> Option<usize> {
@@ -161,7 +163,10 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
     let found = state.e2e.jobs.iter().position(|job| {
         let pinned_here = job["onRunner"] == body["runnerId"];
 
+        let can = body["kinds"].as_array().cloned().unwrap_or_else(|| vec![json!("run")]);
+
         job["state"] == "queued"
+            && can.contains(job.get("kind").unwrap_or(&json!("run")))
             && projects.as_ref().is_none_or(|projects| projects.contains(&job["projectKey"]))
             && (pinned_here || (job["onRunner"].is_null() && !pinned_only))
     });
@@ -310,9 +315,13 @@ async fn finish_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPa
         return Json(job.clone()).into_response();
     }
 
-    let ended = match (job["cancelRequested"] == true, body["error"].as_str(), job["runId"].is_null()) {
+    let delivered = match job["kind"] == "list" {
+        true => state.e2e.lists.contains_key(&id),
+        false => !job["runId"].is_null(),
+    };
+    let ended = match (job["cancelRequested"] == true, body["error"].as_str(), delivered) {
         (true, _, _) => "cancelled",
-        (false, None, false) => "succeeded",
+        (false, None, true) => "succeeded",
         _ => "failed",
     };
 
@@ -323,6 +332,22 @@ async fn finish_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPa
     state.announce("e2e.job", json!({ "jobId": id, "state": ended }));
 
     Json(state.e2e.jobs[index].clone()).into_response()
+}
+
+async fn take_list(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPath<i64>, Json(body): Json<Value>) -> Response {
+    let mut state = guard!(state, headers);
+    let Some(index) = job_index(&state, id) else { return error(StatusCode::NOT_FOUND, "No such job") };
+
+    if state.e2e.jobs[index]["kind"] != "list" {
+        return error(StatusCode::BAD_REQUEST, "That job runs the suite");
+    }
+
+    let tests = body["pairs"].as_array().map_or(0, Vec::len);
+
+    state.writes.push(("POST".into(), format!("/jobs/{id}/catalog"), Value::Null));
+    state.e2e.lists.insert(id, body);
+
+    Json(json!({ "tests": tests })).into_response()
 }
 
 /// `GET /api/runners`: what the modules know of each runner, merged by its id.
@@ -450,6 +475,7 @@ pub fn e2e_routes() -> Router<Arc<Mutex<HubState>>> {
         .route("/jobs/{id}", patch(patch_job).get(get_job))
         .route("/jobs/{id}/log", post(job_log))
         .route("/jobs/{id}/finish", post(finish_job))
+        .route("/jobs/{id}/catalog", post(take_list))
         .route("/projects/{key}/runs", post(post_report))
         .route("/runs/{id}/artifacts", put(put_artifact))
 }
@@ -477,6 +503,18 @@ impl FakeHub {
 
         state.e2e.jobs.push(job);
         state.announce("e2e.job", json!({ "jobId": id, "state": "queued" }));
+
+        id
+    }
+
+    /// What `POST /projects/{key}/catalog` queues: a job that only lists the suite's tests.
+    pub fn queue_list_job(&self, reference: &str) -> i64 {
+        let id = self.queue_job(Some(reference), None, "off", None);
+        let mut state = self.state();
+        let index = job_index(&state, id).unwrap();
+
+        state.e2e.jobs[index]["kind"] = json!("list");
+        state.e2e.jobs[index]["branch"] = json!("main");
 
         id
     }

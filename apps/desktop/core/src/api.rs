@@ -86,6 +86,9 @@ impl RunnerIdentity {
         let mut body = json!({
             "runnerId": self.id, "runnerName": self.name, "interactive": self.interactive, "version": self.version, "pinnedOnly": self.pinned_only,
             "shared": self.shared,
+            // It also lists a branch's tests (`e2e list`). A server hands list jobs only to a
+            // runner that says so: an older one would take one for a run of the whole suite.
+            "kinds": ["run", "list"],
         });
 
         if let Some(projects) = &self.projects {
@@ -330,7 +333,9 @@ impl HubClient {
 
         match (cookie, body["csrf"].as_str()) {
             (Some(cookie), Some(csrf)) => Ok(WebSession { base: base.to_string(), cookie, csrf: csrf.to_string() }),
-            _ => Err(CoreError::Api { status, code: "unreadable".into(), message: "The server signed in without saying which session this is".into() }),
+            _ => {
+                Err(CoreError::Api { status, code: "unreadable".into(), message: "The server signed in without saying which session this is".into() })
+            }
         }
     }
 
@@ -513,6 +518,15 @@ impl HubClient {
         let request = self.upload_agent.put(url).header("Authorization", self.authorization()).header("Content-Type", content_type);
 
         Self::finish::<Value>(request.send(file)).map(|_| ())
+    }
+
+    /// Sends what `e2e list --reporter json` printed for a list job; how many tests the server kept.
+    pub fn send_test_list(&self, job_id: i64, listing: Vec<u8>) -> CoreResult<i64> {
+        let url = format!("{}{E2E}/jobs/{job_id}/catalog", self.base);
+        let request = self.upload_agent.post(url).header("Authorization", self.authorization()).header("Content-Type", "application/json");
+        let answer: Value = Self::finish(request.send(&listing[..]))?;
+
+        Ok(answer["tests"].as_i64().unwrap_or_default())
     }
 
     pub fn finish_job(&self, id: i64, error: Option<&str>) -> CoreResult<TestJob> {
