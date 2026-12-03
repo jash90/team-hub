@@ -4,7 +4,7 @@
 //! holder handed work to the pool (drift, issue keys), every worker could be such a request: then
 //! neither went on, and the server stopped answering (2026-12-01).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -26,8 +26,11 @@ fn parallel_work_inside_a_write_finishes_while_requests_wait_for_the_lock() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("a runtime");
     let handle = runtime.handle().clone();
     // More requests than the pool has workers, so that all of them could be taken.
-    let requests = rayon::current_num_threads() * 2;
+    let workers = rayon::current_num_threads();
+    let requests = workers * 2;
     let (done, finished) = mpsc::channel();
+    let parallel = Arc::new(AtomicBool::new(false));
+    let reached = parallel.clone();
 
     // A thread of its own, as the GitHub poller is.
     std::thread::spawn(move || {
@@ -47,12 +50,14 @@ fn parallel_work_inside_a_write_finishes_while_requests_wait_for_the_lock() {
                 });
             }
 
-            while waiting.load(Ordering::SeqCst) < requests {
+            // As many as the pool has workers: on the pool, no more could start.
+            while waiting.load(Ordering::SeqCst) < workers {
                 std::thread::yield_now();
             }
 
-            // Every request is now waiting for the lock this thread holds.
+            // Those requests are now waiting for the lock this thread holds.
             std::thread::sleep(Duration::from_millis(100));
+            reached.store(true, Ordering::SeqCst);
 
             Ok((0..10_000_u64).into_par_iter().sum::<u64>())
         });
@@ -60,7 +65,13 @@ fn parallel_work_inside_a_write_finishes_while_requests_wait_for_the_lock() {
         let _ = done.send(outcome.map_err(|error| error.message));
     });
 
-    let outcome = finished.recv_timeout(ENOUGH).expect("the parallel work finished while requests waited for the lock");
+    let outcome = finished.recv_timeout(ENOUGH).unwrap_or_else(|_| {
+        if parallel.load(Ordering::SeqCst) {
+            panic!("the parallel work inside the write never finished while requests waited for the lock")
+        } else {
+            panic!("the requests never started, so the parallel work was not reached")
+        }
+    });
 
     assert_eq!(outcome, Ok(49_995_000));
 }

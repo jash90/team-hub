@@ -158,14 +158,16 @@ interface then asks for the list of projects again.
 
 ## Rules
 
-- **Handlers are thin.** `app.run(move |app| …).await` moves the work onto the Rayon pool;
+- **Handlers are thin.** `app.run(move |app| …).await` moves the work onto a blocking thread;
   inside, `app.read(|connection| …)` reads (any number at once, each thread has its own
   connection) and `app.write(actor, |tx| …)` runs one transaction. `tx` dereferences to the
   connection and `tx.emit(kind, project_id, issue_id, payload)` announces what happened.
 - **Inside `app.write`, read through `tx`**, never through `app.read` (it would not see the
-  write), and do not start Rayon work there.
-- **Rayon is for computation** (`par_iter`, `rayon::join` over independent reads). Calls to
-  other systems are blocking I/O: run them with `tokio::task::spawn_blocking` or on a thread.
+  write). Rayon work started there may only compute: it cannot use `tx`, and must not write.
+- **Rayon is for computation** (`par_iter`, `rayon::join` over independent reads). Never write
+  from a Rayon worker (`app.write`, `app.db.write`): the pool's workers must not wait for the
+  writing connection, and debug builds refuse it. Calls to other systems are blocking I/O: run
+  them with `tokio::task::spawn_blocking` or on a thread.
 - **Access**: `hub_app::access::project_access(connection, &user, key)` returns the caller's
   role or "not found"; call `.require_edit()` / `.require_admin()` before changing things.
   Instance-wide settings need `user.require_admin()`.

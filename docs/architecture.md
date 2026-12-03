@@ -60,8 +60,13 @@ into `web/src/bindings/`, so the interface cannot drift from the server.
 
 ## Where work runs
 
-- **Rayon is the worker pool.** A request handler does nothing itself: `App::run` moves the
-  work onto the Rayon pool and awaits the answer, so the async runtime only does I/O.
+- **Requests run on blocking threads.** A request handler does nothing itself: `App::run`
+  moves the work onto one of Tokio's blocking threads and awaits the answer, so the async
+  runtime only does I/O. That thread may wait for the writing connection.
+- **Rayon is for parallel work**, and its workers never wait for the writing connection
+  (`Db` refuses that in debug builds). Whoever holds the connection may therefore hand work
+  to the pool: were the workers requests waiting for it, neither would go on and the server
+  would stop answering, as it did on 2026-12-01.
 - **Reads are parallel.** Every thread has its own read-only SQLite connection (WAL), so
   independent reads of one request fan out with `rayon::join` / `par_iter`: an issue page
   reads comments, history, links, children, attachments and module panels at once; the
@@ -70,7 +75,8 @@ into `web/src/bindings/`, so the interface cannot drift from the server.
 - **Batch computation is parallel**: keys extracted from every commit of a push, drift for
   every issue of a project, report series, pages converted during an import.
 - **Writes are serial.** One writing connection; `App::write` runs a transaction on behalf
-  of an actor (a person, or a system such as "GitHub") and collects events.
+  of an actor (a person, or a system such as "GitHub") and collects events. Never on a Rayon
+  worker: write from the request's thread or from a thread of your own.
 - **Calls to other systems never run on the pool**; they block, so they get a thread.
 - **The schedule has a thread of its own.** Once a minute it asks which slots are due and
   starts their tasks; a task started from its button gets a thread too. What a module does
