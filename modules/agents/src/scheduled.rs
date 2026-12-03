@@ -153,6 +153,7 @@ fn wanted(config: &Map<String, Value>) -> ApiResult<Wanted> {
             shared: config.get("shared").and_then(Value::as_bool).unwrap_or(false),
             runner_id: None,
             on_runner: Some(text(config, "onRunner")).filter(|runner| !runner.is_empty()),
+            parent_key: None,
         },
     })
 }

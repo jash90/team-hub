@@ -8,7 +8,7 @@ export type AgentRun = { id: number,
  */
 issueKey: string | null, 
 /**
- * Empty when there is no issue.
+ * For a project's run without an issue yet: the first line of what it was asked.
  */
 issueSummary: string, projectKey: string, 
 /**

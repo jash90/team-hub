@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::proposals;
+use crate::settings;
 use crate::types::{AgentEventKind, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner};
 
 /// The runner id of the server itself.
@@ -76,7 +77,11 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         run: AgentRun {
             id: row.get(0)?,
             issue_key: row.get(1)?,
-            issue_summary: row.get(2)?,
+            issue_summary: match row.get::<_, Option<String>>(1)? {
+                Some(_) => row.get(2)?,
+                // A project's run is known by the first line of what it was asked.
+                None => truncate(row.get::<_, String>(5)?.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default(), 120),
+            },
             project_key: row.get(3)?,
             parent_key: row.get(32)?,
             kind: AgentRunKind::parse(&kind).unwrap_or(AgentRunKind::Custom),
@@ -241,6 +246,8 @@ pub struct NewRun {
     pub runner_id: Option<String>,
     /// A runner the run is sent to by name: it stays queued for that one (docs/runners.md).
     pub on_runner: Option<String>,
+    /// For a project's run: an epic of the project that what it proposes goes under.
+    pub parent_key: Option<String>,
 }
 
 fn optional(text: Option<&str>, what: &str, max: usize) -> ApiResult<Option<String>> {
@@ -305,13 +312,51 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
 
 /// Queues a run on a project the caller may edit, for a kind that works without an issue.
 pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<AgentRun> {
-    project_access(tx, user, key)?.require_edit()?;
+    let access = project_access(tx, user, key)?;
+    access.require_edit()?;
 
     if new.kind.needs_issue() {
         return Err(ApiError::bad_request(format!("A run of kind {} works on an issue, not on a project", new.kind.as_str())));
     }
 
-    Err(ApiError::conflict("Turning a description into issues is not available yet"))
+    if new.repo.is_some() || new.runner_id.is_some() || new.on_runner.is_some() {
+        return Err(ApiError::bad_request("The server carries out a project's run; it takes no repository and no runner"));
+    }
+
+    // Only the server carries such a run out: it must be able to, or the run would wait forever.
+    let settings = settings::load(tx, false, Utc::now())?;
+
+    match settings.server_status.as_str() {
+        "no_key" => return Err(ApiError::conflict("The server has no key for the model, so nothing would carry this run out")),
+        "cap_reached" => return Err(ApiError::conflict("The server has spent this month's budget for the model")),
+        _ => {}
+    }
+
+    if !settings.server_kinds.contains(&new.kind) {
+        return Err(ApiError::conflict("The server does not take this kind of run; an administrator can turn it on in the agents' settings"));
+    }
+
+    let instructions = new.instructions.trim();
+
+    if instructions.is_empty() {
+        return Err(ApiError::bad_request("Describe what is wanted"));
+    }
+
+    if instructions.chars().count() > MAX_INSTRUCTIONS {
+        return Err(ApiError::bad_request(format!("The instructions are longer than {MAX_INSTRUCTIONS} characters")));
+    }
+
+    let parent_key =
+        new.parent_key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(|key| proposals::epic_key(tx, access.id, key)).transpose()?;
+
+    tx.execute(
+        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, model, parent_key, created_at) VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        (access.id, new.kind.as_str(), instructions, user.id, optional(new.model.as_deref(), "model", 80)?, parent_key, &tx.now),
+    )?;
+    let id = tx.last_insert_rowid();
+    announce(tx, id)?;
+
+    Ok(load(tx, id)?.run)
 }
 
 pub fn list_for_issue(connection: &Connection, user: &AuthUser, key: &str) -> ApiResult<Vec<AgentRun>> {

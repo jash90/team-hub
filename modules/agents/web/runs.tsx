@@ -80,6 +80,7 @@ export function proposalLabel(kind: AgentProposalKind): string {
     update_fields: t('Change the issue'),
     create_subtasks: t('Create subtasks'),
     create_issue: t('Create an issue'),
+    create_issues: t('Create issues'),
     log_work: t('Log work'),
     push: t('Push the branch'),
     pull_request: t('Open a pull request'),
@@ -113,6 +114,7 @@ const PROPOSAL_WORDS: Record<string, AgentProposalKind> = {
   "changes to the issue's fields": 'update_fields',
   subtasks: 'create_subtasks',
   'a new issue': 'create_issue',
+  'new issues': 'create_issues',
   'a work log': 'log_work',
   'pushing the branch': 'push',
   'opening a pull request': 'pull_request',
@@ -361,6 +363,49 @@ function ProposalPreview({ proposal, drafts, onDrafts }: { proposal: AgentPropos
               </li>
             ))}
           </ol>
+        )}
+      </>
+    );
+  }
+
+  if (proposal.kind === 'create_issues') {
+    const records = (value: JsonValue | undefined) => (Array.isArray(value) ? value.map(asRecord) : []);
+    const epic = payload.epic ? asRecord(payload.epic) : null;
+    const issues = records(payload.issues);
+    const related = Array.isArray(payload.related) ? payload.related.map(asText) : [];
+    const overlaps = records(payload.possibleDuplicates);
+    const childType = epic ? preview?.childType : preview?.issueType;
+
+    return (
+      <>
+        {epic && (
+          <p>
+            <Tag>{asText(epic.type) || preview?.issueType || t('Epic')}</Tag> <strong>{asText(epic.summary)}</strong>
+          </p>
+        )}
+        {epic && asText(epic.description) && <Markdown text={asText(epic.description)} className="agents-quote" />}
+        {asText(payload.parentKey) && <p className="muted">{t('Under the epic {key}:', { key: asText(payload.parentKey) })}</p>}
+        <ol className="agents-list">
+          {issues.map((item, index) => (
+            <li key={index}>
+              {(asText(item.type) || childType) && <Tag>{asText(item.type) || childType}</Tag>} {asText(item.summary)}
+              {asText(item.priority) && <span className="muted"> · {asText(item.priority)}</span>}
+              {asText(item.description) && <Markdown text={asText(item.description)} className="agents-quote" />}
+            </li>
+          ))}
+        </ol>
+        {related.length > 0 && <p className="muted">{t('Related: {keys}', { keys: related.join(', ') })}</p>}
+        {overlaps.length > 0 && (
+          <div className="muted">
+            <p>{t('Possibly already covered:')}</p>
+            <ul className="agents-list">
+              {overlaps.map((item) => (
+                <li key={asText(item.key)}>
+                  <IssueKey issue={{ key: asText(item.key) }} /> {asText(item.why)}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
       </>
     );

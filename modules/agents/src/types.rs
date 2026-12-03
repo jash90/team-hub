@@ -62,6 +62,7 @@ text_enum!(AgentProposalKind {
     UpdateFields => "update_fields",
     CreateSubtasks => "create_subtasks",
     CreateIssue => "create_issue",
+    CreateIssues => "create_issues",
     LogWork => "log_work",
     Push => "push",
     PullRequest => "pull_request",
@@ -74,6 +75,12 @@ impl AgentProposalKind {
     /// changes; the runner then says how it went.
     pub fn decided_by_runner(self) -> bool {
         matches!(self, Self::Push | Self::PullRequest)
+    }
+
+    /// Whether a project may apply proposals of this kind without a person. Never what leaves
+    /// a person's computer, nor a whole set of new issues at once.
+    pub fn trustable(self) -> bool {
+        !self.decided_by_runner() && self != Self::CreateIssues
     }
 }
 
@@ -92,7 +99,13 @@ impl AgentRunKind {
 
     /// Kinds that need no repository, so the server itself can carry them out.
     pub fn server_can_run(self) -> bool {
-        matches!(self, Self::Refine | Self::Breakdown | Self::Summarize | Self::Triage | Self::Custom)
+        matches!(self, Self::Refine | Self::Breakdown | Self::Summarize | Self::Triage | Self::Custom | Self::Intake)
+    }
+
+    /// Whether the server takes this kind before an administrator chooses the kinds it takes.
+    /// Turning descriptions into issues waits until it has been tried on a real model.
+    pub fn on_by_default(self) -> bool {
+        self != Self::Intake
     }
 }
 
@@ -103,7 +116,7 @@ pub struct AgentRun {
     pub id: Id,
     /// Null for a project's run (`intake`) until it is given the issue it made.
     pub issue_key: Option<String>,
-    /// Empty when there is no issue.
+    /// For a project's run without an issue yet: the first line of what it was asked.
     pub issue_summary: String,
     pub project_key: String,
     /// The epic a person chose for what a project's run proposes.
@@ -251,8 +264,11 @@ pub struct AgentProposalPreview {
     pub description_diff: Option<Vec<AgentDiffLine>>,
     /// For a transition: whether the project's workflow allows the move.
     pub allowed: Option<bool>,
-    /// The type new issues would get.
+    /// The type new issues would get: for new issues from a description, the epic's or,
+    /// without an epic, the issues'.
     pub issue_type: Option<String>,
+    /// For new issues under a new epic: the type the issues under it would get.
+    pub child_type: Option<String>,
 }
 
 /// A line of a description diff (`hub_core::diff::DiffLine` with the fields readable back).
