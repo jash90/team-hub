@@ -7,6 +7,7 @@ use hub_core::text::fold;
 use hub_core::{priority_from_name, Id, SearchError, SearchResult};
 use rusqlite::types::Value;
 use rusqlite::Connection;
+use serde::Serialize;
 
 use crate::access::visible_projects;
 use crate::app::App;
@@ -70,6 +71,90 @@ pub fn fts_match(text: &str, column: Option<&str>) -> Option<String> {
         Some(column) => format!("{column} : ({expression})"),
         None => expression,
     })
+}
+
+/// Words too common in issue text to tell one issue from another, folded (Polish, English).
+const STOP_WORDS: &str =
+    "aby ale bardzo bez byc chce chcemy chcialbym chcialabym czy dla dodac dziala dzialaja dzialac gdy jak jako jest jesli jeszcze juz \
+     kiedy mnie moze mozna nam nas nie oraz pod potrzeba prosze przez przy sie tak tego tej ten trzeba tylko wiec zeby zrobic about \
+     after all and are before but can cannot does doesn for from has have into its not our please should some that the there this too \
+     was were what when which while will with work working works would you your";
+/// The most words of a text that `similar` looks for.
+const MAX_SIMILAR_TERMS: usize = 30;
+
+/// An issue that may be about the same thing as a text, as `similar` finds it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarIssue {
+    pub key: String,
+    pub summary: String,
+    pub issue_type: String,
+    pub status: String,
+    /// The status's category: "todo", "in_progress" or "done".
+    pub category: String,
+}
+
+/// The words of `text` worth looking for, each cut to a stem so that other forms of it match
+/// ("logowania" and "zalogowac" both as "logowa…", "zalogo…"): no stemmer knows both languages.
+fn similar_terms(text: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+
+    for word in fold(text).split(|character: char| !character.is_alphanumeric()) {
+        let length = word.chars().count();
+
+        if length < 3 || STOP_WORDS.split_whitespace().any(|stop| stop == word) {
+            continue;
+        }
+
+        let stem: String = if length > 6 { word.chars().take((length * 3).div_ceil(5).max(5)).collect() } else { word.to_string() };
+
+        if !terms.contains(&stem) {
+            terms.push(stem);
+        }
+
+        if terms.len() == MAX_SIMILAR_TERMS {
+            break;
+        }
+    }
+
+    terms
+}
+
+/// Issues the user can see whose words are closest to `text`, best first: any word may match,
+/// and an issue matching more of them, or matching them in its summary, ranks higher. Done
+/// issues are included. Limited to one project when `project_id` is given.
+pub fn similar(connection: &Connection, user: &AuthUser, project_id: Option<Id>, text: &str, limit: i64) -> ApiResult<Vec<SimilarIssue>> {
+    let terms = similar_terms(text);
+
+    if terms.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let (visible, mut params) = visible_projects(user, "i.project_id");
+    let in_project = match project_id {
+        Some(id) => {
+            params.push(Value::Integer(id));
+            "AND i.project_id = ?"
+        }
+        None => "",
+    };
+    // Not the key column: a project's key would match every one of its issues.
+    let expression =
+        format!("{{summary description comments}} : ({})", terms.iter().map(|term| format!("\"{term}\"*")).collect::<Vec<_>>().join(" OR "));
+
+    params.push(Value::Text(expression));
+    params.push(Value::Integer(limit.clamp(1, 100)));
+
+    query_all(
+        connection,
+        &format!(
+            "SELECT i.key, i.summary, t.name, s.name, s.category FROM issue_fts f JOIN issue i ON i.id = f.rowid
+             JOIN issue_type t ON t.id = i.type_id JOIN status s ON s.id = i.status_id
+             WHERE {visible} {in_project} AND issue_fts MATCH ? ORDER BY bm25(issue_fts, 0.0, 10.0, 3.0, 1.0), i.id DESC LIMIT ?"
+        ),
+        rusqlite::params_from_iter(params),
+        |row| Ok(SimilarIssue { key: row.get(0)?, summary: row.get(1)?, issue_type: row.get(2)?, status: row.get(3)?, category: row.get(4)? }),
+    )
 }
 
 fn value_text(value: &QueryValue) -> Option<String> {
