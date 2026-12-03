@@ -8,6 +8,7 @@ use std::time::Duration;
 use chrono::Utc;
 use hub_app::services::search;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
+use hub_core::text::truncate;
 use hub_core::Id;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
@@ -25,6 +26,14 @@ const MAX_RUN_TOKENS: i64 = 400_000;
 /// How many issues `find_similar_issues` answers with, unless the model asks for another number.
 const SIMILAR_ISSUES: i64 = 10;
 const MAX_SIMILAR_ISSUES: i64 = 20;
+/// How many issues like a description a run that turns it into issues is given to begin with.
+const CANDIDATES: i64 = 15;
+/// The most issues a run may name as already covering what it was asked for.
+const MAX_DUPLICATES: usize = 20;
+/// How much of an issue the model reads when it looks at one: enough to judge what it covers.
+const READ_DESCRIPTION: usize = 4000;
+const READ_COMMENTS: usize = 3;
+const READ_COMMENT: usize = 1000;
 const IDLE: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
 
@@ -78,14 +87,56 @@ fn stop_if_cancelled(app: &App, id: Id) -> ApiResult<bool> {
     Ok(true)
 }
 
-/// What the model is given to read: the issue as the requester sees it, with what the other
-/// modules know about it, and the names the project uses.
-fn context(app: &App, row: &RunRow, requester: &AuthUser) -> ApiResult<(Value, Value)> {
-    let read = |tool: &str, arguments: Value| {
-        builtin::call(app, requester, tool, &arguments).unwrap_or_else(|| Err(ApiError::internal("a built-in tool is missing")))
-    };
-    let issue = read("get_issue", json!({ "key": row.run.issue_key }))?;
-    let mut project = read("get_project", json!({ "key": row.run.project_key }))?;
+fn builtin_read(app: &App, requester: &AuthUser, tool: &str, arguments: &Value) -> ApiResult<Value> {
+    builtin::call(app, requester, tool, arguments).unwrap_or_else(|| Err(ApiError::internal("a built-in tool is missing")))
+}
+
+/// An issue as the model reads it when it judges what the issue covers: its fields, the
+/// start of its description, its last comments, its links and the issues under it.
+fn trimmed_issue(mut issue: Value) -> Value {
+    if let Some(fields) = issue.as_object_mut() {
+        fields.retain(|field, _| {
+            matches!(
+                field.as_str(),
+                "key"
+                    | "summary"
+                    | "type"
+                    | "status"
+                    | "statusCategory"
+                    | "priority"
+                    | "labels"
+                    | "parent"
+                    | "description"
+                    | "subtasks"
+                    | "links"
+                    | "comments"
+            )
+        });
+    }
+
+    if let Some(description) = issue["description"].as_str() {
+        issue["description"] = json!(truncate(description, READ_DESCRIPTION));
+    }
+
+    if let Some(comments) = issue["comments"].as_array_mut() {
+        let older = comments.len().saturating_sub(READ_COMMENTS);
+        comments.drain(..older);
+
+        for comment in comments.iter_mut() {
+            if let Some(body) = comment["body"].as_str() {
+                comment["body"] = json!(truncate(body, READ_COMMENT));
+            }
+        }
+    }
+
+    issue
+}
+
+/// What the model is given to read, with the names the project uses: the issue as the
+/// requester sees it, with what the other modules know about it; or, for a project's run,
+/// the issues most like the description and the epic the requester chose, if any.
+fn context(app: &App, row: &RunRow, requester: &AuthUser) -> ApiResult<Value> {
+    let mut project = builtin_read(app, requester, "get_project", &json!({ "key": row.run.project_key }))?;
 
     if let Some(project) = project.as_object_mut() {
         project.retain(|field, _| {
@@ -93,7 +144,18 @@ fn context(app: &App, row: &RunRow, requester: &AuthUser) -> ApiResult<(Value, V
         });
     }
 
-    Ok((issue, project))
+    if let Some(key) = &row.run.issue_key {
+        return Ok(json!({ "issue": builtin_read(app, requester, "get_issue", &json!({ "key": key }))?, "project": project }));
+    }
+
+    let candidates = app.read(|connection| search::similar(connection, requester, Some(row.project_id), &row.run.instructions, CANDIDATES))?;
+    let mut data = json!({ "project": project, "candidates": candidates });
+
+    if let Some(key) = &row.run.parent_key {
+        data["parentEpic"] = trimmed_issue(builtin_read(app, requester, "get_issue", &json!({ "key": key }))?);
+    }
+
+    Ok(data)
 }
 
 /// Carries out a tool that reads the tracker, as the person who asked for the run: what the
@@ -115,12 +177,66 @@ fn read_tracker(app: &App, row: &RunRow, requester: &AuthUser, tool: ReadTool, i
             Ok((model::tracker_data(&json!({ "issues": found })), format!("Looked for issues like \"{text}\" ({} found)", found.len())))
         }
         ReadTool::SearchIssues => {
-            let found = builtin::call(app, requester, tool.name(), input).unwrap_or_else(|| Err(ApiError::internal("a built-in tool is missing")))?;
+            let found = builtin_read(app, requester, tool.name(), input)?;
             let query = input["query"].as_str().unwrap_or_default();
 
             Ok((model::tracker_data(&found), format!("Searched: {query} ({} found)", found["total"])))
         }
+        ReadTool::GetIssue => {
+            let issue = trimmed_issue(builtin_read(app, requester, tool.name(), input)?);
+
+            Ok((model::tracker_data(&issue), format!("Read {}", issue["key"].as_str().unwrap_or_default())))
+        }
     }
+}
+
+/// The model says which existing issues already cover the request. Each must be one the
+/// requester can see; the run's page then shows them, and nothing is changed.
+fn report_duplicates(app: &App, row: &RunRow, requester: &AuthUser, input: &Value) -> ApiResult<String> {
+    let items = input["items"].as_array().filter(|items| !items.is_empty()).ok_or_else(|| ApiError::bad_request("Name the issues in items"))?;
+
+    if items.len() > MAX_DUPLICATES {
+        return Err(ApiError::bad_request(format!("Name at most {MAX_DUPLICATES} issues")));
+    }
+
+    let duplicates = app.read(|connection| {
+        items
+            .iter()
+            .map(|item| {
+                let key = proposals::project_issue_key(connection, requester, row.project_id, item["key"].as_str().unwrap_or_default())?;
+                let (key, summary, status): (String, String, String) = connection.query_row(
+                    "SELECT i.key, i.summary, s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.key = ?1",
+                    [&key],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+
+                Ok(json!({ "key": key, "summary": summary, "status": status, "why": item["why"].as_str().unwrap_or_default().trim() }))
+            })
+            .collect::<ApiResult<Vec<Value>>>()
+    })?;
+
+    app.write(actor(), |tx| {
+        runs::add_event(tx, row.run.id, AgentEventKind::Tool, "Found existing issues", Some(&json!({ "duplicates": duplicates })), None)?;
+
+        runs::announce(tx, row.run.id)
+    })?;
+
+    Ok("Recorded: the person sees these issues. Propose nothing for the same work.".to_string())
+}
+
+/// Adds a word from the server to the message the model is about to answer.
+fn note(messages: &mut [Value], text: &str) {
+    if let Some(last) = messages.last_mut() {
+        match &mut last["content"] {
+            Value::Array(blocks) => blocks.push(json!({ "type": "text", "text": text })),
+            Value::String(content) => content.push_str(&format!("\n\n{text}")),
+            _ => {}
+        }
+    }
+}
+
+fn proposals_made(app: &App, id: Id) -> ApiResult<i64> {
+    app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM agent_proposal WHERE run_id = ?1", [id], |row| row.get(0))?))
 }
 
 struct Usage {
@@ -138,18 +254,24 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
 
     app.write(actor(), |tx| {
         tx.execute("UPDATE agent_run SET model = ?1 WHERE id = ?2", (chosen.id, id))?;
-        runs::record(tx, row, &runs::NewEvent { kind: AgentEventKind::Status, text: "Reading the issue".to_string(), data: Value::Null })?;
+        let reading = if kind.needs_issue() { "Reading the issue" } else { "Reading the project" };
+        runs::record(tx, row, &runs::NewEvent { kind: AgentEventKind::Status, text: reading.to_string(), data: Value::Null })?;
 
         Ok(())
     })?;
 
     let requester = app.read(|connection| proposals::person(connection, row.run.requested_by))?;
-    let (issue, project) = context(app, row, &requester)?;
+    let data = context(app, row, &requester)?;
     let system = model::system_prompt(kind);
-    let mut messages = vec![model::first_message(kind, &row.run.instructions, &issue, &project)];
+    let mut messages = vec![model::first_message(kind, &row.run.instructions, &data, row.run.parent_key.as_deref())];
     let mut usage = Usage { input: 0, output: 0, cost: 0.0 };
     let mut summary = String::new();
     let mut reminded = false;
+    // Whether the model named existing issues as covering the request.
+    let mut reported = false;
+    // Whether the model stopped on its own, rather than because its steps ran out.
+    let mut ended = false;
+    let tools = model::tools(kind);
 
     for step in 1..=max_steps {
         let last_step = step == max_steps;
@@ -164,7 +286,11 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             AgentEventKind::Status,
             &if step == 1 { format!("Asking {}", chosen.name) } else { format!("Asking {} again (step {step})", chosen.name) },
         )?;
-        let tools = model::tools(kind, last_step);
+        // The tools stay the same to the end; the last step is told, and reads nothing more.
+        if last_step && !model::read_tools(kind).is_empty() {
+            note(&mut messages, &model::last_step_note(kind));
+        }
+
         let reply = client.send(chosen, &model::request(chosen, &system, &tools, &messages, model::max_output_tokens(kind)))?;
 
         usage.input += reply.input_tokens;
@@ -204,7 +330,9 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                     let name = block["name"].as_str().unwrap_or("");
                     let read = ReadTool::of(name).filter(|read| !last_step && model::read_tools(kind).contains(read));
                     let proposal = model::proposal_of(name).filter(|proposal| model::proposal_kinds(kind).contains(proposal));
+                    let reporting = name == model::REPORT_DUPLICATES && model::reports_duplicates(kind);
                     let outcome = match (read, proposal) {
+                        _ if reporting => report_duplicates(app, row, &requester, &block["input"]).inspect(|_| reported = true),
                         (Some(read), _) => read_tracker(app, row, &requester, read, &block["input"]).and_then(|(content, event)| {
                             status(app, id, AgentEventKind::Tool, &event)?;
 
@@ -213,6 +341,9 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                         (None, Some(proposal)) => proposals::submit(app, actor(), id, proposal, &block["input"]).map(|proposal| {
                             format!("Recorded as proposal {}. A person will decide on it; do not propose the same thing again.", proposal.id)
                         }),
+                        (None, None) if ReadTool::of(name).is_some() && last_step => {
+                            Err(ApiError::bad_request("This is the last step; nothing more is read"))
+                        }
                         (None, None) => Err(ApiError::bad_request(format!("There is no tool called \"{name}\""))),
                     };
                     let (content, failed) = match outcome {
@@ -220,6 +351,8 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                         Err(error) => {
                             let event = if ReadTool::of(name).is_some() {
                                 format!("A search failed: {}", error.message)
+                            } else if reporting {
+                                format!("A report was refused: {}", error.message)
                             } else {
                                 format!("A proposal was refused: {}", error.message)
                             };
@@ -255,22 +388,25 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             continue;
         }
 
-        let proposed: i64 =
-            app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM agent_proposal WHERE run_id = ?1", [id], |row| row.get(0))?))?;
-
         // The model is free not to call a tool; a run whose whole point is a proposal asks once more.
-        if proposed == 0 && model::must_propose(kind) && !reminded {
+        if proposals_made(app, id)? == 0 && model::must_propose(kind) && !reminded {
             reminded = true;
             let names: Vec<&str> = model::proposal_kinds(kind).iter().map(|kind| model::tool_name(*kind)).collect();
             messages.push(json!({ "role": "user", "content": format!("You have not made a proposal yet. Call {} now with what you suggest.", names.join(" or ")) }));
             continue;
         }
 
+        ended = true;
         break;
     }
 
     if stop_if_cancelled(app, id)? {
         return Ok(());
+    }
+
+    // A run that searched until its steps ran out, and then neither proposed nor reported, has failed.
+    if !ended && model::must_conclude(kind) && !reported && proposals_made(app, id)? == 0 {
+        return Err(ApiError::conflict("The agent ran out of steps before it proposed anything"));
     }
 
     app.write(actor(), |tx| {

@@ -122,6 +122,7 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 | Request | Answer |
 |---|---|
 | `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun`; needs edit access |
+| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun`; needs edit access; 409 when the server would not carry it out |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
 | `GET /runs?state=a,b&mine=true&project=KEY&limit=` | `AgentRun[]` in projects the caller sees |
 | `GET /runs/{id}` | `AgentRunDetail` |
@@ -183,26 +184,38 @@ with `POST /issues/{key}/runs` and gets the run already claimed; `POST /runs/cla
   the server's own runs cannot make them; the runner settles them with
   `POST /proposals/{id}/settle` once the person has pushed, opened the pull request, or declined.
 - **Trust.** A proposal of a kind the project trusts is applied at once, as the run's requester.
+  `create_issues` is never trusted (`AgentProposalKind::trustable`).
 - **Notifications** (kind `agent`) go to the requester: a question, each proposal, finished, failed.
 
 ### The server as a runner
 
-For `refine`, `breakdown`, `summarize`, `triage`, and `custom` without a repository, when a key
-is configured, the kind is switched on and this month's cap is not spent. One worker thread
+For `refine`, `breakdown`, `summarize`, `triage`, `custom` without a repository, and `intake`,
+when a key is configured, the kind is switched on and this month's cap is not spent. `intake`
+is off until an administrator turns it on (`AgentRunKind::on_by_default`). One worker thread
 (`worker.rs`, never the Rayon pool) takes the oldest such run, reads the issue through the same
 data `get_issue` and `get_project` return (as the requester), and asks the model
 (`POST {apiUrl}/v1/messages`, `anthropic-version: 2026-10-21`, tool use). The model's text
 becomes `message` events, its tool calls proposals; a refused proposal goes back to the model
 as an error to correct. Limits, per kind (`model::max_steps`, `max_output_tokens`, `timeout`):
-6 steps, 8,000 output tokens per answer and 180 seconds for it to come, and 400,000 tokens per
-run. 429, 529 and 5xx are retried four times with growing pauses (or `retry-after`); an answer
+6 steps, 8,000 output tokens per answer and 180 seconds for it to come (`intake`: 8 steps,
+16,000 tokens, 480 seconds), and 400,000 tokens per run. 429, 529 and 5xx are retried four times with growing pauses (or `retry-after`); an answer
 that did not come in time is not asked for again, and the run fails. Cost is computed from the
 reported usage and the price list in `settings.rs`.
 
 Some kinds may read the tracker before they propose (`model::read_tools`): `triage` has
 `find_similar_issues` (the run's project, `search::similar`) and `search_issues` (the built-in
-tool), both carried out as the requester. Each search is a `tool` event on the run. On a run's
-last step only its propose tools are offered, so that it ends with what it found.
+tool), both carried out as the requester; `intake` has those and `get_issue` (cut to what
+judging a duplicate needs), and `report_duplicates` to say that existing issues already cover
+the request. Each search is a `tool` event on the run. The tools stay the same on every step
+(the model's earlier thinking is checked against them, and most models refuse a forced call),
+so a run's last step is told instead that reading answers no more and that it should end with
+what it found. An `intake` run that has neither proposed nor reported when its steps run out
+fails. The issues an `intake` run names (`related`, `possibleDuplicates`, `report_duplicates`)
+are its own project's: whoever sees the run sees them.
+
+An `intake` run is given the project, the 15 issues most like the description
+(`search::similar`, as the requester) and, when the requester chose an epic, that epic with
+the issues under it.
 
 The model can do nothing except through proposals and events. Tracker text, including what the
 read tools answer, reaches it inside delimited blocks it is told not to take instructions from;

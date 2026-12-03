@@ -25,8 +25,8 @@ type RunKind =
   | 'implement'   // make the change in a repository: branch, commits, pull request
   | 'review'      // review the issue's pull request
   | 'custom'      // free instructions
-  | 'intake';     // turn a description into issues of a project; a run with no issue, the server's
-                  // only (not available yet: POST /projects/{key}/runs answers 409)
+  | 'intake';     // turn a description into issues of a project → one create_issues proposal, or
+                  // a report of issues that already cover it; a run with no issue, the server's only
 
 type RunState = 'queued' | 'claimed' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
 // waiting = the run needs a person: a question to answer or a proposal to decide.
@@ -34,7 +34,7 @@ type RunState = 'queued' | 'claimed' | 'running' | 'waiting' | 'succeeded' | 'fa
 type AgentRun = {
   id: number;
   issueKey: string | null;     // null: a project's run (intake) until it is given the issue it made
-  issueSummary: string;        // '' when there is no issue
+  issueSummary: string;        // a project's run: the first line of what it was asked
   projectKey: string;
   parentKey: string | null;    // the epic a person chose for what a project's run proposes
   kind: RunKind;
@@ -71,6 +71,7 @@ type RunEvent = {
 };
 
 type ProposalKind = 'comment' | 'transition' | 'update_fields' | 'create_subtasks' | 'create_issue' | 'log_work'
+  | 'create_issues'            // only from a run with no issue (intake); never trusted
   | 'push' | 'pull_request';   // decided in the runner's app, see below
 
 type AgentProposal = {
@@ -108,6 +109,7 @@ Proposal payloads:
 | `update_fields` | any of `{ summary, description, priority, labels, points, assignee, dueDate }` (names, not ids) |
 | `create_subtasks` | `{ items: [{ summary, description? }] }` |
 | `create_issue` | `{ projectKey, summary, description?, type?, parentKey? }` |
+| `create_issues` | `{ epic?: Item, parentKey?, issues: (Item & { points? })[], related?: string[], possibleDuplicates?: { key, why }[] }` with `Item = { summary, description?, type?, priority?, labels? }`: 1 to 20 issues (none only with `epic`), `epic` or `parentKey` (an epic of the run's project), not both; in the run's project, and so are the keys it names; result `{ keys, epicKey? }` |
 | `log_work` | `{ spent, note? }` (`spent` as "1h 30m") |
 | `push` | `{ branch, note? }`; result `{ commit }` |
 | `pull_request` | `{ title, body?, head?, base? }`; result `{ url }` |
@@ -121,12 +123,20 @@ answers 409), no project can trust them in advance, and the runner says how it w
 An approved proposal is applied through the ordinary services, as the approving person, with
 the label "AI agent" in the history.
 
+`create_issues` makes the epic first, then the issues under it (or under `parentKey`), with no
+sprint and nobody assigned, links the epic (or the first issue) to `related` as "relates to",
+and gives the run the issue it made: the new epic, the chosen one, or the first issue. A person
+may send an edited payload with the approval; it is checked again. No project can trust this
+kind. When an `intake` run finds that existing issues already cover the request, it proposes
+nothing and records a `tool` event "Found existing issues" with
+`data: { duplicates: [{ key, summary, status, why }] }`.
+
 ## For people (the web interface)
 
 | Request | Answer |
 |---|---|
 | `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun` (needs edit access to the project); 400 for `intake` |
-| `POST /projects/{key}/runs` `{ kind: 'intake', instructions }` | 409 for now (needs edit access to the project); 400 for a kind that works on an issue |
+| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun` (needs edit access to the project); 400 for a kind that works on an issue, empty instructions, or a `parentKey` that is not an epic of the project; 409 when the server has no key, has spent its cap, or does not take `intake` (off until an administrator turns it on) |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
 | `GET /runs?state=&mine=true&project=&withoutIssue=true&limit=` | `AgentRun[]` the caller may see: runs on issues, or with `withoutIssue=true` only a project's runs |
 | `GET /runs/{id}` | `AgentRunDetail` |

@@ -169,7 +169,7 @@ export function AgentsSettings() {
   );
 }
 
-const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
+const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom', 'intake'];
 
 function statusText(settings: AgentSettings): string {
   if (settings.serverStatus === 'no_key') {

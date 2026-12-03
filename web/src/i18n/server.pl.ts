@@ -22,7 +22,24 @@
 export const exact: Record<string, string> = {
   // ---- agents: runs on a project, searches ----
   'This run works on its project, not on an issue': 'Ten run dotyczy projektu, a nie zgłoszenia',
-  'Turning a description into issues is not available yet': 'Tworzenie zadań z opisu nie jest jeszcze dostępne',
+  "The server carries out a project's run; it takes no repository and no runner": 'Run projektu wykonuje serwer; nie przyjmuje repozytorium ani runnera',
+  'The server has no key for the model, so nothing would carry this run out': 'Serwer nie ma klucza do modelu, więc nikt nie wykonałby tego runu',
+  "The server has spent this month's budget for the model": 'Serwer wyczerpał miesięczny budżet na model',
+  "The server does not take this kind of run; an administrator can turn it on in the agents' settings":
+    'Serwer nie przyjmuje runów tego rodzaju; administrator może je włączyć w ustawieniach agentów',
+  'Describe what is wanted': 'Opisz, czego potrzebujesz',
+  "The epic's summary": 'tytuł epiku',
+  "An issue's summary": 'tytuł zadania',
+  'Give either a new epic or parentKey, the key of an existing one, not both': 'Podaj nowy epik albo parentKey, klucz istniejącego, ale nie oba',
+  'This run has already made its issues': 'Ten run już utworzył swoje zadania',
+  'The project has no type of epic': 'Projekt nie ma typu epiku',
+  'New issues from a description are proposed only by a run that has no issue yet': 'Nowe zadania z opisu proponuje tylko run, który nie ma jeszcze zadania',
+  'A run without an issue can only propose new issues': 'Run bez zadania może proponować tylko nowe zadania',
+  'Name the issues in items': 'Wymień zadania w items',
+  'Found existing issues': 'Znaleziono istniejące zadania',
+  'Reading the project': 'Czytanie projektu',
+  'This is the last step; nothing more is read': 'To ostatni krok; nic więcej nie zostanie odczytane',
+  'The agent ran out of steps before it proposed anything': 'Agentowi skończyły się kroki, zanim cokolwiek zaproponował',
   'Issues from a description': 'Zadania z opisu',
   'Say what to look for in text': 'Podaj w polu text, czego szukać',
 
@@ -262,6 +279,7 @@ export const exact: Record<string, string> = {
   "changes to the issue's fields": 'zmiany w polach zadania',
   subtasks: 'podzadania',
   'a new issue': 'nowe zadanie',
+  'new issues': 'nowe zadania',
   'a work log': 'wpis czasu pracy',
   'pushing the branch': 'wypchnięcie gałęzi',
   'opening a pull request': 'otwarcie pull requesta',
@@ -605,6 +623,13 @@ export const patterns: Record<string, string> = {
   'The model did not answer within {seconds} seconds': 'Model nie odpowiedział w ciągu {seconds} s',
   'A run of kind {kind} works on a project, not on an issue': 'Run rodzaju {kind} dotyczy projektu, a nie zgłoszenia',
   'A run of kind {kind} works on an issue, not on a project': 'Run rodzaju {kind} dotyczy zgłoszenia, a nie projektu',
+  '{key} is not an epic of this project': '{key} nie jest epikiem tego projektu',
+  '{key} is not an issue of this project': '{key} nie jest zadaniem tego projektu',
+  '{name} is not a type of epic (valid: {valid})': '{name} nie jest typem epiku (poprawne: {valid})',
+  '{name} is not a type of issue that goes under an epic (valid: {valid})': '{name} nie jest typem zadania pod epikiem (poprawne: {valid})',
+  'Propose 1 to {max} issues (none only with a new epic)': 'Zaproponuj od 1 do {max} zadań (zero tylko z nowym epikiem)',
+  'Name at most {max} issues': 'Wymień najwyżej {max} zadań',
+  'A report was refused: {why}': 'Raport nie został przyjęty: {t:why}',
 
   // ---- knowledge base ----
   'The title is longer than {max} characters': 'Tytuł ma więcej niż {max} znaków',

@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use hub_app::access::project_access;
+use hub_app::access::{project_access, project_access_by_id};
 use hub_app::app::{get_setting, set_setting};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::history::clean_date;
@@ -15,7 +15,7 @@ use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::diff::diff_lines;
 use hub_core::text::{format_duration, parse_duration};
 use hub_core::workflow::can_transition;
-use hub_core::{double_option, priority_name, Id, IssuePatch, NewIssue};
+use hub_core::{double_option, priority_name, Id, IssuePatch, LinkType, NewIssue};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -28,6 +28,8 @@ use crate::types::{
 };
 
 const MAX_SUBTASKS: usize = 30;
+/// The most issues one description turns into, its epic aside.
+const MAX_NEW_ISSUES: usize = 20;
 const MAX_NOTE: usize = 4_000;
 const MAX_PULL_REQUEST_BODY: usize = 60_000;
 
@@ -85,6 +87,49 @@ struct IssuePayload {
     parent_key: Option<String>,
 }
 
+/// One issue a description turns into, or the epic over them.
+#[derive(Debug, Deserialize, Serialize)]
+struct NewItem {
+    summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    issue_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    priority: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    points: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct NamedIssue {
+    key: String,
+    #[serde(default)]
+    why: String,
+}
+
+/// New issues of the run's project: one, several, or an epic with issues under it. The
+/// project is the run's, never the payload's, so that edit access and trust are checked there.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IssuesPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    epic: Option<NewItem>,
+    /// An existing epic of the project the issues go under, instead of a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_key: Option<String>,
+    #[serde(default)]
+    issues: Vec<NewItem>,
+    /// Issues the epic (or the first new issue) is to be linked to as related.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    related: Vec<String>,
+    /// Issues that may cover part of the same work, for the person to look at; not applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    possible_duplicates: Vec<NamedIssue>,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 struct PushPayload {
     branch: String,
@@ -140,6 +185,74 @@ fn filled(text: &str, what: &str) -> ApiResult<String> {
 
 fn blank_as_none(text: &Option<Option<String>>) -> Option<Option<&str>> {
     text.as_ref().map(|text| text.as_deref().map(str::trim).filter(|text| !text.is_empty()))
+}
+
+/// The key of an epic of the project, as the tracker spells it.
+pub fn epic_key(connection: &Connection, project_id: Id, key: &str) -> ApiResult<String> {
+    query_one(
+        connection,
+        "SELECT i.key FROM issue i JOIN issue_type t ON t.id = i.type_id WHERE i.key = ?1 COLLATE NOCASE AND i.project_id = ?2 AND t.level = 'epic'",
+        (key.trim(), project_id),
+        |row| row.get(0),
+    )?
+    .ok_or_else(|| ApiError::bad_request(format!("{} is not an epic of this project", key.trim())))
+}
+
+/// The key of an issue the person can see, as the tracker spells it.
+/// The key of an issue of the project that the person can see, as the tracker spells it. Only
+/// the run's own project: whoever can see the run sees what it names.
+pub fn project_issue_key(connection: &Connection, person: &AuthUser, project_id: Id, key: &str) -> ApiResult<String> {
+    let key = key.trim();
+    let (id, _) = issues::issue_access(connection, person, key).map_err(|_| ApiError::bad_request(format!("{key} does not exist")))?;
+
+    query_one(connection, "SELECT key FROM issue WHERE id = ?1 AND project_id = ?2", (id, project_id), |row| row.get(0))?
+        .ok_or_else(|| ApiError::bad_request(format!("{key} is not an issue of this project")))
+}
+
+/// A new issue or epic as the tracker would take it: its type of the right level, its
+/// priority by name, no blank labels.
+fn new_item(connection: &Connection, project_id: Id, mut item: NewItem, epic: bool) -> ApiResult<NewItem> {
+    item.summary = filled(&item.summary, if epic { "The epic's summary" } else { "An issue's summary" })?;
+    item.description = item.description.map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+    item.labels = item.labels.iter().map(|label| label.trim().to_string()).filter(|label| !label.is_empty()).collect();
+    item.labels.dedup();
+
+    if let Some(name) = item.issue_type.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+        let (name, level): (String, String) =
+            connection.query_row("SELECT name, level FROM issue_type WHERE id = ?1", [names::type_id(connection, project_id, name)?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        let wanted = if epic { "epic" } else { "standard" };
+
+        if level != wanted {
+            let valid: Vec<String> = query_all(
+                connection,
+                "SELECT name FROM issue_type WHERE project_id = ?1 AND level = ?2 ORDER BY position, id",
+                (project_id, wanted),
+                |row| row.get(0),
+            )?;
+
+            return Err(ApiError::bad_request(if epic {
+                format!("{name} is not a type of epic (valid: {})", valid.join(", "))
+            } else {
+                format!("{name} is not a type of issue that goes under an epic (valid: {})", valid.join(", "))
+            }));
+        }
+
+        item.issue_type = Some(name);
+    } else {
+        item.issue_type = None;
+    }
+
+    if let Some(priority) = &item.priority {
+        item.priority = Some(json!(priority_name(names::priority(priority)?)));
+    }
+
+    if item.points.is_some_and(|points| !(0.0..=1000.0).contains(&points)) {
+        return Err(ApiError::bad_request("Story points go from 0 to 1000"));
+    }
+
+    Ok(item)
 }
 
 /// The person a run was requested by, as a caller: proposals are checked against what they may do.
@@ -253,6 +366,44 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
             }
 
             json!(issue)
+        }
+        AgentProposalKind::CreateIssues => {
+            let wanted: IssuesPayload = parse(payload)?;
+            let requester = person(connection, row.run.requested_by)?;
+            project_access_by_id(connection, &requester, row.project_id)?.require_edit()?;
+
+            if wanted.epic.is_some() && wanted.parent_key.is_some() {
+                return Err(ApiError::bad_request("Give either a new epic or parentKey, the key of an existing one, not both"));
+            }
+
+            if wanted.issues.len() > MAX_NEW_ISSUES || (wanted.issues.is_empty() && wanted.epic.is_none()) {
+                return Err(ApiError::bad_request(format!("Propose 1 to {MAX_NEW_ISSUES} issues (none only with a new epic)")));
+            }
+
+            let mut related = Vec::new();
+
+            for key in &wanted.related {
+                let key = project_issue_key(connection, &requester, row.project_id, key)?;
+
+                if !related.contains(&key) {
+                    related.push(key);
+                }
+            }
+
+            json!(IssuesPayload {
+                epic: wanted.epic.map(|epic| new_item(connection, row.project_id, epic, true)).transpose()?,
+                parent_key: wanted.parent_key.as_deref().map(|key| epic_key(connection, row.project_id, key)).transpose()?,
+                issues: wanted.issues.into_iter().map(|item| new_item(connection, row.project_id, item, false)).collect::<ApiResult<_>>()?,
+                related,
+                possible_duplicates: wanted
+                    .possible_duplicates
+                    .into_iter()
+                    .map(|named| Ok(NamedIssue {
+                        key: project_issue_key(connection, &requester, row.project_id, &named.key)?,
+                        why: named.why.trim().to_string()
+                    }))
+                    .collect::<ApiResult<_>>()?,
+            })
         }
         AgentProposalKind::LogWork => {
             let work: WorkPayload = parse(payload)?;
@@ -377,6 +528,20 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
                 (None, None) => None,
             };
         }
+        AgentProposalKind::CreateIssues => {
+            let wanted: IssuesPayload = parse(payload)?;
+
+            match wanted.epic {
+                Some(epic) => {
+                    preview.issue_type = match epic.issue_type {
+                        Some(name) => Some(name),
+                        None => default_type(connection, row.project_id, "epic")?,
+                    };
+                    preview.child_type = default_type(connection, row.project_id, "standard")?;
+                }
+                None => preview.issue_type = default_type(connection, row.project_id, "standard")?,
+            }
+        }
         AgentProposalKind::Comment | AgentProposalKind::LogWork | AgentProposalKind::Push | AgentProposalKind::PullRequest => {}
     }
 
@@ -385,7 +550,7 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
 
 /// Carries a proposal out inside the approver's transaction, and says what came of it.
 fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> ApiResult<Value> {
-    // Every kind but create_issue acts on the run's issue.
+    // Every kind but create_issue and create_issues acts on the run's issue.
     let issue_id = || row.issue();
 
     Ok(match kind {
@@ -462,6 +627,78 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
             let id = issues::create_issue(tx, &NewIssue { project_key: access.key, fields })?;
 
             json!({ "key": tx.query_row("SELECT key FROM issue WHERE id = ?1", [id], |row| row.get::<_, String>(0))? })
+        }
+        AgentProposalKind::CreateIssues => {
+            let wanted: IssuesPayload = parse(payload)?;
+
+            if row.issue_id.is_some() {
+                return Err(ApiError::conflict("This run has already made its issues"));
+            }
+
+            let create = |item: NewItem, type_id: Option<Id>, parent_key: Option<&str>| -> ApiResult<(Id, String)> {
+                let fields = IssuePatch {
+                    summary: Some(item.summary),
+                    description: item.description,
+                    type_id: match type_id {
+                        Some(type_id) => Some(type_id),
+                        None => item.issue_type.as_deref().map(|name| names::type_id(tx, row.project_id, name)).transpose()?,
+                    },
+                    priority: item.priority.as_ref().map(names::priority).transpose()?,
+                    labels: (!item.labels.is_empty()).then_some(item.labels),
+                    points: item.points.map(Some),
+                    parent_key: parent_key.map(|key| Some(key.to_string())),
+                    ..Default::default()
+                };
+                let id = issues::create_issue(tx, &NewIssue { project_key: row.run.project_key.clone(), fields })?;
+
+                Ok((id, tx.query_row("SELECT key FROM issue WHERE id = ?1", [id], |row| row.get(0))?))
+            };
+            // The epic first: what is made under it names it as its parent.
+            let epic = match wanted.epic {
+                Some(epic) => {
+                    let type_id = match &epic.issue_type {
+                        Some(name) => names::type_id(tx, row.project_id, name)?,
+                        None => query_one(
+                            tx,
+                            "SELECT id FROM issue_type WHERE project_id = ?1 AND level = 'epic' ORDER BY position, id LIMIT 1",
+                            [row.project_id],
+                            |row| row.get(0),
+                        )?
+                        .ok_or_else(|| ApiError::conflict("The project has no type of epic"))?,
+                    };
+
+                    Some(create(epic, Some(type_id), None)?)
+                }
+                None => None,
+            };
+            let parent = epic.as_ref().map(|(_, key)| key.clone()).or(wanted.parent_key);
+            let mut made = Vec::new();
+
+            for item in wanted.issues {
+                made.push(create(item, None, parent.as_deref())?);
+            }
+
+            // What is related hangs on the new epic, or on the first new issue.
+            if let Some((source, _)) = epic.as_ref().or(made.first()) {
+                for key in &wanted.related {
+                    issues::add_link(tx, approver, *source, LinkType::Relates, key)?;
+                }
+            }
+
+            // The run now belongs to what it made: the new epic, the chosen one, or the first issue.
+            let pinned = match (&epic, &parent) {
+                (Some((id, _)), _) => Some(*id),
+                (None, Some(key)) => issues::issue_id_by_key(tx, key)?.map(|(id, _)| id),
+                (None, None) => made.first().map(|(id, _)| *id),
+            };
+            tx.execute("UPDATE agent_run SET issue_id = ?1 WHERE id = ?2", (pinned, row.run.id))?;
+
+            let keys: Vec<&String> = made.iter().map(|(_, key)| key).collect();
+
+            match &epic {
+                Some((_, key)) => json!({ "keys": keys, "epicKey": key }),
+                None => json!({ "keys": keys }),
+            }
         }
         AgentProposalKind::LogWork => {
             let work: WorkPayload = parse(payload)?;
@@ -555,9 +792,9 @@ pub fn trust(connection: &Connection, project_id: Id) -> ApiResult<AgentTrust> {
 }
 
 pub fn set_trust(connection: &Connection, project_id: Id, trust: &AgentTrust) -> ApiResult<()> {
-    // What leaves a person's computer is never trusted in advance.
+    // What leaves a person's computer, and a whole set of new issues, is never trusted in advance.
     let kinds: Vec<&str> =
-        AgentProposalKind::ALL.iter().filter(|kind| trust.kinds.contains(kind) && !kind.decided_by_runner()).map(|kind| kind.as_str()).collect();
+        AgentProposalKind::ALL.iter().filter(|kind| trust.kinds.contains(kind) && kind.trustable()).map(|kind| kind.as_str()).collect();
 
     set_setting(connection, &trust_setting(project_id), &kinds)
 }
@@ -569,6 +806,7 @@ fn kind_words(kind: AgentProposalKind) -> &'static str {
         AgentProposalKind::UpdateFields => "changes to the issue's fields",
         AgentProposalKind::CreateSubtasks => "subtasks",
         AgentProposalKind::CreateIssue => "a new issue",
+        AgentProposalKind::CreateIssues => "new issues",
         AgentProposalKind::LogWork => "a work log",
         AgentProposalKind::Push => "pushing the branch",
         AgentProposalKind::PullRequest => "opening a pull request",
@@ -580,6 +818,14 @@ fn kind_words(kind: AgentProposalKind) -> &'static str {
 pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> ApiResult<Id> {
     if kind.decided_by_runner() && (row.on_server() || row.runner_user_id.is_none()) {
         return Err(ApiError::bad_request("Only a runner that has the code can propose a push or a pull request"));
+    }
+
+    match (kind, row.issue_id) {
+        (AgentProposalKind::CreateIssues, Some(_)) => {
+            return Err(ApiError::bad_request("New issues from a description are proposed only by a run that has no issue yet"));
+        }
+        (AgentProposalKind::CreateIssues, None) | (_, Some(_)) => {}
+        (_, None) => return Err(ApiError::bad_request("A run without an issue can only propose new issues")),
     }
 
     let payload = check(tx, row, kind, payload)?;
@@ -609,7 +855,7 @@ pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payl
     let (id, row, trusted) = app.write(actor, |tx| {
         let row = runs::load(tx, run_id)?;
         let id = add(tx, &row, kind, payload)?;
-        let trusted = !kind.decided_by_runner() && trust(tx, row.project_id)?.kinds.contains(&kind);
+        let trusted = kind.trustable() && trust(tx, row.project_id)?.kinds.contains(&kind);
 
         Ok((id, row, trusted))
     })?;
@@ -670,6 +916,8 @@ pub fn decide(app: &App, user: &AuthUser, id: Id, decision: &Decision) -> ApiRes
     let found = Cell::new(None);
 
     let outcome = app.write_creating(actor(), |tx| {
+        // The closure runs twice when another system gives the keys; only the last pass counts.
+        applying.set(false);
         let proposal = stored(tx, "id = ?1", id)?.pop().ok_or_else(|| ApiError::not_found("Proposal"))?.proposal;
         let (row, access) = runs::run_access(tx, user, proposal.run_id).map_err(|_| ApiError::not_found("Proposal"))?;
         access.require_edit()?;
@@ -722,6 +970,12 @@ pub fn decide(app: &App, user: &AuthUser, id: Id, decision: &Decision) -> ApiRes
         // The transaction that tried to apply it was rolled back whole; this one records why.
         (Err(error), Some(run_id)) if applying.get() => app.write(actor(), |tx| {
             let proposal = stored(tx, "id = ?1", id)?.pop().ok_or_else(|| ApiError::not_found("Proposal"))?.proposal;
+
+            // Someone else decided it meanwhile, or the run was cancelled: that stands.
+            if proposal.state != AgentProposalState::Pending {
+                return Err(error);
+            }
+
             let row = runs::load(tx, run_id)?;
 
             decided(

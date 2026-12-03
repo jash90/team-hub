@@ -19,6 +19,11 @@ descriptionDiff: Array<AgentDiffLine> | null,
  */
 allowed: boolean | null, 
 /**
- * The type new issues would get.
+ * The type new issues would get: for new issues from a description, the epic's or,
+ * without an epic, the issues'.
  */
-issueType: string | null, };
+issueType: string | null, 
+/**
+ * For new issues under a new epic: the type the issues under it would get.
+ */
+childType: string | null, };
