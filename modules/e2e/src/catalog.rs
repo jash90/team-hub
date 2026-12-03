@@ -193,6 +193,8 @@ struct Ask {
     /// The commit the branch points at, when it was picked from the list.
     sha: Option<String>,
     on_runner: Option<String>,
+    /// List the tests again even when the commit's list is kept.
+    fresh: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -256,7 +258,7 @@ fn ask(tx: &Tx, user: &AuthUser, key: &str, ask: &Ask) -> ApiResult<E2eCatalogSt
     let on_runner = tidy(ask.on_runner.as_deref());
     let look = |job: Option<Id>| Look { sha: sha.clone(), job, on_runner: on_runner.clone() };
 
-    if sha.is_some() {
+    if sha.is_some() && !ask.fresh {
         let known = state(tx, user, key, &look(None))?;
 
         if known.catalog.is_some() {

@@ -22,7 +22,8 @@ import { Link, useSearchParams } from '@/router.tsx';
 import { useProject, useStored } from '@/session.tsx';
 
 import { Actions, Message, failureOfTest, testMenu, type Acting } from './actions.tsx';
-import { JobView, JobsPanel, RunTestsButton, useJobs, useTestSettings } from './jobs.tsx';
+import { JobView, JobsPanel, useJobs, useTestSettings } from './jobs.tsx';
+import { RunTestsButton } from './run-dialog.tsx';
 import { FlowParts } from './flow.tsx';
 import { flowsOf, type Flow } from './flows.ts';
 import { groupByModule, splitTitle } from './grouping.ts';

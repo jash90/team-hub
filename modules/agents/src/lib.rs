@@ -139,7 +139,7 @@ impl Module for AgentsModule {
             hub_core::runners::PersonalKey {
                 name: runs::GITHUB_KEY.into(),
                 label: "GitHub token".into(),
-                hint: "Used to clone repositories for your test jobs and agent runs on a shared runner, and to list a repository's branches when you run tests. A fine-grained token with read access to contents is enough for tests; pushing needs write access.".into(),
+                hint: "Used to clone repositories for your test jobs and agent runs on a shared runner, and to list a repository’s branches when you run tests. A fine-grained token with read access to contents is enough for tests; pushing needs write access.".into(),
             },
         ]
     }

@@ -2191,6 +2191,104 @@
   margin-bottom: 6px;
 }
 
+/* ---------- run tests: the branch, then the tests found on it ---------- */
+
+.e2e-branches {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.e2e-branches > .e2e-search {
+  margin: 6px 8px;
+}
+
+.e2e-branch-list {
+  max-height: 200px;
+  margin: 0;
+  padding: 0 0 4px;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.e2e-branch-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.e2e-branch-opt:hover,
+.e2e-branch-opt:focus-visible {
+  background: var(--sunk);
+}
+
+.e2e-branch-opt-on {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.e2e-branch-opt-on > .icon {
+  color: var(--accent);
+}
+
+.e2e-branch-opt > .icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.e2e-branch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.e2e-branch-sha {
+  flex: none;
+  font-size: 12px;
+}
+
+.e2e-typed-ref {
+  display: flex;
+  gap: 8px;
+}
+
+.e2e-typed-ref > .input {
+  flex: 1;
+}
+
+.e2e-listing {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.e2e-listing .e2e-hold .e2e-more {
+  margin-left: auto;
+}
+
+.e2e-log.e2e-log-tail {
+  height: auto;
+  min-height: 0;
+  max-height: 140px;
+  border-radius: var(--radius);
+}
+
+.e2e-pick-skipped .e2e-pick-name {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
 /* ---------- watching: the whole recording, or step by step ---------- */
 
 .e2e-modes {

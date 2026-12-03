@@ -131,7 +131,7 @@ async fn list_branches(State(app): State<App>, user: AuthUser, Path(key): Path<S
 
         let Some(repo) = repo else { return Ok(unavailable("This project has no repository to test")) };
         let Some(token) = token else {
-            return Ok(unavailable("Add your GitHub token (Settings → My keys) to pick from the repository's branches"));
+            return Ok(unavailable("Add your GitHub token (Settings → My keys) to pick from the repository’s branches"));
         };
 
         // The read is over before GitHub is asked: nothing is held while it answers.
