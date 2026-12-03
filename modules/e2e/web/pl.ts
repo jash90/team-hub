@@ -359,7 +359,7 @@ export const polish: Record<string, string> = {
   'Find tests': 'Znajdź testy',
   'Listing the tests': 'Wyszukiwanie testów',
   'No branch matches.': 'Żaden branch nie pasuje.',
-  'No connected runner can list tests for this project: an up-to-date desktop app or runner can. The job waits for one.': 'Żaden połączony runner nie umie wyszukać testów tego projektu: potrafi to aktualna aplikacja desktopowa albo runner. Zadanie czeka na taki runner.',
+  'No connected runner can list tests for this project: an up-to-date desktop app or runner can. The job waits for one; meanwhile the whole suite can run.': 'Żaden połączony runner nie umie wyszukać testów tego projektu: potrafi to aktualna aplikacja desktopowa albo runner. Zadanie czeka na taki runner; w tym czasie można uruchomić cały zestaw.',
   'No tests were found on this branch.': 'Na tym branchu nie znaleziono testów.',
   'Open the job': 'Otwórz zadanie',
   'Pick a branch of {repo}: a runner finds its tests, you tick the ones to run.': 'Wybierz branch repozytorium {repo}: runner znajdzie jego testy, a Ty zaznaczysz te do uruchomienia.',
@@ -377,4 +377,6 @@ export const polish: Record<string, string> = {
   'test list': 'lista testów',
   '{count} tests found in {commit}, {when}.': 'Znalezione testy: {count}, w {commit}, {when}.',
   '{shown} of {count} branches shown. Type to find the others.': 'Widoczne branche: {shown} z {count}. Wpisz nazwę, aby znaleźć pozostałe.',
+  '{name} cannot list tests: it is from an older desktop app or runner. Run the whole suite, tick from the tests the reports know, or update it.': '{name} nie umie wyszukiwać testów: to starsza aplikacja desktopowa albo runner. Uruchom cały zestaw, zaznacz spośród testów znanych z raportów albo zaktualizuj runner.',
+  'No runner that takes jobs from the queue can list tests: they are from an older desktop app or runner. Run the whole suite, or tick from the tests the reports know.': 'Żaden runner biorący zadania z kolejki nie umie wyszukiwać testów: to starsze aplikacje desktopowe albo runnery. Uruchom cały zestaw albo zaznacz spośród testów znanych z raportów.',
 };

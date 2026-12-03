@@ -49,6 +49,11 @@ export function listedTest(test: E2eCatalogTest): PickerTest {
   };
 }
 
+/** Whether a runner said it can list a branch's tests (a desktop app or runner from now on). */
+function listsTests(runner: Runner): boolean {
+  return runner.work.some((work) => work.module === 'e2e' && work.what.includes('test lists'));
+}
+
 function knownTest(test: E2eTest): PickerTest {
   return {
     id: String(test.id),
@@ -113,11 +118,9 @@ function FilterLine({ typed, picked }: { typed: boolean; picked: ReturnType<type
  * The tests of a target: asked for once (the kept list of its commit, or a list job), then
  * followed by the job's id as it works, so a job that failed is not asked for again.
  */
-function useCatalog(project: Project, target: Target | null, onRunner: string | null, round: number, me: number) {
+function useCatalog(project: Project, target: Target | null, onRunner: string | null, round: number) {
   // The job listing this target, once asked; -1 when the list was kept and no job was needed.
   const job = useRef<number | null>(null);
-  // The job this dialog asked for, while it may still be waiting for a runner.
-  const waiting = useRef<E2eJob | null>(null);
   const askedFor = useRef<string | null>(null);
   const lastRound = useRef(round);
   // The runner is part of what is asked: a list job waits for the runner it was sent to.
@@ -130,19 +133,11 @@ function useCatalog(project: Project, target: Target | null, onRunner: string | 
       }
 
       if (askedFor.current === key && job.current !== null && job.current !== -1) {
-        const now = await api.get<E2eCatalogState>(`${BASE}/projects/${project.key}/catalog${query({ sha: target.sha, job: job.current, onRunner })}`);
-
-        waiting.current = now.job;
-
-        return now;
+        return api.get<E2eCatalogState>(`${BASE}/projects/${project.key}/catalog${query({ sha: target.sha, job: job.current, onRunner })}`);
       }
 
-      // A job this dialog asked for that no runner has taken yet is not wanted any more.
-      const left = waiting.current;
-
-      if (left && left.state === 'queued' && left.requestedBy === me) {
-        void api.post(`${BASE}/jobs/${left.id}/cancel`).catch(() => undefined);
-      }
+      // A job asked for before is left to its runner: somebody else may be waiting for it, and
+      // the list it leaves is kept for the next time.
 
       // "Find again" lists the commit anew even when its list is kept.
       const fresh = round !== lastRound.current;
@@ -155,7 +150,6 @@ function useCatalog(project: Project, target: Target | null, onRunner: string | 
 
       if (askedFor.current === key) {
         job.current = asked.job?.id ?? -1;
-        waiting.current = asked.job;
       }
 
       return asked;
@@ -222,8 +216,13 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
   const nameable = fits.filter((runner) => runner.userId === user.id || (!runner.interactive && runner.online));
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
   const takesQueue = fits.some((runner) => runner.online && runner.work.some((work) => work.module === 'e2e' && !work.pinnedOnly));
+  // Whether the tests can be listed where the job goes: the runner named, or one the queue has.
+  // A runner from before list jobs never takes one, so none is asked for there.
+  const canList = pinned ? listsTests(pinned) : fits.some((runner) => listsTests(runner) && runner.work.some((work) => work.module === 'e2e' && !work.pinnedOnly));
+  const runnersKnown = runners.data !== undefined;
   // Asked once the runners are known, so the job goes where the dialog says it goes.
-  const catalog = useCatalog(project, runners.data || runners.error ? target : null, pinned?.id ?? null, round, user.id);
+  const catalog = useCatalog(project, (runnersKnown && canList) || runners.error ? target : null, pinned?.id ?? null, round);
+  const cannotList = runnersKnown && !canList && !runners.error;
   const found = catalog.data?.catalog ?? null;
   const listing = catalog.data?.job ?? null;
   const listFailed = found === null && listing !== null && !isActive(listing);
@@ -267,7 +266,10 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
   const typed = filter.trim() !== '';
   // A typed filter wins over the ticked tests; the server still checks it as it always has.
   const picked: ReturnType<typeof filterOf> = typed ? { filter: filter.trim(), error: null } : filterOf(tests, chosen);
-  const ready = target !== null && (found !== null || listFailed || useKnown || typed);
+  // Without a list (no runner can make one, or none is there yet) the whole suite, the tests the
+  // reports know, or a typed filter still run.
+  const waitsForLister = catalog.data !== null && catalog.data !== undefined && !catalog.data.runnerReady && listing?.state === 'queued';
+  const ready = target !== null && (found !== null || listFailed || useKnown || typed || cannotList || waitsForLister);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -340,15 +342,37 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
         <div className="e2e-pick-field">
           <strong>{target ? t('2. Tests on {ref}', { ref: target.ref }) : t('2. Tests')}</strong>
           {target === null && <p className="muted e2e-pick-none">{t('Pick a branch to find its tests.')}</p>}
-          {target !== null && !catalog.data && !catalog.error && <Spinner />}
+          {target !== null && cannotList && (
+            <p className="e2e-hold">
+              <Icon name="alert" size={14} />
+              {pinned
+                ? t('{name} cannot list tests: it is from an older desktop app or runner. Run the whole suite, tick from the tests the reports know, or update it.', { name: pinned.name })
+                : t('No runner that takes jobs from the queue can list tests: they are from an older desktop app or runner. Run the whole suite, or tick from the tests the reports know.')}
+            </p>
+          )}
+          {target !== null && cannotList && known.length > 0 && !useKnown && (
+            <p className="muted e2e-pick-filter">
+              <Button size="sm" onClick={() => setUseKnown(true)}>
+                {t('Tick from the tests the reports know')}
+              </Button>
+            </p>
+          )}
+          {target !== null && !cannotList && !catalog.data && !catalog.error && <Spinner />}
           {catalog.error && <ErrorNote message={catalog.error} />}
           {listing && isActive(listing) && !found && (
             <>
               <Listing job={listing} project={project} />
-              {catalog.data && !catalog.data.runnerReady && listing.state === 'queued' && (
+              {waitsForLister && (
                 <p className="e2e-hold">
                   <Icon name="alert" size={14} />
-                  {t('No connected runner can list tests for this project: an up-to-date desktop app or runner can. The job waits for one.')}
+                  {t('No connected runner can list tests for this project: an up-to-date desktop app or runner can. The job waits for one; meanwhile the whole suite can run.')}
+                </p>
+              )}
+              {waitsForLister && known.length > 0 && !useKnown && (
+                <p className="muted e2e-pick-filter">
+                  <Button size="sm" onClick={() => setUseKnown(true)}>
+                    {t('Tick from the tests the reports know')}
+                  </Button>
                 </p>
               )}
             </>
