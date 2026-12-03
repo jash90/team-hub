@@ -331,8 +331,16 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                     let read = ReadTool::of(name).filter(|read| !last_step && model::read_tools(kind).contains(read));
                     let proposal = model::proposal_of(name).filter(|proposal| model::proposal_kinds(kind).contains(proposal));
                     let reporting = name == model::REPORT_DUPLICATES && model::reports_duplicates(kind);
+                    // Existing issues that cover the request and new ones for it exclude each other:
+                    // whichever the model gives first stands, and the other is refused.
                     let outcome = match (read, proposal) {
+                        _ if reporting && proposals_made(app, id)? > 0 => {
+                            Err(ApiError::bad_request("Issues are already proposed in this run; name an overlap in possibleDuplicates instead"))
+                        }
                         _ if reporting => report_duplicates(app, row, &requester, &block["input"]).inspect(|_| reported = true),
+                        (None, Some(_)) if reported => {
+                            Err(ApiError::bad_request("You reported that existing issues cover this request; propose nothing for the same work"))
+                        }
                         (Some(read), _) => read_tracker(app, row, &requester, read, &block["input"]).and_then(|(content, event)| {
                             status(app, id, AgentEventKind::Tool, &event)?;
 
