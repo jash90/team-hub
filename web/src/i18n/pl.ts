@@ -480,8 +480,8 @@ export const pl: Record<string, string> = {
   'To the start page': 'Do strony startowej',
   'The runner’s id: what a scheduled task names to send its work to this runner.': 'Identyfikator runnera: podaje się go w czynności harmonogramu, żeby wysłać jej pracę na ten runner.',
   'My keys': 'Moje klucze',
-  'A shared runner belongs to the team and has no keys of its own: it works on your agent runs and test jobs with yours, so your runs are billed to you and reach only what you can reach. The keys are stored encrypted, are never shown again, and leave the server only to a shared runner that has taken your work. The desktop app does not need them.':
-    'Wspólny runner należy do zespołu i nie ma własnych kluczy: Twoje zadania agentów i testy wykonuje na Twoich kluczach, więc koszt idzie na Twoje konto, a runner sięga tylko tam, gdzie Ty masz dostęp. Klucze są przechowywane zaszyfrowane, nigdy nie są pokazywane ponownie i opuszczają serwer wyłącznie do wspólnego runnera, który podjął Twoją pracę. Aplikacja desktopowa ich nie potrzebuje.',
+  'A shared runner belongs to the team and has no keys of its own: it works on your agent runs and test jobs with yours, so your runs are billed to you and reach only what you can reach. The keys are stored encrypted, are never shown again, and leave the server only to a shared runner that has taken your work, or to GitHub when your GitHub token lists a repository's branches for you. The desktop app does not need them.':
+    'Wspólny runner należy do zespołu i nie ma własnych kluczy: Twoje zadania agentów i testy wykonuje na Twoich kluczach, więc koszt idzie na Twoje konto, a runner sięga tylko tam, gdzie Ty masz dostęp. Klucze są przechowywane zaszyfrowane, nigdy nie są pokazywane ponownie i opuszczają serwer wyłącznie do wspólnego runnera, który podjął Twoją pracę, albo do GitHuba, gdy Twój token GitHuba pobiera dla Ciebie listę branchy repozytorium. Aplikacja desktopowa ich nie potrzebuje.',
   'No module that is switched on uses personal keys.': 'Żaden włączony moduł nie używa kluczy osobistych.',
   set: 'ustawiony',
   'not set': 'nieustawiony',

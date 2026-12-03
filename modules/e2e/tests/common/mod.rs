@@ -7,11 +7,11 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::{Extension, Router};
 use http_body_util::BodyExt;
+use hub_app::auth::ModuleScope;
 use hub_app::services::issues::{create_issue, update_issue};
 use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::search::search;
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::auth::ModuleScope;
 use hub_app::{access, Actor, App, AuthUser, Config, Module};
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
@@ -57,7 +57,11 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
     let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, "ci")).expect("a token");
 
-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() } }
+    Client {
+        router: router(app),
+        bearer: Some(token),
+        user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() },
+    }
 }
 
 pub fn project(app: &App, owner: &Client, key: &str, is_private: bool) -> Id {

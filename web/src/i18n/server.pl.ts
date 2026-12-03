@@ -235,7 +235,7 @@ export const exact: Record<string, string> = {
   'Anthropic API key': 'Klucz API Anthropic',
   'GitHub token': 'Token GitHuba',
   'The model key for your agent runs on a shared runner; those runs are billed to it. The desktop app does not use it: it works with your own Claude sign-in.': 'Klucz modelu dla Twoich zadań agentów na wspólnym runnerze; ich koszt idzie na ten klucz. Aplikacja desktopowa go nie używa: pracuje na Twoim własnym logowaniu do Claude.',
-  'Used to clone repositories for your test jobs and agent runs on a shared runner. A fine-grained token with read access to contents is enough for tests; pushing needs write access.': 'Służy do klonowania repozytoriów dla Twoich testów i zadań agentów na wspólnym runnerze. Do testów wystarczy token z dostępem do odczytu zawartości; wypychanie wymaga zapisu.',
+  'Used to clone repositories for your test jobs and agent runs on a shared runner, and to list a repository's branches when you run tests. A fine-grained token with read access to contents is enough for tests; pushing needs write access.': 'Służy do klonowania repozytoriów dla Twoich testów i zadań agentów na wspólnym runnerze oraz do pobierania listy branchy repozytorium, gdy uruchamiasz testy. Do testów wystarczy token z dostępem do odczytu zawartości; wypychanie wymaga zapisu.',
   'The API address must start with https://': 'Adres API musi zaczynać się od https://',
   'That is not one of the models the server can use': 'To nie jest żaden z modeli, których może używać serwer',
   'The monthly cap is an amount in US dollars': 'Miesięczny limit to kwota w dolarach USA',

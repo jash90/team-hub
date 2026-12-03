@@ -92,8 +92,9 @@ pub fn stored_condition(user_column: &str, name: &str) -> String {
     format!("EXISTS (SELECT 1 FROM secret WHERE secret.name = 'user:' || {user_column} || ':{name}')")
 }
 
-/// The value itself. For modules, and only to hand to a shared runner that has claimed that
-/// person's work; it must not be logged or stored anywhere else.
+/// The value itself. For modules: to hand to a shared runner that has claimed that person's
+/// work, or to send to the service the key is for on that person's behalf. It must not be
+/// logged or stored anywhere else.
 pub fn reveal(app: &App, connection: &Connection, user_id: Id, name: &str) -> ApiResult<Option<String>> {
     get_secret(connection, &app.config.secret_key, &stored_as(user_id, name))
 }

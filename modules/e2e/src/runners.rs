@@ -27,6 +27,18 @@ pub struct Presence {
     /// The team's runner: it works on anyone's jobs with that person's own keys.
     pub shared: bool,
     pub version: String,
+    /// The kinds of job it can do: "run", and "list" since runners list a branch's tests.
+    pub kinds: Vec<String>,
+}
+
+/// A runner that names no kinds is one from before jobs had kinds: it can only run the suite.
+pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
+    let kinds: Vec<String> = kinds.unwrap_or_default().into_iter().filter(|kind| kind == "run" || kind == "list").collect();
+
+    match kinds.is_empty() {
+        true => vec!["run".to_string()],
+        false => kinds,
+    }
 }
 
 struct Known {
@@ -39,9 +51,10 @@ struct Known {
     shared: bool,
     version: String,
     last_seen_at: String,
+    kinds: Vec<String>,
 }
 
-const COLUMNS: &str = "id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared";
+const COLUMNS: &str = "id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds";
 
 fn map_known(row: &Row) -> rusqlite::Result<Known> {
     let projects: Option<String> = row.get(3)?;
@@ -56,6 +69,7 @@ fn map_known(row: &Row) -> rusqlite::Result<Known> {
         version: row.get(6)?,
         last_seen_at: row.get(7)?,
         shared: row.get(8)?,
+        kinds: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
     })
 }
 
@@ -80,8 +94,8 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
     }
 
     tx.execute(
-        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT (id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9",
+        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10",
         rusqlite::params![
             presence.id,
             user.id,
@@ -92,6 +106,7 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
             presence.version,
             &tx.now,
             presence.shared,
+            serde_json::to_string(&presence.kinds)?,
         ],
     )?;
 
@@ -112,6 +127,22 @@ pub fn pinnable(connection: &Connection, user: &AuthUser, project: &ProjectAcces
     }
 
     Ok(runner.name)
+}
+
+/// Whether a connected runner could list this project's tests now: one that can list, works
+/// for the project, and takes work from anyone, or is the runner the job would be sent to.
+pub fn can_list(connection: &Connection, project_key: &str, on_runner: Option<&str>, now: DateTime<Utc>) -> ApiResult<bool> {
+    let online_since = iso(now - Duration::minutes(ONLINE_MINUTES));
+    let runners = query_all(connection, &format!("SELECT {COLUMNS} FROM e2e_runner WHERE last_seen_at >= ?1"), [&online_since], map_known)?;
+
+    Ok(runners.iter().any(|runner| {
+        let reachable = match on_runner {
+            Some(id) => runner.id == id,
+            None => !runner.pinned_only,
+        };
+
+        reachable && runner.kinds.iter().any(|kind| kind == "list") && works_for(runner.projects.as_deref(), project_key)
+    }))
 }
 
 fn iso(at: DateTime<Utc>) -> String {
@@ -152,7 +183,10 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
             Runner {
                 work: vec![RunnerWork {
                     module: "e2e".to_string(),
-                    what: vec!["tests".to_string()],
+                    what: match runner.kinds.iter().any(|kind| kind == "list") {
+                        true => vec!["tests".to_string(), "test lists".to_string()],
+                        false => vec!["tests".to_string()],
+                    },
                     projects: runner.projects,
                     pinned_only: runner.pinned_only,
                     online,

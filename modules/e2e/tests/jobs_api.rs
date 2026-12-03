@@ -84,8 +84,9 @@ async fn upload(who: &Client, run_id: &Value, path: &str, bytes: &[u8]) -> (Stat
 
 fn run_files(app: &App, run_id: &Value) -> Vec<String> {
     let directory: PathBuf = app.config.data_dir.join("e2e-artifacts").join(run_id.to_string());
-    let mut names: Vec<String> =
-        std::fs::read_dir(directory).map(|files| files.flatten().map(|file| file.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .map(|files| files.flatten().map(|file| file.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
     names.sort();
 
     names
@@ -158,7 +159,9 @@ async fn secrets_are_write_only_and_reach_only_the_runner_that_claims_a_job() {
     let hub = hub().await;
     let Hub { app, admin, dev, runner, viewer } = &hub;
 
-    let saved = admin.put_json("/projects/WEB/settings", json!({ "env": { "APP_URL": "http://app" }, "secrets": { "PAY_KEY": SECRET, "OLD": "to-go" } })).await;
+    let saved = admin
+        .put_json("/projects/WEB/settings", json!({ "env": { "APP_URL": "http://app" }, "secrets": { "PAY_KEY": SECRET, "OLD": "to-go" } }))
+        .await;
     assert_eq!(saved["secretNames"], json!(["OLD", "PAY_KEY"]));
     assert!(!saved.to_string().contains(SECRET));
 
@@ -214,13 +217,17 @@ async fn a_job_is_queued_by_a_member_with_the_projects_defaults() {
     );
     assert_eq!((plain["cancelRequested"].clone(), plain["step"].clone(), plain["error"].clone()), (json!(false), Value::Null, Value::Null));
 
-    let chosen = dev.post("/projects/WEB/jobs", json!({ "ref": "fix/WEB-11", "filter": " tests/cart.e2e.ts ", "video": "on", "trace": "off", "taskId": 7 })).await;
+    let chosen = dev
+        .post("/projects/WEB/jobs", json!({ "ref": "fix/WEB-11", "filter": " tests/cart.e2e.ts ", "video": "on", "trace": "off", "taskId": 7 }))
+        .await;
     assert_eq!(
         (chosen["ref"].as_str(), chosen["filter"].as_str(), chosen["video"].as_str(), chosen["trace"].as_str()),
         (Some("fix/WEB-11"), Some("tests/cart.e2e.ts"), Some("on"), Some("off"))
     );
     // The scheduled task that asked is remembered with the job.
-    let task: Option<Id> = app.read(|connection| Ok(connection.query_row("SELECT task_id FROM e2e_job WHERE id = ?1", [chosen["id"].as_i64()], |row| row.get(0))?)).unwrap();
+    let task: Option<Id> = app
+        .read(|connection| Ok(connection.query_row("SELECT task_id FROM e2e_job WHERE id = ?1", [chosen["id"].as_i64()], |row| row.get(0))?))
+        .unwrap();
     assert_eq!(task, Some(7));
 
     assert_eq!(dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "ref": "-x" }))).await.0, StatusCode::BAD_REQUEST);
@@ -228,7 +235,10 @@ async fn a_job_is_queued_by_a_member_with_the_projects_defaults() {
 
     // Newest first, and as many as asked for.
     let listed = viewer.get("/projects/WEB/jobs").await;
-    assert_eq!(listed.as_array().map(|jobs| jobs.iter().map(|job| job["id"].clone()).collect::<Vec<_>>()), Some(vec![chosen["id"].clone(), plain["id"].clone()]));
+    assert_eq!(
+        listed.as_array().map(|jobs| jobs.iter().map(|job| job["id"].clone()).collect::<Vec<_>>()),
+        Some(vec![chosen["id"].clone(), plain["id"].clone()])
+    );
     assert_eq!(viewer.get("/projects/WEB/jobs?limit=1").await.as_array().map(Vec::len), Some(1));
     assert_eq!(job_events(&app), vec!["e2e.job", "e2e.job"]);
 
@@ -239,7 +249,8 @@ async fn a_job_is_queued_by_a_member_with_the_projects_defaults() {
     assert!(message.contains("no repository"), "{message}");
 
     // The function scheduled tasks call does the same as the route.
-    let by_task = app.write(dev.user.actor(), |tx| jobs::create(tx, &dev.user, "WEB", &jobs::NewJob { task_id: Some(9), ..Default::default() })).unwrap();
+    let by_task =
+        app.write(dev.user.actor(), |tx| jobs::create(tx, &dev.user, "WEB", &jobs::NewJob { task_id: Some(9), ..Default::default() })).unwrap();
     assert_eq!((by_task.state.as_str(), by_task.git_ref.as_str()), ("queued", "develop"));
 }
 
@@ -286,7 +297,8 @@ async fn a_claimed_job_runs_reports_and_succeeds_and_only_its_runner_writes_to_i
         assert_eq!(other.refused(Method::PATCH, &path, Some(json!({ "state": "running" }))).await.0, StatusCode::FORBIDDEN);
         assert_eq!(other.refused(Method::POST, &format!("{path}/log"), Some(json!({ "lines": ["x"] }))).await.0, StatusCode::FORBIDDEN);
         assert_eq!(other.refused(Method::POST, &format!("{path}/finish"), Some(json!({}))).await.0, StatusCode::FORBIDDEN);
-        let (status, _) = other.send_raw(Method::POST, &format!("/projects/WEB/runs?job={id}"), Some("application/json"), REAL_REPORT.as_bytes().to_vec()).await;
+        let (status, _) =
+            other.send_raw(Method::POST, &format!("/projects/WEB/runs?job={id}"), Some("application/json"), REAL_REPORT.as_bytes().to_vec()).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
@@ -294,7 +306,10 @@ async fn a_claimed_job_runs_reports_and_succeeds_and_only_its_runner_writes_to_i
     assert_eq!(runner.refused(Method::PATCH, "/jobs/9999", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
 
     let cloning = runner.patch(&path, json!({ "state": "running", "step": "cloning" })).await;
-    assert_eq!((cloning["state"].as_str(), cloning["step"].as_str(), cloning["cancelRequested"].clone()), (Some("running"), Some("cloning"), json!(false)));
+    assert_eq!(
+        (cloning["state"].as_str(), cloning["step"].as_str(), cloning["cancelRequested"].clone()),
+        (Some("running"), Some("cloning"), json!(false))
+    );
     let installing = runner.patch(&path, json!({ "step": "installing", "commit": "0123456789abcdef0123456789abcdef01234567" })).await;
     assert_eq!((installing["step"].as_str(), installing["commit"].as_str()), (Some("installing"), Some("0123456789abcdef0123456789abcdef01234567")));
     assert_eq!(runner.refused(Method::PATCH, &path, Some(json!({ "state": "succeeded" }))).await.0, StatusCode::BAD_REQUEST);
@@ -316,7 +331,9 @@ async fn a_claimed_job_runs_reports_and_succeeds_and_only_its_runner_writes_to_i
 
     // Every change announced itself with the job and its state.
     let states: Vec<String> = app
-        .read(|connection| hub_app::db::query_all(connection, "SELECT payload FROM event WHERE kind = 'e2e.job' ORDER BY id", [], |row| row.get::<_, String>(0)))
+        .read(|connection| {
+            hub_app::db::query_all(connection, "SELECT payload FROM event WHERE kind = 'e2e.job' ORDER BY id", [], |row| row.get::<_, String>(0))
+        })
         .unwrap()
         .iter()
         .map(|payload| serde_json::from_str::<Value>(payload).unwrap())
@@ -333,7 +350,8 @@ async fn a_report_can_only_be_tied_to_a_job_of_its_project() {
     project(app, admin, "API", false);
     let id = claimed_job(&hub).await;
 
-    let (status, message) = runner.send_raw(Method::POST, &format!("/projects/API/runs?job={id}"), Some("application/json"), REAL_REPORT.as_bytes().to_vec()).await;
+    let (status, message) =
+        runner.send_raw(Method::POST, &format!("/projects/API/runs?job={id}"), Some("application/json"), REAL_REPORT.as_bytes().to_vec()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
     assert_eq!(runner.get("/projects/API").await["runs"], json!([]));
 
@@ -544,7 +562,10 @@ async fn a_shared_runner_works_on_anyones_job_with_that_persons_own_token() {
     let named = dev.post("/projects/WEB/jobs", json!({ "onRunner": "cloud-shared" })).await;
     assert_eq!(named["onRunnerName"], "Team runner");
     let listed = app.read(|connection| E2eModule.runners(connection, &dev.user.through("e2e"), chrono::Utc::now())).unwrap();
-    assert_eq!(listed.iter().map(|runner| (runner.id.as_str(), runner.shared, runner.interactive)).collect::<Vec<_>>(), vec![("cloud-shared", true, false)]);
+    assert_eq!(
+        listed.iter().map(|runner| (runner.id.as_str(), runner.shared, runner.interactive)).collect::<Vec<_>>(),
+        vec![("cloud-shared", true, false)]
+    );
 
     // A runner that is not shared works with what it has: no credentials at all, even its owner's.
     admin.post("/projects/WEB/jobs", json!({})).await;
@@ -565,7 +586,12 @@ async fn the_list_of_runners_shows_who_is_connected_and_what_they_carry_out() {
 
     let open = dev.post("/projects/WEB/jobs", json!({ "ref": "fix/WEB-11" })).await;
     let secret = admin.post("/projects/SEC/jobs", json!({})).await;
-    runner.post("/jobs/claim", json!({ "runnerId": "cloud-1", "runnerName": "Cloud runner", "interactive": false, "version": "0.3.1", "projects": ["WEB"] })).await;
+    runner
+        .post(
+            "/jobs/claim",
+            json!({ "runnerId": "cloud-1", "runnerName": "Cloud runner", "interactive": false, "version": "0.3.1", "projects": ["WEB"] }),
+        )
+        .await;
     admin.post("/jobs/claim", json!({ "runnerId": "cloud-2", "runnerName": "Vault runner", "interactive": false, "projects": ["SEC"] })).await;
     dev.post("/jobs/claim", json!({ "runnerId": "laptop-daria", "runnerName": "Daria's MacBook", "pinnedOnly": true })).await;
 
@@ -580,9 +606,15 @@ async fn the_list_of_runners_shows_who_is_connected_and_what_they_carry_out() {
     let seen = listed(&viewer, now);
     assert_eq!(seen.iter().map(|runner| runner.id.as_str()).collect::<Vec<_>>(), vec!["cloud-1", "laptop-daria", "cloud-2"], "by name");
     let cloud = &seen[0];
-    assert_eq!((cloud.name.as_str(), cloud.user_id, cloud.interactive, cloud.online, cloud.version.as_deref()), ("Cloud runner", runner.user.id, false, true, Some("0.3.1")));
+    assert_eq!(
+        (cloud.name.as_str(), cloud.user_id, cloud.interactive, cloud.online, cloud.version.as_deref()),
+        ("Cloud runner", runner.user.id, false, true, Some("0.3.1"))
+    );
     assert_eq!(cloud.work.len(), 1);
-    assert_eq!((cloud.work[0].module.as_str(), cloud.work[0].what.clone(), cloud.work[0].projects.clone()), ("e2e", vec!["tests".to_string()], Some(vec!["WEB".to_string()])));
+    assert_eq!(
+        (cloud.work[0].module.as_str(), cloud.work[0].what.clone(), cloud.work[0].projects.clone()),
+        ("e2e", vec!["tests".to_string()], Some(vec!["WEB".to_string()]))
+    );
     assert_eq!((cloud.work[0].pinned_only, cloud.work[0].online), (false, true));
     // What it is carrying out, with the page that shows it.
     assert_eq!(
@@ -600,7 +632,10 @@ async fn the_list_of_runners_shows_who_is_connected_and_what_they_carry_out() {
     let later = now + chrono::Duration::minutes(3);
     assert!(listed(&viewer, later).is_empty());
     let own = listed(&dev, later);
-    assert_eq!(own.iter().map(|runner| (runner.id.as_str(), runner.online, runner.work[0].online)).collect::<Vec<_>>(), vec![("laptop-daria", false, false)]);
+    assert_eq!(
+        own.iter().map(|runner| (runner.id.as_str(), runner.online, runner.work[0].online)).collect::<Vec<_>>(),
+        vec![("laptop-daria", false, false)]
+    );
 }
 
 // ---------- the log ----------
@@ -637,7 +672,10 @@ async fn the_log_keeps_its_newest_lines_and_is_read_in_increments() {
 
     // A page that has read up to a line asks for what came after it.
     let more = viewer.get(&format!("{path}?after=2500")).await;
-    assert_eq!(more["log"], json!([{ "seq": 2501, "text": "line 2501" }, { "seq": 2502, "text": "line 2502" }, { "seq": 2503, "text": "line 2503" }]));
+    assert_eq!(
+        more["log"],
+        json!([{ "seq": 2501, "text": "line 2501" }, { "seq": 2502, "text": "line 2502" }, { "seq": 2503, "text": "line 2503" }])
+    );
     assert_eq!(viewer.get(&format!("{path}?after=2503")).await["log"], json!([]));
     assert_eq!(runner.post(&format!("{path}/log"), json!({ "lines": [] })).await, json!({ "seq": 2503 }));
 }
@@ -648,11 +686,13 @@ async fn new_log_lines_are_announced_at_most_once_a_second_and_never_left_untold
     let Hub { app, runner, .. } = &hub;
     let id = claimed_job(&hub).await;
     let announced = || {
-        app.read(|connection| hub_app::db::query_all(connection, "SELECT payload FROM event WHERE kind = 'e2e.job.log' ORDER BY id", [], |row| row.get::<_, String>(0)))
-            .unwrap()
-            .iter()
-            .map(|payload| serde_json::from_str::<Value>(payload).unwrap())
-            .collect::<Vec<_>>()
+        app.read(|connection| {
+            hub_app::db::query_all(connection, "SELECT payload FROM event WHERE kind = 'e2e.job.log' ORDER BY id", [], |row| row.get::<_, String>(0))
+        })
+        .unwrap()
+        .iter()
+        .map(|payload| serde_json::from_str::<Value>(payload).unwrap())
+        .collect::<Vec<_>>()
     };
 
     for line in 0..5 {
@@ -780,15 +820,24 @@ async fn artifacts_are_served_whole_or_by_range_with_safe_headers() {
     let (status, headers, body) = viewer.request(Method::GET, &path, &[("range", "bytes=0-")], Vec::new()).await;
     assert_eq!((status, body.len(), header(&headers, "content-range")), (StatusCode::PARTIAL_CONTENT, 1000, "bytes 0-999/1000".to_string()));
     let (status, headers, body) = viewer.request(Method::GET, &path, &[("range", "bytes=900-")], Vec::new()).await;
-    assert_eq!((status, body.as_slice(), header(&headers, "content-range")), (StatusCode::PARTIAL_CONTENT, &video[900..], "bytes 900-999/1000".to_string()));
+    assert_eq!(
+        (status, body.as_slice(), header(&headers, "content-range")),
+        (StatusCode::PARTIAL_CONTENT, &video[900..], "bytes 900-999/1000".to_string())
+    );
 
     // An end past the file is cut to it.
     let (status, headers, body) = viewer.request(Method::GET, &path, &[("range", "bytes=990-5000")], Vec::new()).await;
-    assert_eq!((status, body.as_slice(), header(&headers, "content-range")), (StatusCode::PARTIAL_CONTENT, &video[990..], "bytes 990-999/1000".to_string()));
+    assert_eq!(
+        (status, body.as_slice(), header(&headers, "content-range")),
+        (StatusCode::PARTIAL_CONTENT, &video[990..], "bytes 990-999/1000".to_string())
+    );
 
     // bytes=-n : the last n bytes.
     let (status, headers, body) = viewer.request(Method::GET, &path, &[("range", "bytes=-50")], Vec::new()).await;
-    assert_eq!((status, body.as_slice(), header(&headers, "content-range")), (StatusCode::PARTIAL_CONTENT, &video[950..], "bytes 950-999/1000".to_string()));
+    assert_eq!(
+        (status, body.as_slice(), header(&headers, "content-range")),
+        (StatusCode::PARTIAL_CONTENT, &video[950..], "bytes 950-999/1000".to_string())
+    );
 
     // A range that starts past the end cannot be satisfied, and the answer says how long the file is.
     let (status, headers, _) = viewer.request(Method::GET, &path, &[("range", "bytes=1000-")], Vec::new()).await;
@@ -801,7 +850,9 @@ async fn artifacts_are_served_whole_or_by_range_with_safe_headers() {
     assert_eq!((status, header(&headers, "content-length"), body.len()), (StatusCode::OK, "1000".to_string(), 0));
 
     // What is not a recording or a screenshot is a download, whatever it claims to be.
-    for (name, media_type) in [("trace.md", "text/plain; charset=utf-8"), ("page.html", "application/octet-stream"), ("logo.svg", "application/octet-stream")] {
+    for (name, media_type) in
+        [("trace.md", "text/plain; charset=utf-8"), ("page.html", "application/octet-stream"), ("logo.svg", "application/octet-stream")]
+    {
         let (_, uploaded) = upload(runner, &run, &format!("t-132be6b506b3b9cb/{name}"), b"<script>alert(1)</script>").await;
         let (status, headers, _) = viewer.request(Method::GET, &format!("/artifacts/{}", uploaded["id"]), &[], Vec::new()).await;
 
@@ -813,7 +864,10 @@ async fn artifacts_are_served_whole_or_by_range_with_safe_headers() {
 
     let (_, shot) = upload(runner, &run, "t-132be6b506b3b9cb/attempt-1/screenshots/001 koszyk \"x\".png", b"png").await;
     let (_, headers, _) = viewer.request(Method::GET, &format!("/artifacts/{}", shot["id"]), &[], Vec::new()).await;
-    assert_eq!((header(&headers, "content-type"), header(&headers, "content-disposition")), ("image/png".to_string(), "inline; filename=\"001koszykx.png\"".to_string()));
+    assert_eq!(
+        (header(&headers, "content-type"), header(&headers, "content-disposition")),
+        ("image/png".to_string(), "inline; filename=\"001koszykx.png\"".to_string())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -881,14 +935,20 @@ async fn a_result_remembers_its_session_from_a_real_report() {
 
     // Both attempts, each with its steps.
     let attempts = session["attempts"].as_array().unwrap();
-    assert_eq!(attempts.iter().map(|attempt| (attempt["index"].clone(), attempt["status"].as_str())).collect::<Vec<_>>(), vec![(json!(0), Some("failed")), (json!(1), Some("failed"))]);
+    assert_eq!(
+        attempts.iter().map(|attempt| (attempt["index"].clone(), attempt["status"].as_str())).collect::<Vec<_>>(),
+        vec![(json!(0), Some("failed")), (json!(1), Some("failed"))]
+    );
     let last = &attempts[1];
     assert_eq!((last["startedAt"].as_str(), last["durationMs"].clone()), (Some("2026-11-13T08:06:29.420Z"), json!(3070)));
     assert_eq!(last["environment"]["browser"], "chromium 153.0.8010.12");
 
     // The error, with what the assertion expected and what it saw, and where.
     let error = &last["error"];
-    assert_eq!((error["code"].as_str(), error["file"].as_str(), error["line"].clone()), (Some("ASSERTION_FAILED"), Some("tests/checkout.e2e.ts"), json!(13)));
+    assert_eq!(
+        (error["code"].as_str(), error["file"].as_str(), error["line"].clone()),
+        (Some("ASSERTION_FAILED"), Some("tests/checkout.e2e.ts"), json!(13))
+    );
     assert_eq!((error["expected"].as_str(), error["observed"].as_str()), (Some("text \"Finish the sprint now\""), Some("text \"Complete sprint\"")));
     assert_eq!(error["locator"], "getByRole(\"button\", name: \"Complete sprint\")");
     assert!(error["message"].as_str().unwrap().starts_with("expect.toHaveText failed"));
@@ -896,21 +956,40 @@ async fn a_result_remembers_its_session_from_a_real_report() {
     // The steps: api, label, source line, status, when and how long.
     let steps = last["steps"].as_array().unwrap();
     assert_eq!(
-        steps.iter().map(|step| (step["index"].as_i64().unwrap(), step["api"].as_str().unwrap(), step["status"].as_str().unwrap())).collect::<Vec<_>>(),
-        vec![(0, "app.open", "passed"), (1, "app.screenshot", "passed"), (2, "expect.toBeVisible", "passed"), (3, "app.open", "passed"), (4, "app.screenshot", "passed"), (5, "expect.toHaveText", "failed")]
+        steps
+            .iter()
+            .map(|step| (step["index"].as_i64().unwrap(), step["api"].as_str().unwrap(), step["status"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, "app.open", "passed"),
+            (1, "app.screenshot", "passed"),
+            (2, "expect.toBeVisible", "passed"),
+            (3, "app.open", "passed"),
+            (4, "app.screenshot", "passed"),
+            (5, "expect.toHaveText", "failed")
+        ]
     );
-    assert_eq!((steps[0]["label"].as_str(), steps[0]["file"].as_str(), steps[0]["line"].clone()), (Some("/p/WEB/backlog"), Some("tests/checkout.e2e.ts"), json!(8)));
+    assert_eq!(
+        (steps[0]["label"].as_str(), steps[0]["file"].as_str(), steps[0]["line"].clone()),
+        (Some("/p/WEB/backlog"), Some("tests/checkout.e2e.ts"), json!(8))
+    );
     assert!(steps[0]["startedAt"].as_str().unwrap() >= last["startedAt"].as_str().unwrap());
     assert!(steps[0]["durationMs"].as_i64().unwrap() > 0);
     assert_eq!(steps[0]["location"], "http://localhost:8195/p/WEB/backlog");
     // What the failed assertion read while it waited, and the error it ended with.
-    assert_eq!(steps[5]["events"], json!([{ "kind": "poll", "detail": "text \"Complete sprint\" (1 match) x14", "failed": true, "durationMs": steps[5]["events"][0]["durationMs"] }]));
+    assert_eq!(
+        steps[5]["events"],
+        json!([{ "kind": "poll", "detail": "text \"Complete sprint\" (1 match) x14", "failed": true, "durationMs": steps[5]["events"][0]["durationMs"] }])
+    );
     assert_eq!(steps[5]["error"]["code"], "ASSERTION_FAILED");
 
     // The files the report names: the two captures, the screen's text and the screenshot at
     // failure. None has arrived yet.
     let named = last["artifacts"].as_array().unwrap();
-    assert_eq!(named.iter().map(|artifact| artifact["kind"].as_str().unwrap()).collect::<Vec<_>>(), vec!["screenshot", "screenshot", "log", "screenshot"]);
+    assert_eq!(
+        named.iter().map(|artifact| artifact["kind"].as_str().unwrap()).collect::<Vec<_>>(),
+        vec!["screenshot", "screenshot", "log", "screenshot"]
+    );
     assert!(named.iter().all(|artifact| artifact["artifactId"].is_null()));
     assert_eq!(steps[1]["artifacts"], json!([named[0]["ref"]]));
     assert_eq!((last["failure"]["url"].as_str(), last["failure"]["nodes"].clone()), (Some("http://localhost:8195/p/WEB/board"), json!(222)));
@@ -929,12 +1008,18 @@ async fn a_result_remembers_its_session_from_a_real_report() {
     let named = session["attempts"][1]["artifacts"].as_array().unwrap();
     assert_eq!((named[3]["artifactId"].clone(), named[3]["size"].clone()), (shot["id"].clone(), json!(9)));
     assert!(named[0]["artifactId"].is_null());
-    assert_eq!((session["traceArtifactId"].clone(), session["jobActive"].clone(), session["canEdit"].clone()), (trace["id"].clone(), json!(false), json!(true)));
+    assert_eq!(
+        (session["traceArtifactId"].clone(), session["jobActive"].clone(), session["canEdit"].clone()),
+        (trace["id"].clone(), json!(false), json!(true))
+    );
 
     // A passed test: what the engine did under a step, and where the app went.
     let session = viewer.get(&format!("/results/{}", passed["id"])).await;
     let tap = &session["attempts"][0]["steps"][1];
-    assert_eq!((tap["api"].as_str(), tap["events"][0]["kind"].as_str(), tap["events"][1]["kind"].as_str()), (Some("locator.tap"), Some("engine"), Some("navigation")));
+    assert_eq!(
+        (tap["api"].as_str(), tap["events"][0]["kind"].as_str(), tap["events"][1]["kind"].as_str()),
+        (Some("locator.tap"), Some("engine"), Some("navigation"))
+    );
     assert!(tap["events"][0]["detail"].as_str().unwrap().starts_with("tap button"));
     assert_eq!(tap["events"][1]["detail"], "navigated to http://localhost:8195/p/WEB/board?issue=WEB-9");
     assert_eq!((tap["changes"].as_array().map(Vec::len), tap["moreChanges"].as_i64().map(|more| more > 0)), (Some(12), Some(true)));
@@ -984,7 +1069,10 @@ async fn serial_groups_and_junit_runs_have_what_their_reports_hold() {
     let result = viewer.get(&format!("/runs/{run}")).await["results"][0].clone();
     assert_eq!((result["hasSession"].clone(), result["videos"].clone()), (json!(false), json!(0)));
     let session = viewer.get(&format!("/results/{}", result["id"])).await;
-    assert_eq!((session["attempts"].clone(), session["result"]["message"].as_str(), session["run"]["format"].as_str()), (json!([]), Some("boom"), Some("junit")));
+    assert_eq!(
+        (session["attempts"].clone(), session["result"]["message"].as_str(), session["run"]["format"].as_str()),
+        (json!([]), Some("boom"), Some("junit"))
+    );
 }
 
 // ---------- the project's own switch ----------
@@ -1000,7 +1088,13 @@ async fn a_project_that_switched_the_module_off_has_no_jobs_settings_or_files() 
 
     switch_module(app, admin, "WEB", false);
 
-    for path in ["/projects/WEB/settings".to_string(), "/projects/WEB/jobs".to_string(), format!("/jobs/{}", job["id"]), format!("/results/{result}"), format!("/artifacts/{}", artifact["id"])] {
+    for path in [
+        "/projects/WEB/settings".to_string(),
+        "/projects/WEB/jobs".to_string(),
+        format!("/jobs/{}", job["id"]),
+        format!("/results/{result}"),
+        format!("/artifacts/{}", artifact["id"]),
+    ] {
         assert_eq!(admin.refused(Method::GET, &path, None).await.0, StatusCode::NOT_FOUND, "{path}");
     }
 

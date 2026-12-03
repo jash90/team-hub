@@ -3,6 +3,8 @@
 //! behaviour an issue describes actually works.
 
 pub mod artifacts;
+pub mod branches;
+pub mod catalog;
 pub mod ingest;
 pub mod jobs;
 pub mod model;
@@ -231,7 +233,7 @@ impl Module for E2eModule {
         vec![hub_core::runners::PersonalKey {
             name: jobs::GITHUB_TOKEN_KEY.into(),
             label: "GitHub token".into(),
-            hint: "Used to clone repositories for your test jobs and agent runs on a shared runner. A fine-grained token with read access to contents is enough for tests; pushing needs write access.".into(),
+            hint: "Used to clone repositories for your test jobs and agent runs on a shared runner, and to list a repository's branches when you run tests. A fine-grained token with read access to contents is enough for tests; pushing needs write access.".into(),
         }]
     }
 
