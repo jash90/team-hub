@@ -136,7 +136,7 @@ nothing and records a `tool` event "Found existing issues" with
 | Request | Answer |
 |---|---|
 | `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun` (needs edit access to the project); 400 for `intake` |
-| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun` (needs edit access to the project); 400 for a kind that works on an issue, empty instructions, or a `parentKey` that is not an epic of the project; 409 when the server has no key, has spent its cap, or does not take `intake` (off until an administrator turns it on) |
+| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun` (needs edit access to the project); 400 for a kind that works on an issue, empty instructions, or a `parentKey` that is not an epic of the project; 409 when the server has no key, has spent its cap, or does not take `intake` (an administrator turned it off) |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
 | `GET /runs?state=&mine=true&project=&withoutIssue=true&limit=` | `AgentRun[]` the caller may see: runs on issues, or with `withoutIssue=true` only a project's runs |
 | `GET /runs/{id}` | `AgentRunDetail` |
