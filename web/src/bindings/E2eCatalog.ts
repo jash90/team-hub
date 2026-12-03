@@ -4,4 +4,8 @@ import type { E2eCatalogTest } from "./E2eCatalogTest";
 /**
  * The tests found in one commit of the suite.
  */
-export type E2eCatalog = { gitRef: string, commit: string, listedAt: string, tests: Array<E2eCatalogTest>, };
+export type E2eCatalog = { gitRef: string, commit: string, listedAt: string, 
+/**
+ * The suites the tests are in, in order; empty for a list without suites.
+ */
+suites: Array<string>, tests: Array<E2eCatalogTest>, };

@@ -11,9 +11,10 @@ use axum::http::{Method, StatusCode};
 use common::{person, project, test_app, Client};
 use hub_app::app::set_setting;
 use hub_app::services::personal_keys;
-use hub_app::{Actor, App};
+use hub_app::{Actor, App, Module};
 use hub_core::Role;
 use hub_mod_e2e::branches::API_URL_SETTING;
+use hub_mod_e2e::E2eModule;
 use serde_json::{json, Value};
 
 const REAL_REPORT: &str = include_str!("fixtures/report-real.trimmed.json");
@@ -79,7 +80,10 @@ async fn a_runner_that_names_no_kinds_is_never_handed_a_list_job() {
     assert!(hub.runner.post("/jobs/claim", claim(None)).await.is_null());
     assert!(hub.runner.post("/jobs/claim", claim(Some(&["run"]))).await.is_null());
 
-    let claimed = hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await;
+    // Nor would one that lists the settings' folder instead of finding the suites on the commit.
+    assert!(hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await.is_null());
+
+    let claimed = hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
     assert_eq!(claimed["job"]["id"], job["id"]);
 }
 
@@ -98,7 +102,7 @@ async fn a_list_job_sent_to_one_runner_is_not_the_one_the_queue_waits_for() {
     let hub = hub().await;
     // The runner says it is there, a service rather than somebody's computer, so a job can be
     // sent to it by name.
-    let mut service = claim(Some(&["run", "list"]));
+    let mut service = claim(Some(&["run", "list", "suites"]));
     service["interactive"] = json!(false);
     assert!(hub.runner.post("/jobs/claim", service).await.is_null());
 
@@ -124,7 +128,7 @@ async fn the_tests_a_runner_lists_are_kept_for_the_commit_with_what_reports_said
     let path: Vec<&str> = title.split(" > ").collect();
 
     let job = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "feature/cart", "sha": SHA })).await["job"]["id"].as_i64().unwrap();
-    hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await;
+    hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
 
     let listing = json!({ "pairs": [
         pair(file, &path, "chromium"),
@@ -158,7 +162,7 @@ async fn the_tests_a_runner_lists_are_kept_for_the_commit_with_what_reports_said
 async fn a_list_job_that_sends_no_tests_fails_and_a_run_takes_the_branch_name() {
     let hub = hub().await;
     let job = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "main", "sha": SHA })).await["job"]["id"].as_i64().unwrap();
-    hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await;
+    hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
 
     let ended = hub.runner.post(&format!("/jobs/{job}/finish"), json!({})).await;
     assert_eq!(ended["state"], "failed");
@@ -168,7 +172,7 @@ async fn a_list_job_that_sends_no_tests_fails_and_a_run_takes_the_branch_name() 
     assert_eq!(run["kind"], "run");
     assert_eq!(run["branch"], "feature/cart");
     let id = run["id"].as_i64().unwrap();
-    hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await;
+    hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
 
     let (status, value) =
         hub.runner.send_raw(Method::POST, &format!("/projects/WEB/runs?job={id}"), Some("application/json"), REAL_REPORT.as_bytes().to_vec()).await;
@@ -181,7 +185,7 @@ async fn a_list_job_that_sends_no_tests_fails_and_a_run_takes_the_branch_name() 
 async fn what_e2e_list_really_prints_is_taken_as_it_is() {
     let hub = hub().await;
     let job = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "main", "sha": SHA })).await["job"]["id"].as_i64().unwrap();
-    hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await;
+    hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
     hub.runner.patch(&format!("/jobs/{job}"), json!({ "state": "running", "step": "listing", "commit": SHA })).await;
 
     let (status, stored) =
@@ -266,4 +270,94 @@ async fn branches_are_listed_with_the_persons_own_key_the_default_first() {
 
     // Somebody else's key is theirs: the runner's person has none.
     assert_eq!(hub.runner.get("/projects/WEB/branches").await["available"], false);
+}
+
+#[tokio::test]
+async fn a_run_of_one_suite_goes_only_to_a_runner_that_finds_suites() {
+    let hub = hub().await;
+    let one = hub.dev.post("/projects/WEB/jobs", json!({ "ref": SHA, "branch": "main", "suite": "apps/e2e/", "filter": "setup" })).await;
+    let any = hub.dev.post("/projects/WEB/jobs", json!({ "ref": SHA })).await;
+
+    assert_eq!(one["suite"], "apps/e2e");
+    assert!(any["suite"].is_null());
+
+    // An older runner takes the run that names no suite, never the one that does.
+    assert_eq!(hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await["job"]["id"], any["id"]);
+    assert!(hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await.is_null());
+
+    let claimed = hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
+    assert_eq!((&claimed["job"]["id"], &claimed["job"]["suite"]), (&one["id"], &json!("apps/e2e")));
+
+    // The suite is a folder inside the repository; a list job finds every suite and names none.
+    let (status, _) = hub.dev.send(Method::POST, "/projects/WEB/jobs", Some(json!({ "suite": "../elsewhere" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let root = hub.dev.post("/projects/WEB/jobs", json!({ "suite": "" })).await;
+    assert_eq!(root["suite"], "", "the root of the repository is a suite's folder too");
+}
+
+#[tokio::test]
+async fn only_a_runner_that_finds_suites_counts_as_ready_to_list_or_takes_a_suite_by_name() {
+    let hub = hub().await;
+    let mut old = claim(Some(&["run", "list"]));
+    old["interactive"] = json!(false);
+    assert!(hub.runner.post("/jobs/claim", old).await.is_null());
+
+    let state = hub.dev.get(&format!("/projects/WEB/catalog?sha={SHA}")).await;
+    assert_eq!(state["runnerReady"], false, "an older runner would list the settings' folder");
+    let listed = hub.app.read(|connection| E2eModule.runners(connection, &hub.dev.user.through("e2e"), chrono::Utc::now())).unwrap();
+    assert_eq!(listed[0].work[0].what, ["tests"], "it is not shown as one that lists tests");
+
+    // Sent to that runner by name, a run of one suite or a list job is refused rather than left waiting.
+    let (status, refused) =
+        hub.dev.send(Method::POST, "/projects/WEB/jobs", Some(json!({ "ref": SHA, "suite": "apps/e2e", "onRunner": "runner-1" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (status, _) = hub.dev.send(Method::POST, "/projects/WEB/catalog", Some(json!({ "sha": SHA, "onRunner": "runner-1" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(hub.dev.post("/projects/WEB/jobs", json!({ "ref": SHA, "onRunner": "runner-1" })).await["onRunner"], "runner-1");
+
+    let mut new = claim(Some(&["run", "list", "suites"]));
+    new["interactive"] = json!(false);
+    hub.runner.post("/jobs/claim", new).await;
+    assert_eq!(hub.dev.get(&format!("/projects/WEB/catalog?sha={SHA}")).await["runnerReady"], true);
+}
+
+#[tokio::test]
+async fn the_tests_of_each_suite_are_kept_with_their_suite_and_a_list_without_suites_still_is_taken() {
+    let hub = hub().await;
+    let in_suite = |suite: &str, file: &str, path: &[&str]| {
+        let mut pair = pair(file, path, "dev");
+        pair["suite"] = json!(suite);
+        pair
+    };
+
+    let job = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "two", "sha": SHA })).await["job"]["id"].as_i64().unwrap();
+    hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
+    hub.runner.patch(&format!("/jobs/{job}"), json!({ "state": "running", "commit": SHA })).await;
+
+    let listing = json!({
+        "suites": [{ "directory": "apps/a", "config": "e2e.config.ts" }, { "directory": "apps/b", "config": "e2e.config.ts" }],
+        "pairs": [
+            in_suite("apps/a", "setup/owner.setup.e2e.ts", &["owner"]),
+            in_suite("apps/b", "setup/owner.setup.e2e.ts", &["owner"]),
+            in_suite("apps/b", "modules/clients/clients.e2e.ts", &["Clients", "adds one"]),
+        ],
+    });
+    assert_eq!(hub.runner.post(&format!("/jobs/{job}/catalog"), listing).await["tests"], 3);
+    hub.runner.post(&format!("/jobs/{job}/finish"), json!({})).await;
+
+    let catalog = hub.dev.get(&format!("/projects/WEB/catalog?sha={SHA}")).await["catalog"].clone();
+    assert_eq!(catalog["suites"], json!(["apps/a", "apps/b"]));
+    let suites: Vec<&str> = catalog["tests"].as_array().unwrap().iter().map(|test| test["suite"].as_str().unwrap()).collect();
+    assert_eq!(suites, ["apps/a", "apps/b", "apps/b"]);
+
+    // A list as `e2e list` printed it, from a runner that took the settings' folder: no suite.
+    let other = "fedcba9876543210fedcba9876543210fedcba98";
+    let job = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "old", "sha": other })).await["job"]["id"].as_i64().unwrap();
+    hub.runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
+    hub.runner.patch(&format!("/jobs/{job}"), json!({ "state": "running", "commit": other })).await;
+    hub.runner.post(&format!("/jobs/{job}/catalog"), json!({ "pairs": [pair("tests/a.e2e.ts", &["a"], "chromium")] })).await;
+
+    let catalog = hub.dev.get(&format!("/projects/WEB/catalog?sha={other}")).await["catalog"].clone();
+    assert_eq!(catalog["suites"], json!([]));
+    assert!(catalog["tests"][0]["suite"].is_null());
 }

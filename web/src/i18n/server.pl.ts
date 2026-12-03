@@ -228,6 +228,8 @@ export const exact: Record<string, string> = {
   "That runner is somebody's computer; only its owner sends work to it by name": 'Ten runner to czyjś komputer; pracę może do niego wysłać tylko właściciel',
   'That runner does not take runs of this kind': 'Ten runner nie przyjmuje zadań tego rodzaju',
   'That runner does not work for this project': 'Ten runner nie pracuje dla tego projektu',
+  "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits":
+    'Ten runner to starsza aplikacja desktopowa albo runner: nie umie znaleźć zestawów testów na gałęzi. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   "Only an administrator's runner with nobody at it can be shared": 'Wspólny może być tylko runner administratora, przy którym nikt nie siedzi',
   'A shared runner works with your own model key; add your Anthropic API key in Settings → My keys first': 'Wspólny runner pracuje na Twoim własnym kluczu modelu; najpierw dodaj swój klucz API Anthropic w Ustawienia → Moje klucze',
   'Your keys are changed in the browser, signed in, not with an API token': 'Klucze zmienia się w przeglądarce po zalogowaniu, nie tokenem API',

@@ -14,7 +14,13 @@ commit: string | null,
 /**
  * Test files or a `--grep` pattern, as typed.
  */
-filter: string | null, video: string, trace: string, requestedBy: number, 
+filter: string | null, 
+/**
+ * The folder of the suite the run is for, relative to the repository's root ("" for the
+ * root); none: the runner finds the suite on the commit (`docs/e2e-jobs.md` → "Finding the
+ * suites").
+ */
+suite: string | null, video: string, trace: string, requestedBy: number, 
 /**
  * The runner the job was sent to by name (`docs/runners.md`), and the name it had then;
  * none for a job any runner that fits may take.

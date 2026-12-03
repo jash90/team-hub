@@ -487,6 +487,10 @@ pub struct E2eJob {
     pub commit: Option<String>,
     /// Test files or a `--grep` pattern, as typed.
     pub filter: Option<String>,
+    /// The folder of the suite the run is for, relative to the repository's root ("" for the
+    /// root); none: the runner finds the suite on the commit (`docs/e2e-jobs.md` → "Finding the
+    /// suites").
+    pub suite: Option<String>,
     pub video: String,
     pub trace: String,
     pub requested_by: Id,
@@ -564,6 +568,11 @@ pub struct E2eBranches {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct E2eCatalogTest {
+    /// The folder of the suite the test is in, relative to the repository's root ("" for the
+    /// root); none in a list from a runner that did not find suites itself. `file` is relative
+    /// to it.
+    #[serde(default)]
+    pub suite: Option<String>,
     pub file: String,
     /// The describe blocks and the test's own title, joined as reports join them.
     pub title: String,
@@ -587,6 +596,8 @@ pub struct E2eCatalog {
     pub git_ref: String,
     pub commit: String,
     pub listed_at: String,
+    /// The suites the tests are in, in order; empty for a list without suites.
+    pub suites: Vec<String>,
     pub tests: Vec<E2eCatalogTest>,
 }
 

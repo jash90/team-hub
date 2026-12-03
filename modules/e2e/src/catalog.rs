@@ -40,6 +40,10 @@ pub fn routes() -> Router<App> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListedPair {
+    /// The folder of the suite the runner listed it in (`docs/e2e-jobs.md` → "Finding the
+    /// suites"); none from a runner that took the settings' folder.
+    #[serde(default)]
+    pub suite: Option<String>,
     pub file: String,
     #[serde(default)]
     pub title: String,
@@ -64,9 +68,19 @@ pub struct ListedSource {
     pub line: i64,
 }
 
+/// What a runner sends: the pairs `e2e list --reporter json` printed, each marked with its
+/// suite, and the suites it found. A runner that took the settings' folder sends the listing as
+/// `e2e list` printed it, without either.
 #[derive(Debug, Deserialize)]
 pub struct Listing {
     pub pairs: Vec<ListedPair>,
+    #[serde(default)]
+    pub suites: Vec<ListedSuite>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListedSuite {
+    pub directory: String,
 }
 
 /// A test's title as a report gives it, so a listed test and a reported one are the same row.
@@ -79,12 +93,12 @@ fn joined_title(pair: &ListedPair) -> String {
     }
 }
 
-/// Folds the pairs of a listing into one test each, whatever targets and agents it runs on.
-/// Pairs a test filter left out are not tests of the suite as it runs; a test skipped on every
-/// target keeps the reason.
+/// Folds the pairs of a listing into one test each, whatever targets and agents it runs on: a
+/// test is its suite, file and title. Pairs a test filter left out are not tests of the suite
+/// as it runs; a test skipped on every target keeps the reason.
 pub fn fold(listing: Listing) -> Vec<E2eCatalogTest> {
     let mut tests: Vec<E2eCatalogTest> = Vec::new();
-    let mut index: HashMap<(String, String), usize> = HashMap::new();
+    let mut index: HashMap<(Option<String>, String, String), usize> = HashMap::new();
 
     for pair in listing.pairs {
         if pair.disposition.as_deref() == Some("filtered") || pair.file.trim().is_empty() {
@@ -101,7 +115,8 @@ pub fn fold(listing: Listing) -> Vec<E2eCatalogTest> {
             Some("skip") => Some(pair.reason.clone().unwrap_or_else(|| "skipped".to_string())),
             _ => None,
         };
-        let key = (pair.file.clone(), title.clone());
+        let suite = pair.suite.as_deref().map(|suite| suite.trim().trim_matches('/').to_string());
+        let key = (suite.clone(), pair.file.clone(), title.clone());
 
         match index.get(&key) {
             Some(&at) => {
@@ -119,6 +134,7 @@ pub fn fold(listing: Listing) -> Vec<E2eCatalogTest> {
             None if tests.len() < MAX_TESTS => {
                 index.insert(key, tests.len());
                 tests.push(E2eCatalogTest {
+                    suite,
                     file: pair.file,
                     title,
                     line: pair.source.map(|source| source.line).filter(|line| *line > 0),
@@ -164,8 +180,18 @@ fn catalog_where(connection: &Connection, condition: &str, params: impl rusqlite
     )?;
     let Some((project_id, git_ref, commit, listed_at, tests)) = found else { return Ok(None) };
     let tests: Vec<E2eCatalogTest> = serde_json::from_str(&tests).unwrap_or_default();
+    let suites = suites_of(&tests);
 
-    Ok(Some(E2eCatalog { git_ref, commit, listed_at, tests: with_status(connection, project_id, tests)? }))
+    Ok(Some(E2eCatalog { git_ref, commit, listed_at, suites, tests: with_status(connection, project_id, tests)? }))
+}
+
+/// The suites the tests are in, in order.
+fn suites_of(tests: &[E2eCatalogTest]) -> Vec<String> {
+    let mut suites: Vec<String> = tests.iter().filter_map(|test| test.suite.clone()).collect();
+
+    suites.sort();
+    suites.dedup();
+    suites
 }
 
 /// Whether the list job has delivered its tests.
@@ -340,6 +366,7 @@ mod tests {
 
     fn pair(file: &str, path: &[&str], target: &str, disposition: &str) -> ListedPair {
         ListedPair {
+            suite: None,
             file: file.to_string(),
             title: path.last().unwrap().to_string(),
             title_path: path.iter().map(|part| part.to_string()).collect(),
@@ -360,6 +387,7 @@ mod tests {
                 pair("tests/a.e2e.ts", &["Cart", "empty"], "webkit", "skip"),
                 pair("tests/b.e2e.ts", &["left out"], "chromium", "filtered"),
             ],
+            suites: vec![],
         });
 
         assert_eq!(tests.len(), 1);
@@ -371,8 +399,17 @@ mod tests {
 
     #[test]
     fn a_test_skipped_everywhere_says_why() {
-        let tests = fold(Listing { pairs: vec![pair("tests/a.e2e.ts", &["later"], "chromium", "skip")] });
+        let tests = fold(Listing { pairs: vec![pair("tests/a.e2e.ts", &["later"], "chromium", "skip")], suites: vec![] });
 
         assert_eq!(tests[0].skipped.as_deref(), Some("because"));
+    }
+
+    #[test]
+    fn the_same_file_and_title_in_two_suites_are_two_tests() {
+        let in_suite = |suite: &str| ListedPair { suite: Some(suite.to_string()), ..pair("setup/owner.setup.e2e.ts", &["owner"], "dev", "run") };
+        let tests = fold(Listing { pairs: vec![in_suite("apps/a"), in_suite("apps/b/"), in_suite("apps/a")], suites: vec![] });
+
+        assert_eq!(tests.iter().map(|test| test.suite.as_deref()).collect::<Vec<_>>(), [Some("apps/a"), Some("apps/b")]);
+        assert_eq!(suites_of(&tests), ["apps/a", "apps/b"]);
     }
 }

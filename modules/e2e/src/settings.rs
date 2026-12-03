@@ -182,7 +182,7 @@ pub fn checked_ref(text: &str) -> ApiResult<String> {
 }
 
 /// A folder inside the repository, written from its root.
-fn checked_directory(text: &str) -> ApiResult<String> {
+pub(crate) fn checked_directory(text: &str) -> ApiResult<String> {
     let text = one_line(text, "The directory", 300)?;
     let text = text.trim_start_matches("./").trim_end_matches('/');
 
