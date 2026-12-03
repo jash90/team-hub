@@ -214,7 +214,8 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
 
         // Runs of a kind the server carries out sit in the queue while its cap is spent.
         let settings = settings::load(tx, false, Utc::now())?;
-        let capped = settings.server_status == "cap_reached" && settings.server_kinds.contains(&wanted.run.kind);
+        let for_server = wanted.run.repo.is_none() && wanted.run.on_runner.is_none() && settings.server_kinds.contains(&wanted.run.kind);
+        let capped = for_server && settings.server_status == "cap_reached";
 
         Ok((started, capped))
     })?;
@@ -229,7 +230,7 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
         (count, _) => format!("Started {count} runs: {keys}; skipped {skipped} with an unfinished run"),
     };
     let text = if capped && !started.is_empty() {
-        format!("{text}. This month's spending cap for the server's agent is used up, so they wait in the queue")
+        format!("This month's spending cap for the server's agent is used up, so the runs wait in the queue. {text}")
     } else {
         text
     };

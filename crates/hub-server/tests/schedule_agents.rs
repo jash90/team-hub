@@ -254,7 +254,7 @@ async fn a_task_says_when_the_spent_cap_leaves_its_runs_in_the_queue() {
     let mut scene = scene().await;
     let settings = json!({ "apiKey": "sk-test-key-1234", "apiUrl": "http://localhost:4010", "monthlyCapUsd": 0 });
     scene.admin.put("/api/m/agents/settings", settings).await;
-    let capped = "Started 1 run: WEB-6. This month's spending cap for the server's agent is used up, so they wait in the queue";
+    let capped = "This month's spending cap for the server's agent is used up, so the runs wait in the queue. Started 1 run: WEB-6";
 
     let id = make(&mut scene, run_task("key = WEB-6", json!({}))).await;
     assert_eq!(run(&mut scene, id).await["result"]["summary"], capped);
@@ -263,6 +263,10 @@ async fn a_task_says_when_the_spent_cap_leaves_its_runs_in_the_queue() {
     scene.admin.put("/api/m/agents/settings", json!({ "serverKinds": ["refine"] })).await;
     let other = make(&mut scene, run_task("key = WEB-6", json!({ "kind": "summarize" }))).await;
     assert_eq!(run(&mut scene, other).await["result"]["summary"], "Started 1 run: WEB-6");
+
+    // A run sent to a repository is a runner's to do, not the server's.
+    let coded = make(&mut scene, run_task("key = WEB-5", json!({ "repo": "acme/web" }))).await;
+    assert_eq!(run(&mut scene, coded).await["result"]["summary"], "Started 1 run: WEB-5");
 
     // Nothing started: nothing to say about the queue.
     assert_eq!(run(&mut scene, id).await["result"]["summary"], "Nothing started: 1 of the issues found already have an unfinished run");
