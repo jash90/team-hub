@@ -2,7 +2,7 @@
 //! out, and the server as a runner against a model endpoint faked on this machine.
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use axum::body::Body;
 use axum::extract::State;
@@ -23,7 +23,8 @@ use hub_app::services::users::{create_token, create_user, update_user, NewUser, 
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, Tx};
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_agents::model::RETRY_BASE_MS;
-use hub_mod_agents::{runs, worker, AgentsModule};
+use hub_mod_agents::types::AgentProposalState;
+use hub_mod_agents::{proposals, runs, worker, AgentsModule};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
@@ -175,6 +176,14 @@ fn intake(body: &Value, first: &str, offered: &[&str], results: &[&Value], read_
         return if forced { single() } else { (vec![tool_use("toolu_find", "find_similar_issues", json!({ "text": "report export" }))], "tool_use") };
     }
 
+    // [both]: says existing issues cover it and proposes new ones too, in either order.
+    if first.contains("[both]") {
+        let report = tool_use("toolu_report", "report_duplicates", json!({ "items": [{ "key": "WEB-1", "why": "The same fix." }] }));
+        let issues = tool_use("toolu_issues", "propose_issues", json!({ "issues": [{ "summary": "Fix sign in on Safari" }] }));
+
+        return (if first.contains("[proposed-first]") { vec![issues, report] } else { vec![report, issues] }, "tool_use");
+    }
+
     if first.contains("[duplicate]") {
         return if read_back {
             (
@@ -278,6 +287,8 @@ struct Remote {
     next: AtomicU32,
     refuses: Mutex<Option<String>>,
     created: Mutex<Vec<Value>>,
+    /// When set, the next creation waits at it twice: once to say it has started, once to be let go.
+    gate: Mutex<Option<Arc<Barrier>>>,
 }
 
 /// Plays the part of the Jira module: issues of JIR exist there first and are numbered there.
@@ -312,6 +323,13 @@ impl KeySource for FakeKeys {
     fn create(&self, _app: &App, _actor: &Actor, drafts: &[IssueDraft]) -> ApiResult<Vec<IssueTicket>> {
         if let Some(reason) = self.0.refuses.lock().unwrap().as_ref() {
             return Err(ApiError::upstream(reason.clone()));
+        }
+
+        let gate = self.0.gate.lock().unwrap().take();
+
+        if let Some(gate) = gate {
+            gate.wait();
+            gate.wait();
         }
 
         self.0.created.lock().unwrap().extend(drafts.iter().map(|draft| draft.body.clone()));
@@ -1948,6 +1966,31 @@ async fn intake_that_finds_a_duplicate_as_its_requester_proposes_nothing_and_nam
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_either_names_existing_issues_or_proposes_new_ones_not_both() {
+    let world = world();
+    let (_, address) = fake_model().await;
+    world.configure_intake(&address).await;
+
+    let reported = world.intake("[both] Sign in on Safari does nothing").await;
+    let said = texts(&reported["events"]);
+    assert!(said.contains(&"Found existing issues"), "{said:?}");
+    assert!(
+        said.contains(&"A proposal was refused: You reported that existing issues cover this request; propose nothing for the same work"),
+        "{said:?}"
+    );
+    assert_eq!((&reported["proposals"], &reported["run"]["state"]), (&json!([]), &json!("succeeded")));
+
+    let proposed = world.intake("[both] [proposed-first] Sign in on Safari does nothing").await;
+    let said = texts(&proposed["events"]);
+    assert!(!said.contains(&"Found existing issues"), "{said:?}");
+    assert!(
+        said.contains(&"A report was refused: Issues are already proposed in this run; name an overlap in possibleDuplicates instead"),
+        "{said:?}"
+    );
+    assert_eq!((&proposed["proposals"][0]["kind"], &proposed["run"]["state"]), (&json!("create_issues"), &json!("waiting")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_edited_tree_is_checked_again_and_a_rejected_one_creates_nothing() {
     let world = world();
     let (_, address) = fake_model().await;
@@ -2125,4 +2168,41 @@ async fn new_issues_in_a_project_whose_keys_another_system_gives_are_made_there_
     let decided = world.decide(&detail["proposals"][0], json!({ "approve": true })).await;
     assert_eq!((&decided["proposals"][0]["state"], &decided["proposals"][0]["note"]), (&json!("failed"), &json!("Jira is out of order")));
     assert_eq!((world.count("SELECT count(*) FROM issue WHERE key LIKE 'JIR-%'"), &decided["run"]["issueKey"]), (4, &Value::Null));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_approval_while_the_other_system_creates_the_issues_is_refused() {
+    let remote = Arc::new(Remote::default());
+    let world = world_with(vec![Arc::new(FakeKeys(remote.clone()))]);
+    let (_, address) = fake_model().await;
+    world.configure_intake(&address).await;
+    project(&world, "JIR", false);
+
+    let (_, run) =
+        world.send(&world.token, Method::POST, "/projects/JIR/runs", Some(json!({ "kind": "intake", "instructions": "[single] Export" }))).await;
+    assert!(world.work().await);
+    let detail = world.run(run["id"].as_i64().unwrap()).await;
+    let id = detail["proposals"][0]["id"].as_i64().unwrap();
+    let approve: proposals::Decision = serde_json::from_value(json!({ "approve": true })).unwrap();
+
+    let gate = Arc::new(Barrier::new(2));
+    *remote.gate.lock().unwrap() = Some(gate.clone());
+    let (app, admin, first) = (world.app.clone(), world.admin.clone(), approve.clone());
+    let approving = std::thread::spawn(move || proposals::decide(&app, &admin, id, &first));
+    gate.wait();
+
+    // The first approval is in the other system now; neither a second approval nor a rejection
+    // gets there, or the issues would be made there twice.
+    for decision in [approve.clone(), proposals::Decision::default()] {
+        let error = proposals::decide(&world.app, &world.admin, id, &decision).expect_err("refused while the first is under way");
+        assert_eq!((error.status, error.message.as_str()), (StatusCode::CONFLICT, "This proposal is being decided by someone else"));
+    }
+
+    gate.wait();
+    let decided = approving.join().unwrap().expect("the first approval goes through");
+    assert_eq!(decided.proposals[0].state, AgentProposalState::Approved);
+    assert_eq!(remote.created.lock().unwrap().len(), 1, "made there once");
+
+    let error = proposals::decide(&world.app, &world.admin, id, &approve).expect_err("decided already");
+    assert_eq!(error.message, "This proposal has already been decided");
 }

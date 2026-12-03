@@ -210,8 +210,13 @@ the request. Each search is a `tool` event on the run. The tools stay the same o
 (the model's earlier thinking is checked against them, and most models refuse a forced call),
 so a run's last step is told instead that reading answers no more and that it should end with
 what it found. An `intake` run that has neither proposed nor reported when its steps run out
-fails. The issues an `intake` run names (`related`, `possibleDuplicates`, `report_duplicates`)
-are its own project's: whoever sees the run sees them.
+fails. A run either reports existing issues or proposes new ones: whichever comes first stands,
+and the other is refused. The issues an `intake` run names (`related`, `possibleDuplicates`,
+`report_duplicates`) are its own project's: whoever sees the run sees them.
+
+One proposal is decided by one person at a time: a second decision while the first is under
+way is refused (409). Approving may create issues in another system (Jira) before anything is
+stored here, and a second approval would create them there again.
 
 An `intake` run is given the project, the 15 issues most like the description
 (`search::similar`, as the requester) and, when the requester chose an epic, that epic with

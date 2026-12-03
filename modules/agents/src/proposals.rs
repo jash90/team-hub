@@ -3,6 +3,9 @@
 //! and as the person who approved, only then.
 
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
 
 use hub_app::access::{project_access, project_access_by_id};
 use hub_app::app::{get_setting, set_setting};
@@ -906,10 +909,37 @@ fn decided(
     runs::announce(tx, row.run.id)
 }
 
+/// Proposals being decided now, by database. Approving one in a project whose keys another
+/// system gives creates its issues there before the decision is stored here; a second decision
+/// at the same time would create them there once more, so it is refused until the first is done.
+static DECIDING: LazyLock<Mutex<HashSet<(PathBuf, Id)>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The hold on a proposal while one decision on it is made; let go when dropped.
+struct Deciding((PathBuf, Id));
+
+impl Deciding {
+    fn hold(app: &App, id: Id) -> ApiResult<Self> {
+        let held = (app.config.database_path(), id);
+
+        if !DECIDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(held.clone()) {
+            return Err(ApiError::conflict("This proposal is being decided by someone else"));
+        }
+
+        Ok(Self(held))
+    }
+}
+
+impl Drop for Deciding {
+    fn drop(&mut self) {
+        DECIDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&self.0);
+    }
+}
+
 /// A person's decision on a proposal. Approving applies it as that person, labelled as the
 /// agent's work in the history; if it cannot be applied, nothing changes and the proposal
 /// is marked failed with the reason.
 pub fn decide(app: &App, user: &AuthUser, id: Id, decision: &Decision) -> ApiResult<AgentRunDetail> {
+    let _held = Deciding::hold(app, id)?;
     let actor = || Actor::user_via(user.id, AI_LABEL);
     let note = decision.note.as_deref().map(str::trim).filter(|note| !note.is_empty());
     let applying = Cell::new(false);

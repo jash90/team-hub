@@ -222,6 +222,11 @@ export const exact: Record<string, string> = {
   'The proposal changes no field (it may set summary, description, priority, labels, points, assignee, dueDate)':
     'Propozycja nie zmienia żadnego pola (może ustawić: summary, description, priority, labels, points, assignee, dueDate)',
   'This proposal has already been decided': 'Decyzja w sprawie tej propozycji już zapadła',
+  'This proposal is being decided by someone else': 'Ktoś inny właśnie rozstrzyga tę propozycję',
+  'Issues are already proposed in this run; name an overlap in possibleDuplicates instead':
+    'W tym przebiegu zadania są już zaproponowane; częściowe pokrycie podaj w possibleDuplicates',
+  'You reported that existing issues cover this request; propose nothing for the same work':
+    'Zgłoszono, że istniejące zadania pokrywają tę prośbę; nie proponuj nic dla tej samej pracy',
   "This is decided in the runner's app, where the changes can be looked at first": 'Decyzja zapada w aplikacji runnera, gdzie można najpierw obejrzeć zmiany',
   'A person decides this proposal here; a runner cannot settle it': 'O tej propozycji decyduje tutaj człowiek; runner nie może jej rozstrzygnąć',
   'Only a runner that has the code can propose a push or a pull request': 'Wypchnięcie gałęzi albo pull request może zaproponować tylko runner, który ma kod',
