@@ -754,3 +754,71 @@
   align-items: center;
   gap: 8px;
 }
+
+.agents-intake-actions,
+.agents-redo {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.agents-redo {
+  justify-content: flex-start;
+}
+
+.agents-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agents-tree-parent,
+.agents-tree-related {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.agents-tree-epic {
+  padding-left: 26px;
+}
+
+.agents-tree-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.agents-tree-moves {
+  display: flex;
+  flex: none;
+}
+
+.agents-overlaps {
+  align-items: flex-start;
+}
+
+.agents-overlaps p {
+  margin: 0;
+}
+
+.agents-duplicates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--sunk);
+}
+
+.agents-duplicates p,
+.agents-duplicate p {
+  margin: 0;
+}
+
+.agents-duplicate {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

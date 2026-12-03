@@ -247,6 +247,7 @@ export const pl: Record<string, string> = {
   'not finished': 'nie ukończono',
   'Create issue': 'Utwórz zadanie',
   'Create another': 'Utwórz kolejne',
+  Form: 'Formularz',
   '{key} created': 'Utworzono {key}',
   'There is no project you can create issues in yet.': 'Nie ma jeszcze projektu, w którym możesz tworzyć zadania.',
   'What needs to happen, and how will we know it is done?': 'Co ma się wydarzyć i po czym poznamy, że gotowe?',

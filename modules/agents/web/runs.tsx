@@ -12,10 +12,11 @@ import type { AgentRunState } from '@/bindings/AgentRunState.ts';
 import type { AgentRunner } from '@/bindings/AgentRunner.ts';
 import type { PersonalKeyState } from '@/bindings/PersonalKeyState.ts';
 import type { AgentSettings } from '@/bindings/AgentSettings.ts';
+import type { Project } from '@/bindings/Project.ts';
 import type { JsonValue } from '@/bindings/serde_json/JsonValue.ts';
 import { hereRunner } from '@/desktop.ts';
 import { Icon } from '@/components/icon.tsx';
-import { IssueKey } from '@/components/issue-bits.tsx';
+import { IssueKey, PRIORITIES } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { Avatar, Button, Dialog, ErrorNote, Field, Picker, Spinner, Tag, useBusy } from '@/components/ui.tsx';
 import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
@@ -201,6 +202,35 @@ function subtasksOf(payload: JsonValue): SubtaskDraft[] {
   return Array.isArray(items) ? items.map((item) => ({ summary: asText(asRecord(item).summary), description: asText(asRecord(item).description) })) : [];
 }
 
+type Fields = Record<string, JsonValue>;
+
+function records(value: JsonValue | undefined): Fields[] {
+  return Array.isArray(value) ? value.map(asRecord) : [];
+}
+
+function texts(value: JsonValue | undefined): string[] {
+  return Array.isArray(value) ? value.map(asText).filter(Boolean) : [];
+}
+
+/** The issues an intake run named as already covering the description, from its event. */
+function duplicatesOf(event: AgentRunEvent): Fields[] | null {
+  const named = event.kind === 'tool' && event.data !== null ? asRecord(event.data).duplicates : undefined;
+
+  return Array.isArray(named) && named.length > 0 ? named.map(asRecord) : null;
+}
+
+/** A create_issues payload as it is sent: issues left without a summary are dropped. */
+function treeToSend(tree: Fields): Fields {
+  return { ...tree, issues: records(tree.issues).filter((item) => asText(item.summary).trim()) };
+}
+
+/** Whether there is something to create: an issue, or a new epic, and every epic has a name. */
+function treeUsable(tree: Fields): boolean {
+  const epic = tree.epic ? asRecord(tree.epic) : null;
+
+  return (epic === null || asText(epic.summary).trim() !== '') && (epic !== null || records(treeToSend(tree).issues).length > 0);
+}
+
 function StateTag({ run }: { run: AgentRun }) {
   return (
     <Tag tone={needsPerson(run) ? 'amber' : STATE_TONE[run.state]}>
@@ -292,6 +322,121 @@ function SubtaskEditor({ items, onChange }: { items: SubtaskDraft[]; onChange: (
   );
 }
 
+/** Issues that may cover part of the same work: only shown, never touched. */
+function Overlaps({ items }: { items: Fields[] }) {
+  if (items.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className="agents-hold agents-overlaps">
+      <Icon name="alert" size={14} />
+      <div>
+        <p>{t('Possibly already covered:')}</p>
+        <ul className="agents-list">
+          {items.map((item) => (
+            <li key={asText(item.key)}>
+              <IssueKey issue={{ key: asText(item.key) }} /> {asText(item.why)}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+/** The issues a description became, as a person changes them before they are made. */
+function TreeEditor({ tree, projectKey, onChange }: { tree: Fields; projectKey: string; onChange: (tree: Fields) => void }) {
+  const project = useRemote<Project>(() => api.get<Project>(`/api/projects/${projectKey}`), [projectKey]);
+  // The epic while it is left out, so that putting it back keeps what it said.
+  const [setAside, setSetAside] = useState<Fields | null>(null);
+  const epic = tree.epic ? asRecord(tree.epic) : null;
+  const parentKey = asText(tree.parentKey);
+  const issues = records(tree.issues);
+  const related = texts(tree.related);
+  const types = (project.data?.types ?? []).filter((type) => type.level === 'standard');
+  const typeOptions = [{ value: null as string | null, label: t('Default type') }, ...types.map((type) => ({ value: type.name as string | null, label: type.name }))];
+  const priorityOptions = [{ value: null as string | null, label: t('Default priority') }, ...PRIORITIES.map((priority) => ({ value: priority.name as string | null, label: t(priority.name) }))];
+  const set = (patch: Fields) => onChange({ ...tree, ...patch });
+  const setIssues = (next: Fields[]) => set({ issues: next });
+  const change = (index: number, patch: Fields) => setIssues(issues.map((item, position) => (position === index ? { ...item, ...patch } : item)));
+
+  function move(index: number, by: number): void {
+    const next = [...issues];
+    const [item] = next.splice(index, 1);
+    next.splice(index + by, 0, item);
+    setIssues(next);
+  }
+
+  function toggleEpic(on: boolean): void {
+    if (on) {
+      set({ epic: setAside ?? { summary: '' } });
+    } else {
+      setSetAside(epic);
+      set({ epic: null });
+    }
+  }
+
+  return (
+    <div className="agents-tree">
+      {parentKey ? (
+        <p className="agents-tree-parent">
+          {t('Under the epic {key}:', { key: parentKey })}
+          <Button size="sm" variant="ghost" icon="x" aria-label={t('Not under this epic')} title={t('Not under this epic')} onClick={() => set({ parentKey: null })} />
+        </p>
+      ) : (
+        <label className="check">
+          <input type="checkbox" checked={epic !== null} onChange={(event) => toggleEpic(event.target.checked)} />
+          <span>{t('Group them under a new epic')}</span>
+        </label>
+      )}
+      {epic && (
+        <div className="agents-subtask-fields agents-tree-epic">
+          <input className="input" value={asText(epic.summary)} aria-label={t('The epic’s summary')} placeholder={t('The epic’s summary')} onChange={(event) => set({ epic: { ...epic, summary: event.target.value } })} />
+          <textarea className="input" rows={3} value={asText(epic.description)} aria-label={t('The epic’s description')} onChange={(event) => set({ epic: { ...epic, description: event.target.value } })} />
+        </div>
+      )}
+      <div className="agents-subtasks">
+        {issues.map((item, index) => (
+          <div key={index} className="agents-subtask">
+            <span className="agents-subtask-number">{index + 1}</span>
+            <div className="agents-subtask-fields">
+              <input className="input" value={asText(item.summary)} aria-label={t('Issue {number}', { number: index + 1 })} onChange={(event) => change(index, { summary: event.target.value })} />
+              <textarea className="input" rows={3} value={asText(item.description)} aria-label={t('Description')} onChange={(event) => change(index, { description: event.target.value })} />
+              <div className="agents-tree-pickers">
+                <Picker variant="inline" label={t('Type')} value={asText(item.type) || null} options={typeOptions} onChange={(type) => change(index, { type })} />
+                <Picker variant="inline" label={t('Priority')} value={asText(item.priority) || null} options={priorityOptions} onChange={(priority) => change(index, { priority })} />
+              </div>
+            </div>
+            <div className="agents-tree-moves">
+              <Button size="sm" variant="ghost" icon="chevronUp" aria-label={t('Move up')} title={t('Move up')} disabled={index === 0} onClick={() => move(index, -1)} />
+              <Button size="sm" variant="ghost" icon="chevronDown" aria-label={t('Move down')} title={t('Move down')} disabled={index === issues.length - 1} onClick={() => move(index, 1)} />
+              <Button size="sm" variant="ghost" icon="x" aria-label={t('Leave this issue out')} title={t('Leave this issue out')} onClick={() => setIssues(issues.filter((_, position) => position !== index))} />
+            </div>
+          </div>
+        ))}
+        <div>
+          <Button size="sm" variant="ghost" icon="plus" onClick={() => setIssues([...issues, { summary: '' }])}>
+            {t('Add an issue')}
+          </Button>
+        </div>
+      </div>
+      {related.length > 0 && (
+        <p className="agents-keys">
+          {t('Related:')}
+          {related.map((key) => (
+            <span key={key} className="agents-tree-related">
+              <IssueKey issue={{ key }} />
+              <Button size="sm" variant="ghost" icon="x" aria-label={t('Do not link {key}', { key })} title={t('Do not link {key}', { key })} onClick={() => set({ related: related.filter((other) => other !== key) })} />
+            </span>
+          ))}
+        </p>
+      )}
+      <Overlaps items={records(tree.possibleDuplicates)} />
+    </div>
+  );
+}
+
 /** What a proposal would do, shown the way its result will look. */
 function ProposalPreview({ proposal, drafts, onDrafts }: { proposal: AgentProposal; drafts: SubtaskDraft[] | null; onDrafts: ((items: SubtaskDraft[]) => void) | null }) {
   const payload = asRecord(proposal.payload);
@@ -369,11 +514,9 @@ function ProposalPreview({ proposal, drafts, onDrafts }: { proposal: AgentPropos
   }
 
   if (proposal.kind === 'create_issues') {
-    const records = (value: JsonValue | undefined) => (Array.isArray(value) ? value.map(asRecord) : []);
     const epic = payload.epic ? asRecord(payload.epic) : null;
     const issues = records(payload.issues);
-    const related = Array.isArray(payload.related) ? payload.related.map(asText) : [];
-    const overlaps = records(payload.possibleDuplicates);
+    const related = texts(payload.related);
     const childType = epic ? preview?.childType : preview?.issueType;
 
     return (
@@ -395,18 +538,7 @@ function ProposalPreview({ proposal, drafts, onDrafts }: { proposal: AgentPropos
           ))}
         </ol>
         {related.length > 0 && <p className="muted">{t('Related: {keys}', { keys: related.join(', ') })}</p>}
-        {overlaps.length > 0 && (
-          <div className="muted">
-            <p>{t('Possibly already covered:')}</p>
-            <ul className="agents-list">
-              {overlaps.map((item) => (
-                <li key={asText(item.key)}>
-                  <IssueKey issue={{ key: asText(item.key) }} /> {asText(item.why)}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <Overlaps items={records(payload.possibleDuplicates)} />
       </>
     );
   }
@@ -501,27 +633,37 @@ function ProposalResult({ proposal }: { proposal: AgentProposal }) {
 
 type ProposalCardProps = {
   proposal: AgentProposal;
+  /** The run's project: what the issues a description became may be. */
+  projectKey: string;
   canDecide: boolean;
   /** False when nobody is at the run's runner: its pushes and pull requests are then decided here. */
   runnerInteractive: boolean;
   onDecided: (detail: AgentRunDetail) => void;
 };
 
-function ProposalCard({ proposal, canDecide, runnerInteractive, onDecided }: ProposalCardProps) {
+function ProposalCard({ proposal, projectKey, canDecide, runnerInteractive, onDecided }: ProposalCardProps) {
   const ofRunner = decidedByRunner(proposal.kind);
   const elsewhere = ofRunner && runnerInteractive;
   // Approved here, and the runner has not said yet how it went.
   const underway = ofRunner && !runnerInteractive && proposal.state === 'approved' && proposal.result === null;
   const editable = proposal.state === 'pending' && canDecide && !elsewhere;
   const [drafts, setDrafts] = useState(() => subtasksOf(proposal.payload));
+  const [tree, setTree] = useState(() => asRecord(proposal.payload));
   const [note, setNote] = useState('');
   const [busy, run] = useBusy();
   const tone = proposal.state === 'approved' ? 'green' : proposal.state === 'failed' ? 'red' : proposal.state === 'pending' ? 'amber' : 'neutral';
   const stateText = { pending: t('to decide'), approved: inContext('approved', 'proposal'), rejected: inContext('rejected', 'proposal'), failed: inContext('failed', 'proposal') }[proposal.state];
   const usable = drafts.filter((item) => item.summary.trim());
+  const blocked = (proposal.kind === 'create_subtasks' && usable.length === 0) || (proposal.kind === 'create_issues' && !treeUsable(tree));
 
   function decide(approve: boolean): void {
-    const edited = proposal.kind === 'create_subtasks' && approve ? { items: usable.map((item) => (item.description.trim() ? item : { summary: item.summary })) } : undefined;
+    const edited = !approve
+      ? undefined
+      : proposal.kind === 'create_subtasks'
+        ? { items: usable.map((item) => (item.description.trim() ? item : { summary: item.summary })) }
+        : proposal.kind === 'create_issues'
+          ? treeToSend(tree)
+          : undefined;
 
     void run(async () => onDecided(await api.post<AgentRunDetail>(`${BASE}/proposals/${proposal.id}/decide`, { approve, note, payload: edited })));
   }
@@ -532,11 +674,15 @@ function ProposalCard({ proposal, canDecide, runnerInteractive, onDecided }: Pro
         <strong>{proposalLabel(proposal.kind)}</strong>
         <Tag tone={underway ? 'blue' : tone}>{underway ? t('being carried out') : stateText}</Tag>
       </header>
-      <ProposalPreview proposal={proposal} drafts={editable && proposal.kind === 'create_subtasks' ? drafts : null} onDrafts={editable ? setDrafts : null} />
+      {editable && proposal.kind === 'create_issues' ? (
+        <TreeEditor tree={tree} projectKey={projectKey} onChange={setTree} />
+      ) : (
+        <ProposalPreview proposal={proposal} drafts={editable && proposal.kind === 'create_subtasks' ? drafts : null} onDrafts={editable ? setDrafts : null} />
+      )}
       {editable ? (
         <div className="agents-decide">
           <input className="input" placeholder={t('A note on your decision (optional)')} value={note} onChange={(event) => setNote(event.target.value)} />
-          <Button variant="primary" icon="check" disabled={busy || (proposal.kind === 'create_subtasks' && usable.length === 0)} onClick={() => decide(true)}>
+          <Button variant="primary" icon="check" disabled={busy || blocked} onClick={() => decide(true)}>
             {proposal.kind === 'push' ? t('Approve the push') : proposal.kind === 'pull_request' ? t('Approve and open') : t('Approve')}
           </Button>
           <Button disabled={busy} onClick={() => decide(false)}>
@@ -670,6 +816,14 @@ function Stream({ events, skip }: { events: AgentRunEvent[]; skip: string | null
   }
 
   for (const event of events) {
+    const duplicates = duplicatesOf(event);
+
+    if (duplicates) {
+      flush();
+      blocks.push(<Duplicates key={event.id} items={duplicates} />);
+      continue;
+    }
+
     if (event.kind === 'tool') {
       tools.push(event);
       continue;
@@ -709,6 +863,25 @@ function Stream({ events, skip }: { events: AgentRunEvent[]; skip: string | null
   return <div className="agents-stream">{blocks}</div>;
 }
 
+/** The issues that already cover what a description asked for, as the agent named them. */
+function Duplicates({ items }: { items: Fields[] }) {
+  return (
+    <div className="agents-duplicates">
+      <p>
+        <strong>{t('Already in the tracker')}</strong> <span className="muted">{t('The agent created nothing: these issues cover it.')}</span>
+      </p>
+      {items.map((item) => (
+        <div key={asText(item.key)} className="agents-duplicate">
+          <div>
+            <IssueKey issue={{ key: asText(item.key) }} /> <strong>{asText(item.summary)}</strong> {asText(item.status) && <Tag>{asText(item.status)}</Tag>}
+          </div>
+          {asText(item.why) && <p className="muted">{asText(item.why)}</p>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function AnswerBox({ run, onAnswered }: { run: AgentRun; onAnswered: (detail: AgentRunDetail) => void }) {
   const [text, setText] = useState('');
   const [busy, work] = useBusy();
@@ -741,10 +914,12 @@ type RunCardProps = {
   /** Shown before the kind, where runs of several issues are listed together. */
   showIssue?: boolean;
   onChange?: () => void;
+  /** Where an intake run that made nothing is done again: its text, changed first, goes back to a form. */
+  onRedo?: (start: { instructions: string; parentKey: string | null }) => void;
 };
 
 /** One run: who works on it, what was said, what it asks and proposes, and how it ended. */
-export function RunCard({ run: listed, canDecide, settings, open = false, showIssue = false, onChange }: RunCardProps) {
+export function RunCard({ run: listed, canDecide, settings, open = false, showIssue = false, onChange, onRedo }: RunCardProps) {
   const { userById } = useSession();
   const [expanded, setExpanded] = useState(open || needsPerson(listed) || !isFinished(listed.state));
   const detail = useRemote(
@@ -756,6 +931,9 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
   // What can be decided here; a push or a pull request waits in the desktop app.
   const pending = detail.data?.proposals.filter((proposal) => proposal.state === 'pending' && !decidedByRunner(proposal.kind)) ?? [];
   const [busy, work] = useBusy();
+  // An intake run that ended without proposing: it found the issues that exist, or could not tell what to make.
+  const madeNothing = run.kind === 'intake' && isFinished(run.state) && detail.data !== undefined && detail.data.proposals.length === 0;
+  const named = madeNothing ? (detail.data?.events.map(duplicatesOf).find((found) => found !== null) ?? null) : null;
 
   function changed(next: AgentRunDetail): void {
     detail.set(next);
@@ -811,7 +989,18 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
             variant="ghost"
             icon="refresh"
             disabled={busy}
-            onClick={() => void work(() => act(run.issueKey ? `/issues/${run.issueKey}/runs` : `/projects/${run.projectKey}/runs`, { kind: run.kind, instructions: run.instructions, model: run.model, repo: run.repo, shared: run.shared }))}
+            onClick={() =>
+              void work(() =>
+                act(run.issueKey ? `/issues/${run.issueKey}/runs` : `/projects/${run.projectKey}/runs`, {
+                  kind: run.kind,
+                  instructions: run.instructions,
+                  model: run.model,
+                  repo: run.repo,
+                  shared: run.shared,
+                  parentKey: run.issueKey ? null : run.parentKey,
+                }),
+              )
+            }
           >
             {t('Retry')}
           </Button>
@@ -819,9 +1008,10 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
       </header>
       {expanded && (
         <div className="agents-run-body">
-          {showIssue && (
+          {/* A run without an issue has only its text, shown just below. */}
+          {showIssue && run.issueKey && (
             <p>
-              {run.issueKey ? <IssueKey issue={{ key: run.issueKey }} /> : run.projectKey} {run.issueSummary}
+              <IssueKey issue={{ key: run.issueKey }} /> {run.issueSummary}
             </p>
           )}
           {run.instructions && <p className="agents-instructions">{run.instructions}</p>}
@@ -852,6 +1042,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
                     <ProposalCard
                       key={`${proposal.id}-${proposal.state}-${proposal.result === null ? 'open' : 'done'}`}
                       proposal={proposal}
+                      projectKey={run.projectKey}
                       canDecide={canDecide}
                       runnerInteractive={run.runnerInteractive}
                       onDecided={changed}
@@ -863,6 +1054,27 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
                 <div className="agents-result">
                   <h3>{t('Result')}</h3>
                   <Markdown text={run.summary} />
+                </div>
+              )}
+              {madeNothing && canDecide && onRedo && (
+                <div className="agents-redo">
+                  {named ? (
+                    <Button
+                      icon="plus"
+                      onClick={() =>
+                        onRedo({
+                          instructions: `${run.instructions}\n\n${t('Not a duplicate of {keys}: they do not cover this, so propose new issues.', { keys: named.map((item) => asText(item.key)).join(', ') })}`,
+                          parentKey: run.parentKey,
+                        })
+                      }
+                    >
+                      {t('Create anyway')}
+                    </Button>
+                  ) : (
+                    <Button icon="edit" onClick={() => onRedo({ instructions: run.instructions, parentKey: run.parentKey })}>
+                      {t('Complete and run again')}
+                    </Button>
+                  )}
                 </div>
               )}
               {(run.branch || run.pullRequestUrl || run.inputTokens !== null) && (

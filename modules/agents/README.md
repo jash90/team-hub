@@ -240,6 +240,15 @@ run the caller may take claims it (runner id `mcp-<userId>`).
 run and proposal views shared by both (`runs.tsx`), the settings tab and the project settings
 tab "AI agent" (`settings.tsx`), badges and the "My work" section.
 
+A description becomes issues through one form, `IntakeForm` (`intake.tsx`), offered in two
+places: the tab "Describe it for the agent" in the "Create issue" dialog (the `createModes`
+slot), and "New from description" on `/agents`. Once started, the form shows the run. A
+`create_issues` proposal is changed before approving in a tree editor (the epic on or off, the
+issues' text, type, priority and order, issues left out or added, links dropped). A run that
+named existing issues shows them, with "Create anyway"; one that proposed nothing offers
+"Complete and run again". Both put its text back into the form. `/agents` lists a project's
+runs (`withoutIssue=true`) with the issues' runs.
+
 ## Code
 
 - `runs.rs`: runs, events, runners, claim, the sweep for silent runners.
