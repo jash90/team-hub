@@ -1815,12 +1815,13 @@ fn offered(request: &Value) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn intake_is_off_until_an_administrator_turns_it_on() {
+async fn intake_is_on_until_an_administrator_turns_it_off() {
     let world = world();
     let (_, address) = fake_model().await;
     world.configure(&address).await;
 
-    assert!(!world.get("/settings").await["serverKinds"].as_array().unwrap().contains(&json!("intake")), "off by default");
+    assert!(world.get("/settings").await["serverKinds"].as_array().unwrap().contains(&json!("intake")), "on by default");
+    world.ok(Method::PUT, "/settings", Some(json!({ "serverKinds": ["refine", "triage"] }))).await;
     let (status, error) = world.start_intake(&world.token, json!({ "instructions": "Export reports" })).await;
     assert_eq!(
         (status, &error["error"]["message"]),

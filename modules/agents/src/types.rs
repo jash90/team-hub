@@ -101,12 +101,6 @@ impl AgentRunKind {
     pub fn server_can_run(self) -> bool {
         matches!(self, Self::Refine | Self::Breakdown | Self::Summarize | Self::Triage | Self::Custom | Self::Intake)
     }
-
-    /// Whether the server takes this kind before an administrator chooses the kinds it takes.
-    /// Turning descriptions into issues waits until it has been tried on a real model.
-    pub fn on_by_default(self) -> bool {
-        self != Self::Intake
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

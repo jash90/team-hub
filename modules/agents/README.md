@@ -190,8 +190,9 @@ with `POST /issues/{key}/runs` and gets the run already claimed; `POST /runs/cla
 ### The server as a runner
 
 For `refine`, `breakdown`, `summarize`, `triage`, `custom` without a repository, and `intake`,
-when a key is configured, the kind is switched on and this month's cap is not spent. `intake`
-is off until an administrator turns it on (`AgentRunKind::on_by_default`). One worker thread
+when a key is configured, the kind is switched on and this month's cap is not spent. Every kind
+the server can run is on until an administrator chooses the kinds it takes; an installation
+that saved its choice before `intake` existed has to turn it on. One worker thread
 (`worker.rs`, never the Rayon pool) takes the oldest such run, reads the issue through the same
 data `get_issue` and `get_project` return (as the requester), and asks the model
 (`POST {apiUrl}/v1/messages`, `anthropic-version: 2026-10-21`, tool use). The model's text
@@ -221,6 +222,14 @@ stored here, and a second approval would create them there again.
 An `intake` run is given the project, the 15 issues most like the description
 (`search::similar`, as the requester) and, when the requester chose an epic, that epic with
 the issues under it.
+
+How well a real model does is measured by `tests/intake_eval.rs` (ignored by default; it needs
+`INTAKE_EVAL_API_KEY` and costs about a dollar): 10 descriptions of work the tracker already has
+and 10 of new work, 4 of them big enough for an epic, against the 40 issues of
+`crates/hub-app/tests/similar.rs`. The thresholds were set before the first run: at least 9 of
+10 repeated issues found, at most 1 false alarm on the new work, and the right shape (an epic or
+not) for at least 8 of 10. On 3 December 2026, with `claude-sonnet-5-5`: 10/10 found, 0 false
+alarms, 10/10 shaped right, $0.72 for the 20 runs (3–8 cents each), 43 seconds with 4 workers.
 
 The model can do nothing except through proposals and events. Tracker text, including what the
 read tools answer, reaches it inside delimited blocks it is told not to take instructions from;

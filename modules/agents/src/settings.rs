@@ -77,7 +77,7 @@ pub fn server_kinds(connection: &Connection) -> ApiResult<Vec<AgentRunKind>> {
 
     Ok(match stored {
         Some(kinds) => kinds.iter().filter_map(|kind| AgentRunKind::parse(kind)).filter(|kind| kind.server_can_run()).collect(),
-        None => AgentRunKind::ALL.iter().copied().filter(|kind| kind.server_can_run() && kind.on_by_default()).collect(),
+        None => AgentRunKind::ALL.iter().copied().filter(|kind| kind.server_can_run()).collect(),
     })
 }
 
