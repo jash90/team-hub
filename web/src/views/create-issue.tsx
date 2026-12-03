@@ -6,9 +6,10 @@ import type { Project } from '../bindings/Project.ts';
 import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { MarkdownEditor } from '../components/markdown.tsx';
 import { NoProjects } from '../components/no-projects.tsx';
-import { Button, Dialog, Field, Picker, Spinner, attempt, toast, useBusy } from '../components/ui.tsx';
+import { Button, Dialog, Field, Picker, Spinner, Tabs, attempt, toast, useBusy } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { t } from '../i18n/index.ts';
+import { useModules } from '../modules.ts';
 import { useRemote, useSession } from '../session.tsx';
 
 type Draft = {
@@ -35,6 +36,12 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
   const [draft, setDraft] = useState<Draft>({ ...EMPTY, ...defaults });
   const [another, setAnother] = useState(false);
   const [busy, run] = useBusy();
+  // Other ways of creating issues that modules offer, as tabs beside the form; not when the
+  // dialog was opened for a place (a parent, a sprint, a column), which they would not keep.
+  const offered = useModules().flatMap((module) => module.createModes ?? []);
+  const modes = defaults ? [] : offered;
+  const [modeId, setModeId] = useState('form');
+  const mode = modes.find((candidate) => candidate.id === modeId) ?? null;
   const loaded = project.data ?? null;
   const type = loaded?.types.find((candidate) => candidate.id === draft.typeId);
 
@@ -101,22 +108,30 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
       onClose={onClose}
       wide
       footer={
-        <>
-          <label className="check dialog-foot-left">
-            <input type="checkbox" checked={another} onChange={(event) => setAnother(event.target.checked)} />
-            <span>{t('Create another')}</span>
-          </label>
-          <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" type="submit" form="create-issue" disabled={busy || !loaded || !draft.summary.trim()}>
-            {t('Create')}
-          </Button>
-        </>
+        mode ? undefined : (
+          <>
+            <label className="check dialog-foot-left">
+              <input type="checkbox" checked={another} onChange={(event) => setAnother(event.target.checked)} />
+              <span>{t('Create another')}</span>
+            </label>
+            <Button onClick={onClose}>{t('Cancel')}</Button>
+            <Button variant="primary" type="submit" form="create-issue" disabled={busy || !loaded || !draft.summary.trim()}>
+              {t('Create')}
+            </Button>
+          </>
+        )
       }
     >
       {projects.length === 0 ? (
         <>{boot.projects.every((candidate) => candidate.archived) ? <NoProjects onLeave={onClose} /> : <p className="muted">{t('There is no project you can create issues in yet.')}</p>}</>
+      ) : mode ? (
+        <div className="form">
+          <ModeTabs modes={modes} active={mode.id} onChange={setModeId} />
+          {mode.render({ projectKey: key || null, onClose })}
+        </div>
       ) : (
         <form id="create-issue" className="form" onSubmit={submit}>
+          {modes.length > 0 && <ModeTabs modes={modes} active="form" onChange={setModeId} />}
           <div className="form-row">
             <Field label={t('Project')}>
               <Picker value={key} options={projects.map((candidate) => ({ value: candidate.key, label: `${candidate.name} (${candidate.key})` }))} onChange={setKey} />
@@ -171,4 +186,8 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
       )}
     </Dialog>
   );
+}
+
+function ModeTabs({ modes, active, onChange }: { modes: { id: string; label: () => string }[]; active: string; onChange: (id: string) => void }) {
+  return <Tabs tabs={[{ id: 'form', label: t('Form') }, ...modes.map((mode) => ({ id: mode.id, label: mode.label() }))]} active={active} onChange={onChange} />;
 }

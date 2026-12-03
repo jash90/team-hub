@@ -29,6 +29,8 @@ export type WebModule = {
   badges?: (props: { issue: IssueRow }) => ReactNode;
   /** A panel on the issue page, given `issue.panels[id]`. */
   issuePanel?: (props: { issue: Issue; reload: () => void }) => ReactNode;
+  /** Other ways to create issues, offered as tabs beside the form in the "Create issue" dialog. */
+  createModes?: { id: string; label: () => string; render: (props: { projectKey: string | null; onClose: () => void }) => ReactNode }[];
   /** A section of "My work", given `dashboard.ext[id]`. */
   dashboard?: (props: { data: unknown }) => ReactNode;
   /** Tabs in a project's settings. */
