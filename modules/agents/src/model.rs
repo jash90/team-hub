@@ -197,7 +197,10 @@ fn task(kind: AgentRunKind) -> &'static str {
              search_issues if those miss it, both in one turn; name the other issue by its key. Skip the comment when there is \
              nothing to say."
         }
-        _ => "Do what the requester's instructions ask, as far as it can be done by reading the issue and proposing changes to it.",
+        AgentRunKind::Implement | AgentRunKind::Review | AgentRunKind::Custom => {
+            "Do what the requester's instructions ask, as far as it can be done by reading the issue and proposing changes to it."
+        }
+        AgentRunKind::Intake => "Turn the requester's description into issues of the project.",
     }
 }
 
@@ -208,7 +211,10 @@ pub fn proposal_kinds(kind: AgentRunKind) -> &'static [AgentProposalKind] {
         AgentRunKind::Breakdown => &[AgentProposalKind::CreateSubtasks],
         AgentRunKind::Summarize => &[],
         AgentRunKind::Triage => &[AgentProposalKind::UpdateFields, AgentProposalKind::Comment],
-        _ => &[AgentProposalKind::UpdateFields, AgentProposalKind::Comment, AgentProposalKind::CreateSubtasks, AgentProposalKind::Transition],
+        AgentRunKind::Intake => &[],
+        AgentRunKind::Implement | AgentRunKind::Review | AgentRunKind::Custom => {
+            &[AgentProposalKind::UpdateFields, AgentProposalKind::Comment, AgentProposalKind::CreateSubtasks, AgentProposalKind::Transition]
+        }
     }
 }
 
@@ -358,7 +364,8 @@ pub fn read_tools(kind: AgentRunKind) -> &'static [ReadTool] {
         | AgentRunKind::Summarize
         | AgentRunKind::Implement
         | AgentRunKind::Review
-        | AgentRunKind::Custom => &[],
+        | AgentRunKind::Custom
+        | AgentRunKind::Intake => &[],
     }
 }
 

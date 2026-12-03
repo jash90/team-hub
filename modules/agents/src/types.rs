@@ -40,6 +40,7 @@ text_enum!(
         Implement => "implement",
         Review => "review",
         Custom => "custom",
+        Intake => "intake",
     }
 );
 text_enum!(
@@ -83,6 +84,12 @@ impl AgentRunState {
 }
 
 impl AgentRunKind {
+    /// False for a kind that works on a project rather than on one issue: turning a
+    /// description into new issues.
+    pub fn needs_issue(self) -> bool {
+        !matches!(self, Self::Intake)
+    }
+
     /// Kinds that need no repository, so the server itself can carry them out.
     pub fn server_can_run(self) -> bool {
         matches!(self, Self::Refine | Self::Breakdown | Self::Summarize | Self::Triage | Self::Custom)
@@ -94,9 +101,13 @@ impl AgentRunKind {
 #[ts(export)]
 pub struct AgentRun {
     pub id: Id,
-    pub issue_key: String,
+    /// Null for a project's run (`intake`) until it is given the issue it made.
+    pub issue_key: Option<String>,
+    /// Empty when there is no issue.
     pub issue_summary: String,
     pub project_key: String,
+    /// The epic a person chose for what a project's run proposes.
+    pub parent_key: Option<String>,
     pub kind: AgentRunKind,
     /// Extra guidance from the requester; may be empty.
     pub instructions: String,

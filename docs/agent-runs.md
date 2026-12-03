@@ -24,16 +24,19 @@ type RunKind =
   | 'triage'      // suggest priority, labels, duplicates                 → update_fields + comment proposals
   | 'implement'   // make the change in a repository: branch, commits, pull request
   | 'review'      // review the issue's pull request
-  | 'custom';     // free instructions
+  | 'custom'      // free instructions
+  | 'intake';     // turn a description into issues of a project; a run with no issue, the server's
+                  // only (not available yet: POST /projects/{key}/runs answers 409)
 
 type RunState = 'queued' | 'claimed' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
 // waiting = the run needs a person: a question to answer or a proposal to decide.
 
 type AgentRun = {
   id: number;
-  issueKey: string;
-  issueSummary: string;
+  issueKey: string | null;     // null: a project's run (intake) until it is given the issue it made
+  issueSummary: string;        // '' when there is no issue
   projectKey: string;
+  parentKey: string | null;    // the epic a person chose for what a project's run proposes
   kind: RunKind;
   instructions: string;        // extra guidance from the requester; may be empty
   state: RunState;
@@ -122,9 +125,10 @@ the label "AI agent" in the history.
 
 | Request | Answer |
 |---|---|
-| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun` (needs edit access to the project) |
+| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun` (needs edit access to the project); 400 for `intake` |
+| `POST /projects/{key}/runs` `{ kind: 'intake', instructions }` | 409 for now (needs edit access to the project); 400 for a kind that works on an issue |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
-| `GET /runs?state=&mine=true&project=&limit=` | `AgentRun[]` the caller may see |
+| `GET /runs?state=&mine=true&project=&withoutIssue=true&limit=` | `AgentRun[]` the caller may see: runs on issues, or with `withoutIssue=true` only a project's runs |
 | `GET /runs/{id}` | `AgentRunDetail` |
 | `POST /runs/{id}/cancel` | `AgentRun` (sets `cancelRequested`; a queued run is cancelled at once) |
 | `POST /runs/{id}/answer` `{ text }` | `AgentRunDetail` (adds an `answer` event; `waiting` → `running`) |
@@ -139,7 +143,7 @@ A runner authenticates with an API token and acts as that person.
 | Request | Answer |
 |---|---|
 | `POST /runners/heartbeat` `{ runnerId, name, kinds, projects?, version }` | `{ ok: true }`; call every 30–60 s |
-| `POST /runs/claim` `{ runnerId, kinds, projects?, runId? }` | `AgentRunDetail` of the oldest matching queued run, now `claimed` by this runner; `null` when there is none. With `runId`, that run or nothing. A run is offered to the requester's own runners, or to anyone's when it is `shared`. |
+| `POST /runs/claim` `{ runnerId, kinds, projects?, runId? }` | `AgentRunDetail` of the oldest matching queued run, now `claimed` by this runner; `null` when there is none. With `runId`, that run or nothing. A run is offered to the requester's own runners, or to anyone's when it is `shared`. A project's run (no issue) is never offered. |
 | `POST /issues/{key}/runs` `{ …, runnerId }` | `AgentRun` created already `claimed` by the caller's own runner (which must have sent a heartbeat), for a runner that starts its own work: no other runner can take it in between. |
 | `POST /runs/{id}/events` `{ kind, text, data? }` | `{ id }` — a `question` puts the run in `waiting`. An `answer` is what the person said to the agent in the runner's own app, recorded as said by them; it answers no pending question (409 then: use `POST /runs/{id}/answer`). |
 | `POST /runs/{id}/proposals` `{ kind, payload }` | `AgentProposal` |

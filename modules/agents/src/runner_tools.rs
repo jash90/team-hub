@@ -109,7 +109,8 @@ fn brief(run: &AgentRun, caller: &AuthUser) -> Value {
 fn mine(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
     let (row, _) = runs::run_access(tx, user, id)?;
 
-    if row.run.state == AgentRunState::Queued && (row.run.requested_by == user.id || row.run.shared) {
+    // A project's run is the server's; an MCP client does not take it over.
+    if row.run.state == AgentRunState::Queued && row.issue_id.is_some() && (row.run.requested_by == user.id || row.run.shared) {
         runs::hold(tx, id, &format!("mcp-{}", user.id), &format!("MCP · {}", user.name), Some(user.id))?;
     }
 
@@ -151,7 +152,7 @@ fn list_my_runs(app: &App, user: &AuthUser) -> ApiResult<Value> {
     let (visible, mut params) = visible_projects(user, "r.project_id");
     params.extend([SqlValue::Integer(user.id), SqlValue::Integer(user.id)]);
     let tail = format!(
-        "WHERE {visible} AND ((r.state = 'queued' AND (r.requested_by = ? OR r.shared = 1)) OR (r.runner_user_id = ? AND r.state IN ('claimed', 'running', 'waiting')))
+        "WHERE {visible} AND r.issue_id IS NOT NULL AND ((r.state = 'queued' AND (r.requested_by = ? OR r.shared = 1)) OR (r.runner_user_id = ? AND r.state IN ('claimed', 'running', 'waiting')))
          ORDER BY r.id LIMIT 50"
     );
 

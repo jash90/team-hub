@@ -109,7 +109,7 @@ fn read_tracker(app: &App, row: &RunRow, requester: &AuthUser, tool: ReadTool, i
             let limit = input["limit"].as_i64().unwrap_or(SIMILAR_ISSUES).clamp(1, MAX_SIMILAR_ISSUES);
             // The issue being triaged is the closest to its own words; it is not a duplicate of itself.
             let mut found = app.read(|connection| search::similar(connection, requester, Some(row.project_id), text, limit + 1))?;
-            found.retain(|issue| issue.key != row.run.issue_key);
+            found.retain(|issue| Some(&issue.key) != row.run.issue_key.as_ref());
             found.truncate(limit as usize);
 
             Ok((model::tracker_data(&json!({ "issues": found })), format!("Looked for issues like \"{text}\" ({} found)", found.len())))
@@ -218,9 +218,13 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                     let (content, failed) = match outcome {
                         Ok(text) => (text, false),
                         Err(error) => {
-                            let what = if ReadTool::of(name).is_some() { "A search failed" } else { "A proposal was refused" };
+                            let event = if ReadTool::of(name).is_some() {
+                                format!("A search failed: {}", error.message)
+                            } else {
+                                format!("A proposal was refused: {}", error.message)
+                            };
 
-                            status(app, id, AgentEventKind::Tool, &format!("{what}: {}", error.message))?;
+                            status(app, id, AgentEventKind::Tool, &event)?;
 
                             (error.message, true)
                         }

@@ -2,7 +2,7 @@
 //! Everything here runs inside a transaction and announces `agent.run` when a run changes.
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use hub_app::access::{project_access_by_id, visible_projects, ProjectAccess};
+use hub_app::access::{project_access, project_access_by_id, visible_projects, ProjectAccess};
 use hub_app::db::{placeholders, query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::services::notifications::notify;
@@ -30,24 +30,35 @@ const MAX_EVENT_TEXT: usize = 100_000;
 const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHANGED_ITEMS: usize = 2000;
 
-const SELECT: &str = "SELECT r.id, i.key, i.summary, p.key, r.kind, r.instructions, r.state, r.requested_by, r.shared, r.runner_id, r.runner_name,
+const SELECT: &str = "SELECT r.id, i.key, coalesce(i.summary, ''), p.key, r.kind, r.instructions, r.state, r.requested_by, r.shared, r.runner_id, r.runner_name,
         r.model, r.repo, r.branch, r.pull_request_url, r.summary, r.input_tokens, r.output_tokens, r.cost_usd, r.cancel_requested,
         (SELECT count(*) FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'),
         r.question_pending, r.created_at, r.started_at, r.finished_at, r.issue_id, r.project_id, r.runner_user_id,
         coalesce((SELECT n.interactive FROM agent_runner n WHERE n.id = r.runner_id), 1),
-        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name
-    FROM agent_run r JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
+        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key
+    FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
 
 /// A run with what the contract's shape leaves out.
 pub struct RunRow {
     pub run: AgentRun,
-    pub issue_id: Id,
+    /// None for a project's run until it is given the issue it made.
+    pub issue_id: Option<Id>,
     pub project_id: Id,
     /// Whose token the runner that holds the run uses; none for the server.
     pub runner_user_id: Option<Id>,
 }
 
 impl RunRow {
+    /// The run's issue, for what only makes sense on one.
+    pub fn issue(&self) -> ApiResult<Id> {
+        self.issue_id.ok_or_else(|| ApiError::conflict("This run works on its project, not on an issue"))
+    }
+
+    /// The run's issue key, for what only makes sense on one.
+    pub fn key(&self) -> ApiResult<&str> {
+        self.run.issue_key.as_deref().ok_or_else(|| ApiError::conflict("This run works on its project, not on an issue"))
+    }
+
     pub fn on_server(&self) -> bool {
         self.run.runner_id.as_deref() == Some(SERVER_RUNNER)
     }
@@ -67,6 +78,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
             issue_key: row.get(1)?,
             issue_summary: row.get(2)?,
             project_key: row.get(3)?,
+            parent_key: row.get(32)?,
             kind: AgentRunKind::parse(&kind).unwrap_or(AgentRunKind::Custom),
             instructions: row.get(5)?,
             state: AgentRunState::parse(&state).unwrap_or(AgentRunState::Failed),
@@ -143,7 +155,7 @@ pub fn detail(connection: &Connection, id: Id) -> ApiResult<AgentRunDetail> {
 pub fn announce(tx: &Tx, id: Id) -> ApiResult<()> {
     let row = load(tx, id)?;
 
-    tx.emit("agent.run", Some(row.project_id), Some(row.issue_id), json!({ "runId": id, "state": row.run.state, "key": row.run.issue_key }))
+    tx.emit("agent.run", Some(row.project_id), row.issue_id, json!({ "runId": id, "state": row.run.state, "key": row.run.issue_key }))
 }
 
 pub fn add_event(tx: &Tx, run_id: Id, kind: AgentEventKind, text: &str, data: Option<&Value>, actor_id: Option<Id>) -> ApiResult<Id> {
@@ -155,9 +167,13 @@ pub fn add_event(tx: &Tx, run_id: Id, kind: AgentEventKind, text: &str, data: Op
     Ok(tx.last_insert_rowid())
 }
 
-/// A notification for whoever asked for the run.
+/// A notification for whoever asked for the run. A notification points at an issue, so a
+/// project's run tells nobody until it has one; its page shows where it stands.
 pub fn tell_requester(tx: &Tx, row: &RunRow, text: &str) -> ApiResult<()> {
-    notify(tx, row.run.requested_by, "agent", row.issue_id, &format!("{}: {text}", row.run.issue_key))
+    match (row.issue_id, &row.run.issue_key) {
+        (Some(issue_id), Some(key)) => notify(tx, row.run.requested_by, "agent", issue_id, &format!("{key}: {text}")),
+        _ => Ok(()),
+    }
 }
 
 fn set_state(tx: &Tx, id: Id, state: AgentRunState) -> ApiResult<()> {
@@ -238,6 +254,10 @@ fn optional(text: Option<&str>, what: &str, max: usize) -> ApiResult<Option<Stri
 
 /// Queues a run on an issue the caller may edit.
 pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<AgentRun> {
+    if !new.kind.needs_issue() {
+        return Err(ApiError::bad_request(format!("A run of kind {} works on a project, not on an issue", new.kind.as_str())));
+    }
+
     let (issue_id, access) = issue_access(tx, user, key)?;
     access.require_edit()?;
     let instructions = new.instructions.trim();
@@ -283,6 +303,17 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
     Ok(load(tx, id)?.run)
 }
 
+/// Queues a run on a project the caller may edit, for a kind that works without an issue.
+pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<AgentRun> {
+    project_access(tx, user, key)?.require_edit()?;
+
+    if new.kind.needs_issue() {
+        return Err(ApiError::bad_request(format!("A run of kind {} works on an issue, not on a project", new.kind.as_str())));
+    }
+
+    Err(ApiError::conflict("Turning a description into issues is not available yet"))
+}
+
 pub fn list_for_issue(connection: &Connection, user: &AuthUser, key: &str) -> ApiResult<Vec<AgentRun>> {
     let (issue_id, _) = issue_access(connection, user, key)?;
 
@@ -293,19 +324,22 @@ pub fn list_for_issue(connection: &Connection, user: &AuthUser, key: &str) -> Ap
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct RunFilter {
     /// One state, or several separated by commas.
     pub state: Option<String>,
     pub mine: bool,
     pub project: Option<String>,
+    /// True: only a project's runs, those without an issue; false (the default): only runs on
+    /// an issue, as every client that knew no other kind expects.
+    pub without_issue: bool,
     pub limit: Option<i64>,
 }
 
 /// Runs in the projects the caller may see, newest first.
 pub fn list(connection: &Connection, user: &AuthUser, filter: &RunFilter) -> ApiResult<Vec<AgentRun>> {
     let (visible, mut params) = visible_projects(user, "r.project_id");
-    let mut conditions = vec![visible];
+    let mut conditions = vec![visible, format!("r.issue_id IS {}NULL", if filter.without_issue { "" } else { "NOT " })];
 
     if let Some(states) = filter.state.as_deref().map(str::trim).filter(|states| !states.is_empty()) {
         let states: Vec<&str> = states.split(',').map(str::trim).collect();
@@ -731,7 +765,8 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         (false, true) => "(r.on_runner = ? OR r.on_runner IS NULL)",
         (false, false) => "(r.on_runner = ? OR (r.on_runner IS NULL AND (r.requested_by = ? OR r.shared = 1)))",
     };
-    let mut conditions = vec![visible, "r.state = 'queued'".to_string(), offered.to_string(), format!("r.kind IN ({})", placeholders(wanted.kinds.len()))];
+    // A project's run is the server's: no runner takes one.
+    let mut conditions = vec![visible, "r.state = 'queued'".to_string(), "r.issue_id IS NOT NULL".to_string(), offered.to_string(), format!("r.kind IN ({})", placeholders(wanted.kinds.len()))];
     params.push(SqlValue::Text(runner.to_string()));
 
     if !pinned_only && !shared {
@@ -813,7 +848,10 @@ pub fn known(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> Ap
             let active = held
                 .iter()
                 .filter(|row| row.run.runner_id.as_deref() == Some(runner.id.as_str()))
-                .map(|row| RunnerActive { title: format!("{} · {}", row.run.issue_key, row.run.issue_summary), href: format!("/issue/{}", row.run.issue_key) })
+                .map(|row| match &row.run.issue_key {
+                    Some(key) => RunnerActive { title: format!("{key} · {}", row.run.issue_summary), href: format!("/issue/{key}") },
+                    None => RunnerActive { title: format!("{} · {}", row.run.project_key, row.run.kind.as_str()), href: "/agents".to_string() },
+                })
                 .collect();
 
             Runner {

@@ -2,7 +2,19 @@
 import type { AgentRunKind } from "./AgentRunKind";
 import type { AgentRunState } from "./AgentRunState";
 
-export type AgentRun = { id: number, issueKey: string, issueSummary: string, projectKey: string, kind: AgentRunKind, 
+export type AgentRun = { id: number, 
+/**
+ * Null for a project's run (`intake`) until it is given the issue it made.
+ */
+issueKey: string | null, 
+/**
+ * Empty when there is no issue.
+ */
+issueSummary: string, projectKey: string, 
+/**
+ * The epic a person chose for what a project's run proposes.
+ */
+parentKey: string | null, kind: AgentRunKind, 
 /**
  * Extra guidance from the requester; may be empty.
  */

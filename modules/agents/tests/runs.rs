@@ -1610,3 +1610,61 @@ async fn an_mcp_client_can_take_a_run_report_ask_propose_and_finish() {
     assert_eq!(tool(&world, "get_run", json!({ "runId": 999 })).await, (true, json!("Run not found")));
     assert_eq!(tool(&world, "list_my_runs", json!({})).await.1, json!([]));
 }
+
+// ---------- runs on a project, without an issue ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_run_is_listed_only_when_asked_for_and_no_runner_takes_it() {
+    let world = world();
+    let (viewer, viewer_token) = person(&world.app, "Vera Viewer", "vera@example.com", Role::Member);
+    world
+        .app
+        .write(world.admin.actor(), |tx| set_member(tx, &project_access(tx, &world.admin, "WEB")?, viewer.id, Some(ProjectRole::Viewer)))
+        .expect("a viewer of WEB");
+
+    // Each kind is started where it belongs.
+    let (status, error) = world.send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "intake" }))).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_REQUEST, &json!("A run of kind intake works on a project, not on an issue")));
+    let (status, error) = world.send(&world.token, Method::POST, "/projects/WEB/runs", Some(json!({ "kind": "refine" }))).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_REQUEST, &json!("A run of kind refine works on an issue, not on a project")));
+    let (status, _) = world.send(&viewer_token, Method::POST, "/projects/WEB/runs", Some(json!({ "kind": "intake" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a viewer may not start one");
+    let (status, error) =
+        world.send(&world.token, Method::POST, "/projects/WEB/runs", Some(json!({ "kind": "intake", "instructions": "A shop" }))).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::CONFLICT, &json!("Turning a description into issues is not available yet")));
+    assert_eq!(world.count("SELECT count(*) FROM agent_run"), 0);
+
+    // One as it will be made, next to a run on an issue.
+    let on_issue = world.start("WEB-1", "implement", "").await;
+    world
+        .app
+        .db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, created_at, parent_key)
+                 SELECT NULL, id, 'intake', 'A shop', ?1, '2026-12-03T09:00:00Z', 'WEB-2' FROM project WHERE key = 'WEB'",
+                [world.admin.id],
+            )?;
+
+            Ok(())
+        })
+        .expect("a project's run");
+    let project_run = world.count("SELECT id FROM agent_run WHERE kind = 'intake'");
+    let ids = |runs: &Value| runs.as_array().unwrap().iter().map(|run| run["id"].as_i64().unwrap()).collect::<Vec<_>>();
+
+    assert_eq!(ids(&world.get("/runs").await), [on_issue], "clients that know only runs on issues see only those");
+    let without = world.get("/runs?withoutIssue=true").await;
+    assert_eq!(ids(&without), [project_run]);
+    assert_eq!(
+        (&without[0]["issueKey"], &without[0]["issueSummary"], &without[0]["projectKey"], &without[0]["parentKey"]),
+        (&Value::Null, &json!(""), &json!("WEB"), &json!("WEB-2"))
+    );
+    assert_eq!(world.run(project_run).await["run"]["kind"], "intake", "its page opens");
+
+    // Runners and MCP clients take only runs on issues.
+    assert_eq!(claim(&world, &world.token, "cli", json!(["intake", "implement"])).await["run"]["id"], on_issue);
+    assert_eq!(claim(&world, &world.token, "cli", json!(["intake"])).await, Value::Null);
+    assert_eq!(tool(&world, "list_my_runs", json!({})).await.1.as_array().map(Vec::len), Some(1), "only the claimed run on WEB-1");
+    assert!(tool(&world, "report_progress", json!({ "runId": project_run, "text": "Mine now" })).await.0, "an MCP client cannot take it over");
+    assert_eq!(world.run(project_run).await["run"]["state"], "queued", "nobody took it over");
+}

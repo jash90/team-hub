@@ -93,4 +93,58 @@ ALTER TABLE agent_runner ADD COLUMN pinned_only INTEGER NOT NULL DEFAULT 0;
 
 -- A service that works for everyone, on each person's run with that person's own keys.
 ALTER TABLE agent_runner ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+-- A run may belong to a project without an issue yet: one that turns a description into
+-- issues. SQLite cannot drop NOT NULL in place, and dropping the table deletes its children
+-- through ON DELETE CASCADE, so they are set aside and put back. parent_key is the epic a
+-- person chose for what such a run proposes.
+CREATE TABLE agent_run_event_kept AS SELECT * FROM agent_run_event;
+CREATE TABLE agent_proposal_kept AS SELECT * FROM agent_proposal;
+CREATE TABLE agent_run_changes_kept AS SELECT * FROM agent_run_changes;
+
+CREATE TABLE agent_run_next (
+    id INTEGER PRIMARY KEY,
+    -- NULL: a project's run, until it is given the issue it made.
+    issue_id INTEGER REFERENCES issue (id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    instructions TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'queued',
+    requested_by INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    shared INTEGER NOT NULL DEFAULT 0,
+    runner_id TEXT,
+    runner_name TEXT,
+    runner_user_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    runner_seen_at TEXT,
+    model TEXT,
+    repo TEXT,
+    branch TEXT,
+    pull_request_url TEXT,
+    summary TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cost_usd REAL,
+    cancel_requested INTEGER NOT NULL DEFAULT 0,
+    question_pending INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    on_runner TEXT,
+    on_runner_name TEXT,
+    parent_key TEXT
+);
+INSERT INTO agent_run_next (id, issue_id, project_id, kind, instructions, state, requested_by, shared, runner_id, runner_name, runner_user_id, runner_seen_at, model, repo, branch, pull_request_url, summary, input_tokens, output_tokens, cost_usd, cancel_requested, question_pending, created_at, started_at, finished_at, on_runner, on_runner_name)
+SELECT id, issue_id, project_id, kind, instructions, state, requested_by, shared, runner_id, runner_name, runner_user_id, runner_seen_at, model, repo, branch, pull_request_url, summary, input_tokens, output_tokens, cost_usd, cancel_requested, question_pending, created_at, started_at, finished_at, on_runner, on_runner_name FROM agent_run;
+DROP TABLE agent_run;
+ALTER TABLE agent_run_next RENAME TO agent_run;
+CREATE INDEX agent_run_by_issue ON agent_run (issue_id);
+CREATE INDEX agent_run_by_state ON agent_run (state, id);
+CREATE INDEX agent_run_by_project ON agent_run (project_id, id);
+
+INSERT INTO agent_run_event SELECT * FROM agent_run_event_kept;
+INSERT INTO agent_proposal SELECT * FROM agent_proposal_kept;
+INSERT INTO agent_run_changes SELECT * FROM agent_run_changes_kept;
+DROP TABLE agent_run_event_kept;
+DROP TABLE agent_proposal_kept;
+DROP TABLE agent_run_changes_kept;
 "#];
