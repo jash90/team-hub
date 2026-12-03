@@ -158,8 +158,8 @@ in `web/src/bindings/` from the Rust ones.
 | `integrations/e2e-reporter` | Reporter that sends e2e test runs to team-hub. |
 | `e2e` | End-to-end tests of team-hub itself, written with the e2e framework. |
 
-How the pieces fit, where work runs (Rayon as the worker pool, parallel reads, serial
-writes) and the safety rules are in [docs/architecture.md](docs/architecture.md).
+How the pieces fit, where work runs (requests on blocking threads, Rayon for parallel reads
+and computation, serial writes) and the safety rules are in [docs/architecture.md](docs/architecture.md).
 
 ## The query language
 

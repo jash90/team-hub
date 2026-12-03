@@ -13,8 +13,8 @@ fn main() {
 fn start() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
 
-    // Request work and batch computations share one pool; blocking calls to other systems
-    // never run on it.
+    // Parallel computations and reads. Request work runs on Tokio's blocking threads, which may
+    // wait for the writing connection; the workers of this pool never do.
     rayon::ThreadPoolBuilder::new()
         .thread_name(|index| format!("hub-worker-{index}"))
         .num_threads(std::thread::available_parallelism().map(|count| count.get().max(4)).unwrap_or(4))
