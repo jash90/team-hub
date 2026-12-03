@@ -272,7 +272,10 @@ computer's processor, memory and disk. The same list and the same work as on the
   with its runner's name.
 - **Tests** in the tracker's sidebar is the project's page of test jobs: it starts the suite
   on this computer (offered first while this computer takes test jobs), on a runner by name,
-  or on any that fits, follows a job live and cancels it. The app had views of its own for these two until 0.3.0; the
+  or on any that fits, follows a job live and cancels it. *Run tests* asks for a branch
+  first; the runner that would run the job lists that branch's tests (`e2e list`, a `list`
+  job: `docs/e2e-jobs.md` → "Listing a branch's tests"), and the run is pinned to the commit
+  they were found in. The app had views of its own for these two until 0.3.0; the
   tracker's pages do the same and more, so they are gone.
 
 ### Test suites on this computer
@@ -281,7 +284,8 @@ The app uses the same executor as the cloud runner (`core/src/jobs.rs`). By defa
 only the jobs **sent to this computer by name** (`pinnedOnly`): running a suite is running a
 repository's code on your machine, so it happens when you asked for it. Settings → *Also
 take the team's queued test jobs* turns that off; *Run test suites on this computer* turns
-jobs off altogether.
+jobs off altogether. The same applies to list jobs, which install the suite and run
+`npx e2e list --reporter json` in it: that also runs the repository's code (its config).
 
 A job uses the clone mapped to the project when there is one (fetched with your own git
 sign-in; your checkout, index and branches are not touched: the job gets a folder of its
