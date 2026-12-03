@@ -29,7 +29,9 @@ const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024;
 static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"](?:e2e|@e2e-dev/[A-Za-z0-9._-]+)(?:/[^'"]*)?['"]"#).expect("valid regex")
 });
-static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)/\*.*?\*/|(?m)^\s*//.*$").expect("valid regex"));
+/// Block comments, and line comments that fill their line. Each flag stays in its own branch:
+/// a `.` that matched newlines in the `//` branch would take the rest of the file with it.
+static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s:/\*.*?\*/)|(?m:^[ \t]*//[^\n]*)").expect("valid regex"));
 
 /// One suite: its folder relative to the checkout (`""` for the root, `/` between parts) and
 /// the config file in it.
@@ -270,6 +272,10 @@ mod tests {
         assert!(!imports_the_framework("import { x } from 'e2e-helpers';"));
         assert!(!imports_the_framework("import { x } from '@e2e-dev';"));
         assert!(!imports_the_framework("// import { web } from '@e2e-dev/web';\n/* import 'e2e' */\nexport default {};"));
+        // A comment above the import, or between imports, leaves the import there.
+        assert!(imports_the_framework("// @ts-check\nimport { web } from '@e2e-dev/web';"));
+        assert!(imports_the_framework("/* Licence */\n// Header\nimport type { E2EConfig } from 'e2e';\n// More\nexport default {};"));
+        assert!(imports_the_framework("import { a } from './a';\n  // between\nimport { web } from '@e2e-dev/web';"));
     }
 
     #[test]
