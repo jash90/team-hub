@@ -198,28 +198,13 @@ impl App {
         Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), stream })))
     }
 
-    /// Runs request work on the Rayon pool, off the async runtime. A panic becomes an error
-    /// for this request only.
+    /// Runs request work off the async runtime, on one of Tokio's blocking threads. A panic
+    /// becomes an error for this request only.
+    ///
+    /// Not on the Rayon pool: request work may wait for the writing connection, and a pool whose
+    /// workers all wait for it can no longer do the parallel work (`rayon::join`, `par_iter`) of
+    /// whoever holds it, so nothing goes on (2026-12-01). The work itself may use the pool.
     pub async fn run<T, F>(&self, work: F) -> ApiResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&App) -> ApiResult<T> + Send + 'static,
-    {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        let app = self.clone();
-
-        rayon::spawn(move || {
-            let outcome =
-                std::panic::catch_unwind(AssertUnwindSafe(|| work(&app))).unwrap_or_else(|_| Err(ApiError::internal("the request handler panicked")));
-            let _ = sender.send(outcome);
-        });
-
-        receiver.await.map_err(|_| ApiError::internal("the worker pool dropped the request"))?
-    }
-
-    /// `run` for work that may wait for another system: on a thread that may block, so that the
-    /// pool goes on answering other requests.
-    pub async fn run_blocking<T, F>(&self, work: F) -> ApiResult<T>
     where
         T: Send + 'static,
         F: FnOnce(&App) -> ApiResult<T> + Send + 'static,
@@ -227,6 +212,16 @@ impl App {
         let app = self.clone();
 
         tokio::task::spawn_blocking(move || work(&app)).await.map_err(|_| ApiError::internal("the request handler panicked"))?
+    }
+
+    /// `run` for work that may wait for another system. The same since `run` stopped using the
+    /// Rayon pool; the name says what the work does.
+    pub async fn run_blocking<T, F>(&self, work: F) -> ApiResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&App) -> ApiResult<T> + Send + 'static,
+    {
+        self.run(work).await
     }
 
     pub fn read<T>(&self, work: impl FnOnce(&Connection) -> ApiResult<T>) -> ApiResult<T> {

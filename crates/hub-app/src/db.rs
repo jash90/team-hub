@@ -1,7 +1,7 @@
 //! SQLite: one writing connection behind a lock, and a read-only connection per thread.
 //!
-//! Reads run on whichever thread asks, usually a Rayon worker, and several can run at once
-//! (WAL). A read inside a write does not see the write; code running in a transaction must use
+//! Reads run on whichever thread asks (a request's thread, or a Rayon worker in its parallel
+//! work), and several can run at once (WAL). Writes are never taken on a Rayon worker. A read inside a write does not see the write; code running in a transaction must use
 //! the transaction it was given.
 
 use std::cell::RefCell;
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Params, Row, Transaction};
@@ -81,9 +81,23 @@ impl Db {
         work(&connection)
     }
 
+    /// The writing connection, once whoever has it lets go.
+    ///
+    /// Never taken on a Rayon worker: one that waits here cannot help with the parallel work of
+    /// whoever holds the connection, and when every worker waits, nothing goes on. Holding it
+    /// and using the pool is fine.
+    fn writer(&self) -> MutexGuard<'_, Connection> {
+        debug_assert!(
+            rayon::current_thread_index().is_none(),
+            "the writing connection was asked for on a Rayon worker; write from App::run or a thread of your own"
+        );
+
+        self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Runs `work` in a transaction; an error rolls everything back.
     pub fn write<T>(&self, work: impl FnOnce(&Transaction) -> ApiResult<T>) -> ApiResult<T> {
-        let mut writer = self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut writer = self.writer();
         let transaction = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let result = work(&transaction)?;
         transaction.commit()?;
@@ -93,7 +107,7 @@ impl Db {
 
     /// Runs `work` in a transaction and takes everything back, also when it succeeded.
     pub fn rehearse<T>(&self, work: impl FnOnce(&Transaction) -> ApiResult<T>) -> ApiResult<T> {
-        let mut writer = self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut writer = self.writer();
         let transaction = writer.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let result = work(&transaction)?;
         transaction.rollback()?;
