@@ -20,10 +20,11 @@ use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::search::search;
 use hub_app::services::sprints::{create_sprint, SprintInput};
 use hub_app::services::users::{create_token, create_user, update_user, NewUser, UserPatch};
-use hub_app::{Actor, App, AuthUser, Config, Module};
-use hub_core::{IssuePatch, NewIssue, ProjectRole, Role};
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, Tx};
+use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_agents::model::RETRY_BASE_MS;
 use hub_mod_agents::{runs, worker, AgentsModule};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 use tower::ServiceExt;
@@ -157,6 +158,63 @@ async fn fake_model() -> (Arc<FakeModel>, String) {
     (fake, address)
 }
 
+// ---------- another system that gives out the keys of project JIR ----------
+
+/// What the other system was asked, and whether it refuses.
+#[derive(Default)]
+struct Remote {
+    next: AtomicU32,
+    refuses: Mutex<Option<String>>,
+    created: Mutex<Vec<Value>>,
+}
+
+/// Plays the part of the Jira module: issues of JIR exist there first and are numbered there.
+struct FakeKeys(Arc<Remote>);
+
+impl Module for FakeKeys {
+    fn meta(&self) -> ModuleMeta {
+        ModuleMeta { id: "fake-keys", name: "Fake keys", description: "", version: "1", depends_on: &[], default_enabled: true }
+    }
+
+    fn key_source(&self) -> Option<&dyn KeySource> {
+        Some(self)
+    }
+}
+
+impl KeySource for FakeKeys {
+    fn gives_keys(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
+        Ok(connection.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |row| row.get::<_, String>(0))? == "JIR")
+    }
+
+    fn draft(&self, connection: &Connection, issue_id: Id) -> ApiResult<Value> {
+        let (summary, parent): (String, Option<String>) = connection.query_row(
+            "SELECT i.summary, p.key FROM issue i LEFT JOIN issue p ON p.id = i.parent_id WHERE i.id = ?1",
+            [issue_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        Ok(json!({ "summary": summary, "parent": parent }))
+    }
+
+    fn create(&self, _app: &App, _actor: &Actor, drafts: &[IssueDraft]) -> ApiResult<Vec<IssueTicket>> {
+        if let Some(reason) = self.0.refuses.lock().unwrap().as_ref() {
+            return Err(ApiError::upstream(reason.clone()));
+        }
+
+        self.0.created.lock().unwrap().extend(drafts.iter().map(|draft| draft.body.clone()));
+
+        Ok(drafts.iter().map(|_| IssueTicket { number: 100 + i64::from(self.0.next.fetch_add(1, Ordering::SeqCst)), data: Value::Null }).collect())
+    }
+
+    fn settle(&self, _tx: &Tx, _issue_id: Id, _ticket: &IssueTicket) -> ApiResult<()> {
+        Ok(())
+    }
+
+    fn abandon(&self, _app: &App, _tickets: &[IssueTicket], error: ApiError) -> ApiError {
+        error
+    }
+}
+
 // ---------- the instance under test ----------
 
 struct World {
@@ -197,9 +255,16 @@ fn project(world: &World, key: &str, is_private: bool) {
 /// An instance with an administrator and a project WEB holding WEB-1 (a task with a
 /// two-line description) and WEB-2.
 fn world() -> World {
+    world_with(Vec::new())
+}
+
+/// The same, with other modules next to this one.
+fn world_with(others: Vec<Arc<dyn Module>>) -> World {
     let directory = std::env::temp_dir().join(format!("team-hub-runs-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
-    let app = App::new(Config::for_tests(directory), vec![Arc::new(AgentsModule)]).expect("the test application starts");
+    let mut modules: Vec<Arc<dyn Module>> = vec![Arc::new(AgentsModule)];
+    modules.extend(others);
+    let app = App::new(Config::for_tests(directory), modules).expect("the test application starts");
     let (admin, token) = person(&app, "Bartek Admin", "admin@example.com", Role::Admin);
     let router = Router::new().nest("/api/m/agents", AgentsModule.routes().unwrap()).with_state(app.clone());
     let world = World { app, router, admin, token };
@@ -1226,6 +1291,60 @@ async fn every_kind_of_proposal_is_checked_on_arrival_and_applied_on_approval() 
         1
     );
     assert_eq!(world.text("SELECT s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.key = 'WEB-1'").as_deref(), Some("Done"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_project_whose_keys_another_system_gives_approving_creates_through_it() {
+    let remote = Arc::new(Remote::default());
+    let world = world_with(vec![Arc::new(FakeKeys(remote.clone()))]);
+    project(&world, "JIR", false);
+    world
+        .app
+        .write_creating(world.admin.actor(), |tx| {
+            create_issue(
+                tx,
+                &NewIssue { project_key: "JIR".to_string(), fields: IssuePatch { summary: Some("Import".to_string()), ..Default::default() } },
+            )
+        })
+        .expect("JIR-100, numbered there");
+    remote.created.lock().unwrap().clear();
+
+    let id = held_run(&world, "JIR-100").await;
+    let path = format!("/runs/{id}/proposals");
+    let parents = |key: &str| world.text(&format!("SELECT p.key FROM issue c JOIN issue p ON p.id = c.parent_id WHERE c.key = '{key}'"));
+
+    // Subtasks a person approves: made there first, in order, each under its parent.
+    let subtasks =
+        world.post(&path, json!({ "kind": "create_subtasks", "payload": { "items": [{ "summary": "One" }, { "summary": "Two" }] } })).await;
+    let decided = world.decide(&subtasks, json!({ "approve": true })).await;
+
+    assert_eq!(decided["proposals"][0]["result"], json!({ "keys": ["JIR-101", "JIR-102"] }));
+    assert_eq!(*remote.created.lock().unwrap(), [json!({ "summary": "One", "parent": "JIR-100" }), json!({ "summary": "Two", "parent": "JIR-100" })]);
+    assert_eq!((parents("JIR-101").as_deref(), parents("JIR-102").as_deref()), (Some("JIR-100"), Some("JIR-100")));
+
+    // A new issue a person approves.
+    let issue = world.post(&path, json!({ "kind": "create_issue", "payload": { "projectKey": "JIR", "summary": "Follow-up" } })).await;
+    let decided = world.decide(&issue, json!({ "approve": true })).await;
+    let result = decided["proposals"].as_array().unwrap().iter().find(|found| found["id"] == issue["id"]).map(|found| found["result"].clone());
+
+    assert_eq!(result, Some(json!({ "key": "JIR-103" })));
+
+    // Subtasks the project trusts: applied at once, through the other system all the same.
+    world.ok(Method::PUT, "/projects/JIR/trust", Some(json!({ "kinds": ["create_subtasks"] }))).await;
+    let trusted = world.post(&path, json!({ "kind": "create_subtasks", "payload": { "items": [{ "summary": "Three" }] } })).await;
+
+    assert_eq!((&trusted["state"], &trusted["result"]), (&json!("approved"), &json!({ "keys": ["JIR-104"] })));
+    assert_eq!(remote.created.lock().unwrap().last(), Some(&json!({ "summary": "Three", "parent": "JIR-100" })));
+
+    // When the other system refuses, the proposal fails with its reason and nothing is made here.
+    *remote.refuses.lock().unwrap() = Some("Jira is out of order".to_string());
+    let refused = world.post(&path, json!({ "kind": "create_issue", "payload": { "projectKey": "JIR", "summary": "Never" } })).await;
+    let decided = world.decide(&refused, json!({ "approve": true })).await;
+    let failed = decided["proposals"].as_array().unwrap().iter().find(|found| found["id"] == refused["id"]).cloned().expect("the proposal");
+
+    assert_eq!((&failed["state"], &failed["note"]), (&json!("failed"), &json!("Jira is out of order")));
+    assert_eq!(world.count("SELECT count(*) FROM issue WHERE summary = 'Never'"), 0);
+    assert_eq!(world.count("SELECT count(*) FROM issue WHERE key LIKE 'JIR-%'"), 5);
 }
 
 #[tokio::test(flavor = "multi_thread")]

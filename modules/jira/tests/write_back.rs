@@ -974,6 +974,54 @@ async fn what_was_created_before_a_refusal_is_named() {
     assert_eq!(list(&setup.app, "SELECT summary FROM issue WHERE key = 'WEB-10'"), ["First"]);
 }
 
+/// An issue and one under it, made in one go: the second names the first as its parent.
+async fn create_with_child(setup: &Setup, parent_type: &str, child_type: &str) -> ApiResult<()> {
+    let (app, actor) = (setup.app.clone(), setup.admin.user.actor());
+    let (parent_type, child_type) = (named(&app, "issue_type", parent_type), named(&app, "issue_type", child_type));
+
+    tokio::task::spawn_blocking(move || {
+        app.write_creating(actor, |tx| {
+            let parent = create_issue(
+                tx,
+                &NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { type_id: Some(parent_type), ..titled("Payments") } },
+            )?;
+            let key: String = tx.query_row("SELECT key FROM issue WHERE id = ?1", [parent], |row| row.get(0))?;
+            let fields = IssuePatch { type_id: Some(child_type), parent_key: Some(Some(key)), ..titled("Card payments") };
+
+            create_issue(tx, &NewIssue { project_key: "WEB".to_string(), fields }).map(|_| ())
+        })
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_epic_and_its_issues_made_together_get_their_parent_in_jira() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    create_with_child(&setup, "Epic", "Story").await.unwrap();
+
+    assert_eq!((summary(app, "WEB-10"), summary(app, "WEB-11")), ("Payments".to_string(), "Card payments".to_string()));
+    assert_eq!(text(app, "SELECT p.key FROM issue c JOIN issue p ON p.id = c.parent_id WHERE c.key = 'WEB-11'").as_deref(), Some("WEB-10"));
+    // Jira made the story before it knew the epic's key: the parent follows in an edit.
+    assert_eq!(there(&setup, "WEB-11", |issue| issue.parent.clone()), None);
+    sent(app).await;
+    there(&setup, "WEB-11", |issue| assert_eq!(issue.parent.as_deref(), Some("WEB-10")));
+    assert_eq!(problems(app), Vec::<String>::new());
+    in_step(&setup).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtask_cannot_be_made_together_with_its_parent() {
+    let setup = on().await;
+    let error = create_with_child(&setup, "Story", "Subtask").await.unwrap_err();
+
+    assert_eq!(error.message, "Jira makes a subtask only under a parent it has; create the parent first");
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM issue"), 7);
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 7, "nothing was made in Jira either");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_jira_gives_a_new_issue_by_itself_is_kept() {
     let setup = on().await;
