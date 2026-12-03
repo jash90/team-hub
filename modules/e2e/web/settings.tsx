@@ -194,7 +194,10 @@ export function TestSettings({ project }: { project: Project }) {
           </Field>
         </div>
         <div className="form-row e2e-settings-row">
-          <Field label={t('Directory of the suite')} hint={t('Where its package.json is, from the repository root. Empty for the root.')}>
+          <Field
+            label={t('Directory of the suite')}
+            hint={t('Optional. Runners find the suites on each branch themselves (a folder whose e2e.config.ts imports e2e); a folder here narrows the search to it where a branch has it. Empty: the whole repository.')}
+          >
             <input className="input input-mono" value={plain.directory} placeholder="e2e" disabled={!admin} onChange={(event) => set({ directory: event.target.value })} />
           </Field>
           <Field label={t('Install command')}>

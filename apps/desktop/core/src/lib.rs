@@ -20,6 +20,7 @@ pub mod runner;
 pub mod runs;
 pub mod secrets;
 pub mod store;
+pub mod suites;
 pub mod threads;
 
 pub use app::{Core, Desktop, OpenOptions};

@@ -1,7 +1,8 @@
 // “Run tests”: first a branch of the project's repository, then the tests a runner finds on
-// it (`e2e list`, kept per commit), then the ones to run. The run is pinned to the commit the
-// tests were found in, so a ticked `file:line` is the test that was ticked
-// (`docs/e2e-jobs.md` → "Listing a branch's tests").
+// it (`e2e list` in every suite it finds, kept per commit), then the ones to run. The run is
+// pinned to the commit the tests were found in, so a ticked `file:line` is the test that was
+// ticked, and it is one job per suite (`docs/e2e-jobs.md` → "Listing a branch's tests",
+// "Finding the suites").
 
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
@@ -28,7 +29,7 @@ import { flowsOf, isSetup } from './flows.ts';
 import { splitTitle } from './grouping.ts';
 import { VIDEO_MODES, Steps, canEdit, cancel, isActive, useJob, useTestRunners } from './jobs.tsx';
 import { TestPicker, type PickerTest } from './picker.tsx';
-import { FILTER_MAX, filterOf } from './selection.ts';
+import { FILTER_MAX, jobsOf, suitesOf, type PlannedJobs } from './selection.ts';
 import { BASE, jobPath } from './shared.tsx';
 
 /** Lines of the listing's output shown while it works. */
@@ -40,7 +41,8 @@ type Target = { ref: string; sha: string | null };
 /** A listed test as the picker shows it: its file and title tell it apart. */
 export function listedTest(test: E2eCatalogTest): PickerTest {
   return {
-    id: `${test.file}\u0000${test.title}`,
+    id: `${test.suite ?? ''}\u0000${test.file}\u0000${test.title}`,
+    suite: test.suite,
     file: test.file,
     title: test.title,
     line: test.line,
@@ -81,9 +83,9 @@ function RunnerLine({ runner, owner }: { runner: Runner; owner: string | undefin
   );
 }
 
-/** What the job will run, as the picker or the typed filter says, or why it cannot start. */
-function FilterLine({ typed, picked }: { typed: boolean; picked: ReturnType<typeof filterOf> }) {
-  if (picked.error === 'too-long') {
+/** What the jobs will run, as the picker or the typed filter says, or why they cannot start. */
+function FilterLine({ typed, planned, bySuite }: { typed: boolean; planned: PlannedJobs; bySuite: boolean }) {
+  if (planned.error === 'too-long') {
     return (
       <p className="e2e-hold">
         <Icon name="alert" size={14} />
@@ -92,7 +94,7 @@ function FilterLine({ typed, picked }: { typed: boolean; picked: ReturnType<type
     );
   }
 
-  if (picked.error === 'no-lines') {
+  if (planned.error === 'no-lines') {
     return (
       <p className="e2e-hold">
         <Icon name="alert" size={14} />
@@ -102,16 +104,28 @@ function FilterLine({ typed, picked }: { typed: boolean; picked: ReturnType<type
   }
 
   return (
-    <p className="muted e2e-pick-filter">
-      {picked.filter === null ? (
-        t('The whole suite runs.')
-      ) : (
-        <>
-          {typed ? t('Typed filter:') : t('Filter:')} <code className="mono">{picked.filter}</code>
-        </>
-      )}
-    </p>
+    <>
+      {planned.jobs.length > 1 && <p className="muted e2e-pick-filter">{t('One job per suite: {count} jobs.', { count: planned.jobs.length })}</p>}
+      {planned.jobs.map((job) => (
+        <p key={job.suite ?? ''} className="muted e2e-pick-filter">
+          {bySuite && job.suite !== null && <code className="mono">{suiteName(job.suite)}</code>}
+          {bySuite && job.suite !== null && ' '}
+          {job.filter === null ? (
+            t('The whole suite runs.')
+          ) : (
+            <>
+              {typed ? t('Typed filter:') : t('Filter:')} <code className="mono">{job.filter}</code>
+            </>
+          )}
+        </p>
+      ))}
+    </>
   );
+}
+
+/** A suite's folder as the dialog shows it: `.` for the repository's root. */
+function suiteName(suite: string): string {
+  return suite === '' ? '.' : suite;
 }
 
 /**
@@ -203,6 +217,8 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
   const [target, setTarget] = useState<Target | null>(null);
   const [round, setRound] = useState(0);
   const [filter, setFilter] = useState('');
+  // The suite a typed filter is for, when the branch has more than one.
+  const [typedSuite, setTypedSuite] = useState<string | null>(null);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   // When the branch's tests cannot be found, the ones the reports know can still be ticked.
   const [useKnown, setUseKnown] = useState(false);
@@ -264,8 +280,18 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
   }, [found, useKnown, known]);
   const setups = found && !useKnown ? found.tests.filter((test) => test.setup).map((test) => test.title) : known.filter((test) => isSetup(test.file)).map((test) => test.title);
   const typed = filter.trim() !== '';
+  // The suites the tests were found in: a test's file is relative to its suite's folder.
+  const suites = found && !useKnown ? suitesOf(tests.map((test) => ({ suite: test.suite ?? null }))) : [];
+  const named = suites.filter((suite): suite is string => suite !== null);
+  const bySuite = named.length > 1;
+  const typedFor = typedSuite !== null && named.includes(typedSuite) ? typedSuite : (named[0] ?? null);
   // A typed filter wins over the ticked tests; the server still checks it as it always has.
-  const picked: ReturnType<typeof filterOf> = typed ? { filter: filter.trim(), error: null } : filterOf(tests, chosen);
+  const planned: PlannedJobs = typed
+    ? { jobs: [{ suite: typedFor, filter: filter.trim() }], error: null }
+    : jobsOf(
+        tests.map((test) => ({ ...test, suite: test.suite ?? null })),
+        chosen,
+      );
   // Without a list (no runner can make one, or none is there yet) the whole suite, the tests the
   // reports know, or a typed filter still run.
   const waitsForLister = catalog.data !== null && catalog.data !== undefined && !catalog.data.runnerReady && listing?.state === 'queued';
@@ -274,7 +300,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
   function submit(event: FormEvent): void {
     event.preventDefault();
 
-    if (picked.error || !target) {
+    if (planned.error || !target) {
       return;
     }
 
@@ -282,15 +308,23 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
     const ref = found?.commit ?? target.sha ?? target.ref;
 
     void run(async () => {
-      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, {
-        ref,
-        branch: ref === target.ref ? null : target.ref,
-        filter: picked.filter,
-        video,
-        onRunner: pinned?.id ?? null,
-      });
+      const started: E2eJob[] = [];
+
+      // One job per suite: a job runs in one suite's folder.
+      for (const job of planned.jobs) {
+        started.push(
+          await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, {
+            ref,
+            branch: ref === target.ref ? null : target.ref,
+            filter: job.filter,
+            suite: job.suite,
+            video,
+            onRunner: pinned?.id ?? null,
+          }),
+        );
+      }
       onClose();
-      navigate(jobPath(project.key, job.id));
+      navigate(started.length === 1 ? jobPath(project.key, started[0].id) : `/p/${project.key}/tests`);
     });
   }
 
@@ -301,7 +335,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" type="submit" form="e2e-run-form" disabled={busy || !ready || picked.error !== null}>
+          <Button variant="primary" icon="play" type="submit" form="e2e-run-form" disabled={busy || !ready || planned.error !== null}>
             {t('Run tests')}
           </Button>
         </>
@@ -407,7 +441,18 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
           {useKnown && <p className="muted e2e-pick-filter">{t('These are the tests the latest reports know, on any branch: some may not be on this one.')}</p>}
           {(found !== null || useKnown) && (
             <>
-              <TestPicker tests={tests} picked={chosen} onChange={setChosen} disabled={typed} empty={t('No tests were found on this branch.')} />
+              {bySuite ? (
+                named.map((suite) => (
+                  <div key={suite} className="e2e-pick-suite">
+                    <p className="e2e-pick-suite-name">
+                      <Icon name="folder" size={14} /> <code className="mono">{suiteName(suite)}</code>
+                    </p>
+                    <TestPicker tests={tests.filter((test) => test.suite === suite)} picked={chosen} onChange={setChosen} disabled={typed} empty={t('No tests were found on this branch.')} />
+                  </div>
+                ))
+              ) : (
+                <TestPicker tests={tests} picked={chosen} onChange={setChosen} disabled={typed} empty={t('No tests were found on this branch.')} />
+              )}
               {setups.length > 0 && (
                 <p className="muted e2e-pick-filter">
                   {t('{setups} runs by itself before the tests that need it.', {
@@ -423,8 +468,19 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
             <Field label={t('Filter')} hint={t('Test files, folders, file:line, or a --grep pattern. Leave empty to run the whole suite.')}>
               <input className="input input-mono" value={filter} placeholder="tests/checkout.e2e.ts" onChange={(event) => setFilter(event.target.value)} />
             </Field>
+            {bySuite && (
+              <Field label={t('Suite')} hint={t('The filter is for the tests of one suite: its paths are relative to the suite’s folder.')}>
+                <select className="input" value={typedFor ?? ''} onChange={(event) => setTypedSuite(event.target.value)}>
+                  {named.map((suite) => (
+                    <option key={suite} value={suite}>
+                      {suiteName(suite)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
           </details>
-          {ready && <FilterLine typed={typed} picked={picked} />}
+          {ready && <FilterLine typed={typed} planned={planned} bySuite={bySuite} />}
         </div>
 
         <Field label={t('Video')}>

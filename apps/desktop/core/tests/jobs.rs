@@ -37,6 +37,7 @@ if (args[0] === 'list') {
     process.exit(1);
   }
   console.error('collecting tests');
+  console.error(`listing in ${process.cwd()}`);
   const pair = (target) => ({ id: `p-${target}`, file: 'tests/login.e2e.ts', title: 'signs in', titlePath: ['Login', 'signs in'], kind: 'test',
     tags: ['smoke'], source: { file: 'tests/login.e2e.ts', line: 7, column: 3 }, sessions: [], target, agent: 'default', disposition: 'run' });
   console.log(JSON.stringify({ pairs: [pair('chromium'), pair('webkit')] }, null, 2));
@@ -96,6 +97,10 @@ if (mode === 'slow') {
 }
 "#;
 
+/// A suite's config as accounting-app writes it: what makes a folder a suite is that it imports
+/// the framework.
+const SUITE_CONFIG: &str = "import { web } from '@e2e-dev/web';\nimport type { E2EConfig } from 'e2e';\n\nexport default { targets: [{ name: 'dev', engine: web() }] } satisfies E2EConfig;\n";
+
 const FAKE_E2E_WEB: &str = r#"#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -135,7 +140,8 @@ async fn ready(label: &str, mode: &str) -> (Bench, FakeHub, GitHost) {
     let host = github(label).await;
     let seed = host.seed();
 
-    write(&seed, "e2e/package.json", "{ \"name\": \"fake-suite\", \"private\": true }\n");
+    write(&seed, "e2e/package.json", "{ \"name\": \"fake-suite\", \"private\": true, \"devDependencies\": { \"e2e\": \"0.25.0\" } }\n");
+    write(&seed, "e2e/e2e.config.ts", SUITE_CONFIG);
     write(&seed, "e2e/install.sh", INSTALL);
     write(&seed, "e2e/tools/e2e.js", FAKE_E2E);
     write(&seed, "e2e/tools/e2e-web.js", FAKE_E2E_WEB);
@@ -432,12 +438,6 @@ async fn a_job_that_cannot_be_prepared_fails_with_what_went_wrong() {
     let (_, error) = failure(&|settings| settings["repo"] = json!("acme/unknown"), None).await;
     assert!(error.starts_with("acme/web could not be checked out") || error.contains("git clone"), "{error}");
 
-    let (_, error) = failure(&|settings| settings["directory"] = json!("suites/web"), None).await;
-    assert_eq!(error, "The repository has no folder \"suites/web\" (the suite's directory in the project's test settings).");
-
-    let (_, error) = failure(&|settings| settings["directory"] = json!("../.."), None).await;
-    assert_eq!(error, "\"../..\" is not a folder inside the repository.");
-
     let (_, error) = failure(&|settings| settings["installCommand"] = json!("echo no lockfile >&2; exit 7"), None).await;
     assert_eq!(error, "The install command ended with exit code 7: echo no lockfile >&2; exit 7");
 
@@ -503,7 +503,8 @@ async fn a_shared_runner_checks_a_job_out_with_the_requesters_token_or_fails_wit
     let host = github("shared-job").await;
     let seed = host.seed();
 
-    write(&seed, "e2e/package.json", "{ \"name\": \"fake-suite\", \"private\": true }\n");
+    write(&seed, "e2e/package.json", "{ \"name\": \"fake-suite\", \"private\": true, \"devDependencies\": { \"e2e\": \"0.25.0\" } }\n");
+    write(&seed, "e2e/e2e.config.ts", SUITE_CONFIG);
     write(&seed, "e2e/install.sh", INSTALL);
     write(&seed, "e2e/tools/e2e.js", FAKE_E2E);
     write(&seed, "e2e/tools/e2e-web.js", FAKE_E2E_WEB);
@@ -587,5 +588,201 @@ async fn a_claim_says_the_runner_can_list() {
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list"]));
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites"]));
+}
+
+/// A monorepo shaped like accounting-app: the framework declared in the root package.json and
+/// installed there, suites in folders without a package.json of their own, a Playwright project
+/// beside them, and decoys. Branches: `development` keeps the suite in `apps/e2e`, `master` in
+/// `apps/social-cards-e2e`, `two` has two suites, `main` none. The project's settings name the
+/// folder `master` has.
+async fn monorepo(label: &str) -> (Bench, FakeHub, GitHost) {
+    tokens_in_the_environment();
+
+    let hub = FakeHub::start().await;
+    let host = github(label).await;
+    let seed = host.seed();
+    let install = "set -e\nmkdir -p node_modules/.bin\nln -sf ../../tools/e2e.js node_modules/.bin/e2e\nln -sf ../../tools/e2e-web.js node_modules/.bin/e2e-web\necho installed in $(pwd)\n";
+
+    write(
+        &seed,
+        "package.json",
+        "{ \"name\": \"monorepo\", \"private\": true, \"devDependencies\": { \"e2e\": \"0.25.0\", \"@e2e-dev/web\": \"0.17.0\" } }\n",
+    );
+    write(&seed, "bun.lock", "{}\n");
+    write(&seed, "install.sh", install);
+    write(&seed, "tools/e2e.js", FAKE_E2E);
+    write(&seed, "tools/e2e-web.js", FAKE_E2E_WEB);
+    write(&seed, "apps/web/package.json", "{ \"name\": \"web\" }\n");
+    write(&seed, "apps/web-e2e/playwright.config.ts", "import { defineConfig } from '@playwright/test';\nexport default defineConfig({});\n");
+    // Named like a suite's config, but it does not use the framework.
+    write(&seed, "apps/web-e2e/e2e.config.ts", "export default { name: 'not the e2e framework' };\n");
+    // A package's own config template is not a suite of the repository.
+    write(&seed, "vendor/node_modules/e2e/templates/e2e.config.ts", SUITE_CONFIG);
+    git(&seed, &["add", "--all", "--force"]);
+    git(&seed, &["update-index", "--chmod=+x", "tools/e2e.js", "tools/e2e-web.js"]);
+    git(&seed, &["commit", "-m", "A monorepo without a suite"]);
+    git(&seed, &["push", "origin", "HEAD:main"]);
+
+    for (branch, suites) in [("development", &["apps/e2e"][..]), ("master", &["apps/social-cards-e2e"][..]), ("two", &["apps/a", "apps/b"][..])] {
+        git(&seed, &["checkout", "-q", "-B", branch, "main"]);
+
+        for suite in suites {
+            write(&seed, &format!("{suite}/e2e.config.ts"), SUITE_CONFIG);
+            write(&seed, &format!("{suite}/setup/owner.setup.e2e.ts"), "export {};\n");
+        }
+
+        // Only the suites: adding everything would take the tools' mode from the disk, where
+        // `update-index --chmod` did not make them executable.
+        for suite in suites {
+            git(&seed, &["add", "--", suite]);
+        }
+
+        git(&seed, &["commit", "-m", &format!("Suites on {branch}")]);
+        git(&seed, &["push", "origin", &format!("HEAD:{branch}")]);
+    }
+
+    git(&seed, &["checkout", "-q", "main"]);
+
+    let mut settings = settings("pass");
+
+    settings["directory"] = json!("apps/social-cards-e2e");
+    settings["installCommand"] = json!("sh install.sh");
+    hub.set_e2e(settings, &[("SUITE_PASSWORD", "hunter2hunter2")]);
+
+    let bench = open_headless(label, &hub, &host, &[], |_| {}).await;
+
+    (bench, hub, host)
+}
+
+/// The folders a list job found, and those its pairs came from.
+fn listed_suites(hub: &FakeHub, job: i64) -> (Vec<String>, Vec<String>) {
+    let listed = hub.state().e2e.lists.get(&job).cloned().unwrap_or_else(|| panic!("job {job} sent no tests: {:#}", hub.job(job)));
+    let mut of_pairs: Vec<String> = listed["pairs"].as_array().unwrap().iter().map(|pair| pair["suite"].as_str().unwrap().to_string()).collect();
+    let found = listed["suites"].as_array().unwrap().iter().map(|suite| suite["directory"].as_str().unwrap().to_string()).collect();
+
+    of_pairs.dedup();
+
+    (found, of_pairs)
+}
+
+/// Where the suite's process ran, as the env.json it wrote says.
+fn ran_in(hub: &FakeHub, job: i64) -> String {
+    let ran = hub.job(job);
+    assert_eq!(ran["state"], "succeeded", "{ran:#}");
+    let files = hub.artifacts_of(ran["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&files[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+
+    seen["cwd"].as_str().unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_suite_is_found_on_each_branch_wherever_that_branch_keeps_it() {
+    let (bench, hub, _host) = monorepo("suites-moved").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+
+    // development: the settings' folder is not there, so the whole repository is searched.
+    let job = hub.queue_list_job("development");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(job)["state"], "succeeded", "{:#} {:#?}", hub.job(job), hub.job_log(job));
+    assert_eq!(listed_suites(&hub, job), (vec!["apps/e2e".to_string()], vec!["apps/e2e".to_string()]));
+
+    let log = hub.job_log(job);
+    let has = |text: &str| log.iter().any(|line| line.contains(text));
+    assert!(
+        has("[runner] The test settings name the folder \"apps/social-cards-e2e\", which is not on this commit: looking in the whole repository."),
+        "{log:#?}"
+    );
+    assert!(has("[runner] e2e suite: apps/e2e (e2e.config.ts)"), "{log:#?}");
+    assert!(has("[runner] Installing in . (its package.json declares e2e)") && has("installed in "), "{log:#?}");
+    assert!(
+        log.iter().any(|line| line.starts_with("listing in ") && line.ends_with("/src/apps/e2e")),
+        "e2e list runs in the suite's folder: {log:#?}"
+    );
+    assert!(!has("web-e2e") && !has("templates"), "Playwright's project and the decoys are not suites: {log:#?}");
+
+    // master: the settings' folder is the suite.
+    let job = hub.queue_list_job("master");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(listed_suites(&hub, job).0, ["apps/social-cards-e2e"]);
+    assert!(!hub.job_log(job).iter().any(|line| line.contains("looking in the whole repository")));
+
+    // A run on development without a suite named runs the one found, in its folder.
+    let job = hub.queue_job(Some("development"), None, "off", None);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert!(ran_in(&hub, job).ends_with("/src/apps/e2e"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_suites_are_listed_together_and_run_one_job_each() {
+    let (bench, hub, _host) = monorepo("suites-two").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+
+    hub.state().e2e.settings["directory"] = json!("");
+
+    let job = hub.queue_list_job("two");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(job)["state"], "succeeded", "{:#}", hub.job(job));
+    let both = vec!["apps/a".to_string(), "apps/b".to_string()];
+    assert_eq!(listed_suites(&hub, job), (both.clone(), both));
+    assert_eq!(hub.state().e2e.lists[&job]["pairs"].as_array().unwrap().len(), 4);
+    // One install for both: they share the root's dependencies.
+    assert_eq!(hub.job_log(job).iter().filter(|line| line.starts_with("[runner] Installing in")).count(), 1);
+
+    // A run that names no suite cannot pick one of the two.
+    let job = hub.queue_job(Some("two"), None, "off", None);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let error = hub.job(job)["error"].as_str().unwrap().to_string();
+    assert!(error.contains("has 2 e2e suites (apps/a, apps/b), and a job runs one."), "{error}");
+
+    // A run of one suite runs in its folder.
+    let job = hub.queue_suite_job("two", "apps/b");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert!(ran_in(&hub, job).ends_with("/src/apps/b"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_without_a_suite_or_a_suite_outside_the_repository_fails_with_why() {
+    let (bench, hub, _host) = monorepo("suites-none").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+
+    let job = hub.queue_list_job("main");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let ended = hub.job(job);
+    let error = ended["error"].as_str().unwrap();
+    assert_eq!(ended["state"], "failed");
+    assert!(error.starts_with("No e2e suite at "), "{error}");
+    assert!(
+        error.ends_with(": no e2e.config.ts, .mts, .js or .mjs imports e2e or @e2e-dev/* (node_modules, .git and output folders are not searched)."),
+        "{error}"
+    );
+    assert!(hub.state().e2e.lists.is_empty());
+
+    let job = hub.queue_suite_job("development", "../x");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(job)["error"], "\"../x\" is not a folder inside the repository.");
+
+    let job = hub.queue_suite_job("development", "apps/web-e2e");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert!(hub.job(job)["error"].as_str().unwrap().starts_with("\"apps/web-e2e\" is not an e2e suite on this commit"), "{:#}", hub.job(job));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settings_folder_that_is_not_on_the_branch_is_looked_past() {
+    let (bench, hub, _host) = ready("suites-elsewhere", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+
+    for directory in ["suites/web", "../.."] {
+        hub.state().e2e.settings["directory"] = json!(directory);
+
+        let job = hub.queue_job(None, None, "off", None);
+
+        assert!(runner.run_next(&mut stopped).await.unwrap());
+        assert_eq!(hub.job(job)["state"], "succeeded", "{:#}", hub.job(job));
+        assert!(
+            hub.job_log(job).iter().any(|line| line.contains(&format!("name the folder \"{directory}\", which is not on this commit"))),
+            "{:#?}",
+            hub.job_log(job)
+        );
+    }
 }

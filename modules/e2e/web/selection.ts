@@ -96,3 +96,53 @@ export function filterOf<K>(tests: Pickable<K>[], picked: ReadonlySet<K>): Picke
 
   return filter.length > FILTER_MAX ? { filter, error: 'too-long' } : { filter, error: null };
 }
+
+/** A test as a run picks it, with the folder of the suite it is in (null: a list without suites). */
+export type SuitePickable<K> = Pickable<K> & { suite: string | null };
+
+/** One job of a run: the suite it runs in (null: the runner finds it) and its filter. */
+export type SuiteJob = { suite: string | null; filter: string | null };
+
+export type PlannedJobs =
+  | { jobs: SuiteJob[]; error: null }
+  /** The picked tests of `suite` cannot be one filter (see `Picked`). */
+  | { jobs: SuiteJob[]; error: 'too-long' | 'no-lines'; suite: string | null };
+
+/** The suites of the tests, in order: a test's `file` is relative to its suite's folder. */
+export function suitesOf(tests: { suite: string | null }[]): (string | null)[] {
+  return [...new Set(tests.map((test) => test.suite))].sort((a, b) => (a ?? '').localeCompare(b ?? ''));
+}
+
+/**
+ * The jobs a run makes, one per suite (`docs/e2e-jobs.md` → "Finding the suites"): a job runs in
+ * one suite, so the picked tests of each suite are its own filter. A suite nothing was picked in
+ * makes no job, unless nothing was picked at all: then every suite runs whole.
+ */
+export function jobsOf<K>(tests: SuitePickable<K>[], picked: ReadonlySet<K>): PlannedJobs {
+  const suites = suitesOf(tests);
+
+  if (suites.length === 0) {
+    return { jobs: [{ suite: null, filter: null }], error: null };
+  }
+
+  const anything = tests.some((test) => picked.has(test.id));
+  const jobs: SuiteJob[] = [];
+
+  for (const suite of suites) {
+    const own = tests.filter((test) => test.suite === suite);
+
+    if (anything && !own.some((test) => picked.has(test.id))) {
+      continue;
+    }
+
+    const result = filterOf(own, picked);
+
+    if (result.error !== null) {
+      return { jobs: [], error: result.error, suite };
+    }
+
+    jobs.push({ suite, filter: result.filter });
+  }
+
+  return { jobs, error: null };
+}

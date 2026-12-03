@@ -4,7 +4,13 @@ import type { E2eStatus } from "./E2eStatus";
 /**
  * One test `e2e list` found, whatever targets and agents it runs on.
  */
-export type E2eCatalogTest = { file: string, 
+export type E2eCatalogTest = { 
+/**
+ * The folder of the suite the test is in, relative to the repository's root ("" for the
+ * root); none in a list from a runner that did not find suites itself. `file` is relative
+ * to it.
+ */
+suite: string | null, file: string, 
 /**
  * The describe blocks and the test's own title, joined as reports join them.
  */

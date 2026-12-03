@@ -10,9 +10,10 @@ import { StatusMark, moduleLabel } from './shared.tsx';
 
 /**
  * A test the picker shows: `id` tells it apart (a report's test number, or the file and title
- * of a test listed on a branch), `status` is how it did the last time a report named it.
+ * of a test listed on a branch), `status` is how it did the last time a report named it, and
+ * `suite` the folder of the suite a listed test is in (its `file` is relative to it).
  */
-export type PickerTest = { id: string; file: string; title: string; line: number | null; status: E2eStatus | null; skipped?: string | null };
+export type PickerTest = { id: string; file: string; title: string; line: number | null; status: E2eStatus | null; skipped?: string | null; suite?: string | null };
 
 type Pick = { picked: ReadonlySet<string>; onPick: (ids: string[], on: boolean) => void; disabled: boolean };
 

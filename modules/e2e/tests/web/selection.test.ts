@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { FILTER_MAX, filterOf, quoteWord } from '../../web/selection.ts';
+import { FILTER_MAX, filterOf, jobsOf, quoteWord, suitesOf } from '../../web/selection.ts';
 
 const tests = [
   { id: 1, file: 'tests/clients/list.e2e.ts', line: 12 },
@@ -86,4 +86,46 @@ test('tests listed on a branch are picked by file and title', () => {
 
 test('a listed test without a line runs with its whole file', () => {
   assert.deepEqual(filterOf(listed, new Set(['tests/new.e2e.ts\u0000only on this branch'])), { filter: 'tests/new.e2e.ts', error: null });
+});
+
+// One job per suite (`jobsOf`): a test's file is relative to its suite.
+const inSuites = [
+  { id: 1, suite: 'apps/a', file: 'setup/owner.setup.e2e.ts', line: 3 },
+  { id: 2, suite: 'apps/a', file: 'modules/clients/clients.e2e.ts', line: 10 },
+  { id: 3, suite: 'apps/b', file: 'setup/owner.setup.e2e.ts', line: 3 },
+  { id: 4, suite: 'apps/b', file: 'modules/clients/clients.e2e.ts', line: 10 },
+  { id: 5, suite: 'apps/b', file: 'modules/clients/clients.e2e.ts', line: 20 },
+];
+
+test('nothing picked runs every suite whole, one job each', () => {
+  assert.deepEqual(jobsOf(inSuites, new Set<number>()), {
+    jobs: [
+      { suite: 'apps/a', filter: null },
+      { suite: 'apps/b', filter: null },
+    ],
+    error: null,
+  });
+});
+
+test('a suite nothing was picked in makes no job, and each suite has its own filter', () => {
+  assert.deepEqual(jobsOf(inSuites, new Set([4])), { jobs: [{ suite: 'apps/b', filter: 'modules/clients/clients.e2e.ts:10' }], error: null });
+  assert.deepEqual(jobsOf(inSuites, new Set([1, 2, 5])), {
+    jobs: [
+      { suite: 'apps/a', filter: null },
+      { suite: 'apps/b', filter: 'modules/clients/clients.e2e.ts:20' },
+    ],
+    error: null,
+  });
+});
+
+test('a list without suites is one job the runner finds the suite for', () => {
+  assert.deepEqual(jobsOf(tests.map((one) => ({ ...one, suite: null })), new Set([5])), { jobs: [{ suite: null, filter: 'tests/billing.e2e.ts:4' }], error: null });
+  assert.deepEqual(jobsOf([], new Set<number>()), { jobs: [{ suite: null, filter: null }], error: null });
+  assert.deepEqual(suitesOf(inSuites), ['apps/a', 'apps/b']);
+});
+
+test('a suite whose picked tests have no line says so', () => {
+  const withoutLine = [...inSuites, { id: 6, suite: 'apps/c', file: 'a.e2e.ts', line: null }, { id: 7, suite: 'apps/c', file: 'a.e2e.ts', line: 2 }];
+
+  assert.deepEqual(jobsOf(withoutLine, new Set([6])), { jobs: [], error: 'no-lines', suite: 'apps/c' });
 });

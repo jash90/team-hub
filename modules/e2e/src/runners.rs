@@ -32,8 +32,10 @@ pub struct Presence {
 }
 
 /// A runner that names no kinds is one from before jobs had kinds: it can only run the suite.
+/// "suites" is not a kind of job but what a runner does with one: it finds the suites on the
+/// commit itself, and runs the suite a job names (`docs/e2e-jobs.md` → "Finding the suites").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
-    let kinds: Vec<String> = kinds.unwrap_or_default().into_iter().filter(|kind| kind == "run" || kind == "list").collect();
+    let kinds: Vec<String> = kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites"].contains(&kind.as_str())).collect();
 
     match kinds.is_empty() {
         true => vec!["run".to_string()],
@@ -115,6 +117,21 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
 
 /// The name of the runner a job of this project may be sent to by `user`. A service takes
 /// work from anyone who may start it; somebody's computer only from its owner.
+/// Whether a runner finds suites itself, so it may list a branch's tests and run one suite.
+pub fn finds_suites(kinds: &[String]) -> bool {
+    kinds.iter().any(|kind| kind == "suites")
+}
+
+/// Whether a runner lists tests the way this server keeps them: by suite.
+pub fn lists_tests(kinds: &[String]) -> bool {
+    kinds.iter().any(|kind| kind == "list") && finds_suites(kinds)
+}
+
+/// Whether the runner with this id finds suites itself.
+pub fn runner_finds_suites(connection: &Connection, runner_id: &str) -> ApiResult<bool> {
+    Ok(by_id(connection, runner_id)?.is_some_and(|runner| finds_suites(&runner.kinds)))
+}
+
 pub fn pinnable(connection: &Connection, user: &AuthUser, project: &ProjectAccess, runner_id: &str) -> ApiResult<String> {
     let runner = by_id(connection, runner_id)?.ok_or_else(|| ApiError::bad_request("That runner has not connected to this server"))?;
 
@@ -141,7 +158,7 @@ pub fn can_list(connection: &Connection, project_key: &str, on_runner: Option<&s
             None => !runner.pinned_only,
         };
 
-        reachable && runner.kinds.iter().any(|kind| kind == "list") && works_for(runner.projects.as_deref(), project_key)
+        reachable && lists_tests(&runner.kinds) && works_for(runner.projects.as_deref(), project_key)
     }))
 }
 
@@ -183,7 +200,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
             Runner {
                 work: vec![RunnerWork {
                     module: "e2e".to_string(),
-                    what: match runner.kinds.iter().any(|kind| kind == "list") {
+                    what: match lists_tests(&runner.kinds) {
                         true => vec!["tests".to_string(), "test lists".to_string()],
                         false => vec!["tests".to_string()],
                     },

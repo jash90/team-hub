@@ -60,6 +60,8 @@ pub struct NewJob {
     pub branch: Option<String>,
     /// Test files or a `--grep` pattern, as typed.
     pub filter: Option<String>,
+    /// The folder of the suite to run, as a listing found it ("" for the root); only for a run.
+    pub suite: Option<String>,
     pub video: Option<String>,
     pub trace: Option<String>,
     /// The scheduled task this job runs for, when the schedule started it.
@@ -70,7 +72,7 @@ pub struct NewJob {
 
 const JOB_COLUMNS: &str =
     "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
-    j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch";
+    j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch, j.suite";
 
 fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     let state: String = row.get(2)?;
@@ -85,6 +87,7 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
         branch: row.get(21)?,
         commit: row.get(5)?,
         filter: row.get(6)?,
+        suite: row.get(22)?,
         video: row.get(7)?,
         trace: row.get(8)?,
         requested_by: row.get(9)?,
@@ -113,7 +116,7 @@ fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
         connection,
         &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(22)?, runner_user_id: row.get(23)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(23)?, runner_user_id: row.get(24)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -161,15 +164,30 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         return Err(ApiError::bad_request("The filter must be one line: test files, or a --grep pattern"));
     }
 
+    // A run of one suite of a listing; a list job finds every suite.
+    let suite = match (new.kind, new.suite.as_deref()) {
+        (E2eJobKind::Run, Some(suite)) => Some(settings::checked_directory(suite)?),
+        _ => None,
+    };
+
     let video = new.video.as_deref().map(settings::checked_video).transpose()?.unwrap_or(settings.video);
     let trace = new.trace.as_deref().map(settings::checked_trace).transpose()?.unwrap_or(settings.trace);
 
     let on_runner = tidy(new.on_runner.as_deref(), 200);
     let on_runner_name = on_runner.as_deref().map(|runner_id| runners::pinnable(tx, user, &access, runner_id)).transpose()?;
 
+    // A runner from before suites were found would list or run the folder of the settings.
+    if let Some(runner_id) = on_runner.as_deref() {
+        if (new.kind == E2eJobKind::List || suite.is_some()) && !runners::runner_finds_suites(tx, runner_id)? {
+            return Err(ApiError::bad_request(
+                "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits",
+            ));
+        }
+    }
+
     tx.execute(
-        "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         rusqlite::params![
             access.id,
             repo,
@@ -183,7 +201,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             on_runner_name,
             &tx.now,
             new.kind.as_str(),
-            branch
+            branch,
+            suite
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -414,19 +433,22 @@ struct Claimed {
 /// when it names any): one sent to it by name before an older one anybody may take, and
 /// never one sent to another runner.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
-    let queued: Vec<(Id, Id, String, String)> = query_all(
+    let queued: Vec<(Id, Id, String, String, bool)> = query_all(
         tx,
-        "SELECT j.id, j.project_id, p.key, j.kind FROM e2e_job j JOIN project p ON p.id = j.project_id
+        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     )?;
 
     Ok(queued
         .into_iter()
-        .filter(|(_, _, _, kind)| runner.kinds.iter().any(|can| can == kind))
-        .map(|(id, project_id, key, _)| (id, project_id, key))
+        .filter(|(_, _, _, kind, _)| runner.kinds.iter().any(|can| can == kind))
+        // A list job, and a run of one suite, only for a runner that finds suites itself: an
+        // older one would list or run the folder of the settings.
+        .filter(|(_, _, _, kind, one_suite)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
+        .map(|(id, project_id, key, _, _)| (id, project_id, key))
         .filter(|(_, _, key)| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(key))))
         .find(|(_, project_id, _)| project_access_by_id(tx, user, *project_id).is_ok_and(|access| access.can_edit()))
         .map(|(id, project_id, _)| (id, project_id)))

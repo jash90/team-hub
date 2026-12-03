@@ -8,7 +8,7 @@
 //! nor its clones. One job runs at a time.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -30,6 +30,7 @@ use crate::model::SandboxState;
 use crate::runner::say;
 use crate::runs::WorkKeys;
 use crate::secrets::Secret;
+use crate::suites::{self, is_inside_path, shown, Suite};
 use crate::threads::kill_group;
 
 /// The server cuts a log line here; the runner does not send more.
@@ -65,6 +66,10 @@ pub struct TestJob {
     pub kind: String,
     #[serde(default)]
     pub filter: Option<String>,
+    /// The suite's folder for a run of tests picked from a listing (docs/e2e-jobs.md →
+    /// "Finding the suites"); none: the suite is found on the commit.
+    #[serde(default)]
+    pub suite: Option<String>,
     #[serde(default)]
     pub video: String,
     #[serde(default)]
@@ -357,11 +362,6 @@ fn output_folder(run_arguments: &[String]) -> String {
     });
 
     named.filter(|folder| !folder.is_empty()).unwrap_or_else(|| DEFAULT_OUTPUT.to_string())
-}
-
-/// A path that stays below the folder it is joined to: no root, no `..`.
-fn is_inside_path(path: &str) -> bool {
-    !path.is_empty() && Path::new(path).components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
 }
 
 /// The files a report names: every artifact record that has a path (one whose file never
@@ -667,32 +667,62 @@ impl JobRunner {
             Ok(Err(error)) => return Err(Failure::because(format!("{} could not be checked out at {}: {error}", job.repo, job.reference))),
             Err(error) => return Err(Failure::because(format!("The checkout failed: {error}"))),
         };
-        let suite = suite_folder(&source, &settings.directory).map_err(Failure::Because)?;
-
         std::fs::create_dir_all(&home).map_err(|error| Failure::because(format!("The job's folder could not be made: {error}")))?;
         self.hand_over(folder).map_err(|error| Failure::because(format!("The job's folder could not be given to the job's user: {error}")))?;
         session.push(&format!("[runner] {} at {commit}", job.repo));
 
-        let (id, patch) = (job.id, JobPatch { commit: Some(commit), ..Default::default() });
+        let (id, patch) = (job.id, JobPatch { commit: Some(commit.clone()), ..Default::default() });
         let _ = self.api(move |client| client.patch_job(id, &patch)).await;
+
+        // The suites: the one the job names, or those found on the commit (docs/e2e-jobs.md →
+        // "Finding the suites").
+        let (root, named, within, lists) = (source.clone(), job.suite.clone(), settings.directory.clone(), job.lists_tests());
+        let picked = tokio::task::spawn_blocking(move || pick_suites(&root, named.as_deref(), &within, lists, &commit))
+            .await
+            .map_err(|error| Failure::because(format!("Looking for the suites failed: {error}")))?;
+        let (suites, notes) = picked.map_err(Failure::Because)?;
+
+        notes.iter().for_each(|note| session.push(note));
+        session.push(&format!(
+            "[runner] e2e {}: {}",
+            if suites.len() == 1 { "suite" } else { "suites" },
+            suites.iter().map(|suite| format!("{} ({})", shown(&suite.dir), suite.config)).collect::<Vec<_>>().join(", ")
+        ));
 
         // What the suite's processes get: this, and nothing else of the runner's.
         session.env = self.environment(&home, settings);
 
-        // 2. The suite's dependencies, then the browser its engine wants.
+        // 2. The suites' dependencies, then the browser its engine wants.
         self.step(session, "installing", false).await?;
 
         if !settings.install_command.trim().is_empty() {
-            let installed = self.exec(session, stop, "sh", &["-c".to_string(), settings.install_command.clone()], &suite).await?;
+            let mut installed_in: Vec<String> = Vec::new();
 
-            if installed != Some(0) {
-                return Err(Failure::because(format!("The install command ended with {}: {}", exit_text(installed), settings.install_command)));
+            for suite in &suites {
+                let (place, why) = suites::install_folder(&source, &suite.dir);
+
+                if installed_in.contains(&place) {
+                    continue;
+                }
+
+                session.push(&format!("[runner] Installing in {} ({why})", shown(&place)));
+
+                let installed = self.exec(session, stop, "sh", &["-c".to_string(), settings.install_command.clone()], &source.join(&place)).await?;
+
+                if installed != Some(0) {
+                    return Err(Failure::because(format!("The install command ended with {}: {}", exit_text(installed), settings.install_command)));
+                }
+
+                installed_in.push(place);
             }
         }
 
         if job.lists_tests() {
-            return self.list_tests(job, &suite, session, stop).await;
+            return self.list_tests(job, &source, &suites, session, stop).await;
         }
+
+        let Some(picked) = suites.first() else { return Err(Failure::because("No suite to run.")) };
+        let suite = source.join(&picked.dir);
 
         if !session.env.contains_key(OWN_BROWSER_VARIABLE) {
             let installed = self.exec(session, stop, "npx", &owned(&["--no", "--", "e2e-web", "install", "chromium"]), &suite).await?;
@@ -730,7 +760,7 @@ impl JobRunner {
         self.step(session, "uploading", false).await?;
 
         let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
-        let shown = Path::new(&settings.directory).join(&output).join(REPORT_FILE).display().to_string();
+        let shown = Path::new(&picked.dir).join(&output).join(REPORT_FILE).display().to_string();
         let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, ended)).await;
 
         match sent {
@@ -742,42 +772,74 @@ impl JobRunner {
         Ok(())
     }
 
-    /// A list job, once the suite is installed: `e2e list --reporter json`, whose output is
-    /// sent to the server rather than to the log. No browser, no recording, no run arguments:
-    /// nothing starts but the config, which is loaded to know the tests.
-    async fn list_tests(&self, job: &TestJob, suite: &Path, session: &mut Session, stop: &mut watch::Receiver<bool>) -> Result<(), Failure> {
+    /// A list job, once the suites are installed: `e2e list --reporter json` in each, whose
+    /// output is sent to the server rather than to the log, each pair marked with its suite. No
+    /// browser, no recording, no run arguments: nothing starts but the config, which is loaded
+    /// to know the tests.
+    async fn list_tests(
+        &self,
+        job: &TestJob,
+        source: &Path,
+        suites: &[Suite],
+        session: &mut Session,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(), Failure> {
         self.step(session, "listing", false).await?;
 
-        let mut listing = Vec::new();
-        let arguments = owned(&["--no", "--", "e2e", "list", "--reporter", "json"]);
-        let ended = self.exec_with(session, stop, "npx", &arguments, suite, Some(&mut listing)).await?;
+        let mut pairs: Vec<Value> = Vec::new();
+        let mut size = 0usize;
 
-        if ended != Some(0) {
-            return Err(Failure::because(format!(
-                "e2e list ended with {}. Listing a branch's tests needs e2e 0.23 or newer in the suite.",
-                exit_text(ended)
-            )));
+        for suite in suites {
+            if suites.len() > 1 {
+                session.push(&format!("[runner] Listing the tests of {}", shown(&suite.dir)));
+            }
+
+            let mut listing = Vec::new();
+            let arguments = owned(&["--no", "--", "e2e", "list", "--reporter", "json"]);
+            let ended = self.exec_with(session, stop, "npx", &arguments, &source.join(&suite.dir), Some(&mut listing)).await?;
+
+            if ended != Some(0) {
+                return Err(Failure::because(format!(
+                    "e2e list ended with {}. Listing a branch's tests needs e2e 0.23 or newer in the suite.",
+                    exit_text(ended)
+                )));
+            }
+
+            size += listing.len();
+
+            if listing.len() >= MAX_LISTING_BYTES || size >= MAX_LISTING_BYTES {
+                return Err(Failure::because(format!(
+                    "e2e list printed more than {} MB; the suite is too large to list.",
+                    MAX_LISTING_BYTES / 1024 / 1024
+                )));
+            }
+
+            let listed = serde_json::from_slice::<Value>(&listing).ok().and_then(|mut listed| listed.get_mut("pairs").map(Value::take));
+            let Some(Value::Array(listed)) = listed else {
+                return Err(Failure::because(
+                    "e2e list did not print the JSON it prints with --reporter json. Listing a branch's tests needs e2e 0.23 or newer.",
+                ));
+            };
+
+            pairs.extend(listed.into_iter().map(|mut pair| {
+                if let Value::Object(fields) = &mut pair {
+                    fields.insert("suite".to_string(), Value::String(suite.dir.clone()));
+                }
+
+                pair
+            }));
         }
-
-        if listing.len() >= MAX_LISTING_BYTES {
-            return Err(Failure::because(format!(
-                "e2e list printed more than {} MB; the suite is too large to list.",
-                MAX_LISTING_BYTES / 1024 / 1024
-            )));
-        }
-
-        let pairs = serde_json::from_slice::<serde_json::Value>(&listing).ok().and_then(|listed| listed["pairs"].as_array().map(Vec::len));
-        let Some(pairs) = pairs else {
-            return Err(Failure::because(
-                "e2e list did not print the JSON it prints with --reporter json. Listing a branch's tests needs e2e 0.23 or newer.",
-            ));
-        };
 
         self.step(session, "uploading", false).await?;
 
+        let count = pairs.len();
+        let found: Vec<Value> = suites.iter().map(|suite| serde_json::json!({ "directory": suite.dir, "config": suite.config })).collect();
+        let body = serde_json::to_vec(&serde_json::json!({ "suites": found, "pairs": pairs }))
+            .map_err(|error| Failure::because(format!("The tests found could not be written: {error}")))?;
         let id = job.id;
-        match self.api(move |client| client.send_test_list(id, listing)).await {
-            Ok(tests) => session.push(&format!("[runner] {tests} tests found ({pairs} test and target pairs)")),
+
+        match self.api(move |client| client.send_test_list(id, body)).await {
+            Ok(tests) => session.push(&format!("[runner] {tests} tests found ({count} test and target pairs)")),
             Err(error) => return Err(Failure::because(format!("The tests found could not be sent: {error}"))),
         }
 
@@ -1064,22 +1126,26 @@ fn check_out(core: &Core, job: &TestJob, token: Option<&Secret>, folder: &Path) 
     Ok(commit)
 }
 
-/// Where the suite's `package.json` is: `directory` below the checkout, and really below it.
-fn suite_folder(source: &Path, directory: &str) -> Result<PathBuf, String> {
-    let directory = directory.trim().trim_matches('/');
-    let missing = || format!("The repository has no folder \"{directory}\" (the suite's directory in the project's test settings).");
-
-    if !directory.is_empty() && !is_inside_path(directory) {
-        return Err(format!("\"{directory}\" is not a folder inside the repository."));
+/// The suites a job works on, and the log's notes on how they were found: the suite the job
+/// names, or the ones found on the commit (`directory` narrowing the search). A run needs one.
+fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, commit: &str) -> Result<(Vec<Suite>, Vec<String>), String> {
+    if let (Some(named), false) = (named, lists) {
+        return suites::checked_suite(root, named).map(|suite| (vec![suite], Vec::new()));
     }
 
-    let root = std::fs::canonicalize(source).map_err(|_| missing())?;
-    let suite = std::fs::canonicalize(root.join(directory)).map_err(|_| missing())?;
+    let found = suites::find_suites(root, within);
+    let short = &commit[..commit.len().min(12)];
 
-    if suite.starts_with(&root) && suite.is_dir() {
-        Ok(suite)
-    } else {
-        Err(missing())
+    match found.suites.len() {
+        0 => Err(format!(
+            "No e2e suite at {short}: no e2e.config.ts, .mts, .js or .mjs imports e2e or @e2e-dev/* (node_modules, .git and output folders are not searched)."
+        )),
+        1 => Ok((found.suites, found.notes)),
+        _ if lists => Ok((found.suites, found.notes)),
+        count => Err(format!(
+            "{short} has {count} e2e suites ({}), and a job runs one. Pick the tests in Run tests (a job per suite), or name the suite's folder in the project's test settings.",
+            found.suites.iter().map(|suite| shown(&suite.dir).to_string()).collect::<Vec<_>>().join(", ")
+        )),
     }
 }
 

@@ -216,4 +216,10 @@ CREATE TABLE e2e_catalog (
     UNIQUE (project_id, commit_sha, directory)
 );
 "#,
+    // Runners find the suites on the commit themselves (`docs/e2e-jobs.md` → "Finding the suites").
+    r#"
+-- The folder of the suite a run is for, relative to the repository's root ('' for the root), when
+-- its tests were picked from a listing; NULL: the runner finds the suite on the commit.
+ALTER TABLE e2e_job ADD COLUMN suite TEXT;
+"#,
 ];

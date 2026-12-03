@@ -14,7 +14,7 @@ session a person can watch. All routes are under `/api/m/e2e`; shapes are camelC
 type E2eSettings = {
   repo: string | null;          // "owner/name"; null: no jobs for this project
   ref: string;                  // branch, tag or commit run by default; "main"
-  directory: string;            // where the suite's package.json is, relative to the repository root; "" for the root
+  directory: string;            // narrows where runners look for suites (see "Finding the suites"); "" for the whole repository
   installCommand: string;       // default "npm ci"
   runArgs: string;              // extra arguments for `e2e run`, e.g. "--workers 2"
   video: 'on' | 'retain-on-failure' | 'on-first-retry' | 'off';   // default "on"
@@ -45,6 +45,7 @@ type E2eJob = {
   repo: string; ref: string; commit: string | null;
   branch: string | null;        // the branch asked for, when `ref` is the commit it pointed at
   filter: string | null;        // test files or a --grep pattern, as typed
+  suite: string | null;         // the folder of the suite a run is for ("" for the root); null: the runner finds it
   video: string; trace: string;
   requestedBy: number;
   onRunner: string | null;      // the runner the job was sent to by name (docs/runners.md); null: any that fits
@@ -61,7 +62,7 @@ type E2eJobDetail = { job: E2eJob; log: { seq: number; text: string }[]; logTrun
 
 | Request | Answer |
 |---|---|
-| `POST /projects/{key}/jobs` `{ ref?, branch?, filter?, video?, trace?, taskId?, onRunner? }` | `E2eJob` (members; 409 when the project has no `repo`). `branch` names the branch `ref` was taken from when `ref` is a commit; the run its report makes is shown under that branch. With `onRunner` the job waits for that runner (`docs/runners.md` → "Sending work to one runner": 400 for a runner this module has not heard from or one that does not work for the project, 403 for somebody else's computer) |
+| `POST /projects/{key}/jobs` `{ ref?, branch?, filter?, suite?, video?, trace?, taskId?, onRunner? }` | `E2eJob` (members; 409 when the project has no `repo`). `branch` names the branch `ref` was taken from when `ref` is a commit; the run its report makes is shown under that branch. `suite` runs that suite's folder (a path inside the repository, `""` for the root; 400 otherwise, and 400 with an `onRunner` that does not find suites itself); `filter` is then relative to it. With `onRunner` the job waits for that runner (`docs/runners.md` → "Sending work to one runner": 400 for a runner this module has not heard from or one that does not work for the project, 403 for somebody else's computer) |
 | `GET /projects/{key}/jobs?limit=` | `E2eJob[]`, newest first |
 | `GET /jobs/{id}?after=<seq>` | `E2eJobDetail`; `log` holds the lines after `after` (the last 2000 lines are kept) |
 | `POST /jobs/{id}/cancel` | `E2eJob` (members); a queued job is cancelled at once, a running one when the runner next looks |
@@ -86,7 +87,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
-| `POST /jobs/{id}/catalog` (what `e2e list --reporter json` printed, as it is) | `{ tests }` — only for a `list` job, after its `commit` was sent; at most 16 MB |
+| `POST /jobs/{id}/catalog` `{ suites, pairs }` (see "Finding the suites") | `{ tests }` — only for a `list` job, after its `commit` was sent; at most 16 MB |
 | `POST /jobs/{id}/finish` `{ error? }` | `E2eJob`: `succeeded` when a run is tied to it (a `list` job: when its tests arrived) and no error is given, else `failed` (`cancelled` when a cancel was asked for). A job that has already ended is answered as it ended, so a runner may always finish |
 
 Every claim also says "this runner is here" (`docs/runners.md`): `interactive` (default
@@ -97,8 +98,12 @@ name before older ones from the queue, never a job sent to another runner, and w
 `pinnedOnly` nothing from the queue at all.
 
 `kinds` (default `["run"]`) says what the runner can do: `"run"` runs the suite, `"list"`
-lists a branch's tests. A `list` job is handed only to a runner that names `"list"`: one from
-before list jobs would take it for a run of the whole suite.
+lists a branch's tests, and `"suites"` says it finds the suites on the commit itself and runs
+the one a job names ("Finding the suites"). A `list` job is handed only to a runner that names
+`"list"` and `"suites"`, and a `run` job with a `suite` only to one that names `"suites"`: a
+runner from before list jobs would take a list job for a run of the whole suite, and one from
+before suites were found would list or run the folder of `directory` instead. A run without a
+`suite` goes to any runner that runs.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners and people's own keys"). It is accepted only from an instance administrator's
@@ -185,11 +190,15 @@ branch itself, by the suite's own `e2e list` (e2e 0.23 or newer), and kept per c
 ```ts
 type E2eBranches = { available: boolean; reason: string | null; defaultBranch: string | null;
   branches: { name: string; sha: string }[]; truncated: boolean };
-type E2eCatalogTest = { file: string; title: string;  // title: the describe blocks and the test's own, joined by " > " as in reports
+type E2eCatalogTest = { suite: string | null;        // the suite's folder ("" for the root); null in a list from a runner before suites were found
+  file: string;                                       // relative to the suite's folder
+  title: string;                                      // the describe blocks and the test's own, joined by " > " as in reports
   line: number | null; tags: string[]; setup: boolean; targets: string[];
   skipped: string | null;                             // why, when it is skipped on every target
   status: E2eStatus | null };                         // how it ended the last time a report named it, on any branch
-type E2eCatalog = { gitRef: string; commit: string; listedAt: string; tests: E2eCatalogTest[] };
+type E2eCatalog = { gitRef: string; commit: string; listedAt: string;
+  suites: string[];                                   // the suites the tests are in, in order
+  tests: E2eCatalogTest[] };                          // a test is its suite, file and title
 type E2eCatalogState = { catalog: E2eCatalog | null; job: E2eJob | null; runnerReady: boolean };
 ```
 
@@ -199,25 +208,75 @@ type E2eCatalogState = { catalog: E2eCatalog | null; job: E2eJob | null; runnerR
 | `POST /projects/{key}/catalog` `{ ref?, sha?, onRunner?, fresh? }` | `E2eCatalogState` (members). With `sha`, the kept list of that commit when there is one; otherwise the open `list` job for it and the same `onRunner`, or a new one at `sha` (or at `ref` when no `sha` is given). `fresh` lists the commit again |
 | `GET /projects/{key}/catalog?sha=&job=&onRunner=` | `E2eCatalogState` as it stands: the list of commit `sha`, or the one job `job` delivered |
 
-`runnerReady` says whether a connected runner that can list works for the project (or is
-`onRunner`). A list is kept per project, commit and suite `directory`; it never touches the
+`runnerReady` says whether a connected runner that can list (`"list"` and `"suites"`) works for
+the project (or is `onRunner`); a runner that cannot is shown without "test lists" in
+`GET /api/runners`, and "Run tests" says it is from an older desktop app or runner. A list is kept per project, commit and suite `directory`; it never touches the
 project's tests, which come from reports only. Storing one announces `e2e.catalog`
 `{ jobId, commit, tests }`. The run that follows is asked for at the listed commit, with
-`branch` set, so what was ticked is what runs.
+`branch` set, so what was ticked is what runs: one job per suite something was ticked in, with
+`suite` set and the ticked tests of that suite as its filter (every suite, whole, when nothing
+was ticked). "Run tests" shows the tests of each suite under its folder.
 
-A `list` job: clone and check out as below, report `commit`, run `installCommand`, then
-`npx e2e list --reporter json` in `directory` with the same environment (no browser, no
-recording, no `runArgs`). Its stdout is the list and goes to `POST /jobs/{id}/catalog`, not to
-the log; its stderr goes to the log. Steps: `cloning`, `installing`, `listing`, `uploading`.
+A `list` job: clone and check out as below, report `commit`, find the suites, run
+`installCommand` where each needs it, then `npx e2e list --reporter json` in each suite's
+folder with the same environment (no browser, no recording, no `runArgs`). Its stdout is the
+list and goes to `POST /jobs/{id}/catalog`, not to the log; its stderr goes to the log. Steps:
+`cloning`, `installing`, `listing`, `uploading`. What is sent is every suite's pairs, each with
+the folder of its suite, and the suites found:
+
+```ts
+{ suites: { directory: string; config: string }[];   // e.g. { directory: "apps/e2e", config: "e2e.config.ts" }
+  pairs: (ListedPair & { suite: string })[] }        // the pairs `e2e list --reporter json` printed, as they are
+```
+
+A body without `suites`, and pairs without `suite` (what `e2e list` prints, sent by a runner from
+before suites were found), is still taken: its tests have `suite: null`, and a run picked from
+them names no suite.
+
+## Finding the suites
+
+Repositories keep their suites in different places, and one repository may move its suite from
+one branch to the next. So a runner does not take the suite's folder from the settings: it
+finds the suites on the commit it checked out, by their files.
+
+- **A suite** is a folder whose `e2e.config.ts`, `.mts`, `.js` or `.mjs` (the first of these
+  the folder has, in that order, as `e2e` takes them) imports the framework: `e2e`, or a
+  package of `@e2e-dev/*` (`import … from`, `import '…'`, `import('…')`, `require('…')`, or a
+  path inside them; commented-out imports do not count). The file and its imports decide; only
+  then is its folder taken. A Playwright project (`playwright.config.ts`) is not one, nor is an
+  `e2e.config.ts` of another tool.
+- **Not searched**: `node_modules`, `.git`, `.e2e` and the folders builds and test runs leave
+  (`dist`, `build`, `coverage`, `out`, `.nx`, `.next`, `.turbo`, `.cache`, `test-results`,
+  `playwright-report`). Links are not followed, and the search stops 12 folders deep.
+- **`directory`** narrows the search: when that folder is on the commit and holds a suite,
+  only the suites in it count. When it is not on the commit, or holds no suite, the whole
+  repository is searched and the job's log says so (`[runner] The test settings name the folder
+  "…", which is not on this commit: looking in the whole repository.`). Empty: the whole
+  repository.
+- **Where the dependencies go**: `installCommand` runs in the nearest folder, from the suite's
+  own up to the repository's root, whose `package.json` declares `e2e` or `@e2e-dev/*` (in any
+  kind of dependencies); failing that, the nearest with a lockfile; failing that, the suite's
+  own folder. A monorepo that declares the framework at its root installs once, there, for all
+  its suites. `e2e` itself runs in the suite's folder, so `npx` finds it wherever it was
+  installed above.
+- **No suite** fails the job: `No e2e suite at <commit>: no e2e.config.ts, .mts, .js or .mjs
+  imports e2e or @e2e-dev/* (…)`.
+- **Several suites**: a list job lists them all. A run job runs one: the one its `suite` names
+  (which must be a suite on the commit), or the one found. A run without a `suite` on a commit
+  with several (a scheduled task, a typed filter, the tests the reports know) fails and names
+  them, since a job sends one report; set `directory` to the one meant, or pick the tests in
+  "Run tests", which starts a job per suite.
 
 ## What the runner does with a job
 
-1. Clone or fetch `repo`, check `ref` out into a directory of its own; report `commit`.
-2. In `directory`: `installCommand`, then the browser the suite's engine wants
-   (`npx e2e-web install chromium`), with a browser cache that survives between jobs.
+1. Clone or fetch `repo`, check `ref` out into a directory of its own; report `commit`. Find
+   the suite: the job's `suite`, or the one on the commit ("Finding the suites").
+2. `installCommand` where the suite's dependencies go, then, in the suite's folder, the browser
+   the suite's engine wants (`npx e2e-web install chromium`), with a browser cache that survives
+   between jobs.
 3. `npx e2e run <filter> --video=<video> --trace=<trace> <runArgs>` with the settings' `env`
    and `secrets` and nothing else of the runner's environment, as an unprivileged user,
    stopped after `timeoutMinutes`. Its output goes to the job's log as it comes.
-4. Send `.e2e/report.json`, then every artifact the report names that is on disk and every
+4. Send `.e2e/report.json` (below the suite's folder), then every artifact the report names that is on disk and every
    `.e2e/results/*/trace.md` (see Artifacts), then `finish`. No report: `finish` with the
    reason.
