@@ -11,9 +11,9 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@e2e-dev/web": "^0.15.5",
+    "@e2e-dev/web": "^0.17.2",
     "@types/node": "^22.0.0",
-    "e2e": "^0.23.0",
+    "e2e": "^0.26.1",
     "team-hub-e2e-reporter": "file:../integrations/e2e-reporter",
     "typescript": "^7.0.2"
   },
