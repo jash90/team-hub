@@ -41,7 +41,9 @@ type E2eJobState = 'queued' | 'claimed' | 'running' | 'succeeded' | 'failed' | '
 // failed: the suite could not be run (clone, install, no report, timeout).
 type E2eJob = {
   id: number; projectKey: string; state: E2eJobState;
+  kind: 'run' | 'list';         // run the suite, or only list its tests (see "Listing a branch's tests")
   repo: string; ref: string; commit: string | null;
+  branch: string | null;        // the branch asked for, when `ref` is the commit it pointed at
   filter: string | null;        // test files or a --grep pattern, as typed
   video: string; trace: string;
   requestedBy: number;
@@ -50,7 +52,7 @@ type E2eJob = {
   runnerName: string | null;
   runId: number | null;         // the stored run, once the report has arrived
   error: string | null; cancelRequested: boolean;
-  step: string | null;          // what the runner is doing: "cloning", "installing", "running", "uploading"
+  step: string | null;          // what the runner is doing: "cloning", "installing", "running" (or "listing"), "uploading"
   createdAt: string; startedAt: string | null; finishedAt: string | null;
 };
 type E2eJobDetail = { job: E2eJob; log: { seq: number; text: string }[]; logTruncated: boolean };
@@ -59,7 +61,7 @@ type E2eJobDetail = { job: E2eJob; log: { seq: number; text: string }[]; logTrun
 
 | Request | Answer |
 |---|---|
-| `POST /projects/{key}/jobs` `{ ref?, filter?, video?, trace?, taskId?, onRunner? }` | `E2eJob` (members; 409 when the project has no `repo`). With `onRunner` the job waits for that runner (`docs/runners.md` → "Sending work to one runner": 400 for a runner this module has not heard from or one that does not work for the project, 403 for somebody else's computer) |
+| `POST /projects/{key}/jobs` `{ ref?, branch?, filter?, video?, trace?, taskId?, onRunner? }` | `E2eJob` (members; 409 when the project has no `repo`). `branch` names the branch `ref` was taken from when `ref` is a commit; the run its report makes is shown under that branch. With `onRunner` the job waits for that runner (`docs/runners.md` → "Sending work to one runner": 400 for a runner this module has not heard from or one that does not work for the project, 403 for somebody else's computer) |
 | `GET /projects/{key}/jobs?limit=` | `E2eJob[]`, newest first |
 | `GET /jobs/{id}?after=<seq>` | `E2eJobDetail`; `log` holds the lines after `after` (the last 2000 lines are kept) |
 | `POST /jobs/{id}/cancel` | `E2eJob` (members); a queued job is cancelled at once, a running one when the runner next looks |
@@ -79,12 +81,13 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string } }`; `null` when there is none |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string } }`; `null` when there is none |
 | `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error? }` | `E2eJob`; read `cancelRequested` from it |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
-| `POST /jobs/{id}/finish` `{ error? }` | `E2eJob`: `succeeded` when a run is tied to it and no error is given, else `failed` (`cancelled` when a cancel was asked for). A job that has already ended is answered as it ended, so a runner may always finish |
+| `POST /jobs/{id}/catalog` (what `e2e list --reporter json` printed, as it is) | `{ tests }` — only for a `list` job, after its `commit` was sent; at most 16 MB |
+| `POST /jobs/{id}/finish` `{ error? }` | `E2eJob`: `succeeded` when a run is tied to it (a `list` job: when its tests arrived) and no error is given, else `failed` (`cancelled` when a cancel was asked for). A job that has already ended is answered as it ended, so a runner may always finish |
 
 Every claim also says "this runner is here" (`docs/runners.md`): `interactive` (default
 true), `version` (default `""`) and `pinnedOnly` (default false) are kept with the runner's
@@ -92,6 +95,10 @@ id, name and `projects`, and shown in `GET /api/runners`. A runner id belongs to
 whose token used it first: 409 for anybody else. A runner is offered the jobs sent to it by
 name before older ones from the queue, never a job sent to another runner, and with
 `pinnedOnly` nothing from the queue at all.
+
+`kinds` (default `["run"]`) says what the runner can do: `"run"` runs the suite, `"list"`
+lists a branch's tests. A `list` job is handed only to a runner that names `"list"`: one from
+before list jobs would take it for a run of the whole suite.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners and people's own keys"). It is accepted only from an instance administrator's
@@ -168,6 +175,40 @@ A step is at `step.startedAt − artifact.startedAt` in a recording. What a resu
 bounded (about 1 MB): past that, what steps did and saw goes first, then the later steps.
 `E2eRunResult` says, for lists, how many `videos` and `screenshots` the report names and
 whether the result `hasSession`; `E2eRunDetail.jobId` is the job that produced the run.
+
+## Listing a branch's tests
+
+"Run tests" starts with a branch, not with the tests a report once named: those may be on
+another branch, and a `file:line` there may be another test here. The tests are found on the
+branch itself, by the suite's own `e2e list` (e2e 0.23 or newer), and kept per commit.
+
+```ts
+type E2eBranches = { available: boolean; reason: string | null; defaultBranch: string | null;
+  branches: { name: string; sha: string }[]; truncated: boolean };
+type E2eCatalogTest = { file: string; title: string;  // title: the describe blocks and the test's own, joined by " > " as in reports
+  line: number | null; tags: string[]; setup: boolean; targets: string[];
+  skipped: string | null;                             // why, when it is skipped on every target
+  status: E2eStatus | null };                         // how it ended the last time a report named it, on any branch
+type E2eCatalog = { gitRef: string; commit: string; listedAt: string; tests: E2eCatalogTest[] };
+type E2eCatalogState = { catalog: E2eCatalog | null; job: E2eJob | null; runnerReady: boolean };
+```
+
+| Request | Answer |
+|---|---|
+| `GET /projects/{key}/branches` | `E2eBranches`: every branch of `repo` (up to 3000), the default first. GitHub is asked with the caller's own personal key `github_token`; without it, or when GitHub does not show the repository to it, `available: false` with the `reason`, and the ref is typed |
+| `POST /projects/{key}/catalog` `{ ref?, sha?, onRunner?, fresh? }` | `E2eCatalogState` (members). With `sha`, the kept list of that commit when there is one; otherwise the open `list` job for it and the same `onRunner`, or a new one at `sha` (or at `ref` when no `sha` is given). `fresh` lists the commit again |
+| `GET /projects/{key}/catalog?sha=&job=&onRunner=` | `E2eCatalogState` as it stands: the list of commit `sha`, or the one job `job` delivered |
+
+`runnerReady` says whether a connected runner that can list works for the project (or is
+`onRunner`). A list is kept per project, commit and suite `directory`; it never touches the
+project's tests, which come from reports only. Storing one announces `e2e.catalog`
+`{ jobId, commit, tests }`. The run that follows is asked for at the listed commit, with
+`branch` set, so what was ticked is what runs.
+
+A `list` job: clone and check out as below, report `commit`, run `installCommand`, then
+`npx e2e list --reporter json` in `directory` with the same environment (no browser, no
+recording, no `runArgs`). Its stdout is the list and goes to `POST /jobs/{id}/catalog`, not to
+the log; its stderr goes to the log. Steps: `cloning`, `installing`, `listing`, `uploading`.
 
 ## What the runner does with a job
 

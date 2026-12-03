@@ -1,0 +1,236 @@
+{
+  "pairs": [
+    {
+      "id": "9755489efc72ea8a9daddb85fac441b75dc7022fdf50bdd3392575082e8ff202",
+      "file": "tests/agent.example.e2e.ts",
+      "title": "an agent comments on an issue",
+      "titlePath": [
+        "Agent example",
+        "an agent comments on an issue"
+      ],
+      "kind": "test",
+      "tags": [
+        "agent"
+      ],
+      "source": {
+        "file": "tests/agent.example.e2e.ts",
+        "line": 9,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "skip",
+      "reason": "no model is configured (set E2E_AGENT_MODEL)"
+    },
+    {
+      "id": "8b4f3de5643bbf5a3452ff528773faabb5eac2fe133bc6084639eff591bd8200",
+      "file": "tests/auth.setup.e2e.ts",
+      "title": "sign in as the administrator",
+      "titlePath": [
+        "sign in as the administrator"
+      ],
+      "kind": "setup",
+      "tags": [],
+      "source": {
+        "file": "tests/auth.setup.e2e.ts",
+        "line": 5,
+        "column": 6
+      },
+      "sessions": [
+        "admin"
+      ],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "659c9e2a94191104f7452c98a815a89efa5805a6aac53013f3c5e96ad3b41590",
+      "file": "tests/board.e2e.ts",
+      "title": "the board shows the active sprint with its columns",
+      "titlePath": [
+        "Board",
+        "the board shows the active sprint with its columns"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/board.e2e.ts",
+        "line": 5,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "1ee7d924694b89412ddabb00f97503019c95bbcd1c4c247eae21c77a5b5e5423",
+      "file": "tests/board.e2e.ts",
+      "title": "WEB-9 the card of an issue opens the issue beside the board",
+      "titlePath": [
+        "Board",
+        "WEB-9 the card of an issue opens the issue beside the board"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/board.e2e.ts",
+        "line": 16,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "f12785c09be3749cb578f9c7b9d6069959e076478f03ba348dd311066c6ca300",
+      "file": "tests/issues.e2e.ts",
+      "title": "a new issue is created from the header and can be deleted again",
+      "titlePath": [
+        "Issues",
+        "a new issue is created from the header and can be deleted again"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/issues.e2e.ts",
+        "line": 5,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "408af8e00a0cdcda370113b8cbe38c65b59a62cfbbc5565bf78f186bc2589a2e",
+      "file": "tests/issues.e2e.ts",
+      "title": "WEB-16 an issue moves to In Progress and back to To Do",
+      "titlePath": [
+        "Issues",
+        "WEB-16 an issue moves to In Progress and back to To Do"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/issues.e2e.ts",
+        "line": 30,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "efbcf846ff00fca5b61a84206346737914ea70558760d3932bffb85251146109",
+      "file": "tests/knowledge-base.e2e.ts",
+      "title": "a page of the shop space opens from the page tree",
+      "titlePath": [
+        "Knowledge base",
+        "a page of the shop space opens from the page tree"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/knowledge-base.e2e.ts",
+        "line": 5,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "a0138b9b4b721a2077e18507f9e87b871ca0000341039671892aa46287036179",
+      "file": "tests/search.e2e.ts",
+      "title": "WEB-11 a query finds the finished bugs of the shop",
+      "titlePath": [
+        "Search",
+        "WEB-11 a query finds the finished bugs of the shop"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/search.e2e.ts",
+        "line": 5,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "5c43591af188c45c93b65819d1f7880b3bd1d90b9e3e73f5225ab85bfa5a3983",
+      "file": "tests/search.e2e.ts",
+      "title": "a query that cannot be understood says where it went wrong",
+      "titlePath": [
+        "Search",
+        "a query that cannot be understood says where it went wrong"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/search.e2e.ts",
+        "line": 18,
+        "column": 3
+      },
+      "session": "admin",
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "0f4c40ea2b0dc518414cd9248f38820d5edc18eb6b2caba898656642c3dea96f",
+      "file": "tests/sign-in.e2e.ts",
+      "title": "a visitor signs in and lands on their work",
+      "titlePath": [
+        "Sign-in",
+        "a visitor signs in and lands on their work"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/sign-in.e2e.ts",
+        "line": 5,
+        "column": 3
+      },
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    },
+    {
+      "id": "06d80b4e22e187fedd3fc64a9d5a7a94768442b4ef356ce26a17e6df6d32fec5",
+      "file": "tests/sign-in.e2e.ts",
+      "title": "a wrong password is refused with a message",
+      "titlePath": [
+        "Sign-in",
+        "a wrong password is refused with a message"
+      ],
+      "kind": "test",
+      "tags": [],
+      "source": {
+        "file": "tests/sign-in.e2e.ts",
+        "line": 20,
+        "column": 3
+      },
+      "sessions": [],
+      "target": "chromium",
+      "agent": "default",
+      "disposition": "run"
+    }
+  ]
+}

@@ -235,7 +235,7 @@ export const exact: Record<string, string> = {
   'Anthropic API key': 'Klucz API Anthropic',
   'GitHub token': 'Token GitHuba',
   'The model key for your agent runs on a shared runner; those runs are billed to it. The desktop app does not use it: it works with your own Claude sign-in.': 'Klucz modelu dla Twoich zadań agentów na wspólnym runnerze; ich koszt idzie na ten klucz. Aplikacja desktopowa go nie używa: pracuje na Twoim własnym logowaniu do Claude.',
-  'Used to clone repositories for your test jobs and agent runs on a shared runner. A fine-grained token with read access to contents is enough for tests; pushing needs write access.': 'Służy do klonowania repozytoriów dla Twoich testów i zadań agentów na wspólnym runnerze. Do testów wystarczy token z dostępem do odczytu zawartości; wypychanie wymaga zapisu.',
+  'Used to clone repositories for your test jobs and agent runs on a shared runner, and to list a repository’s branches when you run tests. A fine-grained token with read access to contents is enough for tests; pushing needs write access.': 'Służy do klonowania repozytoriów dla Twoich testów i zadań agentów na wspólnym runnerze oraz do pobierania listy branchy repozytorium, gdy uruchamiasz testy. Do testów wystarczy token z dostępem do odczytu zawartości; wypychanie wymaga zapisu.',
   'The API address must start with https://': 'Adres API musi zaczynać się od https://',
   'That is not one of the models the server can use': 'To nie jest żaden z modeli, których może używać serwer',
   'The monthly cap is an amount in US dollars': 'Miesięczny limit to kwota w dolarach USA',
@@ -422,6 +422,17 @@ export const exact: Record<string, string> = {
   "Only an administrator's runner can be shared": 'Wspólny może być tylko runner administratora',
   'the runner stopped answering': 'runner przestał odpowiadać',
   'the runner finished without sending a report': 'runner zakończył pracę, nie przysyłając raportu',
+  'the runner finished without sending the tests it found': 'runner zakończył pracę, nie przysyłając znalezionych testów',
+  'A commit is its hexadecimal id': 'Commit to jego identyfikator szesnastkowy',
+  'Say which commit was checked out (PATCH the job with "commit") before sending its tests':
+    'Zanim wyślesz testy, podaj, który commit został pobrany (PATCH zadania z polem "commit")',
+  'That job runs the suite: its runner sends a report, not a list of tests': 'To zadanie uruchamia testy: jego runner wysyła raport, a nie listę testów',
+  'This project has no repository to test': 'Ten projekt nie ma repozytorium do testowania',
+  'Add your GitHub token (Settings → My keys) to pick from the repository’s branches':
+    'Dodaj swój token GitHuba (Ustawienia → Moje klucze), aby wybierać spośród branchy repozytorium',
+  'GitHub rejected your GitHub token': 'GitHub odrzucił Twój token GitHuba',
+  'GitHub refused the request: the token cannot read this repository, or the rate limit is reached':
+    'GitHub odmówił: token nie ma dostępu do tego repozytorium albo wyczerpano limit zapytań',
   'the runner could not run the suite': 'runnerowi nie udało się uruchomić testów',
   'An artifact can be at most 200 MB': 'Jeden plik może mieć najwyżej 200 MB',
   'The artifacts of one run can take at most 2 GB together': 'Pliki jednego przebiegu mogą zajmować razem najwyżej 2 GB',
@@ -499,6 +510,9 @@ export const exact: Record<string, string> = {
 };
 
 export const patterns: Record<string, string> = {
+  // ---- the branches of a project's test repository ----
+  'GitHub answered {status} when its branches were listed': 'GitHub odpowiedział kodem {status} przy pobieraniu listy branchy',
+  'GitHub does not show {repo} to your GitHub token': 'Twój token GitHuba nie widzi repozytorium {repo}',
   // ---- with a thing's name in them ----
   '{what} not found': 'Nie znaleziono: {t:what}',
   '{what} needs a name of 1 to 60 characters': 'Nazwa musi mieć od 1 do 60 znaków ({t:what})',

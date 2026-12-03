@@ -22,9 +22,9 @@ use crate::git;
 use crate::headless::Headless;
 use crate::jobs::{JobOptions, JobRunner};
 use crate::model::{
-    AppEvent, CacheMode, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal, ProposalKind,
-    ProposalState, PullRequestPreview, PullRequestResult, PushPreview, PushResult, RepoCheck, RepoMapping, RepoStatus, RunnerStatus, SandboxState,
-    SearchView, Settings, Thread, ThreadDetail, ThreadDiff, ThreadKind, ThreadOrigin, ThreadState, WorkspaceView, WorktreeInfo,
+    AppEvent, CacheMode, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
+    ProposalKind, ProposalState, PullRequestPreview, PullRequestResult, PushPreview, PushResult, RepoCheck, RepoMapping, RepoStatus, RunnerStatus,
+    SandboxState, SearchView, Settings, Thread, ThreadDetail, ThreadDiff, ThreadKind, ThreadOrigin, ThreadState, WorkspaceView, WorktreeInfo,
 };
 use crate::policy;
 use crate::protocol::{self, HubTool};

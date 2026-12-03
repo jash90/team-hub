@@ -80,6 +80,7 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
         trace: None,
         task_id: Some(task.id),
         on_runner: text(&task.config, "onRunner"),
+        ..NewJob::default()
     };
     let job = app.write(Actor::user_via(actor.id, LABEL), |tx| jobs::create(tx, actor, &task.project_key, &new))?;
 

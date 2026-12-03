@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::runners::{self, Presence};
 use crate::settings;
-use crate::types::{E2eJob, E2eJobDetail, E2eJobState, E2eLogLine, E2eSettings};
+use crate::types::{E2eJob, E2eJobDetail, E2eJobKind, E2eJobState, E2eLogLine, E2eSettings};
 
 /// Lines of a job's log that are kept; older ones go as new ones arrive.
 pub const LOG_LINES_KEPT: i64 = 2000;
@@ -30,6 +30,7 @@ const LOG_ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 const RUNNER_QUIET_MINUTES: i64 = 10;
 const RUNNER_GONE: &str = "the runner stopped answering";
 const NO_REPORT: &str = "the runner finished without sending a report";
+const NO_LIST: &str = "the runner finished without sending the tests it found";
 const RUNNER_FAILED: &str = "the runner could not run the suite";
 const JOBS_SHOWN: i64 = 20;
 const MAX_JOBS_SHOWN: i64 = 100;
@@ -50,8 +51,13 @@ pub fn routes() -> Router<App> {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewJob {
+    /// Run the suite (the default), or only list its tests.
+    pub kind: E2eJobKind,
     #[serde(rename = "ref")]
     pub git_ref: Option<String>,
+    /// The branch `ref` was taken from, when `ref` is the commit it pointed at: shown with
+    /// the job, and given to the run its report makes.
+    pub branch: Option<String>,
     /// Test files or a `--grep` pattern, as typed.
     pub filter: Option<String>,
     pub video: Option<String>,
@@ -62,8 +68,9 @@ pub struct NewJob {
     pub on_runner: Option<String>,
 }
 
-const JOB_COLUMNS: &str = "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
-    j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name";
+const JOB_COLUMNS: &str =
+    "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
+    j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch";
 
 fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     let state: String = row.get(2)?;
@@ -71,9 +78,11 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     Ok(E2eJob {
         id: row.get(0)?,
         project_key: row.get(1)?,
+        kind: E2eJobKind::parse(&row.get::<_, String>(20)?).unwrap_or_default(),
         state: E2eJobState::parse(&state).unwrap_or(E2eJobState::Failed),
         repo: row.get(3)?,
         git_ref: row.get(4)?,
+        branch: row.get(21)?,
         commit: row.get(5)?,
         filter: row.get(6)?,
         video: row.get(7)?,
@@ -104,7 +113,7 @@ fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
         connection,
         &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(20)?, runner_user_id: row.get(21)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(22)?, runner_user_id: row.get(23)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -141,7 +150,12 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         Some(git_ref) => settings::checked_ref(&git_ref)?,
         None => settings.git_ref,
     };
-    let filter = tidy(new.filter.as_deref(), 500);
+    let branch = tidy(new.branch.as_deref(), 200).map(|branch| settings::checked_ref(&branch)).transpose()?;
+    // A list job lists every test: what is picked from that list is the filter of the run after it.
+    let filter = match new.kind {
+        E2eJobKind::Run => tidy(new.filter.as_deref(), 500),
+        E2eJobKind::List => None,
+    };
 
     if filter.as_deref().is_some_and(|filter| filter.chars().any(char::is_control)) {
         return Err(ApiError::bad_request("The filter must be one line: test files, or a --grep pattern"));
@@ -154,9 +168,23 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     let on_runner_name = on_runner.as_deref().map(|runner_id| runners::pinnable(tx, user, &access, runner_id)).transpose()?;
 
     tx.execute(
-        "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        rusqlite::params![access.id, repo, git_ref, filter, video.as_str(), trace.as_str(), user.id, new.task_id, on_runner, on_runner_name, &tx.now],
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        rusqlite::params![
+            access.id,
+            repo,
+            git_ref,
+            filter,
+            video.as_str(),
+            trace.as_str(),
+            user.id,
+            new.task_id,
+            on_runner,
+            on_runner_name,
+            &tx.now,
+            new.kind.as_str(),
+            branch
+        ],
     )?;
     let id = tx.last_insert_rowid();
     announce(tx, access.id, id, E2eJobState::Queued)?;
@@ -346,6 +374,10 @@ struct Claim {
     /// The team's runner (`docs/runners.md`): it works on anyone's job with that person's keys.
     #[serde(default)]
     shared: bool,
+    /// The kinds of job it can do ("run", "list"). A runner that leaves this out only runs
+    /// the suite, and is never handed a list job, which it would take for a run of everything.
+    #[serde(default)]
+    kinds: Option<Vec<String>>,
 }
 
 /// What a runner is handed with a job: how to run the suite, secret values included. The
@@ -382,17 +414,19 @@ struct Claimed {
 /// when it names any): one sent to it by name before an older one anybody may take, and
 /// never one sent to another runner.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
-    let queued: Vec<(Id, Id, String)> = query_all(
+    let queued: Vec<(Id, Id, String, String)> = query_all(
         tx,
-        "SELECT j.id, j.project_id, p.key FROM e2e_job j JOIN project p ON p.id = j.project_id
+        "SELECT j.id, j.project_id, p.key, j.kind FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
 
     Ok(queued
         .into_iter()
+        .filter(|(_, _, _, kind)| runner.kinds.iter().any(|can| can == kind))
+        .map(|(id, project_id, key, _)| (id, project_id, key))
         .filter(|(_, _, key)| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(key))))
         .find(|(_, project_id, _)| project_access_by_id(tx, user, *project_id).is_ok_and(|access| access.can_edit()))
         .map(|(id, project_id, _)| (id, project_id)))
@@ -409,6 +443,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             pinned_only: claim.pinned_only,
             shared: claim.shared,
             version: tidy(claim.version.as_deref(), 100).unwrap_or_default(),
+            kinds: runners::kinds_or_run(claim.kinds.clone()),
         };
 
         app.write(user.actor(), |tx| {
@@ -511,11 +546,10 @@ fn since(earlier: &str) -> Option<chrono::Duration> {
 /// Tells open pages about log lines they have not heard of, unless they were told a moment ago.
 /// True when there is nothing left untold.
 fn announce_log(tx: &Tx, job_id: Id) -> ApiResult<bool> {
-    let (project_id, seq, told_seq, told_at): (Id, i64, i64, Option<String>) = tx.query_row(
-        "SELECT project_id, log_seq, log_announced_seq, log_announced_at FROM e2e_job WHERE id = ?1",
-        [job_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    )?;
+    let (project_id, seq, told_seq, told_at): (Id, i64, i64, Option<String>) =
+        tx.query_row("SELECT project_id, log_seq, log_announced_seq, log_announced_at FROM e2e_job WHERE id = ?1", [job_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
 
     if seq <= told_seq {
         return Ok(true);
@@ -621,11 +655,21 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
 
             let error = body.as_ref().and_then(|body| tidy(body.error.as_deref(), 4000));
 
-            match (held.job.cancel_requested, error, held.job.run_id) {
+            // A run job delivers a report, a list job the tests it found.
+            let delivered = match held.job.kind {
+                E2eJobKind::Run => held.job.run_id.is_some(),
+                E2eJobKind::List => crate::catalog::of_job(tx, id)?,
+            };
+            let missing = match held.job.kind {
+                E2eJobKind::Run => NO_REPORT,
+                E2eJobKind::List => NO_LIST,
+            };
+
+            match (held.job.cancel_requested, error, delivered) {
                 (true, _, _) => end(tx, &held, E2eJobState::Cancelled, None)?,
                 (false, Some(error), _) => end(tx, &held, E2eJobState::Failed, Some(&error))?,
-                (false, None, Some(_)) => end(tx, &held, E2eJobState::Succeeded, None)?,
-                (false, None, None) => end(tx, &held, E2eJobState::Failed, Some(NO_REPORT))?,
+                (false, None, true) => end(tx, &held, E2eJobState::Succeeded, None)?,
+                (false, None, false) => end(tx, &held, E2eJobState::Failed, Some(missing))?,
             }
 
             job_by_id(tx, id)
@@ -633,6 +677,37 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
     })
     .await
     .map(Json)
+}
+
+/// A job of this project, when it is one.
+pub fn project_job(connection: &Connection, project_id: Id, id: Id) -> ApiResult<Option<E2eJob>> {
+    match held(connection, id) {
+        Ok(held) => Ok(Some(held.job).filter(|_| held.project_id == project_id)),
+        Err(error) if error.status == axum::http::StatusCode::NOT_FOUND => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The list job whose runner is sending the tests it found.
+pub struct ListingJob {
+    pub project_id: Id,
+    pub git_ref: String,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
+}
+
+/// Checks that `user` is the runner of list job `job_id`, which is still open.
+pub fn listing_job(tx: &Tx, user: &AuthUser, job_id: Id) -> ApiResult<ListingJob> {
+    let held = for_its_runner(tx, user, job_id)?;
+    still_open(&held)?;
+
+    if held.job.kind != E2eJobKind::List {
+        return Err(ApiError::bad_request("That job runs the suite: its runner sends a report, not a list of tests"));
+    }
+
+    heard(tx, job_id)?;
+
+    Ok(ListingJob { project_id: held.project_id, git_ref: held.job.git_ref, branch: held.job.branch, commit: held.job.commit })
 }
 
 /// Checks that `user` is the runner of job `job_id` and may tie a run of this project to it.
@@ -654,7 +729,7 @@ pub fn tie_run(tx: &Tx, job_id: Id, run_id: Id) -> ApiResult<()> {
     tx.execute("UPDATE e2e_job SET run_id = ?1, heard_at = ?2 WHERE id = ?3", (run_id, &tx.now, job_id))?;
     tx.execute(
         "UPDATE e2e_run SET commit_sha = coalesce(commit_sha, ?1), branch = coalesce(branch, ?2) WHERE id = ?3",
-        (&held.job.commit, &held.job.git_ref, run_id),
+        (&held.job.commit, held.job.branch.as_ref().unwrap_or(&held.job.git_ref), run_id),
     )?;
 
     announce(tx, held.project_id, job_id, held.job.state)

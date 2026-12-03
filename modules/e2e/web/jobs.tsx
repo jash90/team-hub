@@ -1,26 +1,20 @@
-import { useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import { api, query } from '@/api.ts';
 import type { E2eJob } from '@/bindings/E2eJob.ts';
 import type { E2eJobDetail } from '@/bindings/E2eJobDetail.ts';
 import type { E2eJobState } from '@/bindings/E2eJobState.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
-import type { E2eTest } from '@/bindings/E2eTest.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Avatar, Button, Dialog, Empty, ErrorNote, Field, Spinner, Tag, attempt, useBusy } from '@/components/ui.tsx';
-import { hereRunner } from '@/desktop.ts';
+import { Avatar, Button, Empty, ErrorNote, Spinner, Tag, attempt } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { BackIcon } from './icons.tsx';
-import { flowsOf, isSetup } from './flows.ts';
-import { splitTitle } from './grouping.ts';
-import { TestPicker } from './picker.tsx';
-import { FILTER_MAX, filterOf } from './selection.ts';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
 
 /** As many lines as the server keeps of a job's log. */
@@ -43,6 +37,13 @@ const STEPS: [string, string][] = [
   ['running', 'Running the suite'],
   ['uploading', 'Sending the report and recordings'],
 ];
+/** The steps of a job that only lists a branch's tests. */
+const LIST_STEPS: [string, string][] = [
+  ['cloning', 'Cloning the repository'],
+  ['installing', 'Installing dependencies'],
+  ['listing', 'Listing the tests'],
+  ['uploading', 'Sending the tests found'],
+];
 export const VIDEO_MODES: [string, string][] = [
   ['on', 'Record every attempt'],
   ['retain-on-failure', 'Record, keep the attempts that did not pass'],
@@ -50,18 +51,20 @@ export const VIDEO_MODES: [string, string][] = [
   ['off', 'No recording'],
 ];
 
-function isActive(job: E2eJob): boolean {
+export function isActive(job: E2eJob): boolean {
   return job.state === 'queued' || job.state === 'claimed' || job.state === 'running';
 }
 
 function stepText(step: string): string {
-  const known = STEPS.find(([word]) => word === step);
+  const known = [...STEPS, ...LIST_STEPS].find(([word]) => word === step);
 
   return known ? t(known[1]) : step;
 }
 
 export function JobStateTag({ job }: { job: E2eJob }) {
-  return <Tag tone={STATE_TONE[job.state]}>{job.cancelRequested && isActive(job) ? t('Stopping…') : t(STATE_TEXT[job.state])}</Tag>;
+  const text = job.kind === 'list' && job.state === 'running' ? 'Listing the tests' : STATE_TEXT[job.state];
+
+  return <Tag tone={STATE_TONE[job.state]}>{job.cancelRequested && isActive(job) ? t('Stopping…') : t(text)}</Tag>;
 }
 
 export function useJobs(project: Project): Remote<E2eJob[]> {
@@ -73,7 +76,7 @@ export function useTestSettings(project: Project): Remote<E2eSettings> {
 }
 
 /** The runners that take test jobs for this project, connected or not. */
-function useTestRunners(project: Project): Remote<Runner[]> {
+export function useTestRunners(project: Project): Remote<Runner[]> {
   return useRemote(
     async () => {
       const all = await api.get<Runner[]>('/api/runners');
@@ -85,206 +88,12 @@ function useTestRunners(project: Project): Remote<Runner[]> {
   );
 }
 
-function canEdit(project: Project): boolean {
+export function canEdit(project: Project): boolean {
   return project.role !== null && project.role !== 'viewer';
 }
 
-async function cancel(job: E2eJob): Promise<void> {
+export async function cancel(job: E2eJob): Promise<void> {
   await attempt(() => api.post(`${BASE}/jobs/${job.id}/cancel`), job.state === 'queued' ? t('Job cancelled') : t('The runner is told to stop'));
-}
-
-// ---------- starting a job ----------
-
-function RunnerLine({ runner, owner }: { runner: Runner; owner: string | undefined }) {
-  const work = runner.work.find((entry) => entry.module === 'e2e');
-
-  return (
-    <span className="e2e-runner">
-      <span className="e2e-runner-name">
-        <span className={runner.online ? 'e2e-dot e2e-dot-on' : 'e2e-dot'} title={runner.online ? t('online') : t('offline')} />
-        <strong>{runner.name}</strong>
-        <span className="e2e-runner-kind">{runner.shared ? t('shared service') : runner.id === hereRunner() ? t('this computer') : runner.interactive ? t('computer') : t('service')}</span>
-      </span>
-      <span className="muted">
-        {[owner, work?.pinnedOnly ? t('only what is sent to it') : '', runner.online ? '' : t('last seen {when}', { when: timeAgo(runner.lastSeenAt) })].filter(Boolean).join(' · ')}
-      </span>
-    </span>
-  );
-}
-
-/** What the job will run, as the picker or the typed filter says, or why it cannot start. */
-function FilterLine({ typed, picked }: { typed: boolean; picked: ReturnType<typeof filterOf> }) {
-  if (picked.error === 'too-long') {
-    return (
-      <p className="e2e-hold">
-        <Icon name="alert" size={14} />
-        {t('Too many single tests: the filter would be longer than {max} characters. Tick whole files or modules instead.', { max: FILTER_MAX })}
-      </p>
-    );
-  }
-
-  if (picked.error === 'no-lines') {
-    return (
-      <p className="e2e-hold">
-        <Icon name="alert" size={14} />
-        {t('The ticked tests have no known line. Tick their whole file instead.')}
-      </p>
-    );
-  }
-
-  return (
-    <p className="muted e2e-pick-filter">
-      {picked.filter === null ? (
-        t('The whole suite runs.')
-      ) : (
-        <>
-          {typed ? t('Typed filter:') : t('Filter:')} <code className="mono">{picked.filter}</code>
-        </>
-      )}
-    </p>
-  );
-}
-
-function RunDialog({ project, settings, tests: known, onClose }: { project: Project; settings: E2eSettings; tests: E2eTest[]; onClose: () => void }) {
-  // Setups are not ticked: the runner runs the ones the ticked tests need.
-  const tests = useMemo(() => flowsOf(known).map((flow) => flow.test), [known]);
-  const setups = known.filter((test) => isSetup(test.file) && !tests.includes(test));
-  const { user, userById } = useSession();
-  const runners = useTestRunners(project);
-  const [ref, setRef] = useState('');
-  const [filter, setFilter] = useState('');
-  const [chosenTests, setChosenTests] = useState<ReadonlySet<number>>(new Set());
-  // Open from the start only when there is nothing to tick; afterwards it is the reader's to fold.
-  const [advancedOpen] = useState(tests.length === 0);
-  const typed = filter.trim() !== '';
-  // A typed filter wins over the ticked tests; the server still checks it as it always has.
-  const picked: ReturnType<typeof filterOf> = typed ? { filter: filter.trim(), error: null } : filterOf(tests, chosenTests);
-  const [video, setVideo] = useState<string>(settings.video);
-  // A runner's id when the job is sent to that one; null leaves it to the queue. Inside the
-  // desktop app the computer it runs on comes first, when it tests this project.
-  const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
-  const [busy, run] = useBusy();
-  const fits = runners.data ?? [];
-  // Who can be named: one's own (connected or not: the job waits), and services that are there.
-  const nameable = fits.filter((runner) => runner.userId === user.id || (!runner.interactive && runner.online));
-  const chosen = nameable.find((runner) => runner.id === onRunner) ?? null;
-  const takesQueue = fits.some((runner) => runner.online && runner.work.some((work) => work.module === 'e2e' && !work.pinnedOnly));
-
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-
-    if (picked.error) {
-      return;
-    }
-
-    void run(async () => {
-      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, { ref: ref.trim() || null, filter: picked.filter, video, onRunner: chosen?.id ?? null });
-      onClose();
-      navigate(jobPath(project.key, job.id));
-    });
-  }
-
-  return (
-    <Dialog
-      title={t('Run tests')}
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" type="submit" form="e2e-run-form" disabled={busy || picked.error !== null}>
-            {t('Run tests')}
-          </Button>
-        </>
-      }
-    >
-      <form id="e2e-run-form" className="form" onSubmit={submit}>
-        <p className="muted">{t('A runner checks {repo} out, runs its e2e suite and sends back the report with its recordings.', { repo: settings.repo ?? '' })}</p>
-        <Field label={t('Branch, tag or commit')}>
-          <input className="input input-mono" value={ref} placeholder={settings.ref} onChange={(event) => setRef(event.target.value)} />
-        </Field>
-        <div className="e2e-pick-field">
-          <strong>{t('Only these tests (optional)')}</strong>
-          <span className="muted">{t('Tick modules, files or single tests. Tick none to run the whole suite.')}</span>
-          <TestPicker tests={tests} picked={chosenTests} onChange={setChosenTests} disabled={typed} />
-          {setups.length > 0 && (
-            <p className="muted e2e-pick-filter">{t('{setups} runs by itself before the tests that need it.', { setups: setups.map((setup) => splitTitle(setup.title).own).join(', ') })}</p>
-          )}
-          {typed && tests.length > 0 && <p className="muted e2e-pick-filter">{t('The typed filter is used instead of the ticked tests.')}</p>}
-          <details className="e2e-pick-advanced" open={advancedOpen}>
-            <summary>{t('Type a filter (advanced)')}</summary>
-            <Field label={t('Filter')} hint={t('Test files, folders, file:line, or a --grep pattern. Leave empty to run the whole suite.')}>
-              <input className="input input-mono" value={filter} placeholder="tests/checkout.e2e.ts" onChange={(event) => setFilter(event.target.value)} />
-            </Field>
-          </details>
-          <FilterLine typed={typed} picked={picked} />
-        </div>
-        <Field label={t('Video')}>
-          <select className="input" value={video} onChange={(event) => setVideo(event.target.value)}>
-            {VIDEO_MODES.map(([mode, label]) => (
-              <option key={mode} value={mode}>
-                {t(label)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <div className="e2e-where-pick" role="radiogroup" aria-label={t('Where it is carried out')}>
-          <strong>{t('Where it is carried out')}</strong>
-          {!runners.data && !runners.error && <Spinner />}
-          <label className="e2e-where">
-            <input type="radio" name="e2e-where" checked={!chosen} onChange={() => setOnRunner(null)} />
-            <span>
-              <strong>{t('Any runner that fits')}</strong>
-              <span className="muted">{t('The first connected runner that tests this project takes the job.')}</span>
-            </span>
-          </label>
-          {nameable.map((runner) => (
-            <label key={runner.id} className="e2e-where">
-              <input type="radio" name="e2e-where" checked={chosen?.id === runner.id} onChange={() => setOnRunner(runner.id)} />
-              <RunnerLine runner={runner} owner={userById(runner.userId)?.name} />
-            </label>
-          ))}
-        </div>
-        {!chosen && runners.data && !takesQueue && (
-          <p className="e2e-hold">
-            <Icon name="alert" size={14} />
-            {t('No runner that takes jobs from the queue is connected right now. The job waits until one connects.')}
-          </p>
-        )}
-        {chosen?.shared && <p className="muted e2e-where-note">{t('A shared runner checks the repository out with your own GitHub token; store it under Settings → My keys.')}</p>}
-        {chosen && !chosen.online && (
-          <p className="e2e-hold">
-            <Icon name="alert" size={14} />
-            {t('{name} is not connected right now. The job waits for it.', { name: chosen.name })}
-          </p>
-        )}
-      </form>
-    </Dialog>
-  );
-}
-
-/** The button that starts a job, with why it cannot when the project names no repository. */
-export function RunTestsButton({ project, settings, tests }: { project: Project; settings: E2eSettings | undefined; tests: E2eTest[] }) {
-  const [open, setOpen] = useState(false);
-
-  if (!canEdit(project) || !settings) {
-    return null;
-  }
-
-  const missing = settings.repo === null;
-
-  return (
-    <span className="e2e-run-tests">
-      {missing && (
-        <span className="muted e2e-run-tests-why">
-          {t('No repository is set for this project’s tests.')} {project.role === 'admin' ? <Link href={`/p/${project.key}/settings/e2e`}>{t('Set it up')}</Link> : t('A project administrator sets it in the project’s settings.')}
-        </span>
-      )}
-      <Button variant="primary" icon="play" disabled={missing} title={missing ? t('No repository is set for this project’s tests.') : undefined} onClick={() => setOpen(true)}>
-        {t('Run tests')}
-      </Button>
-      {open && <RunDialog project={project} settings={settings} tests={tests} onClose={() => setOpen(false)} />}
-    </span>
-  );
 }
 
 // ---------- the project's jobs ----------
@@ -316,7 +125,8 @@ function JobRow({ job, project, runners }: { job: E2eJob; project: Project; runn
         <JobStateTag job={job} />
         <span className="e2e-job-what">
           <strong>#{job.id}</strong>
-          <Origin branch={job.ref} commit={job.commit} />
+          {job.kind === 'list' && <Tag tone="neutral">{t('test list')}</Tag>}
+          <Origin branch={job.branch ?? job.ref} commit={job.commit} />
           {job.filter && (
             <span className="mono e2e-job-filter" title={job.filter}>
               {job.filter}
@@ -356,11 +166,13 @@ function JobRow({ job, project, runners }: { job: E2eJob; project: Project; runn
 export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] }) {
   const [all, setAll] = useState(false);
   const runners = useTestRunners(project);
-  const active = jobs.filter(isActive).length;
+  // A list that was found is in the dialog it was asked for; one that failed says why here.
+  const listed = jobs.filter((job) => job.kind === 'run' || job.state !== 'succeeded');
+  const active = listed.filter(isActive).length;
   // Whatever is under way is always shown; of what has ended, the newest few.
-  const shown = all ? jobs : jobs.filter((job, index) => isActive(job) || index < JOBS_SHOWN);
+  const shown = all ? listed : listed.filter((job, index) => isActive(job) || index < JOBS_SHOWN);
 
-  if (jobs.length === 0) {
+  if (listed.length === 0) {
     return null;
   }
 
@@ -370,9 +182,9 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
         <h2>{t('Test jobs')}</h2>
         {active > 0 && <span className="tab-count">{t('{count} under way', { count: active })}</span>}
         <span className="filter-spacer" />
-        {jobs.length > shown.length || all ? (
+        {listed.length > shown.length || all ? (
           <button type="button" className="link-button" onClick={() => setAll(!all)}>
-            {all ? t('Show fewer') : t('Show all {count}', { count: jobs.length })}
+            {all ? t('Show fewer') : t('Show all {count}', { count: listed.length })}
           </button>
         ) : null}
       </header>
@@ -386,8 +198,9 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
 // ---------- one job, live ----------
 
 /** The steps a runner goes through, with the one it is at. */
-function Steps({ job }: { job: E2eJob }) {
-  const at = STEPS.findIndex(([word]) => word === job.step);
+export function Steps({ job }: { job: E2eJob }) {
+  const steps = job.kind === 'list' ? LIST_STEPS : STEPS;
+  const at = steps.findIndex(([word]) => word === job.step);
 
   if (!isActive(job) || job.state === 'queued') {
     return null;
@@ -399,7 +212,7 @@ function Steps({ job }: { job: E2eJob }) {
 
   return (
     <ol className="e2e-steps-line" aria-label={t('What the runner is doing')}>
-      {STEPS.map(([word, label], index) => (
+      {steps.map(([word, label], index) => (
         <li key={word} className={index < at ? 'e2e-step-done' : index === at ? 'e2e-step-now' : ''} aria-current={index === at ? 'step' : undefined}>
           {index < at ? <Icon name="check" size={12} /> : <span className="e2e-step-number">{index + 1}</span>}
           {t(label)}
@@ -466,7 +279,7 @@ function Log({ detail, live }: { detail: E2eJobDetail; live: boolean }) {
   );
 }
 
-function useJob(id: number): Remote<E2eJobDetail> {
+export function useJob(id: number): Remote<E2eJobDetail> {
   // What has been read so far. Each announcement fetches only the lines after it.
   const held = useRef<E2eJobDetail | null>(null);
 
@@ -531,7 +344,7 @@ export function JobView({ id }: { id: number }) {
         <div className="e2e-head-title">
           {back}
           <h1>
-            {t('Test job #{id}', { id: job.id })} <JobStateTag job={job} />
+            {job.kind === 'list' ? t('Test list #{id}', { id: job.id }) : t('Test job #{id}', { id: job.id })} <JobStateTag job={job} />
           </h1>
         </div>
         <div className="view-head-side">
@@ -560,16 +373,18 @@ export function JobView({ id }: { id: number }) {
       <section className="panel e2e-job-facts">
         <dl>
           <Fact label={t('Repository')}>
-            <span className="mono">{job.repo}</span> <Origin branch={job.ref} commit={job.commit} />
+            <span className="mono">{job.repo}</span> <Origin branch={job.branch ?? job.ref} commit={job.commit} />
           </Fact>
           {job.filter && (
             <Fact label={t('Only these tests')}>
               <span className="mono">{job.filter}</span>
             </Fact>
           )}
-          <Fact label={t('Recording')}>
-            {t('video: {video}', { video: job.video })} · {t('trace: {trace}', { trace: job.trace })}
-          </Fact>
+          {job.kind === 'run' && (
+            <Fact label={t('Recording')}>
+              {t('video: {video}', { video: job.video })} · {t('trace: {trace}', { trace: job.trace })}
+            </Fact>
+          )}
           <Fact label={t('Asked for by')}>
             <span className="e2e-job-who">
               <Avatar user={who} size={18} />

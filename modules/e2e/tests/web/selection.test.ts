@@ -70,3 +70,20 @@ test('more single tests than the server keeps are refused, not cut', () => {
   assert.equal(picked.error, 'too-long');
   assert.ok((picked.filter ?? '').length > FILTER_MAX);
 });
+
+// Tests listed on a branch have no number: their file and title are their id.
+const listed = [
+  { id: 'tests/cart/add.e2e.ts\u0000Cart > adds', file: 'tests/cart/add.e2e.ts', line: 8 },
+  { id: 'tests/cart/add.e2e.ts\u0000Cart > removes', file: 'tests/cart/add.e2e.ts', line: 20 },
+  { id: 'tests/cart/pay.e2e.ts\u0000Pay > by card', file: 'tests/cart/pay.e2e.ts', line: 4 },
+  { id: 'tests/new.e2e.ts\u0000only on this branch', file: 'tests/new.e2e.ts', line: null },
+];
+
+test('tests listed on a branch are picked by file and title', () => {
+  assert.deepEqual(filterOf(listed, new Set(['tests/cart/add.e2e.ts\u0000Cart > removes'])), { filter: 'tests/cart/add.e2e.ts:20', error: null });
+  assert.deepEqual(filterOf(listed, new Set(listed.slice(0, 3).map((test) => test.id))), { filter: 'tests/cart', error: null });
+});
+
+test('a listed test without a line runs with its whole file', () => {
+  assert.deepEqual(filterOf(listed, new Set(['tests/new.e2e.ts\u0000only on this branch'])), { filter: 'tests/new.e2e.ts', error: null });
+});

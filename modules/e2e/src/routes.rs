@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::ingest::{delete_run, delete_test, project_keys, set_manual_link, store_run, RunMeta};
 use crate::model::{count_tests, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues};
 use crate::types::{E2eDashboard, E2eDashboardIssue, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
-use crate::{artifacts, jobs, report, session, settings};
+use crate::{artifacts, branches, catalog, jobs, report, session, settings};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -35,6 +35,8 @@ pub fn routes() -> Router<App> {
         .route("/tests/{id}/issues/{issue_key}", put(link_issue).delete(unlink_issue))
         .merge(settings::routes())
         .merge(jobs::routes())
+        .merge(catalog::routes())
+        .merge(branches::routes())
         .merge(artifacts::routes())
 }
 

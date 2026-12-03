@@ -425,7 +425,11 @@ fn attempt_views<'a>(result: &'a DocResult, groups: &HashMap<&str, &'a DocGroup>
                 duration_ms: whole(member.and_then(|member| member.duration_ms)),
                 cut: attempt.cut_retry.unwrap_or(false),
                 error: member.and_then(|member| member.error.as_ref()).or(attempt.error.as_ref()),
-                secondary_errors: member.into_iter().flat_map(|member| member.secondary_errors.iter()).chain(attempt.secondary_errors.iter()).collect(),
+                secondary_errors: member
+                    .into_iter()
+                    .flat_map(|member| member.secondary_errors.iter())
+                    .chain(attempt.secondary_errors.iter())
+                    .collect(),
                 steps: member.map(|member| member.steps.as_slice()).unwrap_or(&[]),
                 app_log: member.map(|member| member.app_log.as_slice()).unwrap_or(&[]),
                 failure: member.and_then(|member| member.failure.as_ref()),

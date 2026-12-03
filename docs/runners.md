@@ -125,6 +125,8 @@ computer comes first and is called "this computer".
   only stores what comes back (events, the report, videos, screenshots).
 - The app can also hand either to another runner: the same `onRunner`, picked from the
   list. It then follows the run or job like the web does.
-- **Runners** and **Tests** in the app's bar open the web's own pages in the app's window,
-  with this computer marked and offered first.
+- The app's bar has Tracker, Threads and Repositories. **Runners** and **Tests** are the
+  web's own pages inside the Tracker tab, with this computer marked and offered first; *Run
+  tests* there asks for a branch, has its tests listed by a runner, then runs the ones ticked
+  (`docs/e2e-jobs.md` → "Listing a branch's tests").
 - The work queue shows runs wherever they are carried out, each with its runner's name.

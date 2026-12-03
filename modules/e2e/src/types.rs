@@ -476,10 +476,13 @@ impl E2eJobState {
 pub struct E2eJob {
     pub id: Id,
     pub project_key: String,
+    pub kind: E2eJobKind,
     pub state: E2eJobState,
     pub repo: String,
     #[serde(rename = "ref")]
     pub git_ref: String,
+    /// The branch the job was asked for, when `ref` is the commit that branch pointed at.
+    pub branch: Option<String>,
     /// The commit the runner checked out, once it has said.
     pub commit: Option<String>,
     /// Test files or a `--grep` pattern, as typed.
@@ -496,11 +499,107 @@ pub struct E2eJob {
     pub run_id: Option<Id>,
     pub error: Option<String>,
     pub cancel_requested: bool,
-    /// What the runner is doing: "cloning", "installing", "running", "uploading".
+    /// What the runner is doing: "cloning", "installing", "running" or "listing", "uploading".
     pub step: Option<String>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+}
+
+/// What a job does: run the suite, or only list its tests (`docs/e2e-jobs.md`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum E2eJobKind {
+    #[default]
+    Run,
+    List,
+}
+
+impl E2eJobKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::List => "list",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "run" => Some(Self::Run),
+            "list" => Some(Self::List),
+            _ => None,
+        }
+    }
+}
+
+// ---------- branches and the tests found on them ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eBranch {
+    pub name: String,
+    /// The commit the branch points at.
+    pub sha: String,
+}
+
+/// The branches of the project's repository, as GitHub lists them.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eBranches {
+    /// False when they cannot be listed (no repository, no GitHub token): the ref is typed.
+    pub available: bool,
+    pub reason: Option<String>,
+    pub default_branch: Option<String>,
+    /// The default branch first, then the others by name.
+    pub branches: Vec<E2eBranch>,
+    /// More branches than are listed exist.
+    pub truncated: bool,
+}
+
+/// One test `e2e list` found, whatever targets and agents it runs on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eCatalogTest {
+    pub file: String,
+    /// The describe blocks and the test's own title, joined as reports join them.
+    pub title: String,
+    pub line: Option<i64>,
+    pub tags: Vec<String>,
+    /// A setup that produces a session for other tests.
+    pub setup: bool,
+    pub targets: Vec<String>,
+    /// Why the test is skipped on every target, when it is.
+    pub skipped: Option<String>,
+    /// How it ended the last time a report named it, on any branch.
+    #[serde(default)]
+    pub status: Option<E2eStatus>,
+}
+
+/// The tests found in one commit of the suite.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eCatalog {
+    pub git_ref: String,
+    pub commit: String,
+    pub listed_at: String,
+    pub tests: Vec<E2eCatalogTest>,
+}
+
+/// The answer to asking for a commit's tests: the catalog when it is known, otherwise the job
+/// that is finding them.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eCatalogState {
+    pub catalog: Option<E2eCatalog>,
+    pub job: Option<E2eJob>,
+    /// A connected runner can list tests for this project.
+    pub runner_ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

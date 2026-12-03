@@ -304,7 +304,8 @@ pub fn count_tests(tests: &[E2eTest]) -> E2eCounts {
     }
 }
 
-const RESULT_COLUMNS: &str = "e.id, e.test_id, t.title, t.file, coalesce(e.line, t.line), e.variant, e.status, e.duration_ms, e.attempts, e.message, e.error_code,
+const RESULT_COLUMNS: &str =
+    "e.id, e.test_id, t.title, t.file, coalesce(e.line, t.line), e.variant, e.status, e.duration_ms, e.attempts, e.message, e.error_code,
     e.agent_steps, e.model_calls, e.model_tokens, e.cost_usd, e.videos, e.screenshots, e.session IS NOT NULL";
 
 fn map_result(row: &Row) -> rusqlite::Result<E2eRunResult> {
@@ -356,8 +357,12 @@ pub fn run_results(connection: &Connection, viewer: &AuthUser, run_id: Id) -> Ap
 
 /// One result of a run, with the issues its test verifies.
 pub fn run_result(connection: &Connection, viewer: &AuthUser, result_id: Id) -> ApiResult<Option<E2eRunResult>> {
-    let found =
-        query_one(connection, &format!("SELECT {RESULT_COLUMNS} FROM e2e_result e JOIN e2e_test t ON t.id = e.test_id WHERE e.id = ?1"), [result_id], map_result)?;
+    let found = query_one(
+        connection,
+        &format!("SELECT {RESULT_COLUMNS} FROM e2e_result e JOIN e2e_test t ON t.id = e.test_id WHERE e.id = ?1"),
+        [result_id],
+        map_result,
+    )?;
     let Some(mut result) = found else { return Ok(None) };
 
     result.issues = test_issues(connection, viewer, "?", vec![Value::Integer(result.test_id)])?.remove(&result.test_id).unwrap_or_default();

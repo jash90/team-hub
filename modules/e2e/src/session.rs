@@ -302,10 +302,11 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
     let result = run_result(connection, user, result_id)?.ok_or_else(|| ApiError::not_found("Result"))?;
     let mut session: Session = stored.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
 
-    let uploaded: HashMap<String, (Id, i64)> =
-        query_all(connection, "SELECT path, id, size FROM e2e_artifact WHERE run_id = ?1", [run_id], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
-            .into_iter()
-            .collect();
+    let uploaded: HashMap<String, (Id, i64)> = query_all(connection, "SELECT path, id, size FROM e2e_artifact WHERE run_id = ?1", [run_id], |row| {
+        Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+    })?
+    .into_iter()
+    .collect();
 
     for artifact in session.attempts.iter_mut().flat_map(|attempt| attempt.artifacts.iter_mut()) {
         if let Some((id, size)) = artifact.path.as_ref().and_then(|path| uploaded.get(path)) {
@@ -314,15 +315,16 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
         }
     }
 
-    let trace_artifact_id = session
-        .report_id
-        .as_deref()
-        .and_then(|report_id| uploaded.iter().find(|(path, _)| is_trace_of(path, report_id)))
-        .map(|(_, (id, _))| *id);
+    let trace_artifact_id =
+        session.report_id.as_deref().and_then(|report_id| uploaded.iter().find(|(path, _)| is_trace_of(path, report_id))).map(|(_, (id, _))| *id);
     let job: Option<(Id, String)> =
-        query_one(connection, "SELECT id, state FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        query_one(connection, "SELECT id, state FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     let bug_type_id =
-        query_one(connection, "SELECT id FROM issue_type WHERE project_id = ?1 AND name = 'Bug' AND level = 'standard'", [project_id], |row| row.get(0))?;
+        query_one(connection, "SELECT id FROM issue_type WHERE project_id = ?1 AND name = 'Bug' AND level = 'standard'", [project_id], |row| {
+            row.get(0)
+        })?;
 
     Ok(E2eSession {
         run,
@@ -374,7 +376,8 @@ mod tests {
 
     #[test]
     fn stored_text_leaves_out_what_says_nothing() {
-        let session = Session { report_id: Some("abc".to_string()), attempts: vec![E2eSessionAttempt { status: "passed".to_string(), ..Default::default() }] };
+        let session =
+            Session { report_id: Some("abc".to_string()), attempts: vec![E2eSessionAttempt { status: "passed".to_string(), ..Default::default() }] };
         let stored = session.to_stored().unwrap();
 
         assert_eq!(stored, r#"{"attempts":[{"status":"passed"}],"reportId":"abc"}"#);

@@ -134,7 +134,7 @@ function Keys() {
   return (
     <SettingsCard
       title={t('My keys')}
-      lead={t('A shared runner belongs to the team and has no keys of its own: it works on your agent runs and test jobs with yours, so your runs are billed to you and reach only what you can reach. The keys are stored encrypted, are never shown again, and leave the server only to a shared runner that has taken your work. The desktop app does not need them.')}
+      lead={t('A shared runner belongs to the team and has no keys of its own: it works on your agent runs and test jobs with yours, so your runs are billed to you and reach only what you can reach. The keys are stored encrypted, are never shown again, and leave the server only to a shared runner that has taken your work, or to GitHub when your GitHub token lists a repository’s branches for you. The desktop app does not need them.')}
     >
       {keys.error && <p className="muted">{keys.error}</p>}
       {keys.data?.length === 0 && <p className="muted">{t('No module that is switched on uses personal keys.')}</p>}

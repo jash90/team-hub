@@ -9,8 +9,11 @@ import { moduleOf } from './grouping.ts';
 /** As many characters as the server keeps of a job's filter (`modules/e2e/src/jobs.rs`). */
 export const FILTER_MAX = 500;
 
-/** What a test needs to be picked: where it is declared. */
-export type Pickable = { id: number; file: string; line: number | null };
+/**
+ * What a test needs to be picked: an id that tells it apart, and where it is declared. A test
+ * a report knew has its number; a test listed on a branch has `file` and title as its id.
+ */
+export type Pickable<K = number> = { id: K; file: string; line: number | null };
 
 export type Picked =
   /** `filter` is null when nothing or everything is picked: the whole suite runs. */
@@ -26,7 +29,7 @@ export function quoteWord(word: string): string {
 }
 
 /** Whether a test can be picked on its own: `file:line` needs its line. */
-export function pickable(test: Pickable): boolean {
+export function pickable(test: { line: number | null }): boolean {
   return test.line !== null && test.line > 0;
 }
 
@@ -37,19 +40,19 @@ export function pickable(test: Pickable): boolean {
  * other picked test is `file:line`. A picked test without a line is left out; the picker does
  * not offer it on its own. Setup tests are not passed in: the runner runs those a test needs.
  */
-export function filterOf(tests: Pickable[], picked: ReadonlySet<number>): Picked {
+export function filterOf<K>(tests: Pickable<K>[], picked: ReadonlySet<K>): Picked {
   const chosen = tests.filter((test) => picked.has(test.id));
 
   if (chosen.length === 0 || chosen.length === tests.length) {
     return { filter: null, error: null };
   }
 
-  const all = (list: Pickable[]) => list.every((test) => picked.has(test.id));
-  const byModule = new Map<string, Map<string, Pickable[]>>();
+  const all = (list: Pickable<K>[]) => list.every((test) => picked.has(test.id));
+  const byModule = new Map<string, Map<string, Pickable<K>[]>>();
 
   for (const test of tests) {
     const key = moduleOf(test.file)?.dir ?? '';
-    const files = byModule.get(key) ?? new Map<string, Pickable[]>();
+    const files = byModule.get(key) ?? new Map<string, Pickable<K>[]>();
 
     files.set(test.file, [...(files.get(test.file) ?? []), test]);
     byModule.set(key, files);

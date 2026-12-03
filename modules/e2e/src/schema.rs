@@ -1,4 +1,5 @@
-pub const MIGRATIONS: &[&str] = &[r#"
+pub const MIGRATIONS: &[&str] = &[
+    r#"
 -- One run of a test suite, as a report posted by CI (or by hand) describes it.
 CREATE TABLE e2e_run (
     id INTEGER PRIMARY KEY,
@@ -84,9 +85,9 @@ CREATE TABLE e2e_unlinked (
     PRIMARY KEY (test_id, issue_id)
 );
 "#,
-// Test jobs: a project's test settings, the jobs runners carry out, what a job logs, the
-// files a run's report names, and what a result remembers of its session.
-r#"
+    // Test jobs: a project's test settings, the jobs runners carry out, what a job logs, the
+    // files a run's report names, and what a result remembers of its session.
+    r#"
 -- How a project's suite is run. No row: the defaults, and no repository.
 CREATE TABLE e2e_settings (
     project_id INTEGER PRIMARY KEY REFERENCES project (id) ON DELETE CASCADE,
@@ -169,8 +170,8 @@ ALTER TABLE e2e_result ADD COLUMN session TEXT;
 ALTER TABLE e2e_result ADD COLUMN videos INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE e2e_result ADD COLUMN screenshots INTEGER NOT NULL DEFAULT 0;
 "#,
-// Runners (`docs/runners.md`): who takes test jobs, and jobs sent to one of them by name.
-r#"
+    // Runners (`docs/runners.md`): who takes test jobs, and jobs sent to one of them by name.
+    r#"
 -- A runner that has asked for a test job, as it last described itself.
 CREATE TABLE e2e_runner (
     id TEXT PRIMARY KEY,
@@ -188,8 +189,31 @@ CREATE TABLE e2e_runner (
 ALTER TABLE e2e_job ADD COLUMN on_runner TEXT;
 ALTER TABLE e2e_job ADD COLUMN on_runner_name TEXT;
 "#,
-// A runner the whole team shares (`docs/runners.md` → "Shared runners and people's own keys").
-r#"
+    // A runner the whole team shares (`docs/runners.md` → "Shared runners and people's own keys").
+    r#"
 ALTER TABLE e2e_runner ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
+"#,
+    // Tests found on a branch before they are run (`docs/e2e-jobs.md` → "Listing a branch's tests").
+    r#"
+-- 'run' runs the suite; 'list' only lists its tests (`e2e list`), for the catalog below.
+ALTER TABLE e2e_job ADD COLUMN kind TEXT NOT NULL DEFAULT 'run';
+-- The branch a job was asked for, when its ref is the commit that branch pointed at.
+ALTER TABLE e2e_job ADD COLUMN branch TEXT;
+-- The kinds of job a runner said it can do, as a JSON list.
+ALTER TABLE e2e_runner ADD COLUMN kinds TEXT NOT NULL DEFAULT '["run"]';
+
+-- The tests `e2e list` found in one commit of the suite, as JSON (`catalog.rs`). Kept apart
+-- from `e2e_test`, which holds what reports said and belongs to no branch.
+CREATE TABLE e2e_catalog (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    commit_sha TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    git_ref TEXT NOT NULL,
+    job_id INTEGER REFERENCES e2e_job (id) ON DELETE SET NULL,
+    tests TEXT NOT NULL,
+    listed_at TEXT NOT NULL,
+    UNIQUE (project_id, commit_sha, directory)
+);
 "#,
 ];

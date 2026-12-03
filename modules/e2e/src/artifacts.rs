@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::header::{HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+use axum::http::header::{
+    HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
@@ -155,7 +157,9 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
     app.write(user.actor(), |tx| {
         let project_id = writable_run(tx, user, run_id)?;
         let before: Option<(Id, String)> =
-            query_one(tx, "SELECT id, stored FROM e2e_artifact WHERE run_id = ?1 AND path = ?2", (run_id, path), |row| Ok((row.get(0)?, row.get(1)?)))?;
+            query_one(tx, "SELECT id, stored FROM e2e_artifact WHERE run_id = ?1 AND path = ?2", (run_id, path), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
 
         if let Some((id, _)) = &before {
             tx.execute("DELETE FROM e2e_artifact WHERE id = ?1", [id])?;
@@ -182,7 +186,14 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
 
 /// Takes one file of a run: the raw request body, named by `?path=` as the report names it.
 /// The body is written to disk as it arrives, so a recording never sits in memory.
-async fn upload(State(app): State<App>, user: AuthUser, Path(run_id): Path<Id>, Query(named): Query<Named>, headers: HeaderMap, body: Body) -> ApiResult<Json<Uploaded>> {
+async fn upload(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(run_id): Path<Id>,
+    Query(named): Query<Named>,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Json<Uploaded>> {
     let path = checked_path(named.path.as_deref().unwrap_or(""))?;
     let declared = headers.get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok());
 
@@ -278,7 +289,8 @@ async fn serve(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, reque
     let mime: mime::Mime = media_type.parse().map_err(|_| ApiError::internal("the media type of an artifact does not parse"))?;
 
     // `ServeFile` answers `Range`, `If-Range` and `If-Modified-Since` and streams from disk.
-    let answer = ServeFile::new_with_mime(&stored.file, &mime).oneshot(request).await.map_err(|error| ApiError::internal(format!("artifact: {error}")))?;
+    let answer =
+        ServeFile::new_with_mime(&stored.file, &mime).oneshot(request).await.map_err(|error| ApiError::internal(format!("artifact: {error}")))?;
 
     if answer.status() == StatusCode::NOT_FOUND {
         return Err(ApiError::not_found("Artifact"));
@@ -289,7 +301,10 @@ async fn serve(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, reque
     let headers = answer.headers_mut();
 
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(media_type));
-    headers.insert(CONTENT_DISPOSITION, HeaderValue::from_str(&disposition).map_err(|_| ApiError::internal("the name of an artifact is not a header value"))?);
+    headers.insert(
+        CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition).map_err(|_| ApiError::internal("the name of an artifact is not a header value"))?,
+    );
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox; default-src 'none'"));
     // The bytes behind an id never change (a new upload of the path is a new artifact), but
@@ -323,8 +338,10 @@ pub fn sweep(app: &App) -> ApiResult<()> {
 
     for folder in folders.flatten() {
         let Some(run_id) = folder.file_name().to_str().and_then(|name| name.parse::<Id>().ok()) else { continue };
-        let known: Vec<String> = app.read(|connection| query_all(connection, "SELECT stored FROM e2e_artifact WHERE run_id = ?1", [run_id], |row| row.get(0)))?;
-        let run_exists = app.read(|connection| query_one(connection, "SELECT id FROM e2e_run WHERE id = ?1", [run_id], |row| row.get::<_, Id>(0)))?.is_some();
+        let known: Vec<String> =
+            app.read(|connection| query_all(connection, "SELECT stored FROM e2e_artifact WHERE run_id = ?1", [run_id], |row| row.get(0)))?;
+        let run_exists =
+            app.read(|connection| query_one(connection, "SELECT id FROM e2e_run WHERE id = ?1", [run_id], |row| row.get::<_, Id>(0)))?.is_some();
 
         if !run_exists {
             remove_run_files(app, run_id);
@@ -349,7 +366,10 @@ mod tests {
 
     #[test]
     fn a_path_is_relative_and_stays_inside() {
-        assert_eq!(checked_path("board-opens-1ee7d924694b8941/attempt-1/video/video.webm").unwrap(), "board-opens-1ee7d924694b8941/attempt-1/video/video.webm");
+        assert_eq!(
+            checked_path("board-opens-1ee7d924694b8941/attempt-1/video/video.webm").unwrap(),
+            "board-opens-1ee7d924694b8941/attempt-1/video/video.webm"
+        );
 
         for refused in ["", "/etc/passwd", "../secret.key", "a/../../b", "a/./b", "a//b", "a\\b", "C:/x", "a/b/", "a\nb"] {
             assert_eq!(checked_path(refused).unwrap_err().status, StatusCode::BAD_REQUEST, "{refused:?}");
