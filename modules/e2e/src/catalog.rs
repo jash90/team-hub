@@ -174,12 +174,15 @@ pub fn of_job(connection: &Connection, job_id: Id) -> ApiResult<bool> {
 }
 
 /// A list job of this project that has not ended, for this ref.
-fn open_list_job(connection: &Connection, project_id: Id, git_ref: &str) -> ApiResult<Option<Id>> {
+fn open_list_job(connection: &Connection, project_id: Id, git_ref: &str, on_runner: Option<&str>) -> ApiResult<Option<Id>> {
+    // A job sent to one runner is waited for only by who asked for that runner: anybody else
+    // could wait for a runner that never takes it.
     query_one(
         connection,
-        "SELECT id FROM e2e_job WHERE project_id = ?1 AND kind = 'list' AND git_ref = ?2 AND state IN ('queued', 'claimed', 'running')
+        "SELECT id FROM e2e_job WHERE project_id = ?1 AND kind = 'list' AND git_ref = ?2 AND on_runner IS ?3
+           AND state IN ('queued', 'claimed', 'running')
          ORDER BY id DESC LIMIT 1",
-        (project_id, git_ref),
+        (project_id, git_ref, on_runner),
         |row| row.get(0),
     )
 }
@@ -273,7 +276,7 @@ fn ask(tx: &Tx, user: &AuthUser, key: &str, ask: &Ask) -> ApiResult<E2eCatalogSt
         (None, None) => settings::load(tx, access.id)?.git_ref,
     };
 
-    let job = match open_list_job(tx, access.id, &git_ref)? {
+    let job = match open_list_job(tx, access.id, &git_ref, on_runner.as_deref())? {
         Some(id) => id,
         None => {
             let new = NewJob {

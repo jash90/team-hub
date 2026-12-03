@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 
 const REAL_REPORT: &str = include_str!("fixtures/report-real.trimmed.json");
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+/// What `npx e2e list --reporter json` printed for team-hub's own suite (e2e 0.26.1).
+const REAL_LISTING: &str = include_str!("fixtures/list-real.json");
 
 struct Hub {
     app: App,
@@ -92,6 +94,24 @@ async fn asking_twice_for_a_commit_waits_for_the_same_job() {
 }
 
 #[tokio::test]
+async fn a_list_job_sent_to_one_runner_is_not_the_one_the_queue_waits_for() {
+    let hub = hub().await;
+    // The runner says it is there, a service rather than somebody's computer, so a job can be
+    // sent to it by name.
+    let mut service = claim(Some(&["run", "list"]));
+    service["interactive"] = json!(false);
+    assert!(hub.runner.post("/jobs/claim", service).await.is_null());
+
+    let queued = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "main", "sha": SHA })).await["job"].clone();
+    let pinned = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "main", "sha": SHA, "onRunner": "runner-1" })).await["job"].clone();
+    let again = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "main", "sha": SHA, "onRunner": "runner-1" })).await["job"].clone();
+
+    assert_ne!(queued["id"], pinned["id"], "a runner picked after the list was asked for gets a job of its own");
+    assert_eq!(pinned["onRunner"], "runner-1");
+    assert_eq!(again["id"], pinned["id"]);
+}
+
+#[tokio::test]
 async fn the_tests_a_runner_lists_are_kept_for_the_commit_with_what_reports_said() {
     let hub = hub().await;
 
@@ -155,6 +175,26 @@ async fn a_list_job_that_sends_no_tests_fails_and_a_run_takes_the_branch_name() 
     assert_eq!(status, StatusCode::OK, "{value}");
     let detail = hub.dev.get(&format!("/runs/{}", value["run"]["id"])).await;
     assert_eq!(detail["run"]["branch"], "feature/cart", "the run shows the branch, not the commit it was pinned to");
+}
+
+#[tokio::test]
+async fn what_e2e_list_really_prints_is_taken_as_it_is() {
+    let hub = hub().await;
+    let job = hub.dev.post("/projects/WEB/catalog", json!({ "ref": "main", "sha": SHA })).await["job"]["id"].as_i64().unwrap();
+    hub.runner.post("/jobs/claim", claim(Some(&["run", "list"]))).await;
+    hub.runner.patch(&format!("/jobs/{job}"), json!({ "state": "running", "step": "listing", "commit": SHA })).await;
+
+    let (status, stored) =
+        hub.runner.send_raw(Method::POST, &format!("/jobs/{job}/catalog"), Some("application/json"), REAL_LISTING.as_bytes().to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["tests"], 11);
+
+    let tests = hub.dev.get(&format!("/projects/WEB/catalog?sha={SHA}")).await["catalog"]["tests"].as_array().unwrap().clone();
+    let setup = tests.iter().find(|test| test["file"] == "tests/auth.setup.e2e.ts").expect("the setup");
+    assert_eq!(setup["setup"], true);
+    let agent = tests.iter().find(|test| test["title"] == "Agent example > an agent comments on an issue").expect("the agent test");
+    assert_eq!(agent["skipped"], "no model is configured (set E2E_AGENT_MODEL)");
+    assert_eq!(agent["line"], 9);
 }
 
 /// A stand-in for GitHub's API: answers each request with what `answer` returns for its path.
