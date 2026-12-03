@@ -107,7 +107,10 @@ export const polish: Record<string, string> = {
     'Czeka na jednego z Twoich runnerów: aplikację desktopową albo agenta programistycznego podłączonego Twoim tokenem.',
   'It stays queued because the server has no model key yet. An administrator sets one in Settings → AI agents.':
     'Zostaje w kolejce, bo serwer nie ma jeszcze klucza do modelu. Administrator ustawia go w Ustawienia → Agenci AI.',
-  'It stays queued because this month’s spending cap for the server’s agent is used up.': 'Zostaje w kolejce, bo miesięczny limit wydatków agenta serwera został wyczerpany.',
+  'This month’s spending cap for the server’s agent is used up. What the server carries out waits in the queue until next month, or until an administrator raises the cap in Settings → AI agents.':
+    'Miesięczny limit wydatków agenta serwera został wyczerpany. To, co wykonuje serwer, czeka w kolejce do przyszłego miesiąca albo do chwili, gdy administrator podniesie limit w Ustawienia → Agenci AI.',
+  'It stays queued because this month’s spending cap for the server’s agent is used up. It goes on next month, or once an administrator raises the cap in Settings → AI agents.':
+    'Zostaje w kolejce, bo miesięczny limit wydatków agenta serwera został wyczerpany. Ruszy w przyszłym miesiącu albo gdy administrator podniesie limit w Ustawienia → Agenci AI.',
   'The server picks it up in a moment.': 'Serwer podejmie je za chwilę.',
   'Description, before and after': 'Opis przed zmianą i po niej',
   'Subtask {number}': 'Podzadanie {number}',
@@ -160,7 +163,8 @@ export const polish: Record<string, string> = {
   Model: 'Model',
   'The server has no model key yet, so the run will wait in the queue. An administrator sets one in Settings → AI agents.':
     'Serwer nie ma jeszcze klucza do modelu, więc zlecenie poczeka w kolejce. Administrator ustawia klucz w Ustawienia → Agenci AI.',
-  'This month’s spending cap is used up, so the run will wait in the queue.': 'Miesięczny limit wydatków został wyczerpany, więc zlecenie poczeka w kolejce.',
+  'This month’s spending cap is used up, so the run will wait in the queue until next month, or until an administrator raises the cap in Settings → AI agents.':
+    'Miesięczny limit wydatków został wyczerpany, więc zlecenie poczeka w kolejce do przyszłego miesiąca albo do chwili, gdy administrator podniesie limit w Ustawienia → Agenci AI.',
   online: 'dostępny',
   offline: 'niedostępny',
   'any project': 'dowolny projekt',
@@ -279,7 +283,8 @@ export const polish: Record<string, string> = {
   'Describe it for the agent': 'Opisz agentowi',
   'New from description': 'Nowe z opisu',
   'The server has no model key yet. An administrator sets one in Settings → AI agents.': 'Serwer nie ma jeszcze klucza modelu. Administrator ustawia go w Ustawienia → Agenci AI.',
-  'This month’s spending cap is used up, so no more runs can start this month.': 'Limit wydatków na ten miesiąc jest wyczerpany, więc w tym miesiącu nie można zlecić kolejnej pracy.',
+  'This month’s spending cap is used up, so nothing more can be handed to the agent until next month, or until an administrator raises the cap in Settings → AI agents.':
+    'Miesięczny limit wydatków został wyczerpany, więc nie można zlecić agentowi niczego więcej do przyszłego miesiąca albo do chwili, gdy administrator podniesie limit w Ustawienia → Agenci AI.',
   'Turning a description into issues is switched off. An administrator turns it on in Settings → AI agents.': 'Zamiana opisu w zadania jest wyłączona. Administrator włącza ją w Ustawienia → Agenci AI.',
   'Describe something else': 'Opisz coś innego',
   'The agent looks for issues that already cover it, then proposes an epic with its issues, or a single issue. Nothing is created until you approve it, and you can change it first.':

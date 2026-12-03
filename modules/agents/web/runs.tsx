@@ -273,7 +273,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     return (
       <p className="agents-hold">
         <Icon name="alert" size={14} />
-        {t('It stays queued because this month’s spending cap for the server’s agent is used up.')}
+        {t('It stays queued because this month’s spending cap for the server’s agent is used up. It goes on next month, or once an administrator raises the cap in Settings → AI agents.')}
       </p>
     );
   }
@@ -1252,7 +1252,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
                 <Icon name="alert" size={14} />
                 {settings.data.serverStatus === 'no_key'
                   ? t('The server has no model key yet, so the run will wait in the queue. An administrator sets one in Settings → AI agents.')
-                  : t('This month’s spending cap is used up, so the run will wait in the queue.')}
+                  : t('This month’s spending cap is used up, so the run will wait in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')}
               </p>
             )}
           </>

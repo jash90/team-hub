@@ -248,3 +248,22 @@ async fn the_demo_has_a_schedule_to_show() {
     assert_eq!(tasks[1]["state"], "idle");
     assert_eq!(client.get("/api/m/agents/runs").await, json!([]), "making the demo started nothing");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_says_when_the_spent_cap_leaves_its_runs_in_the_queue() {
+    let mut scene = scene().await;
+    let settings = json!({ "apiKey": "sk-test-key-1234", "apiUrl": "http://localhost:4010", "monthlyCapUsd": 0 });
+    scene.admin.put("/api/m/agents/settings", settings).await;
+    let capped = "Started 1 run: WEB-6. This month's spending cap for the server's agent is used up, so they wait in the queue";
+
+    let id = make(&mut scene, run_task("key = WEB-6", json!({}))).await;
+    assert_eq!(run(&mut scene, id).await["result"]["summary"], capped);
+
+    // A kind the server does not take is not held up by its cap.
+    scene.admin.put("/api/m/agents/settings", json!({ "serverKinds": ["refine"] })).await;
+    let other = make(&mut scene, run_task("key = WEB-6", json!({ "kind": "summarize" }))).await;
+    assert_eq!(run(&mut scene, other).await["result"]["summary"], "Started 1 run: WEB-6");
+
+    // Nothing started: nothing to say about the queue.
+    assert_eq!(run(&mut scene, id).await["result"]["summary"], "Nothing started: 1 of the issues found already have an unfinished run");
+}
