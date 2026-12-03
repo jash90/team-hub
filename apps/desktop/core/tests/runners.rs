@@ -56,7 +56,9 @@ async fn computer(label: &str, hub: &FakeHub, sandbox: SandboxState) -> Computer
     let repo = repo(label);
     let (url, path) = (hub.url.clone(), repo.clone.to_string_lossy().into_owned());
 
-    write(&repo.clone, "e2e/package.json", "{ \"name\": \"suite\", \"private\": true }\n");
+    write(&repo.clone, "e2e/package.json", "{ \"name\": \"suite\", \"private\": true, \"devDependencies\": { \"e2e\": \"*\" } }\n");
+    // A suite is a folder whose e2e.config.ts imports the framework (`docs/e2e-jobs.md` → "Finding the suites").
+    write(&repo.clone, "e2e/e2e.config.ts", "import type { E2EConfig } from 'e2e';\n\nexport default {} satisfies E2EConfig;\n");
     write(&repo.clone, "e2e/install.sh", "mkdir -p node_modules/.bin && ln -sf ../../tools/e2e.js node_modules/.bin/e2e\n");
     write(&repo.clone, "e2e/tools/e2e.js", SUITE_E2E);
     std::fs::set_permissions(repo.clone.join("e2e/tools/e2e.js"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();

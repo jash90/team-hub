@@ -165,8 +165,12 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
         let can = body["kinds"].as_array().cloned().unwrap_or_else(|| vec![json!("run")]);
 
+        // A list job, and a run of one suite, go only to a runner that finds suites itself.
+        let needs_suites = job["kind"] == "list" || job["suite"].is_string();
+
         job["state"] == "queued"
             && can.contains(job.get("kind").unwrap_or(&json!("run")))
+            && (!needs_suites || can.contains(&json!("suites")))
             && projects.as_ref().is_none_or(|projects| projects.contains(&job["projectKey"]))
             && (pinned_here || (job["onRunner"].is_null() && !pinned_only))
     });
@@ -515,6 +519,17 @@ impl FakeHub {
 
         state.e2e.jobs[index]["kind"] = json!("list");
         state.e2e.jobs[index]["branch"] = json!("main");
+
+        id
+    }
+
+    /// A run of one suite, as "Run tests" asks for the tests ticked in it.
+    pub fn queue_suite_job(&self, reference: &str, suite: &str) -> i64 {
+        let id = self.queue_job(Some(reference), None, "off", None);
+        let mut state = self.state();
+        let index = job_index(&state, id).unwrap();
+
+        state.e2e.jobs[index]["suite"] = json!(suite);
 
         id
     }
