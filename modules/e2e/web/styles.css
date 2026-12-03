@@ -2181,6 +2181,26 @@
   overflow-wrap: anywhere;
 }
 
+/* One suite's tests in "Run tests", when a branch has more than one suite. */
+.e2e-pick-suite {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.e2e-pick-suite + .e2e-pick-suite {
+  margin-top: 8px;
+}
+
+.e2e-pick-suite-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
 .e2e-pick-advanced summary {
   color: var(--muted);
   font-size: 12.5px;
