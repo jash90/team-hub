@@ -196,7 +196,7 @@ type E2eCatalogState = { catalog: E2eCatalog | null; job: E2eJob | null; runnerR
 | Request | Answer |
 |---|---|
 | `GET /projects/{key}/branches` | `E2eBranches`: every branch of `repo` (up to 3000), the default first. GitHub is asked with the caller's own personal key `github_token`; without it, or when GitHub does not show the repository to it, `available: false` with the `reason`, and the ref is typed |
-| `POST /projects/{key}/catalog` `{ ref?, sha?, onRunner?, fresh? }` | `E2eCatalogState` (members). With `sha`, the kept list of that commit when there is one; otherwise the open `list` job for it, or a new one at `sha` (or at `ref` when no `sha` is given). `fresh` lists the commit again |
+| `POST /projects/{key}/catalog` `{ ref?, sha?, onRunner?, fresh? }` | `E2eCatalogState` (members). With `sha`, the kept list of that commit when there is one; otherwise the open `list` job for it and the same `onRunner`, or a new one at `sha` (or at `ref` when no `sha` is given). `fresh` lists the commit again |
 | `GET /projects/{key}/catalog?sha=&job=&onRunner=` | `E2eCatalogState` as it stands: the list of commit `sha`, or the one job `job` delivered |
 
 `runnerReady` says whether a connected runner that can list works for the project (or is
