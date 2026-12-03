@@ -35,11 +35,17 @@ fn kind_label(kind: AgentRunKind) -> &'static str {
         AgentRunKind::Implement => "Implement in code",
         AgentRunKind::Review => "Review the pull request",
         AgentRunKind::Custom => "Custom task",
+        AgentRunKind::Intake => "Issues from a description",
     }
 }
 
 fn kind_options() -> Vec<TaskOption> {
-    AgentRunKind::ALL.iter().map(|kind| TaskOption { value: kind.as_str().to_string(), label: kind_label(*kind).to_string() }).collect()
+    // A task runs on the issues its query finds; a kind without an issue is not one of them.
+    AgentRunKind::ALL
+        .iter()
+        .filter(|kind| kind.needs_issue())
+        .map(|kind| TaskOption { value: kind.as_str().to_string(), label: kind_label(*kind).to_string() })
+        .collect()
 }
 
 pub fn kinds() -> Vec<TaskKind> {
@@ -127,7 +133,9 @@ fn wanted(config: &Map<String, Value>) -> ApiResult<Wanted> {
             .filter(|limit| (1..=MAX_LIMIT).contains(limit))
             .ok_or_else(|| ApiError::bad_request(format!("The limit has to be a whole number from 1 to {MAX_LIMIT}")))?,
     };
-    let kind = AgentRunKind::parse(&text(config, "kind")).ok_or_else(|| ApiError::bad_request("Choose what the agent does"))?;
+    let kind = AgentRunKind::parse(&text(config, "kind"))
+        .filter(|kind| kind.needs_issue())
+        .ok_or_else(|| ApiError::bad_request("Choose what the agent does"))?;
     let query = text(config, "query");
 
     if query.is_empty() {
@@ -196,7 +204,8 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
 
         for key in &found {
             if !has_unfinished(tx, key, wanted.run.kind)? {
-                started.push(runs::create(tx, actor, key, &wanted.run)?.issue_key);
+                runs::create(tx, actor, key, &wanted.run)?;
+                started.push(key.clone());
             }
         }
 

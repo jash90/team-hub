@@ -3,4 +3,4 @@
 /**
  * What a run is asked to do.
  */
-export type AgentRunKind = "refine" | "breakdown" | "summarize" | "triage" | "implement" | "review" | "custom";
+export type AgentRunKind = "refine" | "breakdown" | "summarize" | "triage" | "implement" | "review" | "custom" | "intake";

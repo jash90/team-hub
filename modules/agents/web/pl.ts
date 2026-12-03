@@ -43,6 +43,7 @@ export const polish: Record<string, string> = {
   'Implement in code': 'Implementacja w kodzie',
   'Review the pull request': 'Przegląd pull requesta',
   'Custom task': 'Własne polecenie',
+  'Issues from a description': 'Zadania z opisu',
   'queued|run': 'w kolejce',
   'taken|run': 'podjęte',
   'working|run': 'w toku',

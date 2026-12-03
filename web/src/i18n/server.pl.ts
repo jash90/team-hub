@@ -20,6 +20,12 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  // ---- agents: runs on a project, searches ----
+  'This run works on its project, not on an issue': 'Ten run dotyczy projektu, a nie zgłoszenia',
+  'Turning a description into issues is not available yet': 'Tworzenie zadań z opisu nie jest jeszcze dostępne',
+  'Issues from a description': 'Zadania z opisu',
+  'Say what to look for in text': 'Podaj w polu text, czego szukać',
+
   // ---- modules, as Settings lists them ----
   'AI agents (MCP)': 'Agenci AI (MCP)',
   'Lets coding agents such as Claude Code read and update issues through the Model Context Protocol.':
@@ -595,6 +601,10 @@ export const patterns: Record<string, string> = {
   "Declined in the runner's app: {what}": 'Odrzucono w aplikacji desktopowej: {t:what}',
   'Could not apply {what}: {why}': 'Nie udało się zastosować ({t:what}): {t:why}',
   'A proposal was refused: {why}': 'Propozycja nie została przyjęta: {t:why}',
+  'A search failed: {why}': 'Wyszukiwanie nie powiodło się: {t:why}',
+  'The model did not answer within {seconds} seconds': 'Model nie odpowiedział w ciągu {seconds} s',
+  'A run of kind {kind} works on a project, not on an issue': 'Run rodzaju {kind} dotyczy projektu, a nie zgłoszenia',
+  'A run of kind {kind} works on an issue, not on a project': 'Run rodzaju {kind} dotyczy zgłoszenia, a nie projektu',
 
   // ---- knowledge base ----
   'The title is longer than {max} characters': 'Tytuł ma więcej niż {max} znaków',

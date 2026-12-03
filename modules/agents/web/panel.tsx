@@ -105,7 +105,7 @@ export function DashboardPart({ data }: { data: unknown }) {
       {waiting.map((run) => (
         <div key={run.id} className="agents-waiting-row">
           <Icon name="bot" size={15} />
-          <IssueKey issue={{ key: run.issueKey }} />
+          {run.issueKey ? <IssueKey issue={{ key: run.issueKey }} /> : <span>{run.projectKey}</span>}
           <span className="agents-run-summary">{run.issueSummary}</span>
           <span className="muted">{run.pendingQuestion ? t('asks a question') : run.pendingProposals === 1 ? t('1 proposal') : t('{count} proposals', { count: run.pendingProposals })}</span>
         </div>

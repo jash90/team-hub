@@ -35,6 +35,7 @@ pub fn router() -> Router<App> {
         .route("/runners/heartbeat", post(heartbeat))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/projects/{key}/trust", get(get_trust).put(put_trust))
+        .route("/projects/{key}/runs", post(start_project_run))
 }
 
 /// What a runner does is recorded under the agent's name, so the requester hears about it.
@@ -46,6 +47,10 @@ fn agent() -> Actor {
 
 async fn start_run(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(new): Json<NewRun>) -> Reply<AgentRun> {
     app.run(move |app| app.write(user.actor(), |tx| runs::create(tx, &user, &key, &new))).await.map(Json)
+}
+
+async fn start_project_run(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(new): Json<NewRun>) -> Reply<AgentRun> {
+    app.run(move |app| app.write(user.actor(), |tx| runs::create_for_project(tx, &user, &key, &new))).await.map(Json)
 }
 
 async fn issue_runs(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<AgentRun>> {

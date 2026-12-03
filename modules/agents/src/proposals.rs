@@ -226,8 +226,8 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
                 return Err(ApiError::bad_request(format!("A breakdown has 1 to {MAX_SUBTASKS} items")));
             }
 
-            if issue_level(connection, row.issue_id)? == "subtask" {
-                return Err(ApiError::bad_request(format!("{} is a subtask itself and cannot have subtasks", row.run.issue_key)));
+            if issue_level(connection, row.issue()?)? == "subtask" {
+                return Err(ApiError::bad_request(format!("{} is a subtask itself and cannot have subtasks", row.key()?)));
             }
 
             for item in &mut subtasks.items {
@@ -308,7 +308,7 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
             let wanted: TransitionPayload = parse(payload)?;
             let (current, name): (Id, String) = connection.query_row(
                 "SELECT s.id, s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.id = ?1",
-                [row.issue_id],
+                [row.issue()?],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let target = names::status_id(connection, row.project_id, &wanted.status)?;
@@ -322,11 +322,11 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
             let (summary, description, priority, points, assignee, due_date): (String, String, i64, Option<f64>, Option<Id>, Option<String>) =
                 connection.query_row(
                     "SELECT summary, description, priority, points, assignee_id, due_date FROM issue WHERE id = ?1",
-                    [row.issue_id],
+                    [row.issue()?],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
                 )?;
             let labels: Vec<String> =
-                query_all(connection, "SELECT label FROM issue_label WHERE issue_id = ?1 ORDER BY label COLLATE NOCASE", [row.issue_id], |row| {
+                query_all(connection, "SELECT label FROM issue_label WHERE issue_id = ?1 ORDER BY label COLLATE NOCASE", [row.issue()?], |row| {
                     row.get(0)
                 })?;
             let number = |points: Option<f64>| points.map(|points| points.to_string());
@@ -364,7 +364,7 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
             }
         }
         AgentProposalKind::CreateSubtasks => {
-            let level = if issue_level(connection, row.issue_id)? == "epic" { "standard" } else { "subtask" };
+            let level = if issue_level(connection, row.issue()?)? == "epic" { "standard" } else { "subtask" };
             preview.issue_type = default_type(connection, row.project_id, level)?;
         }
         AgentProposalKind::CreateIssue => {
@@ -385,18 +385,19 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
 
 /// Carries a proposal out inside the approver's transaction, and says what came of it.
 fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> ApiResult<Value> {
-    let issue_id = row.issue_id;
+    // Every kind but create_issue acts on the run's issue.
+    let issue_id = || row.issue();
 
     Ok(match kind {
-        AgentProposalKind::Comment => json!({ "commentId": issues::add_comment(tx, issue_id, &parse::<CommentPayload>(payload)?.body)?.id }),
+        AgentProposalKind::Comment => json!({ "commentId": issues::add_comment(tx, issue_id()?, &parse::<CommentPayload>(payload)?.body)?.id }),
         AgentProposalKind::Transition => {
             let status_id = names::status_id(tx, row.project_id, &parse::<TransitionPayload>(payload)?.status)?;
 
-            json!({ "changed": issues::update_issue(tx, issue_id, &IssuePatch { status_id: Some(status_id), ..Default::default() })? })
+            json!({ "changed": issues::update_issue(tx, issue_id()?, &IssuePatch { status_id: Some(status_id), ..Default::default() })? })
         }
         AgentProposalKind::UpdateFields => {
             let fields: FieldsPayload = parse(payload)?;
-            let before: String = tx.query_row("SELECT description FROM issue WHERE id = ?1", [issue_id], |row| row.get(0))?;
+            let before: String = tx.query_row("SELECT description FROM issue WHERE id = ?1", [issue_id()?], |row| row.get(0))?;
             let patch = IssuePatch {
                 summary: fields.summary.clone(),
                 description: fields.description.clone(),
@@ -411,7 +412,7 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
                 due_date: fields.due_date.clone(),
                 ..Default::default()
             };
-            let changed = issues::update_issue(tx, issue_id, &patch)?;
+            let changed = issues::update_issue(tx, issue_id()?, &patch)?;
 
             // The issue's history keeps only the start of an old description, so the whole
             // text stays here, where it can be read and put back.
@@ -427,7 +428,7 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
             let sprint: Option<Id> = query_one(
                 tx,
                 "SELECT s.id FROM issue i JOIN sprint s ON s.id = i.sprint_id WHERE i.id = ?1 AND s.state != 'closed'",
-                [issue_id],
+                [issue_id()?],
                 |row| row.get(0),
             )?;
             let mut keys = Vec::new();
@@ -436,7 +437,7 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
                 let fields = IssuePatch {
                     summary: Some(item.summary),
                     description: item.description,
-                    parent_key: Some(Some(row.run.issue_key.clone())),
+                    parent_key: Some(Some(row.key()?.to_string())),
                     sprint_id: sprint.map(Some),
                     ..Default::default()
                 };
@@ -466,7 +467,7 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
             let work: WorkPayload = parse(payload)?;
             let minutes = parse_duration(&work.spent).ok_or_else(|| ApiError::bad_request("Time spent looks like \"1h 30m\""))?;
 
-            json!({ "worklogId": issues::add_worklog(tx, issue_id, minutes, None, work.note.as_deref().unwrap_or(""))?.id })
+            json!({ "worklogId": issues::add_worklog(tx, issue_id()?, minutes, None, work.note.as_deref().unwrap_or(""))?.id })
         }
         AgentProposalKind::Push | AgentProposalKind::PullRequest => {
             return Err(ApiError::conflict("This is decided in the runner's app, where the changes can be looked at first"));

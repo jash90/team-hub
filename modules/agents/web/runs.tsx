@@ -35,6 +35,7 @@ export function kindLabel(kind: AgentRunKind): string {
     implement: t('Implement in code'),
     review: t('Review the pull request'),
     custom: t('Custom task'),
+    intake: t('Issues from a description'),
   };
 
   return labels[kind];
@@ -738,7 +739,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
         <button type="button" className="agents-run-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
           <StateTag run={run} />
-          {showIssue && <span className="agents-run-issue">{run.issueKey}</span>}
+          {showIssue && <span className="agents-run-issue">{run.issueKey ?? run.projectKey}</span>}
           <strong>{kindLabel(run.kind)}</strong>
           {showIssue && <span className="agents-run-summary">{run.issueSummary}</span>}
         </button>
@@ -765,7 +766,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
             variant="ghost"
             icon="refresh"
             disabled={busy}
-            onClick={() => void work(() => act(`/issues/${run.issueKey}/runs`, { kind: run.kind, instructions: run.instructions, model: run.model, repo: run.repo, shared: run.shared }))}
+            onClick={() => void work(() => act(run.issueKey ? `/issues/${run.issueKey}/runs` : `/projects/${run.projectKey}/runs`, { kind: run.kind, instructions: run.instructions, model: run.model, repo: run.repo, shared: run.shared }))}
           >
             {t('Retry')}
           </Button>
@@ -775,7 +776,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
         <div className="agents-run-body">
           {showIssue && (
             <p>
-              <IssueKey issue={{ key: run.issueKey }} /> {run.issueSummary}
+              {run.issueKey ? <IssueKey issue={{ key: run.issueKey }} /> : run.projectKey} {run.issueSummary}
             </p>
           )}
           {run.instructions && <p className="agents-instructions">{run.instructions}</p>}
