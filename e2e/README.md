@@ -12,6 +12,7 @@ into that instance, where the *Tests* page of the WEB project shows it.
 | `tests/issues.e2e.ts` | creating an issue (and deleting it again); moving an issue's status (`WEB-16`) |
 | `tests/search.e2e.ts` | a query finds the finished bugs (`WEB-11`); a broken query explains itself |
 | `tests/knowledge-base.e2e.ts` | a knowledge base page opens; skipped when the instance has no `wiki` module |
+| `tests/intake.e2e.ts` | a description handed to the agent becomes an epic with its issues, changed before they are made; one the tracker already covers names the issue (`WEB-2`) and can be handed over again |
 | `tests/agent.example.e2e.ts` | an example with `agent.act` and `agent.assert`; skipped unless a model is configured |
 
 The tests use locators and assertions only, so they need no model. A key in a title
@@ -64,4 +65,9 @@ not launch itself.
 - The tests expect the English interface; the config sets the browser's locale to `en-GB`.
 - They change the instance a little and put it back: an issue is created and deleted, `WEB-16`
   moves to In Progress and back. Run them against a demo instance, not one people work in.
+- `tests/intake.e2e.ts` needs no model either: `support/fake-model.ts` answers the server's
+  calls from the test process on `127.0.0.1`, so the server must run on the same machine. The
+  test points the server's agent at it (a dummy key, `intake` switched on) and puts the settings
+  back after each test; an instance with a model key of its own skips it, since the key would be
+  lost. The issues it makes are deleted again; its runs stay on the *AI agents* page.
 - `E2E_TELEMETRY_DISABLED=1` turns the framework's anonymous usage telemetry off.
