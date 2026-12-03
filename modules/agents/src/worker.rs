@@ -6,22 +6,25 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use hub_app::{Actor, ApiError, ApiResult, App};
+use hub_app::services::search;
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
 
 use crate::builtin;
-use crate::model::{self, ModelClient};
+use crate::model::{self, ModelClient, ReadTool};
 use crate::proposals;
 use crate::runs::{self, RunPatch, RunRow, AI_LABEL, SERVER_RUNNER};
 use crate::settings::{self, ModelInfo, ServerSetup};
 use crate::types::{AgentEventKind, AgentRunState};
 
 const SERVER_NAME: &str = "Server";
-/// The most times the model is asked within one run, and the most tokens a run may use.
-const MAX_STEPS: usize = 6;
+/// The most tokens a run may use.
 const MAX_RUN_TOKENS: i64 = 400_000;
+/// How many issues `find_similar_issues` answers with, unless the model asks for another number.
+const SIMILAR_ISSUES: i64 = 10;
+const MAX_SIMILAR_ISSUES: i64 = 20;
 const IDLE: Duration = Duration::from_secs(2);
 const SWEEP_EVERY: Duration = Duration::from_secs(30);
 
@@ -77,10 +80,9 @@ fn stop_if_cancelled(app: &App, id: Id) -> ApiResult<bool> {
 
 /// What the model is given to read: the issue as the requester sees it, with what the other
 /// modules know about it, and the names the project uses.
-fn context(app: &App, row: &RunRow) -> ApiResult<(Value, Value)> {
-    let requester = app.read(|connection| proposals::person(connection, row.run.requested_by))?;
+fn context(app: &App, row: &RunRow, requester: &AuthUser) -> ApiResult<(Value, Value)> {
     let read = |tool: &str, arguments: Value| {
-        builtin::call(app, &requester, tool, &arguments).unwrap_or_else(|| Err(ApiError::internal("a built-in tool is missing")))
+        builtin::call(app, requester, tool, &arguments).unwrap_or_else(|| Err(ApiError::internal("a built-in tool is missing")))
     };
     let issue = read("get_issue", json!({ "key": row.run.issue_key }))?;
     let mut project = read("get_project", json!({ "key": row.run.project_key }))?;
@@ -94,6 +96,33 @@ fn context(app: &App, row: &RunRow) -> ApiResult<(Value, Value)> {
     Ok((issue, project))
 }
 
+/// Carries out a tool that reads the tracker, as the person who asked for the run: what the
+/// model is given back, and what the run's page says was looked at.
+fn read_tracker(app: &App, row: &RunRow, requester: &AuthUser, tool: ReadTool, input: &Value) -> ApiResult<(String, String)> {
+    match tool {
+        ReadTool::FindSimilarIssues => {
+            let text = input["text"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| ApiError::bad_request("Say what to look for in text"))?;
+            let limit = input["limit"].as_i64().unwrap_or(SIMILAR_ISSUES).clamp(1, MAX_SIMILAR_ISSUES);
+            // The issue being triaged is the closest to its own words; it is not a duplicate of itself.
+            let mut found = app.read(|connection| search::similar(connection, requester, Some(row.project_id), text, limit + 1))?;
+            found.retain(|issue| issue.key != row.run.issue_key);
+            found.truncate(limit as usize);
+
+            Ok((model::tracker_data(&json!({ "issues": found })), format!("Looked for issues like \"{text}\" ({} found)", found.len())))
+        }
+        ReadTool::SearchIssues => {
+            let found = builtin::call(app, requester, tool.name(), input).unwrap_or_else(|| Err(ApiError::internal("a built-in tool is missing")))?;
+            let query = input["query"].as_str().unwrap_or_default();
+
+            Ok((model::tracker_data(&found), format!("Searched: {query} ({} found)", found["total"])))
+        }
+    }
+}
+
 struct Usage {
     input: i64,
     output: i64,
@@ -104,7 +133,8 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     let id = row.run.id;
     let kind = row.run.kind;
     let chosen: &ModelInfo = row.run.model.as_deref().and_then(settings::model).unwrap_or(setup.default_model);
-    let client = ModelClient::new(&setup.api_url, &setup.api_key);
+    let client = ModelClient::new(&setup.api_url, &setup.api_key, model::timeout(kind));
+    let max_steps = model::max_steps(kind);
 
     app.write(actor(), |tx| {
         tx.execute("UPDATE agent_run SET model = ?1 WHERE id = ?2", (chosen.id, id))?;
@@ -113,15 +143,17 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
         Ok(())
     })?;
 
-    let (issue, project) = context(app, row)?;
+    let requester = app.read(|connection| proposals::person(connection, row.run.requested_by))?;
+    let (issue, project) = context(app, row, &requester)?;
     let system = model::system_prompt(kind);
-    let tools = model::tools(kind);
     let mut messages = vec![model::first_message(kind, &row.run.instructions, &issue, &project)];
     let mut usage = Usage { input: 0, output: 0, cost: 0.0 };
     let mut summary = String::new();
     let mut reminded = false;
 
-    for step in 1..=MAX_STEPS {
+    for step in 1..=max_steps {
+        let last_step = step == max_steps;
+
         if stop_if_cancelled(app, id)? {
             return Ok(());
         }
@@ -132,7 +164,8 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             AgentEventKind::Status,
             &if step == 1 { format!("Asking {}", chosen.name) } else { format!("Asking {} again (step {step})", chosen.name) },
         )?;
-        let reply = client.send(chosen, &model::request(chosen, &system, &tools, &messages))?;
+        let tools = model::tools(kind, last_step);
+        let reply = client.send(chosen, &model::request(chosen, &system, &tools, &messages, model::max_output_tokens(kind)))?;
 
         usage.input += reply.input_tokens;
         usage.output += reply.output_tokens;
@@ -169,16 +202,25 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                 // An answer that was cut off may hold half a proposal; none of it is used.
                 Some("tool_use") if !cut_off => {
                     let name = block["name"].as_str().unwrap_or("");
-                    let outcome = match model::proposal_of(name).filter(|proposal| model::proposal_kinds(kind).contains(proposal)) {
-                        Some(proposal) => proposals::submit(app, actor(), id, proposal, &block["input"]).map(|proposal| {
+                    let read = ReadTool::of(name).filter(|read| !last_step && model::read_tools(kind).contains(read));
+                    let proposal = model::proposal_of(name).filter(|proposal| model::proposal_kinds(kind).contains(proposal));
+                    let outcome = match (read, proposal) {
+                        (Some(read), _) => read_tracker(app, row, &requester, read, &block["input"]).and_then(|(content, event)| {
+                            status(app, id, AgentEventKind::Tool, &event)?;
+
+                            Ok(content)
+                        }),
+                        (None, Some(proposal)) => proposals::submit(app, actor(), id, proposal, &block["input"]).map(|proposal| {
                             format!("Recorded as proposal {}. A person will decide on it; do not propose the same thing again.", proposal.id)
                         }),
-                        None => Err(ApiError::bad_request(format!("There is no tool called \"{name}\""))),
+                        (None, None) => Err(ApiError::bad_request(format!("There is no tool called \"{name}\""))),
                     };
                     let (content, failed) = match outcome {
                         Ok(text) => (text, false),
                         Err(error) => {
-                            status(app, id, AgentEventKind::Tool, &format!("A proposal was refused: {}", error.message))?;
+                            let what = if ReadTool::of(name).is_some() { "A search failed" } else { "A proposal was refused" };
+
+                            status(app, id, AgentEventKind::Tool, &format!("{what}: {}", error.message))?;
 
                             (error.message, true)
                         }

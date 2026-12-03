@@ -193,13 +193,20 @@ is configured, the kind is switched on and this month's cap is not spent. One wo
 data `get_issue` and `get_project` return (as the requester), and asks the model
 (`POST {apiUrl}/v1/messages`, `anthropic-version: 2026-10-21`, tool use). The model's text
 becomes `message` events, its tool calls proposals; a refused proposal goes back to the model
-as an error to correct. Limits: 6 steps, 8,000 output tokens per answer, 400,000 tokens per
-run. 429, 529 and 5xx are retried four times with growing pauses (or `retry-after`). Cost is
-computed from the reported usage and the price list in `settings.rs`.
+as an error to correct. Limits, per kind (`model::max_steps`, `max_output_tokens`, `timeout`):
+6 steps, 8,000 output tokens per answer and 180 seconds for it to come, and 400,000 tokens per
+run. 429, 529 and 5xx are retried four times with growing pauses (or `retry-after`); an answer
+that did not come in time is not asked for again, and the run fails. Cost is computed from the
+reported usage and the price list in `settings.rs`.
 
-The model can do nothing except through proposals and events. Tracker text reaches it inside
-one delimited block it is told not to take instructions from; the block cannot be closed from
-inside (`<` is escaped).
+Some kinds may read the tracker before they propose (`model::read_tools`): `triage` has
+`find_similar_issues` (the run's project, `search::similar`) and `search_issues` (the built-in
+tool), both carried out as the requester. Each search is a `tool` event on the run. On a run's
+last step only its propose tools are offered, so that it ends with what it found.
+
+The model can do nothing except through proposals and events. Tracker text, including what the
+read tools answer, reaches it inside delimited blocks it is told not to take instructions from;
+a block cannot be closed from inside (`<` is escaped).
 
 ### MCP tools for runners
 
