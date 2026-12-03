@@ -818,4 +818,6 @@ export const patterns: Record<string, string> = {
   'Started {count} runs: {keys}': 'Utworzone zlecenia ({count}): {keys}',
   'Started 1 run: {keys}; skipped {skipped} with an unfinished run': 'Utworzono 1 zlecenie: {keys}; pominięte zadania z niezakończonym zleceniem: {skipped}',
   'Started {count} runs: {keys}; skipped {skipped} with an unfinished run': 'Utworzone zlecenia ({count}): {keys}; pominięte zadania z niezakończonym zleceniem: {skipped}',
+  "This month's spending cap for the server's agent is used up, so the runs wait in the queue. {text}":
+    'Miesięczny limit wydatków agenta serwera został wyczerpany, więc zlecenia czekają w kolejce. {t:text}',
 };

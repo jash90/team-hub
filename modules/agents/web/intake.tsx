@@ -42,7 +42,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
     : server.serverStatus === 'no_key'
       ? t('The server has no model key yet. An administrator sets one in Settings → AI agents.')
       : server.serverStatus !== 'ready'
-        ? t('This month’s spending cap is used up, so no more runs can start this month.')
+        ? t('This month’s spending cap is used up, so nothing more can be handed to the agent until next month, or until an administrator raises the cap in Settings → AI agents.')
         : server.serverKinds.includes('intake')
           ? null
           : t('Turning a description into issues is switched off. An administrator turns it on in Settings → AI agents.');

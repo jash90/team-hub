@@ -2,6 +2,7 @@
 //! each issue a query finds. The schedule decides when; this file says what the form holds
 //! and turns a task into runs, as the person the task runs as.
 
+use chrono::Utc;
 use hub_app::access::{project_access, visible_projects};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::schedule::{self, NewTask, Outcome};
@@ -16,6 +17,7 @@ use serde_json::{json, Map, Value};
 
 use crate::catalog::OWN_MODULE;
 use crate::runs::{self, NewRun};
+use crate::settings;
 use crate::types::{AgentRunKind, AgentRunState};
 
 pub const RUN_KIND: &str = "agents.run";
@@ -200,7 +202,7 @@ fn has_unfinished(tx: &Tx, key: &str, kind: AgentRunKind) -> ApiResult<bool> {
 pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<TaskStarted> {
     let wanted = wanted(&task.config)?;
     let found = find(app, task, actor, &wanted)?;
-    let started = app.write(Actor::user_via(actor.id, LABEL), |tx| {
+    let (started, capped) = app.write(Actor::user_via(actor.id, LABEL), |tx| {
         let mut started = Vec::new();
 
         for key in &found {
@@ -210,7 +212,12 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
             }
         }
 
-        Ok(started)
+        // Runs of a kind the server carries out sit in the queue while its cap is spent.
+        let settings = settings::load(tx, false, Utc::now())?;
+        let for_server = wanted.run.repo.is_none() && wanted.run.on_runner.is_none() && settings.server_kinds.contains(&wanted.run.kind);
+        let capped = for_server && settings.server_status == "cap_reached";
+
+        Ok((started, capped))
     })?;
     let skipped = found.len() - started.len();
     let keys = started.join(", ");
@@ -221,6 +228,11 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
         (count, 0) => format!("Started {count} runs: {keys}"),
         (1, _) => format!("Started 1 run: {keys}; skipped {skipped} with an unfinished run"),
         (count, _) => format!("Started {count} runs: {keys}; skipped {skipped} with an unfinished run"),
+    };
+    let text = if capped && !started.is_empty() {
+        format!("This month's spending cap for the server's agent is used up, so the runs wait in the queue. {text}")
+    } else {
+        text
     };
 
     Ok(TaskStarted::Done { summary: text, link: Some(RUNS_PAGE.to_string()) })
