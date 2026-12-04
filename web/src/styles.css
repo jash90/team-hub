@@ -2551,6 +2551,11 @@ td > .picker-field {
   margin-top: 8px;
 }
 
+.auth-switch {
+  margin: 0;
+  text-align: center;
+}
+
 .auth-language {
   align-self: center;
   margin-top: 6px;
