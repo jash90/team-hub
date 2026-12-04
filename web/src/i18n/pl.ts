@@ -85,6 +85,12 @@ export const pl: Record<string, string> = {
   'Create account': 'Utwórz konto',
   'Sign in': 'Zaloguj się',
   'Use the e-mail address and password of your account.': 'Podaj adres e-mail i hasło swojego konta.',
+  'No account yet?': 'Nie masz jeszcze konta?',
+  'Create one': 'Załóż je',
+  'Create an account': 'Załóż konto',
+  'From then on you sign in with this e-mail address and password.': 'Od tej pory logujesz się tym adresem e-mail i hasłem.',
+  'Creating the account…': 'Zakładam konto…',
+  'Already have an account?': 'Masz już konto?',
 
   // issue view
   'People watching get notified about changes': 'Obserwujący dostają powiadomienia o zmianach',
