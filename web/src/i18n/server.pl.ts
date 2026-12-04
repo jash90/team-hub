@@ -117,6 +117,7 @@ export const exact: Record<string, string> = {
   'Missing or stale CSRF token; reload the page': 'Brak tokenu CSRF albo token jest nieaktualny; odśwież stronę',
   'The setup token is not right': 'Token instalacyjny jest nieprawidłowy',
   'This instance is already set up': 'Ta instancja jest już skonfigurowana',
+  'This instance is not set up yet': 'Ta instancja nie jest jeszcze skonfigurowana',
   'The example data comes in English (en) or Polish (pl)': 'Przykładowe dane są dostępne po angielsku (en) albo po polsku (pl)',
   'You can only view this project': 'Ten projekt możesz tylko przeglądać',
   'Only an issue that is no epic and no subtask can be moved between the board and the backlog':
