@@ -3,6 +3,8 @@
 //! messages, and drift — where an issue's status and its code disagree.
 
 pub mod actions;
+pub mod app;
+pub mod app_routes;
 pub mod client;
 pub mod drift;
 pub mod ingest;
@@ -257,8 +259,8 @@ impl Module for GithubModule {
         }))
     }
 
-    /// Every ten minutes: catch up through the API when a token is configured (webhooks can
-    /// be missed), and re-judge drift, some of which appears just by time passing.
+    /// Every ten minutes: catch up through the API when a token or a GitHub App installation is
+    /// there (webhooks can be missed), and re-judge drift, some of which appears just by time passing.
     fn start(&self, app: &App) {
         let app = app.clone();
 
@@ -270,12 +272,23 @@ impl Module for GithubModule {
             }
 
             let has_token = app.read(|connection| secret_hint(connection, client::TOKEN_SECRET)).ok().flatten().is_some();
+            let has_installation = app.read(app::any_active_installation).unwrap_or(false);
 
-            if has_token {
+            if has_token || has_installation {
                 for repo in app.read(model::all_repos).unwrap_or_default() {
                     let off = app.read(|connection| hub_app::services::project_modules::disabled_modules(connection, repo.project_id)).unwrap_or_default();
 
                     if off.iter().any(|id| id == "github") {
+                        continue;
+                    }
+
+                    // Without the instance's token only a repository the app reaches can be read.
+                    let reached = || {
+                        let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
+                        app.read(|connection| app::installation_for(connection, owner, name)).ok().flatten().is_some()
+                    };
+
+                    if !has_token && !reached() {
                         continue;
                     }
 

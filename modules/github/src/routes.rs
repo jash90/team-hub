@@ -19,7 +19,8 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 use crate::actions::run_actions;
-use crate::client::{api_url, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING, TOKEN_SECRET, WEBHOOK_SECRET};
+use crate::app_routes;
+use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING, TOKEN_SECRET, WEBHOOK_SECRET};
 use crate::drift::recompute_drift;
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
@@ -41,10 +42,19 @@ pub fn routes() -> Router<App> {
         .route("/repos/{id}/sync", post(sync_repo))
         .route("/issues/{key}/branch", post(create_branch))
         .route("/issues/{key}/pull-request", post(create_pull_request))
+        .route("/app", get(app_routes::get_app).delete(app_routes::remove_app))
+        .route("/app/manifest", post(app_routes::create_manifest))
+        .route("/app/installations/{id}/refresh", post(app_routes::refresh_installation))
+        .route("/app/installations/{id}", delete(app_routes::disconnect_installation))
 }
 
 pub fn hooks() -> Router<App> {
-    Router::new().route("/", post(webhook))
+    Router::new()
+        .route("/", post(webhook))
+        .route("/app/events", post(app_routes::app_events))
+        .route("/app/created", get(app_routes::app_created))
+        .route("/app/setup", get(app_routes::app_setup))
+        .route("/app/authorized", get(app_routes::app_authorized))
 }
 
 fn webhook_url(app: &App) -> String {
@@ -159,13 +169,16 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
     let kinds = stored_drift(connection, &drifting)?;
     let rows: Vec<IssueRow> = rows_by_ids(app, connection, &drifting)?;
 
+    let repos = project_repos(connection, project_id)?;
+    let can_sync = repos.iter().map(|repo| can_call(connection, &repo.full_name)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
+
     Ok(GithubProjectCode {
-        repos: project_repos(connection, project_id)?,
+        repos,
         rules: project_rules(connection, project_id)?,
         pulls,
         drift: rows.into_iter().map(|issue| GithubDriftItem { kinds: kinds.get(&issue.id).cloned().unwrap_or_default(), issue }).collect(),
         can_admin: access.require_admin().is_ok(),
-        token_configured: secret_hint(connection, TOKEN_SECRET)?.is_some(),
+        can_sync,
         webhook_configured: secret_hint(connection, WEBHOOK_SECRET)?.is_some(),
         webhook_url: webhook_url(app),
     })
@@ -336,13 +349,13 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
     }
 
     let type_name: String = connection.query_row("SELECT name FROM issue_type WHERE id = ?1", [issue.type_id], |row| row.get(0))?;
-    let token_configured = secret_hint(connection, TOKEN_SECRET)?.is_some();
+    let can_create_branch = repos.iter().map(|repo| can_call(connection, &repo.full_name)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
     let _ = app;
 
     Ok(Some(GithubIssuePanel {
         drift: stored_drift(connection, &[issue.id])?.remove(&issue.id).unwrap_or_default(),
         suggested_branch: suggest_branch_name(&issue.key, &issue.summary, &type_name),
-        can_create_branch: token_configured && !repos.is_empty(),
+        can_create_branch,
         repos: repos.into_iter().map(|repo| GithubRepoRef { id: repo.id, full_name: repo.full_name }).collect(),
         branches,
         commits,
@@ -400,10 +413,12 @@ async fn create_branch(
         .await?;
 
     let worker = app.clone();
-    let (full_name, default_branch, branch) = (repo.full_name.clone(), repo.default_branch.clone(), name.clone());
-    let sha = tokio::task::spawn_blocking(move || GithubClient::from_app(&worker)?.create_branch(&full_name, &default_branch, &branch))
-        .await
-        .map_err(|_| ApiError::internal("creating the branch was interrupted"))??;
+    let (target, branch) = (repo.clone(), name.clone());
+    let sha = tokio::task::spawn_blocking(move || {
+        GithubClient::for_repo(&worker, &target)?.create_branch(&target.full_name, &target.default_branch, &branch)
+    })
+    .await
+    .map_err(|_| ApiError::internal("creating the branch was interrupted"))??;
 
     app.run(move |app| {
         let created = app.write(user.actor(), |tx| {
@@ -502,8 +517,8 @@ async fn create_pull_request(
         .await?;
 
     let worker = app.clone();
-    let full_name = repo.full_name.clone();
-    let opened = tokio::task::spawn_blocking(move || GithubClient::from_app(&worker)?.create_pull_request(&full_name, &new))
+    let target = repo.clone();
+    let opened = tokio::task::spawn_blocking(move || GithubClient::for_repo(&worker, &target)?.create_pull_request(&target.full_name, &new))
         .await
         .map_err(|_| ApiError::internal("opening the pull request was interrupted"))??;
     let number = opened["number"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not say which pull request it opened"))?;
@@ -524,7 +539,7 @@ async fn create_pull_request(
     .map(Json)
 }
 
-fn signature_matches(secret: &str, body: &[u8], header: Option<&str>) -> bool {
+pub(crate) fn signature_matches(secret: &str, body: &[u8], header: Option<&str>) -> bool {
     let Some(sent) = header.and_then(|header| header.strip_prefix("sha256=")).and_then(|hex_text| hex::decode(hex_text).ok()) else { return false };
     let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else { return false };
     mac.update(body);
@@ -560,7 +575,17 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Rep
 
         let payload: Value = serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("The payload is not JSON"))?;
         let repo = payload["repository"]["full_name"].as_str().map(String::from);
-        let ingested = app.write(Actor::system("GitHub"), |tx| ingest(tx, &event, &payload))?;
+        // A repository the GitHub App reaches gets its events from the app; the same event
+        // through a manual webhook would be handled twice.
+        let through_app = match repo.as_deref().and_then(|name| name.split_once('/')) {
+            Some((owner, name)) => app.read(|connection| crate::app::installation_for(connection, owner, name))?.is_some(),
+            None => false,
+        };
+        let ingested = if through_app {
+            crate::ingest::Ingested::ignored("this repository sends events through the GitHub App")
+        } else {
+            app.write(Actor::system("GitHub"), |tx| ingest(tx, &event, &payload))?
+        };
         let notes = run_actions(app, ingested.actions);
 
         app.db.write(|tx| {

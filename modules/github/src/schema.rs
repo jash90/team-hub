@@ -1,4 +1,5 @@
-pub const MIGRATIONS: &[&str] = &[r#"
+pub const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE gh_repo (
     id INTEGER PRIMARY KEY,
     project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
@@ -96,4 +97,45 @@ CREATE TABLE gh_drift (
     kind TEXT NOT NULL,
     PRIMARY KEY (issue_id, kind)
 );
-"#];
+"#,
+    // 2: the instance's GitHub App. An installation is reported by GitHub (a signed webhook) and
+    // claimed by a person whose own GitHub authorization shows they can reach it; only a claimed
+    // installation's events and repositories are used.
+    r#"
+CREATE TABLE gh_installation (
+    id INTEGER PRIMARY KEY,
+    account_login TEXT NOT NULL COLLATE NOCASE,
+    account_type TEXT NOT NULL,
+    repository_selection TEXT NOT NULL DEFAULT 'selected',
+    claimed_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    claimed_at TEXT,
+    suspended_at TEXT,
+    removed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- The repositories an installation can reach, as GitHub last listed them.
+CREATE TABLE gh_installation_repo (
+    installation_id INTEGER NOT NULL REFERENCES gh_installation (id) ON DELETE CASCADE,
+    github_id INTEGER NOT NULL,
+    owner TEXT NOT NULL COLLATE NOCASE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    default_branch TEXT,
+    PRIMARY KEY (installation_id, github_id)
+);
+CREATE INDEX gh_installation_repo_name ON gh_installation_repo (owner, name);
+
+-- One-use values that tie a return from GitHub to the person who left for it.
+CREATE TABLE gh_oauth_state (
+    state TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    installation_id INTEGER,
+    created_at TEXT NOT NULL
+);
+
+-- NULL: a manual repository webhook; otherwise the installation the delivery came from.
+ALTER TABLE gh_delivery ADD COLUMN installation_id INTEGER;
+"#,
+];

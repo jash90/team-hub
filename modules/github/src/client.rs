@@ -6,7 +6,7 @@ use std::time::Duration;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::now_iso;
-use hub_app::secrets::get_secret;
+use hub_app::secrets::{get_secret, secret_hint};
 use hub_app::{Actor, ApiError, ApiResult, App};
 use serde_json::{json, Value};
 
@@ -17,6 +17,14 @@ use crate::model::{GithubRepo, GithubSyncReport};
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 pub const API_URL_SETTING: &str = "github:api_url";
 pub const TOKEN_SECRET: &str = "github.token";
+
+/// Whether team-hub can call GitHub for this repository: through an installation of the app
+/// that reaches it, or with the instance's token.
+pub fn can_call(connection: &rusqlite::Connection, full_name: &str) -> ApiResult<bool> {
+    let (owner, name) = full_name.split_once('/').unwrap_or_default();
+
+    Ok(crate::app::installation_for(connection, owner, name)?.is_some() || secret_hint(connection, TOKEN_SECRET)?.is_some())
+}
 pub const WEBHOOK_SECRET: &str = "github.webhook_secret";
 
 const ATTEMPTS: u32 = 3;
@@ -26,7 +34,8 @@ const BACKFILL_DAYS: i64 = 30;
 pub struct GithubClient {
     agent: ureq::Agent,
     api_url: String,
-    token: String,
+    /// Sent as a bearer token; none for the few calls GitHub takes without one.
+    token: Option<String>,
 }
 
 /// The token is sent to this address, so it must be HTTPS (or this machine, for tests and
@@ -55,36 +64,66 @@ pub fn api_url(app: &App) -> ApiResult<String> {
 }
 
 impl GithubClient {
+    pub fn new(api_url: String, token: Option<String>) -> Self {
+        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
+
+        Self { agent: ureq::Agent::new_with_config(config), api_url, token }
+    }
+
+    /// The instance's own token, pasted by an administrator.
     pub fn from_app(app: &App) -> ApiResult<Self> {
         let token = app
             .read(|connection| get_secret(connection, &app.config.secret_key, TOKEN_SECRET))?
             .ok_or_else(|| ApiError::conflict("No GitHub token is configured (Settings → GitHub)"))?;
-        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
 
-        Ok(Self { agent: ureq::Agent::new_with_config(config), api_url: api_url(app)?, token })
+        Ok(Self::new(api_url(app)?, Some(token)))
     }
 
-    fn request(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<Value> {
+    /// For a repository: the GitHub App's installation token when a claimed installation
+    /// reaches the repository, the instance's token otherwise.
+    pub fn for_repo(app: &App, repo: &GithubRepo) -> ApiResult<Self> {
+        let Some((owner, name)) = repo.full_name.split_once('/') else { return Self::from_app(app) };
+
+        match app.read(|connection| crate::app::installation_for(connection, owner, name))? {
+            Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?))),
+            None => Self::from_app(app),
+        }
+    }
+
+    pub(crate) fn request(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<Value> {
         let url = format!("{}{path}", self.api_url);
+        let authorization = self.token.as_ref().map(|token| format!("Bearer {token}"));
 
         for attempt in 1..=ATTEMPTS {
             let sent = match body {
-                Some(body) => self
-                    .agent
-                    .post(&url)
-                    .header("Authorization", format!("Bearer {}", self.token))
-                    .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
-                    .header("User-Agent", "team-hub")
-                    .send_json(body),
-                None => self
-                    .agent
-                    .get(&url)
-                    .header("Authorization", format!("Bearer {}", self.token))
-                    .header("Accept", "application/vnd.github+json")
-                    .header("X-GitHub-Api-Version", "2022-11-28")
-                    .header("User-Agent", "team-hub")
-                    .call(),
+                Some(body) => {
+                    let mut request = self
+                        .agent
+                        .post(&url)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("X-GitHub-Api-Version", "2022-11-28")
+                        .header("User-Agent", "team-hub");
+
+                    if let Some(authorization) = &authorization {
+                        request = request.header("Authorization", authorization);
+                    }
+
+                    request.send_json(body)
+                }
+                None => {
+                    let mut request = self
+                        .agent
+                        .get(&url)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("X-GitHub-Api-Version", "2022-11-28")
+                        .header("User-Agent", "team-hub");
+
+                    if let Some(authorization) = &authorization {
+                        request = request.header("Authorization", authorization);
+                    }
+
+                    request.call()
+                }
             };
             let mut response = match sent {
                 Ok(response) => response,
@@ -120,7 +159,7 @@ impl GithubClient {
         Err(ApiError::upstream("GitHub kept failing"))
     }
 
-    fn get(&self, path: &str) -> ApiResult<Value> {
+    pub(crate) fn get(&self, path: &str) -> ApiResult<Value> {
         self.request("GET", path, None)
     }
 
@@ -295,7 +334,7 @@ impl GithubClient {
 
 /// Syncs one repository and records a failure on it instead of losing it.
 pub fn sync_and_record(app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncReport> {
-    let outcome = GithubClient::from_app(app).and_then(|client| client.sync_repo(app, repo));
+    let outcome = GithubClient::for_repo(app, repo).and_then(|client| client.sync_repo(app, repo));
 
     if let Err(error) = &outcome {
         let _ = app.db.write(|tx| Ok(tx.execute("UPDATE gh_repo SET sync_error = ?1 WHERE id = ?2", (&error.message, repo.id))?));

@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
 import type { CheckState } from '@/bindings/CheckState.ts';
 import type { DevSummary } from '@/bindings/DevSummary.ts';
 import type { DriftKind } from '@/bindings/DriftKind.ts';
+import type { GithubAppState } from '@/bindings/GithubAppState.ts';
 import type { GithubDelivery } from '@/bindings/GithubDelivery.ts';
+import type { GithubInstallation } from '@/bindings/GithubInstallation.ts';
 import type { GithubIssuePanel } from '@/bindings/GithubIssuePanel.ts';
 import type { GithubPr } from '@/bindings/GithubPr.ts';
 import type { GithubProjectCode } from '@/bindings/GithubProjectCode.ts';
@@ -320,11 +322,11 @@ function CodeView() {
                   {repo.openPrs} {t('open pull requests')} · {repo.branches} {t('branches')}
                 </span>
                 <span className="muted">
-                  {repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no webhook events yet')}
+                  {repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no events from GitHub yet')}
                   {repo.lastSyncedAt && ` · ${t('synced {when}', { when: timeAgo(repo.lastSyncedAt) })}`}
                 </span>
                 {repo.syncError && <span className="drift-note">{translateServer(repo.syncError)}</span>}
-                {data.tokenConfigured && canEdit(project) && (
+                {data.canSync && canEdit(project) && (
                   <Button size="sm" icon="refresh" disabled={syncing !== null} onClick={() => void sync(repo.id)}>
                     {syncing === repo.id ? t('Syncing…') : t('Sync now')}
                   </Button>
@@ -408,7 +410,7 @@ function ProjectSettings({ project }: { project: Project }) {
                   </span>
                 </td>
                 <td className="muted">
-                  {repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no webhook events yet')}
+                  {repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no events from GitHub yet')}
                   {repo.syncError && <span className="drift-note"> {translateServer(repo.syncError)}</span>}
                 </td>
                 <td className="cell-actions">
@@ -438,9 +440,11 @@ function ProjectSettings({ project }: { project: Project }) {
             {t('Connect')}
           </Button>
         </form>
-        <p className="muted settings-lead">
-          {data.webhookConfigured ? t('Webhook address for the repository settings on GitHub:') : t('No webhook secret is set yet (an administrator sets it in Settings → GitHub). Webhook address:')} <code>{data.webhookUrl}</code>
-        </p>
+        {SHOW_LEGACY_ACCESS && (
+          <p className="muted settings-lead">
+            {data.webhookConfigured ? t('Webhook address for the repository settings on GitHub:') : t('No webhook secret is set yet (an administrator sets it in Settings → GitHub). Webhook address:')} <code>{data.webhookUrl}</code>
+          </p>
+        )}
       </SettingsCard>
 
       <SettingsCard title={t('Workflow rules')} lead={t('What happens to an issue when something happens to its code. Finished work is never reopened, and a merge finishes an issue only when none of its pull requests is still open.')}>
@@ -475,6 +479,10 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
+/** The repository webhook and the instance token: hidden while everything goes through the GitHub
+ * App. The server still honours both where they are set. */
+const SHOW_LEGACY_ACCESS = false;
+
 function AdminSettings() {
   const settings = useRemote(() => api.get<GithubSettings>('/api/m/github/settings'), []);
   const deliveries = useRemote(() => api.get<GithubDelivery[]>('/api/m/github/deliveries'), []);
@@ -491,6 +499,10 @@ function AdminSettings() {
 
   return (
     <>
+      <AppCard />
+
+      {SHOW_LEGACY_ACCESS && (
+        <>
       <SettingsCard title={t('Webhook')} lead={t('GitHub tells team-hub about pushes, pull requests, reviews and checks as they happen. Add a webhook to each repository (or to the organisation) with this address, content type application/json, the secret below, and the events: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.')}>
         <div className="form">
           <Field label={t('Payload URL')}>
@@ -549,6 +561,8 @@ function AdminSettings() {
           </div>
         </form>
       </SettingsCard>
+        </>
+      )}
 
       <SettingsCard
         title={t('Recent deliveries')}
@@ -600,6 +614,212 @@ function AdminSettings() {
         </Dialog>
       )}
     </>
+  );
+}
+
+const INSTALLATION_TONE: Record<string, 'green' | 'amber' | 'red' | 'neutral'> = { connected: 'green', unclaimed: 'amber', suspended: 'amber', removed: 'neutral' };
+const INSTALLATION_STATE: Record<string, string> = { connected: 'in use', unclaimed: 'not connected', suspended: 'suspended', removed: 'uninstalled' };
+
+/** Sends the browser to GitHub with the app's manifest; GitHub sends it back once the app exists. */
+function postToGithub(action: string, manifest: string) {
+  const form = document.createElement('form');
+  form.method = 'post';
+  form.action = action;
+  const field = document.createElement('input');
+  field.type = 'hidden';
+  field.name = 'manifest';
+  field.value = manifest;
+  form.appendChild(field);
+  document.body.appendChild(form);
+  form.submit();
+}
+
+/** What GitHub's return to the settings page said, from the address it came back to. */
+function ReturnNote({ returned }: { returned: string }) {
+  const search = new URLSearchParams(returned);
+  const error = search.get('error');
+  const installed = search.get('installed');
+
+  if (error) {
+    return <ErrorNote message={translateServer(error)} />;
+  }
+
+  const text =
+    search.get('app') === 'created'
+      ? t('The GitHub App is registered. Now connect it to a GitHub account or organization.')
+      : installed === 'requested'
+        ? t('The installation waits for an owner of the GitHub organization to approve it.')
+        : installed
+          ? t('Connected to {account} on GitHub.', { account: installed })
+          : null;
+
+  return text ? (
+    <div className="note" role="status">
+      <Icon name="info" />
+      <span>{text}</span>
+    </div>
+  ) : null;
+}
+
+function InstallationRow({ installation, busy, onChange }: { installation: GithubInstallation; busy: boolean; onChange: (path: string, method: 'post' | 'delete') => void }) {
+  return (
+    <tr>
+      <td>
+        <strong>{installation.accountLogin}</strong> <span className="muted">{installation.accountType === 'Organization' ? t('organization') : t('account')}</span>
+      </td>
+      <td className="muted">
+        {installation.repositorySelection === 'all' ? t('all repositories') : t('repositories: {count}', { count: installation.repos })}
+      </td>
+      <td>
+        <Tag tone={INSTALLATION_TONE[installation.state] ?? 'neutral'}>{t(INSTALLATION_STATE[installation.state] ?? installation.state)}</Tag>
+        {installation.claimedBy && <span className="muted"> · {installation.claimedBy}</span>}
+      </td>
+      <td className="cell-actions">
+        {installation.state === 'connected' && (
+          <>
+            <Button size="sm" icon="refresh" disabled={busy} aria-label={t('Read the repositories again')} onClick={() => onChange(`/api/m/github/app/installations/${installation.id}/refresh`, 'post')} />
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => onChange(`/api/m/github/app/installations/${installation.id}`, 'delete')}>
+              {t('Disconnect')}
+            </Button>
+          </>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/** The instance's GitHub App: registered once by the operator, installed by each company. */
+function AppCard() {
+  const app = useRemote(() => api.get<GithubAppState>('/api/m/github/app'), []);
+  const [organization, setOrganization] = useState('');
+  const [webUrl, setWebUrl] = useState('');
+  const [removing, setRemoving] = useState(false);
+  // Read once: the note answers the trip to GitHub, and the next action replaces it.
+  const [returned, setReturned] = useState(() => window.location.search);
+  const [redirecting, setRedirecting] = useState(false);
+  const [busy, run] = useBusy();
+
+  useEffect(() => {
+    if (window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
+
+  if (!app.data) {
+    return app.error ? <ErrorNote message={app.error} /> : <Spinner />;
+  }
+
+  const data = app.data;
+  const change = (path: string, method: 'post' | 'delete') =>
+    void run(async () => {
+      app.set(method === 'post' ? await api.post<GithubAppState>(path, {}) : await api.del<GithubAppState>(path));
+      setReturned('');
+    });
+
+  return (
+    <SettingsCard
+      title={t('GitHub App')}
+      lead={t('One app for this instance. It receives the events of every repository it is installed on, reads them, creates branches and opens pull requests, all with short-lived tokens and without a webhook per repository.')}
+    >
+      <div className="form">
+        <ReturnNote returned={returned} />
+        {!data.registered && !data.baseUrlUsable && (
+          <ErrorNote message={t('GitHub can reach this instance only at a public https address. Set TEAM_HUB_BASE_URL (now {url}).', { url: data.baseUrl })} />
+        )}
+        {!data.registered ? (
+          <form
+            className="form"
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault();
+              void run(async () => {
+                const started = await api.post<{ action: string; manifest: string }>('/api/m/github/app/manifest', { organization, webUrl });
+                setRedirecting(true);
+                postToGithub(started.action, started.manifest);
+              });
+            }}
+          >
+            <Field label={t('GitHub organization')} hint={t('Optional. Leave blank to register the app under your own GitHub account.')}>
+              <input className="input" value={organization} onChange={(event) => setOrganization(event.target.value)} placeholder="acme" />
+            </Field>
+            <Field label={t('GitHub address')} hint={t('Only for GitHub Enterprise Server. Currently {url}', { url: data.webUrl })}>
+              <input className="input input-mono" value={webUrl} onChange={(event) => setWebUrl(event.target.value)} placeholder="https://github.example.com" />
+            </Field>
+            <div className="inline-form">
+              <Button variant="primary" type="submit" disabled={busy || redirecting || !data.baseUrlUsable}>
+                {t('Create the GitHub App')}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <>
+            <p>
+              {data.htmlUrl ? (
+                <a href={data.htmlUrl} target="_blank" rel="noreferrer">
+                  {data.name}
+                </a>
+              ) : (
+                data.name
+              )}
+              {data.owner && <span className="muted"> · {t('owned by {owner}', { owner: data.owner })}</span>}
+              {data.privateKeyHint && <span className="muted"> · {t('private key {hint}', { hint: data.privateKeyHint })}</span>}
+            </p>
+            {data.installations.length > 0 && (
+              <table className="table table-plain">
+                <tbody>
+                  {data.installations.map((installation) => (
+                    <InstallationRow key={installation.id} installation={installation} busy={busy} onChange={change} />
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {data.manualWebhooks.length > 0 && (
+              <div className="note" role="status">
+                <Icon name="info" />
+                <span>
+                  {t('These repositories get their events through the app; delete their manual webhook on GitHub: {repos}', { repos: data.manualWebhooks.join(', ') })}
+                </span>
+              </div>
+            )}
+            <div className="inline-form">
+              {data.installUrl && (
+                <a className="button button-primary button-md" href={data.installUrl}>
+                  {t('Connect with GitHub')}
+                </a>
+              )}
+              <Button variant="danger" disabled={busy} onClick={() => setRemoving(true)}>
+                {t('Remove the app')}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+      {removing && (
+        <Dialog
+          title={t('Remove the GitHub App?')}
+          onClose={() => setRemoving(false)}
+          footer={
+            <>
+              <Button onClick={() => setRemoving(false)}>{t('Cancel')}</Button>
+              <Button
+                variant="danger"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    app.set(await api.del<GithubAppState>('/api/m/github/app'));
+                    setRemoving(false);
+                    setReturned('');
+                  }, t('The GitHub App is removed'))
+                }
+              >
+                {t('Remove')}
+              </Button>
+            </>
+          }
+        >
+          <p>{t('team-hub forgets its key and stops using its installations. The app itself stays on GitHub until you delete it there.')}</p>
+        </Dialog>
+      )}
+    </SettingsCard>
   );
 }
 

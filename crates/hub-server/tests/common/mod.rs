@@ -94,6 +94,20 @@ impl Client {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
+    /// A page the browser is sent to: the status and where it is sent on, if anywhere.
+    pub async fn visit(&mut self, path: &str) -> (StatusCode, Option<String>) {
+        let mut request = Request::builder().method(Method::GET).uri(path);
+
+        if let Some(cookie) = &self.cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+
+        let response = self.router.clone().oneshot(request.body(Body::empty()).expect("a valid request")).await.expect("the router answers");
+        let location = response.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()).map(String::from);
+
+        (response.status(), location)
+    }
+
     pub async fn get(&mut self, path: &str) -> Value {
         let (status, value) = self.send(Method::GET, path, None).await;
         assert_eq!(status, StatusCode::OK, "GET {path}: {value}");

@@ -106,6 +106,13 @@ needs no new table.
 - Tokens of other systems (GitHub, Confluence) are encrypted at rest with the instance key and
   never returned by any route; forms show a hint and treat a blank field as "keep it".
 - Webhooks are only read when signed with the configured secret, and each delivery once.
+- The instance's GitHub App (Settings → GitHub) is registered from a manifest; its private key,
+  webhook secret and client secret are stored like the tokens above, and installation tokens
+  live only in memory, for at most an hour. An installation number GitHub puts in a browser
+  address can be forged, so an installation is used only after the administrator who installed
+  it authorizes the app and their own GitHub token lists that installation. A new key cannot be
+  pasted in yet: removing the app here and registering it again makes a new app, which every
+  account then installs again.
 - A private project is indistinguishable from a missing one for people outside it.
 - Attachments are served so that nothing in them can run script.
 
