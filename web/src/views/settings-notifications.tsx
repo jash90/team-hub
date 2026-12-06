@@ -10,6 +10,11 @@ const KINDS: { kind: string; label: string; hint: string }[] = [
   { kind: 'assigned', label: 'An issue is assigned to me', hint: 'Whoever assigns it is named in the mail.' },
   { kind: 'mention', label: 'Somebody mentions me', hint: 'In a comment, quoted, or in an issue’s description.' },
   { kind: 'agent', label: 'The agent asks, waits for my decision or has finished', hint: 'About the agent runs you asked for.' },
+  {
+    kind: 'watching',
+    label: 'Changes in issues I watch or reported',
+    hint: 'Comments and status changes; a few minutes of changes to one issue come in one mail.',
+  },
 ];
 
 /**

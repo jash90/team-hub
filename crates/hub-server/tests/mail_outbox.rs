@@ -80,7 +80,10 @@ async fn an_assignment_is_mailed_once_in_the_persons_language_with_a_way_out() {
     world.connect().await;
     let (mut ola, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
     let saved = ola.patch("/api/me/mail", json!({ "language": "pl" })).await;
-    assert_eq!(saved, json!({ "language": "pl", "ready": true, "kinds": { "agent": "now", "assigned": "now", "mention": "now" } }));
+    assert_eq!(
+        saved,
+        json!({ "language": "pl", "ready": true, "kinds": { "agent": "now", "assigned": "now", "mention": "now", "watching": "now" } })
+    );
 
     world.assign("WEB-1", ola_id).await;
     assert!(world.sent().is_empty(), "nothing goes out while the change is saved");
@@ -359,4 +362,78 @@ async fn a_bounce_or_a_spam_report_from_resend_stops_mail_to_the_address() {
     world.assign("WEB-2", ola_id).await;
     world.round();
     assert_eq!(world.sent().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_few_minutes_of_changes_in_a_watched_issue_come_in_one_mail() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (_, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+    let (mut jan, jan_id) = world.admin.member("Jan Kowal", "jan@example.com").await;
+    let done: (i64, String) = world
+        .app
+        .read(|connection| {
+            Ok(connection.query_row(
+                "SELECT s.id, s.name FROM status s JOIN project p ON p.id = s.project_id WHERE p.key = 'WEB' AND s.category = 'done' ORDER BY s.position LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?)
+        })
+        .unwrap();
+
+    // Ola watches WEB-1 from the moment it is assigned to her.
+    world.assign("WEB-1", ola_id).await;
+    world.round();
+    assert_eq!(world.sent().len(), 1, "the assignment itself goes at once");
+
+    world.admin.post("/api/issues/WEB-1/comments", json!({ "body": "Totals look off." })).await;
+    world.admin.post("/api/issues/WEB-1/comments", json!({ "body": "Fixed the rounding." })).await;
+    world.admin.patch("/api/issues/WEB-1", json!({ "statusId": done.0 })).await;
+    world.round();
+    assert_eq!(world.sent().len(), 1, "the changes wait a few minutes for one another");
+
+    world.pass(6);
+    world.round();
+    let sent = world.sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let text = sent[1]["text"].as_str().unwrap();
+    assert_eq!(sent[1]["to"], json!(["ola@example.com"]));
+    assert!(text.starts_with("Changes in WEB-1 (3)."), "{text}");
+    assert!(text.contains("Comment: “Totals look off.”") && text.contains("Comment: “Fixed the rounding.”"), "{text}");
+    assert!(text.contains(&format!("Status: {}", done.1)) && text.contains("From: Bartek Admin"), "{text}");
+    assert!(sent[1]["headers"]["List-Unsubscribe"].as_str().unwrap().contains("kind=watching"));
+
+    // What comes after the mail is tried waits for a mail of its own.
+    world.admin.post("/api/issues/WEB-1/comments", json!({ "body": "One more thing." })).await;
+    world.pass(6);
+    world.round();
+    let last = world.sent().pop().unwrap();
+    assert!(last["text"].as_str().unwrap().starts_with("A change in WEB-1."), "{last}");
+
+    // Jan reported WEB-3 and stopped watching it: he still hears where it went.
+    world
+        .app
+        .db
+        .write(|tx| {
+            tx.execute("UPDATE issue SET reporter_id = ?1 WHERE key = 'WEB-3'", [jan_id])?;
+            tx.execute("DELETE FROM watcher WHERE user_id = ?1", [jan_id])?;
+            Ok(())
+        })
+        .unwrap();
+    world.admin.patch("/api/issues/WEB-3", json!({ "statusId": done.0 })).await;
+    world.pass(6);
+    world.round();
+    let reported = world.sent().pop().unwrap();
+    assert_eq!(reported["to"], json!(["jan@example.com"]));
+    assert!(reported["text"].as_str().unwrap().contains(&format!("Status: {}", done.1)), "{reported}");
+
+    // Somebody who wants no such mail gets none, and a change one makes oneself is no news.
+    jan.patch("/api/me/mail", json!({ "kinds": { "watching": "off" } })).await;
+    let count = world.sent().len();
+    world.admin.post("/api/issues/WEB-3/comments", json!({ "body": "Reopening soon." })).await;
+    jan.post("/api/issues/WEB-1/comments", json!({ "body": "Seen." })).await;
+    world.pass(6);
+    world.round();
+    let after: Vec<Value> = world.sent()[count..].to_vec();
+    assert!(after.iter().all(|mail| mail["to"] != json!(["jan@example.com"])), "{after:?}");
 }

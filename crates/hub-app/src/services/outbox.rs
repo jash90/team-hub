@@ -19,8 +19,12 @@ use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message, Refusal};
 
-/// The kinds of news that are mailed as soon as they happen.
-pub const KINDS: [&str; 3] = ["assigned", "mention", "agent"];
+/// The kinds of news that are mailed. `watching` (comments and status changes of issues one
+/// watches, and the status of issues one reported) waits a few minutes, so that the changes
+/// of an issue come in one mail.
+pub const KINDS: [&str; 4] = ["assigned", "mention", "agent", "watching"];
+const GROUPED: &str = "watching";
+const GROUP_MINUTES: i64 = 5;
 /// After this many failed tries a mail is given up. Each try uses the row's own idempotency
 /// key, which Resend honours for a day: a try whose answer was lost is not sent again by the
 /// next one. Only a mail held back more than a day after such a try (a long pause of the whole
@@ -102,10 +106,15 @@ pub fn queue(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, news: News) -> ApiR
         return Ok(());
     }
 
+    let due = match DateTime::parse_from_rfc3339(&tx.now) {
+        Ok(now) if kind == GROUPED => iso(now.with_timezone(&Utc) + chrono::Duration::minutes(GROUP_MINUTES)),
+        _ => tx.now.clone(),
+    };
+
     tx.execute(
         "INSERT INTO mail_outbox (user_id, issue_id, kind, topic, excerpt, actor_id, created_at, next_attempt_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-        (user_id, issue_id, kind, news.topic, news.excerpt, tx.actor.user_id, &tx.now),
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        (user_id, issue_id, kind, news.topic, news.excerpt, tx.actor.user_id, &tx.now, due),
     )?;
 
     Ok(())
@@ -221,6 +230,7 @@ pub fn language_of(app: &App, user_id: Id) -> ApiResult<String> {
 
 // ---------- the sender ----------
 
+#[derive(Clone)]
 struct Queued {
     id: Id,
     user_id: Id,
@@ -231,6 +241,20 @@ struct Queued {
     actor_id: Option<Id>,
     created_at: String,
     attempts: i64,
+}
+
+fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
+    Ok(Queued {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        issue_id: row.get(2)?,
+        kind: row.get(3)?,
+        topic: row.get(4)?,
+        excerpt: row.get(5)?,
+        actor_id: row.get(6)?,
+        created_at: row.get(7)?,
+        attempts: row.get(8)?,
+    })
 }
 
 /// Works through the queue on a thread of its own, at most `mail_per_second` mails a second.
@@ -274,21 +298,10 @@ impl Postman {
             query_all(
                 connection,
                 "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts FROM mail_outbox
-                 WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 ORDER BY id LIMIT ?2",
+                 WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 AND (batch_id IS NULL OR batch_id = id)
+                 ORDER BY id LIMIT ?2",
                 (&now, i64::from(self.app.config.mail_per_second)),
-                |row| {
-                    Ok(Queued {
-                        id: row.get(0)?,
-                        user_id: row.get(1)?,
-                        issue_id: row.get(2)?,
-                        kind: row.get(3)?,
-                        topic: row.get(4)?,
-                        excerpt: row.get(5)?,
-                        actor_id: row.get(6)?,
-                        created_at: row.get(7)?,
-                        attempts: row.get(8)?,
-                    })
-                },
+                queued_row,
             )
         })?;
 
@@ -298,8 +311,16 @@ impl Postman {
             return Ok(IDLE);
         }
 
+        let mut handled = std::collections::HashSet::new();
+
         for queued in due {
-            let letter = self.app.read(|connection| letter(&self.app, connection, &queued))?;
+            if !handled.insert(queued.id) {
+                continue;
+            }
+
+            let batch = self.batch(&queued, &now)?;
+            handled.extend(batch.iter().map(|member| member.id));
+            let letter = self.app.read(|connection| letter(&self.app, connection, &batch))?;
             let message = match letter {
                 Ok(message) => message,
                 Err(reason) => {
@@ -320,9 +341,34 @@ impl Postman {
         Ok(Duration::from_secs(1))
     }
 
+    /// The rows that go in one mail with `head`: itself, and for news that waits to be grouped,
+    /// every later row about the same issue for the same person, taken in the first time the
+    /// head is tried and kept together from then on.
+    fn batch(&self, head: &Queued, now: &str) -> ApiResult<Vec<Queued>> {
+        if head.kind != GROUPED {
+            return Ok(vec![head.clone()]);
+        }
+
+        self.app.db.write(|connection| {
+            connection.execute(
+                "UPDATE mail_outbox SET batch_id = ?1
+                 WHERE user_id = ?2 AND issue_id = ?3 AND kind = ?4 AND sent_at IS NULL AND given_up_at IS NULL AND batch_id IS NULL AND created_at <= ?5",
+                (head.id, head.user_id, head.issue_id, &head.kind, now),
+            )?;
+
+            query_all(
+                connection,
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts FROM mail_outbox
+                 WHERE batch_id = ?1 OR id = ?1 ORDER BY id",
+                [head.id],
+                queued_row,
+            )
+        })
+    }
+
     fn finish(&self, id: Id, column: &str, error: Option<&str>, now: &str) -> ApiResult<()> {
         self.app.db.write(|connection| {
-            connection.execute(&format!("UPDATE mail_outbox SET {column} = ?1, error = ?2 WHERE id = ?3"), (now, error, id))?;
+            connection.execute(&format!("UPDATE mail_outbox SET {column} = ?1, error = ?2 WHERE id = ?3 OR batch_id = ?3"), (now, error, id))?;
 
             Ok(())
         })
@@ -335,7 +381,7 @@ impl Postman {
         if !again || attempts >= MAX_ATTEMPTS {
             return self.app.db.write(|connection| {
                 connection.execute(
-                    "UPDATE mail_outbox SET attempts = ?1, given_up_at = ?2, error = ?3 WHERE id = ?4",
+                    "UPDATE mail_outbox SET attempts = ?1, given_up_at = ?2, error = ?3 WHERE id = ?4 OR batch_id = ?4",
                     (attempts, iso(now), said, queued.id),
                 )?;
 
@@ -347,8 +393,10 @@ impl Postman {
         let next = iso(now + chrono::Duration::minutes(wait));
 
         self.app.db.write(|connection| {
-            connection
-                .execute("UPDATE mail_outbox SET attempts = ?1, next_attempt_at = ?2, error = ?3 WHERE id = ?4", (attempts, next, said, queued.id))?;
+            connection.execute(
+                "UPDATE mail_outbox SET attempts = ?1, next_attempt_at = ?2, error = ?3 WHERE id = ?4 OR batch_id = ?4",
+                (attempts, next, said, queued.id),
+            )?;
 
             Ok(())
         })
@@ -371,8 +419,9 @@ impl Postman {
     }
 }
 
-/// The mail for a queued row, or why it is no longer to be sent.
-fn letter(app: &App, connection: &Connection, queued: &Queued) -> ApiResult<Result<Message, &'static str>> {
+/// The mail for a queued row and those grouped with it, or why it is no longer to be sent.
+fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Result<Message, &'static str>> {
+    let queued = &batch[0];
     if !receives(connection, queued.user_id)? {
         return Ok(Err("The person no longer has an account that signs in"));
     }
@@ -399,9 +448,11 @@ fn letter(app: &App, connection: &Connection, queued: &Queued) -> ApiResult<Resu
     }
 
     let language: String = query_one(connection, "SELECT language FROM user WHERE id = ?1", [queued.user_id], |row| row.get(0))?.unwrap_or_default();
-    let actor = match queued.actor_id.filter(|actor| *actor != queued.user_id) {
-        Some(actor) => query_one(connection, "SELECT name FROM user WHERE id = ?1", [actor], |row| row.get::<_, String>(0))?,
-        None => None,
+    let name_of = |actor: Option<Id>| -> ApiResult<Option<String>> {
+        match actor.filter(|actor| *actor != queued.user_id) {
+            Some(actor) => query_one(connection, "SELECT name FROM user WHERE id = ?1", [actor], |row| row.get::<_, String>(0)),
+            None => Ok(None),
+        }
     };
     let base = app.config.base_url.trim_end_matches('/');
     let company = match mail::sender_name(connection)? {
@@ -411,15 +462,26 @@ fn letter(app: &App, connection: &Connection, queued: &Queued) -> ApiResult<Resu
     let words = Words::of(&language);
     let unsubscribe = unsubscribe_url(app, queued.user_id, &queued.kind);
     let link = format!("{base}/issue/{key}");
-    let headline = words.headline(&queued.kind, &queued.topic, &key);
-    let mut lines = vec![headline.clone(), format!("{key} {summary}")];
+    let mut lines = Vec::new();
 
-    if !queued.excerpt.trim().is_empty() {
-        lines.push(words.quote(queued.excerpt.trim()));
-    }
+    if queued.kind == GROUPED {
+        lines.push(words.changes(&key, batch.len()));
+        lines.push(format!("{key} {summary}"));
 
-    if let Some(actor) = &actor {
-        lines.push(words.by(actor));
+        for change in batch {
+            lines.push(words.change(&change.topic, change.excerpt.trim(), name_of(change.actor_id)?.as_deref()));
+        }
+    } else {
+        lines.push(words.headline(&queued.kind, &queued.topic, &key));
+        lines.push(format!("{key} {summary}"));
+
+        if !queued.excerpt.trim().is_empty() {
+            lines.push(words.quote(queued.excerpt.trim()));
+        }
+
+        if let Some(actor) = name_of(queued.actor_id)? {
+            lines.push(words.by(&actor));
+        }
     }
 
     let button = words.open(&key);
@@ -468,6 +530,30 @@ impl Words {
         };
 
         if self.polish { polish } else { english }.replace("{key}", key)
+    }
+
+    fn changes(&self, key: &str, count: usize) -> String {
+        match (self.polish, count) {
+            (true, 1) => format!("Zmiana w {key}."),
+            (true, _) => format!("Zmiany w {key} ({count})."),
+            (false, 1) => format!("A change in {key}."),
+            (false, _) => format!("Changes in {key} ({count})."),
+        }
+    }
+
+    /// One change of a grouped mail: a comment (quoted) or a new status.
+    fn change(&self, topic: &str, excerpt: &str, actor: Option<&str>) -> String {
+        let what = match (topic, self.polish) {
+            ("status", true) => format!("Status: {excerpt}"),
+            ("status", false) => format!("Status: {excerpt}"),
+            (_, true) => format!("Komentarz: {}", self.quote(excerpt)),
+            (_, false) => format!("Comment: {}", self.quote(excerpt)),
+        };
+
+        match actor {
+            Some(actor) => format!("{what}\n{}", self.by(actor)),
+            None => what,
+        }
     }
 
     fn quote(&self, excerpt: &str) -> String {

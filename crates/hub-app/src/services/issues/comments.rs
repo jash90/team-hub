@@ -60,7 +60,7 @@ pub fn add_comment(tx: &Tx, issue_id: Id, body: &str) -> ApiResult<Comment> {
     tx.execute("UPDATE issue SET updated_at = ?1 WHERE id = ?2", (&tx.now, issue_id))?;
     let excerpt = truncate(body, 500);
     let mentioned = notify_mentions(tx, issue_id, body, "", &format!("{author} mentioned you in {}: {}", current.key, truncate(body, 120)), News { topic: "comment", excerpt: &excerpt })?;
-    notify_watchers(tx, "comment", issue_id, &format!("{author} commented on {}: {}", current.key, truncate(body, 120)), &mentioned)?;
+    notify_watchers(tx, "comment", issue_id, &format!("{author} commented on {}: {}", current.key, truncate(body, 120)), &mentioned, News { topic: "comment", excerpt: &excerpt })?;
     watch(tx, issue_id, tx.actor.user_id)?;
     reindex_issue(tx, issue_id)?;
     tx.emit("comment.created", Some(current.project_id), Some(issue_id), json!({ "key": current.key, "commentId": comment.id }))?;

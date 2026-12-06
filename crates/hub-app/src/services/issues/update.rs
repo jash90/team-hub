@@ -16,8 +16,8 @@ use crate::app::Tx;
 use crate::db::query_all;
 use crate::error::{ApiError, ApiResult};
 use crate::services::history::{clean_date, record_change, FieldChange};
-use crate::services::notifications::{notify_and_mail, notify_mentions, notify_watchers};
-use crate::services::outbox::News;
+use crate::services::notifications::{notify, notify_and_mail, notify_mentions, notify_watchers};
+use crate::services::outbox::{self, News};
 use crate::services::projects::{load_transitions, strict_workflow};
 
 /// Applies a patch to an issue and returns the names of the fields that actually changed.
@@ -119,13 +119,20 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
             "fromCategory": old_category.as_str(),
             "toCategory": category.as_str(),
         }));
-        notify_watchers(
-            tx,
-            "status",
-            id,
-            &format!("{} moved to {}: {}", current.key, new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?"), current.summary),
-            &[],
-        )?;
+        let moved = format!("{} moved to {}: {}", current.key, new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?"), current.summary);
+        let news = News { topic: "status", excerpt: new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?") };
+
+        notify_watchers(tx, "status", id, &moved, &[], news)?;
+
+        // Whoever reported the issue hears where it went, even after they stopped watching it.
+        if let Some(reporter_id) = current.reporter_id {
+            let watching: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM watcher WHERE issue_id = ?1 AND user_id = ?2)", (id, reporter_id), |row| row.get(0))?;
+
+            if !watching {
+                notify(tx, reporter_id, "status", id, &moved)?;
+                outbox::queue(tx, reporter_id, "watching", id, news)?;
+            }
+        }
         record_change(tx, id, &FieldChange::reference("status", old, new))?;
         changed.push("status");
     }

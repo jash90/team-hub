@@ -40,12 +40,15 @@ pub fn notify_and_mail(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &st
     outbox::queue(tx, user_id, kind, issue_id, news)
 }
 
-pub fn notify_watchers(tx: &Tx, kind: &str, issue_id: Id, text: &str, except: &[Id]) -> ApiResult<()> {
+/// Tells the issue's watchers, but those in `except`, and queues a grouped `watching` mail
+/// for those who want one.
+pub fn notify_watchers(tx: &Tx, kind: &str, issue_id: Id, text: &str, except: &[Id], news: News) -> ApiResult<()> {
     let watchers: Vec<Id> = query_all(tx, "SELECT user_id FROM watcher WHERE issue_id = ?1", [issue_id], |row| row.get(0))?;
 
     for user_id in watchers {
         if !except.contains(&user_id) {
             notify(tx, user_id, kind, issue_id, text)?;
+            outbox::queue(tx, user_id, "watching", issue_id, news)?;
         }
     }
 
