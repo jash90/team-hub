@@ -58,6 +58,7 @@ pub struct SettingsInput {
 fn defaults() -> E2eSettings {
     E2eSettings {
         repo: None,
+        project_repo: None,
         git_ref: DEFAULT_REF.to_string(),
         directory: String::new(),
         install_command: DEFAULT_INSTALL.to_string(),
@@ -98,6 +99,7 @@ fn secret_names(connection: &Connection, project_id: Id) -> ApiResult<Vec<String
 }
 
 /// The project's settings; the defaults, without a repository, when none were saved.
+/// `project_repo` stays empty: `load_with_project_repo` fills it in.
 pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
     let stored = query_one(
         connection,
@@ -108,6 +110,7 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
 
             Ok(E2eSettings {
                 repo: row.get(0)?,
+                project_repo: None,
                 git_ref: row.get(1)?,
                 directory: row.get(2)?,
                 install_command: row.get(3)?,
@@ -122,6 +125,14 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
     )?;
     let mut settings = stored.unwrap_or_else(defaults);
     settings.secret_names = secret_names(connection, project_id)?;
+
+    Ok(settings)
+}
+
+/// The project's settings with `project_repo`: what is shown, and what a job is made from.
+pub fn load_with_project_repo(app: &App, connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
+    let mut settings = load(connection, project_id)?;
+    settings.project_repo = app.project_repositories(connection, project_id)?.into_iter().next();
 
     Ok(settings)
 }
@@ -333,11 +344,11 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     save_secrets(app, tx, access.id, &settings, input.secrets.as_ref().unwrap_or(&BTreeMap::new()))?;
     tx.emit("e2e.settings", Some(access.id), None, json!({ "repo": settings.repo }))?;
 
-    load(tx, access.id)
+    load_with_project_repo(app, tx, access.id)
 }
 
 async fn read_settings(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> ApiResult<Json<E2eSettings>> {
-    app.run(move |app| app.read(|connection| load(connection, project_access(connection, &user, &key)?.id))).await.map(Json)
+    app.run(move |app| app.read(|connection| load_with_project_repo(app, connection, project_access(connection, &user, &key)?.id))).await.map(Json)
 }
 
 async fn write_settings(

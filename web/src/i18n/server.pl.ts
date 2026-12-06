@@ -489,8 +489,8 @@ export const exact: Record<string, string> = {
   Job: 'uruchomienie testów',
   Result: 'wynik testu',
   Artifact: 'plik przebiegu',
-  'This project has no repository to test: a project administrator sets it in Project settings → Tests':
-    'Ten projekt nie ma repozytorium do testowania: ustawia je administrator projektu w Ustawienia projektu → Testy',
+  'This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub':
+    'Ten projekt nie ma repozytorium do testowania: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → GitHub',
   'The filter must be one line: test files, or a --grep pattern': 'Filtr musi mieścić się w jednym wierszu: pliki testów albo wzorzec --grep',
   'Only the runner that claimed this job can write to it': 'Do tego uruchomienia może pisać tylko runner, który je podjął',
   '"runnerId" is required: a name that stays the same for this runner': 'Pole "runnerId" jest wymagane: nazwa, która dla tego runnera się nie zmienia',

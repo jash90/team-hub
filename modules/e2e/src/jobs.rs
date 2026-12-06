@@ -145,10 +145,10 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     let access = project_access(tx, user, project_key)?;
     access.require_edit()?;
 
-    let settings = settings::load(tx, access.id)?;
-    let repo = settings
-        .repo
-        .ok_or_else(|| ApiError::conflict("This project has no repository to test: a project administrator sets it in Project settings → Tests"))?;
+    let settings = settings::load_with_project_repo(tx.app(), tx, access.id)?;
+    let repo = settings.repo_to_test().map(str::to_string).ok_or_else(|| {
+        ApiError::conflict("This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub")
+    })?;
     let git_ref = match tidy(new.git_ref.as_deref(), 200) {
         Some(git_ref) => settings::checked_ref(&git_ref)?,
         None => settings.git_ref,

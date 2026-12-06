@@ -7,9 +7,14 @@ import type { E2eVideoMode } from "./E2eVideoMode";
  */
 export type E2eSettings = { 
 /**
- * `owner/name`; none: no jobs for this project.
+ * `owner/name` as saved here; none: the project's own repository is tested (`project_repo`).
  */
 repo: string | null, 
+/**
+ * The main repository the project's code settings (the GitHub module) connect, which jobs
+ * test while `repo` is empty. With neither, the project has no test jobs.
+ */
+projectRepo: string | null, 
 /**
  * The branch, tag or commit a job runs unless it names another.
  */

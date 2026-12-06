@@ -113,6 +113,12 @@ pub trait Module: Send + Sync + 'static {
     /// Called after the transaction that produced the event has committed.
     fn on_event(&self, _app: &App, _event: &Event) {}
 
+    /// The code repositories (`owner/name`) this module connects to the project, the main one
+    /// first; other modules ask through `App::project_repositories`.
+    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// Fields this module adds to the query language.
     fn query_fields(&self) -> Vec<QueryFieldInfo> {
         Vec::new()

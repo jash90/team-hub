@@ -188,11 +188,18 @@ export function TestSettings({ project }: { project: Project }) {
     >
       <form className="form e2e-settings" onSubmit={save}>
         <div className="form-row e2e-settings-row">
-          <Field label={t('Repository')} hint={t('owner/name on GitHub. Leave empty to switch test jobs off.')}>
-            <RepositoryInput projectKey={project.key} value={plain.repo} placeholder="acme/shop" disabled={!admin} onChange={(repo) => set({ repo })} />
+          <Field
+            label={t('Repository')}
+            hint={
+              loaded.projectRepo
+                ? t('owner/name on GitHub. Empty: {repo}, the repository connected in the project’s GitHub settings, and it follows them.', { repo: loaded.projectRepo })
+                : t('owner/name on GitHub. Empty: the repository connected in the project’s GitHub settings; with none, no test jobs.')
+            }
+          >
+            <RepositoryInput projectKey={project.key} value={plain.repo} placeholder={loaded.projectRepo ?? 'acme/shop'} disabled={!admin} onChange={(repo) => set({ repo })} />
           </Field>
           <Field label={t('Branch, tag or commit')} hint={t('What a job runs unless it names another.')}>
-            <BranchInput projectKey={project.key} savedRepo={loaded.repo} value={plain.ref} disabled={!admin} onChange={(ref) => set({ ref })} />
+            <BranchInput projectKey={project.key} savedRepo={loaded.repo ?? loaded.projectRepo} value={plain.ref} disabled={!admin} onChange={(ref) => set({ ref })} />
           </Field>
         </div>
         <div className="form-row e2e-settings-row">

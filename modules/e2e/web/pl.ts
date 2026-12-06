@@ -268,7 +268,10 @@ export const polish: Record<string, string> = {
   'Running the tests': 'Uruchamianie testów',
   'A runner checks the repository out, installs the suite and runs it with recording on. Set the repository to let members start test jobs from the Tests page.':
     'Runner pobiera repozytorium, instaluje zależności testów i uruchamia je z włączonym nagrywaniem. Ustaw repozytorium, aby członkowie projektu mogli uruchamiać testy ze strony Testy.',
-  'owner/name on GitHub. Leave empty to switch test jobs off.': 'właściciel/nazwa na GitHubie. Zostaw puste, aby wyłączyć uruchamianie testów.',
+  'owner/name on GitHub. Empty: {repo}, the repository connected in the project’s GitHub settings, and it follows them.':
+    'właściciel/nazwa na GitHubie. Puste: {repo}, repozytorium podłączone w ustawieniach GitHub projektu; zmiana tam zmienia też to.',
+  'owner/name on GitHub. Empty: the repository connected in the project’s GitHub settings; with none, no test jobs.':
+    'właściciel/nazwa na GitHubie. Puste: repozytorium podłączone w ustawieniach GitHub projektu; bez niego testów nie da się uruchomić.',
   'What a job runs unless it names another.': 'To, co jest testowane, jeśli przy uruchomieniu nie wskazano inaczej.',
   'Directory of the suite': 'Katalog testów',
   'Optional. Runners find the suites on each branch themselves (a folder whose e2e.config.ts imports e2e); a folder here narrows the search to it where a branch has it. Empty: the whole repository.':

@@ -93,6 +93,11 @@ impl Module for GithubModule {
         Some(routes::routes())
     }
 
+    /// The repositories connected in the project's GitHub settings, in the order they were.
+    fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<String>> {
+        query_all(connection, "SELECT owner || '/' || name FROM gh_repo WHERE project_id = ?1 ORDER BY id", [project_id], |row| row.get(0))
+    }
+
     fn hooks(&self) -> Option<Router<App>> {
         Some(routes::hooks())
     }
