@@ -612,6 +612,27 @@ pub struct E2eCatalog {
     pub tests: Vec<E2eCatalogTest>,
 }
 
+/// A folder a runner found a suite in, on some branch of the project's repository: what the
+/// settings' folder can be picked from.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eSuiteFolder {
+    /// Relative to the repository's root, never "" (an empty folder is the whole repository).
+    pub dir: String,
+    /// The branch or ref of the latest list it was in, and when that list was made.
+    pub git_ref: String,
+    pub listed_at: String,
+}
+
+/// The folders runners found suites in, by folder.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eSuiteFolders {
+    pub folders: Vec<E2eSuiteFolder>,
+}
+
 /// The answer to asking for a commit's tests: the catalog when it is known, otherwise the job
 /// that is finding them.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

@@ -8,6 +8,7 @@ import { Button, ErrorNote, Field, SettingsCard, Spinner, Tag, useBusy } from '@
 import { t } from '@/i18n/index.ts';
 
 import { BranchInput } from './branch-input.tsx';
+import { FolderInput } from './folder-input.tsx';
 import { VIDEO_MODES, useTestSettings } from './jobs.tsx';
 import { BASE } from './shared.tsx';
 
@@ -205,9 +206,9 @@ export function TestSettings({ project }: { project: Project }) {
         <div className="form-row e2e-settings-row">
           <Field
             label={t('Directory of the suite')}
-            hint={t('Optional. Runners find the suites on each branch themselves (a folder whose e2e.config.ts imports e2e); a folder here narrows the search to it where a branch has it. Empty: the whole repository.')}
+            hint={t('Optional. Runners find the suites on each branch themselves (a folder whose e2e.config.ts imports e2e); a folder here narrows the search to it where a branch has it. Pick one of the folders they found, or type another. Empty: the whole repository.')}
           >
-            <input className="input input-mono" value={plain.directory} placeholder="e2e" disabled={!admin} onChange={(event) => set({ directory: event.target.value })} />
+            <FolderInput projectKey={project.key} value={plain.directory} disabled={!admin} onChange={(directory) => set({ directory })} />
           </Field>
           <Field label={t('Install command')}>
             <input className="input input-mono" value={plain.installCommand} placeholder="npm ci" disabled={!admin} onChange={(event) => set({ installCommand: event.target.value })} />
