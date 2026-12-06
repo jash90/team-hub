@@ -116,8 +116,9 @@ impl Session {
 
         if let Some(account) = &found {
             app.write(Actor::system(LABEL), |tx| {
+                // In the project's organization; a project deleted meanwhile has nobody to remember.
                 tx.execute(
-                    "INSERT OR IGNORE INTO jira_user (account, user_id, name, org_id) VALUES (?1, ?2, ?3, (SELECT org_id FROM project WHERE id = ?4))",
+                    "INSERT OR IGNORE INTO jira_user (account, user_id, name, org_id) SELECT ?1, ?2, ?3, org_id FROM project WHERE id = ?4",
                     (account, user_id, &name, self.project_id),
                 )?;
 
