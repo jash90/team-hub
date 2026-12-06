@@ -9,9 +9,12 @@ import { navigate } from '../../router.tsx';
 import { useSession } from '../../session.tsx';
 import { Card, useChange } from './parts.tsx';
 
+/** The same as `hub_core::keys::DEFAULT_BRANCH_PATTERN`. */
+const DEFAULT_BRANCH_PATTERN = '{type}/{key}-{summary}';
+
 export function General({ project }: { project: Project }) {
   const change = useChange();
-  const [form, setForm] = useState({ name: project.name, description: project.description });
+  const [form, setForm] = useState({ name: project.name, description: project.description, branchPattern: project.branchPattern });
   const [archiving, setArchiving] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -51,6 +54,17 @@ export function General({ project }: { project: Project }) {
               <span>{t('Backlog: the board shows only the issues put on it. Where changes go to Jira, its board decides.')}</span>
             </label>
           )}
+          <Field
+            label={t('Branch name')}
+            hint={t('{type} is feature, fix for a bug or epic; {key} is the issue key, which links the code to the issue; {summary} is its summary. Empty: {pattern}.', {
+              type: '{type}',
+              key: '{key}',
+              summary: '{summary}',
+              pattern: DEFAULT_BRANCH_PATTERN,
+            })}
+          >
+            <input className="input mono" value={form.branchPattern} placeholder={DEFAULT_BRANCH_PATTERN} onChange={(event) => setForm({ ...form, branchPattern: event.target.value })} />
+          </Field>
           <label className="check">
             <input type="checkbox" checked={project.isPrivate} onChange={(event) => void change(() => api.patch(`/api/projects/${project.key}`, { isPrivate: event.target.checked }))} />
             <span>{t('Private: only members can see it')}</span>

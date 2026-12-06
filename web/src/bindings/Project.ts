@@ -9,7 +9,12 @@ import type { Status } from "./Status";
 import type { Transition } from "./Transition";
 import type { Version } from "./Version";
 
-export type Project = { strictWorkflow: boolean, statuses: Array<Status>, types: Array<IssueType>, transitions: Array<Transition>, components: Array<Component>, versions: Array<Version>, sprints: Array<Sprint>, members: Array<ProjectMember>, labels: Array<string>, id: number, key: string, name: string, description: string, leadId: number | null, boardMode: BoardMode, 
+export type Project = { strictWorkflow: boolean, 
+/**
+ * How a branch for one of its issues is named (`keys::branch_name`); empty is the default.
+ * Older servers do not send it.
+ */
+branchPattern: string, statuses: Array<Status>, types: Array<IssueType>, transitions: Array<Transition>, components: Array<Component>, versions: Array<Version>, sprints: Array<Sprint>, members: Array<ProjectMember>, labels: Array<string>, id: number, key: string, name: string, description: string, leadId: number | null, boardMode: BoardMode, 
 /**
  * In kanban mode: the board shows only what was put on it, the rest waits in the backlog.
  */

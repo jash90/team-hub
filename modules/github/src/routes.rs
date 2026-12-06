@@ -10,9 +10,10 @@ use hub_app::auth::random_token;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::services::issues::{issue_access, rows_by_ids};
+use hub_app::services::projects::branch_pattern;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::dev::PrState;
-use hub_core::keys::suggest_branch_name;
+use hub_core::keys::branch_name;
 use hub_core::{Id, IssueRow};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -641,7 +642,7 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
         drift: stored_drift(connection, &[issue.id])?.remove(&issue.id).unwrap_or_default(),
         remaining: partial_notes(connection, &[issue.id])?.remove(&issue.id).unwrap_or_default(),
         fix: status_fixes(connection, &[issue.id])?.remove(&issue.id),
-        suggested_branch: suggest_branch_name(&issue.key, &issue.summary, &type_name),
+        suggested_branch: branch_name(&branch_pattern(connection, issue.project_id)?, &issue.key, &issue.summary, &type_name),
         can_create_branch,
         repos: repos.into_iter().map(|repo| GithubRepoRef { id: repo.id, full_name: repo.full_name }).collect(),
         branches,
@@ -684,11 +685,12 @@ async fn create_branch(
                     .filter(|repo| repo.project_id == issue.project_id)
                     .ok_or_else(|| ApiError::bad_request("That repository is not connected to this issue's project"))?;
                 let type_name: String = connection.query_row("SELECT name FROM issue_type WHERE id = ?1", [issue.type_id], |row| row.get(0))?;
+                let pattern = branch_pattern(connection, issue.project_id)?;
                 let name = input
                     .name
                     .clone()
                     .filter(|name| !name.trim().is_empty())
-                    .unwrap_or_else(|| suggest_branch_name(&issue.key, &issue.summary, &type_name));
+                    .unwrap_or_else(|| branch_name(&pattern, &issue.key, &issue.summary, &type_name));
 
                 if !valid_branch_name(name.trim()) {
                     return Err(ApiError::bad_request("A branch name may contain letters, digits, dashes, dots, underscores and slashes"));

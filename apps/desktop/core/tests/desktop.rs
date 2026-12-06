@@ -465,6 +465,20 @@ async fn a_thread_works_in_its_own_tree_and_shows_up_on_the_server_as_a_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_delegated_run_names_its_branch_the_projects_way() {
+    let (bench, hub, _repo) = ready("pattern").await;
+    hub.state().project.branch_pattern = "dev/{key}_{summary}".to_string();
+    hub.delegate("WEB-2", "implement", "From the web. [fake:analyse]");
+
+    bench.desktop.tick(true).await.unwrap();
+
+    let thread = bench.desktop.run(|core| core.threads()).await.unwrap().remove(0);
+    let done = bench.until_state(thread.id, ThreadState::Done).await;
+
+    assert_eq!(done.branch.as_deref(), Some("dev/WEB-2_blad-logowania-500"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_delegated_on_the_web_is_claimed_and_carried_out() {
     let (bench, hub, _repo) = ready("delegated").await;
     let run_id = hub.delegate("WEB-2", "implement", "From the web. [fake:analyse]");
