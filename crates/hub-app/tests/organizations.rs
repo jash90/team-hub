@@ -27,6 +27,11 @@ fn before_organizations() -> usize {
     MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE organization (")).expect("the organizations migration")
 }
 
+/// How many core migrations there were before a row without an organization was refused.
+fn before_the_triggers() -> usize {
+    MIGRATIONS.iter().position(|sql| sql.contains("CREATE TRIGGER project_needs_org")).expect("the triggers migration")
+}
+
 #[test]
 fn a_database_from_before_organizations_moves_into_the_first_one() {
     let config = Config::for_tests(directory());
@@ -142,7 +147,7 @@ fn what_an_older_version_wrote_during_a_rollback_gets_an_organization_and_nothin
     let rolled_back = Db::open(&config.database_path()).unwrap();
 
     // The first step ran, then a version from before organizations wrote rows without one.
-    rolled_back.migrate("core", &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+    rolled_back.migrate("core", &MIGRATIONS[..before_the_triggers()]).unwrap();
     rolled_back
         .write(|tx| {
             tx.execute_batch(
