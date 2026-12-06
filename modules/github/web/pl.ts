@@ -137,7 +137,7 @@ export const polish: Record<string, string> = {
   // the page of one pull request
   'Open on GitHub': 'Otwórz na GitHubie',
   'No description.': 'Brak opisu.',
-  'Commits and checks are read from GitHub, which could not be asked: {reason}': 'Commity i checki są czytane z GitHuba, a nie udało się go zapytać: {reason}',
+  'Read from GitHub, which could not be asked: {reason}': 'Czytane z GitHuba, a nie udało się go zapytać: {reason}',
   Checks: 'Checki',
   'No checks ran on the last commit.': 'Na ostatnim commicie nie uruchomiono żadnych checków.',
   Commits: 'Commity',

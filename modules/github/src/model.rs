@@ -100,8 +100,10 @@ pub struct GithubPrDetail {
     pub body: String,
     pub commits: Vec<GithubPrCommit>,
     pub check_runs: Vec<GithubCheckRun>,
-    /// Why the commits and check runs could not be read from GitHub; the rest is shown anyway.
-    pub live_error: Option<String>,
+    /// Why the commits could not be read from GitHub; the rest is shown anyway.
+    pub commits_error: Option<String>,
+    /// Why the check runs could not be read, such as a head commit force-pushed away.
+    pub checks_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

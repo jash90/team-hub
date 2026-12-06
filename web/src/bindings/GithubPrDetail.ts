@@ -9,6 +9,10 @@ import type { GithubPrCommit } from "./GithubPrCommit";
  */
 export type GithubPrDetail = { pr: GithubPr, body: string, commits: Array<GithubPrCommit>, checkRuns: Array<GithubCheckRun>, 
 /**
- * Why the commits and check runs could not be read from GitHub; the rest is shown anyway.
+ * Why the commits could not be read from GitHub; the rest is shown anyway.
  */
-liveError: string | null, };
+commitsError: string | null, 
+/**
+ * Why the check runs could not be read, such as a head commit force-pushed away.
+ */
+checksError: string | null, };

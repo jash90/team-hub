@@ -636,15 +636,19 @@ async fn a_pull_request_has_a_page_of_its_own() {
     let path = format!("/api/m/github/pulls/{id}");
 
     let offline = hub.client.get(&path).await;
-    assert_eq!((offline["pr"]["number"].as_i64(), offline["body"].as_str(), offline["pr"]["projectKey"].as_str()), (Some(5), Some("Reads the catalog."), Some("WEB")));
+    assert_eq!(
+        (offline["pr"]["number"].as_i64(), offline["body"].as_str(), offline["pr"]["projectKey"].as_str()),
+        (Some(5), Some("Reads the catalog."), Some("WEB"))
+    );
     assert_eq!(offline["pr"]["issueKeys"], json!(["WEB-1"]));
-    assert_eq!(offline["liveError"], "No GitHub token is configured (Settings → GitHub)", "what is stored is shown without GitHub");
+    let no_token = json!("No GitHub token is configured (Settings → GitHub)");
+    assert_eq!((&offline["commitsError"], &offline["checksError"]), (&no_token, &no_token), "what is stored is shown without GitHub");
     assert_eq!(offline["commits"], json!([]));
 
     let api = fake_github().await;
     hub.client.put("/api/m/github/settings", json!({ "apiUrl": api, "token": "ghp_test_token" })).await;
     let live = hub.client.get(&path).await;
-    assert!(live["liveError"].is_null(), "{live}");
+    assert!(live["commitsError"].is_null() && live["checksError"].is_null(), "{live}");
     assert_eq!(live["commits"][0]["sha"], "c5a");
     assert_eq!(live["commits"][0]["message"], "WEB-1 Sync the catalog");
     assert_eq!(live["commits"][0]["authorLogin"], "octocat");

@@ -26,7 +26,8 @@ export function PullView({ id }: { id: number }) {
     return <Spinner />;
   }
 
-  const { pr, body, commits, checkRuns, liveError } = detail.data;
+  const { pr, body, commits, checkRuns, commitsError, checksError } = detail.data;
+  const unread = (error: string) => <p className="muted">{t('Read from GitHub, which could not be asked: {reason}', { reason: translateServer(error) })}</p>;
   const state = pr.draft && pr.state === 'open' ? 'draft' : pr.state;
 
   return (
@@ -84,57 +85,55 @@ export function PullView({ id }: { id: number }) {
         {body.trim() ? <Markdown text={body} /> : <p className="muted">{t('No description.')}</p>}
       </section>
 
-      {liveError ? (
-        <p className="muted">{t('Commits and checks are read from GitHub, which could not be asked: {reason}', { reason: translateServer(liveError) })}</p>
-      ) : (
-        <>
-          <section className="panel pr-section">
-            <header className="panel-head">
-              <h2>{t('Checks')}</h2>
-              <span className="tab-count">{checkRuns.length}</span>
-            </header>
-            {checkRuns.length === 0 ? (
-              <p className="muted">{t('No checks ran on the last commit.')}</p>
-            ) : (
-              checkRuns.map((run, index) => (
-                <div key={`${run.name}-${index}`} className="pr-check-row">
-                  <Tag tone={RUN_TONE[run.state]}>{run.conclusion ? t(run.conclusion) : t('running')}</Tag>
-                  {run.url ? (
-                    <a href={run.url} target="_blank" rel="noreferrer">
-                      {run.name}
-                    </a>
-                  ) : (
-                    <span>{run.name}</span>
-                  )}
-                </div>
-              ))
-            )}
-          </section>
+      <section className="panel pr-section">
+        <header className="panel-head">
+          <h2>{t('Checks')}</h2>
+          {!checksError && <span className="tab-count">{checkRuns.length}</span>}
+        </header>
+        {checksError ? (
+          unread(checksError)
+        ) : checkRuns.length === 0 ? (
+          <p className="muted">{t('No checks ran on the last commit.')}</p>
+        ) : (
+          checkRuns.map((run, index) => (
+            <div key={`${run.name}-${index}`} className="pr-check-row">
+              <Tag tone={RUN_TONE[run.state]}>{run.conclusion ? t(run.conclusion) : t('running')}</Tag>
+              {run.url ? (
+                <a href={run.url} target="_blank" rel="noreferrer">
+                  {run.name}
+                </a>
+              ) : (
+                <span>{run.name}</span>
+              )}
+            </div>
+          ))
+        )}
+      </section>
 
-          <section className="panel pr-section">
-            <header className="panel-head">
-              <h2>{t('Commits')}</h2>
-              <span className="tab-count">{commits.length}</span>
-            </header>
-            {commits.length === 0 ? (
-              <Empty icon="commit" title={t('No commits')} />
-            ) : (
-              commits.map((commit) => (
-                <div key={commit.sha} className="pr-commit-row">
-                  <a href={commit.url} target="_blank" rel="noreferrer" className="mono">
-                    {commit.sha.slice(0, 7)}
-                  </a>
-                  <span className="pr-commit-message">{commit.message.split('\n')[0]}</span>
-                  <span className="muted">
-                    {commit.authorLogin ?? commit.authorName}
-                    {commit.committedAt && ` · ${timeAgo(commit.committedAt)}`}
-                  </span>
-                </div>
-              ))
-            )}
-          </section>
-        </>
-      )}
+      <section className="panel pr-section">
+        <header className="panel-head">
+          <h2>{t('Commits')}</h2>
+          {!commitsError && <span className="tab-count">{commits.length}</span>}
+        </header>
+        {commitsError ? (
+          unread(commitsError)
+        ) : commits.length === 0 ? (
+          <Empty icon="commit" title={t('No commits')} />
+        ) : (
+          commits.map((commit) => (
+            <div key={commit.sha} className="pr-commit-row">
+              <a href={commit.url} target="_blank" rel="noreferrer" className="mono">
+                {commit.sha.slice(0, 7)}
+              </a>
+              <span className="pr-commit-message">{commit.message.split('\n')[0]}</span>
+              <span className="muted">
+                {commit.authorLogin ?? commit.authorName}
+                {commit.committedAt && ` · ${timeAgo(commit.committedAt)}`}
+              </span>
+            </div>
+          ))
+        )}
+      </section>
     </div>
   );
 }

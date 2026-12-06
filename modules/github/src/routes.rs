@@ -205,7 +205,7 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
                 let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
                 project_access_by_id(connection, &user, repo.project_id)?;
                 let pr = pulls_where(connection, &format!("p.id = {id}"), 1)?.pop().ok_or_else(|| ApiError::not_found("Pull request"))?;
-                let detail = GithubPrDetail { pr, body, commits: Vec::new(), check_runs: Vec::new(), live_error: None };
+                let detail = GithubPrDetail { pr, body, commits: Vec::new(), check_runs: Vec::new(), commits_error: None, checks_error: None };
 
                 Ok((detail, repo, head_sha))
             })
@@ -214,22 +214,30 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
 
     let worker = app.clone();
     let number = detail.pr.number;
-    let live = tokio::task::spawn_blocking(move || {
-        let client = GithubClient::for_repo(&worker, &repo)?;
-        let commits = client.pull_commits(&repo.full_name, number)?;
-        let runs = match head_sha {
-            Some(sha) => client.check_runs(&repo.full_name, &sha)?,
-            None => Vec::new(),
-        };
+    // Each part on its own: commits that loaded are shown even when the checks did not.
+    let (commits, runs) = tokio::task::spawn_blocking(move || match GithubClient::for_repo(&worker, &repo) {
+        Ok(client) => {
+            let commits = client.pull_commits(&repo.full_name, number);
+            let runs = match head_sha {
+                Some(sha) => client.check_runs(&repo.full_name, &sha),
+                None => Ok(Vec::new()),
+            };
 
-        ApiResult::Ok((commits, runs))
+            (commits, runs)
+        }
+        Err(error) => (Err(error.clone()), Err(error)),
     })
     .await
     .map_err(|_| ApiError::internal("reading the pull request was interrupted"))?;
 
-    match live {
-        Ok((commits, runs)) => (detail.commits, detail.check_runs) = (commits, runs),
-        Err(error) => detail.live_error = Some(error.message),
+    match commits {
+        Ok(commits) => detail.commits = commits,
+        Err(error) => detail.commits_error = Some(error.message),
+    }
+
+    match runs {
+        Ok(runs) => detail.check_runs = runs,
+        Err(error) => detail.checks_error = Some(error.message),
     }
 
     Ok(Json(detail))

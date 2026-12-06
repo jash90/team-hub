@@ -70,6 +70,9 @@ pub fn api_url(app: &App) -> ApiResult<String> {
     Ok(app.read(|connection| get_setting::<String>(connection, API_URL_SETTING))?.unwrap_or_else(|| DEFAULT_API_URL.to_string()))
 }
 
+/// Pages of 100 read for a pull request's page: GitHub lists at most 250 of its commits.
+const PR_PAGES: u32 = 3;
+
 /// What one check run says: failed, still going, or passed (success, neutral, skipped).
 fn run_state(run: &Value) -> CheckState {
     if matches!(run["conclusion"].as_str(), Some("failure" | "timed_out" | "cancelled" | "action_required" | "startup_failure")) {
@@ -244,15 +247,16 @@ impl GithubClient {
         }))
     }
 
-    /// The commits of a pull request, oldest first; GitHub gives at most 250.
+    /// The commits of a pull request, oldest first: every one GitHub lists, which is at most 250.
     pub fn pull_commits(&self, full_name: &str, number: i64) -> ApiResult<Vec<GithubPrCommit>> {
-        let commits = self.get(&format!("/repos/{full_name}/pulls/{number}/commits?per_page=100"))?;
+        let mut commits = Vec::new();
 
-        Ok(commits
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|commit| {
+        for page in 1..=PR_PAGES {
+            let listed = self.get(&format!("/repos/{full_name}/pulls/{number}/commits?per_page=100&page={page}"))?;
+            let listed = listed.as_array().cloned().unwrap_or_default();
+            let last = listed.len() < 100;
+
+            commits.extend(listed.iter().filter_map(|commit| {
                 Some(GithubPrCommit {
                     sha: commit["sha"].as_str()?.to_string(),
                     message: commit["commit"]["message"].as_str().unwrap_or_default().to_string(),
@@ -261,25 +265,38 @@ impl GithubClient {
                     committed_at: commit["commit"]["author"]["date"].as_str().map(normalize_time),
                     url: commit["html_url"].as_str().unwrap_or_default().to_string(),
                 })
-            })
-            .collect())
+            }));
+
+            if last {
+                break;
+            }
+        }
+
+        Ok(commits)
     }
 
-    /// The check runs of a commit, as GitHub lists them.
+    /// The check runs of a commit, as GitHub lists them, up to 300.
     pub fn check_runs(&self, full_name: &str, sha: &str) -> ApiResult<Vec<GithubCheckRun>> {
-        let runs = self.get(&format!("/repos/{full_name}/commits/{sha}/check-runs?per_page=100"))?;
+        let mut runs = Vec::new();
 
-        Ok(runs["check_runs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|run| GithubCheckRun {
+        for page in 1..=PR_PAGES {
+            let listed = self.get(&format!("/repos/{full_name}/commits/{sha}/check-runs?per_page=100&page={page}"))?;
+            let listed = listed["check_runs"].as_array().cloned().unwrap_or_default();
+            let last = listed.len() < 100;
+
+            runs.extend(listed.iter().map(|run| GithubCheckRun {
                 name: run["name"].as_str().unwrap_or_default().to_string(),
                 state: run_state(run),
                 conclusion: run["conclusion"].as_str().map(String::from),
                 url: run["html_url"].as_str().map(String::from),
-            })
-            .collect())
+            }));
+
+            if last {
+                break;
+            }
+        }
+
+        Ok(runs)
     }
 
     /// Reads a repository's pull requests, branches and recent commits and links them to
