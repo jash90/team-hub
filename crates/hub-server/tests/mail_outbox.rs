@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use chrono::Utc;
 use common::resend::Resend;
 use common::Client;
-use hub_app::app::Actor;
+use hub_app::app::{set_org_setting, Actor};
 use hub_app::services::outbox::{self, News, Postman};
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
@@ -436,6 +436,29 @@ async fn a_few_minutes_of_changes_in_a_watched_issue_come_in_one_mail() {
     world.round();
     let after: Vec<Value> = world.sent()[count..].to_vec();
     assert!(after.iter().all(|mail| mail["to"] != json!(["jan@example.com"])), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_of_another_organization_gets_a_daily_summary_by_its_schedule_too() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (mut ola, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+    ola.patch("/api/me/mail", json!({ "kinds": { "assigned": "digest" } })).await;
+    world
+        .app
+        .db
+        .write(|tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Tokyo', 'tokyo', '2026-01-01')", [])?;
+            tx.execute("UPDATE org_member SET org_id = 2 WHERE user_id = ?1", [ola_id])?;
+            set_org_setting(tx, 2, "schedule", &json!({ "morning": "07:30", "afternoon": "16:00", "timezone": "Asia/Tokyo", "weekdaysOnly": false }))
+        })
+        .unwrap();
+
+    world.assign("WEB-1", ola_id).await;
+    world.round();
+    world.round();
+
+    assert_eq!(world.sent().len(), 1, "a person whose only organization is not the first still gets a summary");
 }
 
 #[tokio::test(flavor = "multi_thread")]

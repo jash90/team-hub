@@ -2,8 +2,8 @@
 export const polish: Record<string, string> = {
   // connection
   Connection: 'Połączenie',
-  'The address and one token for the whole instance. The token is stored encrypted and never shown again; imports can read whatever its account can read in Confluence.':
-    'Adres i jeden token dla całej instancji. Token jest przechowywany w postaci zaszyfrowanej i nigdy więcej nie jest pokazywany; importy mogą odczytać to, co w Confluence może odczytać jego konto.',
+  'The address and one token for the whole organization. The token is stored encrypted and never shown again; imports can read whatever its account can read in Confluence.':
+    'Adres i jeden token dla całej organizacji. Token jest przechowywany w postaci zaszyfrowanej i nigdy więcej nie jest pokazywany; importy mogą odczytać to, co w Confluence może odczytać jego konto.',
   'Confluence address': 'Adres Confluence',
   'Cloud: https://your-site.atlassian.net/wiki (with /wiki). Server and Data Center: the address people open, with its context path.':
     'Cloud: https://twoja-witryna.atlassian.net/wiki (z /wiki). Server i Data Center: adres, który otwierają ludzie, razem ze ścieżką kontekstu.',

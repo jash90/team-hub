@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
+use hub_app::db::query_all;
 use hub_app::services::search;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::truncate;
@@ -49,19 +50,55 @@ fn status(app: &App, id: Id, kind: AgentEventKind, text: &str) -> ApiResult<()> 
     })
 }
 
-/// Takes the oldest queued run the server may carry out, if it is set up to.
+/// Takes the oldest queued run the server may carry out. Each organization brings its own key and
+/// cap, so one without a key, with its cap spent, or whose settings cannot be read, waits without
+/// holding up the others; and among the rest the oldest run the server may take goes first.
 fn take(app: &App) -> ApiResult<Option<(RunRow, ServerSetup)>> {
-    let Some(setup) = settings::server_setup(app, Utc::now())? else { return Ok(None) };
+    let waiting: Vec<Id> = app.read(|connection| {
+        query_all(
+            connection,
+            "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id WHERE r.state = 'queued' AND r.repo IS NULL",
+            [],
+            |row| row.get(0),
+        )
+    })?;
+    let mut oldest: Option<(Id, ServerSetup)> = None;
 
-    if setup.kinds.is_empty() {
-        return Ok(None);
+    for org_id in waiting {
+        let setup = match settings::server_setup(app, org_id, Utc::now()) {
+            Ok(Some(setup)) if !setup.kinds.is_empty() => setup,
+            Ok(_) => continue,
+            Err(error) => {
+                tracing::warn!("the agent settings of organization {org_id}: {}", error.message);
+                continue;
+            }
+        };
+
+        let mut params: Vec<SqlValue> = vec![SqlValue::Integer(org_id)];
+        params.extend(setup.kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
+        let candidate: Option<Id> = app.read(|connection| {
+            connection
+                .query_row(
+                    &format!(
+                        "SELECT min(r.id) FROM agent_run r JOIN project p ON p.id = r.project_id
+                         WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id = ? AND r.kind IN ({})",
+                        hub_app::db::placeholders(setup.kinds.len())
+                    ),
+                    rusqlite::params_from_iter(params),
+                    |row| row.get(0),
+                )
+                .map_err(Into::into)
+        })?;
+
+        if let Some(id) = candidate.filter(|id| oldest.as_ref().is_none_or(|(best, _)| id < best)) {
+            oldest = Some((id, setup));
+        }
     }
 
-    let kinds: Vec<SqlValue> = setup.kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())).collect();
-    let tail =
-        format!("WHERE r.state = 'queued' AND r.repo IS NULL AND r.kind IN ({}) ORDER BY r.id LIMIT 1", hub_app::db::placeholders(kinds.len()));
+    let Some((id, setup)) = oldest else { return Ok(None) };
+    // Still queued when it is claimed: a runner may have taken it in the meantime.
     let taken = app.write(actor(), |tx| {
-        let Some(row) = runs::rows(tx, &tail, kinds)?.pop() else { return Ok(None) };
+        let Some(row) = runs::rows(tx, "WHERE r.id = ? AND r.state = 'queued'", vec![SqlValue::Integer(id)])?.pop() else { return Ok(None) };
 
         runs::hold(tx, row.run.id, SERVER_RUNNER, SERVER_NAME, None)?;
 

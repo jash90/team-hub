@@ -1,12 +1,13 @@
-//! The routes under `/api/m/confluence`. Settings and imports use an instance-wide token,
+//! The routes under `/api/m/confluence`. Settings and imports use the organization's token,
 //! so they are for administrators; the list of imports is for everyone who may see the spaces.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hub_app::app::set_setting;
-use hub_app::secrets::{clear_secret, secret_hint, set_secret};
+use hub_app::app::set_org_setting;
+use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_core::Id;
 
 use crate::client::{clean_base_url, load_settings, origin, Client, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
 use crate::import::{self, ImportConfig};
@@ -27,15 +28,15 @@ pub fn router() -> Router<App> {
         .route("/imports/{wiki_space_key}/sync", post(sync_import))
 }
 
-fn read_settings(app: &App) -> ApiResult<ConfluenceSettings> {
+fn read_settings(app: &App, org_id: Id) -> ApiResult<ConfluenceSettings> {
     app.read(|connection| {
-        let settings = load_settings(connection, &app.config.secret_key)?;
+        let settings = load_settings(connection, &app.config.secret_key, org_id)?;
 
         Ok(ConfluenceSettings {
             configured: !settings.base_url.is_empty() && settings.token.is_some(),
             base_url: settings.base_url,
             email: settings.email,
-            token_hint: secret_hint(connection, TOKEN_SECRET)?,
+            token_hint: org_secret_hint(connection, org_id, TOKEN_SECRET)?,
         })
     })
 }
@@ -43,7 +44,7 @@ fn read_settings(app: &App) -> ApiResult<ConfluenceSettings> {
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<ConfluenceSettings> {
     user.require_admin()?;
 
-    app.run(read_settings).await.map(Json)
+    app.run(move |app| read_settings(app, user.org)).await.map(Json)
 }
 
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json<ConfluenceSettingsUpdate>) -> Reply<ConfluenceSettings> {
@@ -57,33 +58,33 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json
         app.db.write(|tx| {
             // The stored token was entered for one server; nobody gets it sent to another by
             // changing the address.
-            let stored = load_settings(tx, &app.config.secret_key)?;
+            let stored = load_settings(tx, &app.config.secret_key, user.org)?;
             let moves = stored.token.is_some() && !base_url.is_empty() && origin(&stored.base_url) != origin(&base_url);
 
             if moves && token.is_none() && update.clear_token != Some(true) {
                 return Err(ApiError::bad_request("The address points to another server; enter the token for it"));
             }
 
-            set_setting(tx, BASE_URL_SETTING, &base_url)?;
-            set_setting(tx, EMAIL_SETTING, &email)?;
+            set_org_setting(tx, user.org, BASE_URL_SETTING, &base_url)?;
+            set_org_setting(tx, user.org, EMAIL_SETTING, &email)?;
 
             if let Some(token) = token {
-                set_secret(tx, &app.config.secret_key, TOKEN_SECRET, token)?;
+                set_org_secret(tx, &app.config.secret_key, user.org, TOKEN_SECRET, token)?;
             } else if update.clear_token == Some(true) {
-                clear_secret(tx, TOKEN_SECRET)?;
+                clear_org_secret(tx, user.org, TOKEN_SECRET)?;
             }
 
             Ok(())
         })?;
 
-        read_settings(app)
+        read_settings(app, user.org)
     })
     .await
     .map(Json)
 }
 
-async fn client(app: &App) -> ApiResult<Client> {
-    app.run(|app| app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))).await
+async fn client(app: &App, org_id: Id) -> ApiResult<Client> {
+    app.run(move |app| app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, org_id)?))).await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
@@ -94,7 +95,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send 
 async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<ConfluenceTestResult> {
     user.require_admin()?;
 
-    let client = client(&app).await?;
+    let client = client(&app, user.org).await?;
     let base = client.base().to_string();
     let result = match blocking(move || client.check()).await {
         Ok(()) => ConfluenceTestResult { ok: true, message: format!("Connected to {base}") },
@@ -107,7 +108,7 @@ async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<Conflu
 async fn remote_spaces(State(app): State<App>, user: AuthUser) -> Reply<Vec<ConfluenceRemoteSpace>> {
     user.require_admin()?;
 
-    let client = client(&app).await?;
+    let client = client(&app, user.org).await?;
     let spaces = blocking(move || client.spaces()).await?;
 
     Ok(Json(spaces.into_iter().map(|space| ConfluenceRemoteSpace { key: space.key, name: space.name }).collect()))
@@ -124,7 +125,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
         base_url: String::new(),
     };
 
-    import::run(&app, config, target).await.map(Json)
+    import::run(&app, user.org, config, target).await.map(Json)
 }
 
 async fn list_imports(State(app): State<App>, user: AuthUser) -> Reply<Vec<ConfluenceImport>> {
@@ -136,5 +137,5 @@ async fn sync_import(State(app): State<App>, user: AuthUser, Path(wiki_space_key
 
     let (target, config) = app.run(move |app| app.read(|connection| import::stored_config(connection, &wiki_space_key))).await?;
 
-    import::run(&app, config, target).await.map(Json)
+    import::run(&app, user.org, config, target).await.map(Json)
 }

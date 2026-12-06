@@ -669,7 +669,7 @@ export const pl: Record<string, string> = {
   'Morning triage': 'Poranny przegląd zgłoszeń',
   When: 'Kiedy',
   'The task will run with your permissions.': 'Czynność będzie działać z Twoimi uprawnieniami.',
-  'These apply to every project of this instance.': 'Obowiązują we wszystkich projektach tej instancji.',
+  'These apply to every project of this organization.': 'Obowiązują we wszystkich projektach tej organizacji.',
   'Time zone': 'Strefa czasowa',
   'The IANA name of the zone the two times are in, such as Europe/Warsaw.': 'Nazwa IANA strefy, w której podano obie godziny, na przykład Europe/Warsaw.',
   'Your browser is in {zone}.': 'Twoja przeglądarka działa w strefie {zone}.',

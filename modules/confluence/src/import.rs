@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::query_one;
-use hub_app::services::orgs::FIRST_ORG;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::fold;
 use hub_core::Id;
@@ -131,6 +130,7 @@ fn needs_body(known: &Known, page: &RemotePage) -> bool {
 /// Converts what changed (in parallel: it is computation) and writes everything in one transaction.
 fn store_pages(
     app: &App,
+    org_id: Id,
     config: &ImportConfig,
     target_key: &str,
     space_name: Option<String>,
@@ -147,9 +147,8 @@ fn store_pages(
         let space = store::upsert_space(
             tx,
             &ImportedSpace {
-                // Confluence is set up for the instance, which is the first organization's until
-                // settings move into organizations (TEAM-55).
-                org_id: FIRST_ORG,
+                // A new space is the organization's whose Confluence it came from.
+                org_id,
                 key: target_key,
                 name: space_name.as_deref().unwrap_or(&config.space_key),
                 description: &format!("Imported from the Confluence space {}.", config.space_key),
@@ -237,7 +236,8 @@ fn store_pages(
 
 /// Runs an import: checks on the worker pool, fetches on a blocking thread, converts and
 /// stores on the worker pool again.
-pub async fn run(app: &App, mut config: ImportConfig, target_key: String) -> ApiResult<ConfluenceImportReport> {
+/// Imports a space with the Confluence connection of the organization, into a wiki space of that organization.
+pub async fn run(app: &App, org_id: Id, mut config: ImportConfig, target_key: String) -> ApiResult<ConfluenceImportReport> {
     config.space_key = config.space_key.trim().to_string();
 
     if config.space_key.is_empty() {
@@ -249,9 +249,23 @@ pub async fn run(app: &App, mut config: ImportConfig, target_key: String) -> Api
     let (client, exists) = app
         .run(move |app| {
             app.read(|connection| {
-                let exists = target_space(connection, &key)?.is_some();
+                let space = target_space(connection, &key)?;
 
-                Ok((Client::new(&load_settings(connection, &app.config.secret_key)?)?, exists))
+                if let Some(space) = &space {
+                    let owner: Id = connection.query_row("SELECT org_id FROM wiki_space WHERE id = ?1", [space.id], |row| row.get(0))?;
+
+                    // Another organization's space is refreshed only from its own Confluence.
+                    if owner != org_id {
+                        return Err(ApiError::conflict(format!(
+                            "The space {} belongs to another organization; choose another target space key",
+                            space.key
+                        )));
+                    }
+                }
+
+                let exists = space.is_some();
+
+                Ok((Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?, exists))
             })
         })
         .await?;
@@ -269,7 +283,7 @@ pub async fn run(app: &App, mut config: ImportConfig, target_key: String) -> Api
     .await
     .map_err(|error| ApiError::internal(format!("the import stopped: {error}")))??;
 
-    app.run(move |app| store_pages(app, &config, &target_key, space_name, remote)).await
+    app.run(move |app| store_pages(app, org_id, &config, &target_key, space_name, remote)).await
 }
 
 /// The imports the viewer may see, with the outcome of their last run.

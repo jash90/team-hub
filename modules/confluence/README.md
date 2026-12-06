@@ -6,8 +6,9 @@ id `confluence`, depends on `wiki`, enabled by default.
 
 All routes are under `/api/m/confluence`. JSON is camelCase; the types named below are
 generated into `web/src/bindings/` (`ConfluenceSettings.ts`, …). Everything except
-`GET /imports` is for instance administrators (403 otherwise): the import works with one
-instance-wide token.
+`GET /imports` is for administrators (403 otherwise): the import works with one token for the
+whole organization. A space that belongs to another organization cannot be imported into or
+synced (409).
 
 ## Routes
 
@@ -34,7 +35,7 @@ e.g. "Confluence rejected the token" for a 401.
   Data Center the address with its context path.
 - `email` set → `Authorization: Basic base64(email:token)` (Cloud API token);
   empty → `Authorization: Bearer token` (personal access token).
-- Stored as settings `confluence:base_url`, `confluence:email` and the encrypted secret `confluence.token`.
+- Stored per organization (`org_setting` `confluence:base_url`, `confluence:email`; encrypted `org_secret` `confluence.token`).
 
 ## What an import does
 

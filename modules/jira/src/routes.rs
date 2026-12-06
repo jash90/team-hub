@@ -1,4 +1,4 @@
-//! The routes under `/api/m/jira`. Everything here uses the instance-wide Jira token or
+//! The routes under `/api/m/jira`. Everything here uses the organization's Jira token or
 //! writes whole projects, so it is for administrators.
 //!
 //! | Route | |
@@ -18,9 +18,10 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use hub_app::app::set_setting;
+use hub_app::app::set_org_setting;
 use hub_app::db::{now_iso, query_all, query_one};
-use hub_app::secrets::{clear_secret, secret_hint, set_secret};
+use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
+use hub_app::services::orgs::project_org;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -64,15 +65,15 @@ pub fn router() -> Router<App> {
         .route("/csv/{id}/import", post(import_csv))
 }
 
-fn read_settings(app: &App) -> ApiResult<JiraSettings> {
+fn read_settings(app: &App, org_id: Id) -> ApiResult<JiraSettings> {
     app.read(|connection| {
-        let settings = load_settings(connection, &app.config.secret_key)?;
+        let settings = load_settings(connection, &app.config.secret_key, org_id)?;
 
         Ok(JiraSettings {
             configured: !settings.base_url.is_empty() && settings.token.is_some(),
             base_url: settings.base_url,
             email: settings.email,
-            token_hint: secret_hint(connection, TOKEN_SECRET)?,
+            token_hint: org_secret_hint(connection, org_id, TOKEN_SECRET)?,
         })
     })
 }
@@ -80,7 +81,7 @@ fn read_settings(app: &App) -> ApiResult<JiraSettings> {
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<JiraSettings> {
     user.require_admin()?;
 
-    app.run(read_settings).await.map(Json)
+    app.run(move |app| read_settings(app, user.org)).await.map(Json)
 }
 
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json<JiraSettingsUpdate>) -> Reply<JiraSettings> {
@@ -94,33 +95,33 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json
         app.db.write(|tx| {
             // The stored token was entered for one server; nobody gets it sent to another by
             // changing the address.
-            let stored = load_settings(tx, &app.config.secret_key)?;
+            let stored = load_settings(tx, &app.config.secret_key, user.org)?;
             let moves = stored.token.is_some() && !base_url.is_empty() && origin(&stored.base_url) != origin(&base_url);
 
             if moves && token.is_none() && update.clear_token != Some(true) {
                 return Err(ApiError::bad_request("The address points to another server; enter the token for it"));
             }
 
-            set_setting(tx, BASE_URL_SETTING, &base_url)?;
-            set_setting(tx, EMAIL_SETTING, &email)?;
+            set_org_setting(tx, user.org, BASE_URL_SETTING, &base_url)?;
+            set_org_setting(tx, user.org, EMAIL_SETTING, &email)?;
 
             if let Some(token) = token {
-                set_secret(tx, &app.config.secret_key, TOKEN_SECRET, token)?;
+                set_org_secret(tx, &app.config.secret_key, user.org, TOKEN_SECRET, token)?;
             } else if update.clear_token == Some(true) {
-                clear_secret(tx, TOKEN_SECRET)?;
+                clear_org_secret(tx, user.org, TOKEN_SECRET)?;
             }
 
             Ok(())
         })?;
 
-        read_settings(app)
+        read_settings(app, user.org)
     })
     .await
     .map(Json)
 }
 
-async fn client(app: &App) -> ApiResult<Client> {
-    app.run(|app| app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))).await
+async fn client(app: &App, org_id: Id) -> ApiResult<Client> {
+    app.run(move |app| app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, org_id)?))).await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
@@ -145,7 +146,7 @@ fn remote_key(key: &str) -> ApiResult<String> {
 async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<JiraTestResult> {
     user.require_admin()?;
 
-    let mut client = client(&app).await?;
+    let mut client = client(&app, user.org).await?;
     let base = client.base().to_string();
     let result = match blocking(move || client.detect()).await {
         Ok(info) => JiraTestResult {
@@ -173,7 +174,7 @@ fn local_project(connection: &Connection, key: &str) -> ApiResult<Option<JiraLoc
 async fn remote_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraRemoteProject>> {
     user.require_admin()?;
 
-    let mut client = client(&app).await?;
+    let mut client = client(&app, user.org).await?;
     let remote = blocking(move || {
         client.detect()?;
 
@@ -232,7 +233,7 @@ async fn preview(State(app): State<App>, user: AuthUser, Path(key): Path<String>
     user.require_admin()?;
 
     let key = remote_key(&key)?;
-    let mut client = client(&app).await?;
+    let mut client = client(&app, user.org).await?;
     let (cloud, structure, issue_count, story_points) = blocking(move || {
         let info = client.detect()?;
         let structure = mapping::fetch(&client, &key)?;
@@ -275,7 +276,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
     let job = app
         .run(move |app| {
             // Fails here, with a message for the form, when nothing is configured yet.
-            app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+            app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, user.org)?))?;
             app.write(user.actor(), |tx| jobs::create(tx, "api", &key, &user))
         })
         .await?;
@@ -578,7 +579,9 @@ async fn switch_write_back(
             .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
 
         if update.on {
-            let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+            // The project's organization: its Jira, and where the import puts the people it meets.
+            let org = app.read(|connection| project_org(connection, project_id))?;
+            let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, org)?))?;
             client.detect()?;
 
             if !client.cloud {
@@ -591,7 +594,7 @@ async fn switch_write_back(
                 jobs::create(tx, "api", &remote_key, &user)
             })?;
             let options = Options { into_existing: true, overwrite_local: false, full: true };
-            let request = Request { job_id: job.id, admin: user.clone(), project_key: remote_key, options, mapping: None };
+            let request = Request { job_id: job.id, admin: AuthUser { org, ..user.clone() }, project_key: remote_key, options, mapping: None };
 
             import::spawn(app, request, Source::Api)?;
         } else {

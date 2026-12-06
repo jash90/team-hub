@@ -9,6 +9,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
 use common::{test_app, Client};
+use hub_app::app::set_org_setting;
 use hub_app::services::schedule::{self, Outcome, Ticker};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Event, Module, ModuleMeta};
 use hub_core::schedule::{ScheduledTask, TaskField, TaskFieldType, TaskKind, TaskOption, TaskSlot, TaskStarted};
@@ -666,6 +667,29 @@ async fn every_project_has_its_own_slots() {
 
     assert_eq!(tick_at(&ticker, &clock, "2026-11-16T10:00:00Z").len(), 3);
     assert_eq!(scene.probe.names()[3..], ["Web's", "Web's late one", "Api's first", "Api's second", "New's"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_organization_runs_its_projects_on_its_own_schedule() {
+    let mut scene = scene().await;
+    utc_schedule(&mut scene.admin).await;
+    scene.admin.post("/api/projects", json!({ "key": "API", "name": "Api" })).await;
+    make(&mut scene.admin, "WEB", now_task("Web's", "morning")).await;
+    make(&mut scene.admin, "API", now_task("Api's", "morning")).await;
+    scene
+        .app
+        .db
+        .write(|tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Tokyo', 'tokyo', '2026-01-01')", [])?;
+            tx.execute("UPDATE project SET org_id = 2 WHERE key = 'API'", [])?;
+            set_org_setting(tx, 2, "schedule", &json!({ "morning": "07:30", "afternoon": "20:00", "timezone": "Asia/Tokyo", "weekdaysOnly": false }))
+        })
+        .unwrap();
+    let (ticker, clock) = clockwork(&scene.app);
+
+    assert_eq!(tick_at(&ticker, &clock, "2026-11-13T09:59:00Z"), [("API".to_string(), TaskSlot::Morning)], "18:59 in Tokyo, 09:59 in UTC");
+    assert_eq!(tick_at(&ticker, &clock, "2026-11-13T10:00:00Z"), [("WEB".to_string(), TaskSlot::Morning)]);
+    assert_eq!(scene.admin.get("/api/schedule").await["timezone"], "UTC", "the other organization's settings are its own");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -13,7 +13,7 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use hub_app::services::users::{create_token, create_user, NewUser};
 use hub_app::{App, AuthUser, Config, Module};
-use hub_core::Role;
+use hub_core::{Id, Role};
 use hub_mod_confluence::ConfluenceModule;
 use hub_mod_wiki::WikiModule;
 use serde_json::{json, Value};
@@ -45,12 +45,21 @@ pub struct Client {
 }
 
 pub fn person(app: &App, name: &str, role: Role) -> Client {
+    person_in(app, hub_app::services::orgs::FIRST_ORG, name, role)
+}
+
+/// Someone in the given organization, which must exist.
+pub fn person_in(app: &App, org: Id, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
-    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
-    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")).expect("a token");
+    let user = app.db.write(|tx| create_user(tx, org, &new)).expect("a user");
+    let token = app.db.write(|tx| create_token(tx, user.id, org, "tests")).expect("a token");
 
-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() } }
+    Client {
+        router: router(app),
+        bearer: Some(token),
+        user: AuthUser { id: user.id, name: user.name, email, role, org, via_token: true, through: Vec::new() },
+    }
 }
 
 impl Client {

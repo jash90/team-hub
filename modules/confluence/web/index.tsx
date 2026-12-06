@@ -101,7 +101,7 @@ function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSav
   return (
     <SettingsCard
       title={t('Connection')}
-      lead={t('The address and one token for the whole instance. The token is stored encrypted and never shown again; imports can read whatever its account can read in Confluence.')}
+      lead={t('The address and one token for the whole organization. The token is stored encrypted and never shown again; imports can read whatever its account can read in Confluence.')}
     >
       <form className="form" onSubmit={save}>
         <Field label={t('Confluence address')} hint={t('Cloud: https://your-site.atlassian.net/wiki (with /wiki). Server and Data Center: the address people open, with its context path.')}>
