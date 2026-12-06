@@ -18,6 +18,7 @@ use crate::app::{Actor, App};
 use crate::client::{self, ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::orgs;
 
 pub const SESSION_COOKIE: &str = "th_session";
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -30,6 +31,9 @@ pub struct AuthUser {
     pub name: String,
     pub email: String,
     pub role: Role,
+    /// The organization the request acts in: the session's, or the token's. The caller is an
+    /// active member of it, checked on every request.
+    pub org: Id,
     /// Signed in with an API token rather than a browser session.
     pub via_token: bool,
     /// The modules this request passes through. A project that has switched one of them off
@@ -184,14 +188,16 @@ pub struct Session {
     pub csrf: String,
 }
 
+/// A new session of `user_id`, in the first organization they belong to.
 pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session> {
+    let org_id = orgs::home_org(connection, user_id)?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
     let session = Session { token: random_token()?, csrf: random_token()? };
     let expires = (Utc::now() + ChronoDuration::days(SESSION_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
 
     connection.execute("DELETE FROM session WHERE expires_at < ?1", [now_iso()])?;
     connection.execute(
-        "INSERT INTO session (id, user_id, csrf, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (digest(&session.token), user_id, &session.csrf, now_iso(), expires),
+        "INSERT INTO session (id, user_id, csrf, created_at, expires_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        (digest(&session.token), user_id, &session.csrf, now_iso(), expires, org_id),
     )?;
 
     Ok(session)
@@ -233,7 +239,7 @@ fn bearer_token(parts: &Parts) -> Option<String> {
 fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::Result<AuthUser> {
     let role: String = row.get(3)?;
 
-    Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::parse(&role).unwrap_or(Role::Member), via_token, through: Vec::new() })
+    Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::parse(&role).unwrap_or(Role::Member), org: row.get(4)?, via_token, through: Vec::new() })
 }
 
 /// The user an API token belongs to. Also used by modules that accept tokens on their own routes.
@@ -242,10 +248,11 @@ pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
     let found = app.read(|connection| {
         query_one(
             connection,
-            "SELECT u.id, u.name, u.email, u.role, t.id, t.last_used_at FROM api_token t JOIN user u ON u.id = t.user_id
+            "SELECT u.id, u.name, u.email, u.role, t.org_id, t.id, t.last_used_at FROM api_token t JOIN user u ON u.id = t.user_id
+             JOIN org_member m ON m.org_id = t.org_id AND m.user_id = u.id AND m.active = 1
              WHERE t.token_hash = ?1 AND u.active = 1",
             [&hash],
-            |row| Ok((user_from_row(row, true)?, row.get::<_, Id>(4)?, row.get::<_, Option<String>>(5)?)),
+            |row| Ok((user_from_row(row, true)?, row.get::<_, Id>(5)?, row.get::<_, Option<String>>(6)?)),
         )
     })?;
     let Some((user, token_id, last_used)) = found else { return Ok(None) };
@@ -269,10 +276,11 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
     let found = app.read(|connection| {
         query_one(
             connection,
-            "SELECT u.id, u.name, u.email, u.role, s.csrf FROM session s JOIN user u ON u.id = s.user_id
+            "SELECT u.id, u.name, u.email, u.role, s.org_id, s.csrf FROM session s JOIN user u ON u.id = s.user_id
+             JOIN org_member m ON m.org_id = s.org_id AND m.user_id = u.id AND m.active = 1
              WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1",
             (digest(&token), now_iso()),
-            |row| Ok((user_from_row(row, false)?, row.get::<_, String>(4)?)),
+            |row| Ok((user_from_row(row, false)?, row.get::<_, String>(5)?)),
         )
     })?;
     let Some((user, csrf)) = found else { return Ok(MaybeUser { user: None, csrf: None }) };

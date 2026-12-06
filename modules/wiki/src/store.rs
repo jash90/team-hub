@@ -21,6 +21,8 @@ pub use crate::spaces::{space_access, space_by_key, spaces_by_source, SpaceAcces
 const MAX_TITLE: usize = 255;
 
 pub struct ImportedSpace<'a> {
+    /// The organization the import runs for.
+    pub org_id: Id,
     pub key: &'a str,
     pub name: &'a str,
     pub description: &'a str,
@@ -42,6 +44,7 @@ pub fn upsert_space(tx: &Tx, space: &ImportedSpace) -> ApiResult<SpaceRecord> {
         return create_space(
             tx,
             &NewSpace {
+                org_id: space.org_id,
                 key: space.key,
                 name: space.name,
                 description: space.description,

@@ -147,4 +147,10 @@ INSERT INTO agent_run_changes SELECT * FROM agent_run_changes_kept;
 DROP TABLE agent_run_event_kept;
 DROP TABLE agent_proposal_kept;
 DROP TABLE agent_run_changes_kept;
+"#,
+r#"
+-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so that a write
+-- which forgets the organization cannot land in the first one.
+ALTER TABLE agent_runner ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE agent_runner SET org_id = 1;
 "#];

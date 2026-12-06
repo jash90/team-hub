@@ -41,7 +41,7 @@ fn import_page(app: &App, space_key: &str, source_id: &str, version: i64, title:
     app.write(Actor::system("Confluence"), |tx| {
         let space = store::upsert_space(
             tx,
-            &ImportedSpace { key: space_key, name: "Imported", description: "", source: "confluence", source_ref: &json!({ "spaceKey": "DOC" }) },
+            &ImportedSpace { org_id: hub_app::services::orgs::FIRST_ORG, key: space_key, name: "Imported", description: "", source: "confluence", source_ref: &json!({ "spaceKey": "DOC" }) },
         )?;
         let imported = store::upsert_imported_page(
             tx,
@@ -370,7 +370,7 @@ async fn a_mirrored_page_is_read_only_until_it_is_detached() {
     // A local space is never turned into a mirror.
     space(&admin, "LOCAL", None).await;
     let refused = app.write(Actor::system("Confluence"), |tx| {
-        store::upsert_space(tx, &ImportedSpace { key: "LOCAL", name: "x", description: "", source: "confluence", source_ref: &json!({}) })
+        store::upsert_space(tx, &ImportedSpace { org_id: hub_app::services::orgs::FIRST_ORG, key: "LOCAL", name: "x", description: "", source: "confluence", source_ref: &json!({}) })
     });
     assert_eq!(refused.unwrap_err().status, StatusCode::CONFLICT);
 }

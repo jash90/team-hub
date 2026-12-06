@@ -18,6 +18,7 @@ use crate::services::issues::{add_comment, add_link, add_worklog, create_issue, 
 use crate::services::projects::{add_component, create_project, ComponentInput, NewProject};
 use crate::services::schedule::Ticker;
 use crate::services::sprints::{complete_sprint, create_sprint, start_sprint, SprintInput};
+use crate::services::orgs::home_org;
 use crate::services::users::{create_user, get_user, NewUser};
 use crate::services::versions::{create_version, set_released, VersionInput};
 
@@ -651,8 +652,8 @@ fn seed_comments(app: &App, language: DemoLanguage, people: &[Id], comments: &[C
     Ok(())
 }
 
-/// The demo people: whoever set the instance up, then the team.
-fn seed_people(app: &App, language: DemoLanguage, owner_id: Id) -> ApiResult<Vec<Id>> {
+/// The demo people: whoever set the instance up, then the team, in the owner's organization.
+fn seed_people(app: &App, language: DemoLanguage, owner_id: Id, org_id: Id) -> ApiResult<Vec<Id>> {
     let mut people = vec![owner_id];
 
     for person in TEAM {
@@ -663,7 +664,7 @@ fn seed_people(app: &App, language: DemoLanguage, owner_id: Id) -> ApiResult<Vec
             role: Some(Role::Member),
             github_login: Some(person.github_login.pick(language).to_string()),
         };
-        people.push(app.db.write(|tx| create_user(tx, &new))?.id);
+        people.push(app.db.write(|tx| create_user(tx, org_id, &new))?.id);
     }
 
     Ok(people)
@@ -793,9 +794,17 @@ fn seed_api(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id]) 
 /// written in `language`.
 pub fn seed_demo(app: &App, owner_id: Id, language: DemoLanguage) -> ApiResult<()> {
     let owner = app.read(|connection| get_user(connection, owner_id))?;
-    let admin =
-        AuthUser { id: owner.id, name: owner.name.clone(), email: owner.email.clone(), role: Role::Admin, via_token: false, through: Vec::new() };
-    let people = seed_people(app, language, owner.id)?;
+    let org = app.read(|connection| home_org(connection, owner_id))?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
+    let admin = AuthUser {
+        id: owner.id,
+        name: owner.name.clone(),
+        email: owner.email.clone(),
+        role: Role::Admin,
+        org,
+        via_token: false,
+        through: Vec::new(),
+    };
+    let people = seed_people(app, language, owner.id, org)?;
 
     seed_web(app, language, &admin, &people)?;
     seed_api(app, language, &admin, &people)?;

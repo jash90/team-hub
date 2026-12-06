@@ -96,7 +96,7 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
     }
 
     tx.execute(
-        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT (id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10",
         rusqlite::params![
             presence.id,
@@ -109,6 +109,7 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
             &tx.now,
             presence.shared,
             serde_json::to_string(&presence.kinds)?,
+            user.org,
         ],
     )?;
 

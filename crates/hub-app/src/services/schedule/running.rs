@@ -18,6 +18,7 @@ use crate::app::{Actor, App, Tx};
 use crate::auth::AuthUser;
 use crate::db::query_all;
 use crate::error::{ApiError, ApiResult};
+use crate::services::orgs;
 use crate::services::users::get_user;
 
 /// Who the journal names for what the schedule does by itself.
@@ -114,6 +115,9 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
         name: person.name.clone(),
         email: person.email.clone(),
         role: person.role,
+        // The project's organization, never the person's: work in the background acts where
+        // the project is.
+        org: orgs::project_org(connection, row.project_id)?,
         via_token: false,
         through: vec![module_id],
     };

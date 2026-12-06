@@ -447,4 +447,69 @@ CREATE TABLE mail_digest (
     error TEXT
 );
 "#,
+    r#"
+-- Organizations (TEAM-54): each company sees only its own. Everything there is so far belongs
+-- to organization 1, and everybody is its member; administrators of the instance are its owners.
+-- `org_id` has no default: a write that forgets the organization must fail, not land in the
+-- first one (the triggers come in a migration of their own).
+CREATE TABLE organization (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    join_code TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE org_member (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'member',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (org_id, user_id)
+);
+CREATE INDEX org_member_by_user ON org_member (user_id);
+-- Somebody asking to join with an organization's code; it gives no access until an owner says yes.
+CREATE TABLE org_join_request (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    decided_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    decided_at TEXT,
+    decision TEXT
+);
+CREATE TABLE org_setting (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (org_id, key)
+);
+CREATE TABLE org_secret (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (org_id, key)
+);
+
+INSERT INTO organization (id, name, join_code, created_at)
+VALUES (1, 'team-hub', lower(hex(randomblob(16))), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+INSERT INTO org_member (org_id, user_id, role, active, created_at)
+SELECT 1, id, CASE WHEN role = 'admin' THEN 'owner' ELSE 'member' END, 1, created_at FROM user;
+
+ALTER TABLE project ADD COLUMN org_id INTEGER REFERENCES organization (id);
+ALTER TABLE filter ADD COLUMN org_id INTEGER REFERENCES organization (id);
+ALTER TABLE notification ADD COLUMN org_id INTEGER REFERENCES organization (id);
+ALTER TABLE event ADD COLUMN org_id INTEGER REFERENCES organization (id);
+ALTER TABLE session ADD COLUMN org_id INTEGER REFERENCES organization (id);
+ALTER TABLE api_token ADD COLUMN org_id INTEGER REFERENCES organization (id);
+-- Empty until somebody says yes: the organization of the session that did.
+ALTER TABLE desktop_pairing ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE project SET org_id = 1;
+UPDATE filter SET org_id = 1;
+UPDATE notification SET org_id = 1;
+UPDATE event SET org_id = 1;
+UPDATE session SET org_id = 1;
+UPDATE api_token SET org_id = 1;
+UPDATE desktop_pairing SET org_id = 1 WHERE user_id IS NOT NULL;
+CREATE INDEX project_by_org ON project (org_id);
+"#,
 ];

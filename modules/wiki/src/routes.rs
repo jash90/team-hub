@@ -72,6 +72,7 @@ async fn create_space(State(app): State<App>, user: AuthUser, Json(request): Jso
             let space = spaces::create_space(
                 tx,
                 &NewSpace {
+                    org_id: user.org,
                     key: &request.key,
                     name: &request.name,
                     description: request.description.as_deref().unwrap_or(""),

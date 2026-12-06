@@ -20,15 +20,17 @@ pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> Api
         return Ok(());
     }
 
-    let project_id: Option<Id> = query_one(tx, "SELECT project_id FROM issue WHERE id = ?1", [issue_id], |row| row.get(0))?;
+    let project: Option<(Id, Id)> =
+        query_one(tx, "SELECT p.id, p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?1", [issue_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let Some((project_id, org_id)) = project else { return Ok(()) };
 
-    if !project_id.map(|project_id| access::user_sees_project(tx, user_id, project_id)).transpose()?.unwrap_or(false) {
+    if !access::user_sees_project(tx, user_id, project_id)? {
         return Ok(());
     }
 
     tx.execute(
-        "INSERT INTO notification (user_id, kind, issue_id, actor_id, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (user_id, kind, issue_id, tx.actor.user_id, text, &tx.now),
+        "INSERT INTO notification (user_id, kind, issue_id, actor_id, text, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        (user_id, kind, issue_id, tx.actor.user_id, text, &tx.now, org_id),
     )?;
 
     Ok(())

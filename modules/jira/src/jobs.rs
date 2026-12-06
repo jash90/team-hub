@@ -2,7 +2,7 @@
 //! survives the page that started it.
 
 use hub_app::db::{now_iso, query_all, query_one};
-use hub_app::{ApiError, ApiResult, App, Tx};
+use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::json;
@@ -46,7 +46,7 @@ pub fn list(connection: &Connection, limit: i64) -> ApiResult<Vec<JiraJob>> {
 
 /// Queues a job. One import runs at a time: two would wait for the same writer anyway, and
 /// two of the same project would trip over each other.
-pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: Id) -> ApiResult<JiraJob> {
+pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: &AuthUser) -> ApiResult<JiraJob> {
     let busy: Option<String> = query_one(tx, "SELECT project_key FROM jira_job WHERE state IN ('queued', 'running') LIMIT 1", [], |row| row.get(0))?;
 
     if let Some(key) = busy {
@@ -54,8 +54,8 @@ pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: Id) -> ApiResu
     }
 
     tx.execute(
-        "INSERT INTO jira_job (kind, project_key, state, step, started_by, created_at) VALUES (?1, ?2, 'queued', 'waiting', ?3, ?4)",
-        (kind, project_key, started_by, &tx.now),
+        "INSERT INTO jira_job (kind, project_key, state, step, started_by, created_at, org_id) VALUES (?1, ?2, 'queued', 'waiting', ?3, ?4, ?5)",
+        (kind, project_key, started_by.id, &tx.now, started_by.org),
     )?;
 
     let job = get(tx, tx.last_insert_rowid())?;

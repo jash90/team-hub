@@ -36,6 +36,7 @@ fn imported(app: &App) -> i64 {
         .write(|tx| {
             tx.execute_batch(
                 "INSERT INTO user (email, name, role, active, color, created_at) VALUES ('jira-1@imported.invalid', 'Zofia <b>Maj</b>', 'member', 0, '#fff', '2026-01-01');
+                 INSERT INTO org_member (org_id, user_id, created_at) SELECT 1, max(id), '2026-01-01' FROM user;
                  UPDATE issue SET assignee_id = (SELECT max(id) FROM user) WHERE key = 'WEB-10';",
             )?;
 

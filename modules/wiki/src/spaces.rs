@@ -7,6 +7,7 @@
 use axum::http::StatusCode;
 use hub_app::access::{project_access, project_access_by_id, visible_projects, ProjectAccess};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::orgs;
 use hub_app::{ApiError, ApiResult, AuthUser, Tx};
 use hub_core::keys::is_project_key;
 use hub_core::{Id, ProjectRole};
@@ -192,6 +193,8 @@ fn clean_description(description: &str) -> ApiResult<String> {
 }
 
 pub struct NewSpace<'a> {
+    /// The organization of a space bound to no project; a bound one is in its project's.
+    pub org_id: Id,
     pub key: &'a str,
     pub name: &'a str,
     pub description: &'a str,
@@ -210,9 +213,14 @@ pub fn create_space(tx: &Tx, new: &NewSpace) -> ApiResult<SpaceRecord> {
         return Err(ApiError::conflict(format!("The space key {key} is already taken")));
     }
 
+    let org_id = match new.project_id {
+        Some(project_id) => orgs::project_org(tx, project_id)?,
+        None => new.org_id,
+    };
+
     tx.execute(
-        "INSERT INTO wiki_space (key, name, description, project_id, source, source_ref, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (&key, &name, &description, new.project_id, new.source, new.source_ref.map(serde_json::Value::to_string), &tx.now),
+        "INSERT INTO wiki_space (key, name, description, project_id, source, source_ref, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        (&key, &name, &description, new.project_id, new.source, new.source_ref.map(serde_json::Value::to_string), &tx.now, org_id),
     )?;
 
     space_by_id(tx, tx.last_insert_rowid())?.ok_or_else(|| ApiError::not_found("Space"))

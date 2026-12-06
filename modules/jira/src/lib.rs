@@ -368,6 +368,16 @@ CREATE TABLE jira_pushed_change (
     MEND_IMPORTS,
     ORDER,
     PLACEMENT,
+    r#"
+-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so that a write
+-- which forgets the organization cannot land in the first one.
+ALTER TABLE jira_job ADD COLUMN org_id INTEGER REFERENCES organization (id);
+ALTER TABLE jira_upload ADD COLUMN org_id INTEGER REFERENCES organization (id);
+ALTER TABLE jira_user ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE jira_job SET org_id = 1;
+UPDATE jira_upload SET org_id = 1;
+UPDATE jira_user SET org_id = 1;
+"#,
 ];
 
 impl Module for JiraModule {

@@ -12,6 +12,7 @@ use hub_app::access::{project_access, project_access_by_id};
 use hub_app::app::{get_setting, set_setting};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::history::clean_date;
+use hub_app::services::orgs;
 use hub_app::services::issues;
 use hub_app::services::projects::{load_transitions, strict_workflow};
 use hub_app::services::users::{get_user, user_name};
@@ -259,15 +260,24 @@ fn new_item(connection: &Connection, project_id: Id, mut item: NewItem, epic: bo
     Ok(item)
 }
 
-/// The person a run was requested by, as a caller: proposals are checked against what they may do.
-pub fn person(connection: &Connection, id: Id) -> ApiResult<AuthUser> {
+/// The person a run was requested by, as a caller in the organization of the run's project:
+/// proposals are checked against what they may do.
+pub fn person(connection: &Connection, id: Id, project_id: Id) -> ApiResult<AuthUser> {
     let user = get_user(connection, id)?;
 
     if !user.active {
         return Err(ApiError::forbidden("The person who asked for this run is no longer active"));
     }
 
-    Ok(AuthUser { id: user.id, name: user.name, email: user.email, role: user.role, via_token: false, through: vec![crate::catalog::OWN_MODULE] })
+    Ok(AuthUser {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        org: orgs::project_org(connection, project_id)?,
+        via_token: false,
+        through: vec![crate::catalog::OWN_MODULE],
+    })
 }
 
 fn issue_level(connection: &Connection, issue_id: Id) -> ApiResult<String> {
@@ -315,7 +325,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
 
             let assignee = match blank_as_none(&fields.assignee) {
                 Some(Some(name)) => {
-                    let requester = person(connection, row.run.requested_by)?;
+                    let requester = person(connection, row.run.requested_by, row.project_id)?;
 
                     Some(user_name(connection, Some(names::user_id(connection, &requester, name)?))?)
                 }
@@ -355,7 +365,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
         }
         AgentProposalKind::CreateIssue => {
             let mut issue: IssuePayload = parse(payload)?;
-            let requester = person(connection, row.run.requested_by)?;
+            let requester = person(connection, row.run.requested_by, row.project_id)?;
             let access = project_access(connection, &requester, &issue.project_key)?;
             access.require_edit()?;
             issue.project_key = access.key.clone();
@@ -373,7 +383,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
         }
         AgentProposalKind::CreateIssues => {
             let wanted: IssuesPayload = parse(payload)?;
-            let requester = person(connection, row.run.requested_by)?;
+            let requester = person(connection, row.run.requested_by, row.project_id)?;
             project_access_by_id(connection, &requester, row.project_id)?.require_edit()?;
 
             if wanted.epic.is_some() && wanted.parent_key.is_some() {
@@ -865,7 +875,7 @@ pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payl
     })?;
 
     if trusted {
-        let requester = app.read(|connection| person(connection, row.run.requested_by));
+        let requester = app.read(|connection| person(connection, row.run.requested_by, row.project_id));
         let decision = Decision { approve: true, note: Some("Applied at once: the project trusts this kind of proposal".to_string()), payload: None };
 
         match requester {

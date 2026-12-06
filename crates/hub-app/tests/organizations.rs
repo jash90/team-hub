@@ -1,0 +1,137 @@
+//! Organizations (TEAM-54): a database from before them moves into organization 1, and every
+//! account made since belongs to one.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use hub_app::auth;
+use hub_app::db::{query_all, Db};
+use hub_app::schema::MIGRATIONS;
+use hub_app::services::orgs::FIRST_ORG;
+use hub_app::services::users::{create_user, NewUser};
+use hub_app::{App, Config};
+use hub_core::Role;
+
+fn directory() -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let directory = std::env::temp_dir().join(format!("team-hub-orgs-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a test directory");
+
+    directory
+}
+
+/// How many core migrations there were before organizations.
+fn before_organizations() -> usize {
+    MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE organization (")).expect("the organizations migration")
+}
+
+#[test]
+fn a_database_from_before_organizations_moves_into_the_first_one() {
+    let config = Config::for_tests(directory());
+    let old = Db::open(&config.database_path()).unwrap();
+
+    old.migrate("core", &MIGRATIONS[..before_organizations()]).unwrap();
+    old.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO user (id, email, name, role, active, color, created_at) VALUES
+                 (1, 'anna@example.com', 'Anna', 'admin', 1, '#fff', '2026-01-01'),
+                 (2, 'marek@example.com', 'Marek', 'member', 1, '#fff', '2026-01-02'),
+                 (3, 'ola@example.com', 'Ola', 'member', 0, '#fff', '2026-01-03');
+             INSERT INTO session (id, user_id, csrf, created_at, expires_at) VALUES ('{session}', 2, 'csrf', '2026-01-01', '2999-01-01');
+             INSERT INTO api_token (user_id, name, token_hash, hint, created_at) VALUES (2, 'ci', '{token}', '…old', '2026-01-01');
+             INSERT INTO project (id, key, name, created_at) VALUES (1, 'WEB', 'Web', '2026-01-01');
+             INSERT INTO filter (owner_id, name, query, created_at) VALUES (2, 'Mine', 'assignee = currentUser()', '2026-01-01');
+             INSERT INTO notification (user_id, kind, text, created_at) VALUES (2, 'mention', 'Hi', '2026-01-01');
+             INSERT INTO event (at, kind, project_id) VALUES ('2026-01-01', 'issue.created', 1), ('2026-01-01', 'import.progress', NULL);
+             INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, created_at, expires_at) VALUES
+                 ('approved', 'AAAA2222', 'x', 'Laptop', 2, '2026-01-01', '2999-01-01'),
+                 ('waiting', 'BBBB3333', 'x', 'Desktop', NULL, '2026-01-01', '2999-01-01');",
+            session = auth::digest("old-session"),
+            token = auth::digest("th_old"),
+        ))?;
+
+        Ok(())
+    })
+    .unwrap();
+    drop(old);
+
+    let app = App::new(config, Vec::new()).expect("the new version starts on the old database");
+
+    app.read(|connection| {
+        for table in ["project", "filter", "notification", "event", "session", "api_token"] {
+            let orgs: Vec<Option<i64>> = query_all(connection, &format!("SELECT org_id FROM {table}"), [], |row| row.get(0))?;
+
+            assert!(!orgs.is_empty(), "{table} kept its rows");
+            assert!(orgs.iter().all(|org| *org == Some(FIRST_ORG)), "every row of {table} is in organization 1: {orgs:?}");
+        }
+
+        let pairings: Vec<(String, Option<i64>)> =
+            query_all(connection, "SELECT id, org_id FROM desktop_pairing ORDER BY id", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        assert_eq!(
+            pairings,
+            [("approved".to_string(), Some(FIRST_ORG)), ("waiting".to_string(), None)],
+            "a pairing nobody said yes to has no organization yet"
+        );
+
+        let members: Vec<(i64, i64, String, bool)> =
+            query_all(connection, "SELECT org_id, user_id, role, active FROM org_member ORDER BY user_id", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?;
+        assert_eq!(
+            members,
+            [(1, 1, "owner".to_string(), true), (1, 2, "member".to_string(), true), (1, 3, "member".to_string(), true)],
+            "everybody is a member, the administrator its owner; a switched-off account stays switched off on the account"
+        );
+
+        let code: String = connection.query_row("SELECT join_code FROM organization WHERE id = 1", [], |row| row.get(0))?;
+        assert_eq!(code.len(), 32);
+
+        Ok(())
+    })
+    .unwrap();
+
+    let caller = auth::user_for_token(&app, "th_old").unwrap().expect("a token from before still signs in");
+    assert_eq!((caller.id, caller.org), (2, FIRST_ORG));
+}
+
+#[test]
+fn a_new_account_belongs_to_the_organization_it_was_made_in_and_signs_in_there() {
+    let app = App::new(Config::for_tests(directory()), Vec::new()).unwrap();
+    let new =
+        |email: &str, role| NewUser { name: "Somebody".to_string(), email: email.to_string(), password: None, role: Some(role), github_login: None };
+
+    app.db
+        .write(|tx| {
+            let admin = create_user(tx, FIRST_ORG, &new("anna@example.com", Role::Admin))?;
+            let member = create_user(tx, FIRST_ORG, &new("marek@example.com", Role::Member))?;
+            let roles: Vec<(i64, String)> =
+                query_all(tx, "SELECT user_id, role FROM org_member WHERE org_id = ?1 ORDER BY user_id", [FIRST_ORG], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            assert_eq!(roles, [(admin.id, "owner".to_string()), (member.id, "member".to_string())]);
+
+            auth::create_session(tx, member.id)?;
+            let session_org: i64 = tx.query_row("SELECT org_id FROM session WHERE user_id = ?1", [member.id], |row| row.get(0))?;
+            assert_eq!(session_org, FIRST_ORG);
+
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn an_account_in_no_organization_gets_no_session() {
+    let app = App::new(Config::for_tests(directory()), Vec::new()).unwrap();
+
+    let refused = app.db.write(|tx| {
+        tx.execute(
+            "INSERT INTO user (email, name, role, active, color, created_at) VALUES ('ola@example.com', 'Ola', 'member', 1, '#fff', '2026-01-01')",
+            [],
+        )?;
+        auth::create_session(tx, tx.last_insert_rowid())
+    });
+
+    assert!(refused.is_err());
+}

@@ -143,6 +143,7 @@ export const exact: Record<string, string> = {
   'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
   'Only an administrator can do that': 'To może zrobić tylko administrator',
+  'You are not a member of any organization': 'Nie należysz do żadnej organizacji',
   'Only an administrator can change roles': 'Role może zmieniać tylko administrator',
   'This is the last administrator': 'To ostatni administrator',
   'You can only change your own account': 'Możesz zmieniać tylko własne konto',

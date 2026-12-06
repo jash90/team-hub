@@ -238,7 +238,7 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
 
         app.db.write(|tx| {
             let changed =
-                tx.execute("UPDATE gh_installation SET claimed_by = NULL, claimed_at = NULL, updated_at = ?2 WHERE id = ?1", (id, now_iso()))?;
+                tx.execute("UPDATE gh_installation SET claimed_by = NULL, claimed_at = NULL, org_id = NULL, updated_at = ?2 WHERE id = ?1", (id, now_iso()))?;
 
             if changed == 0 {
                 return Err(ApiError::not_found("Installation"));
@@ -359,7 +359,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
             let repos = fetch_installation_repos(app, installation)?;
 
             app.db.write(|tx| {
-                upsert_installation(tx, &info, Some(user.id), &now_iso())?;
+                upsert_installation(tx, &info, Some(&user), &now_iso())?;
                 store_installation_repos(tx, installation, &repos)
             })?;
 
@@ -384,7 +384,7 @@ fn installation_event(app: &App, event: &str, payload: &Value) -> ApiResult<Inge
         forget_installation_token(app, info.id);
 
         return app.db.write(|tx| {
-            tx.execute("UPDATE gh_installation SET removed_at = ?2, claimed_by = NULL, updated_at = ?2 WHERE id = ?1", (info.id, &now))?;
+            tx.execute("UPDATE gh_installation SET removed_at = ?2, claimed_by = NULL, org_id = NULL, updated_at = ?2 WHERE id = ?1", (info.id, &now))?;
             tx.execute("DELETE FROM gh_installation_repo WHERE installation_id = ?1", [info.id])?;
 
             Ok(Ingested::noted("installation removed"))

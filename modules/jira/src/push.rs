@@ -40,10 +40,13 @@ pub struct Session {
 fn admin(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
     query_one(
         connection,
-        "SELECT u.id, u.name, u.email FROM jira_project j JOIN user u ON u.id = j.write_back_by
+        "SELECT u.id, u.name, u.email, p.org_id FROM jira_project j JOIN user u ON u.id = j.write_back_by JOIN project p ON p.id = j.project_id
          WHERE j.project_id = ?1 AND u.active = 1 AND u.role = 'admin'",
         [project_id],
-        |row| Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::Admin, via_token: false, through: Vec::new() }),
+        |row| {
+            // In the project's organization, as all work in the background is.
+            Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::Admin, org: row.get(3)?, via_token: false, through: Vec::new() })
+        },
     )?
     .ok_or_else(|| ApiError::conflict("Whoever switched on sending changes to Jira is no longer an administrator; switch it on again"))
 }
@@ -113,7 +116,11 @@ impl Session {
 
         if let Some(account) = &found {
             app.write(Actor::system(LABEL), |tx| {
-                tx.execute("INSERT OR IGNORE INTO jira_user (account, user_id, name) VALUES (?1, ?2, ?3)", (account, user_id, &name))?;
+                // In the project's organization; a project deleted meanwhile has nobody to remember.
+                tx.execute(
+                    "INSERT OR IGNORE INTO jira_user (account, user_id, name, org_id) SELECT ?1, ?2, ?3, org_id FROM project WHERE id = ?4",
+                    (account, user_id, &name, self.project_id),
+                )?;
 
                 Ok(())
             })?;

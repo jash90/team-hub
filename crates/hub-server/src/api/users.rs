@@ -20,7 +20,7 @@ async fn list_users(State(app): State<App>, _user: AuthUser) -> Reply<Vec<User>>
 
 async fn create_user(State(app): State<App>, user: AuthUser, Json(new): Json<NewUser>) -> Reply<User> {
     user.require_admin()?;
-    app.run(move |app| app.db.write(|tx| users::create_user(tx, &new))).await.map(Json)
+    app.run(move |app| app.db.write(|tx| users::create_user(tx, user.org, &new))).await.map(Json)
 }
 
 async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(id): Path<Id>, Json(patch): Json<UserPatch>) -> Reply<User> {
