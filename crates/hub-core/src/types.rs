@@ -204,6 +204,10 @@ pub struct Project {
     #[serde(flatten)]
     pub summary: ProjectSummary,
     pub strict_workflow: bool,
+    /// How a branch for one of its issues is named (`keys::branch_name`); empty is the default.
+    /// Older servers do not send it.
+    #[serde(default)]
+    pub branch_pattern: String,
     pub statuses: Vec<Status>,
     pub types: Vec<IssueType>,
     pub transitions: Vec<Transition>,

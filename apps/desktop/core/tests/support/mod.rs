@@ -208,6 +208,7 @@ fn project() -> Project {
             disabled_modules: Vec::new(),
         },
         strict_workflow: false,
+        branch_pattern: String::new(),
         statuses: vec![
             status(1, "To Do", StatusCategory::Todo, 0),
             status(2, "In Progress", StatusCategory::InProgress, 1),

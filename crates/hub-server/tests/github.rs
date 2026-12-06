@@ -863,6 +863,26 @@ async fn a_taken_repository_names_the_other_project_only_to_who_may_open_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_project_names_the_branches_of_its_issues_its_own_way() {
+    let mut hub = Hub::new().await;
+    let key = hub.issue("Login form").await;
+    let suggested = |issue: &Value| issue["panels"]["github"]["suggestedBranch"].as_str().unwrap().to_string();
+
+    assert_eq!(suggested(&hub.client.get(&format!("/api/issues/{key}")).await), "feature/WEB-1-login-form");
+
+    for bad in ["feature/{summary}", "{key} {summary}", "{key}/{who}"] {
+        assert_eq!(hub.client.refused(Method::PATCH, "/api/projects/WEB", Some(json!({ "branchPattern": bad }))).await, StatusCode::BAD_REQUEST, "{bad}");
+    }
+
+    hub.client.patch("/api/projects/WEB", json!({ "branchPattern": " dev/{key}_{summary} " })).await;
+    assert_eq!(hub.client.get("/api/projects/WEB").await["branchPattern"], "dev/{key}_{summary}");
+    assert_eq!(suggested(&hub.client.get(&format!("/api/issues/{key}")).await), "dev/WEB-1_login-form");
+
+    hub.client.patch("/api/projects/WEB", json!({ "branchPattern": "{type}/{key}-{summary}" })).await;
+    assert_eq!(hub.client.get("/api/projects/WEB").await["branchPattern"], "", "the default is kept as the default");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_demo_shows_code_next_to_issues() {
     let mut client = Client::new(build_router(test_app(modules())));
     client.setup(true).await;

@@ -909,6 +909,15 @@ impl Core {
         project.and_then(|project| project.types.iter().find(|kind| kind.id == issue.row.type_id)).map(|kind| kind.name.clone()).unwrap_or_default()
     }
 
+    /// The branch the project's own naming pattern gives the issue. None for the default
+    /// pattern (and from a server too old to send one): the thread names it the same way.
+    fn patterned_branch(issue: &Issue, project: Option<&Project>) -> Option<String> {
+        let pattern = project.map(|project| project.branch_pattern.trim()).filter(|pattern| !pattern.is_empty())?;
+        let name = hub_core::keys::branch_name(pattern, &issue.row.key, &issue.row.summary, &Self::type_name(issue, project));
+
+        git::is_branch_name(&name).then_some(name)
+    }
+
     /// Starts a thread for an issue: a queued thread here, and a run on the server so the web
     /// shows it too. Without a server (or without its runs API) the thread is local only.
     pub fn start_thread(&self, new: &NewThread) -> CoreResult<Thread> {
@@ -934,7 +943,7 @@ impl Core {
             instructions: new.instructions.trim().to_string(),
             model: model.clone(),
             repo: repo.clone(),
-            wanted_branch: new.branch.clone(),
+            wanted_branch: new.branch.clone().or_else(|| Self::patterned_branch(&view.issue, project)),
             origin: ThreadOrigin::App,
             run_id: None,
             prompt: policy::first_prompt(new.kind, Some((&view.issue, project)), &key, &view.issue.row.summary, &new.instructions),
@@ -1850,7 +1859,11 @@ impl Core {
             instructions: run.instructions.clone(),
             model: run.model.clone().filter(|model| !model.trim().is_empty()).unwrap_or_else(|| self.settings().default_model),
             repo,
-            wanted_branch: run.branch.clone().filter(|branch| git::is_branch_name(branch)),
+            wanted_branch: run
+                .branch
+                .clone()
+                .filter(|branch| git::is_branch_name(branch))
+                .or_else(|| Self::patterned_branch(&issue, project.as_ref())),
             origin: ThreadOrigin::Delegated,
             run_id: Some(run.id),
             prompt: policy::first_prompt(kind, Some((&issue, project.as_ref())), &issue.row.key, &issue.row.summary, &run.instructions),

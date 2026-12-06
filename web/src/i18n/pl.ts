@@ -38,6 +38,8 @@ export const pl: Record<string, string> = {
   Repositories: 'Repozytoria',
   Repository: 'Repozytorium',
   'Pick a repository': 'Wybierz repozytorium',
+  'Branch name': 'Nazwa gałęzi',
+  '{type} is feature, fix for a bug or epic; {key} is the issue key, which links the code to the issue; {summary} is its summary. Empty: {pattern}.': '{type} to feature, fix dla błędu albo epic; {key} to klucz zadania, po którym kod łączy się z zadaniem; {summary} to jego tytuł. Puste: {pattern}.',
   'Not set': 'Nie ustawiono',
   '{name} (not connected to the project)': '{name} (niepodłączone do projektu)',
   '{shown} of {count} repositories shown. Type to find the others.': 'Widać {shown} z {count} repozytoriów. Wpisz nazwę, aby znaleźć pozostałe.',

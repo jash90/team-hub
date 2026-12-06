@@ -78,19 +78,82 @@ pub fn extract_issue_keys_many(texts: &[&str], projects: &HashSet<String>, case:
     texts.par_iter().map(|text| extract_issue_keys(text, projects, case)).collect()
 }
 
+/// The branch name pattern a project starts with: `feature/WEB-12-login-form`, `fix/…` for a
+/// bug, `epic/…` for an epic. `{type}`, `{key}` and `{summary}` are filled in.
+pub const DEFAULT_BRANCH_PATTERN: &str = "{type}/{key}-{summary}";
+
 /// `feature/WEB-12-login-form-validation`, the branch name suggested for an issue.
 pub fn suggest_branch_name(key: &str, summary: &str, type_name: &str) -> String {
-    let prefix = match type_name.to_lowercase().as_str() {
+    branch_name(DEFAULT_BRANCH_PATTERN, key, summary, type_name)
+}
+
+/// The branch name a project's pattern gives an issue. An empty pattern is the default one. A
+/// summary with nothing left to put in the name takes a separator next to it along, so
+/// `feature/WEB-1-` comes out as `feature/WEB-1`.
+pub fn branch_name(pattern: &str, key: &str, summary: &str, type_name: &str) -> String {
+    let pattern = match pattern.trim() {
+        "" => DEFAULT_BRANCH_PATTERN,
+        given => given,
+    };
+    let kind = match type_name.to_lowercase().as_str() {
         "bug" => "fix",
         "epic" => "epic",
         _ => "feature",
     };
     let slug = slugify(summary, 40);
+    let mut name = pattern.replace("{type}", kind).replace("{key}", key);
 
+    // Nothing to put in: the summary goes with the separator after it, else the one before, so
+    // what comes before keeps its own (`{type}/{summary}-{key}` → `feature/WEB-1`).
     if slug.is_empty() {
-        format!("{prefix}/{key}")
-    } else {
-        format!("{prefix}/{key}-{slug}")
+        for separator in ["{summary}-", "{summary}_", "{summary}/", "{summary}.", "-{summary}", "_{summary}", "/{summary}", ".{summary}"] {
+            name = name.replace(separator, "");
+        }
+    }
+
+    name.replace("{summary}", &slug)
+}
+
+/// Why a branch name pattern cannot be used, if it cannot: it must name the issue (code is
+/// linked to issues by the key in its branch), know only `{type}`, `{key}` and `{summary}`,
+/// and give names git and GitHub take.
+pub fn branch_pattern_problem(pattern: &str) -> Option<&'static str> {
+    let pattern = pattern.trim();
+
+    if pattern.is_empty() {
+        return None;
+    }
+
+    if !pattern.contains("{key}") {
+        return Some("A branch name pattern has to contain {key}: code is linked to issues by the key in its branch");
+    }
+
+    // The key must be read back from the name alone: not glued to a letter or digit, whatever
+    // the summary starts or ends with.
+    let project: HashSet<String> = ["WEB".to_string()].into();
+
+    for summary in ["Login form", "500 error", "???"] {
+        let sample = branch_name(pattern, "WEB-12", summary, "Story");
+
+        if extract_issue_keys(&sample, &project, KeyCase::Any) != ["WEB-12"] {
+            return Some(
+                "A branch name pattern has to keep {key} apart from letters and digits, for example with - or /, so the key can be read back",
+            );
+        }
+    }
+
+    let sample = branch_name(pattern, "WEB-12", "Login form", "Story");
+    let valid = sample.len() <= 200
+        && sample.chars().all(|character| character.is_ascii_alphanumeric() || "-_./".contains(character))
+        && !sample.contains("..")
+        && !sample.contains("//")
+        && !sample.starts_with(['/', '-', '.'])
+        && !sample.ends_with(['/', '.'])
+        && !sample.ends_with(".lock");
+
+    match valid {
+        true => None,
+        false => Some("A branch name pattern may use {type}, {key}, {summary}, letters, digits and - _ . /, and must not start or end with / or ."),
     }
 }
 
@@ -126,5 +189,31 @@ mod tests {
     fn suggests_a_branch() {
         assert_eq!(suggest_branch_name("WEB-12", "Błąd logowania: 500", "Bug"), "fix/WEB-12-blad-logowania-500");
         assert_eq!(suggest_branch_name("WEB-1", "???", "Task"), "feature/WEB-1");
+    }
+
+    #[test]
+    fn a_project_pattern_names_the_branch() {
+        assert_eq!(branch_name("", "WEB-12", "Login form", "Epic"), "epic/WEB-12-login-form", "empty is the default");
+        assert_eq!(branch_name("{key}/{summary}", "WEB-12", "Login form", "Bug"), "WEB-12/login-form");
+        assert_eq!(branch_name("work/{type}_{key}_{summary}", "WEB-1", "???", "Task"), "work/feature_WEB-1");
+        assert_eq!(branch_name("{key}", "WEB-1", "Anything", "Task"), "WEB-1");
+        assert_eq!(branch_name("{summary}-{key}", "WEB-1", "???", "Task"), "WEB-1", "an empty summary first takes the separator after it");
+        assert_eq!(branch_name("{summary}/{key}", "WEB-1", "Login", "Task"), "login/WEB-1");
+        assert_eq!(branch_name("{type}/{summary}-{key}", "WEB-1", "???", "Task"), "feature/WEB-1");
+    }
+
+    #[test]
+    fn a_pattern_has_to_name_the_issue_and_make_a_branch() {
+        assert_eq!(branch_pattern_problem(""), None);
+        assert_eq!(branch_pattern_problem(DEFAULT_BRANCH_PATTERN), None);
+        assert_eq!(branch_pattern_problem("dev/{key}-{summary}"), None);
+        assert!(branch_pattern_problem("feature/{summary}").is_some(), "no key, nothing links");
+        assert!(branch_pattern_problem("feature/{key} {summary}").is_some(), "a space");
+        assert!(branch_pattern_problem("{key}/{who}").is_some(), "an unknown placeholder");
+        assert!(branch_pattern_problem("/{key}").is_some());
+        assert!(branch_pattern_problem("{key}..x").is_some());
+        assert!(branch_pattern_problem("feat{key}").is_some(), "featWEB-12 does not link");
+        assert!(branch_pattern_problem("{key}{summary}").is_some(), "WEB-12500-error links to the wrong issue");
+        assert_eq!(branch_pattern_problem("{summary}-{key}"), None);
     }
 }

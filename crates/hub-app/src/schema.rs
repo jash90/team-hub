@@ -388,4 +388,8 @@ WHERE category = 'in_progress'
        OR name LIKE '%akcept%' OR name LIKE '%odbi%r%' OR name LIKE '%verif%' OR name LIKE '%approv%'
        OR name = 'QA' OR name LIKE 'QA %' OR name LIKE '% QA' OR name LIKE '% QA %' OR name LIKE '%UAT%');
 "#,
+    r#"
+-- How the branch for an issue of the project is named (TEAM-67); empty is the default pattern.
+ALTER TABLE project ADD COLUMN branch_pattern TEXT NOT NULL DEFAULT '';
+"#,
 ];

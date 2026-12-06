@@ -124,6 +124,11 @@ pub fn project_labels(connection: &Connection, project_id: Id) -> ApiResult<Vec<
     )
 }
 
+/// The project's branch name pattern, empty for the default one.
+pub fn branch_pattern(connection: &Connection, project_id: Id) -> ApiResult<String> {
+    Ok(connection.query_row("SELECT branch_pattern FROM project WHERE id = ?1", [project_id], |row| row.get(0))?)
+}
+
 pub fn strict_workflow(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     Ok(connection.query_row("SELECT strict_workflow FROM project WHERE id = ?1", [project_id], |row| row.get(0))?)
 }
@@ -142,6 +147,7 @@ pub fn get_project(connection: &Connection, user: &AuthUser, key: &str) -> ApiRe
 
     Ok(Project {
         strict_workflow: strict_workflow(connection, access.id)?,
+        branch_pattern: branch_pattern(connection, access.id)?,
         statuses: load_statuses(connection, access.id)?,
         types: load_types(connection, access.id)?,
         transitions: load_transitions(connection, access.id)?,
@@ -268,6 +274,7 @@ pub struct ProjectPatch {
     pub is_private: Option<bool>,
     pub archived: Option<bool>,
     pub strict_workflow: Option<bool>,
+    pub branch_pattern: Option<String>,
 }
 
 pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> ApiResult<()> {
@@ -325,6 +332,16 @@ pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> 
 
     if let Some(strict) = patch.strict_workflow {
         tx.execute("UPDATE project SET strict_workflow = ?1 WHERE id = ?2", (strict, access.id))?;
+    }
+
+    if let Some(pattern) = patch.branch_pattern.as_deref().map(str::trim) {
+        if let Some(problem) = hub_core::keys::branch_pattern_problem(pattern) {
+            return Err(ApiError::bad_request(problem));
+        }
+
+        // The default one is kept as empty, so it is the default wherever that later goes.
+        let stored = if pattern == hub_core::keys::DEFAULT_BRANCH_PATTERN { "" } else { pattern };
+        tx.execute("UPDATE project SET branch_pattern = ?1 WHERE id = ?2", (stored, access.id))?;
     }
 
     tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))
