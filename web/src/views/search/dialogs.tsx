@@ -3,10 +3,12 @@ import { useState } from 'react';
 import { api } from '../../api.ts';
 import type { Project } from '../../bindings/Project.ts';
 import type { SavedFilter } from '../../bindings/SavedFilter.ts';
+import type { TypeLevel } from '../../bindings/TypeLevel.ts';
 import { PRIORITIES, UserPicker } from '../../components/issue-bits.tsx';
 import { Button, Dialog, Field, Picker, attempt, toast, useBusy } from '../../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../../epics.ts';
 import { t } from '../../i18n/index.ts';
+import { translateServer } from '../../i18n/server.ts';
 import { useRemote } from '../../session.tsx';
 
 export function SaveFilterDialog({ query, existing, onClose, onDone }: { query: string; existing: SavedFilter[]; onClose: () => void; onDone: () => void }) {
@@ -64,7 +66,29 @@ export function SaveFilterDialog({ query, existing, onClose, onDone }: { query: 
   );
 }
 
-export function BulkDialog({ keys, project, onClose, onDone }: { keys: string[]; project: Project | undefined; projects: number; onClose: () => void; onDone: () => void }) {
+type Outcome = { key: string; error: string | null };
+
+/** Comma-separated labels, each once. */
+function labelList(text: string): string[] {
+  return Array.from(new Set(text.split(',').map((label) => label.trim()).filter(Boolean)));
+}
+
+export function BulkDialog({
+  keys,
+  project,
+  levels = [],
+  onClose,
+  onDone,
+}: {
+  keys: string[];
+  project: Project | undefined;
+  projects: number;
+  /** The levels of the selected issues' types, where known: an epic is set on standard issues only. */
+  levels?: TypeLevel[];
+  onClose: () => void;
+  /** Called after a change lands; after a move or delete it gets the keys that were left as they were. */
+  onDone: (refused?: string[]) => void;
+}) {
   const [assignee, setAssignee] = useState<number | null | undefined>(undefined);
   const [statusId, setStatusId] = useState<number | null>(null);
   const [priority, setPriority] = useState<number | null>(null);
@@ -73,7 +97,14 @@ export function BulkDialog({ keys, project, onClose, onDone }: { keys: string[];
   const [versionId, setVersionId] = useState<number | null | undefined>(undefined);
   // `undefined` leaves the date alone; an empty string clears it.
   const [dueDate, setDueDate] = useState<string | undefined>(undefined);
+  const [addLabels, setAddLabels] = useState('');
+  const [removeLabels, setRemoveLabels] = useState('');
+  const [addComponent, setAddComponent] = useState<number | null>(null);
+  const [removeComponent, setRemoveComponent] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [failed, setFailed] = useState<Outcome[]>([]);
   const [busy, run] = useBusy();
+  const epicApplies = levels.every((level) => level === 'standard');
   const patch = {
     ...(assignee !== undefined ? { assigneeId: assignee } : {}),
     ...(statusId !== null ? { statusId } : {}),
@@ -83,20 +114,72 @@ export function BulkDialog({ keys, project, onClose, onDone }: { keys: string[];
     ...(versionId !== undefined ? { versionId } : {}),
     ...(dueDate !== undefined ? { dueDate: dueDate || null } : {}),
   };
+  const sets = {
+    ...(labelList(addLabels).length > 0 ? { addLabels: labelList(addLabels) } : {}),
+    ...(labelList(removeLabels).length > 0 ? { removeLabels: labelList(removeLabels) } : {}),
+    ...(addComponent !== null ? { addComponentIds: [addComponent] } : {}),
+    ...(removeComponent !== null ? { removeComponentIds: [removeComponent] } : {}),
+  };
+  const changes = Object.keys(patch).length + Object.keys(sets).length;
+
+  /** Deletes or moves each issue on its own; the ones that could not are listed with why. */
+  function each(action: 'delete' | 'board' | 'backlog'): void {
+    void run(async () => {
+      const { results } = await api.post<{ results: Outcome[] }>('/api/issues/bulk-each', { keys, action });
+      const refused = results.filter((result) => result.error !== null);
+      const done = results.length - refused.length;
+
+      if (done > 0) {
+        toast(action === 'delete' ? t('{count} issues deleted', { count: done }) : t('{count} issues moved', { count: done }));
+        onDone(refused.map((result) => result.key));
+      }
+
+      setDeleting(false);
+      setFailed(refused);
+
+      if (refused.length === 0) {
+        onClose();
+      }
+    });
+  }
+
+  if (deleting) {
+    return (
+      <Dialog
+        title={t('Delete {count} issues?', { count: keys.length })}
+        onClose={() => setDeleting(false)}
+        footer={
+          <>
+            <Button onClick={() => setDeleting(false)}>{t('Cancel')}</Button>
+            <Button variant="danger" disabled={busy} onClick={() => each('delete')}>
+              {t('Delete')}
+            </Button>
+          </>
+        }
+      >
+        <p>{t('These issues are deleted with their comments, history and attachments. An issue you may not delete is left as it is.')}</p>
+        <p className="mono">{keys.join(', ')}</p>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog
       title={t('Change {count} issues', { count: keys.length })}
       onClose={onClose}
+      wide
       footer={
         <>
+          <Button variant="danger" className="dialog-foot-left" disabled={busy} onClick={() => setDeleting(true)}>
+            {t('Delete…')}
+          </Button>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button
             variant="primary"
-            disabled={busy || Object.keys(patch).length === 0}
+            disabled={busy || changes === 0}
             onClick={() =>
               void run(async () => {
-                await api.post('/api/issues/bulk', { keys, patch });
+                await api.post('/api/issues/bulk', { keys, patch, ...sets });
                 toast(t('{count} issues changed', { count: keys.length }));
                 onDone();
                 onClose();
@@ -108,7 +191,17 @@ export function BulkDialog({ keys, project, onClose, onDone }: { keys: string[];
         </>
       }
     >
-      <div className="form">
+      <div className="form bulk-form">
+        {failed.length > 0 && (
+          <div className="bulk-failed">
+            <strong>{t('Left as they were:')}</strong>
+            {failed.map((outcome) => (
+              <span key={outcome.key}>
+                <span className="mono">{outcome.key}</span>: {translateServer(outcome.error ?? '')}
+              </span>
+            ))}
+          </div>
+        )}
         <p className="muted">{t('Only the fields you set here change. Either every issue changes or none does.')}</p>
         <Field label={t('Assignee')}>
           {assignee === undefined ? (
@@ -130,12 +223,41 @@ export function BulkDialog({ keys, project, onClose, onDone }: { keys: string[];
             </span>
           )}
         </Field>
+        <Field label={t('Add labels')} hint={t('Separated by commas; labels already there stay.')}>
+          <input className="input" list="bulk-labels" value={addLabels} onChange={(event) => setAddLabels(event.target.value)} />
+        </Field>
+        <Field label={t('Remove labels')}>
+          <input className="input" list="bulk-labels" value={removeLabels} onChange={(event) => setRemoveLabels(event.target.value)} />
+        </Field>
+        {project && (
+          <datalist id="bulk-labels">
+            {project.labels.map((label) => (
+              <option key={label} value={label} />
+            ))}
+          </datalist>
+        )}
         {project ? (
           <>
             <Field label={t('Status')}>
               <Picker value={statusId} options={[{ value: null as number | null, label: t('Leave as is') }, ...project.statuses.map((status) => ({ value: status.id as number | null, label: status.name }))]} onChange={setStatusId} />
             </Field>
-            <EpicField project={project} value={parentKey} onChange={setParentKey} />
+            {epicApplies ? (
+              <EpicField project={project} value={parentKey} onChange={setParentKey} />
+            ) : (
+              <Field label={t('Epic')}>
+                <span className="muted">{t('Only stories, tasks and bugs get an epic: the selection has epics or subtasks.')}</span>
+              </Field>
+            )}
+            {project.components.length > 0 && (
+              <>
+                <Field label={t('Add component')}>
+                  <Picker value={addComponent} options={[{ value: null as number | null, label: t('Leave as is') }, ...project.components.map((component) => ({ value: component.id as number | null, label: component.name }))]} onChange={setAddComponent} />
+                </Field>
+                <Field label={t('Remove component')}>
+                  <Picker value={removeComponent} options={[{ value: null as number | null, label: t('Leave as is') }, ...project.components.map((component) => ({ value: component.id as number | null, label: component.name }))]} onChange={setRemoveComponent} />
+                </Field>
+              </>
+            )}
             <Field label={t('Fix version')}>
               <Picker
                 value={versionId === undefined ? -1 : versionId}
@@ -163,6 +285,18 @@ export function BulkDialog({ keys, project, onClose, onDone }: { keys: string[];
           </>
         ) : (
           <p className="muted">{t('Status, sprint, epic and version can be changed when all selected issues are in one project.')}</p>
+        )}
+        {project?.boardMode === 'kanban' && project.kanbanBacklog && (
+          <Field label={t('Board')} hint={t('Each issue moves on its own; an epic or subtask stays where it is.')}>
+            <span className="inline-form">
+              <Button disabled={busy} onClick={() => each('board')}>
+                {t('Put on the board')}
+              </Button>
+              <Button disabled={busy} onClick={() => each('backlog')}>
+                {t('Back to the backlog')}
+              </Button>
+            </span>
+          </Field>
         )}
       </div>
     </Dialog>

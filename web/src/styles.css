@@ -883,8 +883,12 @@ a.issue-key:hover {
 }
 
 .dialog {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   max-width: 480px;
+  /* Never taller than the window below the overlay's top padding: the body scrolls, the footer stays. */
+  max-height: calc(92vh - 16px);
   border-radius: 12px;
   background: var(--surface);
   box-shadow: var(--shadow);
@@ -906,7 +910,9 @@ a.issue-key:hover {
 }
 
 .dialog-body {
+  min-height: 0;
   padding: 14px 18px 18px;
+  overflow-y: auto;
 }
 
 .dialog-foot {
@@ -920,6 +926,35 @@ a.issue-key:hover {
 
 .dialog-foot-left {
   margin-right: auto;
+}
+
+/* The bulk dialog's fields in two columns, so the whole dialog fits a 1080p screen. */
+.bulk-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+}
+
+.bulk-form > p,
+.bulk-form > .bulk-failed {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+@media (max-width: 760px) {
+  .bulk-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+.bulk-failed {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--amber-soft);
+  font-size: 13px;
 }
 
 .drawer {
