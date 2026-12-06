@@ -627,7 +627,9 @@ async fn tests_check_out_the_repository_connected_in_the_github_settings() {
     hub.client.put("/api/projects/WEB/modules/github", json!({ "enabled": false })).await;
     assert_eq!(hub.client.get("/api/m/e2e/projects/WEB/settings").await["projectRepo"], json!(null), "not from a module switched off here");
     assert_eq!(hub.client.refused(Method::POST, "/api/m/e2e/projects/WEB/jobs", Some(json!({}))).await, StatusCode::CONFLICT);
+}
 
+#[tokio::test(flavor = "multi_thread")]
 async fn a_pull_request_has_a_page_of_its_own() {
     let mut hub = Hub::new().await;
     hub.issue("Sync me").await;
