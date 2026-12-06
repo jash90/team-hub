@@ -2807,9 +2807,14 @@ td > .picker-field {
   border-bottom: 0;
 }
 
+.drift-fix {
+  align-self: flex-start;
+}
+
 .drift-kinds {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px 14px;
   padding: 0 14px 8px 40px;
 }

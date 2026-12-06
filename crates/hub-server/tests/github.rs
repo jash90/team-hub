@@ -313,6 +313,56 @@ async fn a_pull_request_that_delivers_part_of_an_issue_says_what_is_left() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_disagreement_offers_the_status_that_ends_it() {
+    let mut hub = Hub::new().await;
+    hub.client.put("/api/m/github/projects/WEB/rules", json!([])).await;
+    let login = hub.issue("Login").await;
+    let search = hub.issue("Search").await;
+    let project = hub.client.get("/api/projects/WEB").await;
+    let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).unwrap()["id"].clone();
+    let fix = |panel: &Value| (panel["fix"]["name"].clone(), panel["fix"]["statusId"].clone());
+
+    hub.deliver("pull_request", pull(1, "WEB-1 login", "login", "opened", json!({}))).await;
+    let panel = hub.client.get(&format!("/api/issues/{login}")).await["panels"]["github"].clone();
+    assert_eq!(fix(&panel), (json!("In Progress"), status("In Progress")), "code exists, not started: start it");
+
+    hub.deliver("pull_request", pull(1, "WEB-1 login", "login", "closed", json!({ "state": "closed", "merged": true }))).await;
+    let code = hub.client.get("/api/m/github/projects/WEB").await;
+    let item = code["drift"].as_array().unwrap().iter().find(|item| item["issue"]["key"] == login).unwrap().clone();
+    assert_eq!(fix(&item), (json!("Done"), status("Done")), "everything that delivers it is merged");
+
+    hub.client.patch(&format!("/api/issues/{login}"), json!({ "statusId": item["fix"]["statusId"] })).await;
+    let panel = hub.client.get(&format!("/api/issues/{login}")).await["panels"]["github"].clone();
+    assert_eq!((panel["drift"].clone(), panel["fix"].clone()), (json!([]), Value::Null), "the disagreement is gone, and so is the button");
+
+    hub.client.patch(&format!("/api/issues/{search}"), json!({ "statusId": status("In Progress") })).await;
+    hub.deliver("pull_request", pull(2, "WEB-2 search", "search", "closed", json!({ "state": "closed", "merged": true }))).await;
+    let panel = hub.client.get(&format!("/api/issues/{search}")).await["panels"]["github"].clone();
+    assert_eq!((panel["drift"].clone(), fix(&panel).0), (json!(["merged_not_done"]), json!("Done")));
+
+    hub.client.patch(&format!("/api/issues/{search}"), json!({ "statusId": status("Done") })).await;
+    hub.deliver("pull_request", pull(3, "WEB-2 follow-up", "more", "opened", json!({}))).await;
+    let panel = hub.client.get(&format!("/api/issues/{search}")).await["panels"]["github"].clone();
+    assert_eq!((panel["drift"].clone(), fix(&panel).0), (json!(["done_with_open_pr"]), json!("To Do")));
+
+    // Of a kanban project's to-do statuses, To Do is next to the work, not Backlog.
+    let ops = hub.client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
+    hub.client.post("/api/m/github/projects/OPS/repos", json!({ "fullName": "acme/ops" })).await;
+    let done = ops["statuses"].as_array().unwrap().iter().find(|status| status["category"] == "done").unwrap()["id"].clone();
+    let deploy = hub.client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Deploy", "statusId": done })).await["key"].as_str().unwrap().to_string();
+    hub.deliver("pull_request", pull(4, &format!("{deploy} deploy"), "deploy", "opened", json!({}))).await;
+    let panel = hub.client.get(&format!("/api/issues/{deploy}")).await["panels"]["github"].clone();
+    assert_eq!((panel["drift"].clone(), fix(&panel).0), (json!(["done_with_open_pr"]), json!("To Do")));
+
+    // Drift about the code itself is not fixed by a status.
+    let stale = json!({ "updated_at": days_ago(10) });
+    hub.client.patch(&format!("/api/issues/{search}"), json!({ "statusId": status("In Progress") })).await;
+    hub.deliver("pull_request", pull(3, "WEB-2 follow-up", "more", "synchronize", stale)).await;
+    let panel = hub.client.get(&format!("/api/issues/{search}")).await["panels"]["github"].clone();
+    assert_eq!((panel["drift"].clone(), panel["fix"].clone()), (json!(["stale_pr"]), Value::Null));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rules_can_be_changed_and_a_closing_phrase_works_without_one() {
     let mut hub = Hub::new().await;
     let key = hub.issue("Typos").await;

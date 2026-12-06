@@ -10,6 +10,7 @@ import type { GithubIssuePanel } from '@/bindings/GithubIssuePanel.ts';
 import type { GithubPr } from '@/bindings/GithubPr.ts';
 import type { GithubProjectCode } from '@/bindings/GithubProjectCode.ts';
 import type { GithubSettings } from '@/bindings/GithubSettings.ts';
+import type { GithubStatusFix } from '@/bindings/GithubStatusFix.ts';
 import type { GithubSyncReport } from '@/bindings/GithubSyncReport.ts';
 import type { GithubTrigger } from '@/bindings/GithubTrigger.ts';
 import type { Issue } from '@/bindings/Issue.ts';
@@ -60,6 +61,38 @@ function DriftList({ kinds, remaining = [] }: { kinds: DriftKind[]; remaining?: 
         ),
       )}
     </>
+  );
+}
+
+/** Moves an issue to the status that agrees with its code; shown only to those who may edit it. */
+function FixStatus({ issue, fix, onDone }: { issue: { key: string; projectId: number }; fix: GithubStatusFix | null; onDone: () => void }) {
+  const { boot } = useSession();
+  const [busy, run] = useBusy();
+  const project = boot.projects.find((candidate) => candidate.id === issue.projectId);
+
+  if (!fix || !project || !canEdit(project)) {
+    return null;
+  }
+
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      icon="check"
+      className="drift-fix"
+      disabled={busy}
+      onClick={() =>
+        void run(async () => {
+          await attempt(
+            () => api.patch(`/api/issues/${encodeURIComponent(issue.key)}`, { statusId: fix.statusId }),
+            t('{key} moved to {status}', { key: issue.key, status: fix.name }),
+          );
+          onDone();
+        })
+      }
+    >
+      {t('Change to {status}', { status: fix.name })}
+    </Button>
   );
 }
 
@@ -165,6 +198,7 @@ function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void }) {
       {panel.drift.length > 0 && (
         <div className="drift-box">
           <DriftList kinds={panel.drift} remaining={panel.remaining} />
+          <FixStatus issue={issue} fix={panel.fix} onDone={reload} />
         </div>
       )}
       {nothing && (
@@ -349,6 +383,7 @@ function CodeView() {
                   <IssueLine issue={item.issue} project={project} />
                   <div className="drift-kinds">
                     <DriftList kinds={item.kinds} remaining={item.remaining} />
+                    <FixStatus issue={item.issue} fix={item.fix} onDone={() => void code.reload()} />
                   </div>
                 </div>
               ))
