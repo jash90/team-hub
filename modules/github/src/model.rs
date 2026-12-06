@@ -106,6 +106,67 @@ pub struct GithubPrDetail {
     pub commits_error: Option<String>,
     /// Why the check runs could not be read, such as a head commit force-pushed away.
     pub checks_error: Option<String>,
+    /// What the person can do to the pull request from here; absent when GitHub could not be asked.
+    pub actions: Option<GithubPrActions>,
+}
+
+/// The actions team-hub offers on a pull request, as GitHub allows them right now.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubPrActions {
+    /// The person can edit the project's issues, which is what acting on its code needs.
+    pub allowed: bool,
+    /// The ways the repository lets pull requests be merged, squash first when it is allowed.
+    pub methods: Vec<MergeMethod>,
+    /// Why an open pull request cannot be merged now: a draft, a conflict, branch rules.
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MergeMethod {
+    Squash,
+    Merge,
+    Rebase,
+}
+
+impl MergeMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeInput {
+    pub method: MergeMethod,
+    /// Delete the head branch afterwards, when it is in the same repository.
+    #[serde(default)]
+    pub delete_branch: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullStateInput {
+    /// True to reopen a closed pull request, false to close an open one.
+    pub open: bool,
+}
+
+/// What a merge from team-hub did.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubMerged {
+    pub sha: String,
+    pub branch_deleted: bool,
+    /// Why the branch was kept when deleting it was asked for and did not work.
+    pub branch_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

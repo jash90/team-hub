@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 
 use crate::drift::recompute_all;
 use crate::ingest::{normalize_time, project_keys, upsert_branch, upsert_commits, upsert_pr, CommitAuthor, NewCommit};
-use crate::model::{DiffOmission, FileChange, GithubCheckRun, GithubPrCommit, GithubPrFile, GithubPrFiles, GithubRepo, GithubSyncReport};
+use crate::model::{
+    DiffOmission, FileChange, GithubCheckRun, GithubPrActions, GithubPrCommit, GithubPrFile, GithubPrFiles, GithubRepo, GithubSyncReport, MergeMethod,
+};
 
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 pub const API_URL_SETTING: &str = "github:api_url";
@@ -118,39 +120,49 @@ impl GithubClient {
     }
 
     pub(crate) fn request(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<Value> {
+        let (status, value) = self.send(method, path, body)?;
+
+        if !(200..300).contains(&status) {
+            let message = value.get("message").and_then(Value::as_str).unwrap_or("no details");
+
+            return Err(ApiError::upstream(format!("GitHub answered {status} to {method} {path}: {message}")));
+        }
+
+        Ok(value)
+    }
+
+    /// Sends one call and returns GitHub's status and answer, whatever the status; only an
+    /// unreachable GitHub, a rejected token or GitHub failing on every attempt is an error.
+    pub(crate) fn send(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<(u16, Value)> {
         let url = format!("{}{path}", self.api_url);
         let authorization = self.token.as_ref().map(|token| format!("Bearer {token}"));
+        let headed = |request: ureq::RequestBuilder<ureq::typestate::WithBody>| {
+            let request =
+                request.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "team-hub");
+
+            match &authorization {
+                Some(authorization) => request.header("Authorization", authorization),
+                None => request,
+            }
+        };
+        let headed_bare = |request: ureq::RequestBuilder<ureq::typestate::WithoutBody>| {
+            let request =
+                request.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "team-hub");
+
+            match &authorization {
+                Some(authorization) => request.header("Authorization", authorization),
+                None => request,
+            }
+        };
 
         for attempt in 1..=ATTEMPTS {
-            let sent = match body {
-                Some(body) => {
-                    let mut request = self
-                        .agent
-                        .post(&url)
-                        .header("Accept", "application/vnd.github+json")
-                        .header("X-GitHub-Api-Version", "2022-11-28")
-                        .header("User-Agent", "team-hub");
-
-                    if let Some(authorization) = &authorization {
-                        request = request.header("Authorization", authorization);
-                    }
-
-                    request.send_json(body)
-                }
-                None => {
-                    let mut request = self
-                        .agent
-                        .get(&url)
-                        .header("Accept", "application/vnd.github+json")
-                        .header("X-GitHub-Api-Version", "2022-11-28")
-                        .header("User-Agent", "team-hub");
-
-                    if let Some(authorization) = &authorization {
-                        request = request.header("Authorization", authorization);
-                    }
-
-                    request.call()
-                }
+            let empty = Value::Object(Default::default());
+            let sent = match method {
+                "GET" => headed_bare(self.agent.get(&url)).call(),
+                "DELETE" => headed_bare(self.agent.delete(&url)).call(),
+                "PUT" => headed(self.agent.put(&url)).send_json(body.unwrap_or(&empty)),
+                "PATCH" => headed(self.agent.patch(&url)).send_json(body.unwrap_or(&empty)),
+                _ => headed(self.agent.post(&url)).send_json(body.unwrap_or(&empty)),
             };
             let mut response = match sent {
                 Ok(response) => response,
@@ -172,15 +184,8 @@ impl GithubClient {
             }
 
             let text = response.body_mut().read_to_string().unwrap_or_default();
-            let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
 
-            if !(200..300).contains(&status) {
-                let message = value.get("message").and_then(Value::as_str).unwrap_or("no details");
-
-                return Err(ApiError::upstream(format!("GitHub answered {status} to {method} {path}: {message}")));
-            }
-
-            return Ok(value);
+            return Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)));
         }
 
         Err(ApiError::upstream("GitHub kept failing"))
@@ -303,6 +308,53 @@ impl GithubClient {
         }
 
         Ok(runs)
+    }
+
+    /// The merge methods `full_name` allows and why pull request `number` cannot be merged now, if
+    /// it cannot. `allowed` is left false for the caller to set from the person's rights.
+    pub fn pull_actions(&self, full_name: &str, number: i64) -> ApiResult<GithubPrActions> {
+        let repo = self.get(&format!("/repos/{full_name}"))?;
+        let pull = self.get(&format!("/repos/{full_name}/pulls/{number}"))?;
+
+        Ok(GithubPrActions { allowed: false, methods: merge_methods(&repo), blocked: merge_blocker(&pull) })
+    }
+
+    /// Merges pull request `number` as `method`, only if its head is still `head_sha`, with the
+    /// title GitHub gives a squash itself: "<title> (#n)".
+    pub fn merge_pull(&self, full_name: &str, number: i64, title: &str, method: MergeMethod, head_sha: Option<&str>) -> ApiResult<String> {
+        let mut body = json!({ "merge_method": method.as_str() });
+
+        if method != MergeMethod::Rebase {
+            body["commit_title"] = json!(format!("{title} (#{number})"));
+        }
+
+        if let Some(sha) = head_sha {
+            body["sha"] = json!(sha);
+        }
+
+        let (status, answer) = self.send("PUT", &format!("/repos/{full_name}/pulls/{number}/merge"), Some(&body))?;
+        let said = answer["message"].as_str().unwrap_or("no details").to_string();
+
+        match status {
+            200..=299 => Ok(answer["sha"].as_str().unwrap_or_default().to_string()),
+            409 => Err(ApiError::conflict("The pull request got new commits since the page was loaded; look at them first")),
+            405 | 422 => Err(ApiError::bad_request(format!("GitHub will not merge it: {said}"))),
+            403 => Err(ApiError::upstream("GitHub does not let team-hub merge in this repository; the GitHub App or token needs write access")),
+            _ => Err(ApiError::upstream(format!("GitHub answered {status} to the merge: {said}"))),
+        }
+    }
+
+    /// Closes (`open` false) or reopens a pull request; returns it as GitHub describes it now.
+    pub fn set_pull_state(&self, full_name: &str, number: i64, open: bool) -> ApiResult<Value> {
+        self.request("PATCH", &format!("/repos/{full_name}/pulls/{number}"), Some(&json!({ "state": if open { "open" } else { "closed" } })))
+    }
+
+    pub fn pull(&self, full_name: &str, number: i64) -> ApiResult<Value> {
+        self.get(&format!("/repos/{full_name}/pulls/{number}"))
+    }
+
+    pub fn delete_branch(&self, full_name: &str, branch: &str) -> ApiResult<()> {
+        self.request("DELETE", &format!("/repos/{full_name}/git/refs/heads/{branch}"), None).map(|_| ())
     }
 
     /// The files a pull request changes, in GitHub's order, with their diffs as far as
@@ -471,6 +523,37 @@ pub fn sync_and_record(app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncRepo
     outcome
 }
 
+/// The merge methods a repository allows, squash first. A repository answer without the
+/// settings (a token that may not read them) allows all three, and GitHub has the last word.
+fn merge_methods(repo: &Value) -> Vec<MergeMethod> {
+    [("allow_squash_merge", MergeMethod::Squash), ("allow_merge_commit", MergeMethod::Merge), ("allow_rebase_merge", MergeMethod::Rebase)]
+        .into_iter()
+        .filter(|(setting, _)| repo[*setting].as_bool() != Some(false))
+        .map(|(_, method)| method)
+        .collect()
+}
+
+/// Why GitHub would refuse to merge this pull request now, from its `mergeable_state`. "unknown"
+/// (GitHub has not worked it out yet) and "unstable" (only checks that are not required fail)
+/// do not block: the merge call itself says no if it has to.
+fn merge_blocker(pull: &Value) -> Option<String> {
+    if pull["state"].as_str() != Some("open") {
+        return None;
+    }
+
+    if pull["draft"].as_bool() == Some(true) {
+        return Some("It is a draft; mark it ready for review on GitHub first".to_string());
+    }
+
+    match pull["mergeable_state"].as_str().unwrap_or("unknown") {
+        "dirty" => Some("It conflicts with the branch it merges into".to_string()),
+        "blocked" => Some("The branch rules ask for something first, such as passing checks or an approving review".to_string()),
+        "behind" => Some("The branch is behind the one it merges into, and the rules want it up to date".to_string()),
+        _ if pull["mergeable"].as_bool() == Some(false) => Some("GitHub says it cannot be merged".to_string()),
+        _ => None,
+    }
+}
+
 /// GitHub's listed files as team-hub shows them. GitHub leaves `patch` out for a binary or empty
 /// file, for a rename without changes and for a diff too large to send; the counts tell them apart.
 fn changed_files(listed: &[Value]) -> Vec<GithubPrFile> {
@@ -573,6 +656,39 @@ mod tests {
                 (FileChange::Changed, true, None),
             ]
         );
+    }
+
+    #[test]
+    fn the_merge_methods_follow_the_repository_settings() {
+        assert_eq!(
+            merge_methods(&json!({})),
+            [MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
+            "settings not readable: GitHub decides"
+        );
+        assert_eq!(
+            merge_methods(&json!({ "allow_squash_merge": false, "allow_merge_commit": true, "allow_rebase_merge": false })),
+            [MergeMethod::Merge]
+        );
+    }
+
+    #[test]
+    fn what_blocks_a_merge_is_said_in_words() {
+        let pull = |extra: Value| {
+            let mut pull = json!({ "state": "open", "draft": false, "mergeable": true, "mergeable_state": "clean" });
+            for (key, value) in extra.as_object().unwrap() {
+                pull[key] = value.clone();
+            }
+            pull
+        };
+
+        assert_eq!(merge_blocker(&pull(json!({}))), None);
+        assert_eq!(merge_blocker(&pull(json!({ "mergeable_state": "unstable" }))), None, "only checks that are not required fail");
+        assert_eq!(merge_blocker(&pull(json!({ "mergeable_state": "unknown", "mergeable": null }))), None, "not worked out yet");
+        assert!(merge_blocker(&pull(json!({ "draft": true }))).unwrap().starts_with("It is a draft"));
+        assert!(merge_blocker(&pull(json!({ "mergeable_state": "dirty", "mergeable": false }))).unwrap().contains("conflicts"));
+        assert!(merge_blocker(&pull(json!({ "mergeable_state": "blocked" }))).unwrap().contains("branch rules"));
+        assert!(merge_blocker(&pull(json!({ "mergeable_state": "behind" }))).unwrap().contains("behind"));
+        assert_eq!(merge_blocker(&pull(json!({ "state": "closed", "mergeable_state": "dirty" }))), None, "a closed one is not merged anyway");
     }
 
     #[test]

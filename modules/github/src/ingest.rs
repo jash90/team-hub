@@ -465,10 +465,12 @@ pub fn ingest(tx: &Tx, event: &str, payload: &Value) -> ApiResult<Ingested> {
             let Some(stored) = upsert_pr(tx, repo, repo_name, pr, &projects)? else { return Ok(Ingested::ignored("incomplete pull request")) };
             let merged = pr.get("merged").and_then(Value::as_bool).unwrap_or(false);
             let draft = pr.get("draft").and_then(Value::as_bool).unwrap_or(false);
+            // Only a change fires a rule: team-hub records what it did itself on GitHub (opening,
+            // merging, reopening) before GitHub's own webhook about it arrives.
             let trigger = match action {
-                "opened" | "reopened" if !draft => Some(GithubTrigger::PrOpened),
+                "opened" | "reopened" if !draft && !stored.was_open => Some(GithubTrigger::PrOpened),
                 "ready_for_review" => Some(GithubTrigger::PrOpened),
-                "closed" if merged => Some(GithubTrigger::PrMerged),
+                "closed" if merged && (stored.was_open || stored.is_new) => Some(GithubTrigger::PrMerged),
                 _ => None,
             };
 

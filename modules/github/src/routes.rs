@@ -11,6 +11,7 @@ use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::services::issues::{issue_access, rows_by_ids};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
+use hub_core::dev::PrState;
 use hub_core::keys::suggest_branch_name;
 use hub_core::{Id, IssueRow};
 use rusqlite::Connection;
@@ -25,8 +26,8 @@ use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
     id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, status_fixes,
-    stored_drift, GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubPrFiles, GithubProjectCode, GithubRepoRef, GithubRule,
-    GithubSettings, GithubSyncReport, GithubTrigger,
+    stored_drift, GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubMerged, GithubPrActions, GithubPrDetail, GithubPrFiles, GithubProjectCode,
+    GithubRepo, GithubRepoRef, GithubRule, GithubSettings, GithubSyncReport, GithubTrigger, MergeInput, PullStateInput,
 };
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -44,6 +45,8 @@ pub fn routes() -> Router<App> {
         .route("/repos/{id}/sync", post(sync_repo))
         .route("/pulls/{id}", get(pull_detail))
         .route("/pulls/{id}/files", get(pull_files))
+        .route("/pulls/{id}/merge", post(merge_pull))
+        .route("/pulls/{id}/state", post(set_pull_state))
         .route("/issues/{key}/branch", post(create_branch))
         .route("/issues/{key}/pull-request", post(create_pull_request))
         .route("/app", get(app_routes::get_app).delete(app_routes::remove_app))
@@ -206,7 +209,7 @@ async fn project_code(State(app): State<App>, user: AuthUser, Path(key): Path<St
 /// Whoever sees the project of its repository sees it. When GitHub cannot be asked (no token,
 /// unreachable), the stored part comes back with `commitsError` and `checksError` saying why.
 async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<GithubPrDetail> {
-    let (mut detail, repo, head_sha) = app
+    let (mut detail, repo, head_sha, can_edit) = app
         .run(move |app| {
             app.read(|connection| {
                 let stored: Option<(Id, String, Option<String>)> =
@@ -215,29 +218,33 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
                     })?;
                 let (repo_id, body, head_sha) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
                 let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
-                project_access_by_id(connection, &user, repo.project_id)?;
+                let can_edit = project_access_by_id(connection, &user, repo.project_id)?.require_edit().is_ok();
                 let pr = pulls_where(connection, &format!("p.id = {id}"), 1)?.pop().ok_or_else(|| ApiError::not_found("Pull request"))?;
-                let detail = GithubPrDetail { pr, body, commits: Vec::new(), check_runs: Vec::new(), commits_error: None, checks_error: None };
+                let detail =
+                    GithubPrDetail { pr, body, commits: Vec::new(), check_runs: Vec::new(), commits_error: None, checks_error: None, actions: None };
 
-                Ok((detail, repo, head_sha))
+                Ok((detail, repo, head_sha, can_edit))
             })
         })
         .await?;
 
     let worker = app.clone();
     let number = detail.pr.number;
+    let merged = detail.pr.state == PrState::Merged;
     // Each part on its own: commits that loaded are shown even when the checks did not.
-    let (commits, runs) = tokio::task::spawn_blocking(move || match GithubClient::for_repo(&worker, &repo) {
+    let (commits, runs, actions) = tokio::task::spawn_blocking(move || match GithubClient::for_repo(&worker, &repo) {
         Ok(client) => {
             let commits = client.pull_commits(&repo.full_name, number);
             let runs = match head_sha {
                 Some(sha) => client.check_runs(&repo.full_name, &sha),
                 None => Ok(Vec::new()),
             };
+            // A merged pull request has nothing left to do.
+            let actions = if merged { None } else { client.pull_actions(&repo.full_name, number).ok() };
 
-            (commits, runs)
+            (commits, runs, actions)
         }
-        Err(error) => (Err(error.clone()), Err(error)),
+        Err(error) => (Err(error.clone()), Err(error), None),
     })
     .await
     .map_err(|_| ApiError::internal("reading the pull request was interrupted"))?;
@@ -251,6 +258,8 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
         Ok(runs) => detail.check_runs = runs,
         Err(error) => detail.checks_error = Some(error.message),
     }
+
+    detail.actions = actions.map(|actions| GithubPrActions { allowed: can_edit, ..actions });
 
     Ok(Json(detail))
 }
@@ -277,6 +286,103 @@ async fn pull_files(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
         .await
         .map_err(|_| ApiError::internal("reading the pull request was interrupted"))?
         .map(Json)
+}
+
+/// The pull request `id` for someone about to act on it: its repository, number, title, state
+/// and head, once it is sure they may edit the project's issues.
+fn pull_for_action(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<(GithubRepo, i64, String, String, Option<String>, String)> {
+    let stored: Option<(Id, i64, String, String, Option<String>, String)> =
+        query_one(connection, "SELECT repo_id, number, title, state, head_sha, head_ref FROM gh_pr WHERE id = ?1", [id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+        })?;
+    let (repo_id, number, title, state, head_sha, head_ref) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
+    let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
+    project_access_by_id(connection, user, repo.project_id)?.require_edit()?;
+
+    Ok((repo, number, title, state, head_sha, head_ref))
+}
+
+/// Stores the pull request as GitHub describes it after an action, the way its webhook would,
+/// so the page and the issue follow at once; the webhook that comes after changes nothing more.
+fn record_pull(app: &App, user: &AuthUser, repo: &GithubRepo, action: &str, pull: Value) -> ApiResult<()> {
+    let delivery = json!({ "action": action, "repository": { "full_name": repo.full_name }, "pull_request": pull });
+    let ingested = app.write(user.actor(), |tx| ingest(tx, "pull_request", &delivery))?;
+
+    run_actions(app, ingested.actions);
+
+    Ok(())
+}
+
+/// Merges an open pull request from team-hub, as the method asked for, only if its head is still
+/// the commit the page showed; then deletes its branch when asked and it lives in the same repository.
+async fn merge_pull(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(input): Json<MergeInput>) -> Reply<GithubMerged> {
+    let reader = user.clone();
+    let (repo, number, title, state, head_sha, head_ref) =
+        app.run(move |app| app.read(|connection| pull_for_action(connection, &reader, id))).await?;
+
+    if state != "open" {
+        return Err(ApiError::bad_request("Only an open pull request can be merged"));
+    }
+
+    let worker = app.clone();
+    let target = repo.clone();
+    let (sha, pull, branch) = tokio::task::spawn_blocking(move || -> ApiResult<_> {
+        let client = GithubClient::for_repo(&worker, &target)?;
+        let sha = client.merge_pull(&target.full_name, number, &title, input.method, head_sha.as_deref())?;
+        let pull = client.pull(&target.full_name, number)?;
+        let same_repo = pull["head"]["repo"]["full_name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&target.full_name));
+        let branch = match (input.delete_branch, same_repo) {
+            (false, _) => None,
+            (true, false) => Some(Err("The branch is in a fork, which team-hub does not touch".to_string())),
+            (true, true) if head_ref == target.default_branch => Some(Err("The default branch is never deleted".to_string())),
+            (true, true) => Some(client.delete_branch(&target.full_name, &head_ref).map_err(|error| error.message)),
+        };
+
+        Ok((sha, pull, branch))
+    })
+    .await
+    .map_err(|_| ApiError::internal("merging the pull request was interrupted"))??;
+
+    app.run(move |app| {
+        record_pull(app, &user, &repo, "closed", pull)?;
+
+        Ok(GithubMerged {
+            sha,
+            branch_deleted: matches!(branch, Some(Ok(()))),
+            branch_error: match branch {
+                Some(Err(error)) => Some(error),
+                _ => None,
+            },
+        })
+    })
+    .await
+    .map(Json)
+}
+
+/// Closes an open pull request without merging it, or reopens a closed one.
+async fn set_pull_state(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(input): Json<PullStateInput>) -> Reply<Value> {
+    let reader = user.clone();
+    let (repo, number, _, state, _, _) = app.run(move |app| app.read(|connection| pull_for_action(connection, &reader, id))).await?;
+
+    match (state.as_str(), input.open) {
+        ("merged", _) => return Err(ApiError::bad_request("A merged pull request cannot be closed or reopened")),
+        ("open", true) | ("closed", false) => return Ok(Json(json!({ "state": state }))),
+        _ => {}
+    }
+
+    let worker = app.clone();
+    let target = repo.clone();
+    let pull = tokio::task::spawn_blocking(move || GithubClient::for_repo(&worker, &target)?.set_pull_state(&target.full_name, number, input.open))
+        .await
+        .map_err(|_| ApiError::internal("changing the pull request was interrupted"))??;
+
+    app.run(move |app| {
+        record_pull(app, &user, &repo, if input.open { "reopened" } else { "closed" }, pull)?;
+
+        Ok(json!({ "state": if input.open { "open" } else { "closed" } }))
+    })
+    .await
+    .map(Json)
 }
 
 /// Repositories to suggest where somebody in this project types `owner/name`: the project's

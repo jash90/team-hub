@@ -20,6 +20,13 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  // ---- acting on a pull request from team-hub ----
+  'The pull request got new commits since the page was loaded; look at them first':
+    'Pull request dostał nowe commity, odkąd strona została wczytana; najpierw je obejrzyj',
+  'GitHub does not let team-hub merge in this repository; the GitHub App or token needs write access':
+    'GitHub nie pozwala team-hub scalać w tym repozytorium; aplikacja GitHub albo token potrzebują prawa zapisu',
+  'Only an open pull request can be merged': 'Scalić można tylko otwarty pull request',
+  'A merged pull request cannot be closed or reopened': 'Scalonego pull requesta nie da się zamknąć ani otworzyć ponownie',
   // ---- agents: runs on a project, searches ----
   'This run works on its project, not on an issue': 'Ten run dotyczy projektu, a nie zgłoszenia',
   "The server carries out a project's run; it takes no repository and no runner": 'Run projektu wykonuje serwer; nie przyjmuje repozytorium ani runnera',
@@ -588,6 +595,8 @@ export const exact: Record<string, string> = {
 };
 
 export const patterns: Record<string, string> = {
+  'GitHub will not merge it: {said}': 'GitHub go nie scali: {t:said}',
+  'GitHub answered {status} to the merge: {said}': 'GitHub odpowiedział kodem {status} na scalanie: {t:said}',
   // ---- the branches of a project's test repository ----
   'GitHub answered {status} when its branches were listed': 'GitHub odpowiedział kodem {status} przy pobieraniu listy branchy',
   'GitHub does not show {repo} to your GitHub token': 'Twój token GitHuba nie widzi repozytorium {repo}',
