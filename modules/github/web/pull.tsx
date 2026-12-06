@@ -10,6 +10,7 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
+import { PullFiles } from './files.tsx';
 import { ChecksTag, ReviewTag, STATE_ICON } from './pr-bits.tsx';
 
 const RUN_TONE: Record<GithubCheckRun['state'], 'green' | 'red' | 'amber'> = { passing: 'green', failing: 'red', running: 'amber' };
@@ -134,6 +135,8 @@ export function PullView({ id }: { id: number }) {
           ))
         )}
       </section>
+
+      <PullFiles key={pr.id} id={pr.id} url={pr.url} />
     </div>
   );
 }

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::drift::recompute_all;
 use crate::ingest::{normalize_time, project_keys, upsert_branch, upsert_commits, upsert_pr, CommitAuthor, NewCommit};
-use crate::model::{GithubCheckRun, GithubPrCommit, GithubRepo, GithubSyncReport};
+use crate::model::{DiffOmission, FileChange, GithubCheckRun, GithubPrCommit, GithubPrFile, GithubPrFiles, GithubRepo, GithubSyncReport};
 
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 pub const API_URL_SETTING: &str = "github:api_url";
@@ -72,6 +72,12 @@ pub fn api_url(app: &App) -> ApiResult<String> {
 
 /// Pages of 100 read for a pull request's page: GitHub lists at most 250 of its commits.
 const PR_PAGES: u32 = 3;
+/// Pages of 100 changed files read for a pull request's diff.
+const FILE_PAGES: u32 = 10;
+/// A file's diff longer than this is not sent to the page, which would slow down showing it.
+const MAX_FILE_PATCH: usize = 200_000;
+/// Diffs sent for one pull request together; the files after that say they are too large.
+const MAX_PATCHES: usize = 2_000_000;
 
 /// What one check run says: failed, still going, or passed (success, neutral, skipped).
 fn run_state(run: &Value) -> CheckState {
@@ -299,6 +305,28 @@ impl GithubClient {
         Ok(runs)
     }
 
+    /// The files a pull request changes, in GitHub's order, with their diffs as far as
+    /// `MAX_FILE_PATCH` and `MAX_PATCHES` allow.
+    pub fn pull_files(&self, full_name: &str, number: i64) -> ApiResult<GithubPrFiles> {
+        let mut listed = Vec::new();
+        let mut truncated = false;
+
+        for page in 1..=FILE_PAGES {
+            let files = self.get(&format!("/repos/{full_name}/pulls/{number}/files?per_page=100&page={page}"))?;
+            let files = files.as_array().cloned().unwrap_or_default();
+            let last = files.len() < 100;
+            listed.extend(files);
+
+            if last {
+                break;
+            }
+
+            truncated = page == FILE_PAGES;
+        }
+
+        Ok(GithubPrFiles { files: changed_files(&listed), truncated })
+    }
+
     /// Reads a repository's pull requests, branches and recent commits and links them to
     /// issues. What webhooks deliver as it happens, this catches up on.
     pub fn sync_repo(&self, app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncReport> {
@@ -443,6 +471,52 @@ pub fn sync_and_record(app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncRepo
     outcome
 }
 
+/// GitHub's listed files as team-hub shows them. GitHub leaves `patch` out for a binary or empty
+/// file, for a rename without changes and for a diff too large to send; the counts tell them apart.
+fn changed_files(listed: &[Value]) -> Vec<GithubPrFile> {
+    let mut budget = MAX_PATCHES;
+
+    listed
+        .iter()
+        .filter_map(|file| {
+            let path = file["filename"].as_str()?.to_string();
+            let additions = file["additions"].as_i64().unwrap_or(0);
+            let deletions = file["deletions"].as_i64().unwrap_or(0);
+            let change = match file["status"].as_str().unwrap_or_default() {
+                "added" => FileChange::Added,
+                "removed" => FileChange::Removed,
+                "modified" => FileChange::Modified,
+                "renamed" => FileChange::Renamed,
+                "copied" => FileChange::Copied,
+                "unchanged" => FileChange::Unchanged,
+                _ => FileChange::Changed,
+            };
+            let (patch, omitted) = match file["patch"].as_str() {
+                Some(patch) if patch.len() <= MAX_FILE_PATCH && patch.len() <= budget => {
+                    budget -= patch.len();
+                    (Some(patch.to_string()), None)
+                }
+                Some(_) => (None, Some(DiffOmission::TooLarge)),
+                None if file["changes"].as_i64().unwrap_or(additions + deletions) > 0 => (None, Some(DiffOmission::TooLarge)),
+                None if matches!(change, FileChange::Renamed | FileChange::Copied | FileChange::Unchanged) => {
+                    (None, Some(DiffOmission::NoContentChange))
+                }
+                None => (None, Some(DiffOmission::NoTextChanges)),
+            };
+
+            Some(GithubPrFile {
+                path,
+                previous_path: file["previous_filename"].as_str().map(String::from),
+                change,
+                additions,
+                deletions,
+                patch,
+                omitted,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +541,47 @@ mod tests {
         assert!(page_reaches(&page("2026-11-11T09:59:59Z"), stop));
         assert!(!page_reaches(&page("2026-11-11T10:00:00Z"), stop));
         assert!(!page_reaches(&[], stop));
+    }
+
+    #[test]
+    fn a_file_without_a_diff_says_why() {
+        let file = |status: &str, changes: i64, patch: Option<&str>| {
+            let mut file = json!({ "filename": "src/a.rs", "status": status, "additions": changes, "deletions": 0, "changes": changes });
+            if let Some(patch) = patch {
+                file["patch"] = json!(patch);
+            }
+            file
+        };
+        let listed = [
+            file("modified", 1, Some("@@ -1 +1,2 @@\n a\n+b")),
+            file("added", 0, None),
+            file("renamed", 0, None),
+            file("modified", 40_000, None),
+            file("modified", 1, Some(&"x".repeat(MAX_FILE_PATCH + 1))),
+            file("whatever", 1, Some("@@ -1 +1 @@\n-a\n+b")),
+        ];
+        let shown: Vec<_> = changed_files(&listed).into_iter().map(|file| (file.change, file.patch.is_some(), file.omitted)).collect();
+
+        assert_eq!(
+            shown,
+            [
+                (FileChange::Modified, true, None),
+                (FileChange::Added, false, Some(DiffOmission::NoTextChanges)),
+                (FileChange::Renamed, false, Some(DiffOmission::NoContentChange)),
+                (FileChange::Modified, false, Some(DiffOmission::TooLarge)),
+                (FileChange::Modified, false, Some(DiffOmission::TooLarge)),
+                (FileChange::Changed, true, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn diffs_stop_being_sent_once_the_page_has_enough() {
+        let patch = "y".repeat(MAX_FILE_PATCH);
+        let listed: Vec<Value> =
+            (0..12).map(|n| json!({ "filename": format!("f{n}"), "status": "modified", "changes": 1, "patch": patch })).collect();
+        let sent = changed_files(&listed).iter().filter(|file| file.patch.is_some()).count();
+
+        assert_eq!(sent, MAX_PATCHES / MAX_FILE_PATCH);
     }
 }

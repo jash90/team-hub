@@ -499,6 +499,16 @@ async fn fake_github() -> String {
             }),
         )
         .route(
+            "/repos/acme/web/pulls/{number}/files",
+            get(|| async {
+                Json(json!([
+                    { "filename": "src/catalog.rs", "status": "modified", "additions": 2, "deletions": 1, "changes": 3,
+                      "patch": "@@ -1,2 +1,3 @@\n fn read() {\n-    old();\n+    new();\n+    more();" },
+                    { "filename": "logo.png", "status": "renamed", "previous_filename": "old.png", "additions": 0, "deletions": 0, "changes": 0 }
+                ]))
+            }),
+        )
+        .route(
             "/repos/acme/web/pulls/{number}/commits",
             get(|| async {
                 Json(json!([{ "sha": "c5a", "html_url": "https://github.com/acme/web/commit/c5a", "author": { "login": "octocat" },
@@ -758,5 +768,16 @@ async fn a_pull_request_has_a_page_of_its_own() {
         live["checkRuns"].as_array().unwrap().iter().map(|run| (run["name"].as_str().unwrap(), run["state"].as_str().unwrap())).collect();
     assert_eq!(runs, [("test", "passing"), ("lint", "running")]);
 
+    let files = hub.client.get(&format!("{path}/files")).await;
+    assert_eq!(files["truncated"], false);
+    assert_eq!(files["files"][0]["path"], "src/catalog.rs");
+    assert_eq!((files["files"][0]["additions"].as_i64(), files["files"][0]["deletions"].as_i64()), (Some(2), Some(1)));
+    assert!(files["files"][0]["patch"].as_str().unwrap().starts_with("@@ -1,2 +1,3 @@"));
+    assert_eq!(
+        (&files["files"][1]["change"], &files["files"][1]["previousPath"], &files["files"][1]["omitted"]),
+        (&json!("renamed"), &json!("old.png"), &json!("no_content_change"))
+    );
+
     assert_eq!(hub.client.refused(Method::GET, "/api/m/github/pulls/999999", None).await, StatusCode::NOT_FOUND);
+    assert_eq!(hub.client.refused(Method::GET, "/api/m/github/pulls/999999/files", None).await, StatusCode::NOT_FOUND);
 }

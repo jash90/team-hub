@@ -2930,6 +2930,99 @@ td > .picker-field {
   border-bottom: 0;
 }
 
+.pr-file {
+  border-bottom: 1px solid var(--line);
+}
+
+.pr-file:last-child {
+  border-bottom: 0;
+}
+
+.pr-file-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 4px 14px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: var(--sunk);
+  border: 0;
+}
+
+.pr-file-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pr-file-note {
+  padding: 10px 14px;
+  margin: 0;
+}
+
+.diff-plus {
+  color: var(--green);
+}
+
+.diff-minus {
+  color: var(--red);
+}
+
+.diff {
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diff-line {
+  display: flex;
+  min-width: max-content;
+}
+
+.diff-num {
+  flex: none;
+  width: 48px;
+  padding: 0 8px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+
+.diff-text {
+  flex: 1;
+  padding: 0 10px;
+  white-space: pre;
+}
+
+.diff-add {
+  background: var(--green-soft);
+}
+
+.diff-del {
+  background: var(--red-soft);
+}
+
+.diff-hunk {
+  color: var(--muted);
+  background: var(--blue-soft);
+}
+
+.diff-hunk .diff-text {
+  padding-left: 106px;
+}
+
+.diff-note {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .pr-commit-message {
   flex: 1;
   min-width: 0;
