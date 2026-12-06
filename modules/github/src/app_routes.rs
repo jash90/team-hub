@@ -151,7 +151,15 @@ pub async fn create_manifest(State(app): State<App>, user: AuthUser, Json(input)
             }
 
             if let Some(url) = input.web_url.as_deref().filter(|url| !url.trim().is_empty()) {
-                set_setting(tx, crate::app::WEB_URL_SETTING, &crate::app::clean_web_url(url)?)?;
+                let web = crate::app::clean_web_url(url)?;
+                set_setting(tx, crate::app::WEB_URL_SETTING, &web)?;
+
+                // Every call the app makes after this goes to the API address. GitHub Enterprise
+                // Server answers under `{web}/api/v3`; an address already set on purpose stays.
+                let api: Option<String> = hub_app::app::get_setting(tx, crate::client::API_URL_SETTING)?;
+                if web != crate::app::DEFAULT_WEB_URL && api.as_deref().is_none_or(|api| api == crate::client::DEFAULT_API_URL) {
+                    set_setting(tx, crate::client::API_URL_SETTING, &format!("{web}/api/v3"))?;
+                }
             }
 
             Ok(())

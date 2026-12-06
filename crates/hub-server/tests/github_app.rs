@@ -399,6 +399,19 @@ async fn the_operator_registers_the_app_from_a_manifest() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_github_enterprise_address_brings_its_api_address_with_it() {
+    let directory = std::env::temp_dir().join(format!("team-hub-github-app-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    let config = Config { base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
+    let mut admin = Client::new(build_router(App::new(config, modules()).unwrap()));
+    admin.setup(false).await;
+
+    admin.post("/api/m/github/app/manifest", json!({ "webUrl": "https://ghes.example/" })).await;
+
+    assert_eq!(admin.get("/api/m/github/settings").await["apiUrl"], "https://ghes.example/api/v3", "the manifest code goes to the same host");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_installation_is_claimed_only_by_someone_whose_github_account_reaches_it() {
     let mut hub = Hub::new().await;
     hub.register().await;
