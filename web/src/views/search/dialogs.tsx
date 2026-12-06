@@ -86,7 +86,8 @@ export function BulkDialog({
   /** The levels of the selected issues' types, where known: an epic is set on standard issues only. */
   levels?: TypeLevel[];
   onClose: () => void;
-  onDone: () => void;
+  /** Called after a change lands; after a move or delete it gets the keys that were left as they were. */
+  onDone: (refused?: string[]) => void;
 }) {
   const [assignee, setAssignee] = useState<number | null | undefined>(undefined);
   const [statusId, setStatusId] = useState<number | null>(null);
@@ -130,7 +131,7 @@ export function BulkDialog({
 
       if (done > 0) {
         toast(action === 'delete' ? t('{count} issues deleted', { count: done }) : t('{count} issues moved', { count: done }));
-        onDone();
+        onDone(refused.map((result) => result.key));
       }
 
       setDeleting(false);

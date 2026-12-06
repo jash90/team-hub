@@ -161,7 +161,12 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
           keys={selected}
           projects={boot.projects.length}
           onClose={() => setBulk(false)}
-          onDone={() => void result.reload()}
+          onDone={(refused) => {
+            if (refused) {
+              setSelected(refused);
+            }
+            void result.reload();
+          }}
           project={projects.size === 1 ? Array.from(projects.values())[0] : undefined}
           levels={issues.filter((issue) => selected.includes(issue.key)).flatMap((issue) => projects.get(issue.projectId)?.types.find((type) => type.id === issue.typeId)?.level ?? [])}
         />
