@@ -10,8 +10,11 @@ import { BASE } from './shared.tsx';
 
 type Props = {
   projectKey: string;
-  /** The saved repository: its branches are the ones offered, listed again when it changes. */
-  savedRepo: string | null;
+  /**
+   * The saved repository: its branches are the ones offered, listed again when it changes. Left
+   * out, the branches of whichever repository the project's tests use are offered.
+   */
+  savedRepo?: string | null;
   value: string;
   onChange: (value: string) => void;
   disabled?: boolean;
@@ -23,7 +26,7 @@ type Props = {
  * that says why.
  */
 export function BranchInput({ projectKey, savedRepo, value, onChange, disabled }: Props) {
-  const branches = useRemote(() => (savedRepo ? api.get<E2eBranches>(`${BASE}/projects/${projectKey}/branches`) : Promise.resolve(null)), [projectKey, savedRepo]);
+  const branches = useRemote(() => (savedRepo !== null ? api.get<E2eBranches>(`${BASE}/projects/${projectKey}/branches`) : Promise.resolve(null)), [projectKey, savedRepo]);
   const list = branches.data?.available ? branches.data : null;
   const reason = branches.data && !branches.data.available ? branches.data.reason : null;
 

@@ -34,6 +34,9 @@ const ATTEMPTS: u32 = 3;
 /// Pages of 100 pull requests read in one sync at most: 10 000, enough for a repository's
 /// whole history once, and a stop for a runaway one.
 const MAX_PULL_PAGES: usize = 100;
+/// Pages of 100 branches read in one sync at most: every branch of an ordinary repository,
+/// each sync, and a stop for one with thousands of them.
+const MAX_BRANCH_PAGES: usize = 10;
 /// A sync after the first reads pull requests back to this long before the previous one, for
 /// clocks that disagree and updates that land while a sync runs.
 const PULL_OVERLAP_HOURS: i64 = 24;
@@ -427,7 +430,18 @@ impl GithubClient {
             verdicts.push((number, self.review_state(full_name, number)?, checks));
         }
 
-        let branches = self.get(&format!("/repos/{full_name}/branches?per_page=100"))?.as_array().cloned().unwrap_or_default();
+        let mut branches: Vec<Value> = Vec::new();
+
+        for page in 1..=MAX_BRANCH_PAGES {
+            let batch = self.get(&format!("/repos/{full_name}/branches?per_page=100&page={page}"))?.as_array().cloned().unwrap_or_default();
+            let last = batch.len() < 100;
+            branches.extend(batch);
+
+            if last {
+                break;
+            }
+        }
+
         let since = repo
             .last_synced_at
             .clone()
