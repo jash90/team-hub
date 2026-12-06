@@ -226,6 +226,38 @@ pub fn install_folder(root: &Path, suite: &str) -> (String, &'static str) {
     }
 }
 
+/// The install command picked when the settings set none (`docs/e2e-jobs.md` → "Finding the
+/// suites"): from the nearest lockfile at or above `place`, the folder the dependencies go to.
+/// Returns the command and the file it was picked from; `npm install` when there is none.
+pub fn install_command(root: &Path, place: &str) -> (String, Option<&'static str>) {
+    let mut dir = place.trim_matches('/').to_string();
+
+    loop {
+        let folder = root.join(&dir);
+        let found = LOCKFILES.iter().find(|name| std::fs::symlink_metadata(folder.join(name)).is_ok_and(|meta| meta.is_file()));
+
+        if let Some(name) = found {
+            let command = match *name {
+                "pnpm-lock.yaml" => "pnpm install --frozen-lockfile",
+                // Yarn 2+ keeps its settings in .yarnrc.yml and took --immutable for --frozen-lockfile.
+                "yarn.lock" if std::fs::symlink_metadata(folder.join(".yarnrc.yml")).is_ok() => "yarn install --immutable",
+                "yarn.lock" => "yarn install --frozen-lockfile",
+                "bun.lock" | "bun.lockb" => "bun install --frozen-lockfile",
+                "deno.lock" => "deno install --frozen",
+                _ => "npm ci",
+            };
+
+            return (command.to_string(), Some(name));
+        }
+
+        match dir.rfind('/') {
+            Some(at) => dir.truncate(at),
+            None if !dir.is_empty() => dir.clear(),
+            None => return ("npm install".to_string(), None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +291,24 @@ mod tests {
 
     fn dirs(found: &Found) -> Vec<&str> {
         found.suites.iter().map(|suite| suite.dir.as_str()).collect()
+    }
+
+    #[test]
+    fn the_install_command_comes_from_the_nearest_lockfile() {
+        let tree = Tree::new("install-command");
+        tree.file("apps/web/e2e/package.json", "{}").file("apps/web/pnpm-lock.yaml", "").file("package-lock.json", "{}");
+        tree.file("apps/berry/yarn.lock", "").file("apps/berry/.yarnrc.yml", "").file("apps/classic/yarn.lock", "").file("apps/bun/bun.lockb", "");
+
+        let root = &tree.0;
+        assert_eq!(install_command(root, "apps/web/e2e"), ("pnpm install --frozen-lockfile".to_string(), Some("pnpm-lock.yaml")));
+        assert_eq!(install_command(root, "apps/berry"), ("yarn install --immutable".to_string(), Some("yarn.lock")));
+        assert_eq!(install_command(root, "apps/classic"), ("yarn install --frozen-lockfile".to_string(), Some("yarn.lock")));
+        assert_eq!(install_command(root, "apps/bun"), ("bun install --frozen-lockfile".to_string(), Some("bun.lockb")));
+        assert_eq!(install_command(root, "tools/e2e"), ("npm ci".to_string(), Some("package-lock.json")), "the root's lockfile");
+
+        let bare = Tree::new("install-command-bare");
+        bare.file("e2e/package.json", "{}");
+        assert_eq!(install_command(&bare.0, "e2e"), ("npm install".to_string(), None));
     }
 
     #[test]

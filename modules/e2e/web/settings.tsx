@@ -199,7 +199,7 @@ export function TestSettings({ project }: { project: Project }) {
           >
             <RepositoryInput projectKey={project.key} value={plain.repo} placeholder={loaded.projectRepo ?? 'acme/shop'} disabled={!admin} onChange={(repo) => set({ repo })} />
           </Field>
-          <Field label={t('Branch, tag or commit')} hint={t('What a job runs unless it names another.')}>
+          <Field label={t('Branch, tag or commit')} hint={t('What a job runs unless it names another. Empty: the repository’s default branch.')}>
             <BranchInput projectKey={project.key} savedRepo={loaded.repo ?? loaded.projectRepo} value={plain.ref} disabled={!admin} onChange={(ref) => set({ ref })} />
           </Field>
         </div>
@@ -210,8 +210,11 @@ export function TestSettings({ project }: { project: Project }) {
           >
             <FolderInput projectKey={project.key} value={plain.directory} disabled={!admin} onChange={(directory) => set({ directory })} />
           </Field>
-          <Field label={t('Install command')}>
-            <input className="input input-mono" value={plain.installCommand} placeholder="npm ci" disabled={!admin} onChange={(event) => set({ installCommand: event.target.value })} />
+          <Field
+            label={t('Install command')}
+            hint={t('Empty: picked from the lockfile where the dependencies go: npm ci, pnpm install --frozen-lockfile, yarn install, bun install --frozen-lockfile; npm install without one.')}
+          >
+            <input className="input input-mono" value={plain.installCommand} placeholder={t('from the lockfile')} disabled={!admin} onChange={(event) => set({ installCommand: event.target.value })} />
           </Field>
         </div>
         <div className="form-row e2e-settings-row">

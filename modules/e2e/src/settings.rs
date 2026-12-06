@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use hub_app::access::project_access;
 use hub_app::db::{query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
+use hub_app::{ApiError, ApiResult, App, AuthUser, ProjectRepository, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde::{Deserialize, Deserializer};
@@ -19,7 +19,8 @@ use serde_json::json;
 use crate::types::{E2eSettings, E2eTraceMode, E2eVideoMode};
 
 const DEFAULT_REF: &str = "main";
-const DEFAULT_INSTALL: &str = "npm ci";
+/// What a runner that cannot pick the install command itself runs when none is set.
+pub const DEFAULT_INSTALL: &str = "npm ci";
 const DEFAULT_TIMEOUT_MINUTES: i64 = 30;
 const MAX_TIMEOUT_MINUTES: i64 = 240;
 const MAX_VARIABLES: usize = 50;
@@ -61,7 +62,7 @@ fn defaults() -> E2eSettings {
         project_repo: None,
         git_ref: DEFAULT_REF.to_string(),
         directory: String::new(),
-        install_command: DEFAULT_INSTALL.to_string(),
+        install_command: String::new(),
         run_args: String::new(),
         video: E2eVideoMode::On,
         trace: E2eTraceMode::On,
@@ -244,8 +245,10 @@ pub fn checked_trace(text: &str) -> ApiResult<E2eTraceMode> {
     E2eTraceMode::parse(text.trim()).ok_or_else(|| ApiError::bad_request("The trace mode is one of: on, retain-on-failure, off"))
 }
 
-/// `current` with what `input` says, each field checked.
-fn merged(current: E2eSettings, input: &SettingsInput) -> ApiResult<E2eSettings> {
+/// `current` with what `input` says, each field checked. `known` is the project's own repository,
+/// whose default branch the server knows: an empty ref is that branch when it is the repository
+/// tested, otherwise `main`.
+fn merged(current: E2eSettings, input: &SettingsInput, known: Option<&ProjectRepository>) -> ApiResult<E2eSettings> {
     let mut settings = current;
 
     if let Some(repo) = &input.repo {
@@ -253,7 +256,12 @@ fn merged(current: E2eSettings, input: &SettingsInput) -> ApiResult<E2eSettings>
     }
 
     if let Some(git_ref) = &input.git_ref {
-        settings.git_ref = if git_ref.trim().is_empty() { DEFAULT_REF.to_string() } else { checked_ref(git_ref)? };
+        settings.git_ref = match git_ref.trim().is_empty() {
+            false => checked_ref(git_ref)?,
+            true => known
+                .filter(|known| settings.repo_to_test().is_some_and(|tested| tested.eq_ignore_ascii_case(&known.full_name)))
+                .map_or_else(|| DEFAULT_REF.to_string(), |known| known.default_branch.clone()),
+        };
     }
 
     if let Some(directory) = &input.directory {
@@ -261,8 +269,8 @@ fn merged(current: E2eSettings, input: &SettingsInput) -> ApiResult<E2eSettings>
     }
 
     if let Some(command) = &input.install_command {
-        let command = one_line(command, "The install command", MAX_COMMAND_CHARS)?;
-        settings.install_command = if command.is_empty() { DEFAULT_INSTALL.to_string() } else { command };
+        // Empty: the runner picks it from the lockfile where it installs.
+        settings.install_command = one_line(command, "The install command", MAX_COMMAND_CHARS)?;
     }
 
     if let Some(arguments) = &input.run_args {
@@ -330,7 +338,8 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     let access = project_access(tx, user, project_key)?;
     access.require_admin()?;
 
-    let settings = merged(load_with_project_repo(app, tx, access.id)?, input)?;
+    let known = app.project_repositories(tx, access.id)?.into_iter().next();
+    let settings = merged(load_with_project_repo(app, tx, access.id)?, input, known.as_ref())?;
 
     tx.execute(
         "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at)
@@ -391,5 +400,24 @@ mod tests {
         assert!(checked_directory("../other").is_err());
         assert!(checked_directory("/etc").is_err());
         assert!(checked_directory("a//b").is_err());
+    }
+
+    #[test]
+    fn an_empty_ref_is_the_default_branch_of_the_project_repository_and_an_empty_install_command_stays_empty() {
+        let shop = ProjectRepository { full_name: "acme/shop".into(), default_branch: "trunk".into() };
+        let current = E2eSettings { project_repo: Some("acme/shop".into()), ..defaults() };
+        let empty = SettingsInput { git_ref: Some(" ".into()), install_command: Some(" ".into()), ..Default::default() };
+
+        let saved = merged(current.clone(), &empty, Some(&shop)).unwrap();
+        assert_eq!((saved.git_ref.as_str(), saved.install_command.as_str()), ("trunk", ""));
+
+        // Another repository's default branch is not known here.
+        let other = SettingsInput { repo: Some(Some("acme/other".into())), ..empty.clone() };
+        assert_eq!(merged(current.clone(), &other, Some(&shop)).unwrap().git_ref, "main");
+        assert_eq!(merged(current.clone(), &empty, None).unwrap().git_ref, "main");
+
+        let typed = SettingsInput { git_ref: Some("release".into()), install_command: Some("pnpm i".into()), ..Default::default() };
+        let saved = merged(current, &typed, Some(&shop)).unwrap();
+        assert_eq!((saved.git_ref.as_str(), saved.install_command.as_str()), ("release", "pnpm i"));
     }
 }

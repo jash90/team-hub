@@ -402,10 +402,14 @@ struct Claim {
 /// What a runner is handed with a job: how to run the suite, secret values included. The
 /// one place those leave the server.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RunnerSettings {
     #[serde(flatten)]
     settings: E2eSettings,
     secrets: std::collections::BTreeMap<String, String>,
+    /// No install command is set: the runner picks one from the lockfile where it installs.
+    /// `installCommand` is then "npm ci", for a runner too old to pick.
+    install_auto: bool,
 }
 
 /// The person's key a job on a shared runner is cloned with (`docs/runners.md`).
@@ -489,7 +493,13 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                 false => None,
             };
 
-            Ok(Some(Claimed { job, settings: RunnerSettings { settings, secrets }, credentials }))
+            let install_auto = settings.install_command.is_empty();
+
+            if install_auto {
+                settings.install_command = settings::DEFAULT_INSTALL.to_string();
+            }
+
+            Ok(Some(Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials }))
         })
     })
     .await

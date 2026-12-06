@@ -424,6 +424,7 @@ pub struct E2eSettings {
     pub git_ref: String,
     /// Where the suite's `package.json` is, from the repository root; empty for the root.
     pub directory: String,
+    /// Run where the suite's dependencies go; empty: the runner picks it from the lockfile there.
     pub install_command: String,
     /// Extra arguments for `e2e run`.
     pub run_args: String,

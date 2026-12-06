@@ -117,6 +117,9 @@ pub struct JobSettings {
     pub directory: String,
     #[serde(default = "default_install")]
     pub install_command: String,
+    /// No command is set: pick one from the lockfile where the dependencies go.
+    #[serde(default)]
+    pub install_auto: bool,
     #[serde(default)]
     pub run_args: String,
     #[serde(default)]
@@ -134,6 +137,7 @@ impl std::fmt::Debug for JobSettings {
             .debug_struct("JobSettings")
             .field("directory", &self.directory)
             .field("install_command", &self.install_command)
+            .field("install_auto", &self.install_auto)
             .field("run_args", &self.run_args)
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("secrets", &self.secrets.keys().collect::<Vec<_>>())
@@ -705,12 +709,24 @@ impl JobRunner {
                     continue;
                 }
 
-                session.push(&format!("[runner] Installing in {} ({why})", shown(&place)));
+                let command = match settings.install_auto {
+                    true => {
+                        let (command, lockfile) = suites::install_command(&source, &place);
+                        let from = lockfile.map_or_else(|| "no lockfile".to_string(), |name| format!("from {name}"));
 
-                let installed = self.exec(session, stop, "sh", &["-c".to_string(), settings.install_command.clone()], &source.join(&place)).await?;
+                        session.push(&format!("[runner] Installing in {} ({why}) with {command} ({from})", shown(&place)));
+                        command
+                    }
+                    false => {
+                        session.push(&format!("[runner] Installing in {} ({why})", shown(&place)));
+                        settings.install_command.clone()
+                    }
+                };
+
+                let installed = self.exec(session, stop, "sh", &["-c".to_string(), command.clone()], &source.join(&place)).await?;
 
                 if installed != Some(0) {
-                    return Err(Failure::because(format!("The install command ended with {}: {}", exit_text(installed), settings.install_command)));
+                    return Err(Failure::because(format!("The install command ended with {}: {command}", exit_text(installed))));
                 }
 
                 installed_in.push(place);
