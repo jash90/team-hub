@@ -26,6 +26,15 @@ const AGENTS: &str = "/api/m/agents";
 const E2E: &str = "/api/m/e2e";
 const MCP_PROTOCOL: &str = "2025-06-18";
 
+/// A repository connected to a project on the server, and the branch new work there starts from.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectRepository {
+    /// `owner/name`.
+    pub full_name: String,
+    pub default_branch: String,
+}
+
 /// A change announced on `GET /api/stream`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -360,6 +369,11 @@ impl HubClient {
 
     pub fn project(&self, key: &str) -> CoreResult<Project> {
         self.get(&format!("/api/projects/{}", encode(key)))
+    }
+
+    /// Servers older than this list answer 404.
+    pub fn project_repositories(&self, key: &str) -> CoreResult<Vec<ProjectRepository>> {
+        self.get(&format!("/api/projects/{}/repositories", encode(key)))
     }
 
     pub fn issue(&self, key: &str) -> CoreResult<Issue> {

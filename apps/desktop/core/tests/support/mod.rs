@@ -118,6 +118,9 @@ pub struct HubState {
     pub shows_no_pushes: bool,
     pub issues: BTreeMap<String, Issue>,
     pub project: Project,
+    /// The repositories connected to the project, as `GET /api/projects/{key}/repositories`
+    /// lists them. None: an older server, which answers 404.
+    pub repositories: Option<Value>,
     pub runs: Vec<Value>,
     pub events: Vec<Value>,
     pub proposals: Vec<Value>,
@@ -187,8 +190,16 @@ fn user() -> User {
 }
 
 fn project() -> Project {
-    let status =
-        |id, name: &str, category, position| Status { id, project_id: 1, name: name.into(), category, position, on_board: true, wip_limit: None, review_after_merge: false };
+    let status = |id, name: &str, category, position| Status {
+        id,
+        project_id: 1,
+        name: name.into(),
+        category,
+        position,
+        on_board: true,
+        wip_limit: None,
+        review_after_merge: false,
+    };
     let kind = |id, name: &str, level, position| IssueType { id, project_id: 1, name: name.into(), level, icon: name.to_lowercase(), position };
 
     Project {
@@ -598,6 +609,15 @@ async fn get_project(State(state): Shared, headers: HeaderMap, UrlPath(key): Url
         Json(state.project.clone()).into_response()
     } else {
         error(StatusCode::NOT_FOUND, "No such project")
+    }
+}
+
+async fn project_repositories(State(state): Shared, headers: HeaderMap, UrlPath(key): UrlPath<String>) -> Response {
+    let state = guard!(state, headers);
+
+    match &state.repositories {
+        Some(repositories) if key == state.project.summary.key => Json(repositories.clone()).into_response(),
+        _ => error(StatusCode::NOT_FOUND, "Not found"),
     }
 }
 
@@ -1072,6 +1092,7 @@ impl FakeHub {
             runs_api: true,
             refuses_runner_answers: false,
             github_token_missing: false,
+            repositories: None,
             shows_no_pushes: false,
             issues: issues.into_iter().map(|issue| (issue.row.key.clone(), issue)).collect(),
             project: project(),
@@ -1121,6 +1142,7 @@ impl FakeHub {
             .route("/me/tokens", get(list_tokens).post(create_token))
             .route("/dashboard", get(dashboard))
             .route("/projects/{key}", get(get_project))
+            .route("/projects/{key}/repositories", get(project_repositories))
             .route("/issues", post(create_issue))
             .route("/issues/{key}", get(get_issue).patch(patch_issue))
             .route("/issues/{key}/comments", post(add_comment))

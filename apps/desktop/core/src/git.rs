@@ -205,6 +205,13 @@ pub struct Worktree {
 /// remote's as last fetched) is continued; otherwise the branch is created from the base.
 /// Git refuses a branch that is checked out elsewhere, and that refusal is passed on.
 pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> CoreResult<Worktree> {
+    create_worktree_from(repo, path, branch, None)
+}
+
+/// [`create_worktree`], with a new branch started from `wanted_base` (a branch name, e.g.
+/// `develop`) as the remote has it, when the clone has fetched it; otherwise from [`base_ref`].
+/// A continued branch keeps the one of those two it left later, which is where it came from.
+pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base: Option<&str>) -> CoreResult<Worktree> {
     if !is_branch_name(branch) {
         return Err(CoreError::git("worktree", format!("\"{branch}\" is not a usable branch name")));
     }
@@ -221,11 +228,23 @@ pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> CoreResult<Wor
     // `git worktree prune` is for, and it touches nothing that exists.
     git(repo, &["worktree", "prune"])?;
 
-    let base = base_ref(repo)?;
+    let fetched = wanted_base
+        .filter(|name| is_branch_name(name))
+        .map(|name| format!("origin/{name}"))
+        .filter(|remote| exists(repo, &format!("refs/remotes/{remote}")));
     let place = path.to_string_lossy().into_owned();
     let local = format!("refs/heads/{branch}");
     let remote = format!("refs/remotes/origin/{branch}");
     let continued = exists(repo, &local) || exists(repo, &remote);
+    let base = match fetched {
+        Some(named) if continued => {
+            let tip = if exists(repo, &local) { &local } else { &remote };
+
+            nearest_base(repo, tip, named, base_ref(repo)?)
+        }
+        Some(named) => named,
+        None => base_ref(repo)?,
+    };
 
     if exists(repo, &local) {
         git(repo, &["worktree", "add", &place, branch])?;
@@ -238,6 +257,19 @@ pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> CoreResult<Wor
     let base_commit = git(repo, &["merge-base", &local, &base]).or_else(|_| git(repo, &["rev-parse", &base]))?;
 
     Ok(Worktree { path: path.to_path_buf(), branch: branch.to_string(), base, base_commit, continued })
+}
+
+/// Of two bases, the one `tip` left later: the one with fewer commits only the branch has, then
+/// the one with fewer commits the branch does not have. `first` when they are as near.
+fn nearest_base(repo: &Path, tip: &str, first: String, second: String) -> String {
+    let count = |range: String| git(repo, &["rev-list", "--count", &range]).ok().and_then(|count| count.parse::<u64>().ok());
+    let distance = |base: &str| Some((count(format!("{base}..{tip}"))?, count(format!("{tip}..{base}"))?));
+
+    match (distance(&first), distance(&second)) {
+        (Some(one), Some(two)) if two < one => second,
+        (None, Some(_)) => second,
+        _ => first,
+    }
 }
 
 /// Never forced: git refuses while the tree holds changes, and the branch is left alone.
@@ -470,15 +502,19 @@ pub struct PushRead {
     pub blocked: Option<String>,
 }
 
-/// The server's branch as last seen, else the point where the branch left the base.
-fn pushed_base(repo: &Path, branch: &str, fallback: &str) -> CoreResult<String> {
+/// The server's branch as last seen, else the point where the branch left `base` (the ref the
+/// thread started from), else where it left [`base_ref`].
+fn pushed_base(repo: &Path, branch: &str, fallback: &str, base: Option<&str>) -> CoreResult<String> {
     let tracked = format!("refs/remotes/origin/{branch}");
 
     if exists(repo, &tracked) {
         return review_git(repo, &["rev-parse", &tracked]);
     }
 
-    let base = base_ref(repo)?;
+    let base = match base.filter(|base| !base.starts_with('-') && exists(repo, base)) {
+        Some(base) => base.to_string(),
+        None => base_ref(repo)?,
+    };
 
     review_git(repo, &["merge-base", &format!("refs/heads/{branch}"), &base]).or_else(|_| Ok(fallback.to_string()))
 }
@@ -486,6 +522,12 @@ fn pushed_base(repo: &Path, branch: &str, fallback: &str) -> CoreResult<String> 
 /// Reads what pushing `commit` (or the branch's tip) onto `branch` would send. Each commit is
 /// read on its own against its parent, because a push sends history, not only the final state.
 pub fn read_push(repo: &Path, branch: &str, commit: Option<&str>, fork_point: &str) -> CoreResult<PushRead> {
+    read_push_onto(repo, branch, commit, fork_point, None)
+}
+
+/// [`read_push`] of a branch that started from `base`, e.g. `origin/develop`: until the server
+/// has the branch, what it is taken to have is where the branch left that base.
+pub fn read_push_onto(repo: &Path, branch: &str, commit: Option<&str>, fork_point: &str, base: Option<&str>) -> CoreResult<PushRead> {
     if !is_branch_name(branch) {
         return Err(CoreError::git("push", format!("\"{branch}\" is not a usable branch name")));
     }
@@ -496,7 +538,7 @@ pub fn read_push(repo: &Path, branch: &str, commit: Option<&str>, fork_point: &s
         None => review_git(repo, &["rev-parse", "--verify", &format!("refs/heads/{branch}^{{commit}}")])?,
     };
     let remote_url = git(repo, &["remote", "get-url", "origin"]).map_err(|_| CoreError::git("push", "the repository has no remote called origin"))?;
-    let base = pushed_base(repo, branch, fork_point)?;
+    let base = pushed_base(repo, branch, fork_point, base)?;
     let mut read = PushRead {
         commit: commit.clone(),
         base: base.clone(),

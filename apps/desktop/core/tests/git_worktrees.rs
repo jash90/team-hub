@@ -47,6 +47,54 @@ fn a_thread_gets_a_new_branch_named_for_its_issue_and_the_dirty_main_clone_is_un
 }
 
 #[test]
+fn a_new_branch_starts_from_the_named_base_only_when_the_clone_has_fetched_it() {
+    let repo = repo("worktree-base");
+
+    run(&repo.clone, &["push", "origin", "HEAD:refs/heads/develop"]);
+    run(&repo.clone, &["fetch", "origin"]);
+
+    let named = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/a"), "feature/WEB-1", Some("develop")).unwrap();
+    let unknown = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/b"), "feature/WEB-2", Some("release")).unwrap();
+    let unusable = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/c"), "feature/WEB-3", Some("--all")).unwrap();
+
+    assert_eq!(named.base, "origin/develop");
+    assert_eq!(unknown.base, "origin/main");
+    assert_eq!(unusable.base, "origin/main");
+}
+
+#[test]
+fn a_continued_branch_keeps_the_base_it_left_not_the_one_named_now() {
+    let repo = repo("worktree-continued-base");
+
+    // develop moves ahead of main; one branch leaves main, another leaves develop.
+    run(&repo.clone, &["branch", "feature/WEB-1-from-main"]);
+    run(&repo.clone, &["checkout", "-q", "-b", "develop"]);
+    write(&repo.clone, "DEVELOP.md", "develop\n");
+    run(&repo.clone, &["add", "--all"]);
+    run(&repo.clone, &["commit", "-qm", "Develop work"]);
+    run(&repo.clone, &["push", "-q", "origin", "develop"]);
+    run(&repo.clone, &["push", "-q", "origin", "HEAD:refs/heads/feature/WEB-2-from-develop"]);
+    // develop moves on after the branch left it; main stays behind the branch's fork point.
+    write(&repo.clone, "LATER.md", "later\n");
+    run(&repo.clone, &["add", "--all"]);
+    run(&repo.clone, &["commit", "-qm", "Later develop work"]);
+    run(&repo.clone, &["push", "-q", "origin", "develop"]);
+    run(&repo.clone, &["checkout", "-q", "main"]);
+    run(&repo.clone, &["fetch", "-q", "origin"]);
+
+    let main_born = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/a"), "feature/WEB-1-from-main", Some("develop")).unwrap();
+    let develop_born =
+        git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/b"), "feature/WEB-2-from-develop", Some("develop")).unwrap();
+
+    assert!(main_born.continued && develop_born.continued);
+    assert_eq!((main_born.base.as_str(), main_born.base_commit.clone()), ("origin/main", run(&repo.clone, &["rev-parse", "origin/main"])));
+    assert_eq!(
+        (develop_born.base.as_str(), develop_born.base_commit.clone()),
+        ("origin/develop", run(&repo.clone, &["rev-parse", "origin/develop~1"]))
+    );
+}
+
+#[test]
 fn an_existing_branch_is_continued_whether_it_is_local_or_only_on_the_server() {
     let repo = repo("worktree-existing");
 

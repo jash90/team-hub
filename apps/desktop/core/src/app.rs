@@ -918,6 +918,21 @@ impl Core {
         git::is_branch_name(&name).then_some(name)
     }
 
+    /// The branch the server says new work in the repository starts from: the default branch
+    /// it read from GitHub. None when the repository is not connected to the project there, or
+    /// when the server is too old to say or cannot be asked: the clone's own default is used.
+    fn base_on_server(client: &HubClient, project_key: &str, repo: &RepoMapping) -> Option<String> {
+        let name = Self::repo_name(repo);
+
+        client
+            .project_repositories(project_key)
+            .ok()?
+            .into_iter()
+            .find(|known| known.full_name.eq_ignore_ascii_case(&name))
+            .map(|known| known.default_branch)
+            .filter(|branch| git::is_branch_name(branch))
+    }
+
     /// Starts a thread for an issue: a queued thread here, and a run on the server so the web
     /// shows it too. Without a server (or without its runs API) the thread is local only.
     pub fn start_thread(&self, new: &NewThread) -> CoreResult<Thread> {
@@ -934,6 +949,7 @@ impl Core {
 
         let view = self.issue(&key)?;
         let project = view.project.as_ref();
+        let wanted_base = self.client().ok().and_then(|client| Self::base_on_server(&client, &project_key, &repo));
         let seed = ThreadSeed {
             issue_key: key.clone(),
             issue_summary: view.issue.row.summary.clone(),
@@ -944,6 +960,7 @@ impl Core {
             model: model.clone(),
             repo: repo.clone(),
             wanted_branch: new.branch.clone().or_else(|| Self::patterned_branch(&view.issue, project)),
+            wanted_base,
             origin: ThreadOrigin::App,
             run_id: None,
             prompt: policy::first_prompt(new.kind, Some((&view.issue, project)), &key, &view.issue.row.summary, &new.instructions),
@@ -1388,7 +1405,7 @@ impl Core {
         let branch = thread.branch.clone().ok_or_else(|| CoreError::not_possible("The thread has no branch yet"))?;
         let fork_point = thread.base_commit.clone().unwrap_or_default();
 
-        Ok((git::read_push(Path::new(&thread.repo_path), &branch, commit, &fork_point)?, branch))
+        Ok((git::read_push_onto(Path::new(&thread.repo_path), &branch, commit, &fork_point, thread.base.as_deref())?, branch))
     }
 
     /// Exactly what pushing the thread's branch would send, and anything in it that needs a
@@ -1457,8 +1474,9 @@ impl Core {
         Ok(())
     }
 
-    fn default_branch_name(repo: &Path) -> String {
-        let base = git::base_ref(repo).unwrap_or_else(|_| "main".to_string());
+    /// The branch a pull request of the thread goes into: the one its work started from.
+    fn base_branch_name(thread: &Thread) -> String {
+        let base = thread.base.clone().unwrap_or_else(|| git::base_ref(Path::new(&thread.repo_path)).unwrap_or_else(|_| "main".to_string()));
 
         base.strip_prefix("origin/").unwrap_or(&base).to_string()
     }
@@ -1502,7 +1520,7 @@ impl Core {
         let repo = mapping
             .and_then(|mapping| mapping.github_repo)
             .or_else(|| git::inspect(repo_path).ok().and_then(|found| found.remote_url).and_then(|url| git::repo_of_remote(&url)));
-        let base = Self::default_branch_name(repo_path);
+        let base = Self::base_branch_name(&thread);
         let proposed = self
             .store
             .proposals(thread_id)?
@@ -1850,6 +1868,7 @@ impl Core {
         let run = &detail.run;
         let (issue, project) = Self::issue_with_project(client, &run.issue_key)?;
         let kind = run.kind.thread_kind();
+        let wanted_base = Self::base_on_server(client, &project_key, &repo);
         let seed = ThreadSeed {
             issue_key: issue.row.key.clone(),
             issue_summary: issue.row.summary.clone(),
@@ -1864,6 +1883,7 @@ impl Core {
                 .clone()
                 .filter(|branch| git::is_branch_name(branch))
                 .or_else(|| Self::patterned_branch(&issue, project.as_ref())),
+            wanted_base,
             origin: ThreadOrigin::Delegated,
             run_id: Some(run.id),
             prompt: policy::first_prompt(kind, Some((&issue, project.as_ref())), &issue.row.key, &issue.row.summary, &run.instructions),
@@ -2497,7 +2517,7 @@ impl Core {
         })?;
         let text = |field: &str| remote.payload[field].as_str().map(str::trim).filter(|text| !text.is_empty());
         let title = text("title").map(String::from).unwrap_or_else(|| format!("{} {}", thread.issue_key, thread.issue_summary));
-        let base = text("base").map(String::from).unwrap_or_else(|| Self::default_branch_name(repo_path));
+        let base = text("base").map(String::from).unwrap_or_else(|| Self::base_branch_name(&thread));
         let new = json!({ "repoId": repo_id, "head": branch, "base": base, "title": title, "body": text("body").unwrap_or_default() });
         let opened = self.seen(self.client()?.open_pull_request(&thread.issue_key, &new))?;
         let url = opened["url"].as_str().ok_or_else(|| CoreError::not_possible("The server opened the pull request but did not say where it is."))?;

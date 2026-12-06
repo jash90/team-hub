@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS thread (
     worktree TEXT,
     branch TEXT,
     wanted_branch TEXT,
+    wanted_base TEXT,
     base TEXT,
     base_commit TEXT,
     state TEXT NOT NULL,
@@ -191,6 +192,8 @@ pub struct ThreadSeed {
     pub model: String,
     pub repo: RepoMapping,
     pub wanted_branch: Option<String>,
+    /// The branch the server says new work in the repository starts from, e.g. `develop`.
+    pub wanted_base: Option<String>,
     pub origin: ThreadOrigin,
     pub run_id: Option<i64>,
     pub prompt: String,
@@ -201,6 +204,7 @@ pub struct ThreadSeed {
 pub struct ThreadPrivate {
     pub issue_type: String,
     pub wanted_branch: Option<String>,
+    pub wanted_base: Option<String>,
     /// What the thread was asked at the start.
     pub first_prompt: String,
     /// What the person said since the agent last listened; it starts the next turn.
@@ -208,6 +212,9 @@ pub struct ThreadPrivate {
     pub run_sent: Value,
     pub answers_seen: i64,
 }
+
+/// Columns newer than the first files: (table, column, definition).
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[("thread", "wanted_base", "TEXT")];
 
 pub struct Store {
     connection: Mutex<Connection>,
@@ -227,6 +234,15 @@ impl Store {
 
     fn prepared(connection: Connection) -> CoreResult<Self> {
         connection.execute_batch(SCHEMA)?;
+
+        // The file has no migrations: a column added later is added to an older file here.
+        for (table, column, definition) in ADDED_COLUMNS {
+            let present = connection.prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?.exists([column])?;
+
+            if !present {
+                connection.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"))?;
+            }
+        }
 
         Ok(Self { connection: Mutex::new(connection) })
     }
@@ -285,8 +301,8 @@ impl Store {
 
             db.execute(
                 "INSERT INTO thread (issue_key, issue_summary, issue_type, project_key, kind, instructions, model, repo_id, repo_path, wanted_branch,
-                                     state, origin, run_id, first_prompt, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'queued', ?11, ?12, ?13, ?14)",
+                                     wanted_base, state, origin, run_id, first_prompt, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?14, ?15)",
                 params![
                     seed.issue_key,
                     seed.issue_summary,
@@ -298,6 +314,7 @@ impl Store {
                     seed.repo.id,
                     seed.repo.path,
                     seed.wanted_branch,
+                    seed.wanted_base,
                     seed.origin.as_str(),
                     seed.run_id,
                     seed.prompt,
@@ -349,16 +366,17 @@ impl Store {
 
     pub fn thread_private(&self, id: i64) -> CoreResult<ThreadPrivate> {
         Ok(self.db().query_row(
-            "SELECT issue_type, wanted_branch, first_prompt, next_prompt, run_sent, answers_seen FROM thread WHERE id = ?1",
+            "SELECT issue_type, wanted_branch, wanted_base, first_prompt, next_prompt, run_sent, answers_seen FROM thread WHERE id = ?1",
             [id],
             |row| {
                 Ok(ThreadPrivate {
                     issue_type: row.get(0)?,
                     wanted_branch: row.get(1)?,
-                    first_prompt: row.get(2)?,
-                    next_prompt: row.get(3)?,
-                    run_sent: json_column(row.get(4)?),
-                    answers_seen: row.get(5)?,
+                    wanted_base: row.get(2)?,
+                    first_prompt: row.get(3)?,
+                    next_prompt: row.get(4)?,
+                    run_sent: json_column(row.get(5)?),
+                    answers_seen: row.get(6)?,
                 })
             },
         )?)
@@ -599,10 +617,30 @@ mod tests {
             model: "sonnet".to_string(),
             repo,
             wanted_branch: None,
+            wanted_base: None,
             origin: ThreadOrigin::App,
             run_id: None,
             prompt: "Do it".to_string(),
         }
+    }
+
+    #[test]
+    fn a_file_from_before_a_column_was_added_gets_it_on_opening() {
+        let connection = Connection::open_in_memory().unwrap();
+
+        let older = SCHEMA.replace("    wanted_base TEXT,\n", "");
+
+        assert_ne!(older, SCHEMA);
+        connection.execute_batch(&older).unwrap();
+
+        let store = Store::prepared(connection).unwrap();
+        let mut seed = seed(&store, "WEB-1");
+
+        seed.wanted_base = Some("develop".to_string());
+
+        let thread = store.add_thread(&seed).unwrap();
+
+        assert_eq!(store.thread_private(thread.id).unwrap().wanted_base.as_deref(), Some("develop"));
     }
 
     #[test]

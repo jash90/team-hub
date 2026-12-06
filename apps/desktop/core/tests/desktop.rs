@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hub_desktop_core::commands;
@@ -476,6 +477,50 @@ async fn a_delegated_run_names_its_branch_the_projects_way() {
     let done = bench.until_state(thread.id, ThreadState::Done).await;
 
     assert_eq!(done.branch.as_deref(), Some("dev/WEB-2_blad-logowania-500"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_work_starts_from_the_branch_the_server_names_and_its_pull_request_goes_back_there() {
+    let (bench, hub, repo) = ready("server-base").await;
+    let path = repo.clone.to_string_lossy().into_owned();
+
+    // The repository's default branch on GitHub is `develop`; the clone's own default is `main`.
+    git(&repo.clone, &["checkout", "-q", "-b", "develop"]);
+    write(&repo.clone, "DEVELOP.md", "only on develop\n");
+    git(&repo.clone, &["add", "--all"]);
+    git(&repo.clone, &["commit", "-qm", "Develop work"]);
+    git(&repo.clone, &["push", "-q", "origin", "develop"]);
+    git(&repo.clone, &["checkout", "-q", "main"]);
+    git(&repo.clone, &["config", &format!("url.{}.pushInsteadOf", repo.origin.to_string_lossy()), "https://github.com/acme/web.git"]);
+    git(&repo.clone, &["config", "remote.origin.url", "https://github.com/acme/web.git"]);
+    bench.desktop.run(move |core| core.map_repo("WEB", Some("acme/web"), &path)).await.unwrap();
+    hub.state().repositories =
+        Some(json!([{ "fullName": "acme/api", "defaultBranch": "trunk" }, { "fullName": "Acme/Web", "defaultBranch": "develop" }]));
+
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let thread = bench.until_state(id, ThreadState::Done).await;
+    let push = bench.desktop.run(move |core| core.push_preview(id)).await.unwrap();
+    let preview = bench.desktop.run(move |core| core.pull_request_preview(id)).await.unwrap();
+
+    assert_eq!(thread.base.as_deref(), Some("origin/develop"));
+    // Only the thread's own work is sent: develop's commits are already on the server.
+    assert_eq!(push.base, git(&repo.clone, &["rev-parse", "origin/develop"]));
+    assert!(push.blocked.is_none() && !push.commits.is_empty());
+    assert!(push.commits.iter().all(|commit| commit.subject != "Develop work"), "{:?}", push.commits);
+    assert_eq!(thread.base_commit.as_deref(), Some(git(&repo.clone, &["rev-parse", "origin/develop"]).as_str()));
+    assert!(Path::new(thread.worktree.as_deref().unwrap()).join("DEVELOP.md").exists());
+    assert_eq!(preview.base, "develop");
+
+    // A server too old to list its repositories leaves the clone's own default.
+    hub.state().repositories = None;
+    hub.delegate("WEB-2", "implement", "From the web. [fake:analyse]");
+    bench.desktop.tick(true).await.unwrap();
+
+    let delegated = bench.desktop.run(|core| core.threads()).await.unwrap().into_iter().find(|thread| thread.issue_key == "WEB-2").unwrap();
+    let done = bench.until_state(delegated.id, ThreadState::Done).await;
+
+    assert_eq!(done.base.as_deref(), Some("origin/main"));
+    assert!(!Path::new(done.worktree.as_deref().unwrap()).join("DEVELOP.md").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
