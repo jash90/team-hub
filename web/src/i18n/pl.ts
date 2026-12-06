@@ -442,6 +442,7 @@ export const pl: Record<string, string> = {
   'At once': 'Od razu',
   Never: 'Wcale',
   'In the daily summary': 'W dziennym podsumowaniu',
+  'The daily summary comes at 8:00 in the time zone of the schedule, with what you have not read in the app yet.': 'Dzienne podsumowanie przychodzi o 8:00 w strefie czasowej harmonogramu i zawiera to, czego nie przeczytano jeszcze w aplikacji.',
   'An issue is assigned to me': 'Ktoś przypisał mi zadanie',
   'Whoever assigns it is named in the mail.': 'Mail mówi, kto przypisał.',
   'Somebody mentions me': 'Ktoś mnie wspomniał',

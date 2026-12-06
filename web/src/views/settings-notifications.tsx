@@ -42,18 +42,15 @@ export function NotificationsCard() {
       lead={t('The app tells you about all of this anyway; here you choose what also comes by e-mail. Mail is written in the language this browser shows.')}
     >
       {!preferences.data.ready && <p className="muted">{t('This instance cannot send e-mail yet: an administrator sets that up in Settings → E-mail.')}</p>}
+      <p className="muted">{t('The daily summary comes at 8:00 in the time zone of the schedule, with what you have not read in the app yet.')}</p>
       <div className="form">
         {KINDS.map(({ kind, label, hint }) => {
           const current = kinds[kind] ?? 'now';
           const options: Option<Delivery>[] = [
             { value: 'now', label: t('At once') },
+            { value: 'digest', label: t('In the daily summary') },
             { value: 'off', label: t('Never') },
           ];
-
-          // The daily summary is not sent yet; a choice made through the API is still shown.
-          if (current === 'digest') {
-            options.splice(1, 0, { value: 'digest', label: t('In the daily summary') });
-          }
 
           return (
             <div key={kind} className="form-row notification-row">

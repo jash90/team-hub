@@ -437,3 +437,61 @@ async fn a_few_minutes_of_changes_in_a_watched_issue_come_in_one_mail() {
     let after: Vec<Value> = world.sent()[count..].to_vec();
     assert!(after.iter().all(|mail| mail["to"] != json!(["jan@example.com"])), "{after:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_daily_summary_counts_the_days_unread_news_of_the_kinds_chosen_for_it() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (mut ola, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+    let saved = ola.patch("/api/me/mail", json!({ "kinds": { "assigned": "digest", "watching": "digest" } })).await;
+    assert_eq!((&saved["kinds"]["assigned"], &saved["kinds"]["mention"]), (&json!("digest"), &json!("now")));
+    let done: String = world
+        .app
+        .read(|connection| {
+            Ok(connection.query_row(
+                "SELECT s.name FROM status s JOIN project p ON p.id = s.project_id WHERE p.key = 'WEB' AND s.category = 'done' ORDER BY s.position LIMIT 1",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    let done_id: i64 =
+        world.app.read(|connection| Ok(connection.query_row("SELECT id FROM status WHERE name = ?1 LIMIT 1", [&done], |row| row.get(0))?)).unwrap();
+
+    world.assign("WEB-1", ola_id).await;
+    world.admin.post("/api/issues/WEB-1/comments", json!({ "body": "Totals look off." })).await;
+    world.admin.post("/api/issues/WEB-1/comments", json!({ "body": "Fixed." })).await;
+    world.admin.patch("/api/issues/WEB-1", json!({ "statusId": done_id })).await;
+    // What she has read in the app already is no news.
+    world.assign("WEB-2", ola_id).await;
+    world.app.db.write(|tx| Ok(tx.execute("UPDATE notification SET read_at = created_at WHERE text LIKE 'WEB-2%'", [])?)).unwrap();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox"), 0, "nothing of it goes at once");
+
+    world.round();
+    world.round();
+    let sent = world.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let text = sent[0]["text"].as_str().unwrap();
+    assert_eq!(sent[0]["subject"], "[Acme Works] Daily summary: 1 issue");
+    assert!(text.contains(&format!("WEB-1 ")) && text.contains(&format!("assigned to you · comments: 2 · status now: {done}")), "{text}");
+    assert!(!text.contains("WEB-2"), "{text}");
+    assert!(sent[0]["headers"]["List-Unsubscribe"].as_str().unwrap().contains("kind=digest"));
+
+    // The next day's summary tells only what came since; a day with nothing sends nothing.
+    world.admin.post("/api/issues/WEB-1/comments", json!({ "body": "One more." })).await;
+    world.pass(24 * 60);
+    world.round();
+    let next = world.sent().pop().unwrap();
+    assert!(next["text"].as_str().unwrap().contains("comments: 1") && world.sent().len() == 2, "{next}");
+    world.pass(24 * 60);
+    world.round();
+    assert_eq!(world.sent().len(), 2);
+
+    // The summary's own link stops every kind that comes in it, and nothing else.
+    let url = outbox::unsubscribe_url(&world.app, ola_id, "digest");
+    let mut client = Client::new(build_router(world.app.clone()));
+    let (status, _) = client.send_raw(url.trim_start_matches("https://hub.example"), &[], Vec::new()).await;
+    assert_eq!(status, StatusCode::OK);
+    let kinds = ola.get("/api/me/mail").await["kinds"].clone();
+    assert_eq!(kinds, json!({ "agent": "now", "assigned": "off", "mention": "now", "watching": "off" }));
+}

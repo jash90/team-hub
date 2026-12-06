@@ -165,6 +165,26 @@ pub fn parse_zone(name: &str) -> Option<Tz> {
     name.trim().parse().ok()
 }
 
+/// The latest instant at or before `now` at which the clock in `timezone` showed `at`. A time
+/// the clock skips that day (summer time starting) is taken as the first instant after it.
+pub fn last_local_time(timezone: &str, at: NaiveTime, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    use chrono::TimeZone;
+
+    let zone = parse_zone(timezone)?;
+    let today = now.with_timezone(&zone).date_naive();
+
+    (0..3).find_map(|days_back| {
+        let local = (today - chrono::Days::new(days_back)).and_time(at);
+        let instant = zone
+            .from_local_datetime(&local)
+            .earliest()
+            .or_else(|| zone.from_local_datetime(&(local + chrono::Duration::hours(1))).earliest())?
+            .with_timezone(&Utc);
+
+        (instant <= now).then_some(instant)
+    })
+}
+
 impl ScheduleSettings {
     /// The time of day a slot runs at; none for "on demand", and for a time that is not one.
     pub fn time_of(&self, slot: TaskSlot) -> Option<NaiveTime> {
@@ -209,6 +229,19 @@ mod tests {
 
     fn warsaw() -> ScheduleSettings {
         ScheduleSettings::default()
+    }
+
+    #[test]
+    fn the_last_local_time_is_today_once_it_has_passed_and_yesterday_before() {
+        let eight = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
+
+        assert_eq!(last_local_time("Europe/Warsaw", eight, utc("2026-12-06T07:30:00Z")), Some(utc("2026-12-06T07:00:00Z")));
+        assert_eq!(last_local_time("Europe/Warsaw", eight, utc("2026-12-06T06:59:00Z")), Some(utc("2026-12-05T07:00:00Z")));
+        assert_eq!(last_local_time("Europe/Warsaw", eight, utc("2026-07-01T06:00:00Z")), Some(utc("2026-07-01T06:00:00Z")), "summer time");
+        // The clock skips 02:30 the night summer time starts: the hour after it counts.
+        let half_past_two = NaiveTime::from_hms_opt(2, 30, 0).unwrap();
+        assert_eq!(last_local_time("Europe/Warsaw", half_past_two, utc("2026-03-29T05:00:00Z")), Some(utc("2026-03-29T01:30:00Z")));
+        assert_eq!(last_local_time("Nowhere/City", eight, utc("2026-12-06T07:30:00Z")), None);
     }
 
     fn every_day(timezone: &str) -> ScheduleSettings {
