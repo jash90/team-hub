@@ -556,4 +556,27 @@ INSERT INTO org_member (org_id, user_id, role, active, created_at)
 SELECT 1, id, CASE WHEN role = 'admin' THEN 'owner' ELSE 'member' END, 1, created_at FROM user
 WHERE id NOT IN (SELECT user_id FROM org_member);
 "#,
+    r#"
+-- Settings of each organization (TEAM-55). A token is sealed with the instance key, like one in
+-- `secret`; the table was empty until now.
+DROP TABLE org_secret;
+CREATE TABLE org_secret (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    nonce BLOB NOT NULL,
+    sealed BLOB NOT NULL,
+    hint TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (org_id, name)
+);
+-- What the instance had set becomes the setting of organization 1. The rows stay where they were,
+-- so that a rollback to the previous version still finds its AI, Jira and Confluence connections.
+INSERT INTO org_setting (org_id, key, value)
+SELECT 1, key, value FROM setting
+WHERE key IN ('agents:api_url', 'agents:default_model', 'agents:server_kinds', 'agents:monthly_cap_usd',
+              'jira:base_url', 'jira:email', 'confluence:base_url', 'confluence:email', 'schedule');
+INSERT INTO org_secret (org_id, name, nonce, sealed, hint, updated_at)
+SELECT 1, name, nonce, sealed, hint, updated_at FROM secret
+WHERE name IN ('agents.api_key', 'jira.token', 'confluence.token');
+"#,
 ];

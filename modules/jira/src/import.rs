@@ -276,7 +276,7 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
 
     announce(app, request, JiraJobStep::Connecting)?;
 
-    let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+    let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, request.admin.org)?))?;
     client.detect()?;
 
     // Nothing read after this may date the mark (see `Importer::mark`). The start of the run is
@@ -349,7 +349,7 @@ fn run_csv(app: &App, request: &Request, parsed: Parsed) -> ApiResult<End> {
 
     let known = app.read(|connection| stored(connection, &parsed.structure.key))?.unwrap_or_default();
     // With an address configured the issues link back to Jira; without one they still import.
-    let base_url = app.read(|connection| load_settings(connection, &app.config.secret_key))?.base_url;
+    let base_url = app.read(|connection| load_settings(connection, &app.config.secret_key, request.admin.org))?.base_url;
     let mut importer = Importer::prepare(app, request, &parsed.structure, known.mapping.as_ref(), Fields::default(), &base_url, false)?;
 
     parsed.problems.iter().take(50).for_each(|problem| importer.note(problem.clone()));

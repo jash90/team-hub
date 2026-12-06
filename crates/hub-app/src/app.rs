@@ -505,3 +505,27 @@ pub fn set_setting<T: Serialize>(connection: &Connection, key: &str, value: &T) 
 
     Ok(())
 }
+
+/// A setting of one organization (TEAM-55): what each organization sets for itself, such as its AI,
+/// Jira and Confluence connections and its schedule.
+pub fn get_org_setting<T: DeserializeOwned>(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<T>> {
+    let text: Option<String> =
+        query_one(connection, "SELECT value FROM org_setting WHERE org_id = ?1 AND key = ?2", (org_id, key), |row| row.get(0))?;
+
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+pub fn set_org_setting<T: Serialize>(connection: &Connection, org_id: Id, key: &str, value: &T) -> ApiResult<()> {
+    connection.execute(
+        "INSERT INTO org_setting (org_id, key, value) VALUES (?1, ?2, ?3) ON CONFLICT (org_id, key) DO UPDATE SET value = ?3",
+        (org_id, key, serde_json::to_string(value)?),
+    )?;
+
+    Ok(())
+}
+
+pub fn clear_org_setting(connection: &Connection, org_id: Id, key: &str) -> ApiResult<()> {
+    connection.execute("DELETE FROM org_setting WHERE org_id = ?1 AND key = ?2", (org_id, key))?;
+
+    Ok(())
+}

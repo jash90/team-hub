@@ -5,8 +5,10 @@
 //! that was down over a slot's time runs it once when it is back. The clock is handed in:
 //! the server passes the real one, tests pass their own and never wait.
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, NaiveDate, Utc};
-use hub_core::schedule::{due_for, TaskSlot};
+use hub_core::schedule::{due_for, ScheduleSettings, TaskSlot};
 use hub_core::Id;
 use rusqlite::Connection;
 
@@ -37,14 +39,31 @@ fn mark_ran(tx: &Tx, project_id: Id, slot: TaskSlot, day: NaiveDate) -> ApiResul
     Ok(())
 }
 
-/// Every project that is not archived, with the day `slot` last ran for in it.
-fn last_runs(connection: &Connection, slot: TaskSlot) -> ApiResult<Vec<(Id, String, Option<NaiveDate>)>> {
+/// The schedule of each organization, read once per check.
+#[derive(Default)]
+struct Schedules(HashMap<Id, ScheduleSettings>);
+
+impl Schedules {
+    fn of(&mut self, connection: &Connection, org_id: Id) -> ApiResult<ScheduleSettings> {
+        if let Some(found) = self.0.get(&org_id) {
+            return Ok(found.clone());
+        }
+
+        let found = settings(connection, org_id)?;
+        self.0.insert(org_id, found.clone());
+
+        Ok(found)
+    }
+}
+
+/// Every project that is not archived, with its organization and the day `slot` last ran for in it.
+fn last_runs(connection: &Connection, slot: TaskSlot) -> ApiResult<Vec<(Id, String, Id, Option<NaiveDate>)>> {
     query_all(
         connection,
-        "SELECT p.id, p.key, r.ran_for FROM project p LEFT JOIN schedule_slot_run r ON r.project_id = p.id AND r.slot = ?1
+        "SELECT p.id, p.key, p.org_id, r.ran_for FROM project p LEFT JOIN schedule_slot_run r ON r.project_id = p.id AND r.slot = ?1
          WHERE p.archived = 0 ORDER BY p.id",
         [slot.as_str()],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?.and_then(|day| day.parse().ok()))),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?.and_then(|day| day.parse().ok()))),
     )
 }
 
@@ -76,11 +95,12 @@ impl Ticker {
         let now = (self.clock)();
         give_up_on_stuck(&self.app, now)?;
 
-        let settings = self.app.read(settings)?;
         let mut ran = Vec::new();
+        let mut in_force = Schedules::default();
 
         for slot in DAILY {
-            for (project_id, key, last) in self.app.read(|connection| last_runs(connection, slot))? {
+            for (project_id, key, org_id, last) in self.app.read(|connection| last_runs(connection, slot))? {
+                let settings = self.app.read(|connection| in_force.of(connection, org_id))?;
                 let Some(day) = due_for(&settings, slot, now, last) else { continue };
 
                 match self.run(project_id, slot, day, now) {
@@ -98,12 +118,12 @@ impl Ticker {
     /// instead of running its morning's tasks the minute it is made.
     pub fn skip_due(&self) -> ApiResult<()> {
         let now = (self.clock)();
-        let settings = self.app.read(settings)?;
-
         self.app.write_at(Actor::system(ACTOR), iso(now), |tx| {
+            let mut in_force = Schedules::default();
+
             for slot in DAILY {
-                for (project_id, _, last) in last_runs(tx, slot)? {
-                    if let Some(day) = due_for(&settings, slot, now, last) {
+                for (project_id, _, org_id, last) in last_runs(tx, slot)? {
+                    if let Some(day) = due_for(&in_force.of(tx, org_id)?, slot, now, last) {
                         mark_ran(tx, project_id, slot, day)?;
                     }
                 }

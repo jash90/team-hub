@@ -122,7 +122,7 @@ async fn settings_are_for_administrators_and_never_show_the_token() {
     );
     assert!(!admin.get("/confluence/settings").await.to_string().contains("secret-token"));
 
-    let at_rest: Vec<Vec<u8>> = app.read(|connection| query_all(connection, "SELECT sealed FROM secret", [], |row| row.get(0))).unwrap();
+    let at_rest: Vec<Vec<u8>> = app.read(|connection| query_all(connection, "SELECT sealed FROM org_secret WHERE org_id = 1", [], |row| row.get(0))).unwrap();
     assert_eq!(at_rest.len(), 1);
     assert!(!String::from_utf8_lossy(&at_rest[0]).contains("secret-token"));
 

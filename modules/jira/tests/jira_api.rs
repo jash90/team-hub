@@ -73,7 +73,7 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
     assert_eq!(saved, json!({ "baseUrl": "https://example.atlassian.net", "email": "anna@example.com", "tokenHint": "…9876", "configured": true }));
     assert!(!admin.get("/jira/settings").await.to_string().contains("secret-token"));
 
-    let at_rest: Vec<Vec<u8>> = app.read(|connection| query_all(connection, "SELECT sealed FROM secret", [], |row| row.get(0))).unwrap();
+    let at_rest: Vec<Vec<u8>> = app.read(|connection| query_all(connection, "SELECT sealed FROM org_secret WHERE org_id = 1", [], |row| row.get(0))).unwrap();
 
     assert_eq!(at_rest.len(), 1);
     assert!(!String::from_utf8_lossy(&at_rest[0]).contains("secret-token"));

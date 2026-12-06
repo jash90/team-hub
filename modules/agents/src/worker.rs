@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
+use hub_app::db::query_all;
 use hub_app::services::search;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::truncate;
@@ -49,26 +50,47 @@ fn status(app: &App, id: Id, kind: AgentEventKind, text: &str) -> ApiResult<()> 
     })
 }
 
-/// Takes the oldest queued run the server may carry out, if it is set up to.
+/// Takes the oldest queued run the server may carry out. Each organization brings its own key and
+/// cap, so one without a key, or with its cap spent, waits without holding up the others.
 fn take(app: &App) -> ApiResult<Option<(RunRow, ServerSetup)>> {
-    let Some(setup) = settings::server_setup(app, Utc::now())? else { return Ok(None) };
-
-    if setup.kinds.is_empty() {
-        return Ok(None);
-    }
-
-    let kinds: Vec<SqlValue> = setup.kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())).collect();
-    let tail =
-        format!("WHERE r.state = 'queued' AND r.repo IS NULL AND r.kind IN ({}) ORDER BY r.id LIMIT 1", hub_app::db::placeholders(kinds.len()));
-    let taken = app.write(actor(), |tx| {
-        let Some(row) = runs::rows(tx, &tail, kinds)?.pop() else { return Ok(None) };
-
-        runs::hold(tx, row.run.id, SERVER_RUNNER, SERVER_NAME, None)?;
-
-        Ok(Some(runs::load(tx, row.run.id)?))
+    let waiting: Vec<Id> = app.read(|connection| {
+        query_all(
+            connection,
+            "SELECT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
+             WHERE r.state = 'queued' AND r.repo IS NULL GROUP BY p.org_id ORDER BY min(r.id)",
+            [],
+            |row| row.get(0),
+        )
     })?;
 
-    Ok(taken.map(|row| (row, setup)))
+    for org_id in waiting {
+        let Some(setup) = settings::server_setup(app, org_id, Utc::now())? else { continue };
+
+        if setup.kinds.is_empty() {
+            continue;
+        }
+
+        let mut params: Vec<SqlValue> = vec![SqlValue::Integer(org_id)];
+        params.extend(setup.kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
+        let tail = format!(
+            "WHERE r.state = 'queued' AND r.repo IS NULL AND r.project_id IN (SELECT id FROM project WHERE org_id = ?)
+             AND r.kind IN ({}) ORDER BY r.id LIMIT 1",
+            hub_app::db::placeholders(setup.kinds.len())
+        );
+        let taken = app.write(actor(), |tx| {
+            let Some(row) = runs::rows(tx, &tail, params)?.pop() else { return Ok(None) };
+
+            runs::hold(tx, row.run.id, SERVER_RUNNER, SERVER_NAME, None)?;
+
+            Ok(Some(runs::load(tx, row.run.id)?))
+        })?;
+
+        if let Some(row) = taken {
+            return Ok(Some((row, setup)));
+        }
+    }
+
+    Ok(None)
 }
 
 /// A person asked for the run to stop: nothing more is asked of the model or proposed.

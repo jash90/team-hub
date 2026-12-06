@@ -25,7 +25,9 @@ use crate::services::mail::{self, escape, Message, Refusal};
 pub const KINDS: [&str; 4] = ["assigned", "mention", "agent", "watching"];
 const GROUPED: &str = "watching";
 const GROUP_MINUTES: i64 = 5;
-/// The daily summary goes out at this time, in the time zone of the schedule's settings.
+/// The first organization of the person `p.user_id`, as `orgs::home_org` picks it.
+const HOME_ORG: &str = "(SELECT min(m.org_id) FROM org_member m WHERE m.user_id = p.user_id AND m.active = 1)";
+/// The daily summary goes out at this time, in the time zone of the schedule of the person's first organization.
 pub const DIGEST_TIME: (u32, u32) = (8, 0);
 /// A summary that failed waits this long before it is tried again.
 const DIGEST_RETRY_MINUTES: i64 = 10;
@@ -420,22 +422,53 @@ impl Postman {
     /// person who chose one for some kind of news and has not had today's yet. A summary with
     /// nothing in it is not sent. Resend asking to slow down pauses the queue, as for any mail.
     fn digests(&self, now: DateTime<Utc>) -> ApiResult<Option<Duration>> {
-        let timezone = self.app.read(|connection| crate::services::schedule::settings(connection))?.timezone;
         let at = chrono::NaiveTime::from_hms_opt(DIGEST_TIME.0, DIGEST_TIME.1, 0).expect("a time of day");
-        let Some(mark) = hub_core::schedule::last_local_time(&timezone, at, now) else {
-            return Ok(None);
-        };
-        let people: Vec<(Id, Option<String>)> = self.app.read(|connection| {
-            query_all(
+        // The time of day is that of the person's first organization, in its time zone (TEAM-55).
+        let homes: Vec<(Id, String)> = self.app.read(|connection| {
+            let orgs: Vec<Id> = query_all(
                 connection,
-                "SELECT DISTINCT p.user_id, d.sent_at FROM mail_preference p LEFT JOIN mail_digest d ON d.user_id = p.user_id
-                 WHERE p.delivery = 'digest' AND (d.sent_at IS NULL OR d.sent_at < ?1) AND (d.tried_at IS NULL OR d.tried_at < ?2)
-                 ORDER BY p.user_id LIMIT ?3",
-                (iso(mark), iso(now - chrono::Duration::minutes(DIGEST_RETRY_MINUTES)), i64::from(self.app.config.mail_per_second)),
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-        })?;
+                &format!(
+                    "SELECT DISTINCT {HOME_ORG} AS home FROM mail_preference p WHERE p.delivery = 'digest' AND {HOME_ORG} IS NOT NULL ORDER BY home"
+                ),
+                [],
+                |row| row.get(0),
+            )?;
 
+            orgs.into_iter().map(|org_id| Ok((org_id, crate::services::schedule::settings(connection, org_id)?.timezone))).collect()
+        })?;
+        let mut room = i64::from(self.app.config.mail_per_second);
+
+        for (org_id, timezone) in homes {
+            if room <= 0 {
+                break;
+            }
+
+            let Some(mark) = hub_core::schedule::last_local_time(&timezone, at, now) else { continue };
+            let people: Vec<(Id, Option<String>)> = self.app.read(|connection| {
+                query_all(
+                    connection,
+                    &format!(
+                        "SELECT DISTINCT p.user_id, d.sent_at FROM mail_preference p LEFT JOIN mail_digest d ON d.user_id = p.user_id
+                         WHERE p.delivery = 'digest' AND {HOME_ORG} = ?4
+                           AND (d.sent_at IS NULL OR d.sent_at < ?1) AND (d.tried_at IS NULL OR d.tried_at < ?2)
+                         ORDER BY p.user_id LIMIT ?3"
+                    ),
+                    (iso(mark), iso(now - chrono::Duration::minutes(DIGEST_RETRY_MINUTES)), room, org_id),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })?;
+            room -= people.len() as i64;
+
+            if let Some(wait) = self.send_digests(people, mark, now)? {
+                return Ok(Some(wait));
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// Sends the summaries of `people`, due since `mark`. Some when the queue has to wait.
+    fn send_digests(&self, people: Vec<(Id, Option<String>)>, mark: DateTime<Utc>, now: DateTime<Utc>) -> ApiResult<Option<Duration>> {
         for (user_id, last) in people {
             let since = last.unwrap_or_else(|| iso(mark - chrono::Duration::days(1)));
             let digest = self.app.read(|connection| digest(&self.app, connection, user_id, &since, &iso(now)))?;

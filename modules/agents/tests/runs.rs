@@ -823,6 +823,48 @@ async fn without_a_key_or_past_the_monthly_cap_the_server_leaves_runs_in_the_que
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn each_organization_has_its_own_key_and_cap_and_the_server_takes_work_only_where_both_allow_it() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    world.app.db.write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?)).unwrap();
+    let new = NewUser { name: "Olga Other".to_string(), email: "olga@example.com".to_string(), password: None, role: Some(Role::Admin), github_login: None };
+    let (olga, olga_token) = world
+        .app
+        .db
+        .write(|tx| {
+            let user = create_user(tx, 2, &new)?;
+            let token = create_token(tx, user.id, 2, "agent")?;
+
+            Ok((user, token))
+        })
+        .unwrap();
+    let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, via_token: true, through: Vec::new() };
+    let other = NewProject { key: "OPS".to_string(), name: "Ops".to_string(), description: String::new(), board_mode: None, is_private: false, lead_id: None };
+    world.app.write(olga.actor(), |tx| create_project(tx, &olga, &other)).unwrap();
+    let fields = IssuePatch { summary: Some("Rotate the keys".to_string()), ..Default::default() };
+    world.app.write(olga.actor(), |tx| create_issue(tx, &NewIssue { project_key: "OPS".to_string(), fields })).unwrap();
+
+    world.configure(&address).await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "monthlyCapUsd": 0.004 }))).await;
+    world.start("WEB-1", "summarize", "").await;
+    assert!(world.work().await);
+    let waiting = world.start("WEB-2", "summarize", "").await;
+    let (_, theirs) = world.send(&olga_token, Method::POST, "/issues/OPS-1/runs", Some(json!({ "kind": "summarize", "instructions": "" }))).await;
+    let theirs = theirs["id"].as_i64().expect("a run in the other organization");
+    let (_, seen) = world.send(&olga_token, Method::GET, "/settings", None).await;
+
+    assert_eq!((&seen["serverStatus"], &seen["keyConfigured"], &seen["apiUrl"]), (&json!("no_key"), &json!(false), &json!("https://api.anthropic.com")), "{seen}");
+    assert!(!world.work().await, "the first organization is at its cap and the other has no key");
+
+    world.send(&olga_token, Method::PUT, "/settings", Some(json!({ "apiKey": "sk-other-key-5678", "apiUrl": address }))).await;
+    assert!(world.work().await, "the other organization's run goes, although the first one's is older");
+    assert_eq!(world.run(waiting).await["run"]["state"], "queued");
+    assert_ne!(world.send(&olga_token, Method::GET, &format!("/runs/{theirs}"), None).await.1["run"]["state"], "queued");
+    assert_eq!(world.get("/settings").await["spentThisMonthUsd"], json!(0.004), "the other organization's spending is its own");
+    assert_eq!(world.get("/settings").await["keyHint"], "…1234");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn settings_are_for_administrators_and_never_give_the_key_back() {
     let world = world();
     let (_, member) = person(&world.app, "Maria Member", "maria@example.com", Role::Member);

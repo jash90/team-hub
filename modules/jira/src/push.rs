@@ -64,7 +64,7 @@ pub fn request(app: &App, project_id: Id, remote_key: &str) -> ApiResult<Request
 impl Session {
     pub fn open(app: &App, project_id: Id, remote_key: &str) -> ApiResult<Self> {
         let request = request(app, project_id, remote_key)?;
-        let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+        let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, request.admin.org)?))?;
 
         client.detect()?;
 
@@ -1293,9 +1293,10 @@ fn send(app: &App, session: &mut Session, waiting: &[(Id, i64, bool, bool)], str
 
 /// Brings what changed in Jira since the last import.
 pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
-    import::run_unattended(app, &request(app, project_id, remote_key)?)?;
+    let request = request(app, project_id, remote_key)?;
+    import::run_unattended(app, &request)?;
 
-    let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+    let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, request.admin.org)?))?;
 
     client.detect()?;
 

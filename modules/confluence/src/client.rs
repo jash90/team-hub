@@ -5,9 +5,10 @@
 use std::time::Duration;
 
 use base64::Engine;
-use hub_app::app::get_setting;
-use hub_app::secrets::get_secret;
+use hub_app::app::get_org_setting;
+use hub_app::secrets::get_org_secret;
 use hub_app::{ApiError, ApiResult};
+use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::Value;
 
@@ -33,11 +34,12 @@ pub struct Settings {
     pub token: Option<String>,
 }
 
-pub fn load_settings(connection: &Connection, key: &[u8; 32]) -> ApiResult<Settings> {
+/// The Confluence connection of one organization: each brings its own site and token.
+pub fn load_settings(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Settings> {
     Ok(Settings {
-        base_url: get_setting::<String>(connection, BASE_URL_SETTING)?.unwrap_or_default(),
-        email: get_setting::<String>(connection, EMAIL_SETTING)?.unwrap_or_default(),
-        token: get_secret(connection, key, TOKEN_SECRET)?,
+        base_url: get_org_setting::<String>(connection, org_id, BASE_URL_SETTING)?.unwrap_or_default(),
+        email: get_org_setting::<String>(connection, org_id, EMAIL_SETTING)?.unwrap_or_default(),
+        token: get_org_secret(connection, key, org_id, TOKEN_SECRET)?,
     })
 }
 

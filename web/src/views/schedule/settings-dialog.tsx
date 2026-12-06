@@ -6,7 +6,7 @@ import { Button, Dialog, ErrorNote, Field, toast } from '../../components/ui.tsx
 import { t } from '../../i18n/index.ts';
 import { browserZone } from './times.ts';
 
-/** The two times, the time zone and the weekend, for the whole instance; its administrators' to change. */
+/** The two times, the time zone and the weekend, for the whole organization; its administrators' to change. */
 export function SettingsDialog({ settings, onClose, onSaved }: { settings: ScheduleSettings; onClose: () => void; onSaved: (saved: ScheduleSettings) => void }) {
   const [form, setForm] = useState(settings);
   const [problem, setProblem] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function SettingsDialog({ settings, onClose, onSaved }: { settings: Sched
       }
     >
       <form id="schedule-settings" className="form" onSubmit={(event) => void submit(event)}>
-        <p className="muted">{t('These apply to every project of this instance.')}</p>
+        <p className="muted">{t('These apply to every project of this organization.')}</p>
         <div className="form-row">
           <Field label={t('Morning')}>
             <input className="input" type="time" required value={form.morning} onChange={(event) => setForm({ ...form, morning: event.target.value })} />

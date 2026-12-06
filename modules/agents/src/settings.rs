@@ -2,10 +2,10 @@
 //! kinds of run, and how much it may spend in a month.
 
 use chrono::{DateTime, Datelike, Utc};
-use hub_app::app::{get_setting, set_setting};
-use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
+use hub_app::app::{clear_org_setting, get_org_setting, set_org_setting};
+use hub_app::secrets::{clear_org_secret, get_org_secret, org_secret_hint, set_org_secret};
 use hub_app::{ApiError, ApiResult, App};
-use hub_core::double_option;
+use hub_core::{double_option, Id};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -72,8 +72,8 @@ fn clean_api_url(url: &str) -> ApiResult<String> {
     }
 }
 
-pub fn server_kinds(connection: &Connection) -> ApiResult<Vec<AgentRunKind>> {
-    let stored: Option<Vec<String>> = get_setting(connection, KINDS_SETTING)?;
+pub fn server_kinds(connection: &Connection, org_id: Id) -> ApiResult<Vec<AgentRunKind>> {
+    let stored: Option<Vec<String>> = get_org_setting(connection, org_id, KINDS_SETTING)?;
 
     Ok(match stored {
         Some(kinds) => kinds.iter().filter_map(|kind| AgentRunKind::parse(kind)).filter(|kind| kind.server_can_run()).collect(),
@@ -81,21 +81,23 @@ pub fn server_kinds(connection: &Connection) -> ApiResult<Vec<AgentRunKind>> {
     })
 }
 
-/// What the server's own runs have cost since the first of this month.
-fn spent_this_month(connection: &Connection, now: DateTime<Utc>) -> ApiResult<f64> {
+/// What the server's own runs in the organization's projects have cost since the first of this month.
+fn spent_this_month(connection: &Connection, org_id: Id, now: DateTime<Utc>) -> ApiResult<f64> {
     let month = format!("{:04}-{:02}-01", now.year(), now.month());
 
     Ok(connection.query_row(
-        "SELECT coalesce(sum(cost_usd), 0) FROM agent_run WHERE runner_id = ?1 AND coalesce(started_at, created_at) >= ?2",
-        (SERVER_RUNNER, month),
+        "SELECT coalesce(sum(r.cost_usd), 0) FROM agent_run r JOIN project p ON p.id = r.project_id
+         WHERE p.org_id = ?1 AND r.runner_id = ?2 AND coalesce(r.started_at, r.created_at) >= ?3",
+        (org_id, SERVER_RUNNER, month),
         |row| row.get(0),
     )?)
 }
 
-pub fn load(connection: &Connection, admin: bool, now: DateTime<Utc>) -> ApiResult<AgentSettings> {
-    let key_hint = secret_hint(connection, KEY_SECRET)?;
-    let monthly_cap_usd: Option<f64> = get_setting(connection, CAP_SETTING)?;
-    let spent_this_month_usd = spent_this_month(connection, now)?;
+/// The settings of one organization: every organization brings its own key and pays for its own runs.
+pub fn load(connection: &Connection, org_id: Id, admin: bool, now: DateTime<Utc>) -> ApiResult<AgentSettings> {
+    let key_hint = org_secret_hint(connection, org_id, KEY_SECRET)?;
+    let monthly_cap_usd: Option<f64> = get_org_setting(connection, org_id, CAP_SETTING)?;
+    let spent_this_month_usd = spent_this_month(connection, org_id, now)?;
     let server_status = match (&key_hint, monthly_cap_usd) {
         (None, _) => "no_key",
         (Some(_), Some(cap)) if spent_this_month_usd >= cap => "cap_reached",
@@ -105,8 +107,8 @@ pub fn load(connection: &Connection, admin: bool, now: DateTime<Utc>) -> ApiResu
     Ok(AgentSettings {
         key_configured: key_hint.is_some(),
         key_hint: key_hint.filter(|_| admin),
-        api_url: get_setting(connection, URL_SETTING)?.unwrap_or_else(|| DEFAULT_API_URL.to_string()),
-        default_model: get_setting::<String>(connection, MODEL_SETTING)?
+        api_url: get_org_setting(connection, org_id, URL_SETTING)?.unwrap_or_else(|| DEFAULT_API_URL.to_string()),
+        default_model: get_org_setting::<String>(connection, org_id, MODEL_SETTING)?
             .filter(|id| model(id).is_some())
             .unwrap_or_else(|| DEFAULT_MODEL.to_string()),
         models: MODELS
@@ -118,7 +120,7 @@ pub fn load(connection: &Connection, admin: bool, now: DateTime<Utc>) -> ApiResu
                 output_price: model.output_price,
             })
             .collect(),
-        server_kinds: server_kinds(connection)?,
+        server_kinds: server_kinds(connection, org_id)?,
         monthly_cap_usd,
         spent_this_month_usd: (spent_this_month_usd * 10_000.0).round() / 10_000.0,
         server_status: server_status.to_string(),
@@ -139,36 +141,34 @@ pub struct SettingsInput {
     pub monthly_cap_usd: Option<Option<f64>>,
 }
 
-pub fn save(app: &App, connection: &Connection, input: &SettingsInput) -> ApiResult<()> {
+pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInput) -> ApiResult<()> {
     if input.clear_api_key {
-        clear_secret(connection, KEY_SECRET)?;
+        clear_org_secret(connection, org_id, KEY_SECRET)?;
     }
 
     if let Some(key) = input.api_key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
-        set_secret(connection, &app.config.secret_key, KEY_SECRET, key)?;
+        set_org_secret(connection, &app.config.secret_key, org_id, KEY_SECRET, key)?;
     }
 
     if let Some(url) = input.api_url.as_deref().map(str::trim) {
         let url = if url.is_empty() { DEFAULT_API_URL.to_string() } else { clean_api_url(url)? };
-        set_setting(connection, URL_SETTING, &url)?;
+        set_org_setting(connection, org_id, URL_SETTING, &url)?;
     }
 
     if let Some(id) = &input.default_model {
         let known = model(id.trim()).ok_or_else(|| ApiError::bad_request("That is not one of the models the server can use"))?;
-        set_setting(connection, MODEL_SETTING, &known.id)?;
+        set_org_setting(connection, org_id, MODEL_SETTING, &known.id)?;
     }
 
     if let Some(kinds) = &input.server_kinds {
         let kinds: Vec<&str> = kinds.iter().filter(|kind| kind.server_can_run()).map(|kind| kind.as_str()).collect();
-        set_setting(connection, KINDS_SETTING, &kinds)?;
+        set_org_setting(connection, org_id, KINDS_SETTING, &kinds)?;
     }
 
     match input.monthly_cap_usd {
         Some(Some(cap)) if !(0.0..=1_000_000.0).contains(&cap) => return Err(ApiError::bad_request("The monthly cap is an amount in US dollars")),
-        Some(Some(cap)) => set_setting(connection, CAP_SETTING, &cap)?,
-        Some(None) => {
-            connection.execute("DELETE FROM setting WHERE key = ?1", [CAP_SETTING])?;
-        }
+        Some(Some(cap)) => set_org_setting(connection, org_id, CAP_SETTING, &cap)?,
+        Some(None) => clear_org_setting(connection, org_id, CAP_SETTING)?,
         None => {}
     }
 
@@ -184,10 +184,10 @@ pub struct ServerSetup {
     pub kinds: Vec<AgentRunKind>,
 }
 
-pub fn server_setup(app: &App, now: DateTime<Utc>) -> ApiResult<Option<ServerSetup>> {
+pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Option<ServerSetup>> {
     app.read(|connection| {
-        let settings = load(connection, true, now)?;
-        let Some(api_key) = get_secret(connection, &app.config.secret_key, KEY_SECRET)? else { return Ok(None) };
+        let settings = load(connection, org_id, true, now)?;
+        let Some(api_key) = get_org_secret(connection, &app.config.secret_key, org_id, KEY_SECRET)? else { return Ok(None) };
 
         if settings.server_status != "ready" {
             return Ok(None);

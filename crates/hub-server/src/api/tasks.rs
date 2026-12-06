@@ -60,8 +60,8 @@ async fn run_slot(State(app): State<App>, user: AuthUser, Path(key): Path<String
     app.run(move |app| schedule::run_slot(app, &user, &key, request.slot)).await.map(Json)
 }
 
-async fn settings(State(app): State<App>, _user: AuthUser) -> Reply<ScheduleSettings> {
-    app.run(move |app| app.read(schedule::settings)).await.map(Json)
+async fn settings(State(app): State<App>, user: AuthUser) -> Reply<ScheduleSettings> {
+    app.run(move |app| app.read(|connection| schedule::settings(connection, user.org))).await.map(Json)
 }
 
 async fn save_settings(State(app): State<App>, user: AuthUser, Json(wanted): Json<ScheduleSettings>) -> Reply<ScheduleSettings> {

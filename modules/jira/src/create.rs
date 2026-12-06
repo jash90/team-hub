@@ -10,6 +10,8 @@ use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
 use crate::adf::adf_to_markdown;
+use hub_app::services::orgs::project_org;
+
 use crate::client::{load_settings, Client, CreatedIssue, AMBIGUOUS, REFERENCE};
 use crate::import::{stored, LABEL};
 use crate::mapping::fold;
@@ -152,7 +154,7 @@ impl KeySource for JiraKeys {
         let Some(first) = drafts.first() else { return Ok(Vec::new()) };
         let project_id = first.project_id;
         let (key, remote_key) = app.read(|connection| project(connection, project_id))?;
-        let client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+        let client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, project_org(connection, project_id)?)?))?;
 
         app.read(|connection| check_numbers(connection, project_id, &key))?;
 

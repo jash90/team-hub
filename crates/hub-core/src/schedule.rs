@@ -129,7 +129,7 @@ pub enum TaskStarted {
     Running { summary: String },
 }
 
-/// When the two daily slots run, for the whole instance.
+/// When the two daily slots run, in one organization.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
