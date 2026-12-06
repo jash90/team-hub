@@ -104,6 +104,7 @@ export const polish: Record<string, string> = {
   'Done, but a pull request is still open': 'Gotowe, a pull request nadal otwarty',
   'Merged, but the issue is not done': 'Zmergowane, a zadanie nie jest gotowe',
   'In progress for days with no branch or commit': 'Od kilku dni w toku, bez gałęzi i commitów',
+  'In review, but there is no pull request to review': 'W recenzji, ale nie ma pull requesta do sprawdzenia',
   'Code exists, but the issue has not been started': 'Kod już jest, a zadanie nie zostało rozpoczęte',
   'Checks are failing': 'Testy nie przechodzą',
   'Changes were requested in review': 'W review poproszono o poprawki',

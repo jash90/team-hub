@@ -21,7 +21,7 @@ use sha2::Sha256;
 use crate::actions::run_actions;
 use crate::app_routes;
 use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING, TOKEN_SECRET, WEBHOOK_SECRET};
-use crate::drift::recompute_drift;
+use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
     id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, status_fixes,
@@ -434,6 +434,8 @@ async fn set_rules(State(app): State<App>, user: AuthUser, Path(key): Path<Strin
                 )?;
             }
 
+            // Which status is for review comes from the rules.
+            recompute_project(tx, access.id)?;
             load_project_code(app, tx, &user, &key)
         })
     })

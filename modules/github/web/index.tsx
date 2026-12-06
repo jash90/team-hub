@@ -40,6 +40,7 @@ const DRIFT_TEXT: Record<DriftKind, string> = {
   stale_pr: 'The pull request has gone quiet',
   closed_unmerged: 'The pull request was closed without merging',
   partially_delivered: 'Partly delivered, part of the work is left',
+  review_without_pr: 'In review, but there is no pull request to review',
 };
 
 /** The ways status and code disagree; a partly delivered issue also says what is left. */

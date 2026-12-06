@@ -58,6 +58,11 @@ impl Hub {
         self.client.get(&format!("/api/issues/{key}")).await["ext"]["github"]["drift"].clone()
     }
 
+    /// The issue page's drift, there also for an issue with no code at all.
+    async fn panel_drift(&mut self, key: &str) -> Value {
+        self.client.get(&format!("/api/issues/{key}")).await["panels"]["github"]["drift"].clone()
+    }
+
     async fn status(&mut self, key: &str) -> String {
         let issue = self.client.get(&format!("/api/issues/{key}")).await;
         let project = self.client.get("/api/projects/WEB").await;
@@ -363,6 +368,36 @@ async fn a_disagreement_offers_the_status_that_ends_it() {
     hub.deliver("pull_request", pull(3, "WEB-2 follow-up", "more", "synchronize", stale)).await;
     let panel = hub.client.get(&format!("/api/issues/{search}")).await["panels"]["github"].clone();
     assert_eq!((panel["drift"].clone(), panel["fix"].clone()), (json!(["stale_pr"]), Value::Null));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_in_review_without_a_pull_request_says_so_at_once() {
+    let mut hub = Hub::new().await;
+    let lonely = hub.issue("Lonely").await;
+    let reviewed = hub.issue("Reviewed").await;
+    let project = hub.client.get("/api/projects/WEB").await;
+    let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).unwrap()["id"].clone();
+
+    // In Review is where the default "pull request opened" rule moves issues.
+    hub.client.patch(&format!("/api/issues/{lonely}"), json!({ "statusId": status("In Review") })).await;
+    let panel = hub.client.get(&format!("/api/issues/{lonely}")).await["panels"]["github"].clone();
+    assert_eq!((panel["drift"].clone(), panel["fix"]["name"].clone()), (json!(["review_without_pr"]), json!("In Progress")));
+    assert_eq!(hub.client.search_keys("project = WEB AND drift = review_without_pr").await, [lonely.clone()]);
+
+    hub.client.patch(&format!("/api/issues/{lonely}"), json!({ "statusId": panel["fix"]["statusId"] })).await;
+    assert_eq!(hub.panel_drift(&lonely).await, json!([]), "freshly in progress, the usual few days apply");
+
+    // A pull request to review ends it.
+    hub.client.patch(&format!("/api/issues/{reviewed}"), json!({ "statusId": status("In Review") })).await;
+    assert_eq!(hub.panel_drift(&reviewed).await, json!(["review_without_pr"]));
+    hub.deliver("pull_request", pull(7, &format!("{reviewed} review me"), "review-me", "opened", json!({}))).await;
+    assert_eq!(hub.panel_drift(&reviewed).await, json!([]));
+
+    // Without the rule no status is for review, and the drift goes with it.
+    hub.client.patch(&format!("/api/issues/{lonely}"), json!({ "statusId": status("In Review") })).await;
+    assert_eq!(hub.panel_drift(&lonely).await, json!(["review_without_pr"]));
+    hub.client.put("/api/m/github/projects/WEB/rules", json!([])).await;
+    assert_eq!(hub.panel_drift(&lonely).await, json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]

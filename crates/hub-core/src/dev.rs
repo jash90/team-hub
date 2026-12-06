@@ -24,6 +24,7 @@ string_enum!(
         StalePr => "stale_pr",
         ClosedUnmerged => "closed_unmerged",
         PartiallyDelivered => "partially_delivered",
+        ReviewWithoutPr => "review_without_pr",
     }
 );
 
@@ -75,6 +76,9 @@ pub struct DriftInput<'a> {
     pub category: StatusCategory,
     /// The status is where merged work waits for review or QA (`Status::review_after_merge`).
     pub review_after_merge: bool,
+    /// The status is where an open pull request waits for review: the one a project's "pull request
+    /// opened" rule moves issues to.
+    pub in_review: bool,
     /// When the issue entered its current status.
     pub in_status_since: &'a str,
     pub dev: &'a DevSummary,
@@ -114,7 +118,11 @@ pub fn classify_drift(input: &DriftInput, config: DriftConfig, now: DateTime<Utc
                 kinds.push(DriftKind::MergedNotDone);
             }
 
-            if !has_code && older_than(input.in_status_since, config.idle_days, now) {
+            // Waiting for review with nothing to review says so at once; elsewhere in progress gets
+            // a few days to show a branch or a commit.
+            if input.in_review && open.is_empty() && merged == 0 {
+                kinds.push(DriftKind::ReviewWithoutPr);
+            } else if !has_code && older_than(input.in_status_since, config.idle_days, now) {
                 kinds.push(DriftKind::NoCodeYet);
             }
 
@@ -174,7 +182,11 @@ mod tests {
     }
 
     fn drift(category: StatusCategory, since: &str, dev: DevSummary) -> Vec<DriftKind> {
-        classify_drift(&DriftInput { category, review_after_merge: false, in_status_since: since, dev: &dev }, DriftConfig::default(), now())
+        classify_drift(
+            &DriftInput { category, review_after_merge: false, in_review: false, in_status_since: since, dev: &dev },
+            DriftConfig::default(),
+            now(),
+        )
     }
 
     #[test]
@@ -210,6 +222,39 @@ mod tests {
     }
 
     #[test]
+    fn in_review_without_a_pull_request_at_once() {
+        let review = |dev: DevSummary| {
+            classify_drift(
+                &DriftInput {
+                    category: StatusCategory::InProgress,
+                    review_after_merge: false,
+                    in_review: true,
+                    in_status_since: "2026-11-12T09:00:00Z",
+                    dev: &dev,
+                },
+                DriftConfig::default(),
+                now(),
+            )
+        };
+
+        // Nothing at all, or only a branch and commits: there is nothing to review, from the first hour.
+        assert_eq!(review(DevSummary::default()), vec![DriftKind::ReviewWithoutPr]);
+        assert_eq!(review(DevSummary { branches: 1, commits: 3, ..Default::default() }), vec![DriftKind::ReviewWithoutPr]);
+        // Only a closed one: still nothing to review, and the closed one is news of its own.
+        assert_eq!(
+            review(DevSummary { prs: vec![pr(PrState::Closed)], ..Default::default() }),
+            vec![DriftKind::ReviewWithoutPr, DriftKind::ClosedUnmerged]
+        );
+        // An open pull request, a draft included, is what review is for.
+        assert!(review(DevSummary { prs: vec![pr(PrState::Open)], ..Default::default() }).is_empty());
+        assert!(review(DevSummary { prs: vec![PrBadge { draft: true, ..pr(PrState::Open) }], ..Default::default() }).is_empty());
+        // Merged: "merged, not done" says it, not this.
+        assert_eq!(review(DevSummary { prs: vec![pr(PrState::Merged)], ..Default::default() }), vec![DriftKind::MergedNotDone]);
+        // The same issue in a status that is not for review waits the usual days.
+        assert!(drift(StatusCategory::InProgress, "2026-11-12T09:00:00Z", DevSummary::default()).is_empty());
+    }
+
+    #[test]
     fn an_old_merged_pull_request_is_code_however_old() {
         let mut old = pr(PrState::Merged);
         old.updated_at = "2026-08-01T00:00:00Z".into();
@@ -236,7 +281,11 @@ mod tests {
     fn merged_work_waiting_for_review_is_not_drift() {
         let dev = |prs: Vec<PrBadge>| DevSummary { prs, ..Default::default() };
         let review = |category, dev: &DevSummary| {
-            classify_drift(&DriftInput { category, review_after_merge: true, in_status_since: "", dev }, DriftConfig::default(), now())
+            classify_drift(
+                &DriftInput { category, review_after_merge: true, in_review: false, in_status_since: "", dev },
+                DriftConfig::default(),
+                now(),
+            )
         };
 
         assert!(review(StatusCategory::InProgress, &dev(vec![pr(PrState::Merged)])).is_empty());
@@ -271,8 +320,8 @@ mod tests {
         let merged = DevSummary { prs: vec![pr(PrState::Merged)], ..Default::default() };
         let empty = DevSummary::default();
         let inputs = [
-            DriftInput { category: StatusCategory::InProgress, review_after_merge: false, in_status_since: "", dev: &merged },
-            DriftInput { category: StatusCategory::Todo, review_after_merge: false, in_status_since: "", dev: &empty },
+            DriftInput { category: StatusCategory::InProgress, review_after_merge: false, in_review: false, in_status_since: "", dev: &merged },
+            DriftInput { category: StatusCategory::Todo, review_after_merge: false, in_review: false, in_status_since: "", dev: &empty },
         ];
 
         assert_eq!(classify_drift_many(&inputs, DriftConfig::default(), now()), vec![vec![DriftKind::MergedNotDone], vec![]]);
