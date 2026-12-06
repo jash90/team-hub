@@ -3,6 +3,7 @@ mod common;
 use axum::extract::Path;
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::routing::{get, post};
+use std::sync::{Arc, Mutex};
 use axum::{Json, Router};
 use common::{keys, test_app, Client};
 use hmac::{Hmac, Mac};
@@ -566,6 +567,197 @@ async fn fake_github() -> String {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     format!("http://{address}")
+}
+
+/// A GitHub that merges, closes and reopens pull requests of acme/web and writes down every
+/// call that changes something, as "METHOD path body".
+async fn fake_github_for_actions() -> (String, Arc<Mutex<Vec<String>>>) {
+    let calls: Arc<Mutex<Vec<String>>> = Arc::default();
+    let merged: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let pull_json = |number: i64, state: &str, merged: bool| {
+        json!({ "number": number, "title": format!("WEB-{} change {number}", if number == 5 { 1 } else { 2 }), "state": state, "merged": merged, "draft": false,
+                "merged_at": if merged { json!("2026-11-12T09:00:00Z") } else { Value::Null },
+                "mergeable": true, "mergeable_state": if number == 8 { "dirty" } else { "clean" }, "user": { "login": "octocat" },
+                "head": { "ref": format!("feature/{number}"), "sha": format!("sha-{number}"), "repo": { "full_name": if number == 9 { "fork/web" } else { "acme/web" } } },
+                "base": { "ref": "main" }, "html_url": format!("https://github.com/acme/web/pull/{number}"), "updated_at": "2026-11-12T08:00:00Z" })
+    };
+    let (log, done) = (calls.clone(), merged.clone());
+    let merge = move |Path(number): Path<i64>, Json(body): Json<Value>| {
+        let (log, done) = (log.clone(), done.clone());
+        async move {
+            log.lock().unwrap().push(format!("PUT merge {number} {body}"));
+
+            if body["sha"] != json!(format!("sha-{number}")) {
+                return (StatusCode::CONFLICT, Json(json!({ "message": "Head branch was modified" })));
+            }
+
+            done.lock().unwrap().push(number);
+            (StatusCode::OK, Json(json!({ "sha": "m3rg3d", "merged": true })))
+        }
+    };
+    let done = merged.clone();
+    let read = move |Path(number): Path<i64>| {
+        let done = done.clone();
+        async move {
+            // GitHub is down for pull request 11 right after it is merged.
+            if number == 11 {
+                return (StatusCode::BAD_GATEWAY, Json(json!({ "message": "down" })));
+            }
+
+            let merged = done.lock().unwrap().contains(&number);
+            (StatusCode::OK, Json(pull_json(number, if merged { "closed" } else { "open" }, merged)))
+        }
+    };
+    let log = calls.clone();
+    let patch = move |Path(number): Path<i64>, Json(body): Json<Value>| {
+        let log = log.clone();
+        async move {
+            log.lock().unwrap().push(format!("PATCH pull {number} {body}"));
+            Json(pull_json(number, body["state"].as_str().unwrap_or("open"), false))
+        }
+    };
+    let log = calls.clone();
+    let delete_ref = move |Path(branch): Path<String>| {
+        let log = log.clone();
+        async move {
+            log.lock().unwrap().push(format!("DELETE ref {branch}"));
+            // Pull request 10's repository deletes head branches on merge by itself; 12's branch is protected.
+            match branch.as_str() {
+                "feature/10" => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": "Reference does not exist" }))),
+                "feature/12" => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": "Cannot delete protected branch" }))),
+                _ => (StatusCode::NO_CONTENT, Json(Value::Null)),
+            }
+        }
+    };
+    let router = Router::new()
+        .route("/repos/acme/web", get(|| async { Json(json!({ "default_branch": "main", "allow_squash_merge": true, "allow_merge_commit": false, "allow_rebase_merge": true })) }))
+        .route("/repos/acme/web/pulls/{number}", get(read).patch(patch))
+        .route("/repos/acme/web/pulls/{number}/merge", axum::routing::put(merge))
+        .route("/repos/acme/web/pulls/{number}/commits", get(|| async { Json(json!([])) }))
+        .route("/repos/acme/web/commits/{sha}/check-runs", get(|| async { Json(json!({ "check_runs": [] })) }))
+        .route("/repos/acme/web/git/refs/heads/{*branch}", axum::routing::delete(delete_ref));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    (format!("http://{address}"), calls)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_is_merged_closed_and_reopened_from_the_app() {
+    let mut hub = Hub::new().await;
+    let key = hub.issue("Sync me").await;
+    // The other pull requests belong to another issue: one still open keeps a merge from finishing an issue.
+    let other = hub.issue("Other").await;
+    let (api, calls) = fake_github_for_actions().await;
+    hub.client.put("/api/m/github/settings", json!({ "apiUrl": api, "token": "ghp_test_token" })).await;
+    for number in 5..=12 {
+        let owner = if number == 5 { &key } else { &other };
+        hub.deliver("pull_request", pull(number, &format!("{owner} change {number}"), &format!("feature/{number}"), "opened", json!({}))).await;
+    }
+    let pulls = hub.client.get("/api/m/github/projects/WEB").await["pulls"].clone();
+    let id = |number: i64| pulls.as_array().unwrap().iter().find(|pull| pull["number"] == number).unwrap()["id"].as_i64().unwrap();
+
+    // The page says what can be done: the repository's methods, squash first, and what blocks a merge.
+    let detail = hub.client.get(&format!("/api/m/github/pulls/{}", id(5))).await;
+    assert_eq!(detail["actions"], json!({ "allowed": true, "methods": ["squash", "rebase"], "blocked": null }));
+    let conflicted = hub.client.get(&format!("/api/m/github/pulls/{}", id(8))).await;
+    assert_eq!(conflicted["actions"]["blocked"], "It conflicts with the branch it merges into");
+
+    assert_eq!(detail["headSha"], "sha-5", "the head the page shows, which the merge sends back");
+
+    // Merged as squash, only if the head is the one the page showed, then the branch goes.
+    let merged = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(5)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-5" })).await;
+    assert_eq!(merged, json!({ "sha": "m3rg3d", "branchDeleted": true, "branchError": null }));
+    assert_eq!(
+        calls.lock().unwrap()[..2],
+        [
+            format!("PUT merge 5 {}", json!({ "merge_method": "squash", "commit_title": format!("{key} change 5 (#5)"), "sha": "sha-5" })),
+            "DELETE ref feature/5".to_string()
+        ]
+    );
+    assert_eq!(hub.status(&key).await, "Done", "the merge rule ran at once");
+    let code = hub.client.get("/api/m/github/projects/WEB").await;
+    assert_eq!(code["pulls"].as_array().unwrap().iter().find(|pull| pull["number"] == 5).unwrap()["state"], "merged");
+    assert!(hub.client.get(&format!("/api/m/github/pulls/{}", id(5))).await["actions"].is_null(), "nothing left to do");
+
+    // GitHub's own webhook about the same merge does not run the rule a second time.
+    let project = hub.client.get("/api/projects/WEB").await;
+    let in_progress = project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == "In Progress").unwrap()["id"].clone();
+    hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": in_progress })).await;
+    hub.deliver("pull_request", pull(5, &format!("{key} change 5"), "feature/5", "closed", json!({ "state": "closed", "merged": true }))).await;
+    assert_eq!(hub.status(&key).await, "In Progress");
+
+    // A merged one cannot be merged again; a stale head is refused by GitHub and said so.
+    assert_eq!(hub.client.refused(Method::POST, &format!("/api/m/github/pulls/{}/merge", id(5)), Some(json!({ "method": "squash" }))).await, StatusCode::BAD_REQUEST);
+    // A push after the page was loaded: the stored head may have caught up with GitHub, the page has not.
+    let stale = json!({ "method": "rebase", "headSha": "sha-7-before-the-push" });
+    assert_eq!(hub.client.refused(Method::POST, &format!("/api/m/github/pulls/{}/merge", id(7)), Some(stale)).await, StatusCode::CONFLICT);
+
+    // A branch in a fork is left alone, and the merge says why.
+    let fork = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(9)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-9" })).await;
+    assert_eq!((fork["branchDeleted"].clone(), fork["branchError"].clone()), (json!(false), json!("The branch is in a fork, which team-hub does not touch")));
+
+    // A branch GitHub already deleted on its own counts as deleted.
+    let gone = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(10)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-10" })).await;
+    assert_eq!((gone["branchDeleted"].clone(), gone["branchError"].clone()), (json!(true), Value::Null));
+
+    // A protected branch GitHub refuses to delete is said to be kept.
+    let kept = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(12)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-12" })).await;
+    assert_eq!(kept["branchDeleted"], false);
+    assert!(kept["branchError"].as_str().unwrap().contains("Cannot delete protected branch"), "{kept}");
+
+    // GitHub merged it, then did not answer: still merged, recorded from what is stored, branch kept.
+    let quiet = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(11)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-11" })).await;
+    assert_eq!((quiet["sha"].clone(), quiet["branchDeleted"].clone()), (json!("m3rg3d"), json!(false)));
+    let code = hub.client.get("/api/m/github/projects/WEB").await;
+    assert_eq!(code["pulls"].as_array().unwrap().iter().find(|pull| pull["number"] == 11).unwrap()["state"], "merged");
+
+    // Someone who only views the project sees the pull request but may not act on it.
+    let (mut viewer, viewer_id) = hub.client.member("Vera Viewer", "vera@example.com").await;
+    hub.client.put(&format!("/api/projects/WEB/members/{viewer_id}"), json!({ "role": "viewer" })).await;
+    assert_eq!(viewer.get(&format!("/api/m/github/pulls/{}", id(6))).await["actions"]["allowed"], false);
+    assert_eq!(viewer.refused(Method::POST, &format!("/api/m/github/pulls/{}/merge", id(6)), Some(json!({ "method": "squash" }))).await, StatusCode::FORBIDDEN);
+    assert_eq!(viewer.refused(Method::POST, &format!("/api/m/github/pulls/{}/state", id(6)), Some(json!({ "open": false }))).await, StatusCode::FORBIDDEN);
+
+    // Closed without merging, then reopened.
+    assert_eq!(hub.client.post(&format!("/api/m/github/pulls/{}/state", id(6)), json!({ "open": false })).await, json!({ "state": "closed" }));
+    let state = |code: &Value| code["pulls"].as_array().unwrap().iter().find(|pull| pull["number"] == 6).unwrap()["state"].clone();
+    assert_eq!(state(&hub.client.get("/api/m/github/projects/WEB").await), "closed");
+    hub.client.post(&format!("/api/m/github/pulls/{}/state", id(6)), json!({ "open": true })).await;
+    assert_eq!(state(&hub.client.get("/api/m/github/projects/WEB").await), "open");
+    assert!(calls.lock().unwrap().contains(&format!("PATCH pull 6 {}", json!({ "state": "closed" }))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_a_sync_stored_first_still_runs_the_rule() {
+    let mut hub = Hub::new().await;
+    let key = hub.issue("Synced").await;
+    hub.deliver("pull_request", pull(3, &format!("{key} synced"), "synced", "opened", json!({}))).await;
+    assert_eq!(hub.status(&key).await, "In Review");
+
+    // A sync stores the merge without running rules (here: a delivery that runs none), then the late webhook comes.
+    let merged = json!({ "state": "closed", "merged": true, "merged_at": days_ago(0) });
+    hub.deliver("pull_request", pull(3, &format!("{key} synced"), "synced", "edited", merged.clone())).await;
+    assert_eq!(hub.status(&key).await, "In Review");
+    hub.deliver("pull_request", pull(3, &format!("{key} synced"), "synced", "closed", merged.clone())).await;
+    assert_eq!(hub.status(&key).await, "Done", "the webhook still runs the merge rule");
+
+    // Its repetition does not.
+    let project = hub.client.get("/api/projects/WEB").await;
+    let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).unwrap()["id"].clone();
+    hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": status("In Review") })).await;
+    hub.deliver("pull_request", pull(3, &format!("{key} synced"), "synced", "closed", merged)).await;
+    assert_eq!(hub.status(&key).await, "In Review");
+
+    // Closed unmerged as only a sync learned it, then reopened: the opening rule runs again.
+    let other = hub.issue("Reopened").await;
+    hub.deliver("pull_request", pull(4, &format!("{other} reopened"), "reopened", "opened", json!({}))).await;
+    hub.client.patch(&format!("/api/issues/{other}"), json!({ "statusId": status("In Progress") })).await;
+    hub.deliver("pull_request", pull(4, &format!("{other} reopened"), "reopened", "edited", json!({ "state": "closed" }))).await;
+    hub.deliver("pull_request", pull(4, &format!("{other} reopened"), "reopened", "reopened", json!({}))).await;
+    assert_eq!(hub.status(&other).await, "In Review");
 }
 
 #[tokio::test(flavor = "multi_thread")]

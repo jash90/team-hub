@@ -2930,6 +2930,49 @@ td > .picker-field {
   border-bottom: 0;
 }
 
+.pr-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: 420px;
+}
+
+.pr-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.pr-blocked {
+  flex-basis: 100%;
+  order: 1;
+  margin: 0;
+  font-size: 12px;
+  text-align: right;
+}
+
+.pr-merge-methods {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.pr-merge-method {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.pr-merge-method > span {
+  display: grid;
+  gap: 2px;
+}
+
 .pr-file {
   border-bottom: 1px solid var(--line);
 }
