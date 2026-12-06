@@ -27,6 +27,11 @@ fn before_organizations() -> usize {
     MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE organization (")).expect("the organizations migration")
 }
 
+/// How many core migrations there were before a row without an organization was refused.
+fn before_the_triggers() -> usize {
+    MIGRATIONS.iter().position(|sql| sql.contains("CREATE TRIGGER project_needs_org")).expect("the triggers migration")
+}
+
 #[test]
 fn a_database_from_before_organizations_moves_into_the_first_one() {
     let config = Config::for_tests(directory());
@@ -134,4 +139,53 @@ fn an_account_in_no_organization_gets_no_session() {
     });
 
     assert!(refused.is_err());
+}
+
+#[test]
+fn what_an_older_version_wrote_during_a_rollback_gets_an_organization_and_nothing_new_goes_without_one() {
+    let config = Config::for_tests(directory());
+    let rolled_back = Db::open(&config.database_path()).unwrap();
+
+    // The first step ran, then a version from before organizations wrote rows without one.
+    rolled_back.migrate("core", &MIGRATIONS[..before_the_triggers()]).unwrap();
+    rolled_back
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO user (id, email, name, role, active, color, created_at) VALUES
+                     (1, 'anna@example.com', 'Anna', 'admin', 1, '#fff', '2026-01-01');
+                 INSERT INTO session (id, user_id, csrf, created_at, expires_at) VALUES ('rolled-back', 1, 'csrf', '2026-01-01', '2999-01-01');
+                 INSERT INTO project (id, key, name, created_at) VALUES (1, 'ROLL', 'Rollback', '2026-01-01');",
+            )?;
+
+            Ok(())
+        })
+        .unwrap();
+    drop(rolled_back);
+
+    let app = App::new(config, Vec::new()).expect("the second step starts on a rolled-back database");
+
+    app.read(|connection| {
+        for table in ["project", "session"] {
+            let org: Option<i64> = connection.query_row(&format!("SELECT org_id FROM {table}"), [], |row| row.get(0))?;
+            assert_eq!(org, Some(FIRST_ORG), "{table} written during the rollback is in organization 1");
+        }
+
+        let role: String = connection.query_row("SELECT role FROM org_member WHERE org_id = 1 AND user_id = 1", [], |row| row.get(0))?;
+        assert_eq!(role, "owner", "an account made during the rollback becomes a member");
+
+        Ok(())
+    })
+    .unwrap();
+
+    let refused = app.db.write(|tx| {
+        tx.execute("INSERT INTO project (key, name, created_at) VALUES ('NONE', 'Nobody''s', '2026-01-01')", [])?;
+        Ok(())
+    });
+    assert!(refused.is_err(), "a project without an organization is refused");
+
+    let cleared = app.db.write(|tx| {
+        tx.execute("UPDATE project SET org_id = NULL WHERE id = 1", [])?;
+        Ok(())
+    });
+    assert!(cleared.is_err(), "a project cannot lose its organization");
 }

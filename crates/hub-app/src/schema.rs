@@ -512,4 +512,48 @@ UPDATE api_token SET org_id = 1;
 UPDATE desktop_pairing SET org_id = 1 WHERE user_id IS NOT NULL;
 CREATE INDEX project_by_org ON project (org_id);
 "#,
+    r#"
+-- Organizations (TEAM-54), second step. A version from before organizations may have run on this
+-- database after the first step, during a rollback: what it wrote gets organization 1 here. From
+-- now on a row without an organization is refused.
+UPDATE project SET org_id = 1 WHERE org_id IS NULL;
+UPDATE filter SET org_id = 1 WHERE org_id IS NULL;
+UPDATE notification SET org_id = 1 WHERE org_id IS NULL;
+UPDATE event SET org_id = 1 WHERE org_id IS NULL;
+UPDATE session SET org_id = 1 WHERE org_id IS NULL;
+UPDATE api_token SET org_id = 1 WHERE org_id IS NULL;
+CREATE TRIGGER project_needs_org BEFORE INSERT ON project WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'project needs an organization'); END;
+CREATE TRIGGER project_keeps_org BEFORE UPDATE OF org_id ON project WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'project needs an organization'); END;
+CREATE TRIGGER filter_needs_org BEFORE INSERT ON filter WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'filter needs an organization'); END;
+CREATE TRIGGER filter_keeps_org BEFORE UPDATE OF org_id ON filter WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'filter needs an organization'); END;
+CREATE TRIGGER notification_needs_org BEFORE INSERT ON notification WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'notification needs an organization'); END;
+CREATE TRIGGER notification_keeps_org BEFORE UPDATE OF org_id ON notification WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'notification needs an organization'); END;
+CREATE TRIGGER event_needs_org BEFORE INSERT ON event WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'event needs an organization'); END;
+CREATE TRIGGER event_keeps_org BEFORE UPDATE OF org_id ON event WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'event needs an organization'); END;
+CREATE TRIGGER session_needs_org BEFORE INSERT ON session WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'session needs an organization'); END;
+CREATE TRIGGER session_keeps_org BEFORE UPDATE OF org_id ON session WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'session needs an organization'); END;
+CREATE TRIGGER api_token_needs_org BEFORE INSERT ON api_token WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'api_token needs an organization'); END;
+CREATE TRIGGER api_token_keeps_org BEFORE UPDATE OF org_id ON api_token WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'api_token needs an organization'); END;
+UPDATE desktop_pairing SET org_id = 1 WHERE org_id IS NULL AND user_id IS NOT NULL;
+CREATE TRIGGER desktop_pairing_needs_org BEFORE INSERT ON desktop_pairing WHEN NEW.user_id IS NOT NULL AND NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'desktop_pairing needs an organization'); END;
+CREATE TRIGGER desktop_pairing_keeps_org BEFORE UPDATE OF user_id, org_id ON desktop_pairing WHEN NEW.user_id IS NOT NULL AND NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'desktop_pairing needs an organization'); END;
+-- Every account belongs to an organization, or it cannot sign in.
+INSERT INTO org_member (org_id, user_id, role, active, created_at)
+SELECT 1, id, CASE WHEN role = 'admin' THEN 'owner' ELSE 'member' END, 1, created_at FROM user
+WHERE id NOT IN (SELECT user_id FROM org_member);
+"#,
 ];
