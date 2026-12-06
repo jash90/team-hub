@@ -130,6 +130,57 @@ pub struct GithubCheckRun {
     pub url: Option<String>,
 }
 
+/// The files a pull request changes, read from GitHub, with the diff of each where it can be shown.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubPrFiles {
+    pub files: Vec<GithubPrFile>,
+    /// More files changed than are listed here: GitHub lists at most 3000, team-hub reads 1000.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubPrFile {
+    pub path: String,
+    /// Where the file was before a rename or copy.
+    pub previous_path: Option<String>,
+    pub change: FileChange,
+    pub additions: i64,
+    pub deletions: i64,
+    /// The unified diff of the file, hunks only (no `diff --git` header); absent when `omitted` says why.
+    pub patch: Option<String>,
+    pub omitted: Option<DiffOmission>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum FileChange {
+    Added,
+    Removed,
+    Modified,
+    Renamed,
+    Copied,
+    Changed,
+    Unchanged,
+}
+
+/// Why a file's diff is not shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum DiffOmission {
+    /// GitHub gives no text diff for a binary file.
+    Binary,
+    /// Moved or copied with the content untouched.
+    NoContentChange,
+    /// Too big for GitHub to send, or for the page to show without slowing down.
+    TooLarge,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

@@ -25,8 +25,8 @@ use crate::drift::recompute_drift;
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
     id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, status_fixes,
-    stored_drift, GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubProjectCode, GithubRepoRef, GithubRule, GithubSettings,
-    GithubSyncReport, GithubTrigger,
+    stored_drift, GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubPrFiles, GithubProjectCode, GithubRepoRef, GithubRule,
+    GithubSettings, GithubSyncReport, GithubTrigger,
 };
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -43,6 +43,7 @@ pub fn routes() -> Router<App> {
         .route("/repos/{id}", delete(remove_repo))
         .route("/repos/{id}/sync", post(sync_repo))
         .route("/pulls/{id}", get(pull_detail))
+        .route("/pulls/{id}/files", get(pull_files))
         .route("/issues/{key}/branch", post(create_branch))
         .route("/issues/{key}/pull-request", post(create_pull_request))
         .route("/app", get(app_routes::get_app).delete(app_routes::remove_app))
@@ -252,6 +253,30 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
     }
 
     Ok(Json(detail))
+}
+
+/// The files a pull request changes, with their diffs, read from GitHub for whoever sees the
+/// pull request. Its own call, so the rest of the page does not wait for a large diff.
+async fn pull_files(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<GithubPrFiles> {
+    let (repo, number) = app
+        .run(move |app| {
+            app.read(|connection| {
+                let stored: Option<(Id, i64)> =
+                    query_one(connection, "SELECT repo_id, number FROM gh_pr WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let (repo_id, number) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
+                let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
+                project_access_by_id(connection, &user, repo.project_id)?;
+
+                Ok((repo, number))
+            })
+        })
+        .await?;
+
+    let worker = app.clone();
+    tokio::task::spawn_blocking(move || GithubClient::for_repo(&worker, &repo)?.pull_files(&repo.full_name, number))
+        .await
+        .map_err(|_| ApiError::internal("reading the pull request was interrupted"))?
+        .map(Json)
 }
 
 /// Repositories to suggest where somebody in this project types `owner/name`: the project's
