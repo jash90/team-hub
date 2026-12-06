@@ -7,7 +7,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
 use hub_app::{ApiResult, Tx};
 use hub_core::keys::{extract_issue_keys, extract_issue_keys_many, KeyCase};
-use hub_core::smart_commits::{closing_keys, parse_smart_commits, SmartCommand};
+use hub_core::smart_commits::{closing_keys, parse_smart_commits, partial_keys, SmartCommand};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -117,12 +117,15 @@ pub struct UpsertedPr {
     pub issues: Vec<Id>,
     /// Issues the pull request promises to close ("Fixes WEB-12").
     pub closes: Vec<Id>,
+    /// Issues the pull request says it delivers only part of: its merge does not finish them.
+    pub partly: Vec<Id>,
     pub was_open: bool,
     pub is_new: bool,
 }
 
 /// Stores a pull request as the API or a webhook describes it and links it to the issues
-/// named in its title, its branch, or a closing phrase in its description.
+/// named in its title, its branch, or a closing phrase in its description. A `Partial: KEY — …`
+/// line in the description links the issue too and records that only part of it is delivered.
 pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value, projects: &HashSet<String>) -> ApiResult<Option<UpsertedPr>> {
     let (Some(number), Some(title)) = (pr.get("number").and_then(Value::as_i64), text(pr, &["title"])) else { return Ok(None) };
     let body = text(pr, &["body"]).unwrap_or("");
@@ -174,16 +177,36 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
     )?;
     let id: Id = connection.query_row("SELECT id FROM gh_pr WHERE repo_id = ?1 AND number = ?2", (repo, number), |row| row.get(0))?;
 
-    let closing = closing_keys(&format!("{title}\n{body}"), projects);
+    let partial = partial_keys(body, projects);
+    // A pull request that says it delivers only part of an issue does not close it.
+    let closing: Vec<String> =
+        closing_keys(&format!("{title}\n{body}"), projects).into_iter().filter(|key| !partial.iter().any(|(known, _)| known == key)).collect();
     let mut keys = extract_issue_keys(title, projects, KeyCase::Exact);
 
-    for key in extract_issue_keys(head_ref, projects, KeyCase::Any).into_iter().chain(closing.iter().cloned()) {
+    for key in extract_issue_keys(head_ref, projects, KeyCase::Any)
+        .into_iter()
+        .chain(closing.iter().cloned())
+        .chain(partial.iter().map(|(key, _)| key.clone()))
+    {
         if !keys.contains(&key) {
             keys.push(key);
         }
     }
 
     let issues = set_refs(connection, "pr", id, &keys)?;
+    let mut partly = Vec::new();
+
+    for (key, left) in &partial {
+        connection.execute(
+            "UPDATE gh_ref SET partial = ?3 WHERE kind = 'pr' AND ref_id = ?1 AND issue_id = (SELECT id FROM issue WHERE key = ?2)",
+            (id, key, left),
+        )?;
+
+        if let Some(issue_id) = query_one(connection, "SELECT id FROM issue WHERE key = ?1", [key], |row| row.get::<_, Id>(0))? {
+            partly.push(issue_id);
+        }
+    }
+
     let mut closes = Vec::new();
 
     for key in &closing {
@@ -192,7 +215,14 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
         }
     }
 
-    Ok(Some(UpsertedPr { id, issues, closes, was_open: previous.as_ref().is_some_and(|(_, state)| state == "open"), is_new: previous.is_none() }))
+    Ok(Some(UpsertedPr {
+        id,
+        issues,
+        closes,
+        partly,
+        was_open: previous.as_ref().is_some_and(|(_, state)| state == "open"),
+        is_new: previous.is_none(),
+    }))
 }
 
 /// Stores a branch and links it to the issues its name mentions. Returns the linked issues
@@ -448,7 +478,10 @@ pub fn ingest(tx: &Tx, event: &str, payload: &Value) -> ApiResult<Ingested> {
 
             if let Some(trigger) = trigger {
                 for issue_id in &stored.issues {
-                    result.actions.push(Action::Rule { issue_id: *issue_id, trigger, closes: stored.closes.contains(issue_id) });
+                    if trigger != GithubTrigger::PrMerged || !stored.partly.contains(issue_id) {
+                        result.actions.push(Action::Rule { issue_id: *issue_id, trigger, closes: stored.closes.contains(issue_id) });
+                    }
+
                     announce(tx, *issue_id, if trigger == GithubTrigger::PrMerged { "merged" } else { "opened" }, repo_name, pr)?;
                 }
             }

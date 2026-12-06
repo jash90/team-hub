@@ -97,6 +97,7 @@ export const polish: Record<string, string> = {
   'Changes were requested in review': 'W review poproszono o poprawki',
   'The pull request has gone quiet': 'W pull requeście od dawna nic się nie dzieje',
   'The pull request was closed without merging': 'Pull request zamknięto bez mergowania',
+  'Partly delivered, part of the work is left': 'Dostarczone częściowo, część pracy została',
 
   'A branch is created': 'Powstaje gałąź',
   'A pull request is opened (or leaves draft)': 'Pull request zostaje otwarty (albo przestaje być szkicem)',

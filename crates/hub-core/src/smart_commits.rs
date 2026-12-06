@@ -1,5 +1,5 @@
 //! Commands in commit messages: `WEB-12 #comment fixed the redirect #time 1h 30m #in-review`,
-//! and closing words in pull requests: `Fixes WEB-12`.
+//! closing words in pull requests: `Fixes WEB-12`, and partial delivery: `Partial: WEB-12 — the export`.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -30,6 +30,15 @@ static PIECE: LazyLock<Regex> =
 static CLOSING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\b[:\s]+((?:[A-Za-z][A-Za-z0-9]{1,9}-\d{1,7}(?:\s*,\s*|\s+and\s+)?)+)")
         .expect("valid regex")
+});
+
+/// A line that says a pull request delivers only part of some issues: `Partial: WEB-12 — the
+/// export is left`, `- **Częściowo:** WEB-3, WEB-4: zostaje eksport`. The words are a fixed list.
+static PARTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?im)^[ \t]*(?:[-*+>][ \t]+)?\**(?:partial(?:ly)?(?:[ \t]+delivery)?|partly|częściowo|czesciowo|częściowe(?:[ \t]+dostarczenie)?)[ \t]*:\**[ \t]*((?:[A-Za-z][A-Za-z0-9]{1,9}-\d{1,7}(?:[ \t]*,[ \t]*|[ \t]+(?:and|i)[ \t]+)?)+)(.*)$",
+    )
+    .expect("valid regex")
 });
 
 /// The commands a commit message gives, per issue. Commands apply to the keys written before
@@ -111,6 +120,24 @@ pub fn closing_keys(text: &str, projects: &HashSet<String>) -> Vec<String> {
     keys
 }
 
+/// Issues a text says are only partly delivered, each with what is left (possibly empty).
+/// A key named on more than one such line keeps the first line's text.
+pub fn partial_keys(text: &str, projects: &HashSet<String>) -> Vec<(String, String)> {
+    let mut partial: Vec<(String, String)> = Vec::new();
+
+    for captures in PARTIAL.captures_iter(text) {
+        let left = captures[2].trim().trim_start_matches(['—', '–', '-', ':']).trim();
+
+        for key in extract_issue_keys(&captures[1], projects, KeyCase::Any) {
+            if !partial.iter().any(|(known, _)| known == &key) {
+                partial.push((key, left.to_string()));
+            }
+        }
+    }
+
+    partial
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +185,22 @@ mod tests {
     fn finds_closing_words() {
         assert_eq!(closing_keys("Fixes WEB-12 and API-3.\nRelated to WEB-9, closes: web-4", &projects()), vec!["WEB-12", "API-3", "WEB-4"]);
         assert!(closing_keys("prefixes WEB-12", &projects()).is_empty());
+    }
+
+    #[test]
+    fn finds_partial_delivery_lines() {
+        let body = "Adds the login form.\n\nPartial: WEB-12 — the export is left\n- **Częściowo:** web-3, API-4: zostaje eksport\n\
+                    partly WEB-9 has no colon\nPartial: WEB-12 again\n  * Partially delivery: OPS-1 unknown project";
+
+        assert_eq!(
+            partial_keys(body, &projects()),
+            vec![
+                ("WEB-12".to_string(), "the export is left".to_string()),
+                ("WEB-3".to_string(), "zostaje eksport".to_string()),
+                ("API-4".to_string(), "zostaje eksport".to_string()),
+            ]
+        );
+        assert_eq!(partial_keys("Partly: WEB-1", &projects()), vec![("WEB-1".to_string(), String::new())]);
+        assert!(partial_keys("Impartial: WEB-1 fine\nSee the partial: WEB-2 note", &projects()).is_empty());
     }
 }

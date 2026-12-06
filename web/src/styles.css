@@ -2737,6 +2737,20 @@ td > .picker-field {
   font-weight: 500;
 }
 
+.drift-note-soft,
+.drift-mark-soft {
+  color: var(--muted);
+}
+
+.drift-note-soft {
+  flex-wrap: wrap;
+}
+
+.drift-remaining {
+  color: var(--ink);
+  font-weight: 400;
+}
+
 .drift-box {
   display: flex;
   flex-direction: column;

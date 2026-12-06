@@ -2,4 +2,8 @@
 import type { DriftKind } from "./DriftKind";
 import type { IssueRow } from "./IssueRow";
 
-export type GithubDriftItem = { issue: IssueRow, kinds: Array<DriftKind>, };
+export type GithubDriftItem = { issue: IssueRow, kinds: Array<DriftKind>, 
+/**
+ * What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+ */
+remaining: Array<string>, };

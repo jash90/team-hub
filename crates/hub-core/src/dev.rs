@@ -23,6 +23,7 @@ string_enum!(
         ChangesRequested => "changes_requested",
         StalePr => "stale_pr",
         ClosedUnmerged => "closed_unmerged",
+        PartiallyDelivered => "partially_delivered",
     }
 );
 
@@ -40,6 +41,9 @@ pub struct PrBadge {
     pub review: Option<ReviewState>,
     pub checks: Option<CheckState>,
     pub updated_at: String,
+    /// Set when the pull request says it delivers only part of this issue: what is left, maybe "".
+    #[serde(default)]
+    pub partial: Option<String>,
 }
 
 /// Everything linked to one issue, summarised.
@@ -85,6 +89,10 @@ pub fn classify_drift(input: &DriftInput, config: DriftConfig, now: DateTime<Utc
     let prs = &input.dev.prs;
     let open: Vec<&PrBadge> = prs.iter().filter(|pr| pr.state == PrState::Open).collect();
     let merged = prs.iter().filter(|pr| pr.state == PrState::Merged).count();
+    // A pull request that says it delivers only part of the issue is not the issue's code yet;
+    // one that does not say so (an earlier or later one) still is.
+    let open_full = open.iter().filter(|pr| pr.partial.is_none()).count();
+    let merged_full = prs.iter().filter(|pr| pr.state == PrState::Merged && pr.partial.is_none()).count();
     let has_code = input.dev.branches > 0 || input.dev.commits > 0 || !prs.is_empty();
     let mut kinds = Vec::new();
 
@@ -95,12 +103,14 @@ pub fn classify_drift(input: &DriftInput, config: DriftConfig, now: DateTime<Utc
             }
         }
         StatusCategory::Todo => {
-            if !open.is_empty() || merged > 0 {
+            if open_full > 0 || merged_full > 0 {
                 kinds.push(DriftKind::TodoWithCode);
+            } else if !open.is_empty() || merged > 0 {
+                kinds.push(DriftKind::PartiallyDelivered);
             }
         }
         StatusCategory::InProgress => {
-            if merged > 0 && open.is_empty() && !input.review_after_merge {
+            if merged_full > 0 && open.is_empty() && !input.review_after_merge {
                 kinds.push(DriftKind::MergedNotDone);
             }
 
@@ -151,7 +161,12 @@ mod tests {
             review: None,
             checks: None,
             updated_at: "2026-11-10T10:00:00Z".into(),
+            partial: None,
         }
+    }
+
+    fn partial(state: PrState) -> PrBadge {
+        PrBadge { number: 2, partial: Some("the export".into()), ..pr(state) }
     }
 
     fn now() -> DateTime<Utc> {
@@ -231,6 +246,24 @@ mod tests {
         assert_eq!(review(StatusCategory::InProgress, &dev(vec![failing])), vec![DriftKind::ChecksFailing]);
         // Plain in progress with nothing open left keeps the alarm.
         assert_eq!(drift(StatusCategory::InProgress, "", dev(vec![pr(PrState::Merged)])), vec![DriftKind::MergedNotDone]);
+    }
+
+    #[test]
+    fn partly_delivered_work_is_a_softer_note() {
+        let dev = |prs: Vec<PrBadge>| DevSummary { prs, ..Default::default() };
+
+        // Only partial pull requests: not "code exists, not started", but a note of its own.
+        assert_eq!(drift(StatusCategory::Todo, "", dev(vec![partial(PrState::Merged)])), vec![DriftKind::PartiallyDelivered]);
+        assert_eq!(drift(StatusCategory::Todo, "", dev(vec![partial(PrState::Open)])), vec![DriftKind::PartiallyDelivered]);
+        // A later pull request that delivers the rest counts as code again.
+        assert_eq!(drift(StatusCategory::Todo, "", dev(vec![partial(PrState::Merged), pr(PrState::Merged)])), vec![DriftKind::TodoWithCode]);
+        assert_eq!(drift(StatusCategory::InProgress, "", dev(vec![partial(PrState::Merged), pr(PrState::Merged)])), vec![DriftKind::MergedNotDone]);
+        // Merged part of the work, issue in progress: they agree.
+        assert!(drift(StatusCategory::InProgress, "", dev(vec![partial(PrState::Merged)])).is_empty());
+        // A closed partial pull request is still closed without merging; done issues are left alone.
+        assert_eq!(drift(StatusCategory::InProgress, "", dev(vec![partial(PrState::Closed)])), vec![DriftKind::ClosedUnmerged]);
+        assert!(drift(StatusCategory::Done, "", dev(vec![partial(PrState::Merged)])).is_empty());
+        assert!(drift(StatusCategory::Todo, "", dev(vec![partial(PrState::Closed)])).is_empty());
     }
 
     #[test]

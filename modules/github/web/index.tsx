@@ -38,17 +38,27 @@ const DRIFT_TEXT: Record<DriftKind, string> = {
   changes_requested: 'Changes were requested in review',
   stale_pr: 'The pull request has gone quiet',
   closed_unmerged: 'The pull request was closed without merging',
+  partially_delivered: 'Partly delivered, part of the work is left',
 };
 
-function DriftList({ kinds }: { kinds: DriftKind[] }) {
+/** The ways status and code disagree; a partly delivered issue also says what is left. */
+function DriftList({ kinds, remaining = [] }: { kinds: DriftKind[]; remaining?: string[] }) {
   return (
     <>
-      {kinds.map((kind) => (
-        <span key={kind} className="drift-note">
-          <Icon name="alert" size={14} />
-          {t(DRIFT_TEXT[kind])}
-        </span>
-      ))}
+      {kinds.map((kind) =>
+        kind === 'partially_delivered' ? (
+          <span key={kind} className="drift-note drift-note-soft">
+            <Icon name="info" size={14} />
+            {t(DRIFT_TEXT[kind])}
+            {remaining.length > 0 && <span className="drift-remaining">{remaining.join(' · ')}</span>}
+          </span>
+        ) : (
+          <span key={kind} className="drift-note">
+            <Icon name="alert" size={14} />
+            {t(DRIFT_TEXT[kind])}
+          </span>
+        ),
+      )}
     </>
   );
 }
@@ -84,8 +94,11 @@ function Badges({ issue }: { issue: IssueRow }) {
         </span>
       )}
       {dev.drift.length > 0 && (
-        <span className="drift-mark" title={dev.drift.map((kind) => t(DRIFT_TEXT[kind])).join('\n')}>
-          <Icon name="alert" size={13} />
+        <span
+          className={dev.drift.every((kind) => kind === 'partially_delivered') ? 'drift-mark drift-mark-soft' : 'drift-mark'}
+          title={dev.drift.map((kind) => t(DRIFT_TEXT[kind])).join('\n')}
+        >
+          <Icon name={dev.drift.every((kind) => kind === 'partially_delivered') ? 'info' : 'alert'} size={13} />
         </span>
       )}
     </>
@@ -151,7 +164,7 @@ function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void }) {
       </div>
       {panel.drift.length > 0 && (
         <div className="drift-box">
-          <DriftList kinds={panel.drift} />
+          <DriftList kinds={panel.drift} remaining={panel.remaining} />
         </div>
       )}
       {nothing && (
@@ -335,7 +348,7 @@ function CodeView() {
                 <div key={item.issue.id} className="drift-row">
                   <IssueLine issue={item.issue} project={project} />
                   <div className="drift-kinds">
-                    <DriftList kinds={item.kinds} />
+                    <DriftList kinds={item.kinds} remaining={item.remaining} />
                   </div>
                 </div>
               ))
@@ -813,7 +826,7 @@ function AppCard() {
   );
 }
 
-type DashboardData = { pulls: GithubPr[]; drift: { key: string; summary: string; kinds: DriftKind[] }[] };
+type DashboardData = { pulls: GithubPr[]; drift: { key: string; summary: string; kinds: DriftKind[]; remaining: string[] }[] };
 
 function DashboardPart({ data }: { data: unknown }) {
   const { pulls, drift } = data as DashboardData;
@@ -834,7 +847,7 @@ function DashboardPart({ data }: { data: unknown }) {
                 <span className="issue-line-summary">{item.summary}</span>
               </div>
               <div className="drift-kinds">
-                <DriftList kinds={item.kinds} />
+                <DriftList kinds={item.kinds} remaining={item.remaining} />
               </div>
             </div>
           ))}

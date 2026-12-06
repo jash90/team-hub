@@ -172,6 +172,8 @@ pub struct GithubIssuePanel {
     pub commits: Vec<GithubCommit>,
     pub prs: Vec<GithubPr>,
     pub drift: Vec<DriftKind>,
+    /// What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+    pub remaining: Vec<String>,
     pub suggested_branch: String,
     /// Repositories a branch for this issue can be created in.
     pub repos: Vec<GithubRepoRef>,
@@ -184,6 +186,8 @@ pub struct GithubIssuePanel {
 pub struct GithubDriftItem {
     pub issue: IssueRow,
     pub kinds: Vec<DriftKind>,
+    /// What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+    pub remaining: Vec<String>,
 }
 
 /// A project's "Code" page.
@@ -399,7 +403,7 @@ pub fn dev_summaries(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
     let badges = query_all(
         connection,
         &format!(
-            "SELECT f.issue_id, r.owner || '/' || r.name, p.number, p.title, p.url, p.state, p.draft, p.review, p.checks, p.updated_at
+            "SELECT f.issue_id, r.owner || '/' || r.name, p.number, p.title, p.url, p.state, p.draft, p.review, p.checks, p.updated_at, f.partial
              FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id JOIN gh_repo r ON r.id = p.repo_id
              WHERE f.kind = 'pr' AND f.issue_id IN ({ids}) ORDER BY p.state = 'open' DESC, p.updated_at DESC"
         ),
@@ -421,6 +425,7 @@ pub fn dev_summaries(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
                     review: review.as_deref().and_then(ReviewState::parse),
                     checks: checks.as_deref().and_then(CheckState::parse),
                     updated_at: row.get(9)?,
+                    partial: row.get(10)?,
                 },
             ))
         },
@@ -451,6 +456,30 @@ pub fn dev_summaries(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
     }
 
     Ok(summaries)
+}
+
+/// What is left of each of `issue_ids` by the pull requests that say they deliver only part of
+/// it, newest first; issues with no such note are absent.
+pub fn partial_notes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<HashMap<Id, Vec<String>>> {
+    let rows = query_all(
+        connection,
+        &format!(
+            "SELECT f.issue_id, '#' || p.number || coalesce(': ' || nullif(f.partial, ''), '')
+             FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id
+             WHERE f.kind = 'pr' AND f.partial IS NOT NULL AND p.state != 'closed' AND f.issue_id IN ({})
+             ORDER BY f.issue_id, p.updated_at DESC",
+            id_list(issue_ids)
+        ),
+        [],
+        |row| Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?)),
+    )?;
+    let mut notes: HashMap<Id, Vec<String>> = HashMap::new();
+
+    for (issue_id, note) in rows {
+        notes.entry(issue_id).or_default().push(note);
+    }
+
+    Ok(notes)
 }
 
 pub fn stored_drift(connection: &Connection, issue_ids: &[Id]) -> ApiResult<HashMap<Id, Vec<DriftKind>>> {
