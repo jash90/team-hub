@@ -1057,6 +1057,70 @@ td > .picker-field {
   padding: 8px 10px;
 }
 
+.repo-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.inline-form .repo-input {
+  max-width: 320px;
+}
+
+.repo-input-field {
+  padding-left: 30px;
+  padding-right: 32px;
+}
+
+.repo-input-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.repo-input-toggle {
+  position: absolute;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.repo-input-toggle:hover {
+  background: var(--sunk);
+  color: var(--ink);
+}
+
+.repo-option .picker-option-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.repo-option-icon {
+  flex: none;
+  color: var(--muted);
+}
+
+.repo-option .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+
+.repo-option strong {
+  font-weight: 600;
+}
+
 .inline-edit {
   display: block;
   width: 100%;
