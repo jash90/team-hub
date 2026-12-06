@@ -56,8 +56,13 @@ app need.
 - **Nothing lingers.** A request nobody collects leaves no token behind; a request whose
   approver was deactivated in the meantime is refused. Expired rows are deleted when the next
   request is made.
-- **Bounded.** At most 20 requests wait at once; the next gets `429`. The table cannot be
-  filled by somebody asking in a loop.
+- **Bounded.** At most 3 requests wait at once from one address that is the caller's own
+  (`ClientIp`: told by the proxy named in `TEAM_HUB_CLIENT_IP_HEADER`, or a public peer; IPv6
+  counts by /64), 20 from callers without such an address, and 200 in all; the next gets
+  `429`. The table cannot be filled by somebody asking in a loop.
+- **Reset with the password.** Setting a password through a link (`invitations::accept`)
+  deletes the requests the account had approved, so an app a stolen session said yes to
+  gets no token after the owner takes the account back.
 
 ## What it does not protect against
 
@@ -68,9 +73,11 @@ app need.
   someone who started it themselves, on their own computer, a moment ago, and sees the same
   code there. A token given by mistake is listed under **Settings → Profile and tokens** by
   the app's name and can be deleted there.
-- **Twenty requests held open.** Whoever keeps 20 requests waiting keeps everyone else from
-  starting one, ten minutes at a time. Nothing is exposed by that, and the app still
-  connects with a pasted token (**Advanced** on its first screen).
+- **Requests held open.** Whoever keeps the queue full keeps everyone else from starting a
+  request, ten minutes at a time: 20 requests where callers have no address of their own
+  (behind a proxy whose header is not configured), otherwise 3 from each of about 67
+  addresses. Nothing is exposed by that, and the app still connects with a pasted token
+  (**Advanced** on its first screen).
 - **A shared runner.** `hub-runner` and machines without a window still take their token
   from `TEAM_HUB_TOKEN` or `hub connect`: there is nobody there to say yes to.
 

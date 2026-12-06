@@ -156,7 +156,7 @@ fn password_message(sender: &str, name: &str, email: &str, link: &str, expires: 
                 "Po ustawieniu hasła wylogujesz się na wszystkich urządzeniach, a tokeny API przestaną działać: runnery i aplikację desktopową trzeba będzie połączyć na nowo.".to_string(),
             ],
             "Ustaw nowe hasło",
-            format!("Link działa do {expires} (UTC) i tylko raz. Jeśli nie prosiłeś o nowe hasło, nic nie rób: dotychczasowe dalej działa."),
+            format!("Link działa do {expires} (UTC) i tylko raz. Jeśli nikt z Twojej strony nie prosił o nowe hasło, nic nie rób: dotychczasowe dalej działa."),
             link,
         )
     } else {

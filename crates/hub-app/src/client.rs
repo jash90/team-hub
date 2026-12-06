@@ -27,10 +27,7 @@ impl ClientIp {
     /// The address to count per caller; none when it may stand for everybody. An IPv6 address
     /// counts by its /64 network: one connection usually holds all of it.
     pub fn own(&self) -> Option<IpAddr> {
-        self.ip.filter(|_| self.trusted).map(|ip| match ip {
-            IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !0u128 << 64).into()),
-            v4 => v4,
-        })
+        self.ip.filter(|_| self.trusted).map(network)
     }
 
     /// `header` is the one the proxy in front writes the caller's address to, when there is such
@@ -48,6 +45,14 @@ impl ClientIp {
                 ClientIp { ip, trusted: ip.is_some_and(is_public) }
             }
         }
+    }
+}
+
+/// What one caller is counted under: an IPv4 address, or the /64 network of an IPv6 one.
+pub fn network(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !0u128 << 64).into()),
+        v4 => v4,
     }
 }
 

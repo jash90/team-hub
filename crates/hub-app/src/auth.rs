@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use crate::app::{Actor, App};
-use crate::client::{ClientIp, Limiter};
+use crate::client::{self, ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 
@@ -123,7 +123,7 @@ const LONGEST_EMAIL: usize = 254;
 
 fn login_keys(email: &str, client: &ClientIp) -> (String, String, Option<String>) {
     let account: String = email.trim().to_lowercase().chars().take(LONGEST_EMAIL).collect();
-    let address = client.ip.map(|ip| ip.to_string()).unwrap_or_default();
+    let address = client.ip.map(|ip| client::network(ip).to_string()).unwrap_or_default();
 
     (format!("{account} {address}"), account, client.own().map(|ip| ip.to_string()))
 }
@@ -297,5 +297,8 @@ mod tests {
 
         assert_eq!((pair.as_str(), account.as_str(), address.as_deref()), ("anna@example.com 203.0.113.5", "anna@example.com", Some("203.0.113.5")));
         assert_eq!(login_keys(&"a".repeat(2_000_000), &client).1.len(), LONGEST_EMAIL);
+
+        let six = ClientIp { ip: Some("2001:db8:1:2:aaaa::1".parse().unwrap()), trusted: false };
+        assert_eq!(login_keys("anna@example.com", &six).0, "anna@example.com 2001:db8:1:2::", "one IPv6 network is one caller");
     }
 }
