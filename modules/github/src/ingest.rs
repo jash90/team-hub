@@ -40,8 +40,13 @@ pub struct Ingested {
 }
 
 impl Ingested {
-    fn ignored(reason: &str) -> Self {
+    pub fn ignored(reason: &str) -> Self {
         Self { outcome: format!("ignored: {reason}"), ..Default::default() }
+    }
+
+    /// A delivery that changed nothing about issues, with what it did.
+    pub fn noted(outcome: &str) -> Self {
+        Self { outcome: outcome.to_string(), ..Default::default() }
     }
 
     fn touch(&mut self, issue_ids: &[Id]) {

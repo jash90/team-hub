@@ -1,0 +1,525 @@
+//! Routes of the instance's GitHub App: the operator registers it from a manifest, an
+//! administrator installs it on a GitHub account, and GitHub sends every installation's events
+//! to one webhook.
+
+use std::collections::HashMap;
+
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use hub_app::app::set_setting;
+use hub_app::auth::MaybeUser;
+use hub_app::db::{now_iso, query_all, query_one};
+use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
+use rusqlite::{Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::actions::run_actions;
+use crate::app::{
+    add_installation_repo, exchange_code, fetch_installation, fetch_installation_repos, forget_installation_token, installation_active,
+    installation_reaches, installations, manifest, new_state, registration, store_installation_repos, take_state, upsert_installation,
+    user_installation_ids, web_url, AppRegistration, InstallationInfo, InstallationRepo, APP_CLIENT_SECRET, APP_KEY_SECRET, APP_SETTING,
+    APP_WEBHOOK_SECRET,
+};
+use crate::client::api_url;
+use crate::ingest::{ingest, Ingested};
+use crate::model::GithubAppState;
+use crate::routes::signature_matches;
+
+type Reply<T> = ApiResult<Json<T>>;
+
+/// Where a person lands back in team-hub after a trip to GitHub.
+const SETTINGS_PAGE: &str = "/settings/github";
+
+fn base(app: &App) -> String {
+    app.config.base_url.trim_end_matches('/').to_string()
+}
+
+/// GitHub delivers events and sends people back only to an address it can reach.
+fn base_url_usable(app: &App) -> bool {
+    let base = base(app);
+    let host = base.strip_prefix("https://").unwrap_or("");
+    let host = host.split(['/', ':']).next().unwrap_or("");
+
+    !host.is_empty() && host != "localhost" && !host.starts_with("127.") && host != "[::1]"
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") })
+        .collect()
+}
+
+fn redirect(location: String) -> Response {
+    (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
+}
+
+fn back(parameter: &str, value: &str) -> Response {
+    redirect(format!("{SETTINGS_PAGE}?{parameter}={}", encode(value)))
+}
+
+/// A browser return from GitHub: an error goes back to the settings page as a message, not as
+/// JSON nobody reads.
+fn finish(outcome: ApiResult<Response>) -> Response {
+    outcome.unwrap_or_else(|error| back("error", &error.message))
+}
+
+fn admin(user: MaybeUser) -> ApiResult<AuthUser> {
+    let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to team-hub as an administrator, then try again"))?;
+    user.require_admin()?;
+
+    Ok(user)
+}
+
+pub fn state(app: &App, connection: &Connection) -> ApiResult<GithubAppState> {
+    let registration = registration(connection)?;
+    let web =
+        hub_app::app::get_setting::<String>(connection, crate::app::WEB_URL_SETTING)?.unwrap_or_else(|| crate::app::DEFAULT_WEB_URL.to_string());
+    // A repository reached by an active installation whose manual webhook still delivered in the
+    // last week: the manual webhook can go.
+    let manual_webhooks = query_all(
+        connection,
+        "SELECT DISTINCT d.repo FROM gh_delivery d
+         JOIN gh_installation_repo r ON d.repo = r.owner || '/' || r.name COLLATE NOCASE
+         JOIN gh_installation i ON i.id = r.installation_id
+         WHERE d.installation_id IS NULL AND d.received_at > ?1
+           AND i.claimed_by IS NOT NULL AND i.removed_at IS NULL AND i.suspended_at IS NULL
+         ORDER BY d.repo",
+        [(chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)],
+        |row| row.get::<_, String>(0),
+    )?;
+
+    Ok(GithubAppState {
+        registered: registration.is_some(),
+        name: registration.as_ref().map(|found| found.name.clone()),
+        slug: registration.as_ref().map(|found| found.slug.clone()),
+        html_url: registration.as_ref().and_then(|found| found.html_url.clone()),
+        owner: registration.as_ref().and_then(|found| found.owner.clone()),
+        private_key_hint: secret_hint(connection, APP_KEY_SECRET)?,
+        install_url: registration.as_ref().map(|found| format!("{web}/apps/{}/installations/new", found.slug)),
+        web_url: web,
+        base_url_usable: base_url_usable(app),
+        base_url: base(app),
+        installations: installations(connection)?,
+        manual_webhooks,
+    })
+}
+
+pub async fn get_app(State(app): State<App>, user: AuthUser) -> Reply<GithubAppState> {
+    user.require_admin()?;
+    app.run(|app| app.read(|connection| state(app, connection))).await.map(Json)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ManifestInput {
+    /// A GitHub organization to register the app under; blank registers it under the person's
+    /// own account.
+    organization: Option<String>,
+    /// GitHub's web address, for GitHub Enterprise Server; blank keeps the stored one.
+    web_url: Option<String>,
+}
+
+/// What the browser posts to GitHub to register the app: GitHub's form address and the manifest.
+pub async fn create_manifest(State(app): State<App>, user: AuthUser, Json(input): Json<ManifestInput>) -> Reply<Value> {
+    user.require_admin()?;
+
+    app.run(move |app| {
+        if !base_url_usable(app) {
+            let url = base(app);
+
+            return Err(ApiError::conflict(format!(
+                "GitHub cannot reach {url}: set TEAM_HUB_BASE_URL to this instance's public https address first"
+            )));
+        }
+
+        let organization = input.organization.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(String::from);
+
+        if let Some(name) = &organization {
+            if !name.chars().all(|character| character.is_ascii_alphanumeric() || character == '-') {
+                return Err(ApiError::bad_request("A GitHub organization name has only letters, digits and dashes"));
+            }
+        }
+
+        app.db.write(|tx| {
+            if registration(tx)?.is_some() {
+                return Err(ApiError::conflict("A GitHub App is already registered; remove it before registering another"));
+            }
+
+            if let Some(url) = input.web_url.as_deref().filter(|url| !url.trim().is_empty()) {
+                let web = crate::app::clean_web_url(url)?;
+                set_setting(tx, crate::app::WEB_URL_SETTING, &web)?;
+
+                // Every call the app makes after this goes to the API address. GitHub Enterprise
+                // Server answers under `{web}/api/v3`; an address already set on purpose stays.
+                let api: Option<String> = hub_app::app::get_setting(tx, crate::client::API_URL_SETTING)?;
+                if web != crate::app::DEFAULT_WEB_URL && api.as_deref().is_none_or(|api| api == crate::client::DEFAULT_API_URL) {
+                    set_setting(tx, crate::client::API_URL_SETTING, &format!("{web}/api/v3"))?;
+                }
+            }
+
+            Ok(())
+        })?;
+
+        let web = web_url(app)?;
+        let state = app.db.write(|tx| new_state(tx, user.id, "manifest", None, &now_iso()))?;
+        let action = match &organization {
+            Some(name) => format!("{web}/organizations/{name}/settings/apps/new?state={state}"),
+            None => format!("{web}/settings/apps/new?state={state}"),
+        };
+
+        Ok(json!({ "action": action, "manifest": manifest(&app.config.base_url).to_string(), "state": state }))
+    })
+    .await
+    .map(Json)
+}
+
+/// Forgets the registered app: its key and secrets go, and its installations stop being used.
+pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubAppState> {
+    user.require_admin()?;
+
+    app.run(|app| {
+        let ids: Vec<i64> =
+            app.read(|connection| query_all(connection, "SELECT id FROM gh_installation WHERE removed_at IS NULL", [], |row| row.get(0)))?;
+
+        for id in &ids {
+            forget_installation_token(app, *id);
+        }
+
+        app.db.write(|tx| {
+            for name in [APP_KEY_SECRET, APP_WEBHOOK_SECRET, APP_CLIENT_SECRET] {
+                clear_secret(tx, name)?;
+            }
+
+            tx.execute("DELETE FROM setting WHERE key = ?1", [APP_SETTING])?;
+            tx.execute("UPDATE gh_installation SET removed_at = ?1, updated_at = ?1 WHERE removed_at IS NULL", [&now_iso()])?;
+            tx.execute("DELETE FROM gh_installation_repo", [])?;
+
+            state(app, tx)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+pub async fn refresh_installation(State(app): State<App>, user: AuthUser, Path(id): Path<i64>) -> Reply<GithubAppState> {
+    user.require_admin()?;
+
+    app.run(move |app| {
+        if !app.read(|connection| installation_active(connection, id))? {
+            return Err(ApiError::not_found("Installation"));
+        }
+
+        let info = fetch_installation(app, id)?;
+        let repos = fetch_installation_repos(app, id)?;
+
+        app.db.write(|tx| {
+            upsert_installation(tx, &info, None, &now_iso())?;
+            store_installation_repos(tx, id, &repos)?;
+
+            state(app, tx)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+/// Stops using an installation in team-hub. It stays installed on GitHub until someone removes
+/// it there; connecting it again needs a new check of who owns it.
+pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Path(id): Path<i64>) -> Reply<GithubAppState> {
+    user.require_admin()?;
+
+    app.run(move |app| {
+        forget_installation_token(app, id);
+
+        app.db.write(|tx| {
+            let changed =
+                tx.execute("UPDATE gh_installation SET claimed_by = NULL, claimed_at = NULL, updated_at = ?2 WHERE id = ?1", (id, now_iso()))?;
+
+            if changed == 0 {
+                return Err(ApiError::not_found("Installation"));
+            }
+
+            state(app, tx)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+/// GitHub sends the operator back here after registering the app from the manifest.
+pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
+    finish(
+        app.run(move |app| {
+            let user = admin(user)?;
+            let (Some(code), Some(given)) = (query.get("code"), query.get("state")) else {
+                return Err(ApiError::bad_request("GitHub did not send the app back"));
+            };
+
+            if app.db.write(|tx| take_state(tx, given, user.id, "manifest"))?.is_none() {
+                return Err(ApiError::forbidden("This registration did not start here, or took over an hour; start it again"));
+            }
+
+            // Another registration may have finished since this one started.
+            if app.read(registration)?.is_some() {
+                return Err(ApiError::conflict("A GitHub App is already registered; remove it before registering another"));
+            }
+
+            let created = crate::client::GithubClient::new(api_url(app)?, None).request(
+                "POST",
+                &format!("/app-manifests/{}/conversions", encode(code)),
+                Some(&json!({})),
+            )?;
+            let field = |name: &str| {
+                created[name].as_str().map(String::from).ok_or_else(|| ApiError::upstream(format!("GitHub did not send the app's {name}")))
+            };
+            let registered = AppRegistration {
+                id: created["id"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not send the app's id"))?,
+                slug: field("slug")?,
+                client_id: field("client_id")?,
+                name: created["name"].as_str().unwrap_or("team-hub").to_string(),
+                owner: created["owner"]["login"].as_str().map(String::from),
+                html_url: created["html_url"].as_str().map(String::from),
+            };
+            let (pem, webhook_secret, client_secret) = (field("pem")?, field("webhook_secret")?, field("client_secret")?);
+
+            app.db.write(|tx| {
+                set_secret(tx, &app.config.secret_key, APP_KEY_SECRET, &pem)?;
+                set_secret(tx, &app.config.secret_key, APP_WEBHOOK_SECRET, &webhook_secret)?;
+                set_secret(tx, &app.config.secret_key, APP_CLIENT_SECRET, &client_secret)?;
+                set_setting(tx, APP_SETTING, &registered)
+            })?;
+
+            Ok(back("app", "created"))
+        })
+        .await,
+    )
+}
+
+/// GitHub's setup address: a person has just installed the app. The installation number in
+/// the address can be forged, so it is only noted, and the person is sent to authorize the
+/// app; their own GitHub authorization then shows whether they can reach that installation.
+pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
+    finish(
+        app.run(move |app| {
+            let user = admin(user)?;
+
+            if query.get("setup_action").map(String::as_str) == Some("request") {
+                return Ok(back("installed", "requested"));
+            }
+
+            let installation = query
+                .get("installation_id")
+                .and_then(|id| id.parse::<i64>().ok())
+                .ok_or_else(|| ApiError::bad_request("GitHub did not say which installation was made"))?;
+            let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
+            let state = app.db.write(|tx| new_state(tx, user.id, "install", Some(installation), &now_iso()))?;
+            let callback = format!("{}/hooks/github/app/authorized", base(app));
+
+            Ok(redirect(format!(
+                "{}/login/oauth/authorize?client_id={}&state={state}&redirect_uri={}",
+                web_url(app)?,
+                encode(&registration.client_id),
+                encode(&callback)
+            )))
+        })
+        .await,
+    )
+}
+
+/// GitHub sends the person back here after they authorized the app. The installation is
+/// claimed only when their user token reaches it.
+pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
+    finish(
+        app.run(move |app| {
+            let user = admin(user)?;
+            let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
+            let installation = app
+                .db
+                .write(|tx| take_state(tx, given, user.id, "install"))?
+                .flatten()
+                .ok_or_else(|| ApiError::forbidden("This connection did not start here, or took over an hour; connect again"))?;
+
+            if query.contains_key("error") {
+                return Err(ApiError::forbidden("The authorization was declined on GitHub"));
+            }
+
+            let code = query.get("code").ok_or_else(|| ApiError::bad_request("GitHub did not send an authorization code"))?;
+            let user_token = exchange_code(app, code)?;
+
+            if !user_installation_ids(app, &user_token)?.contains(&installation) {
+                return Err(ApiError::forbidden("Your GitHub account cannot see this installation"));
+            }
+
+            let info = fetch_installation(app, installation)?;
+            let repos = fetch_installation_repos(app, installation)?;
+
+            app.db.write(|tx| {
+                upsert_installation(tx, &info, Some(user.id), &now_iso())?;
+                store_installation_repos(tx, installation, &repos)
+            })?;
+
+            Ok(back("installed", &info.account_login))
+        })
+        .await,
+    )
+}
+
+fn repos_of(payload: &Value, key: &str) -> Vec<InstallationRepo> {
+    payload[key].as_array().into_iter().flatten().filter_map(InstallationRepo::from_value).collect()
+}
+
+/// `installation` and `installation_repositories`: what the app can reach. Signed by GitHub,
+/// so read even before anyone claimed the installation.
+fn installation_event(app: &App, event: &str, payload: &Value) -> ApiResult<Ingested> {
+    let action = payload["action"].as_str().unwrap_or("");
+    let info = InstallationInfo::from_value(&payload["installation"]).ok_or_else(|| ApiError::bad_request("No installation in the payload"))?;
+    let now = now_iso();
+
+    if event == "installation" && action == "deleted" {
+        forget_installation_token(app, info.id);
+
+        return app.db.write(|tx| {
+            tx.execute("UPDATE gh_installation SET removed_at = ?2, claimed_by = NULL, updated_at = ?2 WHERE id = ?1", (info.id, &now))?;
+            tx.execute("DELETE FROM gh_installation_repo WHERE installation_id = ?1", [info.id])?;
+
+            Ok(Ingested::noted("installation removed"))
+        });
+    }
+
+    // Moving between "all" and "selected" names no repository it took away, so the list of an
+    // installation in use is read again. Read before anything is stored: if GitHub does not
+    // answer, the delivery fails as a whole and its redelivery tries again.
+    let (selection_before, active) = app.read(|connection| {
+        let selection: Option<String> =
+            connection.query_row("SELECT repository_selection FROM gh_installation WHERE id = ?1", [info.id], |row| row.get(0)).optional()?;
+
+        Ok((selection, installation_active(connection, info.id)?))
+    })?;
+    let reread = match selection_before {
+        Some(before) if event == "installation_repositories" && active && before != info.repository_selection => {
+            Some(fetch_installation_repos(app, info.id)?)
+        }
+        _ => None,
+    };
+
+    app.db.write(|tx| {
+        upsert_installation(tx, &info, None, &now)?;
+
+        match (event, action) {
+            ("installation", "created") => {
+                // Added to, not replaced: the person may have claimed it, and its repositories
+                // been read, before this delivery arrived.
+                for repo in repos_of(payload, "repositories") {
+                    add_installation_repo(tx, info.id, &repo)?;
+                }
+
+                Ok(Ingested::noted("installation created"))
+            }
+            ("installation", "suspend") => Ok(Ingested::noted("installation suspended")),
+            ("installation", "unsuspend") => Ok(Ingested::noted("installation resumed")),
+            ("installation_repositories", _) if reread.is_some() => {
+                store_installation_repos(tx, info.id, reread.as_deref().unwrap_or_default())?;
+
+                Ok(Ingested::noted("repositories read again"))
+            }
+            ("installation_repositories", _) => {
+                for repo in repos_of(payload, "repositories_added") {
+                    add_installation_repo(tx, info.id, &repo)?;
+                }
+
+                for repo in repos_of(payload, "repositories_removed") {
+                    tx.execute("DELETE FROM gh_installation_repo WHERE installation_id = ?1 AND github_id = ?2", (info.id, repo.github_id))?;
+                }
+
+                Ok(Ingested::noted(if action == "removed" { "repositories removed" } else { "repositories added" }))
+            }
+            _ => Ok(Ingested::noted("installation changed")),
+        }
+    })
+}
+
+/// A repository of an installation was made, renamed, moved or deleted. GitHub tells no
+/// installation about a new repository otherwise when it reaches all of them.
+fn repository_event(app: &App, installation: i64, payload: &Value) -> ApiResult<Ingested> {
+    let repo = InstallationRepo::from_value(&payload["repository"]).ok_or_else(|| ApiError::bad_request("No repository in the payload"))?;
+
+    app.db.write(|tx| {
+        if payload["action"].as_str() == Some("deleted") {
+            tx.execute("DELETE FROM gh_installation_repo WHERE installation_id = ?1 AND github_id = ?2", (installation, repo.github_id))?;
+
+            return Ok(Ingested::noted("repository removed"));
+        }
+
+        add_installation_repo(tx, installation, &repo)?;
+
+        Ok(Ingested::noted("repository recorded"))
+    })
+}
+
+/// The app's one webhook. Every delivery carries the installation it came from: events of an
+/// installation nobody claimed, or for a repository it does not reach, are logged and ignored.
+pub async fn app_events(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply<Value> {
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(String::from);
+    let event = header("x-github-event").ok_or_else(|| ApiError::bad_request("Missing X-GitHub-Event"))?;
+    let delivery = header("x-github-delivery");
+    let signature = header("x-hub-signature-256");
+
+    app.run(move |app| {
+        let Some(secret) = app.read(|connection| get_secret(connection, &app.config.secret_key, APP_WEBHOOK_SECRET))? else {
+            // GitHub pings a new app before team-hub has stored its secret; nothing else is read.
+            if event == "ping" {
+                return Ok(json!({ "outcome": "pong" }));
+            }
+
+            return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "not_configured", "No GitHub App is registered"));
+        };
+
+        if !signature_matches(&secret, &body, signature.as_deref()) {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "bad_signature", "The signature does not match"));
+        }
+
+        if let Some(delivery) = &delivery {
+            let seen: Option<i64> =
+                app.read(|connection| query_one(connection, "SELECT id FROM gh_delivery WHERE delivery_id = ?1", [delivery], |row| row.get(0)))?;
+
+            if seen.is_some() {
+                return Ok(json!({ "outcome": "duplicate" }));
+            }
+        }
+
+        let payload: Value = serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("The payload is not JSON"))?;
+        let repo = payload["repository"]["full_name"].as_str().map(String::from);
+        let installation = payload["installation"]["id"].as_i64();
+        let ingested = match (event.as_str(), installation) {
+            ("ping", _) => Ingested::noted("pong"),
+            ("installation" | "installation_repositories", _) => installation_event(app, &event, &payload)?,
+            (_, None) => Ingested::ignored("no installation in the payload"),
+            (_, Some(id)) if !app.read(|connection| installation_active(connection, id))? => Ingested::ignored("unknown installation"),
+            ("repository", Some(id)) => repository_event(app, id, &payload)?,
+            (_, Some(id)) => match &repo {
+                Some(name) if !app.read(|connection| installation_reaches(connection, id, name))? => {
+                    Ingested::ignored("the installation does not reach this repository")
+                }
+                _ => app.write(Actor::system("GitHub"), |tx| ingest(tx, &event, &payload))?,
+            },
+        };
+        let outcome = ingested.outcome;
+        let notes = run_actions(app, ingested.actions);
+
+        app.db.write(|tx| {
+            Ok(tx.execute(
+                "INSERT OR IGNORE INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail, installation_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (&delivery, &event, &repo, now_iso(), &outcome, notes.join("; "), installation),
+            )?)
+        })?;
+
+        Ok(json!({ "outcome": outcome, "notes": notes }))
+    })
+    .await
+    .map(Json)
+}

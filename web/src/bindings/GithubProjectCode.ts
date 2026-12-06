@@ -7,4 +7,8 @@ import type { GithubRule } from "./GithubRule";
 /**
  * A project's "Code" page.
  */
-export type GithubProjectCode = { repos: Array<GithubRepo>, rules: Array<GithubRule>, pulls: Array<GithubPr>, drift: Array<GithubDriftItem>, canAdmin: boolean, tokenConfigured: boolean, webhookConfigured: boolean, webhookUrl: string, };
+export type GithubProjectCode = { repos: Array<GithubRepo>, rules: Array<GithubRule>, pulls: Array<GithubPr>, drift: Array<GithubDriftItem>, canAdmin: boolean, 
+/**
+ * Whether team-hub can read some of these repositories from GitHub on demand.
+ */
+canSync: boolean, webhookConfigured: boolean, webhookUrl: string, };

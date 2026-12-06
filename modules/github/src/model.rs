@@ -154,7 +154,8 @@ pub struct GithubProjectCode {
     pub pulls: Vec<GithubPr>,
     pub drift: Vec<GithubDriftItem>,
     pub can_admin: bool,
-    pub token_configured: bool,
+    /// Whether team-hub can read some of these repositories from GitHub on demand.
+    pub can_sync: bool,
     pub webhook_configured: bool,
     pub webhook_url: String,
 }
@@ -179,6 +180,47 @@ pub struct GithubDelivery {
     pub received_at: String,
     pub outcome: String,
     pub detail: String,
+}
+
+/// An installation of the instance's GitHub App on a GitHub account.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubInstallation {
+    pub id: i64,
+    pub account_login: String,
+    /// `User` or `Organization`.
+    pub account_type: String,
+    /// `all` or `selected`.
+    pub repository_selection: String,
+    pub claimed_by: Option<String>,
+    pub claimed_at: Option<String>,
+    /// `connected`, `unclaimed`, `suspended` or `removed`.
+    pub state: String,
+    pub repos: i64,
+}
+
+/// The GitHub App as the operator sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubAppState {
+    pub registered: bool,
+    pub name: Option<String>,
+    pub slug: Option<String>,
+    pub html_url: Option<String>,
+    pub owner: Option<String>,
+    pub private_key_hint: Option<String>,
+    pub web_url: String,
+    /// Where an administrator installs the app; none until it is registered.
+    pub install_url: Option<String>,
+    /// Whether this instance's address can be given to GitHub (HTTPS, not this machine).
+    pub base_url_usable: bool,
+    pub base_url: String,
+    pub installations: Vec<GithubInstallation>,
+    /// Connected repositories that now get events through the app but still send them through
+    /// a manual webhook too, which can be deleted on GitHub.
+    pub manual_webhooks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
