@@ -167,9 +167,12 @@ async fn a_queued_mail_is_checked_again_when_it_goes_out() {
     world.connect().await;
     let (_, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
     let (_, jan_id) = world.admin.member("Jan Kowal", "jan@example.com").await;
+    let (_, ewa_id) = world.admin.member("Ewa Lis", "ewa@example.com").await;
 
     world.assign("WEB-1", ola_id).await;
     world.assign("WEB-2", jan_id).await;
+    world.admin.post("/api/projects", json!({ "key": "SEC", "name": "Secret" })).await;
+    world.admin.post("/api/issues", json!({ "projectKey": "SEC", "summary": "Payroll export", "assigneeId": ewa_id })).await;
 
     // Ola leaves assignment mail from the link in a mail; Jan's account is switched off.
     let link = {
@@ -186,10 +189,14 @@ async fn a_queued_mail_is_checked_again_when_it_goes_out() {
         path
     };
     world.admin.patch(&format!("/api/users/{jan_id}"), json!({ "active": false })).await;
+    // The project Ewa's issue is in becomes private, and she is not in it.
+    world.admin.patch("/api/projects/SEC", json!({ "isPrivate": true })).await;
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox"), 3);
     world.round();
 
     assert!(world.sent().is_empty(), "{:?}", world.sent());
-    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE given_up_at IS NOT NULL AND sent_at IS NULL"), 2);
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE given_up_at IS NOT NULL AND sent_at IS NULL"), 3);
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE error = 'The person may no longer read the issue'"), 1);
     assert_eq!(world.count(&format!("SELECT count(*) FROM mail_preference WHERE user_id = {ola_id} AND kind = 'assigned' AND delivery = 'off'")), 1);
 
     // A link changed by hand, or made for another kind, does nothing.
@@ -229,6 +236,14 @@ async fn resend_trouble_is_tried_again_later_and_a_request_to_slow_down_pauses_t
     assert_eq!(world.round(), Duration::from_secs(3600));
     world.round();
     assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE sent_at IS NOT NULL"), 2);
+
+    // A revoked key or an unverified domain pauses the queue and loses nothing.
+    world.resend.answer(403, json!({ "name": "validation_error", "message": "The hub.dev domain is not verified" }));
+    world.assign("WEB-5", ola_id).await;
+    assert_eq!(world.round(), Duration::from_secs(300));
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE sent_at IS NULL AND given_up_at IS NULL AND attempts = 0"), 1);
+    world.round();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE sent_at IS NULL"), 0);
 
     // A mail Resend refuses for good is given up at once.
     world.assign("WEB-3", ola_id).await;

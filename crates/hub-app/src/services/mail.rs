@@ -34,6 +34,11 @@ pub struct Message {
 pub enum Refusal {
     /// Sending is not set up (Settings → E-mail).
     NotSetUp,
+    /// Resend refuses the account itself: the key was revoked or restricted, the domain is no
+    /// longer verified. Nothing goes until somebody fixes it.
+    Account { said: String },
+    /// The settings could not be read or the key decrypted here.
+    Broken { said: String },
     /// Too many messages for now: nothing should be sent before `wait` is over.
     Slow { wait: Duration, said: String },
     /// This message did not go. `again`: the network or Resend failed, so trying later may work.
@@ -44,6 +49,8 @@ impl Refusal {
     fn into_error(self) -> ApiError {
         match self {
             Self::NotSetUp => ApiError::conflict("Sending e-mail is not set up; an administrator can do that in Settings → E-mail"),
+            Self::Broken { said } => ApiError::internal(said),
+            Self::Account { said } => ApiError::upstream(said),
             Self::Slow { said, .. } | Self::Failed { said, .. } => ApiError::upstream(said),
         }
     }
@@ -126,7 +133,7 @@ pub fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Result<()
     let read = app.read(|connection| {
         Ok((get_secret(connection, &app.config.secret_key, KEY_SECRET)?, get_setting::<String>(connection, FROM_SETTING)?.unwrap_or_default()))
     });
-    let (key, from) = read.map_err(|error| Refusal::Failed { said: error.message, again: true })?;
+    let (key, from) = read.map_err(|error| Refusal::Broken { said: error.message })?;
     let (Some(key), false) = (key, from.is_empty()) else {
         return Err(Refusal::NotSetUp);
     };
@@ -159,15 +166,25 @@ pub fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Result<()
         None => format!("Resend did not send the message: HTTP {}", status.as_u16()),
     };
 
+    let name = told["name"].as_str().unwrap_or_default();
+
     if status == StatusCode::TOO_MANY_REQUESTS {
         // Over the day's or the month's quota, a second's wait does not help.
-        let quota = told["name"].as_str().is_some_and(|name| name.contains("quota"));
-        let wait = retry_after.map(Duration::from_secs).unwrap_or(if quota { QUOTA_WAIT } else { Duration::from_secs(1) });
+        let quota = name.contains("quota");
+        let asked = Duration::from_secs(retry_after.unwrap_or(1)).clamp(Duration::from_secs(1), QUOTA_WAIT);
+        let wait = if quota { asked.max(QUOTA_WAIT) } else { asked };
 
         return Err(Refusal::Slow { wait, said });
     }
 
-    Err(Refusal::Failed { said, again: status.is_server_error() })
+    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        return Err(Refusal::Account { said });
+    }
+
+    // Another request with the same key is still being handled: Resend says to try later.
+    let again = status.is_server_error() || name == "concurrent_idempotent_requests";
+
+    Err(Refusal::Failed { said, again })
 }
 
 /// To whoever asks, so that they see the settings work.

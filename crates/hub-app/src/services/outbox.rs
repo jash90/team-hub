@@ -21,11 +21,14 @@ use crate::services::mail::{self, escape, Message, Refusal};
 
 /// The kinds of news that are mailed as soon as they happen.
 pub const KINDS: [&str; 3] = ["assigned", "mention", "agent"];
-/// After this many failed tries a mail is given up. The waits between them add up to less
-/// than a day, the time Resend keeps an idempotency key: a retried mail never goes twice.
+/// After this many failed tries a mail is given up. Each try uses the row's own idempotency
+/// key, which Resend honours for a day: a try whose answer was lost is not sent again by the
+/// next one. Only a mail held back more than a day after such a try (a long pause of the whole
+/// queue, or a server down that long) could go twice.
 const MAX_ATTEMPTS: i64 = 8;
 const BACKOFF_MINUTES: [i64; 7] = [1, 5, 15, 60, 180, 360, 720];
-/// How long the sender rests with nothing to send, and after sending is found not set up.
+/// How long the sender rests with nothing to send, and after sending is found not set up or
+/// the Resend account refused.
 const IDLE: Duration = Duration::from_secs(5);
 const NOT_SET_UP: Duration = Duration::from_secs(5 * 60);
 /// How long a mail that went out, or was given up, stays in the queue's table.
@@ -307,7 +310,8 @@ impl Postman {
 
             match mail::deliver(&self.app, &message, &format!("team-hub-mail-{}-{}", queued.id, queued.created_at)) {
                 Ok(()) => self.finish(queued.id, "sent_at", None, &now)?,
-                Err(Refusal::NotSetUp) => return Ok(NOT_SET_UP),
+                // Nothing can go until somebody fixes the settings or the Resend account.
+                Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(NOT_SET_UP),
                 Err(Refusal::Slow { wait, .. }) => return Ok(wait),
                 Err(Refusal::Failed { said, again }) => self.failed(&queued, &said, again)?,
             }
