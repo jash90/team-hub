@@ -332,10 +332,14 @@ fn percent_decode(text: &str) -> String {
 
 /// Reads a stored file with the columns and project the request chooses: the preview, and
 /// the issues an import of it would write.
-fn read_upload(app: &App, upload_id: Id, request: &JiraCsvRequest) -> ApiResult<(JiraCsvPreview, Parsed)> {
+/// An uploaded file is its uploader's alone: another administrator who guesses its number gets
+/// the same answer as for a number nobody has.
+fn read_upload(app: &App, uploader: Id, upload_id: Id, request: &JiraCsvRequest) -> ApiResult<(JiraCsvPreview, Parsed)> {
     let (filename, content): (String, String) = app
         .read(|connection| {
-            query_one(connection, "SELECT filename, content FROM jira_upload WHERE id = ?1", [upload_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            query_one(connection, "SELECT filename, content FROM jira_upload WHERE id = ?1 AND uploaded_by = ?2", [upload_id, uploader], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
         })?
         .ok_or_else(|| ApiError::not_found("Upload"))?;
     let table = csv::parse(&content);
@@ -405,7 +409,7 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
             Ok(tx.last_insert_rowid())
         })?;
 
-        match read_upload(app, upload_id, &JiraCsvRequest::default()) {
+        match read_upload(app, user.id, upload_id, &JiraCsvRequest::default()) {
             Ok((preview, _)) => Ok(preview),
             Err(error) => {
                 // A file that cannot be read at all is not worth keeping.
@@ -422,7 +426,7 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
 async fn preview_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<JiraCsvRequest>) -> Reply<JiraCsvPreview> {
     user.require_admin()?;
 
-    app.run(move |app| read_upload(app, id, &request).map(|(preview, _)| preview)).await.map(Json)
+    app.run(move |app| read_upload(app, user.id, id, &request).map(|(preview, _)| preview)).await.map(Json)
 }
 
 async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<JiraCsvRequest>) -> Reply<JiraJob> {
@@ -433,7 +437,7 @@ async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
         Options { into_existing: request.into_existing.unwrap_or(false), overwrite_local: request.overwrite_local.unwrap_or(false), full: true };
     let (job, parsed, mapping) = app
         .run(move |app| {
-            let (preview, parsed) = read_upload(app, id, &request)?;
+            let (preview, parsed) = read_upload(app, admin.id, id, &request)?;
 
             if parsed.issues.is_empty() {
                 return Err(ApiError::bad_request(format!("The file has no issues of {}", preview.project_key)));

@@ -23,6 +23,10 @@ pub struct Config {
     pub setup_token: Option<String>,
     /// Where Resend answers. Only tests and a trial against a stand-in change it.
     pub resend_url: String,
+    /// The header (lower case) a proxy in front writes the caller's address to, such as
+    /// `x-real-ip`. Only set it when the server is reachable through that proxy alone: anybody
+    /// else could send the header and choose the address limits count them under.
+    pub client_ip_header: Option<String>,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -89,6 +93,7 @@ impl Config {
             secret_key,
             setup_token: env("TEAM_HUB_SETUP_TOKEN").map(|token| token.trim().to_string()),
             resend_url: env("TEAM_HUB_RESEND_URL").unwrap_or_else(|| "https://api.resend.com".to_string()),
+            client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
         })
     }
 
@@ -105,6 +110,7 @@ impl Config {
             setup_token: None,
             // Nothing listens there: no test sends a message by accident.
             resend_url: "http://127.0.0.1:9".to_string(),
+            client_ip_header: None,
         }
     }
 

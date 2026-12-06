@@ -1,15 +1,26 @@
 use hub_core::text::mentioned_handles;
 use hub_core::{Id, Notification};
-use rusqlite::Connection;
+use rusqlite::types::Value;
+use rusqlite::{params_from_iter, Connection};
 
+use crate::access;
 use crate::app::Tx;
-use crate::db::{now_iso, query_all};
+use crate::auth::AuthUser;
+use crate::db::{now_iso, query_all, query_one};
 use crate::error::ApiResult;
 use crate::services::users::resolve_user;
 
-/// Tells `user_id` about something on an issue, unless they did it themselves.
+/// Tells `user_id` about something on an issue, unless they did it themselves or cannot see the
+/// issue: a watcher let go from a private project, or a name mentioned by somebody inside it,
+/// hears nothing of what is said there.
 pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> ApiResult<()> {
     if tx.actor.user_id == Some(user_id) {
+        return Ok(());
+    }
+
+    let project_id: Option<Id> = query_one(tx, "SELECT project_id FROM issue WHERE id = ?1", [issue_id], |row| row.get(0))?;
+
+    if !project_id.map(|project_id| access::user_sees_project(tx, user_id, project_id)).transpose()?.unwrap_or(false) {
         return Ok(());
     }
 
@@ -49,13 +60,27 @@ pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, notice: &str) -> ApiRe
     Ok(mentioned)
 }
 
-pub fn list_notifications(connection: &Connection, user_id: Id, limit: i64) -> ApiResult<Vec<Notification>> {
+/// What `user` may still read of what they were told: one about an issue in a project they can
+/// no longer see is kept back, together with its text.
+fn still_visible(user: &AuthUser) -> (String, Vec<Value>) {
+    let (visible, params) = access::visible_projects(user, "i.project_id");
+
+    (format!("(n.issue_id IS NULL OR {visible})"), params)
+}
+
+pub fn list_notifications(connection: &Connection, user: &AuthUser, limit: i64) -> ApiResult<Vec<Notification>> {
+    let (visible, mut params) = still_visible(user);
+    params.insert(0, Value::Integer(user.id));
+    params.push(Value::Integer(limit));
+
     query_all(
         connection,
-        "SELECT n.id, n.kind, i.key, n.actor_id, n.text, n.created_at, n.read_at
-         FROM notification n LEFT JOIN issue i ON i.id = n.issue_id
-         WHERE n.user_id = ?1 ORDER BY n.id DESC LIMIT ?2",
-        (user_id, limit),
+        &format!(
+            "SELECT n.id, n.kind, i.key, n.actor_id, n.text, n.created_at, n.read_at
+             FROM notification n LEFT JOIN issue i ON i.id = n.issue_id
+             WHERE n.user_id = ? AND {visible} ORDER BY n.id DESC LIMIT ?"
+        ),
+        params_from_iter(params),
         |row| {
             Ok(Notification {
                 id: row.get(0)?,
@@ -70,8 +95,17 @@ pub fn list_notifications(connection: &Connection, user_id: Id, limit: i64) -> A
     )
 }
 
-pub fn unread_count(connection: &Connection, user_id: Id) -> ApiResult<i64> {
-    Ok(connection.query_row("SELECT count(*) FROM notification WHERE user_id = ?1 AND read_at IS NULL", [user_id], |row| row.get(0))?)
+pub fn unread_count(connection: &Connection, user: &AuthUser) -> ApiResult<i64> {
+    let (visible, mut params) = still_visible(user);
+    params.insert(0, Value::Integer(user.id));
+
+    Ok(connection.query_row(
+        &format!(
+            "SELECT count(*) FROM notification n LEFT JOIN issue i ON i.id = n.issue_id WHERE n.user_id = ? AND n.read_at IS NULL AND {visible}"
+        ),
+        params_from_iter(params),
+        |row| row.get(0),
+    )?)
 }
 
 /// Marks one notification read, or all of the user's when no id is given.

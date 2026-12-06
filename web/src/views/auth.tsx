@@ -140,8 +140,13 @@ export function InviteView({ signedIn }: { signedIn: User | null }) {
     );
   }
 
+  const reset = offer.kind === 'password';
+
   return (
-    <AuthFrame title={t('Hello, {name}', { name: offer.name })} lead={t('Set a password for your account; from then on you sign in with it and this address.')}>
+    <AuthFrame
+      title={t('Hello, {name}', { name: offer.name })}
+      lead={reset ? t('Set a new password for your account. You will be signed out everywhere else, and your API tokens stop working: runners and the desktop app need connecting again.') : t('Set a password for your account; from then on you sign in with it and this address.')}
+    >
       {signedIn && <p className="note">{t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}</p>}
       <form className="form" onSubmit={submit}>
         <Field label={t('E-mail')}>
@@ -151,7 +156,7 @@ export function InviteView({ signedIn }: { signedIn: User | null }) {
           <input className="input" type="password" autoFocus required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
         </Field>
         <Button variant="primary" type="submit" disabled={busy}>
-          {t('Set a password and come in')}
+          {reset ? t('Set a new password') : t('Set a password and come in')}
         </Button>
       </form>
     </AuthFrame>

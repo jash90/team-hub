@@ -17,6 +17,7 @@ export function People() {
   const { boot, refresh, user: me } = useSession();
   const [adding, setAdding] = useState(false);
   const [inviting, setInviting] = useState<User | null>(null);
+  const [resetting, setResetting] = useState<User | null>(null);
   const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), []);
   const mail = useRemote(() => api.get<MailSettings>('/api/admin/mail'), []);
   const ready = mail.data?.ready ?? false;
@@ -54,6 +55,9 @@ export function People() {
             const own = access.data?.find((one) => one.userId === user.id);
             const invitation = own?.invitation ?? null;
             const invitable = own !== undefined && user.id !== me.id && !(user.active && own.hasPassword);
+            // Somebody who signs in now gets a link to set a new password, in their own mailbox.
+            const resettable = own !== undefined && user.id !== me.id && user.active && own.hasPassword;
+            const pending = invitation?.kind === 'password' ? null : invitation;
 
             return (
               <tr key={user.id} className={user.active || invitation ? undefined : 'row-muted'}>
@@ -84,8 +88,13 @@ export function People() {
                 </td>
                 <td className="cell-actions">
                   {invitable && (
-                    <Button size="sm" variant={invitation ? 'default' : 'primary'} disabled={!ready} onClick={() => setInviting(user)}>
-                      {invitation ? t('Invite again') : t('Invite')}
+                    <Button size="sm" variant={pending ? 'default' : 'primary'} disabled={!ready} onClick={() => setInviting(user)}>
+                      {pending ? t('Invite again') : t('Invite')}
+                    </Button>
+                  )}
+                  {resettable && (
+                    <Button size="sm" disabled={!ready} onClick={() => setResetting(user)}>
+                      {invitation ? t('Send password link again') : t('Send password link')}
                     </Button>
                   )}
                   {invitation && (
@@ -93,7 +102,7 @@ export function People() {
                       {t('Withdraw')}
                     </Button>
                   )}
-                  {user.id !== me.id && !invitation && (
+                  {user.id !== me.id && !pending && (
                     <Button size="sm" onClick={() => void change(user, { active: !user.active })}>
                       {user.active ? t('Deactivate') : t('Reactivate')}
                     </Button>
@@ -105,17 +114,27 @@ export function People() {
         </tbody>
       </table>
       {adding && <AddPersonDialog mailReady={ready} onClose={() => setAdding(false)} onAdded={access.reload} />}
-      {inviting && <InviteDialog user={inviting} invitation={access.data?.find((one) => one.userId === inviting.id)?.invitation ?? null} onClose={() => setInviting(null)} onSent={access.reload} />}
+      {inviting && (
+        <InviteDialog
+          user={inviting}
+          access={access.data?.find((one) => one.userId === inviting.id) ?? null}
+          onClose={() => setInviting(null)}
+          onSent={access.reload}
+        />
+      )}
+      {resetting && <PasswordLinkDialog user={resetting} onClose={() => setResetting(null)} onSent={access.reload} />}
     </SettingsCard>
   );
 }
 
 function InvitationTag({ invitation }: { invitation: Invitation }) {
   const over = new Date(invitation.expiresAt).getTime() < Date.now();
+  const reset = invitation.kind === 'password';
+  const label = reset ? (over ? t('password link expired') : t('password link sent')) : over ? t('invitation expired') : t('invited');
 
   return (
     <span className="people-invitation">
-      <Tag tone={over ? 'amber' : 'blue'}>{over ? t('invitation expired') : t('invited')}</Tag>
+      <Tag tone={over ? 'amber' : 'blue'}>{label}</Tag>
       <span className="muted">
         {invitation.email} · {timeAgo(invitation.sentAt)}
         {!over && <> · {t('until {date}', { date: formatDate(invitation.expiresAt) })}</>}
@@ -124,8 +143,11 @@ function InvitationTag({ invitation }: { invitation: Invitation }) {
   );
 }
 
-function InviteDialog({ user, invitation, onClose, onSent }: { user: User; invitation: Invitation | null; onClose: () => void; onSent: () => void }) {
-  const [email, setEmail] = useState(invitation?.email ?? (isPlaceholder(user.email) ? '' : user.email));
+function InviteDialog({ user, access, onClose, onSent }: { user: User; access: PersonAccess | null; onClose: () => void; onSent: () => void }) {
+  const invitation = access?.invitation ?? null;
+  // Somebody who signed in before is invited back at their own address only.
+  const fixed = access?.hasPassword ?? false;
+  const [email, setEmail] = useState(fixed ? user.email : (invitation?.email ?? (isPlaceholder(user.email) ? '' : user.email)));
   const [busy, run] = useBusy();
 
   function submit(event: FormEvent): void {
@@ -155,10 +177,56 @@ function InviteDialog({ user, invitation, onClose, onSent }: { user: User; invit
     >
       <form id="invite-person" className="form" onSubmit={submit}>
         <p className="muted">{t('They get a link for setting a password. It works for 7 days and once; the account starts working when they use it.')}</p>
-        <Field label={t('E-mail')} hint={isPlaceholder(user.email) ? t('Jira did not tell this person’s address. Whoever reads mail at this one gets the account.') : undefined}>
-          <input className="input" type="email" autoFocus required value={email} onChange={(event) => setEmail(event.target.value)} />
+        <Field
+          label={t('E-mail')}
+          hint={
+            fixed
+              ? t('This person has signed in before, so the invitation goes to the address of their account.')
+              : isPlaceholder(user.email)
+                ? t('Jira did not tell this person’s address. Whoever reads mail at this one gets the account.')
+                : undefined
+          }
+        >
+          <input className="input" type="email" autoFocus required readOnly={fixed} value={email} onChange={(event) => setEmail(event.target.value)} />
         </Field>
         {invitation && <p className="muted">{t('The link sent before stops working.')}</p>}
+      </form>
+    </Dialog>
+  );
+}
+
+/** Sends a link to set a new password to the person's own address, not to whoever asks for it. */
+function PasswordLinkDialog({ user, onClose, onSent }: { user: User; onClose: () => void; onSent: () => void }) {
+  const [busy, run] = useBusy();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    void run(
+      async () => {
+        await api.post(`/api/users/${user.id}/password-link`, { language: currentLanguage() });
+        onSent();
+        onClose();
+      },
+      t('Password link sent to {email}', { email: user.email }),
+    );
+  }
+
+  return (
+    <Dialog
+      title={t('New password for {name}', { name: user.name })}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="primary" type="submit" form="password-link" disabled={busy}>
+            {busy ? t('Sending…') : t('Send link')}
+          </Button>
+        </>
+      }
+    >
+      <form id="password-link" className="form" onSubmit={submit}>
+        <p>{t('A link to set a new password goes to {email}. Only whoever reads that mailbox can use it.', { email: user.email })}</p>
+        <p className="muted">{t('It works for 7 days and once. Setting the password signs them out everywhere and revokes their API tokens, so runners and the desktop app need connecting again. Until then their current password keeps working.')}</p>
       </form>
     </Dialog>
   );

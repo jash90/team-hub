@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hub_app::client::ClientIp;
 use hub_app::services::pairing::{self, Claim};
 use hub_app::{ApiResult, App, AuthUser};
 use hub_core::DesktopPairing;
@@ -34,8 +35,8 @@ struct StartRequest {
 
 /// No caller is asked for: the app has no account yet. What it gets lets it do nothing
 /// until a person has said yes.
-async fn start(State(app): State<App>, Json(request): Json<StartRequest>) -> Reply<Value> {
-    let started = app.run(move |app| app.db.write(|tx| pairing::start(tx, &request.name, &request.runner_id))).await?;
+async fn start(State(app): State<App>, client: ClientIp, Json(request): Json<StartRequest>) -> Reply<Value> {
+    let started = app.run(move |app| app.db.write(|tx| pairing::start(tx, &request.name, &request.runner_id, &client))).await?;
 
     Ok(Json(json!({ "id": started.id, "code": started.code, "secret": started.secret, "expiresAt": started.expires_at })))
 }

@@ -434,6 +434,23 @@ export const pl: Record<string, string> = {
   'They get a link for setting a password. It works for 7 days and once; the account starts working when they use it.': 'Ta osoba dostanie link do ustawienia hasła. Działa 7 dni i tylko raz; konto zacznie działać, gdy go użyje.',
   'Jira did not tell this person’s address. Whoever reads mail at this one gets the account.': 'Jira nie podała adresu tej osoby. Konto dostanie ten, kto czyta pocztę pod wpisanym adresem.',
   'The link sent before stops working.': 'Wysłany wcześniej link przestanie działać.',
+  'This person has signed in before, so the invitation goes to the address of their account.':
+    'Ta osoba logowała się już na to konto, więc zaproszenie pójdzie na adres tego konta.',
+  'Send password link': 'Wyślij link do hasła',
+  'Send password link again': 'Wyślij link do hasła ponownie',
+  'password link sent': 'link do hasła wysłany',
+  'password link expired': 'link do hasła wygasł',
+  'Password link sent to {email}': 'Wysłano link do ustawienia hasła na {email}',
+  'New password for {name}': 'Nowe hasło: {name}',
+  'Send link': 'Wyślij link',
+  'A link to set a new password goes to {email}. Only whoever reads that mailbox can use it.':
+    'Link do ustawienia nowego hasła pójdzie na {email}. Skorzystać z niego może tylko ten, kto czyta tę skrzynkę.',
+  'It works for 7 days and once. Setting the password signs them out everywhere and revokes their API tokens, so runners and the desktop app need connecting again. Until then their current password keeps working.':
+    'Działa 7 dni i tylko raz. Ustawienie hasła wyloguje tę osobę na wszystkich urządzeniach i unieważni jej tokeny API, więc runnery i aplikację desktopową trzeba będzie połączyć na nowo. Do tego czasu obecne hasło dalej działa.',
+  'Set a new password for your account. You will be signed out everywhere else, and your API tokens stop working: runners and the desktop app need connecting again.':
+    'Ustaw nowe hasło do swojego konta. Nastąpi wylogowanie na wszystkich innych urządzeniach, a Twoje tokeny API przestaną działać: runnery i aplikację desktopową trzeba będzie połączyć na nowo.',
+  'Set a new password': 'Ustaw nowe hasło',
+  'Needed to change the address. Other sessions end once it is changed.': 'Potrzebne do zmiany adresu. Po zmianie pozostałe sesje zostaną zakończone.',
   'Create account and invite': 'Utwórz konto i zaproś',
   'Leave blank to send an invitation instead.': 'Zostaw puste, aby zamiast tego wysłać zaproszenie.',
   Invitation: 'Zaproszenie',

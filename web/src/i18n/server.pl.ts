@@ -104,6 +104,12 @@ export const exact: Record<string, string> = {
   'This person can sign in already': 'Ta osoba może się już zalogować',
   'No message can reach that address; type the one this person reads': 'Pod ten adres nic nie dojdzie; wpisz ten, który ta osoba czyta',
   'This invitation does not work any more; ask for a new one': 'To zaproszenie już nie działa; poproś o nowe',
+  'This person has signed in before, so the invitation can only go to the address of their account':
+    'Ta osoba logowała się już na to konto, więc zaproszenie może pójść tylko na adres tego konta',
+  'Only somebody who can sign in gets a link to set a new password; invite the others':
+    'Link do nowego hasła dostaje tylko ktoś, kto może się zalogować; pozostałych zaproś',
+  "No message can reach this person's address; they can change their password themselves":
+    'Pod adres tej osoby nic nie dojdzie; może zmienić hasło sama',
   'The sender has to be an address, or a name with an address: TeamHub <hello@example.com>': 'Nadawcą musi być adres albo nazwa z adresem: TeamHub <hello@example.com>',
   'Sending e-mail is not set up; an administrator can do that in Settings → E-mail': 'Wysyłanie e-maili nie jest skonfigurowane; administrator może to zrobić w Ustawienia → E-mail',
   'Wrong e-mail or password': 'Nieprawidłowy e-mail lub hasło',
@@ -122,6 +128,8 @@ export const exact: Record<string, string> = {
   'Only an administrator can change roles': 'Role może zmieniać tylko administrator',
   'This is the last administrator': 'To ostatni administrator',
   'You can only change your own account': 'Możesz zmieniać tylko własne konto',
+  "Only its owner can change an account's e-mail address or password; send a link to set a password instead":
+    'Adres e-mail i hasło konta zmienia tylko jego właściciel; zamiast tego wyślij link do ustawienia hasła',
   'The password needs at least 8 characters': 'Hasło musi mieć co najmniej 8 znaków',
   'The current password is not right': 'Obecne hasło jest nieprawidłowe',
   'That does not look like an e-mail address': 'To nie wygląda na adres e-mail',

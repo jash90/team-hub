@@ -370,4 +370,11 @@ CREATE TABLE invitation (
 ALTER TABLE project ADD COLUMN kanban_backlog INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE issue ADD COLUMN on_board INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- A link can also set a new password for an account somebody already uses (`password`),
+-- which an administrator sends instead of typing a password for them.
+ALTER TABLE invitation ADD COLUMN kind TEXT NOT NULL DEFAULT 'invite';
+-- Where a desktop app asked from, so one address cannot fill every place in the queue.
+ALTER TABLE desktop_pairing ADD COLUMN client_ip TEXT;
+"#,
 ];

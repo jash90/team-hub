@@ -1,10 +1,18 @@
+use hub_app::services::invitations;
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 
 fn main() {
     tracing_subscriber::fmt().with_target(false).init();
 
-    if let Err(error) = start() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        None => start(),
+        Some("reset-password") => reset_password(args.get(1).map(String::as_str)),
+        Some(other) => Err(format!("no command `{other}`; run it without one, or `team-hub reset-password <e-mail>`").into()),
+    };
+
+    if let Err(error) = result {
         eprintln!("team-hub: {error}");
         std::process::exit(1);
     }
@@ -30,12 +38,27 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         let listener = tokio::net::TcpListener::bind((config.bind.as_str(), config.port)).await?;
         tracing::info!("team-hub listening on http://{}", listener.local_addr()?);
 
-        axum::serve(listener, build_router(app))
+        // The other end of each connection, for limits that count per caller (`ClientIp`).
+        axum::serve(listener, build_router(app).into_make_service_with_connect_info::<std::net::SocketAddr>())
             .with_graceful_shutdown(stop_signal())
             .await?;
 
         Ok::<(), Box<dyn std::error::Error>>(())
     })
+}
+
+/// Prints a link that sets a new password for the account with this address, for whoever runs
+/// the server: the way back in when the instance cannot send mail, or nobody can sign in.
+/// Administrators in the app only ever send such a link to the person's own mailbox.
+fn reset_password(email: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let email = email.filter(|email| !email.trim().is_empty()).ok_or("usage: team-hub reset-password <e-mail>")?;
+    let app = App::new(Config::from_env()?, modules())?;
+    let link = invitations::password_link_for_operator(&app, email)?;
+
+    println!("{link}");
+    eprintln!("Works for 7 days, once. Setting the password signs the person out everywhere and revokes their API tokens.");
+
+    Ok(())
 }
 
 /// How long requests in flight get to finish once the process is asked to stop. The live
