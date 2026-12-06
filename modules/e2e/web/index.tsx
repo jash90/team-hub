@@ -28,6 +28,7 @@ import { FlowParts } from './flow.tsx';
 import { flowsOf, type Flow } from './flows.ts';
 import { groupByModule, splitTitle } from './grouping.ts';
 import { ModuleSection } from './groups.tsx';
+import { BranchInput } from './branch-input.tsx';
 import { polish } from './pl.ts';
 import { RunView } from './run.tsx';
 import { TestSettings } from './settings.tsx';
@@ -505,6 +506,13 @@ const e2eModule: WebModule = {
   projectSettings: [{ id: 'e2e', label: () => t('Tests'), render: (project) => <ProjectSettings project={project} /> }],
   runnerWork: () => t('Test suites (e2e)'),
   polish,
+  // The branch a scheduled test run checks out, picked like the one in the test settings.
+  taskFields: {
+    'e2e.job.ref': ({ projectKey, value, onChange }) => (
+      // Empty runs what the test settings say, not the repository's default branch.
+      <BranchInput projectKey={projectKey} value={value} onChange={onChange} placeholder={t('From the test settings')} />
+    ),
+  },
 };
 
 export default e2eModule;

@@ -14,6 +14,7 @@ import { QueryHints, withClause } from '../../components/query-hints.tsx';
 import { Button, Dialog, Field, Picker, useBusy } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
+import { useModules, type TaskFieldInput } from '../../modules.ts';
 import { useRemote } from '../../session.tsx';
 
 type Values = Record<string, unknown>;
@@ -88,10 +89,18 @@ function QueryInput({ value, onChange, required }: { value: string; onChange: (v
 }
 
 /** One field of a kind's form. What the labels say comes from the module, in English. */
-function ConfigField({ projectKey, field, value, onChange }: { projectKey: string; field: TaskField; value: unknown; onChange: (value: unknown) => void }) {
+function ConfigField({ projectKey, field, input: Input, value, onChange }: { projectKey: string; field: TaskField; input?: TaskFieldInput; value: unknown; onChange: (value: unknown) => void }) {
   const label = translateServer(field.label);
   const hint = field.hint ? translateServer(field.hint) : undefined;
   const text = typeof value === 'string' ? value : '';
+
+  if (Input) {
+    return (
+      <Field label={label} hint={hint}>
+        <Input projectKey={projectKey} value={text} onChange={onChange} />
+      </Field>
+    );
+  }
 
   if (field.type === 'boolean') {
     return (
@@ -151,6 +160,11 @@ export function TaskDialog({ project, kinds, settings, task, onClose, onSaved }:
   const [slot, setSlot] = useState<TaskSlot>(task?.slot ?? 'morning');
   const [values, setValues] = useState<Values>(() => (kind ? initialValues(kind, task) : {}));
   const [busy, run] = useBusy();
+  // Only the module a task kind comes from draws its fields.
+  const owner = useModules(project.key).find((module) => module.id === kind?.module);
+  const inputs: Record<string, TaskFieldInput | undefined> = Object.fromEntries(
+    (kind?.fields ?? []).map((field) => [field.name, owner?.taskFields?.[`${kind?.id}.${field.name}`]]),
+  );
 
   function choose(chosen: TaskKind): void {
     setKind(chosen);
@@ -240,7 +254,7 @@ export function TaskDialog({ project, kinds, settings, task, onClose, onSaved }:
           </Field>
         </div>
         {kind.fields.map((field) => (
-          <ConfigField key={field.name} projectKey={project.key} field={field} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} />
+          <ConfigField key={field.name} projectKey={project.key} field={field} input={inputs[field.name]} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} />
         ))}
       </form>
     </Dialog>

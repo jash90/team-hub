@@ -12,6 +12,9 @@ import { useSession } from './session.tsx';
 
 export type NavEntry = { id: string; label: () => string; icon: IconName; path: string };
 
+/** A field of a scheduled task's form that the module draws itself; the value is text. */
+export type TaskFieldInput = (props: { projectKey: string; value: string; onChange: (value: string) => void }) => ReactNode;
+
 /**
  * The web half of a module. Everything is optional: a module shows up only in the places
  * it has something for.
@@ -43,6 +46,8 @@ export type WebModule = {
   runnerWork?: (work: RunnerWork) => string;
   /** Polish for the module's phrases. */
   polish?: Record<string, string>;
+  /** Inputs for fields of its own scheduled tasks, by `<task kind>.<field name>`; others get the plain ones. */
+  taskFields?: Record<string, TaskFieldInput>;
 };
 
 type Screens = () => Promise<{ default: WebModule }>;

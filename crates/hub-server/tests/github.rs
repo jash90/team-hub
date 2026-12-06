@@ -955,7 +955,21 @@ async fn busy_github(pages: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> S
                 }
             }),
         )
-        .route("/repos/acme/web/branches", get(|| async { Json(json!([])) }))
+        .route(
+            "/repos/acme/web/branches",
+            // 230 branches, the one of WEB-1 on the last page.
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                let page: usize = query.get("page").and_then(|page| page.parse().ok()).unwrap_or(1);
+                let names: Vec<String> = (1..=229).map(|n| format!("chore/{n:03}")).chain(["feature/WEB-1-cards".to_string()]).collect();
+
+                Json(json!(names
+                    .iter()
+                    .skip((page - 1) * 100)
+                    .take(100)
+                    .map(|name| json!({ "name": name, "commit": { "sha": format!("b-{name}") } }))
+                    .collect::<Vec<_>>()))
+            }),
+        )
         .route("/repos/acme/web/commits", get(|| async { Json(json!([])) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -980,6 +994,8 @@ async fn the_first_sync_reads_every_pull_request_and_later_ones_only_the_new() {
     let report = hub.client.post(&format!("/api/m/github/repos/{repo}/sync"), json!({})).await;
 
     assert_eq!(report["pulls"], 350);
+    assert_eq!(report["branches"], 230, "every page of branches");
+    assert_eq!(hub.client.get("/api/issues/WEB-1").await["panels"]["github"]["branches"][0]["name"], "feature/WEB-1-cards", "one past the first hundred is linked");
     assert_eq!(pages.swap(0, Ordering::SeqCst), 4, "every page, the last one short");
     assert_eq!(
         hub.client.get("/api/issues/WEB-1").await["ext"]["github"]["prs"][0]["state"],

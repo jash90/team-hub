@@ -179,6 +179,7 @@ export const polish: Record<string, string> = {
   'Open the results': 'Otwórz wyniki',
   'The job waits for a runner to take it.': 'Uruchomienie czeka, aż podejmie je runner.',
   Repository: 'Repozytorium',
+  'From the test settings': 'Z ustawień testów',
   Recording: 'Nagrywanie',
   'video: {video}': 'wideo: {video}',
   'trace: {trace}': 'ślad: {trace}',
