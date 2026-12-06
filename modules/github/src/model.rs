@@ -10,6 +10,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::drift::IN_REVIEW;
+
 /// What moves an issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -552,7 +554,8 @@ pub fn partial_notes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
 /// would only trade the alarm for "code exists, not started"); not started with code → done when
 /// everything that delivers it is merged and nothing is left open, in progress otherwise. A merged
 /// partial pull request does not count as delivering, while an open one still keeps the issue from
-/// Done. Other kinds of drift are about the code, not the status.
+/// Done; waiting for review with no pull request → back to in progress, to a status not for review.
+/// Other kinds of drift are about the code, not the status.
 pub fn status_fixes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<HashMap<Id, GithubStatusFix>> {
     let drift = stored_drift(connection, issue_ids)?;
     let ids: Vec<Id> = drift.keys().copied().collect();
@@ -584,14 +587,18 @@ pub fn status_fixes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Hash
             } else {
                 "in_progress"
             }
+        } else if kinds.contains(&DriftKind::ReviewWithoutPr) {
+            "in_progress"
         } else {
             continue;
         };
-        // In progress means being worked on, not waiting for review after a merge.
+        // In progress means being worked on: not waiting for review, before or after a merge.
         let target = query_one(
             connection,
-            "SELECT id, name FROM status WHERE project_id = ?1 AND category = ?2 AND id != ?3
-             ORDER BY review_after_merge, position, id LIMIT 1",
+            &format!(
+                "SELECT s.id, s.name FROM status s WHERE s.project_id = ?1 AND s.category = ?2 AND s.id != ?3
+                 ORDER BY s.review_after_merge, {IN_REVIEW}, s.position, s.id LIMIT 1"
+            ),
             (project_id, category, status_id),
             |row| Ok(GithubStatusFix { status_id: row.get(0)?, name: row.get(1)? }),
         )?;

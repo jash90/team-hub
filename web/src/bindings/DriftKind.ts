@@ -3,4 +3,4 @@
 /**
  * A way an issue's status and its code disagree.
  */
-export type DriftKind = "done_with_open_pr" | "merged_not_done" | "no_code_yet" | "todo_with_code" | "checks_failing" | "changes_requested" | "stale_pr" | "closed_unmerged" | "partially_delivered";
+export type DriftKind = "done_with_open_pr" | "merged_not_done" | "no_code_yet" | "todo_with_code" | "checks_failing" | "changes_requested" | "stale_pr" | "closed_unmerged" | "partially_delivered" | "review_without_pr";
