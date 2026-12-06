@@ -74,6 +74,11 @@ fn a_continued_branch_keeps_the_base_it_left_not_the_one_named_now() {
     run(&repo.clone, &["commit", "-qm", "Develop work"]);
     run(&repo.clone, &["push", "-q", "origin", "develop"]);
     run(&repo.clone, &["push", "-q", "origin", "HEAD:refs/heads/feature/WEB-2-from-develop"]);
+    // develop moves on after the branch left it; main stays behind the branch's fork point.
+    write(&repo.clone, "LATER.md", "later\n");
+    run(&repo.clone, &["add", "--all"]);
+    run(&repo.clone, &["commit", "-qm", "Later develop work"]);
+    run(&repo.clone, &["push", "-q", "origin", "develop"]);
     run(&repo.clone, &["checkout", "-q", "main"]);
     run(&repo.clone, &["fetch", "-q", "origin"]);
 
@@ -85,7 +90,7 @@ fn a_continued_branch_keeps_the_base_it_left_not_the_one_named_now() {
     assert_eq!((main_born.base.as_str(), main_born.base_commit.clone()), ("origin/main", run(&repo.clone, &["rev-parse", "origin/main"])));
     assert_eq!(
         (develop_born.base.as_str(), develop_born.base_commit.clone()),
-        ("origin/develop", run(&repo.clone, &["rev-parse", "origin/develop"]))
+        ("origin/develop", run(&repo.clone, &["rev-parse", "origin/develop~1"]))
     );
 }
 

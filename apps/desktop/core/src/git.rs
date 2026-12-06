@@ -210,7 +210,7 @@ pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> CoreResult<Wor
 
 /// [`create_worktree`], with a new branch started from `wanted_base` (a branch name, e.g.
 /// `develop`) as the remote has it, when the clone has fetched it; otherwise from [`base_ref`].
-/// A continued branch keeps the one of those two nearer it, which is where it came from.
+/// A continued branch keeps the one of those two it left later, which is where it came from.
 pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base: Option<&str>) -> CoreResult<Worktree> {
     if !is_branch_name(branch) {
         return Err(CoreError::git("worktree", format!("\"{branch}\" is not a usable branch name")));
@@ -259,12 +259,13 @@ pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base:
     Ok(Worktree { path: path.to_path_buf(), branch: branch.to_string(), base, base_commit, continued })
 }
 
-/// Of two bases, the one nearer `tip`: the one with fewer commits the branch does not have.
-/// `first` when they are as near.
+/// Of two bases, the one `tip` left later: the one with fewer commits only the branch has, then
+/// the one with fewer commits the branch does not have. `first` when they are as near.
 fn nearest_base(repo: &Path, tip: &str, first: String, second: String) -> String {
-    let missing = |base: &str| git(repo, &["rev-list", "--count", &format!("{tip}..{base}")]).ok().and_then(|count| count.parse::<u64>().ok());
+    let count = |range: String| git(repo, &["rev-list", "--count", &range]).ok().and_then(|count| count.parse::<u64>().ok());
+    let distance = |base: &str| Some((count(format!("{base}..{tip}"))?, count(format!("{tip}..{base}"))?));
 
-    match (missing(&first), missing(&second)) {
+    match (distance(&first), distance(&second)) {
         (Some(one), Some(two)) if two < one => second,
         (None, Some(_)) => second,
         _ => first,
