@@ -192,7 +192,7 @@ async fn project_code(State(app): State<App>, user: AuthUser, Path(key): Path<St
 
 /// One pull request with its description, and its commits and check runs read from GitHub.
 /// Whoever sees the project of its repository sees it. When GitHub cannot be asked (no token,
-/// unreachable), the stored part comes back with `liveError` saying why.
+/// unreachable), the stored part comes back with `commitsError` and `checksError` saying why.
 async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<GithubPrDetail> {
     let (mut detail, repo, head_sha) = app
         .run(move |app| {
