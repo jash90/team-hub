@@ -99,8 +99,8 @@ export const polish: Record<string, string> = {
   'Done, but a test that verifies it fails': 'Ukończone, ale test, który je sprawdza, nie przechodzi',
 
   // ---- the page of a run ----
-  'Start a job with “Run tests”, add the team-hub reporter to your e2e config, or post the report from CI.':
-    'Uruchom testy przyciskiem „Uruchom testy”, dodaj reporter team-hub do konfiguracji e2e albo wyślij raport z CI.',
+  'Start a job with “Run tests”, add the TeamHub reporter to your e2e config, or post the report from CI.':
+    'Uruchom testy przyciskiem „Uruchom testy”, dodaj reporter TeamHub do konfiguracji e2e albo wyślij raport z CI.',
   'Its results, recordings and screenshots are removed. Tests fall back to what the run before said.':
     'Jego wyniki, nagrania i zrzuty ekranu zostaną usunięte. Testy wrócą do wyniku z poprzedniego przebiegu.',
   'Failed tests': 'Niezaliczone',

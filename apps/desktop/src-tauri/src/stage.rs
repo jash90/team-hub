@@ -105,7 +105,7 @@ fn introduction(server: &Url, runner: &str, version: &str) -> String {
 /// it is on its way to.
 async fn web(app: &AppHandle, shell: &Shell, stage: &Stage) -> Result<(Webview, bool), String> {
     let status = commands::invoke(&shell.desktop, "status", Value::Null).await?;
-    let server = status["serverUrl"].as_str().and_then(|address| Url::parse(address).ok()).ok_or("The app is not connected to a team-hub server.")?;
+    let server = status["serverUrl"].as_str().and_then(|address| Url::parse(address).ok()).ok_or("The app is not connected to a TeamHub server.")?;
     let runner = status["runner"]["id"].as_str().unwrap_or_default().to_string();
     let mut current = stage.server.lock().await;
 
@@ -210,7 +210,7 @@ pub async fn web_open(app: AppHandle, webview: Webview, shell: State<'_, Shell>,
     }
 
     let (view, fresh) = web(&app, &shell, &stage).await?;
-    let server = stage.server.lock().await.clone().ok_or("The app is not connected to a team-hub server.")?;
+    let server = stage.server.lock().await.clone().ok_or("The app is not connected to a TeamHub server.")?;
     let target = server.join(&path).map_err(|error| error.to_string())?;
 
     if !same_origin(&target, &server) {

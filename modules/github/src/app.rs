@@ -181,7 +181,7 @@ pub fn forget_installation_token(app: &App, installation: i64) {
 pub fn fetch_installation(app: &App, installation: i64) -> ApiResult<InstallationInfo> {
     let value = as_app(app)?.get(&format!("/app/installations/{installation}"))?;
 
-    InstallationInfo::from_value(&value).ok_or_else(|| ApiError::upstream("GitHub described the installation in a way team-hub does not understand"))
+    InstallationInfo::from_value(&value).ok_or_else(|| ApiError::upstream("GitHub described the installation in a way TeamHub does not understand"))
 }
 
 /// Every repository the installation reaches, page by page.
@@ -427,7 +427,7 @@ pub fn manifest(base_url: &str) -> Value {
     let host: String = host.chars().take(23).collect();
 
     json!({
-        "name": format!("team-hub ({host})"),
+        "name": format!("TeamHub ({host})"),
         "url": base,
         "public": true,
         "hook_attributes": { "url": format!("{base}/hooks/github/app/events"), "active": true },

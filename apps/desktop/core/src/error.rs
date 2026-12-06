@@ -3,7 +3,7 @@
 
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
-    #[error("Not connected to a team-hub server. Add the server address and an API token first.")]
+    #[error("Not connected to a TeamHub server. Add the server address and an API token first.")]
     NotConnected,
     #[error("The server cannot be reached: {0}")]
     Offline(String),

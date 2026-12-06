@@ -24,12 +24,12 @@
   "bundle": {
     "active": true,
     "targets": ["app", "dmg", "nsis", "deb", "rpm", "appimage"],
-    "publisher": "team-hub",
-    "copyright": "© 2026 jash90 and the team-hub contributors",
+    "publisher": "TeamHub",
+    "copyright": "© 2026 jash90 and the TeamHub contributors",
     "license": "MIT",
     "category": "DeveloperTool",
-    "shortDescription": "Agent threads for the issues assigned to you in team-hub",
-    "longDescription": "A developer's cockpit on top of a team-hub server. The issues assigned to you become agent threads: an AI agent works on an issue in a local clone of the repository, in a git working tree and branch of its own, and whatever should leave your computer (a comment, a status change, a push, a pull request) waits for your click. The same app is a runner for work delegated to an agent on the web. It needs a team-hub server, git, Node.js 22.18 or newer with npm, and Claude Code signed in or an Anthropic API key. The agent runtime (the Claude Agent SDK) is not part of this package: the app downloads it with npm when it first starts.",
+    "shortDescription": "Agent threads for the issues assigned to you in TeamHub",
+    "longDescription": "A developer's cockpit on top of a TeamHub server. The issues assigned to you become agent threads: an AI agent works on an issue in a local clone of the repository, in a git working tree and branch of its own, and whatever should leave your computer (a comment, a status change, a push, a pull request) waits for your click. The same app is a runner for work delegated to an agent on the web. It needs a team-hub server, git, Node.js 22.18 or newer with npm, and Claude Code signed in or an Anthropic API key. The agent runtime (the Claude Agent SDK) is not part of this package: the app downloads it with npm when it first starts.",
     "homepage": "https://github.com/jash90/team-hub",
     "icon": [
       "icons/32x32.png",

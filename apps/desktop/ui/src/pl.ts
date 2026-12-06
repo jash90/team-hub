@@ -20,15 +20,15 @@ export const polish: Record<string, string> = {
   All: 'Wszystko',
 
   // connecting
-  'Connect to your team-hub': 'Połącz ze swoim team-hubem',
+  'Connect to your TeamHub': 'Połącz ze swoim TeamHubem',
   'Sign in with the account you use in the browser. The password goes to your server and is kept nowhere; the app gets a token of its own, in the keychain of this computer.':
     'Zaloguj się kontem, którego używasz w przeglądarce. Hasło trafia na Twój serwer i nie jest nigdzie zapisywane; aplikacja dostaje własny token, w pęku kluczy tego komputera.',
   'Other ways to connect': 'Inne sposoby połączenia',
   'Sign in at the tracker instead: the app shows a code, you sign in on the server’s own page and confirm it there, and the app never sees your password.':
     'Zaloguj się w trackerze: aplikacja pokazuje kod, logujesz się na stronie samego serwera i tam go potwierdzasz, a aplikacja nie widzi Twojego hasła.',
   'Sign in at the tracker': 'Zaloguj się w trackerze',
-  'Or paste an API token, for a computer where nobody can sign in. Create one in team-hub under Settings → API tokens; it is kept in the keychain of this computer and nowhere else.':
-    'Albo wklej token API, dla komputera, na którym nikt się nie zaloguje. Utwórz go w team-hubie w Ustawienia → Tokeny API; jest trzymany w pęku kluczy tego komputera i nigdzie indziej.',
+  'Or paste an API token, for a computer where nobody can sign in. Create one in TeamHub under Settings → API tokens; it is kept in the keychain of this computer and nowhere else.':
+    'Albo wklej token API, dla komputera, na którym nikt się nie zaloguje. Utwórz go w TeamHubie w Ustawienia → Tokeny API; jest trzymany w pęku kluczy tego komputera i nigdzie indziej.',
   'Sign in and confirm': 'Zaloguj się i potwierdź',
   'Sign in to {server} on the right, then confirm that the page shows this code.': 'Zaloguj się na {server} po prawej, a potem potwierdź, że strona pokazuje ten kod.',
   'Sign in to {server} in the tab that opened, then confirm that the page shows this code.': 'Zaloguj się na {server} w karcie, która się otworzyła, a potem potwierdź, że strona pokazuje ten kod.',
@@ -235,9 +235,9 @@ export const polish: Record<string, string> = {
   Forward: 'Dalej',
   'Hide threads': 'Ukryj wątki',
   'Show threads': 'Pokaż wątki',
-  'Open team-hub in a tab': 'Otwórz team-hub w karcie',
-  'Inside the app this place shows the web interface of your team-hub: board, backlog, issues, the knowledge base. A browser cannot show one site inside another, so open it in a tab.':
-    'W aplikacji to miejsce pokazuje interfejs webowy Twojego team-huba: tablicę, backlog, zadania, bazę wiedzy. Przeglądarka nie pokaże jednej strony wewnątrz drugiej, więc otwórz go w karcie.',
+  'Open TeamHub in a tab': 'Otwórz TeamHub w karcie',
+  'Inside the app this place shows the web interface of your TeamHub: board, backlog, issues, the knowledge base. A browser cannot show one site inside another, so open it in a tab.':
+    'W aplikacji to miejsce pokazuje interfejs webowy Twojego TeamHuba: tablicę, backlog, zadania, bazę wiedzy. Przeglądarka nie pokaże jednej strony wewnątrz drugiej, więc otwórz go w karcie.',
   'The server cannot be reached': 'Serwer jest nieosiągalny',
   'Try again': 'Spróbuj ponownie',
   'The server cannot be reached, so its pages cannot be shown. Threads keep working on this computer.':

@@ -16,7 +16,7 @@ function AuthFrame({ title, lead, children }: { title: string; lead: string; chi
             <rect width="32" height="32" rx="8" fill="var(--accent)" />
             <path d="M9 16.5l4.5 4.5L23 11" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <strong>team-hub</strong>
+          <strong>TeamHub</strong>
         </div>
         <h1>{title}</h1>
         <p className="muted">{lead}</p>
@@ -43,7 +43,7 @@ export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<voi
   }
 
   return (
-    <AuthFrame title={t('Set up team-hub')} lead={t('Create the first account. It becomes the administrator of this instance.')}>
+    <AuthFrame title={t('Set up TeamHub')} lead={t('Create the first account. It becomes the administrator of this instance.')}>
       <form className="form" onSubmit={submit}>
         <Field label={t('Your name')}>
           <input className="input" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoComplete="name" />
