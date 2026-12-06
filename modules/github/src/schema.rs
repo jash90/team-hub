@@ -138,4 +138,9 @@ CREATE TABLE gh_oauth_state (
 -- NULL: a manual repository webhook; otherwise the installation the delivery came from.
 ALTER TABLE gh_delivery ADD COLUMN installation_id INTEGER;
 "#,
+    r#"
+-- Whether a sync has read the repository's pull requests to the end once. Until then a sync
+-- reads every page; a repository connected before this was read 300 pull requests deep.
+ALTER TABLE gh_repo ADD COLUMN pulls_backfilled INTEGER NOT NULL DEFAULT 0;
+"#,
 ];

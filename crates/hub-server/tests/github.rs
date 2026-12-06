@@ -482,3 +482,75 @@ async fn a_pull_request_can_be_opened_for_an_issue_with_the_instances_token() {
     hub.client.put(&format!("/api/projects/WEB/members/{viewer_id}"), json!({ "role": "viewer" })).await;
     assert_eq!(viewer.refused(Method::POST, &path, Some(json!({ "repoId": repo, "head": "feature/other" }))).await, StatusCode::FORBIDDEN);
 }
+
+/// A repository with 350 pull requests, newest update first, 100 to a page: the oldest, merged
+/// two months ago, is on the fourth page. Counts the pages asked for.
+async fn busy_github(pages: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> String {
+    use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
+
+    use axum::extract::Query;
+
+    let pulls: Vec<Value> = (1..=350)
+        .rev()
+        .map(|number: i64| {
+            let updated = days_ago(if number == 1 { 60 } else { (350 - number) / 24 });
+            let title = if number == 1 { "WEB-1 Card payments".to_string() } else { format!("Chore {number}") };
+
+            json!({ "number": number, "title": title, "state": "closed", "merged_at": updated, "user": { "login": "octocat" },
+                    "head": { "ref": format!("chore-{number}"), "sha": format!("s{number}") }, "base": { "ref": "trunk" },
+                    "html_url": format!("https://github.com/acme/web/pull/{number}"), "updated_at": updated })
+        })
+        .collect();
+    let router = Router::new()
+        .route("/repos/acme/web", get(|| async { Json(json!({ "default_branch": "trunk" })) }))
+        .route(
+            "/repos/acme/web/pulls",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let pulls = pulls.clone();
+                let pages = pages.clone();
+
+                async move {
+                    pages.fetch_add(1, Ordering::SeqCst);
+                    let page: usize = query.get("page").and_then(|page| page.parse().ok()).unwrap_or(1);
+
+                    Json(json!(pulls.iter().skip((page - 1) * 100).take(100).collect::<Vec<_>>()))
+                }
+            }),
+        )
+        .route("/repos/acme/web/branches", get(|| async { Json(json!([])) }))
+        .route("/repos/acme/web/commits", get(|| async { Json(json!([])) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    format!("http://{address}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_sync_reads_every_pull_request_and_later_ones_only_the_new() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let mut hub = Hub::new().await;
+    hub.issue("Card payments").await;
+    let pages = Arc::new(AtomicUsize::new(0));
+    let api = busy_github(pages.clone()).await;
+    let repo = hub.client.get("/api/m/github/projects/WEB").await["repos"][0]["id"].as_i64().unwrap();
+    hub.client.put("/api/m/github/settings", json!({ "apiUrl": api, "token": "ghp_test_token" })).await;
+
+    let report = hub.client.post(&format!("/api/m/github/repos/{repo}/sync"), json!({})).await;
+
+    assert_eq!(report["pulls"], 350);
+    assert_eq!(pages.swap(0, Ordering::SeqCst), 4, "every page, the last one short");
+    assert_eq!(
+        hub.client.get("/api/issues/WEB-1").await["ext"]["github"]["prs"][0]["state"],
+        "merged",
+        "a merged pull request two months old is linked"
+    );
+
+    hub.client.post(&format!("/api/m/github/repos/{repo}/sync"), json!({})).await;
+
+    assert_eq!(pages.load(Ordering::SeqCst), 1, "the first page already reaches back past the previous sync");
+}

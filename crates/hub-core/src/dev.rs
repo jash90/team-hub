@@ -193,6 +193,16 @@ mod tests {
     }
 
     #[test]
+    fn an_old_merged_pull_request_is_code_however_old() {
+        let mut old = pr(PrState::Merged);
+        old.updated_at = "2026-08-01T00:00:00Z".into();
+
+        let kinds = drift(StatusCategory::InProgress, "2026-09-01T00:00:00Z", DevSummary { prs: vec![old], ..Default::default() });
+
+        assert!(!kinds.contains(&DriftKind::NoCodeYet), "{kinds:?}");
+    }
+
+    #[test]
     fn open_pull_request_trouble() {
         let mut failing = pr(PrState::Open);
         failing.checks = Some(CheckState::Failing);

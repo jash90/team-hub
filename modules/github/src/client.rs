@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::now_iso;
 use hub_app::secrets::{get_secret, secret_hint};
@@ -28,7 +28,13 @@ pub fn can_call(connection: &rusqlite::Connection, full_name: &str) -> ApiResult
 pub const WEBHOOK_SECRET: &str = "github.webhook_secret";
 
 const ATTEMPTS: u32 = 3;
-const PULL_PAGES: usize = 3;
+/// Pages of 100 pull requests read in one sync at most: 10 000, enough for a repository's
+/// whole history once, and a stop for a runaway one.
+const MAX_PULL_PAGES: usize = 100;
+/// A sync after the first reads pull requests back to this long before the previous one, for
+/// clocks that disagree and updates that land while a sync runs.
+const PULL_OVERLAP_HOURS: i64 = 24;
+/// How far back the first sync reads commits. Pull requests have no such window.
 const BACKFILL_DAYS: i64 = 30;
 
 pub struct GithubClient {
@@ -234,12 +240,18 @@ impl GithubClient {
         let full_name = &repo.full_name;
         let details = self.get(&format!("/repos/{full_name}"))?;
         let default_branch = details["default_branch"].as_str().unwrap_or("main").to_string();
+        let backfilled = app.read(|connection| {
+            Ok(connection.query_row("SELECT pulls_backfilled FROM gh_repo WHERE id = ?1", [repo.id], |row| row.get::<_, bool>(0))?)
+        })?;
+        let stop_before = pulls_stop(backfilled, repo.last_synced_at.as_deref());
         let mut pulls: Vec<Value> = Vec::new();
 
-        for page in 1..=PULL_PAGES {
+        // Newest update first: a sync reads until the pull requests are older than what the
+        // previous one saw, or, until the repository's history has been read once, to the end.
+        for page in 1..=MAX_PULL_PAGES {
             let batch = self.get(&format!("/repos/{full_name}/pulls?state=all&sort=updated&direction=desc&per_page=100&page={page}"))?;
             let batch = batch.as_array().cloned().unwrap_or_default();
-            let last = batch.len() < 100;
+            let last = batch.len() < 100 || stop_before.is_some_and(|stop| page_reaches(&batch, stop));
             pulls.extend(batch);
 
             if last {
@@ -321,7 +333,7 @@ impl GithubClient {
             report.linked_issues = touched.len() as i64;
 
             tx.execute(
-                "UPDATE gh_repo SET default_branch = ?1, last_synced_at = ?2, sync_error = NULL WHERE id = ?3",
+                "UPDATE gh_repo SET default_branch = ?1, last_synced_at = ?2, sync_error = NULL, pulls_backfilled = 1 WHERE id = ?3",
                 (&default_branch, &tx.now, repo.id),
             )?;
             recompute_all(tx)?;
@@ -330,6 +342,24 @@ impl GithubClient {
             Ok(report)
         })
     }
+}
+
+/// Where a sync may stop reading pull requests: nowhere until the repository's history has been
+/// read once, then a while before the previous sync.
+fn pulls_stop(backfilled: bool, last_synced_at: Option<&str>) -> Option<DateTime<Utc>> {
+    let previous = DateTime::parse_from_rfc3339(last_synced_at.filter(|_| backfilled)?).ok()?;
+
+    Some(previous.with_timezone(&Utc) - ChronoDuration::hours(PULL_OVERLAP_HOURS))
+}
+
+/// Whether a page of pull requests, newest update first, reaches back past `stop`: the ones on
+/// the next page are older still, and the previous sync saw them.
+fn page_reaches(batch: &[Value], stop: DateTime<Utc>) -> bool {
+    batch
+        .last()
+        .and_then(|pull| pull["updated_at"].as_str())
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at.with_timezone(&Utc) < stop)
 }
 
 /// Syncs one repository and records a failure on it instead of losing it.
@@ -341,4 +371,31 @@ pub fn sync_and_record(app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncRepo
     }
 
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_history_is_read_to_the_end_until_it_has_been_once() {
+        assert_eq!(pulls_stop(false, None), None);
+        assert_eq!(pulls_stop(false, Some("2026-11-12T10:00:00Z")), None, "connected before the backfill existed");
+        assert_eq!(pulls_stop(true, Some("2026-11-12T10:00:00Z")), Some(at("2026-11-11T10:00:00Z")), "a day of overlap");
+        assert_eq!(pulls_stop(true, Some("not a time")), None);
+    }
+
+    #[test]
+    fn a_page_reaches_back_when_its_oldest_is_older_than_the_stop() {
+        let page = |last: &str| vec![json!({ "updated_at": "2026-11-12T09:00:00Z" }), json!({ "updated_at": last })];
+        let stop = at("2026-11-11T10:00:00Z");
+
+        assert!(page_reaches(&page("2026-11-11T09:59:59Z"), stop));
+        assert!(!page_reaches(&page("2026-11-11T10:00:00Z"), stop));
+        assert!(!page_reaches(&[], stop));
+    }
 }
