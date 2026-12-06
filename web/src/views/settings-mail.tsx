@@ -29,7 +29,7 @@ function MailForm({ settings, reload }: { settings: MailSettings; reload: () => 
   }
 
   return (
-    <SettingsCard title={t('E-mail')} lead={t('Invitations are sent through Resend. The sender’s domain has to be verified there; without one, Resend only writes to the owner of its account.')}>
+    <SettingsCard title={t('E-mail')} lead={t('Invitations and notification mail are sent through Resend. The sender’s domain has to be verified there; without one, Resend only writes to the owner of its account.')}>
       <form
         className="form"
         onSubmit={(event) => {
