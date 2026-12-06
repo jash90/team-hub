@@ -18,7 +18,7 @@ type Props = {
 /**
  * Which of the repositories connected to the project, or none. A value typed before, no longer
  * connected, stays a choice so opening the form does not lose it. A project with no repository
- * connected gets a plain `owner/name` field instead.
+ * connected, or whose list cannot be read, gets a plain `owner/name` field instead.
  */
 export function ProjectRepositoryPicker({ projectKey, value, onChange, emptyLabel, disabled }: Props) {
   const repositories = useRemote(
@@ -28,7 +28,8 @@ export function ProjectRepositoryPicker({ projectKey, value, onChange, emptyLabe
   );
   const connected = repositories.data ?? [];
 
-  if (repositories.data && connected.length === 0) {
+  // Nothing connected, or the list could not be read: the field still takes a typed name.
+  if ((repositories.data && connected.length === 0) || (repositories.error && !repositories.data)) {
     return <RepositoryInput projectKey={projectKey} value={value} onChange={onChange} disabled={disabled} />;
   }
 

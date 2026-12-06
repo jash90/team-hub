@@ -38,6 +38,7 @@ export const pl: Record<string, string> = {
   Repositories: 'Repozytoria',
   Repository: 'Repozytorium',
   'Pick a repository': 'Wybierz repozytorium',
+  'Not set': 'Nie ustawiono',
   '{name} (not connected to the project)': '{name} (niepodłączone do projektu)',
   '{shown} of {count} repositories shown. Type to find the others.': 'Widać {shown} z {count} repozytoriów. Wpisz nazwę, aby znaleźć pozostałe.',
   Cancel: 'Anuluj',

@@ -118,7 +118,7 @@ function ConfigField({ projectKey, field, value, onChange }: { projectKey: strin
   if (field.type === 'repository') {
     return (
       <Field label={label} hint={hint}>
-        <ProjectRepositoryPicker projectKey={projectKey} value={text} onChange={onChange} emptyLabel={field.required ? t('Pick a repository') : t('None')} />
+        <ProjectRepositoryPicker projectKey={projectKey} value={text} onChange={onChange} emptyLabel={field.required ? t('Pick a repository') : t('Not set')} />
       </Field>
     );
   }
