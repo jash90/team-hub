@@ -1951,6 +1951,47 @@ td > .picker-field {
   cursor: grab;
 }
 
+.backlog-check {
+  flex: none;
+  margin: 0 0 0 14px;
+  cursor: pointer;
+}
+
+.backlog-head .backlog-check {
+  margin: 0;
+}
+
+.backlog-row .backlog-check + .issue-line {
+  padding-left: 10px;
+}
+
+.backlog-row-selected {
+  background: var(--accent-soft);
+}
+
+/* Room under the last row for the selection bar. */
+.view-selecting {
+  padding-bottom: 80px;
+}
+
+/* Floats at the bottom of the window, so it stays in reach however far the list scrolls. */
+.selection-bar {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 10px 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 12px 32px -12px rgb(0 0 0 / 0.35);
+  transform: translateX(-50%);
+}
+
 .backlog-row .issue-line {
   flex: 1;
   min-width: 0;

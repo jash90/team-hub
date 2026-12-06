@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { Backlog } from '../bindings/Backlog.ts';
@@ -12,10 +12,36 @@ import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, Menu, Spinner, 
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { changesIssues, useProject, useRemote, useStored } from '../session.tsx';
 import { CompleteSprintDialog, FilterBar, matchesFilter, type IssueFilter } from './board.tsx';
+import { BulkDialog } from './search/dialogs.tsx';
 
 
 function points(issues: IssueRow[]): number {
   return issues.reduce((sum, issue) => sum + (issue.points ?? 0), 0);
+}
+
+/** Selects or clears every issue of a section at once; half-ticked when only some are selected. */
+function SectionCheck({ keys, selected, label, onChange }: { keys: string[]; selected: string[]; label: string; onChange: (keys: string[]) => void }) {
+  const box = useRef<HTMLInputElement>(null);
+  const picked = keys.filter((key) => selected.includes(key)).length;
+  const all = keys.length > 0 && picked === keys.length;
+
+  useEffect(() => {
+    if (box.current) {
+      box.current.indeterminate = picked > 0 && !all;
+    }
+  }, [picked, all]);
+
+  return (
+    <input
+      ref={box}
+      type="checkbox"
+      className="backlog-check"
+      checked={all}
+      disabled={keys.length === 0}
+      aria-label={label}
+      onChange={() => onChange(all ? selected.filter((key) => !keys.includes(key)) : [...selected, ...keys.filter((key) => !selected.includes(key))])}
+    />
+  );
 }
 
 function QuickAdd({ project, sprintId, onBoard, onDone }: { project: Project; sprintId: number | null; onBoard?: boolean; onDone: () => void }) {
@@ -63,6 +89,13 @@ export function BacklogView() {
   const [dialog, setDialog] = useState<{ kind: 'start' | 'edit' | 'complete' | 'delete'; sprint: Sprint } | null>(null);
   const drag = useIssueDrag((key, spot) => void move(key, spot));
   const all = useMemo(() => [...(backlog.data?.sprints.flatMap((entry) => entry.issues) ?? []), ...(backlog.data?.board ?? []), ...(backlog.data?.backlog ?? [])], [backlog.data]);
+  // Issues ticked for a change at once, across sprints, the board and the backlog.
+  const [selected, setSelected] = useState<string[]>([]);
+  const [bulk, setBulk] = useState(false);
+  // An issue moved elsewhere or deleted meanwhile is no longer selected.
+  const chosen = useMemo(() => selected.filter((key) => all.some((issue) => issue.key === key)), [selected, all]);
+
+  useEffect(() => setSelected([]), [project.key]);
 
   async function move(key: string, spot: DropSpot): Promise<void> {
     const current = backlog.data;
@@ -120,6 +153,11 @@ export function BacklogView() {
   const movable = (issue: IssueRow) => editable && (!data.board || doneCount(project, [issue]) === 0);
   const activeExists = data.sprints.some((entry) => entry.sprint.state === 'active');
 
+  const visibleKeys = (issues: IssueRow[]) => issues.filter((issue) => matchesFilter(issue, filter)).map((issue) => issue.key);
+  const toggle = (key: string) => setSelected(chosen.includes(key) ? chosen.filter((other) => other !== key) : [...chosen, key]);
+  const sectionCheck = (issues: IssueRow[], name: string) =>
+    editable && <SectionCheck keys={visibleKeys(issues)} selected={chosen} label={t('Select every issue in {name}', { name })} onChange={setSelected} />;
+
   function rows(zone: string, issues: IssueRow[]) {
     const visible = issues.filter((issue) => matchesFilter(issue, filter));
 
@@ -128,7 +166,8 @@ export function BacklogView() {
         {visible.map((issue) => (
           <Fragment key={issue.key}>
             {drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
-            <div className={drag.dragging === issue.key ? 'backlog-row card-dragging' : 'backlog-row'} {...drag.item(issue.key, movable(issue))}>
+            <div className={['backlog-row', drag.dragging === issue.key ? 'card-dragging' : '', chosen.includes(issue.key) ? 'backlog-row-selected' : ''].join(' ')} {...drag.item(issue.key, movable(issue))}>
+              {editable && <input type="checkbox" className="backlog-check" checked={chosen.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => toggle(issue.key)} />}
               <IssueLine issue={issue} project={project} />
               {data.board && movable(issue) && (
                 <Button size="sm" onClick={() => void attempt(() => api.post(`/api/issues/${issue.key}/move`, { onBoard: zone !== 'board' })).then(() => backlog.reload())}>
@@ -145,7 +184,7 @@ export function BacklogView() {
   }
 
   return (
-    <div className="view">
+    <div className={chosen.length > 0 ? 'view view-selecting' : 'view'}>
       <header className="view-head">
         <div>
           <h1>{t('Backlog')}</h1>
@@ -160,12 +199,28 @@ export function BacklogView() {
 
       <FilterBar issues={all} filter={filter} onChange={setFilter} />
 
+      {chosen.length > 0 && (
+        <div className="selection-bar" role="region" aria-label={t('Selected issues')}>
+          <strong>{t('{count} selected', { count: chosen.length })}</strong>
+          <Button size="sm" variant="primary" onClick={() => setBulk(true)}>
+            {t('Change selected…')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setSelected(visibleKeys(all))}>
+            {t('Select all')}
+          </Button>
+          <Button size="sm" variant="ghost" icon="x" onClick={() => setSelected([])}>
+            {t('Clear selection')}
+          </Button>
+        </div>
+      )}
+
       {data.sprints.map(({ sprint, issues }) => {
         const isFolded = folded.includes(sprint.id);
 
         return (
           <section key={sprint.id} className="backlog-section">
             <header className="backlog-head">
+              {!isFolded && sectionCheck(issues, sprint.name)}
               <button type="button" className="fold" aria-expanded={!isFolded} onClick={() => setFolded(isFolded ? folded.filter((id) => id !== sprint.id) : [...folded, sprint.id])}>
                 <Icon name={isFolded ? 'chevronRight' : 'chevronDown'} />
                 <strong>{sprint.name}</strong>
@@ -210,6 +265,7 @@ export function BacklogView() {
       {data.board && (
         <section className="backlog-section">
           <header className="backlog-head">
+            {sectionCheck(data.board, t('Board'))}
             <strong>{t('Board')}</strong>
             <span className="muted">
               {countOf(data.board.length, 'issue', 'issues')} · {points(data.board)} {t('pts')}
@@ -222,6 +278,7 @@ export function BacklogView() {
 
       <section className="backlog-section">
         <header className="backlog-head">
+          {sectionCheck(data.backlog, t('Backlog'))}
           <strong>{t('Backlog')}</strong>
           <span className="muted">
             {countOf(data.backlog.length, 'issue', 'issues')} · {points(data.backlog)} {t('pts')}
@@ -231,6 +288,18 @@ export function BacklogView() {
         {editable && <QuickAdd project={project} sprintId={null} onDone={() => void backlog.reload()} />}
       </section>
 
+      {bulk && (
+        <BulkDialog
+          keys={chosen}
+          project={project}
+          projects={1}
+          onClose={() => setBulk(false)}
+          onDone={() => {
+            setSelected([]);
+            void backlog.reload();
+          }}
+        />
+      )}
       {dialog && (dialog.kind === 'start' || dialog.kind === 'edit') && <SprintDialog sprint={dialog.sprint} start={dialog.kind === 'start'} onClose={() => setDialog(null)} onDone={() => void backlog.reload()} />}
       {dialog?.kind === 'complete' && (
         <CompleteSprintDialog
