@@ -392,4 +392,33 @@ WHERE category = 'in_progress'
 -- How the branch for an issue of the project is named (TEAM-67); empty is the default pattern.
 ALTER TABLE project ADD COLUMN branch_pattern TEXT NOT NULL DEFAULT '';
 "#,
+    r#"
+-- Mail about issues (TEAM-69). The language a person reads ('' until their browser says), how
+-- they want each kind of news (a missing row is the default, `now`), and the queue the sender
+-- works through. A queued mail keeps the news, not words: it is written when it goes out, in
+-- the language the person has then, and only if they may still read the issue.
+ALTER TABLE user ADD COLUMN language TEXT NOT NULL DEFAULT '';
+CREATE TABLE mail_preference (
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    delivery TEXT NOT NULL,
+    PRIMARY KEY (user_id, kind)
+);
+CREATE TABLE mail_outbox (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    issue_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    excerpt TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    sent_at TEXT,
+    given_up_at TEXT,
+    error TEXT
+);
+CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
+"#,
 ];

@@ -10,6 +10,7 @@ mod invitations;
 mod issues;
 mod keys;
 mod links;
+mod mail;
 mod notifications;
 mod overview;
 mod pairing;
@@ -50,6 +51,7 @@ pub fn router() -> Router<App> {
         .merge(filters::routes())
         .merge(overview::routes())
         .merge(notifications::routes())
+        .merge(mail::routes())
         .merge(runners::routes())
         .merge(keys::routes())
         .merge(pairing::routes())

@@ -14,6 +14,7 @@ use crate::auth::AuthUser;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::notifications::{notify_mentions, notify_watchers};
+use crate::services::outbox::News;
 use crate::services::users::user_name;
 
 fn map_comment(row: &rusqlite::Row) -> rusqlite::Result<Comment> {
@@ -57,7 +58,8 @@ pub fn add_comment(tx: &Tx, issue_id: Id, body: &str) -> ApiResult<Comment> {
     let author = user_name(tx, tx.actor.user_id)?.or_else(|| tx.actor.label.clone()).unwrap_or_else(|| "Someone".to_string());
 
     tx.execute("UPDATE issue SET updated_at = ?1 WHERE id = ?2", (&tx.now, issue_id))?;
-    let mentioned = notify_mentions(tx, issue_id, body, &format!("{author} mentioned you in {}: {}", current.key, truncate(body, 120)))?;
+    let excerpt = truncate(body, 500);
+    let mentioned = notify_mentions(tx, issue_id, body, "", &format!("{author} mentioned you in {}: {}", current.key, truncate(body, 120)), News { topic: "comment", excerpt: &excerpt })?;
     notify_watchers(tx, "comment", issue_id, &format!("{author} commented on {}: {}", current.key, truncate(body, 120)), &mentioned)?;
     watch(tx, issue_id, tx.actor.user_id)?;
     reindex_issue(tx, issue_id)?;

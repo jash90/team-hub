@@ -16,7 +16,8 @@ use crate::app::Tx;
 use crate::db::query_all;
 use crate::error::{ApiError, ApiResult};
 use crate::services::history::{clean_date, record_change, FieldChange};
-use crate::services::notifications::{notify, notify_mentions, notify_watchers};
+use crate::services::notifications::{notify_and_mail, notify_mentions, notify_watchers};
+use crate::services::outbox::News;
 use crate::services::projects::{load_transitions, strict_workflow};
 
 /// Applies a patch to an issue and returns the names of the fields that actually changed.
@@ -41,7 +42,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
         if *description != current.description {
             tx.execute("UPDATE issue SET description = ?1 WHERE id = ?2", (description, id))?;
             record_change(tx, id, &FieldChange::text("description", Some(truncate(&current.description, 200)), Some(truncate(description, 200))))?;
-            notify_mentions(tx, id, description, &format!("You were mentioned in {}: {}", current.key, current.summary))?;
+            notify_mentions(tx, id, description, &current.description, &format!("You were mentioned in {}: {}", current.key, current.summary), News { topic: "description", excerpt: "" })?;
             changed.push("description");
         }
     }
@@ -146,7 +147,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
     if let Some(assignee_id) = patch.assignee_id.filter(|assignee_id| *assignee_id != current.assignee_id) {
         if let Some(assignee_id) = assignee_id {
             require_user(tx, assignee_id)?;
-            notify(tx, assignee_id, "assigned", id, &format!("{} was assigned to you: {}", current.key, current.summary))?;
+            notify_and_mail(tx, assignee_id, "assigned", id, &format!("{} was assigned to you: {}", current.key, current.summary), News::default())?;
         }
 
         tx.execute("UPDATE issue SET assignee_id = ?1 WHERE id = ?2", (assignee_id, id))?;

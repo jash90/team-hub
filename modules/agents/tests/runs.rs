@@ -1037,6 +1037,11 @@ async fn a_runner_keeps_the_run_it_started_itself_and_can_name_the_pull_request_
     // After the end only the branch and the pull request can still be recorded.
     let path = format!("/runs/{id}");
     world.send(&world.token, Method::PATCH, &path, Some(json!({ "state": "succeeded", "summary": "Done on a branch." }))).await;
+    assert_eq!(
+        world.count("SELECT count(*) FROM notification WHERE kind = 'agent' AND text = 'WEB-1: the agent finished: Done on a branch.'"),
+        1,
+        "its requester hears of it, though their own runner reported it with their token"
+    );
     assert_eq!(world.send(&world.token, Method::PATCH, &path, Some(json!({ "summary": "Rewritten" }))).await.0, StatusCode::CONFLICT);
     assert_eq!(world.send(&world.token, Method::PATCH, &path, Some(json!({ "state": "running" }))).await.0, StatusCode::CONFLICT);
     assert_eq!(

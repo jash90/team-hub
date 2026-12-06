@@ -2,6 +2,7 @@
 //! to a person with a preview of their effect, and applied, through the ordinary services
 //! and as the person who approved, only then.
 
+use hub_app::services::outbox::News;
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -846,7 +847,7 @@ pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> A
     }
 
     runs::add_event(tx, row.run.id, AgentEventKind::Tool, &format!("Proposed {}", kind_words(kind)), Some(&json!({ "proposalId": id })), None)?;
-    runs::tell_requester(tx, row, &format!("the agent proposes {}", kind_words(kind)))?;
+    runs::tell_requester(tx, row, &format!("the agent proposes {}", kind_words(kind)), News { topic: "proposes", excerpt: "" })?;
     runs::announce(tx, row.run.id)?;
 
     Ok(id)

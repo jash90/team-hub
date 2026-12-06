@@ -1,84 +1,19 @@
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
+use common::resend::Resend;
 use common::Client;
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
-/// Stands in for Resend: keeps what it was sent and answers what it is told to.
-#[derive(Default)]
-struct Resend {
-    sent: Mutex<Vec<(Vec<String>, Value)>>,
-    answers: Mutex<Vec<(u16, Value)>>,
-}
+fn link_token(resend: &Resend) -> String {
+    let text = resend.last()["text"].as_str().unwrap().to_string();
 
-impl Resend {
-    fn start() -> (Arc<Self>, String) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let resend = Arc::new(Self::default());
-        let it = resend.clone();
-
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut head = Vec::new();
-
-                loop {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-
-                    if line.trim().is_empty() {
-                        break;
-                    }
-
-                    head.push(line.trim().to_string());
-                }
-
-                let length =
-                    head.iter().find_map(|line| line.to_lowercase().strip_prefix("content-length: ").map(|n| n.parse().unwrap())).unwrap_or(0);
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                it.sent.lock().unwrap().push((head, serde_json::from_slice(&body).unwrap()));
-
-                let mut answers = it.answers.lock().unwrap();
-                let (status, answer) = if answers.is_empty() { (200, json!({ "id": "1" })) } else { answers.remove(0) };
-                let answer = answer.to_string();
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
-            }
-        });
-
-        (resend, url)
-    }
-
-    fn answer(&self, status: u16, body: Value) {
-        self.answers.lock().unwrap().push((status, body));
-    }
-
-    fn count(&self) -> usize {
-        self.sent.lock().unwrap().len()
-    }
-
-    fn last(&self) -> Value {
-        self.sent.lock().unwrap().last().unwrap().1.clone()
-    }
-
-    fn token(&self) -> String {
-        let text = self.last()["text"].as_str().unwrap().to_string();
-
-        text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string()
-    }
+    text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string()
 }
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -143,7 +78,7 @@ async fn an_imported_person_comes_in_through_an_invitation() {
     assert!(message["html"].as_str().unwrap().contains("&lt;b&gt;Maj"), "{message}");
 
     // Nothing but the message has the link.
-    let token = resend.token();
+    let token = link_token(&resend);
     let pending = access(&mut admin, id).await;
     assert_eq!((&pending["hasPassword"], &pending["invitation"]["email"]), (&json!(false), &json!("zofia@hub.dev")));
     assert!(!sent.to_string().contains(&token) && !pending.to_string().contains(&token));
@@ -198,7 +133,7 @@ async fn only_the_newest_link_works_and_only_while_it_may() {
     };
 
     admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
-    let first = resend.token();
+    let first = link_token(&resend);
     assert!(works(&mut guest, &first).await);
 
     // What Resend did not take leaves the link that went out before.
@@ -219,7 +154,7 @@ async fn only_the_newest_link_works_and_only_while_it_may() {
     assert_eq!(key(before), key(before + 1));
     assert_ne!(key(0), key(before));
 
-    let second = resend.token();
+    let second = link_token(&resend);
     assert!(!works(&mut guest, &first).await);
     assert!(works(&mut guest, &second).await);
 
@@ -231,14 +166,14 @@ async fn only_the_newest_link_works_and_only_while_it_may() {
     admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
     for change in [json!({ "email": "other@hub.dev" }), json!({ "password": "long enough" })] {
         assert_eq!(admin.refused(Method::PATCH, &format!("/api/users/{id}"), Some(change.clone())).await, StatusCode::FORBIDDEN, "{change}");
-        assert!(works(&mut guest, &resend.token()).await, "{change}");
+        assert!(works(&mut guest, &link_token(&resend)).await, "{change}");
     }
     admin.patch(&format!("/api/users/{id}"), json!({ "active": false })).await;
-    assert!(!works(&mut guest, &resend.token()).await);
+    assert!(!works(&mut guest, &link_token(&resend)).await);
 
     admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
     admin.delete(&invite).await;
-    assert!(!works(&mut guest, &resend.token()).await);
+    assert!(!works(&mut guest, &link_token(&resend)).await);
     assert!(access(&mut admin, id).await["invitation"].is_null());
 }
 
@@ -278,7 +213,7 @@ async fn who_may_invite_whom_and_where() {
     admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
     admin.member("Somebody Else", "zofia@hub.dev").await;
     let mut guest = Client::new(build_router(app.clone()));
-    let body = json!({ "token": resend.token(), "password": "long enough" });
+    let body = json!({ "token": link_token(&resend), "password": "long enough" });
     let (status, refused) = guest.send(Method::POST, "/api/invitations/accept", Some(body)).await;
     assert_eq!((status, &refused["error"]["message"]), (StatusCode::CONFLICT, &json!("Somebody already uses that e-mail address")));
 
@@ -306,7 +241,7 @@ async fn somebody_let_go_comes_back_without_their_old_tokens() {
     admin.post(&format!("/api/users/{id}/invitation"), json!({ "email": "anna@hub.dev" })).await;
 
     let mut guest = Client::new(build_router(app.clone()));
-    guest.post("/api/invitations/accept", json!({ "token": resend.token(), "password": "a new password" })).await;
+    guest.post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "a new password" })).await;
 
     let mut old = Client { bearer: Some(token), ..Client::new(build_router(app.clone())) };
     assert_eq!(old.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
@@ -328,7 +263,7 @@ async fn somebody_who_signed_in_before_is_invited_back_only_at_their_own_address
 
     admin.post(&invite, json!({ "email": "Anna@hub.dev" })).await;
     let mut guest = Client::new(build_router(app.clone()));
-    guest.post("/api/invitations/accept", json!({ "token": resend.token(), "password": "a new password" })).await;
+    guest.post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "a new password" })).await;
     assert_eq!(guest.get("/api/bootstrap").await["user"]["id"], id);
 }
 
@@ -353,9 +288,9 @@ async fn a_new_password_is_set_through_a_link_in_the_persons_own_mailbox() {
     assert_eq!(access(&mut admin, id).await["invitation"]["kind"], "password");
 
     let mut guest = Client::new(build_router(app.clone()));
-    let offer = guest.post("/api/invitations/offer", json!({ "token": resend.token() })).await;
+    let offer = guest.post("/api/invitations/offer", json!({ "token": link_token(&resend) })).await;
     assert_eq!((&offer["kind"], &offer["email"]), (&json!("password"), &json!("anna@hub.dev")));
-    guest.post("/api/invitations/accept", json!({ "token": resend.token(), "password": "a new password" })).await;
+    guest.post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "a new password" })).await;
 
     let mut old = Client { bearer: Some(token), ..Client::new(build_router(app.clone())) };
     assert_eq!(old.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
@@ -370,7 +305,7 @@ async fn a_new_password_is_set_through_a_link_in_the_persons_own_mailbox() {
     // Somebody switched off gets no link; the switch takes away one sent before.
     admin.post(&link, json!({})).await;
     admin.patch(&format!("/api/users/{id}"), json!({ "active": false })).await;
-    assert_eq!(guest.refused(Method::POST, "/api/invitations/offer", Some(json!({ "token": resend.token() }))).await, StatusCode::NOT_FOUND);
+    assert_eq!(guest.refused(Method::POST, "/api/invitations/offer", Some(json!({ "token": link_token(&resend) }))).await, StatusCode::NOT_FOUND);
     assert_eq!(admin.refused(Method::POST, &link, Some(json!({}))).await, StatusCode::CONFLICT);
 }
 

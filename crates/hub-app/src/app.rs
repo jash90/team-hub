@@ -480,6 +480,11 @@ impl App {
     pub fn start_schedule(&self) {
         crate::services::schedule::Ticker::new(self, chrono::Utc::now).start();
     }
+
+    /// The queue of mail about issues, sent on a thread of its own.
+    pub fn start_mail(&self) {
+        crate::services::outbox::Postman::new(self, chrono::Utc::now).start();
+    }
 }
 
 pub fn get_setting<T: DeserializeOwned>(connection: &Connection, key: &str) -> ApiResult<Option<T>> {

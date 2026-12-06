@@ -1,0 +1,279 @@
+//! Mail about issues (TEAM-69): queued with the change, written and checked when it goes out.
+
+mod common;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::http::{Method, StatusCode};
+use chrono::Utc;
+use common::resend::Resend;
+use common::Client;
+use hub_app::app::Actor;
+use hub_app::services::outbox::{self, News, Postman};
+use hub_app::{App, Config};
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+struct World {
+    app: App,
+    admin: Client,
+    resend: Arc<Resend>,
+    postman: Postman,
+    /// How far the postman's clock is ahead of the real one.
+    later: Arc<Mutex<chrono::Duration>>,
+}
+
+impl World {
+    async fn start() -> Self {
+        let (resend, url) = Resend::start();
+        let directory = std::env::temp_dir().join(format!("team-hub-mail-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&directory);
+        let config = Config { resend_url: url, base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
+        let app = App::new(config, modules()).unwrap();
+        let mut admin = Client::new(build_router(app.clone()));
+        admin.setup(true).await;
+        let later = Arc::new(Mutex::new(chrono::Duration::zero()));
+        let clock = later.clone();
+        let postman = Postman::new(&app, move || Utc::now() + *clock.lock().unwrap());
+
+        Self { app, admin, resend, postman, later }
+    }
+
+    async fn connect(&mut self) {
+        let saved = self.admin.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "Acme Works <hello@hub.dev>" })).await;
+        assert_eq!(saved["ready"], true, "{saved}");
+    }
+
+    async fn assign(&mut self, key: &str, user_id: i64) {
+        let (status, body) = self.admin.send(Method::PATCH, &format!("/api/issues/{key}"), Some(json!({ "assigneeId": user_id }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    fn round(&self) -> Duration {
+        self.postman.round().unwrap()
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        self.resend.sent.lock().unwrap().iter().map(|(_, body)| body.clone()).collect()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get(0))?)).unwrap()
+    }
+
+    fn pass(&self, minutes: i64) {
+        *self.later.lock().unwrap() += chrono::Duration::minutes(minutes);
+    }
+}
+
+fn header<'a>(mail: &'a Value, name: &str) -> &'a str {
+    mail["headers"][name].as_str().unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_assignment_is_mailed_once_in_the_persons_language_with_a_way_out() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (mut ola, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+    let saved = ola.patch("/api/me/mail", json!({ "language": "pl" })).await;
+    assert_eq!(saved, json!({ "language": "pl", "ready": true, "kinds": { "agent": "now", "assigned": "now", "mention": "now" } }));
+
+    world.assign("WEB-1", ola_id).await;
+    assert!(world.sent().is_empty(), "nothing goes out while the change is saved");
+
+    world.round();
+    world.round();
+
+    let sent = world.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let mail = &sent[0];
+    let summary = world.admin.get("/api/issues/WEB-1").await["summary"].as_str().unwrap().to_string();
+    let text = mail["text"].as_str().unwrap();
+    assert_eq!(mail["to"], json!(["ola@example.com"]));
+    assert_eq!(mail["subject"], format!("[Acme Works] WEB-1: {summary}"));
+    assert!(text.starts_with("Przypisano Ci zadanie WEB-1."), "{text}");
+    assert!(text.contains("Od: Bartek Admin") && text.contains("https://hub.example/issue/WEB-1"), "{text}");
+    assert!(header(mail, "List-Unsubscribe").starts_with(&format!("<https://hub.example/api/mail/unsubscribe?user={ola_id}&kind=assigned&sig=")));
+    assert_eq!(header(mail, "List-Unsubscribe-Post"), "List-Unsubscribe=One-Click");
+    let head = world.resend.sent.lock().unwrap()[0].0.clone();
+    assert!(head.iter().any(|line| line.to_lowercase().starts_with("idempotency-key: team-hub-mail-")), "{head:?}");
+
+    // A mention in a comment, in English for somebody whose browser said so, quoting the comment.
+    let (mut jan, _) = world.admin.member("Jan Kowal", "jan@example.com").await;
+    jan.patch("/api/me/mail", json!({ "language": "en" })).await;
+    world.admin.post("/api/issues/WEB-2/comments", json!({ "body": "Could @jan.kowal look at the totals?" })).await;
+    world.round();
+
+    let mention = world.sent().pop().unwrap();
+    let text = mention["text"].as_str().unwrap();
+    assert_eq!(mention["to"], json!(["jan@example.com"]));
+    assert!(text.starts_with("You were mentioned in a comment on WEB-2."), "{text}");
+    assert!(text.contains("“Could @jan.kowal look at the totals?”") && text.contains("From: Bartek Admin"), "{text}");
+
+    // Editing a description tells only whoever the edit newly mentions.
+    world.admin.patch("/api/issues/WEB-3", json!({ "description": "Totals for @jan.kowal" })).await;
+    world.admin.patch("/api/issues/WEB-3", json!({ "description": "Totals for @jan.kowal, checked." })).await;
+    world.admin.patch("/api/issues/WEB-3", json!({ "description": "Totals for @jan.kowal and @ola.nowak" })).await;
+    world.round();
+
+    let told: Vec<(Value, String)> =
+        world.sent()[2..].iter().map(|mail| (mail["to"].clone(), mail["subject"].as_str().unwrap().to_string())).collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!((&told[0].0, &told[1].0), (&json!(["jan@example.com"]), &json!(["ola@example.com"])));
+    assert_eq!(world.count("SELECT count(*) FROM notification WHERE kind = 'mention' AND text LIKE 'You were mentioned in WEB-3%'"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_queued_for_ones_own_change_unwanted_news_or_without_a_sender() {
+    let mut world = World::start().await;
+    let (mut ola, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+
+    world.assign("WEB-1", ola_id).await;
+    world.connect().await;
+    // Ola takes an issue herself.
+    ola.patch("/api/issues/WEB-2", json!({ "assigneeId": ola_id })).await;
+    // She wants no mail about assignments.
+    let saved = ola.patch("/api/me/mail", json!({ "kinds": { "assigned": "off" } })).await;
+    assert_eq!(saved["kinds"]["assigned"], "off");
+    world.assign("WEB-3", ola_id).await;
+    // Somebody imported who never signed in.
+    let imported: i64 = world
+        .app
+        .db
+        .write(|tx| {
+            tx.execute("INSERT INTO user (email, name, role, active, color, created_at) VALUES ('zofia@example.com', 'Zofia', 'member', 1, '#fff', '2026-01-01')", [])?;
+            Ok(tx.last_insert_rowid())
+        })
+        .unwrap();
+    world.assign("WEB-4", imported).await;
+    world.round();
+
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox"), 0);
+    assert!(world.sent().is_empty());
+    assert_eq!(
+        world.count(&format!("SELECT count(*) FROM notification WHERE user_id = {ola_id} AND kind = 'assigned'")),
+        2,
+        "the app still tells her"
+    );
+    assert_eq!(ola.refused(Method::PATCH, "/api/me/mail", Some(json!({ "kinds": { "comment": "now" } }))).await, StatusCode::BAD_REQUEST);
+    assert_eq!(ola.refused(Method::PATCH, "/api/me/mail", Some(json!({ "language": "de" }))).await, StatusCode::BAD_REQUEST);
+
+    // The agent reports with the requester's own token, from their runner: that is still news.
+    world
+        .app
+        .write(Actor::user(ola_id), |tx| {
+            let issue: i64 = tx.query_row("SELECT id FROM issue WHERE key = 'WEB-2'", [], |row| row.get(0))?;
+            outbox::queue(tx, ola_id, "agent", issue, News { topic: "finished", excerpt: "Opened a pull request." })
+        })
+        .unwrap();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE kind = 'agent'"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_mail_is_checked_again_when_it_goes_out() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (_, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+    let (_, jan_id) = world.admin.member("Jan Kowal", "jan@example.com").await;
+    let (_, ewa_id) = world.admin.member("Ewa Lis", "ewa@example.com").await;
+
+    world.assign("WEB-1", ola_id).await;
+    world.assign("WEB-2", jan_id).await;
+    world.admin.post("/api/projects", json!({ "key": "SEC", "name": "Secret" })).await;
+    world.admin.post("/api/issues", json!({ "projectKey": "SEC", "summary": "Payroll export", "assigneeId": ewa_id })).await;
+
+    // Ola leaves assignment mail from the link in a mail; Jan's account is switched off.
+    let link = {
+        let mut client = Client::new(build_router(world.app.clone()));
+        let url = outbox::unsubscribe_url(&world.app, ola_id, "assigned");
+        let path = url.trim_start_matches("https://hub.example").to_string();
+        let (status, _) = client.visit(&path).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(world.count(&format!("SELECT count(*) FROM mail_preference WHERE user_id = {ola_id}")), 0, "opening the link changes nothing");
+        let (status, _) = client
+            .send_raw(&path, &[("content-type", "application/x-www-form-urlencoded".to_string())], b"List-Unsubscribe=One-Click".to_vec())
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        path
+    };
+    world.admin.patch(&format!("/api/users/{jan_id}"), json!({ "active": false })).await;
+    // The project Ewa's issue is in becomes private, and she is not in it.
+    world.admin.patch("/api/projects/SEC", json!({ "isPrivate": true })).await;
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox"), 3);
+    world.round();
+
+    assert!(world.sent().is_empty(), "{:?}", world.sent());
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE given_up_at IS NOT NULL AND sent_at IS NULL"), 3);
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE error = 'The person may no longer read the issue'"), 1);
+    assert_eq!(world.count(&format!("SELECT count(*) FROM mail_preference WHERE user_id = {ola_id} AND kind = 'assigned' AND delivery = 'off'")), 1);
+
+    // A link changed by hand, or made for another kind, does nothing.
+    let mut client = Client::new(build_router(world.app.clone()));
+    for broken in
+        [link.replace("kind=assigned", "kind=mention"), link.replace(&format!("user={ola_id}"), &format!("user={jan_id}")), format!("{link}00")]
+    {
+        let (status, _) = client.send_raw(&broken, &[], Vec::new()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{broken}");
+    }
+    assert_eq!(world.count("SELECT count(*) FROM mail_preference"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resend_trouble_is_tried_again_later_and_a_request_to_slow_down_pauses_the_queue() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (_, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+
+    // Resend fails: the try counts, and the mail waits a minute.
+    world.assign("WEB-1", ola_id).await;
+    world.resend.answer(500, json!({ "message": "Internal error" }));
+    world.round();
+    world.round();
+    assert_eq!(world.resend.count(), 1, "not asked again before its time");
+    assert_eq!(world.count("SELECT attempts FROM mail_outbox"), 1);
+    world.pass(2);
+    world.round();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE sent_at IS NOT NULL"), 1);
+
+    // Too many requests: the whole queue waits as long as Resend says, and no try is counted.
+    world.assign("WEB-2", ola_id).await;
+    world.resend.answer(429, json!({ "name": "rate_limit_exceeded", "message": "Too many requests" }));
+    assert_eq!(world.round(), Duration::from_secs(1));
+    assert_eq!(world.count("SELECT attempts FROM mail_outbox WHERE sent_at IS NULL"), 0);
+    world.resend.answer(429, json!({ "name": "daily_quota_exceeded", "message": "You have reached your daily email sending quota" }));
+    assert_eq!(world.round(), Duration::from_secs(3600));
+    world.round();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE sent_at IS NOT NULL"), 2);
+
+    // A revoked key or an unverified domain pauses the queue and loses nothing.
+    world.resend.answer(403, json!({ "name": "validation_error", "message": "The hub.dev domain is not verified" }));
+    world.assign("WEB-5", ola_id).await;
+    assert_eq!(world.round(), Duration::from_secs(300));
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE sent_at IS NULL AND given_up_at IS NULL AND attempts = 0"), 1);
+    world.round();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE sent_at IS NULL"), 0);
+
+    // A mail Resend refuses for good is given up at once.
+    world.assign("WEB-3", ola_id).await;
+    world.resend.answer(422, json!({ "message": "Invalid `to` field" }));
+    world.round();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE given_up_at IS NOT NULL AND error LIKE '%Invalid%'"), 1);
+
+    // A month on, the table forgets them; nothing waiting is lost.
+    world.assign("WEB-4", ola_id).await;
+    world
+        .app
+        .db
+        .write(|connection| {
+            Ok(connection
+                .execute("UPDATE mail_outbox SET next_attempt_at = '2999-01-01T00:00:00.000Z' WHERE sent_at IS NULL AND given_up_at IS NULL", [])?)
+        })
+        .unwrap();
+    world.pass(31 * 24 * 60);
+    world.round();
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox"), 1);
+}
