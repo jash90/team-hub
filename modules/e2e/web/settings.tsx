@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '@/api.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
+import { RepositoryInput } from '@/components/repository-input.tsx';
 import { Button, ErrorNote, Field, SettingsCard, Spinner, Tag, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 
@@ -187,7 +188,7 @@ export function TestSettings({ project }: { project: Project }) {
       <form className="form e2e-settings" onSubmit={save}>
         <div className="form-row e2e-settings-row">
           <Field label={t('Repository')} hint={t('owner/name on GitHub. Leave empty to switch test jobs off.')}>
-            <input className="input input-mono" value={plain.repo} placeholder="acme/shop" disabled={!admin} onChange={(event) => set({ repo: event.target.value })} />
+            <RepositoryInput projectKey={project.key} value={plain.repo} placeholder="acme/shop" disabled={!admin} onChange={(repo) => set({ repo })} />
           </Field>
           <Field label={t('Branch, tag or commit')} hint={t('What a job runs unless it names another.')}>
             <input className="input input-mono" value={plain.ref} placeholder="main" disabled={!admin} onChange={(event) => set({ ref: event.target.value })} />

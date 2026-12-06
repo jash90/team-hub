@@ -295,6 +295,20 @@ pub fn add_installation_repo(connection: &Connection, installation: i64, repo: &
 /// neither uninstalled nor suspended.
 const ACTIVE: &str = "i.claimed_by IS NOT NULL AND i.removed_at IS NULL AND i.suspended_at IS NULL";
 
+/// `owner/name` of every repository an active installation reaches, in alphabetical order.
+pub fn reachable_repos(connection: &Connection) -> ApiResult<Vec<String>> {
+    query_all(
+        connection,
+        &format!(
+            "SELECT DISTINCT r.owner || '/' || r.name AS full_name FROM gh_installation_repo r
+             JOIN gh_installation i ON i.id = r.installation_id
+             WHERE {ACTIVE} ORDER BY full_name COLLATE NOCASE"
+        ),
+        [],
+        |row| row.get(0),
+    )
+}
+
 pub fn installation_active(connection: &Connection, installation: i64) -> ApiResult<bool> {
     let found: Option<i64> =
         query_one(connection, &format!("SELECT i.id FROM gh_installation i WHERE i.id = ?1 AND {ACTIVE}"), [installation], |row| row.get(0))?;

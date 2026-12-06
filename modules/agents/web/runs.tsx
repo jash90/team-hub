@@ -18,6 +18,7 @@ import { hereRunner } from '@/desktop.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, PRIORITIES } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
+import { RepositoryInput } from '@/components/repository-input.tsx';
 import { Avatar, Button, Dialog, ErrorNote, Field, Picker, Spinner, Tag, useBusy } from '@/components/ui.tsx';
 import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
@@ -1188,7 +1189,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
         {inCode ? (
           <>
             <Field label={t('Repository')} hint={t('owner/name, as the runner knows it. Leave blank to let the runner choose.')}>
-              <input className="input input-mono" value={repository} placeholder="owner/repository" onChange={(event) => setRepository(event.target.value)} />
+              <RepositoryInput projectKey={projectKey} value={repository} onChange={setRepository} />
             </Field>
             <div className="agents-runner-pick">
               <strong>{t('Where it is carried out')}</strong>

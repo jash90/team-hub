@@ -20,6 +20,7 @@ import type { Project } from '@/bindings/Project.ts';
 import type { ReviewState } from '@/bindings/ReviewState.ts';
 import { Icon, type IconName } from '@/components/icon.tsx';
 import { IssueKey, IssueLine, canEdit } from '@/components/issue-bits.tsx';
+import { RepositoryInput } from '@/components/repository-input.tsx';
 import { Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Spinner, Tabs, Tag, attempt, copyText, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
@@ -435,7 +436,7 @@ function ProjectSettings({ project }: { project: Project }) {
             }, t('Repository connected'));
           }}
         >
-          <input className="input input-mono" placeholder="owner/repository" value={name} onChange={(event) => setName(event.target.value)} />
+          <RepositoryInput projectKey={project.key} value={name} onChange={setName} exclude={data.repos.map((repo) => repo.fullName)} />
           <Button type="submit" icon="plus" disabled={busy || !name.includes('/')}>
             {t('Connect')}
           </Button>
