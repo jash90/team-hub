@@ -246,6 +246,7 @@ export const pl: Record<string, string> = {
   'No sprint is running': 'Żaden sprint nie trwa',
   'Plan a sprint in the backlog and start it; its issues show up here.': 'Zaplanuj sprint w backlogu i rozpocznij go; jego zadania pojawią się tutaj.',
   'Open the backlog': 'Otwórz backlog',
+  'Open the epic {key}': 'Otwórz epik {key}',
   'Group by': 'Grupuj według',
   Nothing: 'Nic',
   'Over the work-in-progress limit': 'Przekroczony limit pracy w toku',

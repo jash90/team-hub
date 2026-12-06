@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 
 import type { Issue } from '../../bindings/Issue.ts';
 import type { Project } from '../../bindings/Project.ts';
-import { PriorityPicker, SprintPicker, StatusPicker, TypePicker, UserPicker, VersionPicker } from '../../components/issue-bits.tsx';
+import { IssueKey, PriorityPicker, SprintPicker, StatusPicker, TypePicker, UserPicker, VersionPicker } from '../../components/issue-bits.tsx';
 import { Picker, Popover } from '../../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../../epics.ts';
 import { formatDateTime, formatMinutes, t, timeAgo } from '../../i18n/index.ts';
@@ -225,7 +225,11 @@ function EpicField({ issue, project, editable, onChange }: { issue: Issue; proje
 
   return (
     <SideField label={t('Epic')}>
-      <Picker value={issue.parentKey} options={options} onChange={onChange} variant="inline" disabled={!editable} display={issue.parentKey ? <span className="epic-chip">{issue.parentSummary}</span> : undefined} placeholder={t('None')} />
+      <span className="epic-field">
+        {/* The picker's button changes the epic; the key beside it opens the epic. */}
+        {issue.parentKey && <IssueKey issue={{ key: issue.parentKey }} />}
+        <Picker value={issue.parentKey} options={options} onChange={onChange} variant="inline" disabled={!editable} display={issue.parentKey ? <span className="epic-chip">{issue.parentSummary}</span> : undefined} placeholder={t('None')} />
+      </span>
     </SideField>
   );
 }

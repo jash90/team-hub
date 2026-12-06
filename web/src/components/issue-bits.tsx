@@ -3,6 +3,7 @@
 
 export { canEdit } from './issue-bits/access.ts';
 export { DueDate } from './issue-bits/due-date.tsx';
+export { EpicChip } from './issue-bits/epic-chip.tsx';
 export { IssueKey, openIssue } from './issue-bits/issue-key.tsx';
 export { IssueLine } from './issue-bits/issue-line.tsx';
 export { ModuleBadges } from './issue-bits/module-badges.tsx';

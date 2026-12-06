@@ -7,7 +7,7 @@ import type { Project } from '../bindings/Project.ts';
 import type { Sprint } from '../bindings/Sprint.ts';
 import { useIssueDrag, type DropSpot } from '../components/dnd.ts';
 import { Icon } from '../components/icon.tsx';
-import { DueDate, ModuleBadges, PriorityIcon, TypeIcon, canEdit, openIssue } from '../components/issue-bits.tsx';
+import { DueDate, EpicChip, ModuleBadges, PriorityIcon, TypeIcon, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { Avatar, Button, Dialog, Empty, ErrorNote, Field, Picker, ProgressBar, Spinner, attempt, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
@@ -86,7 +86,7 @@ function Card({ issue, project, showEpic }: { issue: IssueRow; project: Project;
       <span className="card-summary">{issue.summary}</span>
       {(showEpic && issue.parentSummary) || issue.labels.length > 0 ? (
         <span className="card-tags">
-          {showEpic && issue.parentSummary && <span className="epic-chip">{issue.parentSummary}</span>}
+          {showEpic && issue.parentKey && issue.parentSummary && <EpicChip epicKey={issue.parentKey} summary={issue.parentSummary} nested />}
           {issue.labels.slice(0, 2).map((label) => (
             <span key={label} className="label">
               {label}
