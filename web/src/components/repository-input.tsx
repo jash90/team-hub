@@ -101,41 +101,37 @@ export function RepositoryInput({ projectKey, value, onChange, placeholder = 'ow
     }
   }
 
-  const field = (
-    <input
-      ref={input}
-      className={offered.length > 0 ? 'input input-mono repo-input-field' : 'input input-mono'}
-      autoComplete="off"
-      spellCheck={false}
-      value={value}
-      placeholder={placeholder}
-      disabled={disabled}
-      role={offered.length > 0 ? 'combobox' : undefined}
-      aria-autocomplete={offered.length > 0 ? 'list' : undefined}
-      aria-expanded={offered.length > 0 ? expanded : undefined}
-      aria-controls={expanded ? listId : undefined}
-      aria-activedescendant={expanded && cursor >= 0 ? `${listId}-${cursor}` : undefined}
-      onChange={(event) => {
-        onChange(event.target.value);
-        setNarrowing(true);
-        setCursor(-1);
-        setOpen(true);
-      }}
-      onFocus={() => offered.length > 0 && show()}
-      onBlur={close}
-      onKeyDown={onKey}
-    />
-  );
+  const suggesting = offered.length > 0;
 
-  if (offered.length === 0) {
-    return field;
-  }
-
+  // One wrapper in both states, so the input is not remounted (losing focus and caret) when
+  // suggestions load or the last one is excluded.
   return (
     <div ref={setBox} className="repo-input">
-      <Icon name="book" size={14} className="repo-input-icon" />
-      {field}
-      {!disabled && (
+      {suggesting && <Icon name="book" size={14} className="repo-input-icon" />}
+      <input
+        ref={input}
+        className={suggesting ? 'input input-mono repo-input-field' : 'input input-mono'}
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        placeholder={placeholder}
+        disabled={disabled}
+        role={suggesting ? 'combobox' : undefined}
+        aria-autocomplete={suggesting ? 'list' : undefined}
+        aria-expanded={suggesting ? expanded : undefined}
+        aria-controls={expanded ? listId : undefined}
+        aria-activedescendant={expanded && cursor >= 0 ? `${listId}-${cursor}` : undefined}
+        onChange={(event) => {
+          onChange(event.target.value);
+          setNarrowing(true);
+          setCursor(-1);
+          setOpen(true);
+        }}
+        onFocus={() => suggesting && show()}
+        onBlur={close}
+        onKeyDown={onKey}
+      />
+      {suggesting && !disabled && (
         <button
           type="button"
           className="repo-input-toggle"
