@@ -52,19 +52,24 @@ pub fn recompute_drift(connection: &Connection, issue_ids: &[Id]) -> ApiResult<(
     Ok(())
 }
 
+/// The issues whose drift can change: open ones, and those with code or drift already.
+const JUDGED: &str = "SELECT i.id FROM issue i JOIN status s ON s.id = i.status_id
+     WHERE i.project_id IN (SELECT project_id FROM gh_repo)
+       AND (s.category != 'done' OR i.id IN (SELECT issue_id FROM gh_ref) OR i.id IN (SELECT issue_id FROM gh_drift))";
+
 /// Recomputes drift for every open or recently changed issue of the projects that have a
 /// repository; some kinds of drift appear with the mere passing of time.
 pub fn recompute_all(connection: &Connection) -> ApiResult<usize> {
-    let issue_ids: Vec<Id> = query_all(
-        connection,
-        "SELECT i.id FROM issue i JOIN status s ON s.id = i.status_id
-         WHERE i.project_id IN (SELECT project_id FROM gh_repo)
-           AND (s.category != 'done' OR i.id IN (SELECT issue_id FROM gh_ref) OR i.id IN (SELECT issue_id FROM gh_drift))",
-        [],
-        |row| row.get(0),
-    )?;
+    let issue_ids: Vec<Id> = query_all(connection, JUDGED, [], |row| row.get(0))?;
 
     recompute_drift(connection, &issue_ids)?;
 
     Ok(issue_ids.len())
+}
+
+/// Recomputes drift for one project's issues, after its statuses changed what they mean.
+pub fn recompute_project(connection: &Connection, project_id: Id) -> ApiResult<()> {
+    let issue_ids: Vec<Id> = query_all(connection, &format!("{JUDGED} AND i.project_id = ?1"), [project_id], |row| row.get(0))?;
+
+    recompute_drift(connection, &issue_ids)
 }

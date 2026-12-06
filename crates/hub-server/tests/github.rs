@@ -54,6 +54,10 @@ impl Hub {
         self.client.post("/api/issues", json!({ "projectKey": "WEB", "summary": summary })).await["key"].as_str().unwrap().to_string()
     }
 
+    async fn drift(&mut self, key: &str) -> Value {
+        self.client.get(&format!("/api/issues/{key}")).await["ext"]["github"]["drift"].clone()
+    }
+
     async fn status(&mut self, key: &str) -> String {
         let issue = self.client.get(&format!("/api/issues/{key}")).await;
         let project = self.client.get("/api/projects/WEB").await;
@@ -227,6 +231,33 @@ async fn a_merge_finishes_an_issue_only_when_no_pull_request_is_left_open() {
     hub.deliver("pull_request", pull(3, "WEB-1 follow-up", "c", "opened", json!({}))).await;
     assert_eq!(hub.status(&key).await, "Done", "finished work is not reopened by new code");
     assert_eq!(hub.client.get(&format!("/api/issues/{key}")).await["ext"]["github"]["drift"], json!(["done_with_open_pr"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn merged_work_waiting_in_a_review_status_is_not_drift() {
+    let mut hub = Hub::new().await;
+    let key = hub.issue("Search").await;
+    hub.client.put("/api/m/github/projects/WEB/rules", json!([])).await;
+    hub.deliver("pull_request", pull(1, "WEB-1 Search", "search", "opened", json!({}))).await;
+    hub.deliver("pull_request", pull(1, "WEB-1 Search", "search", "closed", json!({ "state": "closed", "merged": true }))).await;
+
+    let project = hub.client.get("/api/projects/WEB").await;
+    let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).unwrap().clone();
+    let (review, in_progress) = (status("In Review"), status("In Progress"));
+    assert_eq!(
+        (review["reviewAfterMerge"].as_bool(), in_progress["reviewAfterMerge"].as_bool()),
+        (Some(true), Some(false)),
+        "guessed from the names"
+    );
+
+    hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": review["id"] })).await;
+    assert_eq!(hub.drift(&key).await, json!([]));
+
+    hub.client.patch(&format!("/api/projects/WEB/statuses/{}", review["id"]), json!({ "reviewAfterMerge": false })).await;
+    assert_eq!(hub.drift(&key).await, json!(["merged_not_done"]), "the status no longer waits for review");
+
+    hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": in_progress["id"] })).await;
+    assert_eq!(hub.drift(&key).await, json!(["merged_not_done"]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
