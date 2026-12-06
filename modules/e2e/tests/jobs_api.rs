@@ -102,7 +102,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
     let fresh = viewer.get("/projects/NEW/settings").await;
     assert_eq!(
         fresh,
-        json!({ "repo": null, "ref": "main", "directory": "", "installCommand": "npm ci", "runArgs": "", "video": "on", "trace": "on",
+        json!({ "repo": null, "projectRepo": null, "ref": "main", "directory": "", "installCommand": "npm ci", "runArgs": "", "video": "on", "trace": "on",
                 "env": {}, "secretNames": [], "timeoutMinutes": 30 })
     );
 
@@ -118,7 +118,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
         .await;
     assert_eq!(
         saved,
-        json!({ "repo": "acme/shop", "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
+        json!({ "repo": "acme/shop", "projectRepo": null, "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
                 "runArgs": "--workers 2", "video": "retain-on-failure", "trace": "off", "env": { "APP_URL": "https://staging.example.com" },
                 "secretNames": [], "timeoutMinutes": 45 })
     );

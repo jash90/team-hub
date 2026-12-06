@@ -19,7 +19,7 @@ use axum::Router;
 use hub_app::db::query_all;
 use hub_app::secrets::secret_hint;
 use hub_app::services::issues::{issue_access, row_by_id};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec};
+use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
 use hub_core::dev::DriftKind;
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
 use hub_core::{DemoLanguage, Id, IssueRow};
@@ -91,6 +91,13 @@ impl Module for GithubModule {
 
     fn routes(&self) -> Option<Router<App>> {
         Some(routes::routes())
+    }
+
+    /// The repositories connected in the project's GitHub settings, in the order they were.
+    fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
+        query_all(connection, "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 ORDER BY id", [project_id], |row| {
+            Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)? })
+        })
     }
 
     fn hooks(&self) -> Option<Router<App>> {

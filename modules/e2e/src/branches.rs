@@ -123,7 +123,7 @@ async fn list_branches(State(app): State<App>, user: AuthUser, Path(key): Path<S
             let access = project_access(connection, &user, &key)?;
 
             Ok((
-                settings::load(connection, access.id)?.repo,
+                settings::load_with_project_repo(app, connection, access.id)?.repo_to_test().map(str::to_string),
                 personal_keys::reveal(app, connection, user.id, GITHUB_TOKEN_KEY)?,
                 get_setting::<String>(connection, API_URL_SETTING)?,
             ))

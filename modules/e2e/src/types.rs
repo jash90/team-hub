@@ -413,8 +413,12 @@ impl E2eTraceMode {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct E2eSettings {
-    /// `owner/name`; none: no jobs for this project.
+    /// `owner/name` as saved here; none: the project's own repository is tested (`project_repo`).
     pub repo: Option<String>,
+    /// The main repository the project's code settings (the GitHub module) connect, which jobs
+    /// test while `repo` is empty. With neither, the project has no test jobs.
+    #[serde(default)]
+    pub project_repo: Option<String>,
     /// The branch, tag or commit a job runs unless it names another.
     #[serde(rename = "ref")]
     pub git_ref: String,
@@ -430,6 +434,13 @@ pub struct E2eSettings {
     /// Names of the stored secrets; their values leave the server only for a runner that claims a job.
     pub secret_names: Vec<String>,
     pub timeout_minutes: i64,
+}
+
+impl E2eSettings {
+    /// The repository a job checks out: the one saved here, else the project's own.
+    pub fn repo_to_test(&self) -> Option<&str> {
+        self.repo.as_deref().or(self.project_repo.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

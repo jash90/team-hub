@@ -92,6 +92,10 @@ impl Deref for Tx<'_> {
 }
 
 impl Tx<'_> {
+    pub fn app(&self) -> &App {
+        self.app
+    }
+
     /// The number of a new issue, whose project would have `next` for it: another system's, for
     /// a project whose keys come from there.
     pub(crate) fn issue_number(&self, project_id: Id, next: i64) -> ApiResult<i64> {
@@ -406,6 +410,23 @@ impl App {
 
     pub fn enabled_modules(&self) -> impl Iterator<Item = &Arc<dyn Module>> {
         self.modules.iter().filter(|module| self.module_enabled(module.meta().id))
+    }
+
+    /// The code repositories the modules switched on for the project connect to it, the main
+    /// one first.
+    pub fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<crate::module::ProjectRepository>> {
+        let disabled = crate::services::project_modules::disabled_modules(connection, project_id)?;
+        let mut repositories: Vec<crate::module::ProjectRepository> = Vec::new();
+
+        for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
+            for repository in module.project_repositories(connection, project_id)? {
+                if !repositories.iter().any(|known| known.full_name.eq_ignore_ascii_case(&repository.full_name)) {
+                    repositories.push(repository);
+                }
+            }
+        }
+
+        Ok(repositories)
     }
 
     pub fn module_infos(&self) -> Vec<ModuleInfo> {

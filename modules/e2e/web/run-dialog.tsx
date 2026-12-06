@@ -342,7 +342,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
       }
     >
       <form id="e2e-run-form" className="form" onSubmit={submit}>
-        <p className="muted">{t('Pick a branch of {repo}: a runner finds its tests, you tick the ones to run.', { repo: settings.repo ?? '' })}</p>
+        <p className="muted">{t('Pick a branch of {repo}: a runner finds its tests, you tick the ones to run.', { repo: settings.repo ?? settings.projectRepo ?? '' })}</p>
 
         <div className="e2e-pick-field">
           <strong>{t('1. Branch')}</strong>
@@ -537,7 +537,7 @@ export function RunTestsButton({ project, settings, tests }: { project: Project;
     return null;
   }
 
-  const missing = settings.repo === null;
+  const missing = settings.repo === null && settings.projectRepo === null;
 
   return (
     <span className="e2e-run-tests">

@@ -590,3 +590,29 @@ async fn the_first_sync_reads_every_pull_request_and_later_ones_only_the_new() {
 
     assert_eq!(pages.load(Ordering::SeqCst), 1, "the first page already reaches back past the previous sync");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tests_check_out_the_repository_connected_in_the_github_settings() {
+    let mut hub = Hub::new().await;
+    let settings = hub.client.get("/api/m/e2e/projects/WEB/settings").await;
+    assert_eq!((settings["repo"].clone(), settings["projectRepo"].clone()), (json!(null), json!("acme/web")));
+
+    let job = hub.client.post("/api/m/e2e/projects/WEB/jobs", json!({})).await;
+    assert_eq!((job["repo"].as_str(), job["ref"].as_str()), (Some("acme/web"), Some("main")), "an empty test repository follows the GitHub settings");
+
+    // The repository's own default branch, once known, until the test settings are saved.
+    let api = fake_github().await;
+    hub.client.put("/api/m/github/settings", json!({ "apiUrl": api, "token": "ghp_test_token" })).await;
+    let repo = hub.client.get("/api/m/github/projects/WEB").await["repos"][0]["id"].as_i64().unwrap();
+    hub.client.post(&format!("/api/m/github/repos/{repo}/sync"), json!({})).await;
+    assert_eq!(hub.client.get("/api/m/e2e/projects/WEB/settings").await["ref"], "trunk");
+    assert_eq!(hub.client.post("/api/m/e2e/projects/WEB/jobs", json!({})).await["ref"], "trunk");
+
+    hub.client.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/e2e-suite" })).await;
+    assert_eq!(hub.client.post("/api/m/e2e/projects/WEB/jobs", json!({})).await["repo"], "acme/e2e-suite", "one typed here wins");
+
+    hub.client.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": null })).await;
+    hub.client.put("/api/projects/WEB/modules/github", json!({ "enabled": false })).await;
+    assert_eq!(hub.client.get("/api/m/e2e/projects/WEB/settings").await["projectRepo"], json!(null), "not from a module switched off here");
+    assert_eq!(hub.client.refused(Method::POST, "/api/m/e2e/projects/WEB/jobs", Some(json!({}))).await, StatusCode::CONFLICT);
+}

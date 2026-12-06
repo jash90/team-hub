@@ -339,6 +339,11 @@ impl GithubClient {
             recompute_all(tx)?;
             tx.emit("github.synced", Some(repo.project_id), None, json!({ "repo": full_name }))?;
 
+            // What other modules were told the repository's default branch is has changed.
+            if default_branch != repo.default_branch {
+                tx.emit("project.repositories", Some(repo.project_id), None, json!({}))?;
+            }
+
             Ok(report)
         })
     }
