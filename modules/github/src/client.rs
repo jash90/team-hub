@@ -353,8 +353,17 @@ impl GithubClient {
         self.get(&format!("/repos/{full_name}/pulls/{number}"))
     }
 
+    /// Deletes a branch. One already gone counts as deleted: a repository that deletes head
+    /// branches on merge has done it by the time team-hub asks.
     pub fn delete_branch(&self, full_name: &str, branch: &str) -> ApiResult<()> {
-        self.request("DELETE", &format!("/repos/{full_name}/git/refs/heads/{branch}"), None).map(|_| ())
+        let (method, path) = ("DELETE", format!("/repos/{full_name}/git/refs/heads/{branch}"));
+        let (status, answer) = self.send(method, &path, None)?;
+        let message = answer["message"].as_str().unwrap_or("no details");
+
+        match status {
+            200..=299 | 404 | 422 => Ok(()),
+            _ => Err(ApiError::upstream(format!("GitHub answered {status} to {method} {path}: {message}"))),
+        }
     }
 
     /// The files a pull request changes, in GitHub's order, with their diffs as far as

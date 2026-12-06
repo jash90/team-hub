@@ -20,4 +20,8 @@ checksError: string | null,
 /**
  * What the person can do to the pull request from here; absent when GitHub could not be asked.
  */
-actions: GithubPrActions | null, };
+actions: GithubPrActions | null, 
+/**
+ * The head commit this page shows; a merge from it goes through only while that is still the head.
+ */
+headSha: string | null, };

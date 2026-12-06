@@ -150,4 +150,9 @@ ALTER TABLE gh_repo ADD COLUMN pulls_backfilled INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE gh_ref ADD COLUMN partial TEXT;
 UPDATE gh_repo SET pulls_backfilled = 0;
 "#,
+    r#"
+-- The last rule a pull request ran: 'opened' or 'merged', NULL once it was closed unmerged. A
+-- delivery that repeats it (GitHub's webhook after team-hub merged from the app) runs no rule.
+ALTER TABLE gh_pr ADD COLUMN rules_ran TEXT;
+"#,
 ];

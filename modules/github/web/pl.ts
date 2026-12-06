@@ -30,8 +30,6 @@ export const polish: Record<string, string> = {
   'The branch is behind the one it merges into, and the rules want it up to date':
     'Gałąź jest w tyle za tą, do której ma trafić, a reguły wymagają, żeby była aktualna',
   'GitHub says it cannot be merged': 'GitHub mówi, że nie da się go scalić',
-  'The branch is in a fork, which team-hub does not touch': 'Gałąź jest w forku, którego team-hub nie rusza',
-  'The default branch is never deleted': 'Domyślna gałąź nigdy nie jest usuwana',
   'No files changed.': 'Żaden plik nie został zmieniony.',
   'Only the first {count} files are shown.': 'Pokazano tylko pierwsze {count} plików.',
   'All of them on GitHub': 'Wszystkie na GitHubie',

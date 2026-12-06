@@ -26,6 +26,10 @@ export const exact: Record<string, string> = {
   'GitHub does not let team-hub merge in this repository; the GitHub App or token needs write access':
     'GitHub nie pozwala team-hub scalać w tym repozytorium; aplikacja GitHub albo token potrzebują prawa zapisu',
   'Only an open pull request can be merged': 'Scalić można tylko otwarty pull request',
+  // why a merged pull request's branch was kept (GithubMerged.branchError)
+  'The branch is in a fork, which team-hub does not touch': 'Gałąź jest w forku, którego team-hub nie rusza',
+  'The default branch is never deleted': 'Domyślna gałąź nigdy nie jest usuwana',
+  'GitHub did not say where the branch lives, so it was kept': 'GitHub nie powiedział, gdzie jest gałąź, więc została',
   'A merged pull request cannot be closed or reopened': 'Scalonego pull requesta nie da się zamknąć ani otworzyć ponownie',
   // ---- agents: runs on a project, searches ----
   'This run works on its project, not on an issue': 'Ten run dotyczy projektu, a nie zgłoszenia',

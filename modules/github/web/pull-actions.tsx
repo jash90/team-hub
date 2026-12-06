@@ -19,7 +19,7 @@ const METHOD_TEXT: Record<MergeMethod, { label: string; hint: string }> = {
  * Merge, close and reopen, for someone who may edit the project's issues. What GitHub would refuse
  * is said before anyone tries: a draft, a conflict, branch rules.
  */
-export function PullActions({ pr, actions, onDone }: { pr: GithubPr; actions: GithubPrActions | null; onDone: () => void }) {
+export function PullActions({ pr, actions, headSha, onDone }: { pr: GithubPr; actions: GithubPrActions | null; headSha: string | null; onDone: () => void }) {
   const [dialog, setDialog] = useState<'merge' | 'close' | null>(null);
 
   if (!actions?.allowed || pr.state === 'merged') {
@@ -48,7 +48,7 @@ export function PullActions({ pr, actions, onDone }: { pr: GithubPr; actions: Gi
         <Button onClick={() => setDialog('close')}>{t('Close')}</Button>
       </div>
       {blocked && <p className="pr-blocked muted">{t(blocked)}</p>}
-      {dialog === 'merge' && <MergeDialog pr={pr} methods={actions.methods} onClose={() => setDialog(null)} onDone={onDone} />}
+      {dialog === 'merge' && <MergeDialog pr={pr} methods={actions.methods} headSha={headSha} onClose={() => setDialog(null)} onDone={onDone} />}
       {dialog === 'close' && (
         <ConfirmDialog
           title={t('Close #{number}?', { number: pr.number })}
@@ -63,13 +63,14 @@ export function PullActions({ pr, actions, onDone }: { pr: GithubPr; actions: Gi
   );
 }
 
-function MergeDialog({ pr, methods, onClose, onDone }: { pr: GithubPr; methods: MergeMethod[]; onClose: () => void; onDone: () => void }) {
+function MergeDialog({ pr, methods, headSha, onClose, onDone }: { pr: GithubPr; methods: MergeMethod[]; headSha: string | null; onClose: () => void; onDone: () => void }) {
   const [method, setMethod] = useState<MergeMethod>(methods[0] ?? 'squash');
   const [deleteBranch, setDeleteBranch] = useState(true);
   const [busy, run] = useBusy();
   const merge = () =>
     void run(async () => {
-      const merged = await api.post<GithubMerged>(`/api/m/github/pulls/${pr.id}/merge`, { method, deleteBranch });
+      // The head this page shows: GitHub refuses the merge if commits came after it.
+      const merged = await api.post<GithubMerged>(`/api/m/github/pulls/${pr.id}/merge`, { method, deleteBranch, headSha });
 
       toast(merged.branchDeleted ? t('#{number} merged, branch {branch} deleted', { number: pr.number, branch: pr.headRef }) : t('#{number} merged', { number: pr.number }));
 

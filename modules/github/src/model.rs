@@ -108,6 +108,8 @@ pub struct GithubPrDetail {
     pub checks_error: Option<String>,
     /// What the person can do to the pull request from here; absent when GitHub could not be asked.
     pub actions: Option<GithubPrActions>,
+    /// The head commit this page shows; a merge from it goes through only while that is still the head.
+    pub head_sha: Option<String>,
 }
 
 /// The actions team-hub offers on a pull request, as GitHub allows them right now.
@@ -146,6 +148,9 @@ impl MergeMethod {
 #[serde(rename_all = "camelCase")]
 pub struct MergeInput {
     pub method: MergeMethod,
+    /// The head commit the person saw (`GithubPrDetail::head_sha`); GitHub refuses the merge if
+    /// commits came after it.
+    pub head_sha: Option<String>,
     /// Delete the head branch afterwards, when it is in the same repository.
     #[serde(default)]
     pub delete_branch: bool,

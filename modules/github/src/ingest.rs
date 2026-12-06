@@ -121,6 +121,8 @@ pub struct UpsertedPr {
     pub partly: Vec<Id>,
     pub was_open: bool,
     pub is_new: bool,
+    /// The last rule the pull request ran before this delivery (`gh_pr.rules_ran`).
+    pub rules_ran: Option<String>,
 }
 
 /// Stores a pull request as the API or a webhook describes it and links it to the issues
@@ -138,9 +140,9 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
     };
     let time = |path: &[&str]| text(pr, path).map(normalize_time);
     let url = owned(pr, &["html_url"]).unwrap_or_else(|| format!("https://github.com/{repo_name}/pull/{number}"));
-    let previous: Option<(Id, String)> =
-        query_one(connection, "SELECT id, state FROM gh_pr WHERE repo_id = ?1 AND number = ?2", (repo, number), |row| {
-            Ok((row.get(0)?, row.get(1)?))
+    let previous: Option<(Id, String, Option<String>)> =
+        query_one(connection, "SELECT id, state, rules_ran FROM gh_pr WHERE repo_id = ?1 AND number = ?2", (repo, number), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
 
     connection.execute(
@@ -220,8 +222,9 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
         issues,
         closes,
         partly,
-        was_open: previous.as_ref().is_some_and(|(_, state)| state == "open"),
+        was_open: previous.as_ref().is_some_and(|(_, state, _)| state == "open"),
         is_new: previous.is_none(),
+        rules_ran: previous.and_then(|(_, _, ran)| ran),
     }))
 }
 
@@ -465,13 +468,22 @@ pub fn ingest(tx: &Tx, event: &str, payload: &Value) -> ApiResult<Ingested> {
             let Some(stored) = upsert_pr(tx, repo, repo_name, pr, &projects)? else { return Ok(Ingested::ignored("incomplete pull request")) };
             let merged = pr.get("merged").and_then(Value::as_bool).unwrap_or(false);
             let draft = pr.get("draft").and_then(Value::as_bool).unwrap_or(false);
-            // Only a change fires a rule: team-hub records what it did itself on GitHub (opening,
-            // merging, reopening) before GitHub's own webhook about it arrives.
+            // A rule runs once per opening and once per merge: team-hub records what it did itself
+            // on GitHub (opening, merging, reopening) before GitHub's own webhook about it arrives.
+            // A sync that stored the new state first runs no rule, so it does not count.
+            let ran = stored.rules_ran.as_deref();
             let trigger = match action {
-                "opened" | "reopened" if !draft && !stored.was_open => Some(GithubTrigger::PrOpened),
+                "opened" | "reopened" if !draft && ran != Some("opened") => Some(GithubTrigger::PrOpened),
                 "ready_for_review" => Some(GithubTrigger::PrOpened),
-                "closed" if merged && (stored.was_open || stored.is_new) => Some(GithubTrigger::PrMerged),
+                "closed" if merged && ran != Some("merged") => Some(GithubTrigger::PrMerged),
                 _ => None,
+            };
+
+            match trigger {
+                Some(GithubTrigger::PrOpened) => tx.execute("UPDATE gh_pr SET rules_ran = 'opened' WHERE id = ?1", [stored.id])?,
+                Some(GithubTrigger::PrMerged) => tx.execute("UPDATE gh_pr SET rules_ran = 'merged' WHERE id = ?1", [stored.id])?,
+                _ if action == "closed" && !merged => tx.execute("UPDATE gh_pr SET rules_ran = NULL WHERE id = ?1", [stored.id])?,
+                _ => 0,
             };
 
             if action == "converted_to_draft" || action == "synchronize" {

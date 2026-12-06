@@ -28,7 +28,7 @@ export function PullView({ id }: { id: number }) {
     return <Spinner />;
   }
 
-  const { pr, body, commits, checkRuns, commitsError, checksError, actions } = detail.data;
+  const { pr, body, commits, checkRuns, commitsError, checksError, actions, headSha } = detail.data;
   const unread = (error: string) => <p className="muted">{t('Read from GitHub, which could not be asked: {reason}', { reason: translateServer(error) })}</p>;
   const state = pr.draft && pr.state === 'open' ? 'draft' : pr.state;
 
@@ -75,7 +75,7 @@ export function PullView({ id }: { id: number }) {
           )}
         </div>
         <div className="pr-head-actions">
-          <PullActions pr={pr} actions={actions} onDone={() => void detail.reload()} />
+          <PullActions pr={pr} actions={actions} headSha={headSha} onDone={() => void detail.reload()} />
           <a className="button button-default button-md" href={pr.url} target="_blank" rel="noreferrer">
             <Icon name="external" size={14} />
             {t('Open on GitHub')}
