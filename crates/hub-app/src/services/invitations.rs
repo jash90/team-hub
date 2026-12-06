@@ -191,6 +191,7 @@ fn letter(email: &str, subject: String, hello: String, lines: Vec<String>, butto
             escape(&hello),
             escape(&ending),
         ),
+        headers: Vec::new(),
     }
 }
 

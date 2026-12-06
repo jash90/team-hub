@@ -23,6 +23,9 @@ pub struct Config {
     pub setup_token: Option<String>,
     /// Where Resend answers. Only tests and a trial against a stand-in change it.
     pub resend_url: String,
+    /// How many mails the queue sends a second (`TEAM_HUB_MAIL_PER_SECOND`). Resend allows a
+    /// team 10 requests a second by default; half of it leaves room for invitations.
+    pub mail_per_second: u32,
     /// The header (lower case) a proxy in front writes the caller's address to, such as
     /// `x-real-ip`. Only set it when the server is reachable through that proxy alone: anybody
     /// else could send the header and choose the address limits count them under.
@@ -96,6 +99,7 @@ impl Config {
             secret_key,
             setup_token: env("TEAM_HUB_SETUP_TOKEN").map(|token| token.trim().to_string()),
             resend_url: env("TEAM_HUB_RESEND_URL").unwrap_or_else(|| "https://api.resend.com".to_string()),
+            mail_per_second: env("TEAM_HUB_MAIL_PER_SECOND").and_then(|value| value.trim().parse().ok()).filter(|rate| *rate > 0).unwrap_or(5),
             client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
             registration: env("TEAM_HUB_REGISTRATION")
                 .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")),
@@ -115,6 +119,7 @@ impl Config {
             setup_token: None,
             // Nothing listens there: no test sends a message by accident.
             resend_url: "http://127.0.0.1:9".to_string(),
+            mail_per_second: 5,
             client_ip_header: None,
             registration: false,
         }

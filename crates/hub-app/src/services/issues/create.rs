@@ -15,7 +15,8 @@ use crate::app::Tx;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::history::clean_date;
-use crate::services::notifications::{notify, notify_mentions};
+use crate::services::notifications::{notify_and_mail, notify_mentions};
+use crate::services::outbox::News;
 
 /// Creates an issue. The caller has already checked that the actor may do so. In a project whose
 /// keys another system gives out this takes a transaction of `App::write_creating`.
@@ -137,10 +138,10 @@ pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
     reindex_issue(tx, id)?;
 
     if let Some(assignee_id) = assignee_id {
-        notify(tx, assignee_id, "assigned", id, &format!("{key} was assigned to you: {summary}"))?;
+        notify_and_mail(tx, assignee_id, "assigned", id, &format!("{key} was assigned to you: {summary}"), News::default())?;
     }
 
-    notify_mentions(tx, id, &description, &format!("You were mentioned in {key}: {summary}"))?;
+    notify_mentions(tx, id, &description, &format!("You were mentioned in {key}: {summary}"), News { topic: "description", excerpt: "" })?;
     tx.emit("issue.created", Some(project_id), Some(id), json!({ "key": key, "summary": summary }))?;
 
     Ok(id)

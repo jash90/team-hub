@@ -8,13 +8,15 @@ use crate::app::Tx;
 use crate::auth::AuthUser;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::ApiResult;
+use crate::services::outbox::{self, News};
 use crate::services::users::resolve_user;
 
 /// Tells `user_id` about something on an issue, unless they did it themselves or cannot see the
 /// issue: a watcher let go from a private project, or a name mentioned by somebody inside it,
-/// hears nothing of what is said there.
+/// hears nothing of what is said there. What the agent says is told even when it reports with
+/// the requester's own token, from their runner.
 pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> ApiResult<()> {
-    if tx.actor.user_id == Some(user_id) {
+    if kind != "agent" && tx.actor.user_id == Some(user_id) {
         return Ok(());
     }
 
@@ -32,6 +34,12 @@ pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> Api
     Ok(())
 }
 
+/// [`notify`], and a mail about it queued for those who want news of `kind` mailed at once.
+pub fn notify_and_mail(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str, news: News) -> ApiResult<()> {
+    notify(tx, user_id, kind, issue_id, text)?;
+    outbox::queue(tx, user_id, kind, issue_id, news)
+}
+
 pub fn notify_watchers(tx: &Tx, kind: &str, issue_id: Id, text: &str, except: &[Id]) -> ApiResult<()> {
     let watchers: Vec<Id> = query_all(tx, "SELECT user_id FROM watcher WHERE issue_id = ?1", [issue_id], |row| row.get(0))?;
 
@@ -44,14 +52,14 @@ pub fn notify_watchers(tx: &Tx, kind: &str, issue_id: Id, text: &str, except: &[
     Ok(())
 }
 
-/// Notifies the people `@mentioned` in `text` and returns who they are.
-pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, notice: &str) -> ApiResult<Vec<Id>> {
+/// Notifies the people `@mentioned` in `text`, mails them `news`, and returns who they are.
+pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, notice: &str, news: News) -> ApiResult<Vec<Id>> {
     let mut mentioned = Vec::new();
 
     for handle in mentioned_handles(text) {
         if let Some(user_id) = resolve_user(tx, &handle)? {
             if !mentioned.contains(&user_id) {
-                notify(tx, user_id, "mention", issue_id, notice)?;
+                notify_and_mail(tx, user_id, "mention", issue_id, notice, news)?;
                 mentioned.push(user_id);
             }
         }

@@ -123,6 +123,7 @@ export const exact: Record<string, string> = {
     'Pod adres tej osoby nic nie dojdzie; może zmienić hasło sama',
   'The sender has to be an address, or a name with an address: TeamHub <hello@example.com>': 'Nadawcą musi być adres albo nazwa z adresem: TeamHub <hello@example.com>',
   'Sending e-mail is not set up; an administrator can do that in Settings → E-mail': 'Wysyłanie e-maili nie jest skonfigurowane; administrator może to zrobić w Ustawienia → E-mail',
+  'The language has to be pl or en': 'Język musi być pl albo en',
   'Wrong e-mail or password': 'Nieprawidłowy e-mail lub hasło',
   'Too many attempts; try again in a few minutes': 'Zbyt wiele prób; spróbuj ponownie za kilka minut',
   'Too many accounts were created from here; try again in an hour': 'Z tego adresu założono już zbyt wiele kont; spróbuj ponownie za godzinę',
@@ -599,6 +600,7 @@ export const exact: Record<string, string> = {
 };
 
 export const patterns: Record<string, string> = {
+  'No mail is sent about "{kind}"': 'Nie wysyłamy maili o „{kind}”',
   'GitHub will not merge it: {said}': 'GitHub go nie scali: {t:said}',
   'GitHub answered {status} to the merge: {said}': 'GitHub odpowiedział kodem {status} na scalanie: {t:said}',
   // ---- the branches of a project's test repository ----

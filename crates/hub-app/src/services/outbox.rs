@@ -1,0 +1,505 @@
+//! Mail about issues (TEAM-69): what each person wants mailed, the queue, and the sender that
+//! works through it at the pace Resend allows. A queued mail keeps the news, not words: it is
+//! written when it goes out, in the language the person has then, and only if they still want
+//! it and may still read the issue.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use hmac::{Hmac, Mac};
+use hub_core::Id;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+use crate::access;
+use crate::app::{App, Tx};
+use crate::db::{query_all, query_one};
+use crate::error::{ApiError, ApiResult};
+use crate::services::mail::{self, escape, Message, Refusal};
+
+/// The kinds of news that are mailed as soon as they happen.
+pub const KINDS: [&str; 3] = ["assigned", "mention", "agent"];
+/// After this many failed tries a mail is given up. The waits between them add up to less
+/// than a day, the time Resend keeps an idempotency key: a retried mail never goes twice.
+const MAX_ATTEMPTS: i64 = 8;
+const BACKOFF_MINUTES: [i64; 7] = [1, 5, 15, 60, 180, 360, 720];
+/// How long the sender rests with nothing to send, and after sending is found not set up.
+const IDLE: Duration = Duration::from_secs(5);
+const NOT_SET_UP: Duration = Duration::from_secs(5 * 60);
+/// How long a mail that went out, or was given up, stays in the queue's table.
+const KEPT_DAYS: i64 = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum Delivery {
+    /// A mail as soon as it happens.
+    Now,
+    /// In the daily summary (TEAM-70): nothing is mailed at once.
+    Digest,
+    Off,
+}
+
+impl Delivery {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Now => "now",
+            Self::Digest => "digest",
+            Self::Off => "off",
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        match text {
+            "digest" => Self::Digest,
+            "off" => Self::Off,
+            _ => Self::Now,
+        }
+    }
+}
+
+/// What a mail says beside its kind, written out in the person's language when it goes out.
+/// `topic` tells news of one kind apart (`comment` or `description` for a mention; `finished`,
+/// `failed`, `asks` or `proposes` for the agent); `excerpt` is quoted as it is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct News<'a> {
+    pub topic: &'a str,
+    pub excerpt: &'a str,
+}
+
+/// How `user_id` wants news of `kind`; `now` until they say otherwise.
+pub fn delivery(connection: &Connection, user_id: Id, kind: &str) -> ApiResult<Delivery> {
+    let stored = query_one(connection, "SELECT delivery FROM mail_preference WHERE user_id = ?1 AND kind = ?2", (user_id, kind), |row| {
+        row.get::<_, String>(0)
+    })?;
+
+    Ok(stored.as_deref().map_or(Delivery::Now, Delivery::parse))
+}
+
+/// Somebody who signed in at least once and still may: a person imported or invited who never
+/// came in gets no mail about the work they were given.
+fn receives(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    let found = query_one(connection, "SELECT active = 1 AND password_hash IS NOT NULL FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
+
+    Ok(found.unwrap_or(false))
+}
+
+/// Queues a mail about `issue_id` for `user_id`, in the transaction that made the news: a
+/// Resend that is down cannot hold up the change. Nothing is queued while sending is not set
+/// up, for news the person made themselves (the agent's excepted: a runner carries the
+/// requester's own token), or for news they do not want mailed at once.
+pub fn queue(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, news: News) -> ApiResult<()> {
+    if !KINDS.contains(&kind) || (kind != "agent" && tx.actor.user_id == Some(user_id)) {
+        return Ok(());
+    }
+
+    if !mail::ready(tx)? || !receives(tx, user_id)? || delivery(tx, user_id, kind)? != Delivery::Now {
+        return Ok(());
+    }
+
+    tx.execute(
+        "INSERT INTO mail_outbox (user_id, issue_id, kind, topic, excerpt, actor_id, created_at, next_attempt_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        (user_id, issue_id, kind, news.topic, news.excerpt, tx.actor.user_id, &tx.now),
+    )?;
+
+    Ok(())
+}
+
+// ---------- the person's settings ----------
+
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MailPreferences {
+    /// `pl` or `en`; empty until the person's browser said.
+    pub language: String,
+    /// Whether this instance can send mail at all (Settings → E-mail).
+    pub ready: bool,
+    /// For each kind in `KINDS`, how it is delivered.
+    pub kinds: BTreeMap<String, Delivery>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct MailPreferencesPatch {
+    #[ts(optional)]
+    pub language: Option<String>,
+    /// Only the kinds named change.
+    pub kinds: BTreeMap<String, Delivery>,
+}
+
+pub fn preferences(connection: &Connection, user_id: Id) -> ApiResult<MailPreferences> {
+    let language = query_one(connection, "SELECT language FROM user WHERE id = ?1", [user_id], |row| row.get(0))?.unwrap_or_default();
+    let kinds = KINDS.iter().map(|kind| Ok((kind.to_string(), delivery(connection, user_id, kind)?))).collect::<ApiResult<_>>()?;
+
+    Ok(MailPreferences { language, ready: mail::ready(connection)?, kinds })
+}
+
+pub fn save_preferences(connection: &Connection, user_id: Id, patch: &MailPreferencesPatch) -> ApiResult<MailPreferences> {
+    if let Some(language) = &patch.language {
+        if !matches!(language.as_str(), "pl" | "en") {
+            return Err(ApiError::bad_request("The language has to be pl or en"));
+        }
+
+        connection.execute("UPDATE user SET language = ?1 WHERE id = ?2", (language, user_id))?;
+    }
+
+    for (kind, delivery) in &patch.kinds {
+        if !KINDS.contains(&kind.as_str()) {
+            return Err(ApiError::bad_request(format!("No mail is sent about \"{kind}\"")));
+        }
+
+        set_delivery(connection, user_id, kind, *delivery)?;
+    }
+
+    preferences(connection, user_id)
+}
+
+fn set_delivery(connection: &Connection, user_id: Id, kind: &str, delivery: Delivery) -> ApiResult<()> {
+    connection.execute(
+        "INSERT INTO mail_preference (user_id, kind, delivery) VALUES (?1, ?2, ?3)
+         ON CONFLICT (user_id, kind) DO UPDATE SET delivery = excluded.delivery",
+        (user_id, kind, delivery.as_str()),
+    )?;
+
+    Ok(())
+}
+
+// ---------- leaving a kind of mail from the mail itself ----------
+
+fn signer(app: &App) -> Hmac<Sha256> {
+    // A key of its own, derived from the instance's: a signature here is good for nothing else.
+    let mut derive = Hmac::<Sha256>::new_from_slice(&app.config.secret_key).expect("any key length");
+    derive.update(b"team-hub mail unsubscribe");
+
+    Hmac::<Sha256>::new_from_slice(&derive.finalize().into_bytes()).expect("any key length")
+}
+
+fn signature(app: &App, user_id: Id, kind: &str) -> String {
+    let mut mac = signer(app);
+    mac.update(format!("{user_id}:{kind}").as_bytes());
+
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// The address that stops mail of `kind` for `user_id`, without signing in.
+pub fn unsubscribe_url(app: &App, user_id: Id, kind: &str) -> String {
+    format!("{}/api/mail/unsubscribe?user={user_id}&kind={kind}&sig={}", app.config.base_url.trim_end_matches('/'), signature(app, user_id, kind))
+}
+
+/// Whether the link names a person and a kind it was made for.
+pub fn unsubscribe_signed(app: &App, user_id: Id, kind: &str, sig: &str) -> bool {
+    let (Ok(sig), true) = (hex::decode(sig), KINDS.contains(&kind)) else {
+        return false;
+    };
+    let mut mac = signer(app);
+    mac.update(format!("{user_id}:{kind}").as_bytes());
+
+    mac.verify_slice(&sig).is_ok()
+}
+
+/// Stops mail of `kind` for `user_id`; its language, for the page that says so.
+pub fn unsubscribe(app: &App, user_id: Id, kind: &str) -> ApiResult<String> {
+    app.db.write(|connection| {
+        set_delivery(connection, user_id, kind, Delivery::Off)?;
+
+        Ok(query_one(connection, "SELECT language FROM user WHERE id = ?1", [user_id], |row| row.get(0))?.unwrap_or_default())
+    })
+}
+
+/// The language of the person a link was made for, for the page that asks to confirm.
+pub fn language_of(app: &App, user_id: Id) -> ApiResult<String> {
+    app.read(|connection| Ok(query_one(connection, "SELECT language FROM user WHERE id = ?1", [user_id], |row| row.get(0))?.unwrap_or_default()))
+}
+
+// ---------- the sender ----------
+
+struct Queued {
+    id: Id,
+    user_id: Id,
+    issue_id: Id,
+    kind: String,
+    topic: String,
+    excerpt: String,
+    actor_id: Option<Id>,
+    created_at: String,
+    attempts: i64,
+}
+
+/// Works through the queue on a thread of its own, at most `mail_per_second` mails a second.
+pub struct Postman {
+    app: App,
+    clock: Box<dyn Fn() -> DateTime<Utc> + Send>,
+    /// When the queue was last cleared of mail long sent or given up.
+    pruned: std::cell::Cell<Option<DateTime<Utc>>>,
+}
+
+fn iso(instant: DateTime<Utc>) -> String {
+    instant.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+impl Postman {
+    pub fn new(app: &App, clock: impl Fn() -> DateTime<Utc> + Send + 'static) -> Self {
+        Self { app: app.clone(), clock: Box::new(clock), pruned: std::cell::Cell::new(None) }
+    }
+
+    /// Forgets mail sent or given up a month ago, at most once an hour.
+    fn prune(&self, now: DateTime<Utc>) -> ApiResult<()> {
+        if self.pruned.get().is_some_and(|last| now - last < chrono::Duration::hours(1)) {
+            return Ok(());
+        }
+
+        self.pruned.set(Some(now));
+        self.app.db.write(|connection| {
+            connection
+                .execute("DELETE FROM mail_outbox WHERE coalesce(sent_at, given_up_at) < ?1", [iso(now - chrono::Duration::days(KEPT_DAYS))])?;
+
+            Ok(())
+        })
+    }
+
+    /// Sends what is due, at most one second's worth, and says how long to wait before the
+    /// next round. Resend asking to slow down, or sending not being set up, pauses the whole
+    /// queue without counting a try against any mail.
+    pub fn round(&self) -> ApiResult<Duration> {
+        let now = iso((self.clock)());
+        let due = self.app.read(|connection| {
+            query_all(
+                connection,
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts FROM mail_outbox
+                 WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 ORDER BY id LIMIT ?2",
+                (&now, i64::from(self.app.config.mail_per_second)),
+                |row| {
+                    Ok(Queued {
+                        id: row.get(0)?,
+                        user_id: row.get(1)?,
+                        issue_id: row.get(2)?,
+                        kind: row.get(3)?,
+                        topic: row.get(4)?,
+                        excerpt: row.get(5)?,
+                        actor_id: row.get(6)?,
+                        created_at: row.get(7)?,
+                        attempts: row.get(8)?,
+                    })
+                },
+            )
+        })?;
+
+        if due.is_empty() {
+            self.prune((self.clock)())?;
+
+            return Ok(IDLE);
+        }
+
+        for queued in due {
+            let letter = self.app.read(|connection| letter(&self.app, connection, &queued))?;
+            let message = match letter {
+                Ok(message) => message,
+                Err(reason) => {
+                    self.finish(queued.id, "given_up_at", Some(reason), &now)?;
+                    continue;
+                }
+            };
+
+            match mail::deliver(&self.app, &message, &format!("team-hub-mail-{}-{}", queued.id, queued.created_at)) {
+                Ok(()) => self.finish(queued.id, "sent_at", None, &now)?,
+                Err(Refusal::NotSetUp) => return Ok(NOT_SET_UP),
+                Err(Refusal::Slow { wait, .. }) => return Ok(wait),
+                Err(Refusal::Failed { said, again }) => self.failed(&queued, &said, again)?,
+            }
+        }
+
+        Ok(Duration::from_secs(1))
+    }
+
+    fn finish(&self, id: Id, column: &str, error: Option<&str>, now: &str) -> ApiResult<()> {
+        self.app.db.write(|connection| {
+            connection.execute(&format!("UPDATE mail_outbox SET {column} = ?1, error = ?2 WHERE id = ?3"), (now, error, id))?;
+
+            Ok(())
+        })
+    }
+
+    fn failed(&self, queued: &Queued, said: &str, again: bool) -> ApiResult<()> {
+        let attempts = queued.attempts + 1;
+        let now = (self.clock)();
+
+        if !again || attempts >= MAX_ATTEMPTS {
+            return self.app.db.write(|connection| {
+                connection.execute(
+                    "UPDATE mail_outbox SET attempts = ?1, given_up_at = ?2, error = ?3 WHERE id = ?4",
+                    (attempts, iso(now), said, queued.id),
+                )?;
+
+                Ok(())
+            });
+        }
+
+        let wait = BACKOFF_MINUTES[(attempts - 1) as usize];
+        let next = iso(now + chrono::Duration::minutes(wait));
+
+        self.app.db.write(|connection| {
+            connection
+                .execute("UPDATE mail_outbox SET attempts = ?1, next_attempt_at = ?2, error = ?3 WHERE id = ?4", (attempts, next, said, queued.id))?;
+
+            Ok(())
+        })
+    }
+
+    /// Sends from now on, on a thread of its own.
+    pub fn start(self) {
+        let spawned = std::thread::Builder::new().name("mail".to_string()).spawn(move || loop {
+            let wait = self.round().unwrap_or_else(|error| {
+                tracing::warn!("mail: {}", error.message);
+                Duration::from_secs(30)
+            });
+
+            std::thread::sleep(wait);
+        });
+
+        if let Err(error) = spawned {
+            tracing::error!("could not start sending mail: {error}");
+        }
+    }
+}
+
+/// The mail for a queued row, or why it is no longer to be sent.
+fn letter(app: &App, connection: &Connection, queued: &Queued) -> ApiResult<Result<Message, &'static str>> {
+    if !receives(connection, queued.user_id)? {
+        return Ok(Err("The person no longer has an account that signs in"));
+    }
+
+    if delivery(connection, queued.user_id, &queued.kind)? != Delivery::Now {
+        return Ok(Err("The person no longer wants this mail at once"));
+    }
+
+    let issue = query_one(connection, "SELECT key, summary, project_id FROM issue WHERE id = ?1", [queued.issue_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Id>(2)?))
+    })?;
+    let Some((key, summary, project_id)) = issue else {
+        return Ok(Err("The issue is gone"));
+    };
+
+    if !access::user_sees_project(connection, queued.user_id, project_id)? {
+        return Ok(Err("The person may no longer read the issue"));
+    }
+
+    let (email, language) = query_one(connection, "SELECT email, language FROM user WHERE id = ?1", [queued.user_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?
+    .unwrap_or_default();
+    let actor = match queued.actor_id.filter(|actor| *actor != queued.user_id) {
+        Some(actor) => query_one(connection, "SELECT name FROM user WHERE id = ?1", [actor], |row| row.get::<_, String>(0))?,
+        None => None,
+    };
+    let base = app.config.base_url.trim_end_matches('/');
+    let company = match mail::sender_name(connection)? {
+        Some(name) => name,
+        None => base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or(base).to_string(),
+    };
+    let words = Words::of(&language);
+    let unsubscribe = unsubscribe_url(app, queued.user_id, &queued.kind);
+    let link = format!("{base}/issue/{key}");
+    let headline = words.headline(&queued.kind, &queued.topic, &key);
+    let mut lines = vec![headline.clone(), format!("{key} {summary}")];
+
+    if !queued.excerpt.trim().is_empty() {
+        lines.push(words.quote(queued.excerpt.trim()));
+    }
+
+    if let Some(actor) = &actor {
+        lines.push(words.by(actor));
+    }
+
+    let button = words.open(&key);
+    let footer = words.footer();
+    let paragraphs: String = lines.iter().map(|line| format!("<p style=\"white-space:pre-wrap\">{}</p>", escape(line))).collect();
+
+    Ok(Ok(Message {
+        to: email,
+        subject: format!("[{company}] {key}: {summary}"),
+        text: format!("{}\n\n{button}:\n{link}\n\n--\n{footer}\n{}: {unsubscribe}\n", lines.join("\n\n"), words.unsubscribe()),
+        html: format!(
+            "<div style=\"font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#1f2430;max-width:520px\">{paragraphs}\
+             <p><a href=\"{link}\" style=\"display:inline-block;padding:10px 18px;border-radius:6px;background:#4f46e5;color:#ffffff;text-decoration:none\">{}</a></p>\
+             <p style=\"font-size:13px;color:#667085\">{} <a href=\"{unsubscribe}\" style=\"color:#667085\">{}</a></p></div>",
+            escape(&button),
+            escape(&footer),
+            escape(words.unsubscribe()),
+        ),
+        headers: vec![
+            ("List-Unsubscribe".to_string(), format!("<{unsubscribe}>")),
+            ("List-Unsubscribe-Post".to_string(), "List-Unsubscribe=One-Click".to_string()),
+        ],
+    }))
+}
+
+/// The words of a mail, in Polish or in English.
+struct Words {
+    polish: bool,
+}
+
+impl Words {
+    fn of(language: &str) -> Self {
+        Self { polish: language == "pl" }
+    }
+
+    fn headline(&self, kind: &str, topic: &str, key: &str) -> String {
+        let (polish, english) = match (kind, topic) {
+            ("assigned", _) => ("Przypisano Ci zadanie {key}.", "{key} was assigned to you."),
+            ("mention", "comment") => ("Wspomniano o Tobie w komentarzu do {key}.", "You were mentioned in a comment on {key}."),
+            ("mention", _) => ("Wspomniano o Tobie w opisie {key}.", "You were mentioned in the description of {key}."),
+            ("agent", "finished") => ("Agent skończył pracę nad {key}.", "The agent finished its work on {key}."),
+            ("agent", "failed") => ("Przebieg agenta przy {key} się nie powiódł.", "The agent run on {key} failed."),
+            ("agent", "asks") => ("Agent pracujący nad {key} zadaje Ci pytanie.", "The agent working on {key} asks you a question."),
+            ("agent", "proposes") => ("Agent pracujący nad {key} czeka na Twoją decyzję.", "The agent working on {key} waits for your decision."),
+            _ => ("Wiadomość o {key}.", "News about {key}."),
+        };
+
+        if self.polish { polish } else { english }.replace("{key}", key)
+    }
+
+    fn quote(&self, excerpt: &str) -> String {
+        if self.polish {
+            format!("„{excerpt}”")
+        } else {
+            format!("“{excerpt}”")
+        }
+    }
+
+    fn by(&self, actor: &str) -> String {
+        if self.polish {
+            format!("Od: {actor}")
+        } else {
+            format!("From: {actor}")
+        }
+    }
+
+    fn open(&self, key: &str) -> String {
+        if self.polish {
+            format!("Otwórz {key}")
+        } else {
+            format!("Open {key}")
+        }
+    }
+
+    fn footer(&self) -> String {
+        if self.polish {
+            "Dostajesz ten mail zgodnie z ustawieniami powiadomień.".to_string()
+        } else {
+            "You get this mail because of your notification settings.".to_string()
+        }
+    }
+
+    fn unsubscribe(&self) -> &'static str {
+        if self.polish {
+            "Wypisz się z takich maili"
+        } else {
+            "Stop mails like this"
+        }
+    }
+}

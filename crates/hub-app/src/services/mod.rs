@@ -4,6 +4,7 @@ pub mod invitations;
 pub mod issues;
 pub mod mail;
 pub mod notifications;
+pub mod outbox;
 pub mod overview;
 pub mod pairing;
 pub mod personal_keys;

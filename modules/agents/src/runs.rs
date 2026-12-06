@@ -5,7 +5,8 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use hub_app::access::{project_access, project_access_by_id, visible_projects, ProjectAccess};
 use hub_app::db::{placeholders, query_all, query_one};
 use hub_app::services::issues::issue_access;
-use hub_app::services::notifications::notify;
+use hub_app::services::notifications::notify_and_mail;
+use hub_app::services::outbox::News;
 use hub_app::services::personal_keys;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::text::truncate;
@@ -172,11 +173,13 @@ pub fn add_event(tx: &Tx, run_id: Id, kind: AgentEventKind, text: &str, data: Op
     Ok(tx.last_insert_rowid())
 }
 
-/// A notification for whoever asked for the run. A notification points at an issue, so a
-/// project's run tells nobody until it has one; its page shows where it stands.
-pub fn tell_requester(tx: &Tx, row: &RunRow, text: &str) -> ApiResult<()> {
+/// A notification for whoever asked for the run, and a mail if they want one: `news` says what
+/// happened (`finished`, `failed`, `asks`, `proposes`) in words of the mail's own language. A
+/// notification points at an issue, so a project's run tells nobody until it has one; its page
+/// shows where it stands.
+pub fn tell_requester(tx: &Tx, row: &RunRow, text: &str, news: News) -> ApiResult<()> {
     match (row.issue_id, &row.run.issue_key) {
-        (Some(issue_id), Some(key)) => notify(tx, row.run.requested_by, "agent", issue_id, &format!("{key}: {text}")),
+        (Some(issue_id), Some(key)) => notify_and_mail(tx, row.run.requested_by, "agent", issue_id, &format!("{key}: {text}"), news),
         _ => Ok(()),
     }
 }
@@ -208,9 +211,11 @@ pub fn finish(tx: &Tx, id: Id, state: AgentRunState) -> ApiResult<()> {
         AgentRunState::Succeeded => {
             let outcome = row.run.summary.as_deref().and_then(|summary| summary.lines().find(|line| !line.trim().is_empty())).unwrap_or("no summary");
 
-            tell_requester(tx, &row, &format!("the agent finished: {}", truncate(outcome, 140)))
+            let outcome = truncate(outcome, 140);
+
+            tell_requester(tx, &row, &format!("the agent finished: {outcome}"), News { topic: "finished", excerpt: &outcome })
         }
-        AgentRunState::Failed => tell_requester(tx, &row, "the agent run failed"),
+        AgentRunState::Failed => tell_requester(tx, &row, "the agent run failed", News { topic: "failed", excerpt: "" }),
         _ => Ok(()),
     }
 }
@@ -518,7 +523,9 @@ pub fn record(tx: &Tx, row: &RunRow, event: &NewEvent) -> ApiResult<Id> {
     if event.kind == AgentEventKind::Question {
         tx.execute("UPDATE agent_run SET question_pending = 1 WHERE id = ?1", [id])?;
         set_state(tx, id, AgentRunState::Waiting)?;
-        tell_requester(tx, row, &format!("the agent asks: {}", truncate(text, 140)))?;
+        let question = truncate(text, 500);
+
+        tell_requester(tx, row, &format!("the agent asks: {}", truncate(text, 140)), News { topic: "asks", excerpt: &question })?;
     } else if row.run.state == AgentRunState::Claimed {
         set_state(tx, id, AgentRunState::Running)?;
     }
