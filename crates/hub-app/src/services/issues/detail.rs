@@ -29,7 +29,7 @@ pub fn issue_detail(app: &App, user: &AuthUser, key: &str) -> ApiResult<Issue> {
             rayon::join(
                 || {
                     rayon::join(
-                        || app.read(|connection| load_links(app, connection, id)),
+                        || app.read(|connection| load_links(app, connection, user, id)),
                         || app.read(|connection| load_rows(app, connection, "WHERE i.parent_id = ? ORDER BY i.rank", vec![Value::Integer(id)])),
                     )
                 },

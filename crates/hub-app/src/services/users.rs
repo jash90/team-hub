@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 use crate::app::{App, Tx};
 use crate::auth::{self, AuthUser, Session};
+use crate::client::ClientIp;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::invitations;
@@ -116,12 +117,21 @@ pub struct UserPatch {
 
 /// Changes a user. People may change their own name, e-mail, password and GitHub login; role
 /// and activity are for administrators, who cannot remove the last active administrator.
+/// The e-mail address and the password belong to the account's owner alone: whoever could change
+/// them for somebody else could sign in as that person. An administrator sends a link instead.
 pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> ApiResult<User> {
     let current = get_user(tx, id)?;
     let own = caller.id == id;
 
     if !own && !caller.is_admin() {
         return Err(ApiError::forbidden("You can only change your own account"));
+    }
+
+    // The form sends the address it shows; only a different one is a change.
+    let new_email = patch.email.as_deref().map(clean_email).transpose()?.filter(|email| !email.eq_ignore_ascii_case(&current.email));
+
+    if !own && (new_email.is_some() || patch.password.is_some()) {
+        return Err(ApiError::forbidden("Only its owner can change an account's e-mail address or password; send a link to set a password instead"));
     }
 
     if (patch.role.is_some() || patch.active.is_some()) && !caller.is_admin() {
@@ -142,8 +152,20 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         tx.execute("UPDATE user SET name = ?1 WHERE id = ?2", (clean_name(name)?, id))?;
     }
 
-    if let Some(email) = &patch.email {
-        let email = clean_email(email)?;
+    if new_email.is_some() || patch.password.is_some() {
+        let stored: Option<String> = tx.query_row("SELECT password_hash FROM user WHERE id = ?1", [id], |row| row.get(0))?;
+        let confirmed = match (&stored, &patch.current_password) {
+            (Some(hash), Some(current)) => auth::verify_password(current, hash),
+            (None, _) => true,
+            _ => false,
+        };
+
+        if !confirmed {
+            return Err(ApiError::forbidden("The current password is not right"));
+        }
+    }
+
+    if let Some(email) = new_email {
         let taken: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND id != ?2", (&email, id), |row| row.get(0))?;
 
         if taken.is_some() {
@@ -167,19 +189,6 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         }
     }
 
-    if patch.password.is_some() && own {
-        let stored: Option<String> = tx.query_row("SELECT password_hash FROM user WHERE id = ?1", [id], |row| row.get(0))?;
-        let confirmed = match (&stored, &patch.current_password) {
-            (Some(hash), Some(current)) => auth::verify_password(current, hash),
-            (None, _) => true,
-            _ => false,
-        };
-
-        if !confirmed {
-            return Err(ApiError::forbidden("The current password is not right"));
-        }
-    }
-
     if let Some(password) = &patch.password {
         tx.execute("UPDATE user SET password_hash = ?1 WHERE id = ?2", (auth::hash_password(password)?, id))?;
         invitations::forget(tx, id)?;
@@ -193,8 +202,18 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     get_user(tx, id)
 }
 
-pub fn login(app: &App, email: &str, password: &str) -> ApiResult<(User, Session)> {
-    auth::count_login_attempt(email)?;
+/// Signs a person out everywhere but in the browser that asks: after their password or address
+/// has changed, a session somebody else may hold ends with it. API tokens stay, so runners and
+/// the desktop app keep working; their owner can revoke them.
+pub fn end_other_sessions(tx: &Tx, user_id: Id, keep_token: Option<&str>) -> ApiResult<()> {
+    let keep = keep_token.map(auth::digest).unwrap_or_default();
+    tx.execute("DELETE FROM session WHERE user_id = ?1 AND id != ?2", (user_id, keep))?;
+
+    Ok(())
+}
+
+pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiResult<(User, Session)> {
+    auth::count_login_attempt(email, client)?;
 
     let found: Option<(Id, Option<String>)> = app.read(|connection| {
         query_one(connection, "SELECT id, password_hash FROM user WHERE email = ?1 AND active = 1", [email.trim()], |row| {
@@ -204,7 +223,7 @@ pub fn login(app: &App, email: &str, password: &str) -> ApiResult<(User, Session
     let verified = found.and_then(|(id, hash)| hash.filter(|hash| auth::verify_password(password, hash)).map(|_| id));
     let Some(id) = verified else { return Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong e-mail or password")) };
 
-    auth::forget_login_attempts(email);
+    auth::forget_login_attempts(email, client);
 
     app.db.write(|tx| Ok((get_user(tx, id)?, auth::create_session(tx, id)?)))
 }

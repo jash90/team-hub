@@ -400,6 +400,69 @@ async fn people_hear_about_what_concerns_them() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_a_private_issue_shows_only_to_those_who_see_it() {
+    let mut admin = fresh().await;
+    let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;
+    let (mut piotr, _) = admin.member("Piotr Zieliński", "piotr@example.com").await;
+
+    admin.post("/api/projects", json!({ "key": "SEC", "name": "Secret", "isPrivate": true })).await;
+    admin.post("/api/projects", json!({ "key": "PUB", "name": "Public" })).await;
+    admin.post("/api/issues", json!({ "projectKey": "SEC", "summary": "Acquire the competitor" })).await;
+    admin.post("/api/issues", json!({ "projectKey": "PUB", "summary": "Open plan" })).await;
+    admin.post("/api/issues", json!({ "projectKey": "PUB", "summary": "Another open plan" })).await;
+    admin.put(&format!("/api/projects/SEC/members/{anna_id}"), json!({ "role": "viewer" })).await;
+    admin.post("/api/issues/PUB-1/links", json!({ "type": "blocks", "targetKey": "SEC-1" })).await;
+    admin.post("/api/issues/PUB-1/links", json!({ "type": "relates", "targetKey": "PUB-2" })).await;
+
+    let linked = |issue: &Value| -> Vec<String> {
+        issue["links"].as_array().unwrap().iter().map(|link| link["issue"]["key"].as_str().unwrap().to_string()).collect()
+    };
+
+    assert_eq!(linked(&admin.get("/api/issues/PUB-1").await), ["SEC-1", "PUB-2"]);
+    assert_eq!(linked(&anna.get("/api/issues/PUB-1").await), ["SEC-1", "PUB-2"]);
+    let seen = piotr.get("/api/issues/PUB-1").await;
+    assert_eq!(linked(&seen), ["PUB-2"]);
+    assert!(!seen["links"].to_string().contains("competitor"), "{seen}");
+
+    admin.put(&format!("/api/projects/SEC/members/{anna_id}"), json!({ "role": null })).await;
+    assert_eq!(linked(&anna.get("/api/issues/PUB-1").await), ["PUB-2"], "once she is let go");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_hears_about_a_private_project_they_are_not_in() {
+    let mut admin = fresh().await;
+    let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;
+    let (mut piotr, piotr_id) = admin.member("Piotr Zieliński", "piotr@example.com").await;
+
+    admin.post("/api/projects", json!({ "key": "SEC", "name": "Secret", "isPrivate": true })).await;
+    admin.post("/api/issues", json!({ "projectKey": "SEC", "summary": "Acquire the competitor" })).await;
+    admin.put(&format!("/api/projects/SEC/members/{anna_id}"), json!({ "role": "member" })).await;
+    anna.put("/api/issues/SEC-1/watch", json!({ "watching": true })).await;
+
+    // A name mentioned from inside, or a person assigned, hears nothing while outside.
+    admin.post("/api/issues/SEC-1/comments", json!({ "body": "@piotr.zielinski would know the price" })).await;
+    admin.patch("/api/issues/SEC-1", json!({ "assigneeId": piotr_id })).await;
+    assert_eq!(piotr.get("/api/notifications").await, json!([]));
+    assert_eq!(piotr.get("/api/bootstrap").await["unreadNotifications"], 0);
+
+    assert_eq!(anna.get("/api/notifications").await.as_array().unwrap().len(), 1);
+    assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 1);
+
+    // Let go, she keeps nothing of what she was told, and hears nothing new.
+    admin.put(&format!("/api/projects/SEC/members/{anna_id}"), json!({ "role": null })).await;
+    assert_eq!(anna.get("/api/notifications").await, json!([]));
+    assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 0);
+    admin.post("/api/issues/SEC-1/comments", json!({ "body": "The board said yes" })).await;
+
+    // Taken back in, each sees only what was sent while they could see the project: nothing was
+    // written for them while they were outside.
+    admin.put(&format!("/api/projects/SEC/members/{anna_id}"), json!({ "role": "member" })).await;
+    admin.put(&format!("/api/projects/SEC/members/{piotr_id}"), json!({ "role": "member" })).await;
+    assert_eq!(anna.get("/api/notifications").await.as_array().unwrap().len(), 1);
+    assert_eq!(piotr.get("/api/notifications").await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_archived_project_leaves_my_work_and_the_activity() {
     let mut admin = fresh().await;
     let me = admin.get("/api/bootstrap").await["user"]["id"].clone();
@@ -613,6 +676,8 @@ async fn changing_your_own_password_needs_the_current_one() {
     let mut admin = fresh().await;
     let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;
     let path = format!("/api/users/{anna_id}");
+    let mut elsewhere = Client::new(admin.router.clone());
+    elsewhere.post("/api/login", json!({ "email": "anna@example.com", "password": "long enough" })).await;
 
     assert_eq!(anna.refused(Method::PATCH, &path, Some(json!({ "password": "a new password" }))).await, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -622,12 +687,46 @@ async fn changing_your_own_password_needs_the_current_one() {
     anna.patch(&path, json!({ "password": "a new password", "currentPassword": "long enough" })).await;
     assert_eq!(anna.refused(Method::PATCH, &path, Some(json!({ "role": "admin" }))).await, StatusCode::FORBIDDEN);
 
+    anna.get("/api/projects").await;
+    assert_eq!(elsewhere.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED, "a new password ends the other sessions");
+
     let mut again = Client::new(admin.router.clone());
     again.post("/api/login", json!({ "email": "anna@example.com", "password": "a new password" })).await;
 
-    admin.patch(&path, json!({ "password": "reset by admin" })).await;
     admin.patch(&path, json!({ "active": false })).await;
     assert_eq!(again.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED, "deactivating ends their sessions");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_and_a_password_are_changed_by_their_owner_alone() {
+    let mut admin = fresh().await;
+    let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;
+    let path = format!("/api/users/{anna_id}");
+
+    // Whoever could do this for somebody else could sign in as them.
+    assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "password": "reset by admin" }))).await, StatusCode::FORBIDDEN);
+    assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "email": "mine@example.com" }))).await, StatusCode::FORBIDDEN);
+    // What the people page sends back unchanged is no change.
+    let renamed = admin.patch(&path, json!({ "name": "Anna Nowak-Kowalska", "email": "ANNA@example.com", "githubLogin": "anna" })).await;
+    assert_eq!(renamed["email"], "anna@example.com");
+
+    let mut admin_login = Client::new(admin.router.clone());
+    let refused = admin_login.refused(Method::POST, "/api/login", Some(json!({ "email": "anna@example.com", "password": "reset by admin" }))).await;
+    assert_eq!(refused, StatusCode::UNAUTHORIZED, "the password the administrator typed was not set");
+
+    // Their own address needs their password, like a new password does.
+    assert_eq!(anna.refused(Method::PATCH, &path, Some(json!({ "email": "anna@nowak.example" }))).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        anna.refused(Method::PATCH, &path, Some(json!({ "email": "anna@nowak.example", "currentPassword": "not this one" }))).await,
+        StatusCode::FORBIDDEN
+    );
+    anna.patch(&path, json!({ "name": "Anna", "email": "anna@example.com" })).await;
+    let mut elsewhere = Client::new(admin.router.clone());
+    elsewhere.post("/api/login", json!({ "email": "anna@example.com", "password": "long enough" })).await;
+    let moved = anna.patch(&path, json!({ "email": "anna@nowak.example", "currentPassword": "long enough" })).await;
+    assert_eq!(moved["email"], "anna@nowak.example");
+    anna.get("/api/projects").await;
+    assert_eq!(elsewhere.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED, "a new address ends the other sessions");
 }
 
 #[tokio::test(flavor = "multi_thread")]

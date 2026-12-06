@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hub_app::auth::{self, MaybeUser};
+use hub_app::client::ClientIp;
 use hub_app::services::users::NewUser;
 use hub_app::services::{notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
@@ -42,7 +43,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
                 modules: if signed_in.is_some() { app.module_infos() } else { Vec::new() },
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user.id)).transpose()?.unwrap_or(0),
+                unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
                 user,
             })
         })
@@ -125,8 +126,8 @@ struct LoginRequest {
     password: String,
 }
 
-async fn login(State(app): State<App>, Json(request): Json<LoginRequest>) -> ApiResult<Response> {
-    let (user, session) = app.run(move |app| users::login(app, &request.email, &request.password)).await?;
+async fn login(State(app): State<App>, client: ClientIp, Json(request): Json<LoginRequest>) -> ApiResult<Response> {
+    let (user, session) = app.run(move |app| users::login(app, &request.email, &request.password, &client)).await?;
 
     Ok(signed_in(&app, user, session))
 }

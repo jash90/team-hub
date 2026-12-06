@@ -21,6 +21,7 @@ pub fn routes() -> Router<App> {
         .route("/admin/mail/test", post(test_mail))
         .route("/admin/access", get(list_access))
         .route("/users/{id}/invitation", post(invite).delete(withdraw))
+        .route("/users/{id}/password-link", post(password_link))
         .route("/invitations/offer", post(offer))
         .route("/invitations/accept", post(accept))
 }
@@ -57,6 +58,18 @@ async fn list_access(State(app): State<App>, user: AuthUser) -> Reply<Vec<Person
 async fn invite(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(input): Json<InvitationInput>) -> Reply<Invitation> {
     user.require_admin()?;
     app.run(move |app| invitations::invite(app, &user, id, &input)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct LinkRequest {
+    #[serde(default)]
+    language: String,
+}
+
+/// Mails a link to set a new password to the person's own address; the response does not carry it.
+async fn password_link(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<LinkRequest>) -> Reply<Invitation> {
+    user.require_admin()?;
+    app.run(move |app| invitations::password_link(app, &user, id, &request.language)).await.map(Json)
 }
 
 async fn withdraw(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {

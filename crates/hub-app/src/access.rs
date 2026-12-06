@@ -8,7 +8,7 @@
 //! project that has switched that module off is, for that request, not there. So a module's
 //! routes and tools need no check of their own to respect the project's switch.
 
-use hub_core::{Id, ProjectRole};
+use hub_core::{Id, ProjectRole, Role};
 use rusqlite::types::Value;
 use rusqlite::Connection;
 
@@ -45,21 +45,29 @@ impl ProjectAccess {
     }
 }
 
-fn resolve(connection: &Connection, user: &AuthUser, found: Option<(Id, String, Option<Id>, bool)>) -> ApiResult<ProjectAccess> {
-    let (id, key, lead_id, is_private) = found.ok_or_else(|| ApiError::not_found("Project"))?;
+/// The role a person has in a project, or none when it is private and they are not in it. The
+/// one rule for a request (`resolve`) and for somebody who is not the caller (`user_sees_project`).
+fn role_in(connection: &Connection, user_id: Id, is_admin: bool, project: &ProjectRow) -> ApiResult<Option<ProjectRole>> {
+    let (id, _, lead_id, is_private) = project;
     let membership: Option<String> =
-        query_one(connection, "SELECT role FROM project_member WHERE project_id = ?1 AND user_id = ?2", (id, user.id), |row| row.get(0))?;
+        query_one(connection, "SELECT role FROM project_member WHERE project_id = ?1 AND user_id = ?2", (id, user_id), |row| row.get(0))?;
 
-    let role = if user.is_admin() || lead_id == Some(user.id) {
-        ProjectRole::Admin
+    Ok(if is_admin || *lead_id == Some(user_id) {
+        Some(ProjectRole::Admin)
     } else if let Some(role) = membership.as_deref().and_then(ProjectRole::parse) {
-        role
+        Some(role)
     } else if !is_private {
-        ProjectRole::Member
+        Some(ProjectRole::Member)
     } else {
-        // A private project is indistinguishable from a missing one for outsiders.
-        return Err(ApiError::not_found("Project"));
-    };
+        None
+    })
+}
+
+fn resolve(connection: &Connection, user: &AuthUser, found: Option<ProjectRow>) -> ApiResult<ProjectAccess> {
+    let project = found.ok_or_else(|| ApiError::not_found("Project"))?;
+    // A private project is indistinguishable from a missing one for outsiders.
+    let role = role_in(connection, user.id, user.is_admin(), &project)?.ok_or_else(|| ApiError::not_found("Project"))?;
+    let (id, key, _, _) = project;
 
     for module_id in &user.through {
         let off: Option<i64> =
@@ -89,6 +97,19 @@ pub fn project_access_by_id(connection: &Connection, user: &AuthUser, id: Id) ->
     let found = query_one(connection, "SELECT id, key, lead_id, is_private FROM project WHERE id = ?1", [id], project_row)?;
 
     resolve(connection, user, found)
+}
+
+/// Whether somebody, not necessarily the caller, may see a project: for what is sent to people
+/// (notifications), which must not tell anybody about a project they are not in.
+pub fn user_sees_project(connection: &Connection, user_id: Id, project_id: Id) -> ApiResult<bool> {
+    let Some(role) = query_one(connection, "SELECT role FROM user WHERE id = ?1", [user_id], |row| row.get::<_, String>(0))? else {
+        return Ok(false);
+    };
+    let Some(project) = query_one(connection, "SELECT id, key, lead_id, is_private FROM project WHERE id = ?1", [project_id], project_row)? else {
+        return Ok(false);
+    };
+
+    Ok(role_in(connection, user_id, Role::parse(&role) == Some(Role::Admin), &project)?.is_some())
 }
 
 /// A condition limiting `column` (a project id) to the projects `user` may see.

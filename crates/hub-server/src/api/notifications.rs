@@ -16,7 +16,7 @@ pub fn routes() -> Router<App> {
 }
 
 async fn list_notifications(State(app): State<App>, user: AuthUser) -> Reply<Vec<Notification>> {
-    app.run(move |app| app.read(|connection| notifications::list_notifications(connection, user.id, 50))).await.map(Json)
+    app.run(move |app| app.read(|connection| notifications::list_notifications(connection, &user, 50))).await.map(Json)
 }
 
 #[derive(Deserialize)]

@@ -111,6 +111,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_LANDING_DIR` | `landing` | Where that page is |
 | `TEAM_HUB_SECRET_KEY` | generated into the data directory | 64 hex characters; encrypts stored integration tokens |
 | `TEAM_HUB_SETUP_TOKEN` | none | When set, creating the first account asks for it. Set it wherever the address is reachable by others before you have set the instance up. |
+| `TEAM_HUB_CLIENT_IP_HEADER` | none | The header the proxy in front writes the caller's address to, such as `X-Real-IP` (Railway). Limits on signing in and on desktop pairing then count per address. Set it only when the server is reachable through that proxy alone and the proxy overwrites the header, or a caller could choose its own address. Without it a public address of the connection counts; a private one (most likely the proxy) counts for nobody in particular. |
 
 ### In a container
 
@@ -125,8 +126,26 @@ docker run -p 8080:8080 -v team-hub-data:/data -e TEAM_HUB_SETUP_TOKEN=choose-on
 The image holds the server, the built interface and the landing page, listens on all interfaces, and keeps
 everything in `/data`. On [Railway](https://railway.com) the repository deploys as it is:
 connect it to a service, add a volume mounted at `/data`, a public domain, the variables
-`TEAM_HUB_BASE_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}` and `TEAM_HUB_SETUP_TOKEN`, and set
-the service's healthcheck path to `/api/bootstrap`.
+`TEAM_HUB_BASE_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}`, `TEAM_HUB_SETUP_TOKEN` and
+`TEAM_HUB_CLIENT_IP_HEADER=X-Real-IP`, and set the service's healthcheck path to `/api/bootstrap`.
+
+### A new password
+
+An administrator cannot type a password for somebody else, nor change their e-mail address:
+whoever could would be able to sign in as them. On the People page they send a link to set a
+new password instead, which goes to the person's own address. The mail goes through the
+Resend account set up on the E-mail page, so whoever controls that account can read what is
+sent; give it to nobody you would not give the accounts to. When the instance cannot send
+mail, or nobody can sign in, whoever runs the server prints such a link:
+
+```bash
+team-hub reset-password anna@example.com
+```
+
+In the container the binary is `/app/team-hub` (on Railway: `railway ssh`, then
+`/app/team-hub reset-password …`). It uses the same variables as the server
+(`TEAM_HUB_DATA_DIR`, `TEAM_HUB_BASE_URL`) and works for 7 days, once. Setting the password signs the person out everywhere and revokes their API
+tokens.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

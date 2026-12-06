@@ -1,8 +1,7 @@
 //! Who is calling: a browser session (cookie plus CSRF token) or an API token (Bearer).
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::LazyLock;
+use std::time::Duration;
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
@@ -16,6 +15,7 @@ use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
 use crate::app::{Actor, App};
+use crate::client::{ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 
@@ -23,8 +23,6 @@ pub const SESSION_COOKIE: &str = "th_session";
 pub const CSRF_HEADER: &str = "x-csrf-token";
 pub const TOKEN_PREFIX: &str = "th_";
 const SESSION_DAYS: i64 = 30;
-const LOGIN_ATTEMPTS: u32 = 10;
-const LOGIN_WINDOW: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuthUser {
@@ -110,29 +108,50 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
 }
 
-static ATTEMPTS: LazyLock<Mutex<HashMap<String, (u32, Instant)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Tries at one account from one address: what stops guessing a password.
+static ACCOUNT_FROM_ADDRESS: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(10, Duration::from_secs(300), LIMITED_KEYS));
+/// Tries from one address at any account: what stops trying one password on many accounts.
+/// Counted only for an address that is the caller's own, or a proxy would lock everybody out.
+static ADDRESS: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(100, Duration::from_secs(300), LIMITED_KEYS));
+/// Tries at one account from anywhere: what stops guessing from many addresses. High enough
+/// that locking somebody else out takes a lot of work.
+static ACCOUNT: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(50, Duration::from_secs(900), LIMITED_KEYS));
+const LIMITED_KEYS: usize = 10_000;
 
-/// Counts a sign-in attempt for `email`; an error once there have been too many in a short time.
-pub fn count_login_attempt(email: &str) -> ApiResult<()> {
-    let mut attempts = ATTEMPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entry = attempts.entry(email.to_lowercase()).or_insert((0, Instant::now()));
+/// No address is longer, so a longer text is nobody's account and needs no more of the memory.
+const LONGEST_EMAIL: usize = 254;
 
-    if entry.1.elapsed() > LOGIN_WINDOW {
-        *entry = (0, Instant::now());
-    }
+fn login_keys(email: &str, client: &ClientIp) -> (String, String, Option<String>) {
+    let account: String = email.trim().to_lowercase().chars().take(LONGEST_EMAIL).collect();
+    let address = client.ip.map(|ip| ip.to_string()).unwrap_or_default();
 
-    entry.0 += 1;
+    (format!("{account} {address}"), account, client.own().map(|ip| ip.to_string()))
+}
 
-    if entry.0 > LOGIN_ATTEMPTS {
+/// Counts a sign-in attempt; an error once there have been too many in a short time from this
+/// address at this account, from this address at all, or at this account at all.
+pub fn count_login_attempt(email: &str, client: &ClientIp) -> ApiResult<()> {
+    let (pair, account, address) = login_keys(email, client);
+    // In this order, and a try one limit refuses is not counted by the next: one address that
+    // keeps trying must not use up the account's limit and lock its owner out everywhere.
+    let allowed = ACCOUNT_FROM_ADDRESS.hit(&pair) && address.as_deref().is_none_or(|address| ADDRESS.hit(address)) && ACCOUNT.hit(&account);
+
+    if !allowed {
         return Err(ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", "Too many attempts; try again in a few minutes"));
     }
 
     Ok(())
 }
 
-pub fn forget_login_attempts(email: &str) {
-    if let Ok(mut attempts) = ATTEMPTS.lock() {
-        attempts.remove(&email.to_lowercase());
+/// After a sign-in that worked: the attempt does not count against the account or the address.
+pub fn forget_login_attempts(email: &str, client: &ClientIp) {
+    let (pair, account, address) = login_keys(email, client);
+
+    ACCOUNT_FROM_ADDRESS.clear(&pair);
+    ACCOUNT.forgive(&account);
+
+    if let Some(address) = address {
+        ADDRESS.forgive(&address);
     }
 }
 
@@ -264,5 +283,19 @@ impl FromRequestParts<App> for AuthUser {
             Some(ModuleScope(module_id)) => user.through(module_id),
             None => user,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_is_counted_as_it_is_looked_up_and_no_longer_than_an_address() {
+        let client = ClientIp { ip: Some("203.0.113.5".parse().unwrap()), trusted: true };
+        let (pair, account, address) = login_keys(" Anna@Example.com ", &client);
+
+        assert_eq!((pair.as_str(), account.as_str(), address.as_deref()), ("anna@example.com 203.0.113.5", "anna@example.com", Some("203.0.113.5")));
+        assert_eq!(login_keys(&"a".repeat(2_000_000), &client).1.len(), LONGEST_EMAIL);
     }
 }

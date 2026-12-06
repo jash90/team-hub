@@ -62,10 +62,16 @@ function Profile() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [busy, run] = useBusy();
 
+  const [emailPassword, setEmailPassword] = useState('');
+  // A new address needs the password, like a new password does: a session left open somewhere
+  // must not be enough to take the account.
+  const movesAddress = form.email.trim().toLowerCase() !== user.email.toLowerCase();
+
   function save(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      await api.patch(`/api/users/${user.id}`, form);
+      await api.patch(`/api/users/${user.id}`, movesAddress ? { ...form, currentPassword: emailPassword } : form);
+      setEmailPassword('');
       await refresh();
     }, t('Saved'));
   }
@@ -82,6 +88,11 @@ function Profile() {
               <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
             </Field>
           </div>
+          {movesAddress && (
+            <Field label={t('Current password')} hint={t('Needed to change the address. Other sessions end once it is changed.')}>
+              <input className="input" type="password" required autoComplete="current-password" value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} />
+            </Field>
+          )}
           <Field label={t('GitHub login')} hint={t('Lets commits and pull requests be recognised as yours.')}>
             <input className="input" value={form.githubLogin} onChange={(event) => setForm({ ...form, githubLogin: event.target.value })} />
           </Field>

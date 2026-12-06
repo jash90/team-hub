@@ -156,7 +156,7 @@ async fn an_imported_person_comes_in_through_an_invitation() {
 
     let mut guest = Client::new(build_router(app.clone()));
     let offer = guest.post("/api/invitations/offer", json!({ "token": token })).await;
-    assert_eq!(offer, json!({ "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev" }));
+    assert_eq!(offer, json!({ "kind": "invite", "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev" }));
     assert_eq!(
         guest.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "short" }))).await,
         StatusCode::BAD_REQUEST
@@ -226,12 +226,15 @@ async fn only_the_newest_link_works_and_only_while_it_may() {
     app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET expires_at = '2026-01-01T00:00:00.000Z'", [])?)).unwrap();
     assert!(!works(&mut guest, &second).await);
 
-    for change in [json!({ "active": false }), json!({ "email": "other@hub.dev" }), json!({ "password": "long enough" })] {
-        admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
-        assert!(works(&mut guest, &resend.token()).await);
-        admin.patch(&format!("/api/users/{id}"), change.clone()).await;
-        assert!(!works(&mut guest, &resend.token()).await, "{change}");
+    // An administrator cannot change the address or the password, so the link stays; switching
+    // the account off takes it away.
+    admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
+    for change in [json!({ "email": "other@hub.dev" }), json!({ "password": "long enough" })] {
+        assert_eq!(admin.refused(Method::PATCH, &format!("/api/users/{id}"), Some(change.clone())).await, StatusCode::FORBIDDEN, "{change}");
+        assert!(works(&mut guest, &resend.token()).await, "{change}");
     }
+    admin.patch(&format!("/api/users/{id}"), json!({ "active": false })).await;
+    assert!(!works(&mut guest, &resend.token()).await);
 
     admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
     admin.delete(&invite).await;
@@ -263,8 +266,7 @@ async fn who_may_invite_whom_and_where() {
     }
 
     assert_eq!(admin.refused(Method::POST, &invite, Some(json!({ "email": "ANNA@hub.dev" }))).await, StatusCode::CONFLICT);
-    let (status, refused) = admin.send(Method::PATCH, &format!("/api/users/{id}"), Some(json!({ "email": "anna@hub.dev" }))).await;
-    assert_eq!((status, &refused["error"]["message"]), (StatusCode::CONFLICT, &json!("Somebody already uses that e-mail address")));
+    assert_eq!(admin.refused(Method::PATCH, &format!("/api/users/{id}"), Some(json!({ "email": "anna@hub.dev" }))).await, StatusCode::FORBIDDEN);
     assert_eq!(
         admin.refused(Method::POST, &format!("/api/users/{member_id}/invitation"), Some(json!({ "email": "a@hub.dev" }))).await,
         StatusCode::CONFLICT
@@ -308,4 +310,112 @@ async fn somebody_let_go_comes_back_without_their_old_tokens() {
 
     let mut old = Client { bearer: Some(token), ..Client::new(build_router(app.clone())) };
     assert_eq!(old.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_who_signed_in_before_is_invited_back_only_at_their_own_address() {
+    let (app, mut admin, resend) = start().await;
+    connect(&mut admin).await;
+    let (_, id) = admin.member("Anna Nowak", "anna@hub.dev").await;
+    let invite = format!("/api/users/{id}/invitation");
+    admin.patch(&format!("/api/users/{id}"), json!({ "active": false })).await;
+
+    // Otherwise whoever reads the other mailbox would take the account over.
+    let (status, refused) = admin.send(Method::POST, &invite, Some(json!({ "email": "somebody@hub.dev" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["message"], "This person has signed in before, so the invitation can only go to the address of their account");
+    assert_eq!(resend.count(), 0);
+
+    admin.post(&invite, json!({ "email": "Anna@hub.dev" })).await;
+    let mut guest = Client::new(build_router(app.clone()));
+    guest.post("/api/invitations/accept", json!({ "token": resend.token(), "password": "a new password" })).await;
+    assert_eq!(guest.get("/api/bootstrap").await["user"]["id"], id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_is_set_through_a_link_in_the_persons_own_mailbox() {
+    let (app, mut admin, resend) = start().await;
+    let (mut anna, id) = admin.member("Anna Nowak", "anna@hub.dev").await;
+    let link = format!("/api/users/{id}/password-link");
+    let token = anna.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
+
+    // Without mail there is no way to send it, and the link is never shown instead.
+    assert_eq!(admin.refused(Method::POST, &link, Some(json!({ "language": "pl" }))).await, StatusCode::CONFLICT);
+    connect(&mut admin).await;
+    assert_eq!(anna.refused(Method::POST, &link, Some(json!({}))).await, StatusCode::FORBIDDEN);
+    assert_eq!(admin.refused(Method::POST, &format!("/api/users/{}/password-link", imported(&app)), Some(json!({}))).await, StatusCode::CONFLICT);
+
+    let sent = admin.post(&link, json!({ "language": "pl" })).await;
+    assert_eq!((&sent["kind"], &sent["email"]), (&json!("password"), &json!("anna@hub.dev")));
+    assert!(!sent.to_string().contains("invite#"), "the administrator does not get the link: {sent}");
+    assert_eq!(resend.last()["to"], json!(["anna@hub.dev"]));
+    assert_eq!(resend.last()["subject"], "Ustaw nowe hasło do TeamHub");
+    assert_eq!(access(&mut admin, id).await["invitation"]["kind"], "password");
+
+    let mut guest = Client::new(build_router(app.clone()));
+    let offer = guest.post("/api/invitations/offer", json!({ "token": resend.token() })).await;
+    assert_eq!((&offer["kind"], &offer["email"]), (&json!("password"), &json!("anna@hub.dev")));
+    guest.post("/api/invitations/accept", json!({ "token": resend.token(), "password": "a new password" })).await;
+
+    let mut old = Client { bearer: Some(token), ..Client::new(build_router(app.clone())) };
+    assert_eq!(old.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(anna.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
+    let mut again = Client::new(build_router(app.clone()));
+    assert_eq!(
+        again.refused(Method::POST, "/api/login", Some(json!({ "email": "anna@hub.dev", "password": "long enough" }))).await,
+        StatusCode::UNAUTHORIZED
+    );
+    again.post("/api/login", json!({ "email": "anna@hub.dev", "password": "a new password" })).await;
+
+    // Somebody switched off gets no link; the switch takes away one sent before.
+    admin.post(&link, json!({})).await;
+    admin.patch(&format!("/api/users/{id}"), json!({ "active": false })).await;
+    assert_eq!(guest.refused(Method::POST, "/api/invitations/offer", Some(json!({ "token": resend.token() }))).await, StatusCode::NOT_FOUND);
+    assert_eq!(admin.refused(Method::POST, &link, Some(json!({}))).await, StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_runs_the_server_can_make_a_link_without_mail() {
+    let (app, mut admin, resend) = start().await;
+    admin.member("Anna Nowak", "anna@hub.dev").await;
+
+    let link = hub_app::services::invitations::password_link_for_operator(&app, " ANNA@hub.dev ").unwrap();
+    let token = link.strip_prefix("https://hub.example/invite#").expect("a link to this instance").to_string();
+    assert_eq!(resend.count(), 0);
+
+    let mut guest = Client::new(build_router(app.clone()));
+    guest.post("/api/invitations/accept", json!({ "token": token, "password": "a new password" })).await;
+    assert_eq!(guest.get("/api/bootstrap").await["user"]["email"], "anna@hub.dev", "the address stays as it was written");
+
+    assert_eq!(hub_app::services::invitations::password_link_for_operator(&app, "nobody@hub.dev").unwrap_err().status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_ends_what_an_old_session_left_behind_and_a_link_to_an_old_address_dies() {
+    let (app, mut admin, _resend) = start().await;
+    let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@hub.dev").await;
+    let router = build_router(app.clone());
+
+    // A session somebody else held said yes to an app that has not collected its token yet.
+    let pairing = Client::new(router.clone()).post("/api/desktop/pairings", json!({ "name": "Not Anna's" })).await;
+    anna.post(&format!("/api/desktop/pairings/{}/approve", pairing["code"].as_str().unwrap()), json!({})).await;
+
+    let link = hub_app::services::invitations::password_link_for_operator(&app, "anna@hub.dev").unwrap();
+    let token = link.rsplit('#').next().unwrap().to_string();
+    let mut guest = Client::new(router.clone());
+    guest.post("/api/invitations/accept", json!({ "token": token, "password": "a new password" })).await;
+
+    let collect = format!("/api/desktop/pairings/{}/token", pairing["id"].as_str().unwrap());
+    let (status, _) = Client::new(router.clone()).send(Method::POST, &collect, Some(json!({ "secret": pairing["secret"] }))).await;
+    assert_eq!(status, StatusCode::GONE, "the app it said yes to gets no token");
+
+    // A link to the address the account had, kept after the address changed: one that was on
+    // its way to the old mailbox while its owner moved, or one made before the rule existed.
+    guest.patch(&format!("/api/users/{anna_id}"), json!({ "email": "anna@new.dev", "currentPassword": "a new password" })).await;
+    let stale = hub_app::services::invitations::password_link_for_operator(&app, "anna@new.dev").unwrap();
+    let stale = stale.rsplit('#').next().unwrap().to_string();
+    app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET email = 'anna@hub.dev' WHERE user_id = ?1", [anna_id])?)).unwrap();
+    let refused =
+        Client::new(router).refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": stale, "password": "taken over" }))).await;
+    assert_eq!(refused, StatusCode::NOT_FOUND);
 }

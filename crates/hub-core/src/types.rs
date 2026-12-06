@@ -46,6 +46,11 @@ string_enum!(SprintState { Future => "future", Active => "active", Closed => "cl
 string_enum!(LinkType { Blocks => "blocks", Relates => "relates", Duplicates => "duplicates" });
 string_enum!(BoardMode { Scrum => "scrum", Kanban => "kanban" });
 string_enum!(LinkDirection { Outward => "outward", Inward => "inward" });
+string_enum!(
+    /// What a link sent by e-mail is for: an invitation into an account nobody has signed in to
+    /// yet, or a new password for one somebody already uses.
+    InvitationKind { Invite => "invite", Password => "password" }
+);
 
 /// Distinguishes "field absent" (outer `None`) from "field set to null" (`Some(None)`) in a patch.
 pub fn double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -511,6 +516,7 @@ pub struct MailSettings {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Invitation {
+    pub kind: InvitationKind,
     pub email: String,
     pub sent_at: String,
     pub expires_at: String,
@@ -531,6 +537,7 @@ pub struct PersonAccess {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct InvitationOffer {
+    pub kind: InvitationKind,
     pub name: String,
     pub email: String,
 }

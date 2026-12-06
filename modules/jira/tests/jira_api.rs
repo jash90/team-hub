@@ -325,6 +325,12 @@ async fn a_csv_export_is_previewed_mapped_and_imported() {
     assert_eq!((adjusted["projectName"].as_str(), adjusted["mapping"]["users"][0]["userId"].as_i64()), (Some("Shop"), Some(admin.user.id)));
     assert_eq!(admin.post(&format!("/jira/csv/{id}/preview"), json!({ "projectKey": "ops" })).await["issueCount"], 1);
     assert_eq!(admin.refused(Method::POST, "/jira/csv/999/preview", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+
+    // Another administrator who guesses the number gets what a number nobody has gets.
+    let other = person(&app, "Bob Admin", Role::Admin);
+    for path in [format!("/jira/csv/{id}/preview"), format!("/jira/csv/{id}/import")] {
+        assert_eq!(other.refused(Method::POST, &path, Some(choice.clone())).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
     assert_eq!(
         admin.refused(Method::POST, &format!("/jira/csv/{id}/import"), Some(json!({ "projectKey": "NOPE" }))).await.0,
         StatusCode::BAD_REQUEST

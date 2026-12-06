@@ -14,14 +14,20 @@ use rusqlite::Connection;
 
 use crate::app::App;
 use crate::auth::{self, AuthUser};
+use crate::client::ClientIp;
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::users;
 
 /// How long the person has to say yes, and the app to collect.
 const MINUTES: i64 = 10;
-/// Anybody can ask, so only this many can be waiting at once.
+/// Anybody can ask, so only this many can be waiting at once from callers whose address is not
+/// known to be their own (`ClientIp`): behind a proxy, that is everybody.
 pub const MAX_OPEN: i64 = 20;
+/// Waiting at once from one address that is the caller's own.
+pub const MAX_PER_ADDRESS: i64 = 3;
+/// Waiting at once in all: what the table may hold however many addresses ask.
+pub const MAX_OPEN_IN_ALL: i64 = 200;
 const CODE_LENGTH: usize = 8;
 /// Letters and digits that are not mistaken for one another when read off a screen.
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -71,16 +77,24 @@ fn random_code() -> ApiResult<String> {
 
 /// The app asks to be connected. It is nobody yet, so this changes nothing but the list of
 /// those waiting.
-pub fn start(connection: &Connection, name: &str, runner_id: &str) -> ApiResult<Started> {
+pub fn start(connection: &Connection, name: &str, runner_id: &str, client: &ClientIp) -> ApiResult<Started> {
     let name = clean_name(name)?;
     let runner_id: String = runner_id.trim().chars().filter(|character| !character.is_control()).take(MAX_NAME).collect();
     let now = now_iso();
+    let address = client.own().map(|ip| ip.to_string());
 
     connection.execute("DELETE FROM desktop_pairing WHERE expires_at < ?1", [&now])?;
 
-    let open: i64 = connection.query_row("SELECT count(*) FROM desktop_pairing", [], |row| row.get(0))?;
+    let in_all: i64 = connection.query_row("SELECT count(*) FROM desktop_pairing", [], |row| row.get(0))?;
+    // One address is counted on its own only when it is the caller's: a proxy's would be everybody's.
+    let (alike, most): (i64, i64) = match &address {
+        Some(address) => {
+            (connection.query_row("SELECT count(*) FROM desktop_pairing WHERE client_ip = ?1", [address], |row| row.get(0))?, MAX_PER_ADDRESS)
+        }
+        None => (connection.query_row("SELECT count(*) FROM desktop_pairing WHERE client_ip IS NULL", [], |row| row.get(0))?, MAX_OPEN),
+    };
 
-    if open >= MAX_OPEN {
+    if alike >= most || in_all >= MAX_OPEN_IN_ALL {
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "too_many_pairings",
@@ -96,8 +110,8 @@ pub fn start(connection: &Connection, name: &str, runner_id: &str) -> ApiResult<
     };
 
     connection.execute(
-        "INSERT INTO desktop_pairing (id, code, secret_hash, name, runner_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (&started.id, &started.code, auth::digest(&started.secret), name, runner_id, now, &started.expires_at),
+        "INSERT INTO desktop_pairing (id, code, secret_hash, name, runner_id, created_at, expires_at, client_ip) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        (&started.id, &started.code, auth::digest(&started.secret), name, runner_id, now, &started.expires_at, address),
     )?;
 
     Ok(started)

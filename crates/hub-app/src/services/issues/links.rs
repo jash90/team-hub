@@ -1,5 +1,7 @@
 //! Links between issues.
 
+use std::collections::HashMap;
+
 use hub_core::{Id, IssueLink, LinkDirection, LinkType};
 use rusqlite::Connection;
 use serde_json::json;
@@ -13,7 +15,10 @@ use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::history::{record_change, FieldChange};
 
-pub fn load_links(app: &App, connection: &Connection, issue_id: Id) -> ApiResult<Vec<IssueLink>> {
+/// The links of an issue to issues `user` can see. One in a project they cannot see is left out
+/// whole: its title, status and assignee are not theirs to read, even though somebody who could
+/// see both linked it.
+pub fn load_links(app: &App, connection: &Connection, user: &AuthUser, issue_id: Id) -> ApiResult<Vec<IssueLink>> {
     let edges: Vec<(Id, String, Id, bool)> = query_all(
         connection,
         "SELECT id, type, target_id, 1 FROM issue_link WHERE source_id = ?1
@@ -22,7 +27,14 @@ pub fn load_links(app: &App, connection: &Connection, issue_id: Id) -> ApiResult
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
     let others: Vec<Id> = edges.iter().map(|edge| edge.2).collect();
-    let rows = rows_by_ids(app, connection, &others)?;
+    let mut rows = rows_by_ids(app, connection, &others)?;
+    let mut visible: HashMap<Id, bool> = HashMap::new();
+
+    for row in &rows {
+        visible.entry(row.project_id).or_insert_with(|| access::project_access_by_id(connection, user, row.project_id).is_ok());
+    }
+
+    rows.retain(|row| visible.get(&row.project_id).copied().unwrap_or(false));
 
     Ok(edges
         .into_iter()
