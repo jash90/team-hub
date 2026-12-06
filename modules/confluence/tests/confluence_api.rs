@@ -1,7 +1,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{person, test_app, Client, Fake};
+use common::{person, person_in, test_app, Client, Fake};
 use hub_app::db::query_all;
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::{App, Module};
@@ -122,7 +122,8 @@ async fn settings_are_for_administrators_and_never_show_the_token() {
     );
     assert!(!admin.get("/confluence/settings").await.to_string().contains("secret-token"));
 
-    let at_rest: Vec<Vec<u8>> = app.read(|connection| query_all(connection, "SELECT sealed FROM org_secret WHERE org_id = 1", [], |row| row.get(0))).unwrap();
+    let at_rest: Vec<Vec<u8>> =
+        app.read(|connection| query_all(connection, "SELECT sealed FROM org_secret WHERE org_id = 1", [], |row| row.get(0))).unwrap();
     assert_eq!(at_rest.len(), 1);
     assert!(!String::from_utf8_lossy(&at_rest[0]).contains("secret-token"));
 
@@ -378,6 +379,28 @@ async fn a_sync_stores_what_changed_and_does_not_touch_the_rest() {
 
     assert_eq!(admin.get("/confluence/imports").await[0]["lastReport"], report);
     assert_eq!(admin.refused(Method::POST, "/confluence/imports/NOPE/sync", None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_organization_cannot_import_into_or_sync_a_space_that_is_not_its_own() {
+    let (app, admin, fake) = connected().await;
+    fill(&fake);
+    admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
+    let home = page(&admin, "DOC", "Home").await;
+
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let other = person_in(&app, 2, "Olga Other", Role::Admin);
+    other.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    fake.edit("1", "<p>Written by somebody else.</p>");
+
+    assert_eq!(other.send(Method::POST, "/confluence/imports/doc/sync", Some(json!({}))).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        other.send(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }))).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(page(&admin, "DOC", "Home").await, home, "the first organization's space is untouched");
 }
 
 #[tokio::test(flavor = "multi_thread")]

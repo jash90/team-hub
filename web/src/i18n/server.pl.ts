@@ -725,6 +725,8 @@ export const patterns: Record<string, string> = {
     '„{spaceKey}” nie może być tutaj kluczem przestrzeni (od 2 do 10 liter i cyfr, zaczyna się od litery); wybierz klucz przestrzeni docelowej',
   'The space {space} already exists and is not a Confluence import; choose another target space key':
     'Przestrzeń {space} już istnieje i nie jest importem z Confluence; wybierz inny klucz przestrzeni docelowej',
+  'The space {space} belongs to another organization; choose another target space key':
+    'Przestrzeń {space} należy do innej organizacji; wybierz inny klucz przestrzeni docelowej',
   'Connected to {address}': 'Połączono z {address}',
 
   // ---- Jira: sending changes ----

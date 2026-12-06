@@ -367,7 +367,18 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
         })
         .expect("a user with a token");
 
-    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() }, token)
+    (
+        AuthUser {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role,
+            org: hub_app::services::orgs::FIRST_ORG,
+            via_token: true,
+            through: Vec::new(),
+        },
+        token,
+    )
 }
 
 fn issue(world: &World, project: &str, summary: &str, description: &str) {
@@ -822,12 +833,21 @@ async fn without_a_key_or_past_the_monthly_cap_the_server_leaves_runs_in_the_que
     assert!(world.work().await);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn each_organization_has_its_own_key_and_cap_and_the_server_takes_work_only_where_both_allow_it() {
-    let world = world();
-    let (_fake, address) = fake_model().await;
-    world.app.db.write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?)).unwrap();
-    let new = NewUser { name: "Olga Other".to_string(), email: "olga@example.com".to_string(), password: None, role: Some(Role::Admin), github_login: None };
+/// Organization 2, with its administrator Olga, whose token comes back, and her project OPS with
+/// the issues OPS-1 and OPS-2.
+fn other_organization(world: &World) -> String {
+    world
+        .app
+        .db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let new = NewUser {
+        name: "Olga Other".to_string(),
+        email: "olga@example.com".to_string(),
+        password: None,
+        role: Some(Role::Admin),
+        github_login: None,
+    };
     let (olga, olga_token) = world
         .app
         .db
@@ -839,10 +859,28 @@ async fn each_organization_has_its_own_key_and_cap_and_the_server_takes_work_onl
         })
         .unwrap();
     let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, via_token: true, through: Vec::new() };
-    let other = NewProject { key: "OPS".to_string(), name: "Ops".to_string(), description: String::new(), board_mode: None, is_private: false, lead_id: None };
+    let other = NewProject {
+        key: "OPS".to_string(),
+        name: "Ops".to_string(),
+        description: String::new(),
+        board_mode: None,
+        is_private: false,
+        lead_id: None,
+    };
     world.app.write(olga.actor(), |tx| create_project(tx, &olga, &other)).unwrap();
-    let fields = IssuePatch { summary: Some("Rotate the keys".to_string()), ..Default::default() };
-    world.app.write(olga.actor(), |tx| create_issue(tx, &NewIssue { project_key: "OPS".to_string(), fields })).unwrap();
+    for summary in ["Rotate the keys", "Renew the certificate"] {
+        let fields = IssuePatch { summary: Some(summary.to_string()), ..Default::default() };
+        world.app.write(olga.actor(), |tx| create_issue(tx, &NewIssue { project_key: "OPS".to_string(), fields })).unwrap();
+    }
+
+    olga_token
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_organization_has_its_own_key_and_cap_and_the_server_takes_work_only_where_both_allow_it() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    let olga_token = other_organization(&world);
 
     world.configure(&address).await;
     world.ok(Method::PUT, "/settings", Some(json!({ "monthlyCapUsd": 0.004 }))).await;
@@ -853,7 +891,11 @@ async fn each_organization_has_its_own_key_and_cap_and_the_server_takes_work_onl
     let theirs = theirs["id"].as_i64().expect("a run in the other organization");
     let (_, seen) = world.send(&olga_token, Method::GET, "/settings", None).await;
 
-    assert_eq!((&seen["serverStatus"], &seen["keyConfigured"], &seen["apiUrl"]), (&json!("no_key"), &json!(false), &json!("https://api.anthropic.com")), "{seen}");
+    assert_eq!(
+        (&seen["serverStatus"], &seen["keyConfigured"], &seen["apiUrl"]),
+        (&json!("no_key"), &json!(false), &json!("https://api.anthropic.com")),
+        "{seen}"
+    );
     assert!(!world.work().await, "the first organization is at its cap and the other has no key");
 
     world.send(&olga_token, Method::PUT, "/settings", Some(json!({ "apiKey": "sk-other-key-5678", "apiUrl": address }))).await;
@@ -862,6 +904,35 @@ async fn each_organization_has_its_own_key_and_cap_and_the_server_takes_work_onl
     assert_ne!(world.send(&olga_token, Method::GET, &format!("/runs/{theirs}"), None).await.1["run"]["state"], "queued");
     assert_eq!(world.get("/settings").await["spentThisMonthUsd"], json!(0.004), "the other organization's spending is its own");
     assert_eq!(world.get("/settings").await["keyHint"], "…1234");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_the_server_may_not_take_does_not_put_its_organization_ahead_of_older_work_elsewhere() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    let olga_token = other_organization(&world);
+
+    world.configure(&address).await;
+    world
+        .send(&olga_token, Method::PUT, "/settings", Some(json!({ "apiKey": "sk-other-key-5678", "apiUrl": address, "serverKinds": ["triage"] })))
+        .await;
+    let (_, never) = world.send(&olga_token, Method::POST, "/issues/OPS-1/runs", Some(json!({ "kind": "summarize", "instructions": "" }))).await;
+    let ours = world.start("WEB-1", "summarize", "").await;
+    let (_, theirs) = world.send(&olga_token, Method::POST, "/issues/OPS-2/runs", Some(json!({ "kind": "triage", "instructions": "" }))).await;
+    let run = |id: &Value| format!("/runs/{}", id["id"].as_i64().expect("a run"));
+
+    assert!(world.work().await);
+    assert_ne!(world.run(ours).await["run"]["state"], "queued", "the oldest run the server may take goes first");
+    assert_eq!(world.send(&olga_token, Method::GET, &run(&theirs), None).await.1["run"]["state"], "queued");
+
+    assert!(world.work().await);
+    assert_ne!(world.send(&olga_token, Method::GET, &run(&theirs), None).await.1["run"]["state"], "queued");
+    assert_eq!(
+        world.send(&olga_token, Method::GET, &run(&never), None).await.1["run"]["state"],
+        "queued",
+        "a kind the organization keeps from the server waits"
+    );
+    assert!(!world.work().await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1125,7 +1196,12 @@ async fn a_push_and_a_pull_request_are_shown_here_and_decided_in_the_runners_app
     }
 
     let push = world.post(&proposals, json!({ "kind": "push", "payload": { "branch": "feature/WEB-1", "note": "One commit." } })).await;
-    let pull = world.post(&proposals, json!({ "kind": "pull_request", "payload": { "title": "WEB-1 Login", "body": "Adds validation.", "head": "feature/WEB-1" } })).await;
+    let pull = world
+        .post(
+            &proposals,
+            json!({ "kind": "pull_request", "payload": { "title": "WEB-1 Login", "body": "Adds validation.", "head": "feature/WEB-1" } }),
+        )
+        .await;
     let (push_id, pull_id) = (push["id"].as_i64().unwrap(), pull["id"].as_i64().unwrap());
 
     assert_eq!((&push["state"], &push["payload"]), (&json!("pending"), &json!({ "branch": "feature/WEB-1", "note": "One commit." })));
@@ -1165,7 +1241,8 @@ async fn a_push_and_a_pull_request_are_shown_here_and_decided_in_the_runners_app
     // The server's own runs have no code to push.
     let own = world.start("WEB-2", "refine", "").await;
     let refused = world.app.write(Actor::system("test"), |tx| {
-        Ok(hub_mod_agents::proposals::add(tx, &runs::load(tx, own)?, hub_mod_agents::types::AgentProposalKind::Push, &json!({ "branch": "x" })).map(|_| ()))
+        Ok(hub_mod_agents::proposals::add(tx, &runs::load(tx, own)?, hub_mod_agents::types::AgentProposalKind::Push, &json!({ "branch": "x" }))
+            .map(|_| ()))
     });
     assert!(refused.unwrap().is_err());
 }
@@ -1244,7 +1321,9 @@ async fn a_runner_with_nobody_at_it_has_its_pushes_decided_on_the_web_from_the_c
 
     // The pull request is approved, and opening it fails: the person sees that it was not done.
     world.post(&format!("/proposals/{pull_id}/decide"), json!({ "approve": true })).await;
-    let failed = world.post(&format!("/proposals/{pull_id}/result"), json!({ "error": "GitHub answered 422: no commits between main and feature/WEB-1" })).await;
+    let failed = world
+        .post(&format!("/proposals/{pull_id}/result"), json!({ "error": "GitHub answered 422: no commits between main and feature/WEB-1" }))
+        .await;
     assert_eq!(
         (&of(&failed, pull_id)["state"], &of(&failed, pull_id)["note"]),
         (&json!("failed"), &json!("GitHub answered 422: no commits between main and feature/WEB-1"))
@@ -1265,8 +1344,13 @@ async fn a_runner_with_nobody_at_it_has_its_pushes_decided_on_the_web_from_the_c
     world.post("/runners/heartbeat", json!({ "runnerId": "desk", "name": "Desktop", "kinds": ["implement"], "version": "1" })).await;
     let local = world.post("/issues/WEB-2/runs", json!({ "kind": "implement", "runnerId": "desk" })).await;
     assert_eq!(local["runnerInteractive"], true);
-    let own = world.post(&format!("/runs/{}/proposals", local["id"]), json!({ "kind": "push", "payload": { "branch": "x" } })).await["id"].as_i64().unwrap();
-    assert_eq!(world.send(&world.token, Method::POST, &format!("/proposals/{own}/decide"), Some(json!({ "approve": true }))).await.0, StatusCode::CONFLICT);
+    let own = world.post(&format!("/runs/{}/proposals", local["id"]), json!({ "kind": "push", "payload": { "branch": "x" } })).await["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        world.send(&world.token, Method::POST, &format!("/proposals/{own}/decide"), Some(json!({ "approve": true }))).await.0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         world.send(&world.token, Method::POST, &format!("/proposals/{own}/result"), Some(json!({ "result": { "commit": "abc1234" } }))).await.0,
         StatusCode::BAD_REQUEST
@@ -1290,7 +1374,10 @@ async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such
 
     world.post("/runners/heartbeat", beat("laptop", "Bartek's MacBook", json!({ "pinnedOnly": true }))).await;
     world.post("/runners/heartbeat", beat("cloud", "Cloud runner", json!({ "interactive": false, "projects": ["WEB"] }))).await;
-    assert_eq!(world.send(&other_token, Method::POST, "/runners/heartbeat", Some(beat("thinkpad", "Piotr's ThinkPad", json!({})))).await.0, StatusCode::OK);
+    assert_eq!(
+        world.send(&other_token, Method::POST, "/runners/heartbeat", Some(beat("thinkpad", "Piotr's ThinkPad", json!({})))).await.0,
+        StatusCode::OK
+    );
 
     let listed = world.get("/runners").await;
     let laptop = listed.as_array().unwrap().iter().find(|runner| runner["id"] == "laptop").unwrap();
@@ -1312,7 +1399,10 @@ async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such
     // Sent to the computer: it waits for it, and the other runner of the same person passes it by.
     let (status, here) = start(&world.token, json!({ "kind": "implement", "onRunner": "laptop" })).await;
     assert_eq!(status, StatusCode::OK, "{here}");
-    assert_eq!((&here["state"], &here["onRunner"], &here["onRunnerName"], &here["runnerId"]), (&json!("queued"), &json!("laptop"), &json!("Bartek's MacBook"), &Value::Null));
+    assert_eq!(
+        (&here["state"], &here["onRunner"], &here["onRunnerName"], &here["runnerId"]),
+        (&json!("queued"), &json!("laptop"), &json!("Bartek's MacBook"), &Value::Null)
+    );
     assert_eq!(texts(&world.run(here["id"].as_i64().unwrap()).await["events"]), ["Sent to Bartek's MacBook"]);
 
     let by_cloud = claim(&world, &world.token, "cloud", json!(["implement"])).await;
@@ -1320,14 +1410,21 @@ async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such
     assert_eq!(claim(&world, &world.token, "cloud", json!(["implement"])).await, Value::Null, "and not the one sent to the computer");
 
     let by_laptop = claim(&world, &world.token, "laptop", json!(["implement"])).await;
-    assert_eq!((&by_laptop["run"]["id"], &by_laptop["run"]["runnerId"], &by_laptop["run"]["onRunner"]), (&here["id"], &json!("laptop"), &json!("laptop")));
+    assert_eq!(
+        (&by_laptop["run"]["id"], &by_laptop["run"]["runnerId"], &by_laptop["run"]["onRunner"]),
+        (&here["id"], &json!("laptop"), &json!("laptop"))
+    );
 
     // A service takes named work from anyone who may start it, shared or not; and what is
     // sent to it comes before the older run in the queue.
     let older = world.post("/issues/WEB-2/runs", json!({ "kind": "implement" })).await;
     let (status, theirs) = start(&other_token, json!({ "kind": "implement", "onRunner": "cloud" })).await;
     assert_eq!((status, &theirs["shared"]), (StatusCode::OK, &json!(false)), "{theirs}");
-    assert_eq!(claim(&world, &other_token, "thinkpad", json!(["implement"])).await, Value::Null, "Piotr's own computer is not offered what he sent elsewhere");
+    assert_eq!(
+        claim(&world, &other_token, "thinkpad", json!(["implement"])).await,
+        Value::Null,
+        "Piotr's own computer is not offered what he sent elsewhere"
+    );
     assert_eq!(claim(&world, &world.token, "cloud", json!(["implement"])).await["run"]["id"], theirs["id"]);
     assert_eq!(claim(&world, &world.token, "cloud", json!(["implement"])).await["run"]["id"], older["id"]);
 
@@ -1352,13 +1449,22 @@ fn store_key(world: &World, user: &AuthUser, name: &str, value: &str) {
 async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_own_keys() {
     let world = world();
     let (piotr, piotr_token) = person(&world.app, "Piotr Member", "piotr@example.com", Role::Member);
-    let shared = json!({ "runnerId": "cloud-1", "name": "Cloud runner 1", "kinds": ["implement"], "version": "1", "interactive": false, "shared": true });
+    let shared =
+        json!({ "runnerId": "cloud-1", "name": "Cloud runner 1", "kinds": ["implement"], "version": "1", "interactive": false, "shared": true });
 
     // Who may run the team's runner.
-    assert_eq!(world.send(&piotr_token, Method::POST, "/runners/heartbeat", Some(shared.clone())).await.0, StatusCode::FORBIDDEN, "not an administrator");
+    assert_eq!(
+        world.send(&piotr_token, Method::POST, "/runners/heartbeat", Some(shared.clone())).await.0,
+        StatusCode::FORBIDDEN,
+        "not an administrator"
+    );
     let mut at_a_desk = shared.clone();
     at_a_desk["interactive"] = json!(true);
-    assert_eq!(world.send(&world.token, Method::POST, "/runners/heartbeat", Some(at_a_desk)).await.0, StatusCode::FORBIDDEN, "somebody's computer is nobody's team runner");
+    assert_eq!(
+        world.send(&world.token, Method::POST, "/runners/heartbeat", Some(at_a_desk)).await.0,
+        StatusCode::FORBIDDEN,
+        "somebody's computer is nobody's team runner"
+    );
     world.post("/runners/heartbeat", shared).await;
     let listed = world.send(&piotr_token, Method::GET, "/runners", None).await.1;
     assert_eq!(listed.as_array().unwrap().iter().find(|runner| runner["id"] == "cloud-1").map(|runner| &runner["shared"]), Some(&json!(true)));

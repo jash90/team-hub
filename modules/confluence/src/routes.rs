@@ -1,4 +1,4 @@
-//! The routes under `/api/m/confluence`. Settings and imports use an instance-wide token,
+//! The routes under `/api/m/confluence`. Settings and imports use the organization's token,
 //! so they are for administrators; the list of imports is for everyone who may see the spaces.
 
 use axum::extract::{Path, State};

@@ -1,4 +1,4 @@
-//! The routes under `/api/m/jira`. Everything here uses the instance-wide Jira token or
+//! The routes under `/api/m/jira`. Everything here uses the organization's Jira token or
 //! writes whole projects, so it is for administrators.
 //!
 //! | Route | |
@@ -579,8 +579,9 @@ async fn switch_write_back(
             .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
 
         if update.on {
-            let mut client =
-                app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, project_org(connection, project_id)?)?))?;
+            // The project's organization: its Jira, and where the import puts the people it meets.
+            let org = app.read(|connection| project_org(connection, project_id))?;
+            let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, org)?))?;
             client.detect()?;
 
             if !client.cloud {
@@ -593,7 +594,7 @@ async fn switch_write_back(
                 jobs::create(tx, "api", &remote_key, &user)
             })?;
             let options = Options { into_existing: true, overwrite_local: false, full: true };
-            let request = Request { job_id: job.id, admin: user.clone(), project_key: remote_key, options, mapping: None };
+            let request = Request { job_id: job.id, admin: AuthUser { org, ..user.clone() }, project_key: remote_key, options, mapping: None };
 
             import::spawn(app, request, Source::Api)?;
         } else {

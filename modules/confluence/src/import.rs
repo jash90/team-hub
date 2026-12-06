@@ -147,8 +147,7 @@ fn store_pages(
         let space = store::upsert_space(
             tx,
             &ImportedSpace {
-                // Confluence is set up for the instance, which is the first organization's until
-                // settings move into organizations (TEAM-55).
+                // A new space is the organization's whose Confluence it came from.
                 org_id,
                 key: target_key,
                 name: space_name.as_deref().unwrap_or(&config.space_key),
@@ -250,7 +249,21 @@ pub async fn run(app: &App, org_id: Id, mut config: ImportConfig, target_key: St
     let (client, exists) = app
         .run(move |app| {
             app.read(|connection| {
-                let exists = target_space(connection, &key)?.is_some();
+                let space = target_space(connection, &key)?;
+
+                if let Some(space) = &space {
+                    let owner: Id = connection.query_row("SELECT org_id FROM wiki_space WHERE id = ?1", [space.id], |row| row.get(0))?;
+
+                    // Another organization's space is refreshed only from its own Confluence.
+                    if owner != org_id {
+                        return Err(ApiError::conflict(format!(
+                            "The space {} belongs to another organization; choose another target space key",
+                            space.key
+                        )));
+                    }
+                }
+
+                let exists = space.is_some();
 
                 Ok((Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?, exists))
             })
