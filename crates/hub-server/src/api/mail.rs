@@ -1,23 +1,52 @@
 //! What mail a person gets about issues, and leaving a kind of it from the mail itself.
 
+use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use hub_app::services::mail::escape;
+use hub_app::services::mail::{self, escape};
 use hub_app::services::outbox::{self, MailPreferences, MailPreferencesPatch};
-use hub_app::{App, AuthUser};
+use hub_app::{ApiError, App, AuthUser};
 use hub_core::Id;
 use serde::Deserialize;
+use serde_json::Value;
 
-use super::shared::Reply;
+use super::shared::{Reply, OK};
 
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/me/mail", get(preferences).patch(save_preferences))
         // Opened from a mail, without a session: the signature in the link is the permission.
         .route("/mail/unsubscribe", get(confirm_page).post(unsubscribe))
+        // Resend's events about mail that went out; the signature is the permission.
+        .route("/mail/resend", post(resend_event))
+}
+
+/// A bounce or a spam report stops notification mail to the address. Anything not signed with
+/// the stored secret is refused; events of other kinds are taken and ignored, so that Resend
+/// does not send them again.
+async fn resend_event(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply<Value> {
+    app.run(move |app| {
+        let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
+        let now = chrono::Utc::now().timestamp();
+
+        if !mail::webhook_signed(app, &header("svix-id"), &header("svix-timestamp"), &header("svix-signature"), &body, now)? {
+            return Err(ApiError::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "The event is not signed with the webhook secret set in Settings → E-mail",
+            ));
+        }
+
+        let event: Value = serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("The event is not JSON"))?;
+
+        app.db.write(|connection| mail::record_event(connection, &event, &hub_app::db::now_iso()))
+    })
+    .await?;
+
+    Ok(OK)
 }
 
 async fn preferences(State(app): State<App>, user: AuthUser) -> Reply<MailPreferences> {

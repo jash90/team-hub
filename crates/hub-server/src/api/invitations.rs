@@ -2,7 +2,7 @@
 
 use axum::extract::{Path, State};
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hub_app::services::invitations::{self, InvitationInput};
 use hub_app::services::mail::{self, MailPatch};
@@ -19,6 +19,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/admin/mail", get(mail_settings).put(save_mail_settings))
         .route("/admin/mail/test", post(test_mail))
+        .route("/admin/mail/suppressed/{email}", delete(lift_suppression))
         .route("/admin/access", get(list_access))
         .route("/users/{id}/invitation", post(invite).delete(withdraw))
         .route("/users/{id}/password-link", post(password_link))
@@ -34,6 +35,16 @@ async fn mail_settings(State(app): State<App>, user: AuthUser) -> Reply<MailSett
 async fn save_mail_settings(State(app): State<App>, user: AuthUser, Json(patch): Json<MailPatch>) -> Reply<MailSettings> {
     user.require_admin()?;
     app.run(move |app| app.db.write(|tx| mail::save_settings(app, tx, &patch))).await.map(Json)
+}
+
+async fn lift_suppression(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<MailSettings> {
+    user.require_admin()?;
+    app.run(move |app| {
+        app.db.write(|tx| mail::lift_suppression(tx, &email))?;
+        app.read(|connection| mail::settings(app, connection))
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]

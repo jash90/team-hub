@@ -277,3 +277,86 @@ async fn resend_trouble_is_tried_again_later_and_a_request_to_slow_down_pauses_t
     world.round();
     assert_eq!(world.count("SELECT count(*) FROM mail_outbox"), 1);
 }
+
+/// Signs an event the way Resend does (Standard Webhooks): HMAC-SHA256 of `id.timestamp.body`.
+fn signed_event(key: &[u8], id: &str, timestamp: i64, body: &Value) -> (Vec<(&'static str, String)>, Vec<u8>) {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+
+    let body = body.to_string().into_bytes();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).unwrap();
+    mac.update(format!("{id}.{timestamp}.").as_bytes());
+    mac.update(&body);
+    let signature = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+    let headers = vec![
+        ("svix-id", id.to_string()),
+        ("svix-timestamp", timestamp.to_string()),
+        ("svix-signature", format!("v1,bm90IHRoaXMgb25l v1,{signature}")),
+    ];
+
+    (headers, body)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bounce_or_a_spam_report_from_resend_stops_mail_to_the_address() {
+    use base64::Engine;
+
+    let mut world = World::start().await;
+    world.connect().await;
+    let (_, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
+    let key = b"a webhook key of some length";
+    let secret = format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode(key));
+
+    assert_eq!(
+        world.admin.refused(Method::PUT, "/api/admin/mail", Some(json!({ "webhookSecret": "re_not_a_webhook_secret" }))).await,
+        StatusCode::BAD_REQUEST
+    );
+    let saved = world.admin.put("/api/admin/mail", json!({ "webhookSecret": secret })).await;
+    assert_eq!(saved["webhookUrl"], "https://hub.example/api/mail/resend");
+    assert!(saved["webhookHint"].is_string() && !saved.to_string().contains(&secret), "{saved}");
+
+    let now = Utc::now().timestamp();
+    let bounced = |to: &str, kind: &str| json!({ "type": "email.bounced", "data": { "to": [to], "bounce": { "type": kind, "message": "Mailbox does not exist" } } });
+    let post = |(headers, body): (Vec<(&'static str, String)>, Vec<u8>)| {
+        let mut resend = Client::new(build_router(world.app.clone()));
+        async move { resend.send_raw("/api/mail/resend", &headers, body).await.0 }
+    };
+
+    // Not signed with the secret, signed long ago, or signed for another body: refused.
+    assert_eq!(post(signed_event(b"another key", "msg_1", now, &bounced("ola@example.com", "Permanent"))).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(post(signed_event(key, "msg_2", now - 3600, &bounced("ola@example.com", "Permanent"))).await, StatusCode::UNAUTHORIZED);
+    let (headers, _) = signed_event(key, "msg_3", now, &bounced("ola@example.com", "Permanent"));
+    assert_eq!(post((headers, bounced("jan@example.com", "Permanent").to_string().into_bytes())).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(world.count("SELECT count(*) FROM mail_suppression"), 0);
+
+    // A full mailbox is no reason; a mailbox that does not exist and a spam report are.
+    assert_eq!(post(signed_event(key, "msg_4", now, &bounced("ola@example.com", "Temporary"))).await, StatusCode::OK);
+    assert_eq!(world.count("SELECT count(*) FROM mail_suppression"), 0);
+    assert_eq!(post(signed_event(key, "msg_5", now, &bounced("Ola Nowak <OLA@example.com>", "Permanent"))).await, StatusCode::OK);
+    assert_eq!(
+        post(signed_event(key, "msg_6", now, &json!({ "type": "email.complained", "data": { "to": ["jan@example.com"] } }))).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post(signed_event(key, "msg_7", now, &json!({ "type": "email.delivered", "data": { "to": ["ewa@example.com"] } }))).await,
+        StatusCode::OK
+    );
+
+    let settings = world.admin.get("/api/admin/mail").await;
+    let suppressed: Vec<(&str, &str)> =
+        settings["suppressed"].as_array().unwrap().iter().map(|one| (one["email"].as_str().unwrap(), one["reason"].as_str().unwrap())).collect();
+    assert_eq!(suppressed.len(), 2, "{settings}");
+    assert!(suppressed.contains(&("OLA@example.com", "bounced")) && suppressed.contains(&("jan@example.com", "complained")), "{suppressed:?}");
+
+    // Mail to Ola is held back, and goes again once an administrator lifts the stop.
+    world.assign("WEB-1", ola_id).await;
+    world.round();
+    assert!(world.sent().is_empty());
+    assert_eq!(world.count("SELECT count(*) FROM mail_outbox WHERE error = 'Mail to this address bounced or was reported as spam'"), 1);
+
+    let lifted = world.admin.delete("/api/admin/mail/suppressed/ola@example.com").await;
+    assert_eq!(lifted["suppressed"].as_array().unwrap().len(), 1, "{lifted}");
+    world.assign("WEB-2", ola_id).await;
+    world.round();
+    assert_eq!(world.sent().len(), 1);
+}

@@ -377,6 +377,12 @@ fn letter(app: &App, connection: &Connection, queued: &Queued) -> ApiResult<Resu
         return Ok(Err("The person no longer has an account that signs in"));
     }
 
+    let email: String = query_one(connection, "SELECT email FROM user WHERE id = ?1", [queued.user_id], |row| row.get(0))?.unwrap_or_default();
+
+    if mail::suppressed(connection, &email)? {
+        return Ok(Err("Mail to this address bounced or was reported as spam"));
+    }
+
     if delivery(connection, queued.user_id, &queued.kind)? != Delivery::Now {
         return Ok(Err("The person no longer wants this mail at once"));
     }
@@ -392,10 +398,7 @@ fn letter(app: &App, connection: &Connection, queued: &Queued) -> ApiResult<Resu
         return Ok(Err("The person may no longer read the issue"));
     }
 
-    let (email, language) = query_one(connection, "SELECT email, language FROM user WHERE id = ?1", [queued.user_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?
-    .unwrap_or_default();
+    let language: String = query_one(connection, "SELECT language FROM user WHERE id = ?1", [queued.user_id], |row| row.get(0))?.unwrap_or_default();
     let actor = match queued.actor_id.filter(|actor| *actor != queued.user_id) {
         Some(actor) => query_one(connection, "SELECT name FROM user WHERE id = ?1", [actor], |row| row.get::<_, String>(0))?,
         None => None,

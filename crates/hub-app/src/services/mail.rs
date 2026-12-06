@@ -4,17 +4,21 @@ use std::thread;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use hub_core::MailSettings;
+use hub_core::{MailSettings, MailSuppression};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::app::{get_setting, set_setting, App};
+use crate::db::{query_all, query_one};
 use crate::auth;
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 
 const KEY_SECRET: &str = "mail:resend";
+const WEBHOOK_SECRET: &str = "mail:resend-webhook";
+/// How far a webhook's timestamp may be from now, as Standard Webhooks advises.
+const WEBHOOK_TOLERANCE: i64 = 5 * 60;
 const FROM_SETTING: &str = "mail.from";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// How long sending pauses after Resend says a quota is used up, when it does not say.
@@ -76,11 +80,18 @@ pub fn settings(app: &App, connection: &Connection) -> ApiResult<MailSettings> {
     let key_hint = secret_hint(connection, KEY_SECRET)?;
     let from = get_setting::<String>(connection, FROM_SETTING)?.unwrap_or_default();
 
+    let base_url = app.config.base_url.trim_end_matches('/').to_string();
+
     Ok(MailSettings {
         ready: key_hint.is_some() && !from.is_empty(),
         key_hint,
         from,
-        base_url: app.config.base_url.trim_end_matches('/').to_string(),
+        webhook_hint: secret_hint(connection, WEBHOOK_SECRET)?,
+        webhook_url: format!("{base_url}/api/mail/resend"),
+        suppressed: query_all(connection, "SELECT email, reason, detail, at FROM mail_suppression ORDER BY at DESC, email", [], |row| {
+            Ok(MailSuppression { email: row.get(0)?, reason: row.get(1)?, detail: row.get(2)?, at: row.get(3)? })
+        })?,
+        base_url,
     })
 }
 
@@ -90,6 +101,8 @@ pub struct MailPatch {
     /// An empty one forgets the key.
     pub api_key: Option<String>,
     pub from: Option<String>,
+    /// The signing secret of Resend's webhook (`whsec_…`); an empty one forgets it.
+    pub webhook_secret: Option<String>,
 }
 
 pub fn save_settings(app: &App, connection: &Connection, patch: &MailPatch) -> ApiResult<MailSettings> {
@@ -106,6 +119,15 @@ pub fn save_settings(app: &App, connection: &Connection, patch: &MailPatch) -> A
     match patch.api_key.as_deref().map(str::trim) {
         Some("") => clear_secret(connection, KEY_SECRET)?,
         Some(key) => set_secret(connection, &app.config.secret_key, KEY_SECRET, key)?,
+        None => {}
+    }
+
+    match patch.webhook_secret.as_deref().map(str::trim) {
+        Some("") => clear_secret(connection, WEBHOOK_SECRET)?,
+        Some(secret) if webhook_key(secret).is_none() => {
+            return Err(ApiError::bad_request("That is not a webhook signing secret: Resend shows one starting with whsec_"));
+        }
+        Some(secret) => set_secret(connection, &app.config.secret_key, WEBHOOK_SECRET, secret)?,
         None => {}
     }
 
@@ -185,6 +207,88 @@ pub fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Result<()
     let again = status.is_server_error() || name == "concurrent_idempotent_requests";
 
     Err(Refusal::Failed { said, again })
+}
+
+// ---------- what Resend tells about mail that went out ----------
+
+fn webhook_key(secret: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+
+    let encoded = secret.strip_prefix("whsec_")?;
+    let key = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+
+    (!key.is_empty()).then_some(key)
+}
+
+/// Whether a webhook request is Resend's: signed with the stored secret (Standard Webhooks:
+/// HMAC-SHA256 of `id.timestamp.body`, base64, as `v1,…` in `svix-signature`), and recent.
+pub fn webhook_signed(app: &App, id: &str, timestamp: &str, signatures: &str, body: &[u8], now: i64) -> ApiResult<bool> {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+
+    let Some(secret) = app.read(|connection| get_secret(connection, &app.config.secret_key, WEBHOOK_SECRET))? else {
+        return Ok(false);
+    };
+    let (Some(key), Ok(sent)) = (webhook_key(&secret), timestamp.trim().parse::<i64>()) else {
+        return Ok(false);
+    };
+
+    if (now - sent).abs() > WEBHOOK_TOLERANCE || id.is_empty() {
+        return Ok(false);
+    }
+
+    let mut signed = format!("{id}.{timestamp}.").into_bytes();
+    signed.extend_from_slice(body);
+
+    Ok(signatures.split_whitespace().filter_map(|entry| entry.strip_prefix("v1,")).any(|given| {
+        let Ok(given) = base64::engine::general_purpose::STANDARD.decode(given) else {
+            return false;
+        };
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&key).expect("any key length");
+        mac.update(&signed);
+
+        mac.verify_slice(&given).is_ok()
+    }))
+}
+
+/// Records what a verified event says: a mail that bounced for good, or that its reader called
+/// spam, stops notification mail to its addresses. Other events are of no interest here.
+pub fn record_event(connection: &Connection, event: &Value, now: &str) -> ApiResult<()> {
+    let data = &event["data"];
+    let (reason, detail) = match event["type"].as_str() {
+        // A temporary bounce (a full mailbox) is tried again by the receiving side.
+        Some("email.bounced") if data["bounce"]["type"].as_str() == Some("Permanent") => ("bounced", data["bounce"]["message"].as_str().unwrap_or_default()),
+        Some("email.complained") => ("complained", ""),
+        _ => return Ok(()),
+    };
+
+    for email in data["to"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let address = email.rsplit_once('<').map_or(email, |(_, rest)| rest.trim_end_matches('>')).trim();
+
+        if address.is_empty() {
+            continue;
+        }
+
+        connection.execute(
+            "INSERT INTO mail_suppression (email, reason, detail, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (email) DO UPDATE SET reason = excluded.reason, detail = excluded.detail, at = excluded.at",
+            (address, reason, detail.chars().take(500).collect::<String>(), now),
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Whether notification mail to `email` is stopped.
+pub fn suppressed(connection: &Connection, email: &str) -> ApiResult<bool> {
+    Ok(query_one(connection, "SELECT 1 FROM mail_suppression WHERE email = ?1", [email], |_| Ok(()))?.is_some())
+}
+
+/// Lets notification mail go to `email` again, once its owner has fixed the mailbox.
+pub fn lift_suppression(connection: &Connection, email: &str) -> ApiResult<()> {
+    connection.execute("DELETE FROM mail_suppression WHERE email = ?1", [email])?;
+
+    Ok(())
 }
 
 /// To whoever asks, so that they see the settings work.
