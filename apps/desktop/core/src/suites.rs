@@ -226,15 +226,27 @@ pub fn install_folder(root: &Path, suite: &str) -> (String, &'static str) {
     }
 }
 
+/// Whether a folder is the root of a workspace its subfolders install through: its package.json
+/// names `workspaces`, or it has a `pnpm-workspace.yaml`.
+fn is_workspace_root(folder: &Path) -> bool {
+    package_at(folder).is_some_and(|package| !package["workspaces"].is_null())
+        || std::fs::symlink_metadata(folder.join("pnpm-workspace.yaml")).is_ok_and(|meta| meta.is_file())
+}
+
 /// The install command picked when the settings set none (`docs/e2e-jobs.md` → "Finding the
-/// suites"): from the nearest lockfile at or above `place`, the folder the dependencies go to.
-/// Returns the command and the file it was picked from; `npm install` when there is none.
+/// suites"): from the lockfile of `place`, the folder the dependencies go to, or else of the
+/// nearest workspace root above it. A lockfile above that is no workspace's belongs to another
+/// package: a frozen install of it would fail in `place`. Returns the command and the file it
+/// was picked from; `npm install` when there is none.
 pub fn install_command(root: &Path, place: &str) -> (String, Option<&'static str>) {
-    let mut dir = place.trim_matches('/').to_string();
+    let place = place.trim_matches('/').to_string();
+    let mut dir = place.clone();
 
     loop {
         let folder = root.join(&dir);
-        let found = LOCKFILES.iter().find(|name| std::fs::symlink_metadata(folder.join(name)).is_ok_and(|meta| meta.is_file()));
+        let counts = dir == place || is_workspace_root(&folder);
+        let found =
+            counts.then(|| LOCKFILES.iter().find(|name| std::fs::symlink_metadata(folder.join(name)).is_ok_and(|meta| meta.is_file()))).flatten();
 
         if let Some(name) = found {
             let command = match *name {
@@ -296,7 +308,8 @@ mod tests {
     #[test]
     fn the_install_command_comes_from_the_nearest_lockfile() {
         let tree = Tree::new("install-command");
-        tree.file("apps/web/e2e/package.json", "{}").file("apps/web/pnpm-lock.yaml", "").file("package-lock.json", "{}");
+        tree.file("apps/web/e2e/package.json", "{}").file("apps/web/pnpm-lock.yaml", "").file("apps/web/pnpm-workspace.yaml", "");
+        tree.file("package.json", r#"{ "workspaces": ["tools/*"] }"#).file("package-lock.json", "{}");
         tree.file("apps/berry/yarn.lock", "").file("apps/berry/.yarnrc.yml", "").file("apps/classic/yarn.lock", "").file("apps/bun/bun.lockb", "");
 
         let root = &tree.0;
@@ -304,11 +317,13 @@ mod tests {
         assert_eq!(install_command(root, "apps/berry"), ("yarn install --immutable".to_string(), Some("yarn.lock")));
         assert_eq!(install_command(root, "apps/classic"), ("yarn install --frozen-lockfile".to_string(), Some("yarn.lock")));
         assert_eq!(install_command(root, "apps/bun"), ("bun install --frozen-lockfile".to_string(), Some("bun.lockb")));
-        assert_eq!(install_command(root, "tools/e2e"), ("npm ci".to_string(), Some("package-lock.json")), "the root's lockfile");
+        assert_eq!(install_command(root, "tools/e2e"), ("npm ci".to_string(), Some("package-lock.json")), "the workspace root's lockfile");
 
-        let bare = Tree::new("install-command-bare");
-        bare.file("e2e/package.json", "{}");
-        assert_eq!(install_command(&bare.0, "e2e"), ("npm install".to_string(), None));
+        // A lockfile above that no workspace owns is another package's.
+        let apart = Tree::new("install-command-apart");
+        apart.file("package.json", "{}").file("package-lock.json", "{}").file("e2e/package.json", "{}");
+        assert_eq!(install_command(&apart.0, "e2e"), ("npm install".to_string(), None));
+        assert_eq!(install_command(&apart.0, ""), ("npm ci".to_string(), Some("package-lock.json")));
     }
 
     #[test]
