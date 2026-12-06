@@ -293,6 +293,7 @@ export function BacklogView() {
           keys={chosen}
           project={project}
           projects={1}
+          levels={all.filter((issue) => chosen.includes(issue.key)).flatMap((issue) => project.types.find((type) => type.id === issue.typeId)?.level ?? [])}
           onClose={() => setBulk(false)}
           onDone={() => {
             setSelected([]);

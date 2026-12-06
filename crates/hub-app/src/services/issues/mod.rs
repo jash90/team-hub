@@ -5,6 +5,7 @@
 //! rest of the workspace keeps writing `services::issues::create_issue`.
 
 mod attachments;
+mod bulk;
 mod comments;
 mod create;
 mod current;
@@ -21,6 +22,7 @@ mod watchers;
 mod worklogs;
 
 pub use attachments::{add_attachment, attachment_file, delete_attachment, load_attachments};
+pub use bulk::{patch_with_sets, BulkSets};
 pub use comments::{add_comment, delete_comment, load_comments, update_comment};
 pub use create::create_issue;
 pub use current::status_by_name;

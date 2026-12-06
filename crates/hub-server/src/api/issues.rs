@@ -16,6 +16,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/issues", post(create_issue))
         .route("/issues/bulk", post(bulk_update))
+        .route("/issues/bulk-each", post(bulk_each))
         .route("/issues/{key}", get(get_issue).patch(update_issue).delete(delete_issue))
         .route("/issues/{key}/move", post(move_issue))
         .route("/issues/{key}/watch", put(set_watch))
@@ -55,10 +56,14 @@ async fn update_issue(State(app): State<App>, user: AuthUser, Path(key): Path<St
 #[derive(Deserialize)]
 struct BulkRequest {
     keys: Vec<String>,
+    #[serde(default)]
     patch: IssuePatch,
+    /// Labels and components added to or taken from each issue, on top of `patch`.
+    #[serde(flatten)]
+    sets: issues::BulkSets,
 }
 
-/// The same patch on many issues, all or nothing.
+/// The same change on many issues, all or nothing.
 async fn bulk_update(State(app): State<App>, user: AuthUser, Json(request): Json<BulkRequest>) -> Reply<Value> {
     let count = app
         .run(move |app| {
@@ -66,7 +71,8 @@ async fn bulk_update(State(app): State<App>, user: AuthUser, Json(request): Json
                 for key in &request.keys {
                     let (id, access) = issues::issue_access(tx, &user, key)?;
                     access.require_edit()?;
-                    issues::update_issue(tx, id, &request.patch)
+                    issues::patch_with_sets(tx, id, &request.patch, &request.sets)
+                        .and_then(|patch| issues::update_issue(tx, id, &patch))
                         .map_err(|error| ApiError::new(error.status, error.code, format!("{key}: {}", error.message)))?;
                 }
 
@@ -78,28 +84,72 @@ async fn bulk_update(State(app): State<App>, user: AuthUser, Json(request): Json
     Ok(Json(json!({ "updated": count })))
 }
 
-async fn delete_issue(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Value> {
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum EachAction {
+    Delete,
+    Board,
+    Backlog,
+}
+
+#[derive(Deserialize)]
+struct BulkEachRequest {
+    keys: Vec<String>,
+    action: EachAction,
+}
+
+/// One action on many issues, each on its own: an issue that may not be deleted or moved is
+/// left as it is and says why, and the others go ahead.
+async fn bulk_each(State(app): State<App>, user: AuthUser, Json(request): Json<BulkEachRequest>) -> Reply<Value> {
     app.run(move |app| {
-        let files = app.write(user.actor(), |tx| {
-            let (id, access) = issues::issue_access(tx, &user, &key)?;
-            let reporter: Option<Id> = tx.query_row("SELECT reporter_id FROM issue WHERE id = ?1", [id], |row| row.get(0))?;
+        let results: Vec<Value> = request
+            .keys
+            .iter()
+            .map(|key| {
+                let outcome = match request.action {
+                    EachAction::Delete => delete_one(app, &user, key),
+                    EachAction::Board | EachAction::Backlog => app.write(user.actor(), |tx| {
+                        let (id, access) = issues::issue_access(tx, &user, key)?;
+                        access.require_edit()?;
+                        let on_board = matches!(request.action, EachAction::Board);
 
-            if reporter != Some(user.id) {
-                access.require_admin()?;
-            }
+                        issues::move_issue(tx, id, &issues::MoveRequest { on_board: Some(on_board), ..Default::default() })
+                    }),
+                };
 
-            access.require_edit()?;
+                json!({ "key": key, "error": outcome.err().map(|error| error.message) })
+            })
+            .collect();
 
-            issues::delete_issue(tx, id)
-        })?;
+        Ok(Json(json!({ "results": results })))
+    })
+    .await
+}
 
-        for file in files {
-            let _ = std::fs::remove_file(app.config.attachments_dir().join(file));
+/// Deletes an issue for `user`: its reporter, or a project administrator, who can edit it.
+fn delete_one(app: &App, user: &AuthUser, key: &str) -> hub_app::ApiResult<()> {
+    let files = app.write(user.actor(), |tx| {
+        let (id, access) = issues::issue_access(tx, user, key)?;
+        let reporter: Option<Id> = tx.query_row("SELECT reporter_id FROM issue WHERE id = ?1", [id], |row| row.get(0))?;
+
+        if reporter != Some(user.id) {
+            access.require_admin()?;
         }
 
-        Ok(())
-    })
-    .await?;
+        access.require_edit()?;
+
+        issues::delete_issue(tx, id)
+    })?;
+
+    for file in files {
+        let _ = std::fs::remove_file(app.config.attachments_dir().join(file));
+    }
+
+    Ok(())
+}
+
+async fn delete_issue(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Value> {
+    app.run(move |app| delete_one(app, &user, &key)).await?;
 
     Ok(OK)
 }

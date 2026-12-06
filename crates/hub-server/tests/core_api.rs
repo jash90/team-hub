@@ -757,3 +757,39 @@ async fn an_instance_with_a_setup_token_gives_its_first_account_only_to_whoever_
     assert_eq!((&bootstrap["setupRequired"], &bootstrap["setupTokenRequired"]), (&json!(false), &json!(false)));
     assert_eq!(bootstrap["user"]["role"], "admin");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn selected_issues_change_labels_and_components_together_and_move_or_go_each_on_their_own() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
+    let epic = id_named(&project["types"], "Epic");
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    let api = client.post("/api/projects/OPS/components", json!({ "name": "API" })).await["id"].clone();
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "One", "labels": ["api", "Urgent"] })).await;
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Two", "labels": ["api"] })).await;
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Theme", "typeId": epic })).await;
+
+    client
+        .post(
+            "/api/issues/bulk",
+            json!({ "keys": ["OPS-1", "OPS-2"], "addLabels": ["ui", "API"], "removeLabels": ["urgent"], "addComponentIds": [api] }),
+        )
+        .await;
+    for key in ["OPS-1", "OPS-2"] {
+        let issue = client.get(&format!("/api/issues/{key}")).await;
+        assert_eq!(issue["labels"], json!(["api", "ui"]), "{key}: added once, whatever the case, and the other taken away");
+        assert_eq!(issue["componentIds"], json!([api]));
+    }
+    client.post("/api/issues/bulk", json!({ "keys": ["OPS-2"], "removeComponentIds": [api] })).await;
+    assert_eq!(client.get("/api/issues/OPS-2").await["componentIds"], json!([]));
+
+    let moved = client.post("/api/issues/bulk-each", json!({ "keys": ["OPS-1", "OPS-3"], "action": "board" })).await;
+    assert_eq!(moved["results"][0], json!({ "key": "OPS-1", "error": null }));
+    assert!(moved["results"][1]["error"].as_str().is_some_and(|error| error.contains("no epic")), "{moved}");
+    assert_eq!(keys(&client.get("/api/projects/OPS/backlog").await["board"]), ["OPS-1"], "the epic stayed, the other moved");
+
+    let gone = client.post("/api/issues/bulk-each", json!({ "keys": ["OPS-2", "OPS-99"], "action": "delete" })).await;
+    assert_eq!(gone["results"][0]["error"], json!(null));
+    assert!(gone["results"][1]["error"].is_string());
+    assert_eq!(client.refused(Method::GET, "/api/issues/OPS-2", None).await, StatusCode::NOT_FOUND);
+}

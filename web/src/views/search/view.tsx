@@ -156,7 +156,16 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
       )}
 
       {saving && <SaveFilterDialog query={ran} onClose={() => setSaving(false)} onDone={() => void filters.reload()} existing={filters.data?.filter((filter) => filter.ownerId === user.id) ?? []} />}
-      {bulk && <BulkDialog keys={selected} projects={boot.projects.length} onClose={() => setBulk(false)} onDone={() => void result.reload()} project={projects.size === 1 ? Array.from(projects.values())[0] : undefined} />}
+      {bulk && (
+        <BulkDialog
+          keys={selected}
+          projects={boot.projects.length}
+          onClose={() => setBulk(false)}
+          onDone={() => void result.reload()}
+          project={projects.size === 1 ? Array.from(projects.values())[0] : undefined}
+          levels={issues.filter((issue) => selected.includes(issue.key)).flatMap((issue) => projects.get(issue.projectId)?.types.find((type) => type.id === issue.typeId)?.level ?? [])}
+        />
+      )}
     </div>
   );
 }
