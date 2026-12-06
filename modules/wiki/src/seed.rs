@@ -6,6 +6,7 @@
 
 use chrono::{Duration, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::orgs;
 use hub_app::{Actor, ApiError, ApiResult, App};
 use hub_core::demo::{DemoLanguage, DemoText as Text};
 use hub_core::Id;
@@ -242,11 +243,13 @@ const TEAM_SPACE: Space = Space {
     description: Text::new("How we work: rules, meetings, onboarding.", "Jak pracujemy: zasady, spotkania, wdrażanie nowych osób."),
 };
 
-fn seed_space(app: &App, language: DemoLanguage, owner: Id, space: &Space, project_id: Option<Id>, when: String) -> ApiResult<SpaceRecord> {
+fn seed_space(app: &App, language: DemoLanguage, owner: Id, space: &Space, demo_project: Id, project_id: Option<Id>, when: String) -> ApiResult<SpaceRecord> {
     app.write_at(Actor::user(owner), when, |tx| {
         spaces::create_space(
             tx,
             &NewSpace {
+                // The demo's spaces are where its project is.
+                org_id: orgs::project_org(tx, demo_project)?,
                 key: space.key,
                 name: space.name.pick(language),
                 description: space.description.pick(language),
@@ -270,8 +273,8 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
         return Ok(());
     };
 
-    let web = seed_space(app, language, owner, &WEB_SPACE, Some(project_id), at(-28, 0))?;
-    let team = seed_space(app, language, owner, &TEAM_SPACE, None, at(-29, 1))?;
+    let web = seed_space(app, language, owner, &WEB_SPACE, project_id, Some(project_id), at(-28, 0))?;
+    let team = seed_space(app, language, owner, &TEAM_SPACE, project_id, None, at(-29, 1))?;
 
     seed_pages(app, language, &web, WEB_PAGES, &people)?;
     seed_pages(app, language, &team, TEAM_PAGES, &people)?;

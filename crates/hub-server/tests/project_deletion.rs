@@ -42,7 +42,7 @@ async fn a_deleted_project_leaves_nothing_behind() {
         .write(|tx| {
             tx.execute_batch(&format!(
                 "INSERT INTO attachment (issue_id, uploader_id, filename, mime, size, path, created_at) VALUES ({issue}, 1, 'f', 'text/plain', 1, 'a-file', '2026-01-01');
-                 INSERT INTO wiki_space (key, name, project_id, created_at) VALUES ('SECRET', 'Only for the project', {web}, '2026-01-01');
+                 INSERT INTO wiki_space (key, name, project_id, created_at, org_id) VALUES ('SECRET', 'Only for the project', {web}, '2026-01-01', 1);
                  INSERT INTO wiki_page (space_id, title, created_at, updated_at) SELECT id, 'Page', '', '' FROM wiki_space WHERE key = 'SECRET';
                  INSERT INTO secret (name, nonce, sealed, hint, updated_at) VALUES ('e2e:{web}:TOKEN', x'00', x'00', '', ''), ('e2e:{web}0:TOKEN', x'00', x'00', '', '');
                  INSERT INTO setting (key, value) VALUES ('agents:trust:{web}', '[]');

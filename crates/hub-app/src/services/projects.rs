@@ -201,8 +201,8 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
     let project_id = last.max(get_setting(tx, LAST_DELETED)?.unwrap_or(0)) + 1;
 
     tx.execute(
-        "INSERT INTO project (id, key, name, description, lead_id, board_mode, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        (project_id, &key, name, new.description.trim(), new.lead_id.unwrap_or(user.id), mode.as_str(), new.is_private, &tx.now),
+        "INSERT INTO project (id, key, name, description, lead_id, board_mode, is_private, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        (project_id, &key, name, new.description.trim(), new.lead_id.unwrap_or(user.id), mode.as_str(), new.is_private, &tx.now, user.org),
     )?;
 
     for (position, template) in DEFAULT_TYPES.iter().enumerate() {

@@ -31,14 +31,14 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
     let (user, token) = app
         .db
         .write(|tx| {
-            let user = create_user(tx, &new)?;
-            let token = create_token(tx, user.id, "tests")?;
+            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
+            let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")?;
 
             Ok((user, token))
         })
         .expect("a user with a token");
 
-    (AuthUser { id: user.id, name: user.name, email: user.email, role, via_token: true, through: Vec::new() }, token)
+    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() }, token)
 }
 
 fn demo() -> Demo {

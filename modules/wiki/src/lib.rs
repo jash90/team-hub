@@ -82,6 +82,12 @@ CREATE TABLE wiki_detached (
 
 -- Holds folded text (hub_core::text::fold); rowid is the page id.
 CREATE VIRTUAL TABLE wiki_fts USING fts5 (title, body, tokenize = 'unicode61');
+"#,
+r#"
+-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so that a write
+-- which forgets the organization cannot land in the first one.
+ALTER TABLE wiki_space ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE wiki_space SET org_id = 1;
 "#];
 
 impl Module for WikiModule {

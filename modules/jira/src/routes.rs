@@ -276,7 +276,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
         .run(move |app| {
             // Fails here, with a message for the form, when nothing is configured yet.
             app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
-            app.write(user.actor(), |tx| jobs::create(tx, "api", &key, user.id))
+            app.write(user.actor(), |tx| jobs::create(tx, "api", &key, &user))
         })
         .await?;
     let options = Options {
@@ -402,8 +402,8 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
 
             tx.execute("DELETE FROM jira_upload WHERE created_at < ?1", [stale])?;
             tx.execute(
-                "INSERT INTO jira_upload (filename, content, uploaded_by, created_at) VALUES (?1, ?2, ?3, ?4)",
-                (if filename.is_empty() { "export.csv" } else { &filename }, &content, user.id, now_iso()),
+                "INSERT INTO jira_upload (filename, content, uploaded_by, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                (if filename.is_empty() { "export.csv" } else { &filename }, &content, user.id, now_iso(), user.org),
             )?;
 
             Ok(tx.last_insert_rowid())
@@ -443,7 +443,7 @@ async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
                 return Err(ApiError::bad_request(format!("The file has no issues of {}", preview.project_key)));
             }
 
-            let job = app.write(user.actor(), |tx| jobs::create(tx, "csv", &preview.project_key, user.id))?;
+            let job = app.write(user.actor(), |tx| jobs::create(tx, "csv", &preview.project_key, &user))?;
 
             Ok((job, parsed, request.mapping))
         })
@@ -588,7 +588,7 @@ async fn switch_write_back(
             let _exclusive = write_back::exclusive();
             let job = app.write(user.actor(), |tx| {
                 write_back::switch_on(tx, project_id, &user)?;
-                jobs::create(tx, "api", &remote_key, user.id)
+                jobs::create(tx, "api", &remote_key, &user)
             })?;
             let options = Options { into_existing: true, overwrite_local: false, full: true };
             let request = Request { job_id: job.id, admin: user.clone(), project_key: remote_key, options, mapping: None };

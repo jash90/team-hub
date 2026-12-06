@@ -154,5 +154,11 @@ UPDATE gh_repo SET pulls_backfilled = 0;
 -- The last rule a pull request ran: 'opened' or 'merged', NULL once it was closed unmerged. A
 -- delivery that repeats it (GitHub's webhook after team-hub merged from the app) runs no rule.
 ALTER TABLE gh_pr ADD COLUMN rules_ran TEXT;
+"#,    r#"
+-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so that a write
+-- which forgets the organization cannot land in the first one.
+-- An installation belongs to the organization of whoever claimed it, and to none before.
+ALTER TABLE gh_installation ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE gh_installation SET org_id = 1 WHERE claimed_by IS NOT NULL;
 "#,
 ];

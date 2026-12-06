@@ -138,13 +138,13 @@ impl World {
         let (admin, token) = app
             .db
             .write(|tx| {
-                let user = create_user(tx, &new)?;
-                let token = create_token(tx, user.id, "eval")?;
+                let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
+                let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "eval")?;
 
                 Ok((user, token))
             })
             .expect("an administrator");
-        let admin = AuthUser { id: admin.id, name: admin.name, email: admin.email, role: Role::Admin, via_token: true, through: Vec::new() };
+        let admin = AuthUser { id: admin.id, name: admin.name, email: admin.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() };
         let router = Router::new().nest("/api/m/agents", AgentsModule.routes().unwrap()).with_state(app.clone());
         let project = NewProject {
             key: "WEB".into(),

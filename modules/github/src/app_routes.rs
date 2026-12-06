@@ -359,7 +359,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
             let repos = fetch_installation_repos(app, installation)?;
 
             app.db.write(|tx| {
-                upsert_installation(tx, &info, Some(user.id), &now_iso())?;
+                upsert_installation(tx, &info, Some(&user), &now_iso())?;
                 store_installation_repos(tx, installation, &repos)
             })?;
 

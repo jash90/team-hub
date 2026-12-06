@@ -8,6 +8,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hub_app::auth::{self, MaybeUser};
 use hub_app::client::ClientIp;
+use hub_app::services::orgs::FIRST_ORG;
 use hub_app::services::users::NewUser;
 use hub_app::services::{notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
@@ -106,7 +107,7 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
                     github_login: None,
                 };
 
-                users::create_user(tx, &new)
+                users::create_user(tx, FIRST_ORG, &new)
             })?;
 
             if request.demo {
@@ -159,7 +160,8 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
                     role: Some(Role::Member),
                     github_login: None,
                 };
-                let user = users::create_user(tx, &new)?;
+                // Into the first organization until registration founds or joins one (TEAM-64).
+                let user = users::create_user(tx, FIRST_ORG, &new)?;
                 let session = auth::create_session(tx, user.id)?;
 
                 Ok((user, session))
@@ -200,7 +202,7 @@ struct NameRequest {
 }
 
 async fn create_token(State(app): State<App>, user: AuthUser, Json(request): Json<NameRequest>) -> Reply<Value> {
-    let token = app.run(move |app| app.db.write(|tx| users::create_token(tx, user.id, &request.name))).await?;
+    let token = app.run(move |app| app.db.write(|tx| users::create_token(tx, user.id, user.org, &request.name))).await?;
 
     Ok(Json(json!({ "token": token })))
 }

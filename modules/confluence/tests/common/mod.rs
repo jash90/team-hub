@@ -47,10 +47,10 @@ pub struct Client {
 pub fn person(app: &App, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
-    let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
-    let token = app.db.write(|tx| create_token(tx, user.id, "tests")).expect("a token");
+    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
+    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")).expect("a token");
 
-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() } }
+    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() } }
 }
 
 impl Client {

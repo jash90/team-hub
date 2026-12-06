@@ -168,7 +168,7 @@ pub fn approve(connection: &Connection, user: &AuthUser, code: &str) -> ApiResul
         return Err(ApiError::conflict("Somebody else has connected this app already"));
     }
 
-    connection.execute("UPDATE desktop_pairing SET user_id = ?1 WHERE id = ?2", (user.id, &waiting.id))?;
+    connection.execute("UPDATE desktop_pairing SET user_id = ?1, org_id = ?2 WHERE id = ?3", (user.id, user.org, &waiting.id))?;
     waiting.pairing.approved = true;
 
     Ok(waiting.pairing)
@@ -192,12 +192,12 @@ pub fn decline(connection: &Connection, user: &AuthUser, code: &str) -> ApiResul
 /// The app comes to collect. A token is made only now, handed over once, and the pairing is
 /// gone with it.
 pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
-    let found: Option<(String, String, String, Option<Id>)> = app.read(|connection| {
-        query_one(connection, "SELECT secret_hash, name, expires_at, user_id FROM desktop_pairing WHERE id = ?1", [id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    let found: Option<(String, String, String, Option<Id>, Option<Id>)> = app.read(|connection| {
+        query_one(connection, "SELECT secret_hash, name, expires_at, user_id, org_id FROM desktop_pairing WHERE id = ?1", [id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
         })
     })?;
-    let Some((secret_hash, name, expires_at, user_id)) = found else { return Err(gone()) };
+    let Some((secret_hash, name, expires_at, user_id, org_id)) = found else { return Err(gone()) };
 
     // Compared by digest, so that the time it takes says nothing about the secret.
     if auth::digest(secret) != secret_hash {
@@ -210,7 +210,8 @@ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
         return Err(gone());
     }
 
-    let Some(user_id) = user_id else { return Ok(Claim::Pending) };
+    // The app's token acts in the organization of the session that said yes.
+    let (Some(user_id), Some(org_id)) = (user_id, org_id) else { return Ok(Claim::Pending) };
 
     app.db.write(|tx| {
         // Whoever removes the row has the token: two requests at once get one between them.
@@ -224,7 +225,7 @@ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
             return Err(gone());
         }
 
-        let token = users::create_token(tx, user_id, &name)?;
+        let token = users::create_token(tx, user_id, org_id, &name)?;
 
         Ok(Claim::Granted { token, token_id: tx.last_insert_rowid() })
     })

@@ -18,6 +18,7 @@ use crate::db::{now_iso, query_one, Db};
 use crate::error::{ApiError, ApiResult};
 use crate::module::{IssueDraft, IssueTicket, KeySource, Module};
 use crate::schema;
+use crate::services::orgs::FIRST_ORG;
 
 /// Who is doing something: a signed-in person, or a system acting under a label.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -139,9 +140,12 @@ impl Tx<'_> {
     }
 
     fn announce(&self, kind: &str, project_id: Option<Id>, issue_id: Option<Id>, payload: serde_json::Value, admins_only: bool) -> ApiResult<()> {
+        // The project's organization; an event about no project, or about one already deleted,
+        // stays in the first one until the stream is cut by organization (TEAM-59).
         self.connection.execute(
-            "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string()),
+            "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload, org_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce((SELECT org_id FROM project WHERE id = ?5), ?8))",
+            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string(), FIRST_ORG),
         )?;
         self.events.borrow_mut().push(Event {
             id: self.connection.last_insert_rowid(),

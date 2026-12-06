@@ -287,17 +287,17 @@ const DEMO: &[Demo] = &[
 /// page has something to show. They are real: the next slot runs them. Their names and
 /// instructions are written in the language of the demo.
 pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
-    let found: Option<(String, Id)> = app.read(|connection| {
+    let found: Option<(String, Id, Id)> = app.read(|connection| {
         query_one(
             connection,
-            "SELECT p.key, u.id FROM project p, user u WHERE p.key = 'WEB' AND u.role = 'admin' AND u.active = 1 ORDER BY u.id LIMIT 1",
+            "SELECT p.key, u.id, p.org_id FROM project p, user u WHERE p.key = 'WEB' AND u.role = 'admin' AND u.active = 1 ORDER BY u.id LIMIT 1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
     })?;
-    let Some((key, admin_id)) = found else { return Ok(()) };
+    let Some((key, admin_id, org)) = found else { return Ok(()) };
     let person = app.read(|connection| get_user(connection, admin_id))?;
-    let admin = AuthUser { id: person.id, name: person.name, email: person.email, role: person.role, via_token: false, through: Vec::new() };
+    let admin = AuthUser { id: person.id, name: person.name, email: person.email, role: person.role, org, via_token: false, through: Vec::new() };
 
     for demo in DEMO {
         let config = json!({ "query": demo.query, "kind": demo.kind.as_str(), "instructions": demo.instructions.pick(language), "limit": 3 });

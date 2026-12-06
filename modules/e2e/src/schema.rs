@@ -227,5 +227,10 @@ ALTER TABLE e2e_job ADD COLUMN suite TEXT;
     // it still fits.
     r#"
 UPDATE e2e_settings SET install_command = '' WHERE install_command = 'npm ci';
+"#,    r#"
+-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so that a write
+-- which forgets the organization cannot land in the first one.
+ALTER TABLE e2e_runner ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE e2e_runner SET org_id = 1;
 "#,
 ];

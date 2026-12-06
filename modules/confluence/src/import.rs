@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::query_one;
+use hub_app::services::orgs::FIRST_ORG;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::fold;
 use hub_core::Id;
@@ -146,6 +147,9 @@ fn store_pages(
         let space = store::upsert_space(
             tx,
             &ImportedSpace {
+                // Confluence is set up for the instance, which is the first organization's until
+                // settings move into organizations (TEAM-55).
+                org_id: FIRST_ORG,
                 key: target_key,
                 name: space_name.as_deref().unwrap_or(&config.space_key),
                 description: &format!("Imported from the Confluence space {}.", config.space_key),

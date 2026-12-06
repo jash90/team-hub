@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::{query_all, query_one};
 use hub_app::secrets::get_secret;
-use hub_app::{ApiError, ApiResult, App};
+use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use ring::rand::SystemRandom;
 use ring::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
@@ -247,14 +247,16 @@ pub fn user_installation_ids(app: &App, user_token: &str) -> ApiResult<Vec<i64>>
 }
 
 /// Records an installation; `claimed_by` is set only once its owner has been checked, and a
-/// later report of the same installation never unsets it. An uninstalled one stays uninstalled:
+/// later report of the same installation never unsets it. The installation belongs to the
+/// organization of whoever claimed it, and to none before. An uninstalled one stays uninstalled:
 /// GitHub gives a new installation a new number, and deliveries can arrive out of order.
-pub fn upsert_installation(connection: &Connection, info: &InstallationInfo, claimed_by: Option<Id>, now: &str) -> ApiResult<()> {
+pub fn upsert_installation(connection: &Connection, info: &InstallationInfo, claimed_by: Option<&AuthUser>, now: &str) -> ApiResult<()> {
     let suspended = info.suspended.then_some(now);
+    let (claimed_by, org_id) = claimed_by.map(|user| (user.id, user.org)).unzip();
 
     connection.execute(
-        "INSERT INTO gh_installation (id, account_login, account_type, repository_selection, claimed_by, claimed_at, suspended_at, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, CASE WHEN ?5 IS NULL THEN NULL ELSE ?7 END, ?6, ?7, ?7)
+        "INSERT INTO gh_installation (id, account_login, account_type, repository_selection, claimed_by, claimed_at, suspended_at, created_at, updated_at, org_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, CASE WHEN ?5 IS NULL THEN NULL ELSE ?7 END, ?6, ?7, ?7, ?8)
          ON CONFLICT (id) DO UPDATE SET
              account_login = excluded.account_login,
              account_type = excluded.account_type,
@@ -262,8 +264,9 @@ pub fn upsert_installation(connection: &Connection, info: &InstallationInfo, cla
              suspended_at = CASE WHEN excluded.suspended_at IS NULL THEN NULL ELSE coalesce(gh_installation.suspended_at, excluded.suspended_at) END,
              claimed_by = coalesce(excluded.claimed_by, gh_installation.claimed_by),
              claimed_at = CASE WHEN excluded.claimed_by IS NULL THEN gh_installation.claimed_at ELSE excluded.claimed_at END,
+             org_id = coalesce(excluded.org_id, gh_installation.org_id),
              updated_at = excluded.updated_at",
-        (info.id, &info.account_login, &info.account_type, &info.repository_selection, claimed_by, suspended, now),
+        (info.id, &info.account_login, &info.account_type, &info.repository_selection, claimed_by, suspended, now, org_id),
     )?;
 
     Ok(())

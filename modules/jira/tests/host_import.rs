@@ -21,8 +21,8 @@ fn setup() -> (App, AuthUser, Project) {
     let app = App::new(Config::for_tests(directory), Vec::new()).expect("the test application starts");
     let new =
         NewUser { name: "Ada Admin".to_string(), email: "ada@example.com".to_string(), password: None, role: Some(Role::Admin), github_login: None };
-    let user = app.db.write(|tx| create_user(tx, &new)).unwrap();
-    let admin = AuthUser { id: user.id, name: user.name, email: user.email, role: Role::Admin, via_token: true, through: Vec::new() };
+    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).unwrap();
+    let admin = AuthUser { id: user.id, name: user.name, email: user.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() };
     let project = NewProject {
         key: "WEB".to_string(),
         name: "Web".to_string(),

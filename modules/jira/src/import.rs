@@ -1320,8 +1320,8 @@ impl Importer {
 
         if let Some(id) = found {
             tx.execute(
-                "INSERT INTO jira_user (account, user_id, name) VALUES (?1, ?2, ?3) ON CONFLICT (account) DO UPDATE SET user_id = ?2, name = ?3",
-                (&person.account, id, &person.name),
+                "INSERT INTO jira_user (account, user_id, name, org_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (account) DO UPDATE SET user_id = ?2, name = ?3",
+                (&person.account, id, &person.name, self.admin.org),
             )?;
         }
 
@@ -1341,8 +1341,8 @@ impl Importer {
         let placeholder =
             format!("jira-{}@imported.invalid", if slug.is_empty() { hex::encode(&Sha256::digest(person.account.as_bytes())[..8]) } else { slug });
         let user = match person.email.as_deref() {
-            Some(email) => create_user(tx, &new(email.to_string())).or_else(|_| create_user(tx, &new(placeholder)))?,
-            None => create_user(tx, &new(placeholder))?,
+            Some(email) => create_user(tx, self.admin.org, &new(email.to_string())).or_else(|_| create_user(tx, self.admin.org, &new(placeholder)))?,
+            None => create_user(tx, self.admin.org, &new(placeholder))?,
         };
 
         update_user(tx, &self.admin, user.id, &UserPatch { active: Some(false), ..Default::default() })?;

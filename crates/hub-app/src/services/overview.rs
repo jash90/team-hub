@@ -280,8 +280,8 @@ pub fn save_filter(connection: &Connection, user: &AuthUser, id: Option<Id>, inp
                 .ok_or_else(|| ApiError::bad_request("The filter needs a name"))?;
 
             connection.execute(
-                "INSERT INTO filter (owner_id, name, query, shared, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                (user.id, name, input.query.as_deref().unwrap_or("").trim(), input.shared.unwrap_or(false), now_iso()),
+                "INSERT INTO filter (owner_id, name, query, shared, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                (user.id, name, input.query.as_deref().unwrap_or("").trim(), input.shared.unwrap_or(false), now_iso(), user.org),
             )?;
 
             connection.last_insert_rowid()

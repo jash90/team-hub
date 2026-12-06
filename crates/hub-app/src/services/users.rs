@@ -9,6 +9,7 @@ use crate::client::ClientIp;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::invitations;
+use crate::services::orgs::{self, OrgRole};
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 const COLORS: [&str; 10] = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed", "#0891b2", "#dc2626", "#4d7c0f", "#c026d3", "#475569"];
@@ -80,7 +81,8 @@ pub struct NewUser {
     pub github_login: Option<String>,
 }
 
-pub fn create_user(connection: &Connection, new: &NewUser) -> ApiResult<User> {
+/// Creates an account and makes it a member of `org_id`.
+pub fn create_user(connection: &Connection, org_id: Id, new: &NewUser) -> ApiResult<User> {
     let name = clean_name(&new.name)?;
     let email = clean_email(&new.email)?;
     let hash = new.password.as_deref().map(auth::hash_password).transpose()?;
@@ -94,12 +96,16 @@ pub fn create_user(connection: &Connection, new: &NewUser) -> ApiResult<User> {
     let color = COLORS[count as usize % COLORS.len()];
     let github_login = new.github_login.as_deref().map(str::trim).filter(|login| !login.is_empty());
 
+    let role = new.role.unwrap_or(Role::Member);
+
     connection.execute(
         "INSERT INTO user (email, name, password_hash, role, color, github_login, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (&email, &name, hash, new.role.unwrap_or(Role::Member).as_str(), color, github_login, now_iso()),
+        (&email, &name, hash, role.as_str(), color, github_login, now_iso()),
     )?;
+    let id = connection.last_insert_rowid();
+    orgs::add_member(connection, org_id, id, OrgRole::for_role(role))?;
 
-    get_user(connection, connection.last_insert_rowid())
+    get_user(connection, id)
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -249,8 +255,9 @@ pub fn list_tokens(connection: &Connection, user_id: Id) -> ApiResult<Vec<ApiTok
     })
 }
 
-/// Creates an API token and returns it in the clear, once; only its hash is stored.
-pub fn create_token(connection: &Connection, user_id: Id, name: &str) -> ApiResult<String> {
+/// Creates an API token for `user_id` in `org_id` and returns it in the clear, once; only its
+/// hash is stored.
+pub fn create_token(connection: &Connection, user_id: Id, org_id: Id, name: &str) -> ApiResult<String> {
     let name = name.trim();
 
     if name.is_empty() {
@@ -261,8 +268,8 @@ pub fn create_token(connection: &Connection, user_id: Id, name: &str) -> ApiResu
     let hint = format!("…{}", &token[token.len() - 4..]);
 
     connection.execute(
-        "INSERT INTO api_token (user_id, name, token_hash, hint, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (user_id, name, auth::digest(&token), hint, now_iso()),
+        "INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        (user_id, name, auth::digest(&token), hint, now_iso(), org_id),
     )?;
 
     Ok(token)
