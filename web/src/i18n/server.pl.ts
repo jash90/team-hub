@@ -820,6 +820,7 @@ export const patterns: Record<string, string> = {
   '{owner}/{name} is already connected to project {project}': 'Repozytorium {owner}/{name} jest już podłączone do projektu {project}',
   '{owner}/{name} is already connected to another project': 'Repozytorium {owner}/{name} jest już podłączone do innego projektu',
   'A branch name pattern has to contain {key}: code is linked to issues by the key in its branch': 'Wzorzec nazwy gałęzi musi zawierać {key}: kod łączy się z zadaniem po kluczu w nazwie gałęzi',
+  'A branch name pattern has to keep {key} apart from letters and digits, for example with - or /, so the key can be read back': 'We wzorcu nazwy gałęzi {key} musi być oddzielony od liter i cyfr, na przykład znakiem - albo /, żeby dało się odczytać klucz',
   'A branch name pattern may use {type}, {key}, {summary}, letters, digits and - _ . /, and must not start or end with / or .': 'Wzorzec nazwy gałęzi może zawierać {type}, {key}, {summary}, litery, cyfry oraz - _ . /, i nie może zaczynać się ani kończyć znakiem / albo .',
   "GitHub cannot reach {url}: set TEAM_HUB_BASE_URL to this instance's public https address first":
     'GitHub nie dotrze do adresu {url}: najpierw ustaw TEAM_HUB_BASE_URL na publiczny adres https tej instancji',

@@ -88,7 +88,7 @@ pub fn suggest_branch_name(key: &str, summary: &str, type_name: &str) -> String 
 }
 
 /// The branch name a project's pattern gives an issue. An empty pattern is the default one. A
-/// summary with nothing left to put in the name takes the character before it along, so
+/// summary with nothing left to put in the name takes a separator next to it along, so
 /// `feature/WEB-1-` comes out as `feature/WEB-1`.
 pub fn branch_name(pattern: &str, key: &str, summary: &str, type_name: &str) -> String {
     let pattern = match pattern.trim() {
@@ -103,8 +103,9 @@ pub fn branch_name(pattern: &str, key: &str, summary: &str, type_name: &str) -> 
     let slug = slugify(summary, 40);
     let mut name = pattern.replace("{type}", kind).replace("{key}", key);
 
+    // Nothing to put in: the summary goes with a separator next to it, before it or else after.
     if slug.is_empty() {
-        for separator in ["-{summary}", "_{summary}", "/{summary}", ".{summary}"] {
+        for separator in ["-{summary}", "_{summary}", "/{summary}", ".{summary}", "{summary}-", "{summary}_", "{summary}/", "{summary}."] {
             name = name.replace(separator, "");
         }
     }
@@ -124,6 +125,20 @@ pub fn branch_pattern_problem(pattern: &str) -> Option<&'static str> {
 
     if !pattern.contains("{key}") {
         return Some("A branch name pattern has to contain {key}: code is linked to issues by the key in its branch");
+    }
+
+    // The key must be read back from the name alone: not glued to a letter or digit, whatever
+    // the summary starts or ends with.
+    let project: HashSet<String> = ["WEB".to_string()].into();
+
+    for summary in ["Login form", "500 error", "???"] {
+        let sample = branch_name(pattern, "WEB-12", summary, "Story");
+
+        if extract_issue_keys(&sample, &project, KeyCase::Any) != ["WEB-12"] {
+            return Some(
+                "A branch name pattern has to keep {key} apart from letters and digits, for example with - or /, so the key can be read back",
+            );
+        }
     }
 
     let sample = branch_name(pattern, "WEB-12", "Login form", "Story");
@@ -181,6 +196,8 @@ mod tests {
         assert_eq!(branch_name("{key}/{summary}", "WEB-12", "Login form", "Bug"), "WEB-12/login-form");
         assert_eq!(branch_name("work/{type}_{key}_{summary}", "WEB-1", "???", "Task"), "work/feature_WEB-1");
         assert_eq!(branch_name("{key}", "WEB-1", "Anything", "Task"), "WEB-1");
+        assert_eq!(branch_name("{summary}-{key}", "WEB-1", "???", "Task"), "WEB-1", "an empty summary first takes the separator after it");
+        assert_eq!(branch_name("{summary}/{key}", "WEB-1", "Login", "Task"), "login/WEB-1");
     }
 
     #[test]
@@ -193,5 +210,8 @@ mod tests {
         assert!(branch_pattern_problem("{key}/{who}").is_some(), "an unknown placeholder");
         assert!(branch_pattern_problem("/{key}").is_some());
         assert!(branch_pattern_problem("{key}..x").is_some());
+        assert!(branch_pattern_problem("feat{key}").is_some(), "featWEB-12 does not link");
+        assert!(branch_pattern_problem("{key}{summary}").is_some(), "WEB-12500-error links to the wrong issue");
+        assert_eq!(branch_pattern_problem("{summary}-{key}"), None);
     }
 }
