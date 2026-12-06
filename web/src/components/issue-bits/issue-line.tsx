@@ -5,6 +5,7 @@ import type { Project } from '../../bindings/Project.ts';
 import { useSession } from '../../session.tsx';
 import { Avatar } from '../ui/avatar.tsx';
 import { DueDate } from './due-date.tsx';
+import { EpicChip } from './epic-chip.tsx';
 import { IssueKey } from './issue-key.tsx';
 import { ModuleBadges } from './module-badges.tsx';
 import { PriorityIcon } from './priority.tsx';
@@ -34,7 +35,7 @@ export function IssueLine({ issue, project, trailing, compact }: LineProps) {
         {issue.summary}
       </span>
       <span className="issue-line-meta">
-        {!compact && issue.parentKey && type?.level === 'standard' && <span className="epic-chip" title={issue.parentSummary ?? ''}>{issue.parentSummary}</span>}
+        {!compact && issue.parentKey && type?.level === 'standard' && <EpicChip epicKey={issue.parentKey} summary={issue.parentSummary} />}
         {!compact &&
           issue.labels.slice(0, 3).map((label) => (
             <span key={label} className="label">

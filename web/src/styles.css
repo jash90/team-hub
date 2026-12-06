@@ -622,6 +622,22 @@ a.issue-key:hover {
   vertical-align: middle;
 }
 
+.epic-chip-link {
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.epic-chip-link:hover {
+  text-decoration: underline;
+}
+
+.epic-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .points {
   display: inline-flex;
   align-items: center;
