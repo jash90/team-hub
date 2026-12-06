@@ -128,6 +128,9 @@ function PullRow({ pr, showIssues }: { pr: GithubPr; showIssues?: boolean }) {
         {pr.repo}#{pr.number}
         {pr.author && ` · ${pr.author}`}
       </span>
+      <span className="muted mono pr-branches" title={t('{head} into {base}', { head: pr.headRef, base: pr.baseRef })}>
+        {pr.headRef} → {pr.baseRef}
+      </span>
       <span className="pr-tags">
         {showIssues && pr.issueKeys.length === 0 && <Tag tone="amber">{t('no issue')}</Tag>}
         {showIssues && pr.issueKeys.map((key) => <IssueKey key={key} issue={{ key }} />)}
@@ -280,8 +283,11 @@ function CodeView() {
 
   const data = code.data;
   const open = data.pulls.filter((pr) => pr.state === 'open');
+  const merged = data.pulls.filter((pr) => pr.state === 'merged');
+  const closed = data.pulls.filter((pr) => pr.state === 'closed');
   const unlinked = data.pulls.filter((pr) => pr.issueKeys.length === 0 && pr.state === 'open');
-  const shown = tab === 'open' ? open : tab === 'unlinked' ? unlinked : data.pulls;
+  const byTab: Record<string, GithubPr[]> = { open, merged, closed, unlinked, all: data.pulls };
+  const shown = byTab[tab] ?? open;
 
   async function sync(repoId: number): Promise<void> {
     setSyncing(repoId);
@@ -361,7 +367,9 @@ function CodeView() {
             </header>
             <Tabs
               tabs={[
-                { id: 'open', label: t('Open'), count: open.length },
+                { id: 'open', label: t('Still open'), count: open.length },
+                { id: 'merged', label: t('Merged'), count: merged.length },
+                { id: 'closed', label: t('Closed'), count: closed.length },
                 { id: 'unlinked', label: t('Without an issue'), count: unlinked.length },
                 { id: 'all', label: t('Last 30 days'), count: data.pulls.length },
               ]}

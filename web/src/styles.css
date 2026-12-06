@@ -2792,6 +2792,14 @@ td > .picker-field {
   font-size: 12.5px;
 }
 
+.pr-branches {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .pr-tags {
   display: inline-flex;
   align-items: center;
