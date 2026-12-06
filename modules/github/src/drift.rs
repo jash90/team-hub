@@ -21,19 +21,20 @@ pub fn recompute_drift(connection: &Connection, issue_ids: &[Id]) -> ApiResult<(
     let issues = query_all(
         connection,
         &format!(
-            "SELECT i.id, s.category, i.status_since FROM issue i JOIN status s ON s.id = i.status_id
+            "SELECT i.id, s.category, i.status_since, s.review_after_merge FROM issue i JOIN status s ON s.id = i.status_id
              WHERE i.id IN ({ids}) AND i.project_id IN (SELECT project_id FROM gh_repo)
                AND i.type_id IN (SELECT id FROM issue_type WHERE level = 'standard')"
         ),
         [],
-        |row| Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+        |row| Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, bool>(3)?)),
     )?;
     let summaries = dev_summaries(connection, issue_ids)?;
     let nothing = DevSummary::default();
     let inputs: Vec<DriftInput> = issues
         .iter()
-        .map(|(id, category, since)| DriftInput {
+        .map(|(id, category, since, review_after_merge)| DriftInput {
             category: StatusCategory::parse(category).unwrap_or(StatusCategory::Todo),
+            review_after_merge: *review_after_merge,
             in_status_since: since,
             dev: summaries.get(id).unwrap_or(&nothing),
         })
@@ -42,7 +43,7 @@ pub fn recompute_drift(connection: &Connection, issue_ids: &[Id]) -> ApiResult<(
 
     connection.execute(&format!("DELETE FROM gh_drift WHERE issue_id IN ({ids})"), [])?;
 
-    for ((issue_id, _, _), kinds) in issues.iter().zip(drift) {
+    for ((issue_id, ..), kinds) in issues.iter().zip(drift) {
         for kind in kinds {
             connection.execute("INSERT OR IGNORE INTO gh_drift (issue_id, kind) VALUES (?1, ?2)", (issue_id, kind.as_str()))?;
         }

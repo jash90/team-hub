@@ -377,4 +377,15 @@ ALTER TABLE invitation ADD COLUMN kind TEXT NOT NULL DEFAULT 'invite';
 -- Where a desktop app asked from, so one address cannot fill every place in the queue.
 ALTER TABLE desktop_pairing ADD COLUMN client_ip TEXT;
 "#,
+    r#"
+-- A status where merged work waits for review or QA: drift does not call an issue in it
+-- "merged, not done" (TEAM-23). Existing statuses are guessed from their names, roughly as
+-- `workflow::looks_like_review` guesses a new one.
+ALTER TABLE status ADD COLUMN review_after_merge INTEGER NOT NULL DEFAULT 0;
+UPDATE status SET review_after_merge = 1
+WHERE category = 'in_progress'
+  AND (name LIKE '%review%' OR name LIKE '%sprawdz%' OR name LIKE '%weryfik%' OR name LIKE '%test%'
+       OR name LIKE '%akcept%' OR name LIKE '%odbi%r%' OR name LIKE '%verif%' OR name LIKE '%approv%'
+       OR name = 'QA' OR name LIKE 'QA %' OR name LIKE '% QA' OR name LIKE '% QA %' OR name LIKE '%UAT%');
+"#,
 ];

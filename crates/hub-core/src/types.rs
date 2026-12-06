@@ -85,6 +85,10 @@ pub struct Status {
     pub position: i64,
     pub on_board: bool,
     pub wip_limit: Option<i64>,
+    /// Merged work waits here for review or QA: an issue in it whose pull requests are all
+    /// merged is where it should be, not forgotten (TEAM-23).
+    #[serde(default)]
+    pub review_after_merge: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -1,5 +1,5 @@
 use hub_core::keys::is_project_key;
-use hub_core::workflow::{DEFAULT_TYPES, KANBAN_STATUSES, SCRUM_STATUSES};
+use hub_core::workflow::{looks_like_review, DEFAULT_TYPES, KANBAN_STATUSES, SCRUM_STATUSES};
 use hub_core::{
     BoardMode, Component, Id, IssueType, Project, ProjectMember, ProjectRole, ProjectSummary, Status, StatusCategory, Transition, TypeLevel,
 };
@@ -61,7 +61,7 @@ pub fn list_projects(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<
 pub fn load_statuses(connection: &Connection, project_id: Id) -> ApiResult<Vec<Status>> {
     query_all(
         connection,
-        "SELECT id, project_id, name, category, position, on_board, wip_limit FROM status WHERE project_id = ?1 ORDER BY position, id",
+        "SELECT id, project_id, name, category, position, on_board, wip_limit, review_after_merge FROM status WHERE project_id = ?1 ORDER BY position, id",
         [project_id],
         |row| {
             let category: String = row.get(3)?;
@@ -74,6 +74,7 @@ pub fn load_statuses(connection: &Connection, project_id: Id) -> ApiResult<Vec<S
                 position: row.get(4)?,
                 on_board: row.get(5)?,
                 wip_limit: row.get(6)?,
+                review_after_merge: row.get(7)?,
             })
         },
     )
@@ -209,8 +210,8 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
 
     for (position, template) in statuses.iter().enumerate() {
         tx.execute(
-            "INSERT INTO status (project_id, name, category, position, on_board) VALUES (?1, ?2, ?3, ?4, ?5)",
-            (project_id, template.name, template.category.as_str(), position as i64, template.on_board),
+            "INSERT INTO status (project_id, name, category, position, on_board, review_after_merge) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (project_id, template.name, template.category.as_str(), position as i64, template.on_board, looks_like_review(template.name)),
         )?;
     }
 
@@ -358,6 +359,8 @@ pub struct StatusInput {
     pub on_board: Option<bool>,
     #[serde(deserialize_with = "hub_core::double_option")]
     pub wip_limit: Option<Option<i64>>,
+    /// Merged work waits in it for review or QA; guessed from the name when left out.
+    pub review_after_merge: Option<bool>,
     /// Where to put it among the project's statuses, counted from zero.
     pub position: Option<i64>,
 }
@@ -384,14 +387,15 @@ pub fn add_status(tx: &Tx, access: &ProjectAccess, input: &StatusInput) -> ApiRe
     let name = clean_label(input.name.as_deref().unwrap_or(""), "A status")?;
 
     tx.execute(
-        "INSERT INTO status (project_id, name, category, position, on_board, wip_limit) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO status (project_id, name, category, position, on_board, wip_limit, review_after_merge) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         (
             access.id,
-            name,
+            &name,
             input.category.unwrap_or(StatusCategory::InProgress).as_str(),
             next_position(tx, "status", access.id)?,
             input.on_board.unwrap_or(true),
             input.wip_limit.flatten(),
+            input.review_after_merge.unwrap_or_else(|| looks_like_review(&name)),
         ),
     )?;
     let id = tx.last_insert_rowid();
@@ -430,6 +434,10 @@ pub fn update_status(tx: &Tx, access: &ProjectAccess, id: Id, input: &StatusInpu
 
     if let Some(limit) = input.wip_limit {
         tx.execute("UPDATE status SET wip_limit = ?1 WHERE id = ?2", (limit.filter(|limit| *limit > 0), id))?;
+    }
+
+    if let Some(review) = input.review_after_merge {
+        tx.execute("UPDATE status SET review_after_merge = ?1 WHERE id = ?2", (review, id))?;
     }
 
     if let Some(position) = input.position {

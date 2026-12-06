@@ -344,6 +344,9 @@ export const pl: Record<string, string> = {
   Category: 'Kategoria',
   'On the board': 'Na tablicy',
   'WIP limit': 'Limit WIP',
+  'Review after merge': 'Przegląd po merge',
+  'Merged work waits here for review or QA, so the Code view does not call its issues merged but not done.':
+    'Tu zmergowana praca czeka na przegląd albo testy, więc widok Kod nie zgłasza jej zadań jako zmergowanych, a nieukończonych.',
   'Move up': 'W górę',
   'Move down': 'W dół',
   'New status': 'Nowy status',

@@ -466,6 +466,7 @@ async fn c12_local_planning_is_reset() {
                 category: None,
                 on_board: None,
                 wip_limit: None,
+                review_after_merge: None,
                 position: None,
             },
         )
