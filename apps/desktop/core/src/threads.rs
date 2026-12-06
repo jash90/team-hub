@@ -212,7 +212,7 @@ impl Inner {
                             thread.issue_key.to_lowercase(),
                             thread.id
                         ));
-                        let made = git::create_worktree(&repo, &folder, &branch)?;
+                        let made = git::create_worktree_from(&repo, &folder, &branch, private.wanted_base.as_deref())?;
                         let place = made.path.to_string_lossy().into_owned();
                         let how = if made.continued { "continuing branch" } else { "new branch" };
 

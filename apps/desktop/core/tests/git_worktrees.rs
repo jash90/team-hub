@@ -47,6 +47,22 @@ fn a_thread_gets_a_new_branch_named_for_its_issue_and_the_dirty_main_clone_is_un
 }
 
 #[test]
+fn a_new_branch_starts_from_the_named_base_only_when_the_clone_has_fetched_it() {
+    let repo = repo("worktree-base");
+
+    run(&repo.clone, &["push", "origin", "HEAD:refs/heads/develop"]);
+    run(&repo.clone, &["fetch", "origin"]);
+
+    let named = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/a"), "feature/WEB-1", Some("develop")).unwrap();
+    let unknown = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/b"), "feature/WEB-2", Some("release")).unwrap();
+    let unusable = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/c"), "feature/WEB-3", Some("--all")).unwrap();
+
+    assert_eq!(named.base, "origin/develop");
+    assert_eq!(unknown.base, "origin/main");
+    assert_eq!(unusable.base, "origin/main");
+}
+
+#[test]
 fn an_existing_branch_is_continued_whether_it_is_local_or_only_on_the_server() {
     let repo = repo("worktree-existing");
 
