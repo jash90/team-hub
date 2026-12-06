@@ -141,7 +141,7 @@ pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
         notify_and_mail(tx, assignee_id, "assigned", id, &format!("{key} was assigned to you: {summary}"), News::default())?;
     }
 
-    notify_mentions(tx, id, &description, &format!("You were mentioned in {key}: {summary}"), News { topic: "description", excerpt: "" })?;
+    notify_mentions(tx, id, &description, "", &format!("You were mentioned in {key}: {summary}"), News { topic: "description", excerpt: "" })?;
     tx.emit("issue.created", Some(project_id), Some(id), json!({ "key": key, "summary": summary }))?;
 
     Ok(id)

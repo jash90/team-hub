@@ -42,7 +42,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
         if *description != current.description {
             tx.execute("UPDATE issue SET description = ?1 WHERE id = ?2", (description, id))?;
             record_change(tx, id, &FieldChange::text("description", Some(truncate(&current.description, 200)), Some(truncate(description, 200))))?;
-            notify_mentions(tx, id, description, &format!("You were mentioned in {}: {}", current.key, current.summary), News { topic: "description", excerpt: "" })?;
+            notify_mentions(tx, id, description, &current.description, &format!("You were mentioned in {}: {}", current.key, current.summary), News { topic: "description", excerpt: "" })?;
             changed.push("description");
         }
     }

@@ -113,6 +113,18 @@ async fn an_assignment_is_mailed_once_in_the_persons_language_with_a_way_out() {
     assert_eq!(mention["to"], json!(["jan@example.com"]));
     assert!(text.starts_with("You were mentioned in a comment on WEB-2."), "{text}");
     assert!(text.contains("“Could @jan.kowal look at the totals?”") && text.contains("From: Bartek Admin"), "{text}");
+
+    // Editing a description tells only whoever the edit newly mentions.
+    world.admin.patch("/api/issues/WEB-3", json!({ "description": "Totals for @jan.kowal" })).await;
+    world.admin.patch("/api/issues/WEB-3", json!({ "description": "Totals for @jan.kowal, checked." })).await;
+    world.admin.patch("/api/issues/WEB-3", json!({ "description": "Totals for @jan.kowal and @ola.nowak" })).await;
+    world.round();
+
+    let told: Vec<(Value, String)> =
+        world.sent()[2..].iter().map(|mail| (mail["to"].clone(), mail["subject"].as_str().unwrap().to_string())).collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!((&told[0].0, &told[1].0), (&json!(["jan@example.com"]), &json!(["ola@example.com"])));
+    assert_eq!(world.count("SELECT count(*) FROM notification WHERE kind = 'mention' AND text LIKE 'You were mentioned in WEB-3%'"), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

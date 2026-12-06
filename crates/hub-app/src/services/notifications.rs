@@ -53,12 +53,21 @@ pub fn notify_watchers(tx: &Tx, kind: &str, issue_id: Id, text: &str, except: &[
 }
 
 /// Notifies the people `@mentioned` in `text`, mails them `news`, and returns who they are.
-pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, notice: &str, news: News) -> ApiResult<Vec<Id>> {
+/// Those `before` already mentioned (the text as it was before an edit) were told then.
+pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, before: &str, notice: &str, news: News) -> ApiResult<Vec<Id>> {
+    let mut told = Vec::new();
+
+    for handle in mentioned_handles(before) {
+        if let Some(user_id) = resolve_user(tx, &handle)? {
+            told.push(user_id);
+        }
+    }
+
     let mut mentioned = Vec::new();
 
     for handle in mentioned_handles(text) {
         if let Some(user_id) = resolve_user(tx, &handle)? {
-            if !mentioned.contains(&user_id) {
+            if !mentioned.contains(&user_id) && !told.contains(&user_id) {
                 notify_and_mail(tx, user_id, "mention", issue_id, notice, news)?;
                 mentioned.push(user_id);
             }
