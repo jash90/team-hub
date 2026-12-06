@@ -347,6 +347,11 @@ textarea.input {
   gap: 14px;
 }
 
+.settings-subhead {
+  margin: 20px 0 8px;
+  font-size: 14px;
+}
+
 .notification-row {
   align-items: center;
   justify-content: space-between;

@@ -421,4 +421,14 @@ CREATE TABLE mail_outbox (
 );
 CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
 "#,
+    r#"
+-- Addresses no notification mail goes to (TEAM-70): Resend said a mail to them bounced for
+-- good, or that its reader called it spam. An administrator can lift one.
+CREATE TABLE mail_suppression (
+    email TEXT PRIMARY KEY COLLATE NOCASE,
+    reason TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    at TEXT NOT NULL
+);
+"#,
 ];

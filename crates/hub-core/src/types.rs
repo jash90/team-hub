@@ -517,6 +517,29 @@ pub struct MailSettings {
     pub from: String,
     /// What the links in messages start with.
     pub base_url: String,
+    /// The end of the signing secret of Resend's webhook, when one is stored.
+    #[serde(default)]
+    pub webhook_hint: Option<String>,
+    /// Where Resend sends its events (bounces, spam reports), for its webhook settings.
+    #[serde(default)]
+    pub webhook_url: String,
+    /// Addresses that get no notification mail, newest first.
+    #[serde(default)]
+    pub suppressed: Vec<MailSuppression>,
+}
+
+/// An address that gets no notification mail: a mail to it bounced for good, or was reported
+/// as spam.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MailSuppression {
+    pub email: String,
+    /// `bounced` or `complained`.
+    pub reason: String,
+    /// What the receiving server said, when it said something.
+    pub detail: String,
+    pub at: String,
 }
 
 /// An invitation that has been sent and not answered.
