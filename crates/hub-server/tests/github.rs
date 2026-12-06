@@ -621,11 +621,11 @@ async fn fake_github_for_actions() -> (String, Arc<Mutex<Vec<String>>>) {
         let log = log.clone();
         async move {
             log.lock().unwrap().push(format!("DELETE ref {branch}"));
-            // Pull request 10's repository deletes head branches on merge by itself.
-            if branch == "feature/10" {
-                StatusCode::UNPROCESSABLE_ENTITY
-            } else {
-                StatusCode::NO_CONTENT
+            // Pull request 10's repository deletes head branches on merge by itself; 12's branch is protected.
+            match branch.as_str() {
+                "feature/10" => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": "Reference does not exist" }))),
+                "feature/12" => (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": "Cannot delete protected branch" }))),
+                _ => (StatusCode::NO_CONTENT, Json(Value::Null)),
             }
         }
     };
@@ -652,7 +652,7 @@ async fn a_pull_request_is_merged_closed_and_reopened_from_the_app() {
     let other = hub.issue("Other").await;
     let (api, calls) = fake_github_for_actions().await;
     hub.client.put("/api/m/github/settings", json!({ "apiUrl": api, "token": "ghp_test_token" })).await;
-    for number in 5..=11 {
+    for number in 5..=12 {
         let owner = if number == 5 { &key } else { &other };
         hub.deliver("pull_request", pull(number, &format!("{owner} change {number}"), &format!("feature/{number}"), "opened", json!({}))).await;
     }
@@ -703,6 +703,11 @@ async fn a_pull_request_is_merged_closed_and_reopened_from_the_app() {
     let gone = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(10)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-10" })).await;
     assert_eq!((gone["branchDeleted"].clone(), gone["branchError"].clone()), (json!(true), Value::Null));
 
+    // A protected branch GitHub refuses to delete is said to be kept.
+    let kept = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(12)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-12" })).await;
+    assert_eq!(kept["branchDeleted"], false);
+    assert!(kept["branchError"].as_str().unwrap().contains("Cannot delete protected branch"), "{kept}");
+
     // GitHub merged it, then did not answer: still merged, recorded from what is stored, branch kept.
     let quiet = hub.client.post(&format!("/api/m/github/pulls/{}/merge", id(11)), json!({ "method": "squash", "deleteBranch": true, "headSha": "sha-11" })).await;
     assert_eq!((quiet["sha"].clone(), quiet["branchDeleted"].clone()), (json!("m3rg3d"), json!(false)));
@@ -741,10 +746,18 @@ async fn a_merge_a_sync_stored_first_still_runs_the_rule() {
 
     // Its repetition does not.
     let project = hub.client.get("/api/projects/WEB").await;
-    let review = project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == "In Review").unwrap()["id"].clone();
-    hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": review })).await;
+    let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).unwrap()["id"].clone();
+    hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": status("In Review") })).await;
     hub.deliver("pull_request", pull(3, &format!("{key} synced"), "synced", "closed", merged)).await;
     assert_eq!(hub.status(&key).await, "In Review");
+
+    // Closed unmerged as only a sync learned it, then reopened: the opening rule runs again.
+    let other = hub.issue("Reopened").await;
+    hub.deliver("pull_request", pull(4, &format!("{other} reopened"), "reopened", "opened", json!({}))).await;
+    hub.client.patch(&format!("/api/issues/{other}"), json!({ "statusId": status("In Progress") })).await;
+    hub.deliver("pull_request", pull(4, &format!("{other} reopened"), "reopened", "edited", json!({ "state": "closed" }))).await;
+    hub.deliver("pull_request", pull(4, &format!("{other} reopened"), "reopened", "reopened", json!({}))).await;
+    assert_eq!(hub.status(&other).await, "In Review");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -354,14 +354,16 @@ impl GithubClient {
     }
 
     /// Deletes a branch. One already gone counts as deleted: a repository that deletes head
-    /// branches on merge has done it by the time team-hub asks.
+    /// branches on merge has done it by the time team-hub asks. A refusal (a protected branch,
+    /// also a 422) does not.
     pub fn delete_branch(&self, full_name: &str, branch: &str) -> ApiResult<()> {
         let (method, path) = ("DELETE", format!("/repos/{full_name}/git/refs/heads/{branch}"));
         let (status, answer) = self.send(method, &path, None)?;
         let message = answer["message"].as_str().unwrap_or("no details");
 
         match status {
-            200..=299 | 404 | 422 => Ok(()),
+            200..=299 | 404 => Ok(()),
+            422 if message.contains("Reference does not exist") => Ok(()),
             _ => Err(ApiError::upstream(format!("GitHub answered {status} to {method} {path}: {message}"))),
         }
     }

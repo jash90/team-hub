@@ -217,6 +217,10 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
         }
     }
 
+    // Closed without merging, however it is learned (a webhook or a sync): a reopening runs the
+    // opening rule again.
+    connection.execute("UPDATE gh_pr SET rules_ran = NULL WHERE id = ?1 AND state = 'closed'", [id])?;
+
     Ok(Some(UpsertedPr {
         id,
         issues,
@@ -482,7 +486,6 @@ pub fn ingest(tx: &Tx, event: &str, payload: &Value) -> ApiResult<Ingested> {
             match trigger {
                 Some(GithubTrigger::PrOpened) => tx.execute("UPDATE gh_pr SET rules_ran = 'opened' WHERE id = ?1", [stored.id])?,
                 Some(GithubTrigger::PrMerged) => tx.execute("UPDATE gh_pr SET rules_ran = 'merged' WHERE id = ?1", [stored.id])?,
-                _ if action == "closed" && !merged => tx.execute("UPDATE gh_pr SET rules_ran = NULL WHERE id = ?1", [stored.id])?,
                 _ => 0,
             };
 
