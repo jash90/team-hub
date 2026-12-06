@@ -37,6 +37,7 @@ pub fn routes() -> Router<App> {
         .route("/deliveries", get(deliveries))
         .route("/projects/{key}", get(project_code))
         .route("/projects/{key}/repos", post(add_repo))
+        .route("/projects/{key}/repo-suggestions", get(repo_suggestions))
         .route("/projects/{key}/rules", put(set_rules))
         .route("/repos/{id}", delete(remove_repo))
         .route("/repos/{id}/sync", post(sync_repo))
@@ -186,6 +187,32 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
 
 async fn project_code(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<GithubProjectCode> {
     app.run(move |app| app.read(|connection| load_project_code(app, connection, &user, &key))).await.map(Json)
+}
+
+/// Repositories to suggest where somebody in this project types `owner/name`: the project's
+/// own first, then every one the GitHub App reaches.
+async fn repo_suggestions(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<String>> {
+    app.run(move |app| {
+        app.read(|connection| {
+            let access = project_access(connection, &user, &key)?;
+            let mut names: Vec<String> = query_all(
+                connection,
+                "SELECT owner || '/' || name FROM gh_repo WHERE project_id = ?1 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE",
+                [access.id],
+                |row| row.get(0),
+            )?;
+
+            for name in crate::app::reachable_repos(connection)? {
+                if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                    names.push(name);
+                }
+            }
+
+            Ok(names)
+        })
+    })
+    .await
+    .map(Json)
 }
 
 /// Rules a project starts with when its first repository is connected: a branch starts the

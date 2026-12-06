@@ -412,6 +412,27 @@ async fn a_github_enterprise_address_brings_its_api_address_with_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_project_is_offered_the_repositories_the_app_reaches() {
+    let mut hub = Hub::new().await;
+    hub.admin.post("/api/projects", json!({ "key": "OPS", "name": "Ops" })).await;
+    hub.register().await;
+    hub.seen.lock().unwrap().user_installations = vec![5];
+    assert_eq!(hub.admin.get("/api/m/github/projects/OPS/repo-suggestions").await, json!([]));
+
+    hub.install(5).await;
+    assert_eq!(hub.admin.get("/api/m/github/projects/OPS/repo-suggestions").await, json!(["acme/web"]));
+    assert_eq!(
+        hub.admin.get("/api/m/github/projects/WEB/repo-suggestions").await,
+        json!(["acme/api", "acme/web"]),
+        "the project's own first, once each"
+    );
+    assert_eq!(hub.admin.refused(Method::GET, "/api/m/github/projects/NOPE/repo-suggestions", None).await, StatusCode::NOT_FOUND);
+
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    assert_eq!(hub.admin.get("/api/m/github/projects/OPS/repo-suggestions").await, json!([]), "an installation nobody claims is not offered");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_installation_is_claimed_only_by_someone_whose_github_account_reaches_it() {
     let mut hub = Hub::new().await;
     hub.register().await;
