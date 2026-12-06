@@ -256,6 +256,11 @@ async fn merged_work_waiting_in_a_review_status_is_not_drift() {
     hub.client.patch(&format!("/api/projects/WEB/statuses/{}", review["id"]), json!({ "reviewAfterMerge": false })).await;
     assert_eq!(hub.drift(&key).await, json!(["merged_not_done"]), "the status no longer waits for review");
 
+    hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": review["id"] })).await;
+    let done = status("Done");
+    hub.client.delete(&format!("/api/projects/WEB/statuses/{}?moveTo={}", review["id"], done["id"])).await;
+    assert_eq!(hub.drift(&key).await, json!([]), "deleting the status moved the issue to Done");
+
     hub.client.patch(&format!("/api/issues/{key}"), json!({ "statusId": in_progress["id"] })).await;
     assert_eq!(hub.drift(&key).await, json!(["merged_not_done"]));
 }

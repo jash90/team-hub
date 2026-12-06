@@ -98,7 +98,8 @@ impl Module for GithubModule {
     }
 
     /// An issue that changed status may have just come into, or out of, disagreement with its
-    /// code; so may every issue of a project whose statuses changed what they mean.
+    /// code; so may every issue of a project whose statuses changed what they mean
+    /// (`statusMeaning`: a category or "review after merge" changed, or a status went).
     fn on_event(&self, app: &App, event: &Event) {
         match (event.kind.as_str(), event.issue_id, event.project_id) {
             ("issue.transitioned", Some(issue_id), _) => {
@@ -106,7 +107,7 @@ impl Module for GithubModule {
                     tracing::warn!("drift for issue {issue_id}: {}", error.message);
                 }
             }
-            ("project.updated", _, Some(project_id)) => {
+            ("project.updated", _, Some(project_id)) if event.payload["statusMeaning"] == true => {
                 if let Err(error) = app.db.write(|tx| drift::recompute_project(tx, project_id)) {
                     tracing::warn!("drift for project {project_id}: {}", error.message);
                 }

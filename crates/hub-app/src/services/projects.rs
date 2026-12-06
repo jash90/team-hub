@@ -444,7 +444,10 @@ pub fn update_status(tx: &Tx, access: &ProjectAccess, id: Id, input: &StatusInpu
         reposition(tx, "status", access.id, id, position)?;
     }
 
-    tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))
+    // `statusMeaning`: what the status says about its issues changed, so modules that judge
+    // issues by it (the GitHub module's drift) look at the project again.
+    let meaning = input.category.is_some() || input.review_after_merge.is_some();
+    tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key, "statusMeaning": meaning }))
 }
 
 /// Deletes a status; its issues move to `move_to`.
@@ -486,7 +489,8 @@ pub fn delete_status(tx: &Tx, access: &ProjectAccess, id: Id, move_to: Option<Id
     }
 
     tx.execute("DELETE FROM status WHERE id = ?1", [id])?;
-    tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))
+    // Its issues moved to another status.
+    tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key, "statusMeaning": true }))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
