@@ -437,4 +437,14 @@ CREATE TABLE mail_suppression (
 -- (`batch_id` = its id), and they go and fail together from then on.
 ALTER TABLE mail_outbox ADD COLUMN batch_id INTEGER;
 "#,
+    r#"
+-- The daily summary (TEAM-70): when each person's last went out, and when one was last tried
+-- and failed, so that a failing one waits before it is tried again.
+CREATE TABLE mail_digest (
+    user_id INTEGER PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+    sent_at TEXT,
+    tried_at TEXT,
+    error TEXT
+);
+"#,
 ];

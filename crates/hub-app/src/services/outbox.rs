@@ -25,6 +25,12 @@ use crate::services::mail::{self, escape, Message, Refusal};
 pub const KINDS: [&str; 4] = ["assigned", "mention", "agent", "watching"];
 const GROUPED: &str = "watching";
 const GROUP_MINUTES: i64 = 5;
+/// The daily summary goes out at this time, in the time zone of the schedule's settings.
+pub const DIGEST_TIME: (u32, u32) = (8, 0);
+/// A summary that failed waits this long before it is tried again.
+const DIGEST_RETRY_MINUTES: i64 = 10;
+/// The unsubscribe link of a daily summary stops every kind that comes in it.
+const DIGEST: &str = "digest";
 /// After this many failed tries a mail is given up. Each try uses the row's own idempotency
 /// key, which Resend honours for a day: a try whose answer was lost is not sent again by the
 /// next one. Only a mail held back more than a day after such a try (a long pause of the whole
@@ -205,7 +211,7 @@ pub fn unsubscribe_url(app: &App, user_id: Id, kind: &str) -> String {
 
 /// Whether the link names a person and a kind it was made for.
 pub fn unsubscribe_signed(app: &App, user_id: Id, kind: &str, sig: &str) -> bool {
-    let (Ok(sig), true) = (hex::decode(sig), KINDS.contains(&kind)) else {
+    let (Ok(sig), true) = (hex::decode(sig), KINDS.contains(&kind) || kind == DIGEST) else {
         return false;
     };
     let mut mac = signer(app);
@@ -217,7 +223,11 @@ pub fn unsubscribe_signed(app: &App, user_id: Id, kind: &str, sig: &str) -> bool
 /// Stops mail of `kind` for `user_id`; its language, for the page that says so.
 pub fn unsubscribe(app: &App, user_id: Id, kind: &str) -> ApiResult<String> {
     app.db.write(|connection| {
-        set_delivery(connection, user_id, kind, Delivery::Off)?;
+        if kind == DIGEST {
+            connection.execute("UPDATE mail_preference SET delivery = 'off' WHERE user_id = ?1 AND delivery = 'digest'", [user_id])?;
+        } else {
+            set_delivery(connection, user_id, kind, Delivery::Off)?;
+        }
 
         Ok(query_one(connection, "SELECT language FROM user WHERE id = ?1", [user_id], |row| row.get(0))?.unwrap_or_default())
     })
@@ -293,6 +303,10 @@ impl Postman {
     /// next round. Resend asking to slow down, or sending not being set up, pauses the whole
     /// queue without counting a try against any mail.
     pub fn round(&self) -> ApiResult<Duration> {
+        if let Some(pause) = self.digests((self.clock)())? {
+            return Ok(pause);
+        }
+
         let now = iso((self.clock)());
         let due = self.app.read(|connection| {
             query_all(
@@ -402,6 +416,60 @@ impl Postman {
         })
     }
 
+    /// Sends the daily summaries that are due: once the day's summary time has passed, to each
+    /// person who chose one for some kind of news and has not had today's yet. A summary with
+    /// nothing in it is not sent. Resend asking to slow down pauses the queue, as for any mail.
+    fn digests(&self, now: DateTime<Utc>) -> ApiResult<Option<Duration>> {
+        let timezone = self.app.read(|connection| crate::services::schedule::settings(connection))?.timezone;
+        let at = chrono::NaiveTime::from_hms_opt(DIGEST_TIME.0, DIGEST_TIME.1, 0).expect("a time of day");
+        let Some(mark) = hub_core::schedule::last_local_time(&timezone, at, now) else {
+            return Ok(None);
+        };
+        let people: Vec<(Id, Option<String>)> = self.app.read(|connection| {
+            query_all(
+                connection,
+                "SELECT DISTINCT p.user_id, d.sent_at FROM mail_preference p LEFT JOIN mail_digest d ON d.user_id = p.user_id
+                 WHERE p.delivery = 'digest' AND (d.sent_at IS NULL OR d.sent_at < ?1) AND (d.tried_at IS NULL OR d.tried_at < ?2)
+                 ORDER BY p.user_id LIMIT ?3",
+                (iso(mark), iso(now - chrono::Duration::minutes(DIGEST_RETRY_MINUTES)), i64::from(self.app.config.mail_per_second)),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })?;
+
+        for (user_id, last) in people {
+            let since = last.unwrap_or_else(|| iso(mark - chrono::Duration::days(1)));
+            let digest = self.app.read(|connection| digest(&self.app, connection, user_id, &since, &iso(now)))?;
+            let record = |column: &str, error: Option<&str>| {
+                self.app.db.write(|connection| {
+                    connection.execute(
+                        &format!(
+                            "INSERT INTO mail_digest (user_id, {column}, error) VALUES (?1, ?2, ?3)
+                             ON CONFLICT (user_id) DO UPDATE SET {column} = excluded.{column}, error = excluded.error"
+                        ),
+                        (user_id, iso(now), error),
+                    )?;
+
+                    Ok(())
+                })
+            };
+            let Some(message) = digest else {
+                record("sent_at", None)?;
+                continue;
+            };
+
+            match mail::deliver(&self.app, &message, &format!("team-hub-digest-{user_id}-{}", iso(mark))) {
+                Ok(()) => record("sent_at", None)?,
+                Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(Some(NOT_SET_UP)),
+                Err(Refusal::Slow { wait, .. }) => return Ok(Some(wait)),
+                // Refused for good: today's is given up; tomorrow's is another mail.
+                Err(Refusal::Failed { said, again: false }) => record("sent_at", Some(&said))?,
+                Err(Refusal::Failed { said, again: true }) => record("tried_at", Some(&said))?,
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Sends from now on, on a thread of its own.
     pub fn start(self) {
         let spawned = std::thread::Builder::new().name("mail".to_string()).spawn(move || loop {
@@ -507,6 +575,112 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
     }))
 }
 
+/// What a person heard of since `since`, in the kinds they want in the daily summary, by issue:
+/// none when there is nothing (or nobody to send it to). What they read in the app already, and
+/// issues they may no longer read, are left out.
+fn digest(app: &App, connection: &Connection, user_id: Id, since: &str, now: &str) -> ApiResult<Option<Message>> {
+    if !receives(connection, user_id)? {
+        return Ok(None);
+    }
+
+    let (email, language): (String, String) =
+        query_one(connection, "SELECT email, language FROM user WHERE id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?.unwrap_or_default();
+
+    if mail::suppressed(connection, &email)? {
+        return Ok(None);
+    }
+
+    let wanted: Vec<String> = KINDS
+        .iter()
+        .filter(|kind| delivery(connection, user_id, kind).is_ok_and(|delivery| delivery == Delivery::Digest))
+        .map(|kind| kind.to_string())
+        .collect();
+    let news: Vec<(Id, String)> = query_all(
+        connection,
+        "SELECT issue_id, kind FROM notification
+         WHERE user_id = ?1 AND issue_id IS NOT NULL AND read_at IS NULL AND created_at > ?2 AND created_at <= ?3 ORDER BY id",
+        (user_id, since, now),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // Issue → counts by notification kind, in the order the issues first came up.
+    let mut issues: Vec<(Id, BTreeMap<String, usize>)> = Vec::new();
+
+    for (issue_id, kind) in news {
+        let mail_kind = match kind.as_str() {
+            "comment" | "status" => "watching",
+            other => other,
+        };
+
+        if !wanted.iter().any(|wanted| wanted == mail_kind) {
+            continue;
+        }
+
+        match issues.iter_mut().find(|(id, _)| *id == issue_id) {
+            Some((_, counts)) => *counts.entry(kind).or_default() += 1,
+            None => issues.push((issue_id, BTreeMap::from([(kind, 1)]))),
+        }
+    }
+
+    let words = Words::of(&language);
+    let base = app.config.base_url.trim_end_matches('/');
+    let mut entries = Vec::new();
+
+    for (issue_id, counts) in issues {
+        let issue = query_one(
+            connection,
+            "SELECT i.key, i.summary, i.project_id, s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.id = ?1",
+            [issue_id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Id>(2)?, row.get::<_, String>(3)?)),
+        )?;
+        let Some((key, summary, project_id, status)) = issue else { continue };
+
+        if access::user_sees_project(connection, user_id, project_id)? {
+            entries.push((key, summary, words.counts(&counts, &status)));
+        }
+    }
+
+    if entries.is_empty() {
+        return Ok(None);
+    }
+
+    let company = match mail::sender_name(connection)? {
+        Some(name) => name,
+        None => base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or(base).to_string(),
+    };
+    let unsubscribe = unsubscribe_url(app, user_id, DIGEST);
+    let headline = words.digest_headline();
+    let text_entries: Vec<String> = entries.iter().map(|(key, summary, counts)| format!("{key} {summary}\n{counts}\n{base}/issue/{key}")).collect();
+    let html_entries: String = entries
+        .iter()
+        .map(|(key, summary, counts)| {
+            format!(
+                "<p><a href=\"{base}/issue/{key}\" style=\"color:#4f46e5;text-decoration:none;font-weight:600\">{}</a> {}<br><span style=\"color:#667085\">{}</span></p>",
+                escape(key),
+                escape(summary),
+                escape(counts)
+            )
+        })
+        .collect();
+    let footer = words.digest_footer();
+
+    Ok(Some(Message {
+        to: email,
+        subject: format!("[{company}] {}", words.digest_subject(entries.len())),
+        text: format!("{headline}\n\n{}\n\n--\n{footer}\n{}: {unsubscribe}\n", text_entries.join("\n\n"), words.unsubscribe()),
+        html: format!(
+            "<div style=\"font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#1f2430;max-width:520px\"><p>{}</p>{html_entries}\
+             <p style=\"font-size:13px;color:#667085\">{} <a href=\"{unsubscribe}\" style=\"color:#667085\">{}</a></p></div>",
+            escape(&headline),
+            escape(&footer),
+            escape(words.unsubscribe()),
+        ),
+        headers: vec![
+            ("List-Unsubscribe".to_string(), format!("<{unsubscribe}>")),
+            ("List-Unsubscribe-Post".to_string(), "List-Unsubscribe=One-Click".to_string()),
+        ],
+    }))
+}
+
 /// The words of a mail, in Polish or in English.
 struct Words {
     polish: bool,
@@ -530,6 +704,52 @@ impl Words {
         };
 
         if self.polish { polish } else { english }.replace("{key}", key)
+    }
+
+    fn digest_subject(&self, issues: usize) -> String {
+        if self.polish {
+            format!("Podsumowanie dnia: zadania ({issues})")
+        } else {
+            format!("Daily summary: {issues} issue{}", if issues == 1 { "" } else { "s" })
+        }
+    }
+
+    fn digest_headline(&self) -> String {
+        if self.polish {
+            "Co się działo w Twoich zadaniach od poprzedniego podsumowania:".to_string()
+        } else {
+            "What happened in your issues since the last summary:".to_string()
+        }
+    }
+
+    fn digest_footer(&self) -> String {
+        if self.polish {
+            "Dostajesz to podsumowanie zgodnie z ustawieniami powiadomień.".to_string()
+        } else {
+            "You get this summary because of your notification settings.".to_string()
+        }
+    }
+
+    /// What happened to one issue, counted: `comment: 2` → "comments: 2", and so on.
+    fn counts(&self, counts: &BTreeMap<String, usize>, status: &str) -> String {
+        let parts: Vec<String> = ["assigned", "mention", "comment", "status", "agent"]
+            .iter()
+            .filter_map(|kind| counts.get(*kind).map(|count| (*kind, *count)))
+            .map(|(kind, count)| match (kind, self.polish) {
+                ("assigned", true) => "przypisane Tobie".to_string(),
+                ("assigned", false) => "assigned to you".to_string(),
+                ("mention", true) => format!("wzmianki: {count}"),
+                ("mention", false) => format!("mentions: {count}"),
+                ("comment", true) => format!("komentarze: {count}"),
+                ("comment", false) => format!("comments: {count}"),
+                ("status", true) => format!("status teraz: {status}"),
+                ("status", false) => format!("status now: {status}"),
+                (_, true) => format!("wiadomości od agenta: {count}"),
+                (_, false) => format!("news from the agent: {count}"),
+            })
+            .collect();
+
+        parts.join(" · ")
     }
 
     fn changes(&self, key: &str, count: usize) -> String {

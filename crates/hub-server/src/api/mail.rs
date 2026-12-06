@@ -118,6 +118,8 @@ fn kind_words(kind: &str, polish: bool) -> &'static str {
         ("mention", false) => "you were mentioned",
         ("watching", true) => "zmiany w obserwowanych zadaniach",
         ("watching", false) => "changes in issues you watch",
+        ("digest", true) => "podsumowanie dnia",
+        ("digest", false) => "the daily summary",
         (_, true) => "wiadomości od agenta",
         (_, false) => "news from the agent",
     }
