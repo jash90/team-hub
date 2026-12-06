@@ -17,6 +17,8 @@ type Props = {
   savedRepo?: string | null;
   value: string;
   onChange: (value: string) => void;
+  /** What an empty field means; the repository's default branch unless said otherwise. */
+  placeholder?: string;
   disabled?: boolean;
 };
 
@@ -25,7 +27,7 @@ type Props = {
  * or any branch, tag or commit typed. Without the person's GitHub token it is a plain field
  * that says why.
  */
-export function BranchInput({ projectKey, savedRepo, value, onChange, disabled }: Props) {
+export function BranchInput({ projectKey, savedRepo, value, onChange, placeholder, disabled }: Props) {
   const branches = useRemote(() => (savedRepo !== null ? api.get<E2eBranches>(`${BASE}/projects/${projectKey}/branches`) : Promise.resolve(null)), [projectKey, savedRepo]);
   const list = branches.data?.available ? branches.data : null;
   const reason = branches.data && !branches.data.available ? branches.data.reason : null;
@@ -36,7 +38,7 @@ export function BranchInput({ projectKey, savedRepo, value, onChange, disabled }
         value={value}
         onChange={onChange}
         suggestions={list?.branches.map((branch) => branch.name) ?? []}
-        placeholder={list?.defaultBranch ?? 'main'}
+        placeholder={placeholder ?? list?.defaultBranch ?? 'main'}
         disabled={disabled}
         icon="branch"
         listLabel={t('Branches')}

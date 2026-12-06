@@ -507,7 +507,12 @@ const e2eModule: WebModule = {
   runnerWork: () => t('Test suites (e2e)'),
   polish,
   // The branch a scheduled test run checks out, picked like the one in the test settings.
-  taskFields: { 'e2e.job.ref': ({ projectKey, value, onChange }) => <BranchInput projectKey={projectKey} value={value} onChange={onChange} /> },
+  taskFields: {
+    'e2e.job.ref': ({ projectKey, value, onChange }) => (
+      // Empty runs what the test settings say, not the repository's default branch.
+      <BranchInput projectKey={projectKey} value={value} onChange={onChange} placeholder={t('From the test settings')} />
+    ),
+  },
 };
 
 export default e2eModule;

@@ -160,9 +160,10 @@ export function TaskDialog({ project, kinds, settings, task, onClose, onSaved }:
   const [slot, setSlot] = useState<TaskSlot>(task?.slot ?? 'morning');
   const [values, setValues] = useState<Values>(() => (kind ? initialValues(kind, task) : {}));
   const [busy, run] = useBusy();
-  const modules = useModules(project.key);
+  // Only the module a task kind comes from draws its fields.
+  const owner = useModules(project.key).find((module) => module.id === kind?.module);
   const inputs: Record<string, TaskFieldInput | undefined> = Object.fromEntries(
-    (kind?.fields ?? []).map((field) => [field.name, modules.map((module) => module.taskFields?.[`${kind?.id}.${field.name}`]).find(Boolean)]),
+    (kind?.fields ?? []).map((field) => [field.name, owner?.taskFields?.[`${kind?.id}.${field.name}`]]),
   );
 
   function choose(chosen: TaskKind): void {
