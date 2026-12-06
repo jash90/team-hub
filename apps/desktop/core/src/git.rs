@@ -210,6 +210,7 @@ pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> CoreResult<Wor
 
 /// [`create_worktree`], with a new branch started from `wanted_base` (a branch name, e.g.
 /// `develop`) as the remote has it, when the clone has fetched it; otherwise from [`base_ref`].
+/// A continued branch keeps the one of those two nearer it, which is where it came from.
 pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base: Option<&str>) -> CoreResult<Worktree> {
     if !is_branch_name(branch) {
         return Err(CoreError::git("worktree", format!("\"{branch}\" is not a usable branch name")));
@@ -231,14 +232,19 @@ pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base:
         .filter(|name| is_branch_name(name))
         .map(|name| format!("origin/{name}"))
         .filter(|remote| exists(repo, &format!("refs/remotes/{remote}")));
-    let base = match fetched {
-        Some(remote) => remote,
-        None => base_ref(repo)?,
-    };
     let place = path.to_string_lossy().into_owned();
     let local = format!("refs/heads/{branch}");
     let remote = format!("refs/remotes/origin/{branch}");
     let continued = exists(repo, &local) || exists(repo, &remote);
+    let base = match fetched {
+        Some(named) if continued => {
+            let tip = if exists(repo, &local) { &local } else { &remote };
+
+            nearest_base(repo, tip, named, base_ref(repo)?)
+        }
+        Some(named) => named,
+        None => base_ref(repo)?,
+    };
 
     if exists(repo, &local) {
         git(repo, &["worktree", "add", &place, branch])?;
@@ -251,6 +257,18 @@ pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base:
     let base_commit = git(repo, &["merge-base", &local, &base]).or_else(|_| git(repo, &["rev-parse", &base]))?;
 
     Ok(Worktree { path: path.to_path_buf(), branch: branch.to_string(), base, base_commit, continued })
+}
+
+/// Of two bases, the one nearer `tip`: the one with fewer commits the branch does not have.
+/// `first` when they are as near.
+fn nearest_base(repo: &Path, tip: &str, first: String, second: String) -> String {
+    let missing = |base: &str| git(repo, &["rev-list", "--count", &format!("{tip}..{base}")]).ok().and_then(|count| count.parse::<u64>().ok());
+
+    match (missing(&first), missing(&second)) {
+        (Some(one), Some(two)) if two < one => second,
+        (None, Some(_)) => second,
+        _ => first,
+    }
 }
 
 /// Never forced: git refuses while the tree holds changes, and the branch is left alone.
