@@ -391,7 +391,19 @@ async fn fake_github() -> String {
         )
         .route(
             "/repos/acme/web/commits/{sha}/check-runs",
-            get(|| async { Json(json!({ "check_runs": [{ "status": "completed", "conclusion": "success" }, { "status": "in_progress", "conclusion": null }] })) }),
+            get(|| async {
+                Json(json!({ "check_runs": [
+                    { "name": "test", "status": "completed", "conclusion": "success", "html_url": "https://github.com/acme/web/runs/1" },
+                    { "name": "lint", "status": "in_progress", "conclusion": null }
+                ] }))
+            }),
+        )
+        .route(
+            "/repos/acme/web/pulls/{number}/commits",
+            get(|| async {
+                Json(json!([{ "sha": "c5a", "html_url": "https://github.com/acme/web/commit/c5a", "author": { "login": "octocat" },
+                              "commit": { "message": "WEB-1 Sync the catalog", "author": { "name": "Mona", "date": "2026-11-12T07:00:00Z" } } }]))
+            }),
         )
         .route("/repos/acme/web/branches", get(|| async { Json(json!([{ "name": "trunk", "commit": { "sha": "t" } }, { "name": "feature/WEB-1-sync", "commit": { "sha": "s5" } }])) }))
         .route(
@@ -615,4 +627,30 @@ async fn tests_check_out_the_repository_connected_in_the_github_settings() {
     hub.client.put("/api/projects/WEB/modules/github", json!({ "enabled": false })).await;
     assert_eq!(hub.client.get("/api/m/e2e/projects/WEB/settings").await["projectRepo"], json!(null), "not from a module switched off here");
     assert_eq!(hub.client.refused(Method::POST, "/api/m/e2e/projects/WEB/jobs", Some(json!({}))).await, StatusCode::CONFLICT);
+
+async fn a_pull_request_has_a_page_of_its_own() {
+    let mut hub = Hub::new().await;
+    hub.issue("Sync me").await;
+    hub.deliver("pull_request", pull(5, "WEB-1 Sync me", "feature/sync", "opened", json!({ "body": "Reads the catalog." }))).await;
+    let id = hub.client.get("/api/m/github/projects/WEB").await["pulls"][0]["id"].as_i64().unwrap();
+    let path = format!("/api/m/github/pulls/{id}");
+
+    let offline = hub.client.get(&path).await;
+    assert_eq!((offline["pr"]["number"].as_i64(), offline["body"].as_str(), offline["pr"]["projectKey"].as_str()), (Some(5), Some("Reads the catalog."), Some("WEB")));
+    assert_eq!(offline["pr"]["issueKeys"], json!(["WEB-1"]));
+    assert_eq!(offline["liveError"], "No GitHub token is configured (Settings → GitHub)", "what is stored is shown without GitHub");
+    assert_eq!(offline["commits"], json!([]));
+
+    let api = fake_github().await;
+    hub.client.put("/api/m/github/settings", json!({ "apiUrl": api, "token": "ghp_test_token" })).await;
+    let live = hub.client.get(&path).await;
+    assert!(live["liveError"].is_null(), "{live}");
+    assert_eq!(live["commits"][0]["sha"], "c5a");
+    assert_eq!(live["commits"][0]["message"], "WEB-1 Sync the catalog");
+    assert_eq!(live["commits"][0]["authorLogin"], "octocat");
+    let runs: Vec<(&str, &str)> =
+        live["checkRuns"].as_array().unwrap().iter().map(|run| (run["name"].as_str().unwrap(), run["state"].as_str().unwrap())).collect();
+    assert_eq!(runs, [("test", "passing"), ("lint", "running")]);
+
+    assert_eq!(hub.client.refused(Method::GET, "/api/m/github/pulls/999999", None).await, StatusCode::NOT_FOUND);
 }

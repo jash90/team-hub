@@ -86,6 +86,46 @@ pub struct GithubPr {
     pub merged_at: Option<String>,
     /// Issues this pull request is linked to.
     pub issue_keys: Vec<String>,
+    /// The project whose repository the pull request is in; its page is under that project.
+    pub project_key: String,
+}
+
+/// One pull request on its own page: what is stored about it, and its commits and check runs
+/// as GitHub has them when the page opens.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubPrDetail {
+    pub pr: GithubPr,
+    pub body: String,
+    pub commits: Vec<GithubPrCommit>,
+    pub check_runs: Vec<GithubCheckRun>,
+    /// Why the commits and check runs could not be read from GitHub; the rest is shown anyway.
+    pub live_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubPrCommit {
+    pub sha: String,
+    pub message: String,
+    pub author_name: Option<String>,
+    pub author_login: Option<String>,
+    pub committed_at: Option<String>,
+    pub url: String,
+}
+
+/// One check of a pull request's head commit, such as a CI job.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubCheckRun {
+    pub name: String,
+    pub state: CheckState,
+    /// GitHub's own word once it has finished: success, failure, skipped, neutral…
+    pub conclusion: Option<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -274,7 +314,8 @@ pub fn repo_by_id(connection: &Connection, id: Id) -> ApiResult<Option<GithubRep
 
 const PR_SELECT: &str = "SELECT p.id, r.owner || '/' || r.name, p.number, p.title, p.state, p.draft, p.author, p.head_ref, p.base_ref, p.url,
         p.review, p.checks, p.additions, p.deletions, p.created_at, p.updated_at, p.merged_at,
-        (SELECT group_concat(i.key) FROM gh_ref f JOIN issue i ON i.id = f.issue_id WHERE f.kind = 'pr' AND f.ref_id = p.id)
+        (SELECT group_concat(i.key) FROM gh_ref f JOIN issue i ON i.id = f.issue_id WHERE f.kind = 'pr' AND f.ref_id = p.id),
+        (SELECT key FROM project WHERE id = r.project_id)
     FROM gh_pr p JOIN gh_repo r ON r.id = p.repo_id";
 
 fn map_pr(row: &rusqlite::Row) -> rusqlite::Result<GithubPr> {
@@ -302,6 +343,7 @@ fn map_pr(row: &rusqlite::Row) -> rusqlite::Result<GithubPr> {
         updated_at: row.get(15)?,
         merged_at: row.get(16)?,
         issue_keys: keys.map(|keys| keys.split(',').map(String::from).collect()).unwrap_or_default(),
+        project_key: row.get(18)?,
     })
 }
 
