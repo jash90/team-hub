@@ -93,8 +93,8 @@ pub fn kinds() -> Vec<TaskKind> {
             TaskField {
                 name: "repo".to_string(),
                 label: "Code repository".to_string(),
-                hint: Some("For work in code, as owner/name.".to_string()),
-                kind: TaskFieldType::Text,
+                hint: Some("For work in code. Empty: the runner chooses.".to_string()),
+                kind: TaskFieldType::Repository,
                 ..TaskField::default()
             },
             TaskField {

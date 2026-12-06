@@ -321,8 +321,8 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
     let login = |person: usize| logins[person % logins.len()].as_str();
 
     app.db.write(|tx| {
-        connect_repo(tx, web, WEB_REPO.pick(language))?;
-        connect_repo(tx, api, API_REPO.pick(language))?;
+        connect_repo(tx, None, web, WEB_REPO.pick(language))?;
+        connect_repo(tx, None, api, API_REPO.pick(language))?;
 
         Ok(())
     })?;

@@ -88,7 +88,9 @@ pub trait KeySource: Send + Sync {
 /// A code repository a module connects to a project. When a module changes which ones it
 /// connects, or learns a new default branch of one, it emits `project.repositories` for the
 /// project.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
 pub struct ProjectRepository {
     /// `owner/name`.
     pub full_name: String,

@@ -473,22 +473,29 @@ pub fn default_rules(connection: &Connection, project_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
-pub fn connect_repo(connection: &Connection, project_id: Id, full_name: &str) -> ApiResult<Id> {
+/// Connects `owner/name` to a project. A repository belongs to one project; when it is taken,
+/// the other project is named only to someone who may open it.
+pub fn connect_repo(connection: &Connection, user: Option<&AuthUser>, project_id: Id, full_name: &str) -> ApiResult<Id> {
     let valid_part = |part: &str| !part.is_empty() && part.chars().all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character));
     let (owner, name) = full_name
         .trim()
         .split_once('/')
         .filter(|(owner, name)| valid_part(owner) && valid_part(name))
         .ok_or_else(|| ApiError::bad_request("A repository is written owner/name, for example acme/web-shop"))?;
-    let taken: Option<String> = query_one(
+    let taken: Option<(Id, String)> = query_one(
         connection,
-        "SELECT p.key FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.owner = ?1 AND r.name = ?2",
+        "SELECT p.id, p.key FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.owner = ?1 AND r.name = ?2",
         (owner, name),
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
 
-    if let Some(project) = taken {
-        return Err(ApiError::conflict(format!("{owner}/{name} is already connected to project {project}")));
+    if let Some((other, project)) = taken {
+        let visible = user.is_none_or(|user| project_access_by_id(connection, user, other).is_ok());
+
+        return Err(ApiError::conflict(match visible {
+            true => format!("{owner}/{name} is already connected to project {project}"),
+            false => format!("{owner}/{name} is already connected to another project"),
+        }));
     }
 
     connection.execute("INSERT INTO gh_repo (project_id, owner, name, created_at) VALUES (?1, ?2, ?3, ?4)", (project_id, owner, name, now_iso()))?;
@@ -504,20 +511,38 @@ struct RepoInput {
     full_name: String,
 }
 
+/// Connects a repository and, when team-hub can call GitHub for it, reads it at once: its
+/// default branch and pull requests are there before the answer, not after the next poll. A
+/// failed read leaves the repository connected with the reason, as the Sync button would.
 async fn add_repo(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(input): Json<RepoInput>) -> Reply<GithubProjectCode> {
-    app.run(move |app| {
-        app.write(user.actor(), |tx| {
-            let access = project_access(tx, &user, &key)?;
-            access.require_admin()?;
-            connect_repo(tx, access.id, &input.full_name)?;
-            tx.emit("github.synced", Some(access.id), None, json!({ "repo": input.full_name }))?;
-            tx.emit("project.repositories", Some(access.id), None, json!({ "key": access.key }))?;
+    let (repo, reachable, key) = app
+        .run({
+            let user = user.clone();
 
-            load_project_code(app, tx, &user, &key)
+            move |app| {
+                app.write(user.actor(), |tx| {
+                    let access = project_access(tx, &user, &key)?;
+                    access.require_admin()?;
+                    let id = connect_repo(tx, Some(&user), access.id, &input.full_name)?;
+                    tx.emit("github.synced", Some(access.id), None, json!({ "repo": input.full_name }))?;
+                    tx.emit("project.repositories", Some(access.id), None, json!({ "key": access.key }))?;
+                    let repo = repo_by_id(tx, id)?.ok_or_else(|| ApiError::not_found("Repository"))?;
+                    let reachable = can_call(tx, &repo.full_name)?;
+
+                    Ok((repo, reachable, access.key))
+                })
+            }
         })
-    })
-    .await
-    .map(Json)
+        .await?;
+
+    if reachable {
+        let worker = app.clone();
+        let synced = repo.clone();
+        // The reason of a failure is kept on the repository; the connection stands either way.
+        let _ = tokio::task::spawn_blocking(move || sync_and_record(&worker, &synced)).await;
+    }
+
+    app.run(move |app| app.read(|connection| load_project_code(app, connection, &user, &key))).await.map(Json)
 }
 
 async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
