@@ -24,8 +24,8 @@ use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubCli
 use crate::drift::recompute_drift;
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
-    id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, stored_drift,
-    GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubProjectCode, GithubRepoRef, GithubRule, GithubSettings,
+    id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, status_fixes,
+    stored_drift, GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubProjectCode, GithubRepoRef, GithubRule, GithubSettings,
     GithubSyncReport, GithubTrigger,
 };
 
@@ -171,6 +171,7 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
     )?;
     let kinds = stored_drift(connection, &drifting)?;
     let mut remaining = partial_notes(connection, &drifting)?;
+    let mut fixes = status_fixes(connection, &drifting)?;
     let rows: Vec<IssueRow> = rows_by_ids(app, connection, &drifting)?;
 
     let repos = project_repos(connection, project_id)?;
@@ -185,6 +186,7 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
             .map(|issue| GithubDriftItem {
                 kinds: kinds.get(&issue.id).cloned().unwrap_or_default(),
                 remaining: remaining.remove(&issue.id).unwrap_or_default(),
+                fix: fixes.remove(&issue.id),
                 issue,
             })
             .collect(),
@@ -447,6 +449,7 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
     Ok(Some(GithubIssuePanel {
         drift: stored_drift(connection, &[issue.id])?.remove(&issue.id).unwrap_or_default(),
         remaining: partial_notes(connection, &[issue.id])?.remove(&issue.id).unwrap_or_default(),
+        fix: status_fixes(connection, &[issue.id])?.remove(&issue.id),
         suggested_branch: suggest_branch_name(&issue.key, &issue.summary, &type_name),
         can_create_branch,
         repos: repos.into_iter().map(|repo| GithubRepoRef { id: repo.id, full_name: repo.full_name }).collect(),

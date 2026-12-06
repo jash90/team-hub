@@ -4,6 +4,7 @@ import type { GithubBranch } from "./GithubBranch";
 import type { GithubCommit } from "./GithubCommit";
 import type { GithubPr } from "./GithubPr";
 import type { GithubRepoRef } from "./GithubRepoRef";
+import type { GithubStatusFix } from "./GithubStatusFix";
 
 /**
  * The "Development" panel of an issue.
@@ -12,7 +13,11 @@ export type GithubIssuePanel = { branches: Array<GithubBranch>, commits: Array<G
 /**
  * What is left, from the pull requests that deliver only part of the issue ("#12: the export").
  */
-remaining: Array<string>, suggestedBranch: string, 
+remaining: Array<string>, 
+/**
+ * The status that would end the disagreement, when one would.
+ */
+fix: GithubStatusFix | null, suggestedBranch: string, 
 /**
  * Repositories a branch for this issue can be created in.
  */

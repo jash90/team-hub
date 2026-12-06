@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use hub_app::db::query_all;
+use hub_app::db::{query_all, query_one};
 use hub_app::ApiResult;
 use hub_core::dev::{CheckState, DevSummary, DriftKind, PrBadge, PrState, ReviewState};
 use hub_core::{Id, IssueRow};
@@ -174,6 +174,8 @@ pub struct GithubIssuePanel {
     pub drift: Vec<DriftKind>,
     /// What is left, from the pull requests that deliver only part of the issue ("#12: the export").
     pub remaining: Vec<String>,
+    /// The status that would end the disagreement, when one would.
+    pub fix: Option<GithubStatusFix>,
     pub suggested_branch: String,
     /// Repositories a branch for this issue can be created in.
     pub repos: Vec<GithubRepoRef>,
@@ -188,6 +190,17 @@ pub struct GithubDriftItem {
     pub kinds: Vec<DriftKind>,
     /// What is left, from the pull requests that deliver only part of the issue ("#12: the export").
     pub remaining: Vec<String>,
+    /// The status that would end the disagreement, when one would.
+    pub fix: Option<GithubStatusFix>,
+}
+
+/// A status an issue can be moved to in one click so that its status agrees with its code.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubStatusFix {
+    pub status_id: Id,
+    pub name: String,
 }
 
 /// A project's "Code" page.
@@ -480,6 +493,63 @@ pub fn partial_notes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
     }
 
     Ok(notes)
+}
+
+/// For each of `issue_ids` whose stored drift a status change would end, the status to move it to:
+/// merged but not done → done; done with a pull request still open → in progress (a to-do status
+/// would only trade the alarm for "code exists, not started"); not started with code → done when
+/// everything that delivers it is merged and nothing is left open, in progress otherwise. A merged
+/// partial pull request does not count as delivering, while an open one still keeps the issue from
+/// Done. Other kinds of drift are about the code, not the status.
+pub fn status_fixes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<HashMap<Id, GithubStatusFix>> {
+    let drift = stored_drift(connection, issue_ids)?;
+    let ids: Vec<Id> = drift.keys().copied().collect();
+    let issues = query_all(
+        connection,
+        &format!(
+            "SELECT i.id, i.project_id, i.status_id,
+                    (SELECT count(*) FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id
+                      WHERE f.kind = 'pr' AND f.issue_id = i.id AND p.state = 'open'),
+                    (SELECT count(*) FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id
+                      WHERE f.kind = 'pr' AND f.issue_id = i.id AND f.partial IS NULL AND p.state = 'merged')
+             FROM issue i WHERE i.id IN ({})",
+            id_list(&ids)
+        ),
+        [],
+        |row| Ok((row.get::<_, Id>(0)?, row.get::<_, Id>(1)?, row.get::<_, Id>(2)?, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?)),
+    )?;
+    let mut fixes = HashMap::new();
+
+    for (issue_id, project_id, status_id, open, merged) in issues {
+        let kinds = &drift[&issue_id];
+        let category = if kinds.contains(&DriftKind::MergedNotDone) {
+            "done"
+        } else if kinds.contains(&DriftKind::DoneWithOpenPr) {
+            "in_progress"
+        } else if kinds.contains(&DriftKind::TodoWithCode) {
+            if open == 0 && merged > 0 {
+                "done"
+            } else {
+                "in_progress"
+            }
+        } else {
+            continue;
+        };
+        // In progress means being worked on, not waiting for review after a merge.
+        let target = query_one(
+            connection,
+            "SELECT id, name FROM status WHERE project_id = ?1 AND category = ?2 AND id != ?3
+             ORDER BY review_after_merge, position, id LIMIT 1",
+            (project_id, category, status_id),
+            |row| Ok(GithubStatusFix { status_id: row.get(0)?, name: row.get(1)? }),
+        )?;
+
+        if let Some(target) = target {
+            fixes.insert(issue_id, target);
+        }
+    }
+
+    Ok(fixes)
 }
 
 pub fn stored_drift(connection: &Connection, issue_ids: &[Id]) -> ApiResult<HashMap<Id, Vec<DriftKind>>> {
