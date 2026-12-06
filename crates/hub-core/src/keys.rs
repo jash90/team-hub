@@ -103,9 +103,10 @@ pub fn branch_name(pattern: &str, key: &str, summary: &str, type_name: &str) -> 
     let slug = slugify(summary, 40);
     let mut name = pattern.replace("{type}", kind).replace("{key}", key);
 
-    // Nothing to put in: the summary goes with a separator next to it, before it or else after.
+    // Nothing to put in: the summary goes with the separator after it, else the one before, so
+    // what comes before keeps its own (`{type}/{summary}-{key}` → `feature/WEB-1`).
     if slug.is_empty() {
-        for separator in ["-{summary}", "_{summary}", "/{summary}", ".{summary}", "{summary}-", "{summary}_", "{summary}/", "{summary}."] {
+        for separator in ["{summary}-", "{summary}_", "{summary}/", "{summary}.", "-{summary}", "_{summary}", "/{summary}", ".{summary}"] {
             name = name.replace(separator, "");
         }
     }
@@ -198,6 +199,7 @@ mod tests {
         assert_eq!(branch_name("{key}", "WEB-1", "Anything", "Task"), "WEB-1");
         assert_eq!(branch_name("{summary}-{key}", "WEB-1", "???", "Task"), "WEB-1", "an empty summary first takes the separator after it");
         assert_eq!(branch_name("{summary}/{key}", "WEB-1", "Login", "Task"), "login/WEB-1");
+        assert_eq!(branch_name("{type}/{summary}-{key}", "WEB-1", "???", "Task"), "feature/WEB-1");
     }
 
     #[test]
