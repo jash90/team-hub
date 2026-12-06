@@ -116,6 +116,8 @@ fn kind_words(kind: &str, polish: bool) -> &'static str {
         ("assigned", false) => "an issue was assigned to you",
         ("mention", true) => "wspomniano o Tobie",
         ("mention", false) => "you were mentioned",
+        ("watching", true) => "zmiany w obserwowanych zadaniach",
+        ("watching", false) => "changes in issues you watch",
         (_, true) => "wiadomości od agenta",
         (_, false) => "news from the agent",
     }

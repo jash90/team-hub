@@ -431,4 +431,10 @@ CREATE TABLE mail_suppression (
     at TEXT NOT NULL
 );
 "#,
+    r#"
+-- News about issues a person watches comes in one mail per issue for a few minutes' changes
+-- (TEAM-70): the first row of such a group, when it is first tried, takes the others in
+-- (`batch_id` = its id), and they go and fail together from then on.
+ALTER TABLE mail_outbox ADD COLUMN batch_id INTEGER;
+"#,
 ];
