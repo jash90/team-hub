@@ -102,7 +102,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
     let fresh = viewer.get("/projects/NEW/settings").await;
     assert_eq!(
         fresh,
-        json!({ "repo": null, "projectRepo": null, "ref": "main", "directory": "", "installCommand": "npm ci", "runArgs": "", "video": "on", "trace": "on",
+        json!({ "repo": null, "projectRepo": null, "ref": "main", "directory": "", "installCommand": "", "runArgs": "", "video": "on", "trace": "on",
                 "env": {}, "secretNames": [], "timeoutMinutes": 30 })
     );
 
@@ -189,6 +189,8 @@ async fn secrets_are_write_only_and_reach_only_the_runner_that_claims_a_job() {
     assert_eq!(claimed["settings"]["secrets"], json!({ "EXTRA": "more", "PAY_KEY": SECRET }));
     assert_eq!(claimed["settings"]["env"], json!({ "APP_URL": "http://app" }));
     assert_eq!((claimed["settings"]["repo"].as_str(), claimed["settings"]["installCommand"].as_str()), (Some("acme/shop"), Some("npm ci")));
+    // No command is set: this runner picks one from the lockfile, an older one runs "npm ci".
+    assert_eq!(claimed["settings"]["installAuto"], true);
     assert_eq!(claimed["settings"]["secretNames"], json!(["EXTRA", "PAY_KEY"]));
 
     // And nothing afterwards: the job as its runner reads it back carries none.

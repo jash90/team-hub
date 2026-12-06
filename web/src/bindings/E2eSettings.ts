@@ -22,7 +22,11 @@ ref: string,
 /**
  * Where the suite's `package.json` is, from the repository root; empty for the root.
  */
-directory: string, installCommand: string, 
+directory: string, 
+/**
+ * Run where the suite's dependencies go; empty: the runner picks it from the lockfile there.
+ */
+installCommand: string, 
 /**
  * Extra arguments for `e2e run`.
  */

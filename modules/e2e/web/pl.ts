@@ -272,7 +272,8 @@ export const polish: Record<string, string> = {
     'właściciel/nazwa na GitHubie. Puste: {repo}, repozytorium podłączone w ustawieniach GitHub projektu; zmiana tam zmienia też to.',
   'owner/name on GitHub. Empty: the repository connected in the project’s GitHub settings; with none, no test jobs.':
     'właściciel/nazwa na GitHubie. Puste: repozytorium podłączone w ustawieniach GitHub projektu; bez niego testów nie da się uruchomić.',
-  'What a job runs unless it names another.': 'To, co jest testowane, jeśli przy uruchomieniu nie wskazano inaczej.',
+  'What a job runs unless it names another. Empty: the repository’s default branch.':
+    'To, co jest testowane, jeśli przy uruchomieniu nie wskazano inaczej. Puste: domyślna gałąź repozytorium.',
   'Directory of the suite': 'Katalog testów',
   'Optional. Runners find the suites on each branch themselves (a folder whose e2e.config.ts imports e2e); a folder here narrows the search to it where a branch has it. Pick one of the folders they found, or type another. Empty: the whole repository.':
     'Opcjonalne. Runnery same znajdują zestawy na każdej gałęzi (folder, którego e2e.config.ts importuje e2e); podany tu folder zawęża wyszukiwanie do niego na gałęziach, które go mają. Wybierz jeden ze znalezionych folderów albo wpisz inny. Puste: całe repozytorium.',
@@ -283,6 +284,9 @@ export const polish: Record<string, string> = {
   'The folders with a suite are offered here once a runner lists the tests of a branch (Tests → Run tests).':
     'Foldery z zestawem testów pojawią się tutaj, gdy runner wyszuka testy jakiejś gałęzi (Testy → Uruchom testy).',
   'Install command': 'Polecenie instalacji',
+  'from the lockfile': 'z pliku lock',
+  'Empty: picked from the lockfile where the dependencies go: npm ci, pnpm install --frozen-lockfile, yarn install, bun install --frozen-lockfile; npm install without one.':
+    'Puste: wybierane na podstawie pliku lock w folderze, do którego trafiają zależności: npm ci, pnpm install --frozen-lockfile, yarn install, bun install --frozen-lockfile; bez pliku lock npm install.',
   'Extra arguments for e2e run': 'Dodatkowe argumenty dla e2e run',
   'Stop a job after (minutes)': 'Zatrzymaj uruchomienie po (minuty)',
   'At most 240.': 'Najwyżej 240.',

@@ -222,4 +222,10 @@ CREATE TABLE e2e_catalog (
 -- its tests were picked from a listing; NULL: the runner finds the suite on the commit.
 ALTER TABLE e2e_job ADD COLUMN suite TEXT;
 "#,
+    // An empty install command: the runner picks it from the lockfile (`docs/e2e-jobs.md` →
+    // "Finding the suites"). "npm ci" was only the default, and the lockfile picks it wherever
+    // it still fits.
+    r#"
+UPDATE e2e_settings SET install_command = '' WHERE install_command = 'npm ci';
+"#,
 ];

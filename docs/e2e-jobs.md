@@ -13,9 +13,9 @@ session a person can watch. All routes are under `/api/m/e2e`; shapes are camelC
 ```ts
 type E2eSettings = {
   repo: string | null;          // "owner/name"; null: no jobs for this project
-  ref: string;                  // branch, tag or commit run by default; "main"
+  ref: string;                  // branch, tag or commit run by default; saved empty: the default branch of the repository tested when it is one of the project's, else "main"
   directory: string;            // narrows where runners look for suites (see "Finding the suites"); "" for the whole repository
-  installCommand: string;       // default "npm ci"
+  installCommand: string;       // "" (the default): picked from the lockfile, see "Finding the suites"
   runArgs: string;              // extra arguments for `e2e run`, e.g. "--workers 2"
   video: 'on' | 'retain-on-failure' | 'on-first-retry' | 'off';   // default "on"
   trace: 'on' | 'retain-on-failure' | 'off';                       // default "on"
@@ -268,7 +268,17 @@ finds the suites on the commit it checked out, by their files.
   own up to the repository's root, whose `package.json` declares `e2e` or `@e2e-dev/*` (in any
   kind of dependencies); failing that, the nearest with a lockfile; failing that, the suite's
   own folder. A monorepo that declares the framework at its root installs once, there, for all
-  its suites. `e2e` itself runs in the suite's folder, so `npx` finds it wherever it was
+  its suites. With `installCommand` empty, the command comes from that folder's lockfile, or else
+  from the nearest workspace root's above it (a `package.json` naming `workspaces`, or a
+  `pnpm-workspace.yaml`); a lockfile above that is no workspace's belongs to another package and
+  does not count. The first of `LOCKFILES` in `apps/desktop/core/src/suites.rs` a folder has decides:
+  `package-lock.json` or `npm-shrinkwrap.json` → `npm ci`, `pnpm-lock.yaml` →
+  `pnpm install --frozen-lockfile`, `yarn.lock` → `yarn install --immutable` beside a
+  `.yarnrc.yml` (Yarn 2+) and `yarn install --frozen-lockfile` otherwise, `bun.lock` or
+  `bun.lockb` → `bun install --frozen-lockfile`, `deno.lock` → `deno install --frozen`; no
+  lockfile → `npm install`. The log names the command and the file. The claim says so with
+  `installAuto: true`, and sends `installCommand: "npm ci"` for a runner too old to pick.
+  `e2e` itself runs in the suite's folder, so `npx` finds it wherever it was
   installed above.
 - **No suite** fails the job: `No e2e suite at <commit>: no e2e.config.ts, .mts, .js or .mjs
   imports e2e or @e2e-dev/* (…)`.
