@@ -188,7 +188,7 @@ fn user() -> User {
 
 fn project() -> Project {
     let status =
-        |id, name: &str, category, position| Status { id, project_id: 1, name: name.into(), category, position, on_board: true, wip_limit: None };
+        |id, name: &str, category, position| Status { id, project_id: 1, name: name.into(), category, position, on_board: true, wip_limit: None, review_after_merge: false };
     let kind = |id, name: &str, level, position| IssueType { id, project_id: 1, name: name.into(), level, icon: name.to_lowercase(), position };
 
     Project {

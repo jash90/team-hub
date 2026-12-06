@@ -43,6 +43,7 @@ export function Workflow({ project }: { project: Project }) {
               <th>{t('Category')}</th>
               <th>{t('On the board')}</th>
               <th>{t('WIP limit')}</th>
+              <th title={t('Merged work waits here for review or QA, so the Code view does not call its issues merged but not done.')}>{t('Review after merge')}</th>
               <th />
             </tr>
           </thead>
@@ -72,6 +73,16 @@ export function Workflow({ project }: { project: Project }) {
                       }
                     }}
                   />
+                </td>
+                <td>
+                  {status.category === 'in_progress' && (
+                    <input
+                      type="checkbox"
+                      checked={status.reviewAfterMerge}
+                      aria-label={t('Review after merge')}
+                      onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { reviewAfterMerge: event.target.checked }))}
+                    />
+                  )}
                 </td>
                 <td className="cell-actions">
                   <Button size="sm" variant="ghost" icon="chevronUp" disabled={index === 0} aria-label={t('Move up')} onClick={() => void change(() => api.patch(`${base}/statuses/${status.id}`, { position: index - 1 }))} />

@@ -1185,7 +1185,7 @@ impl Importer {
             let existing: Option<Id> =
                 query_one(tx, "SELECT id FROM status WHERE project_id = ?1 AND name = ?2", (self.project_id, name), |row| row.get(0))?;
             let position = created.then_some(position as i64);
-            let input = StatusInput { name: Some(name.clone()), category: Some(*category), on_board: Some(*on_board), wip_limit: None, position };
+            let input = StatusInput { name: Some(name.clone()), category: Some(*category), on_board: Some(*on_board), wip_limit: None, review_after_merge: None, position };
 
             match existing {
                 // A status the new project came with: it takes Jira's place and meaning.
@@ -1432,6 +1432,7 @@ impl Importer {
                     category: Some(category),
                     on_board: Some(mapped.is_some()),
                     wip_limit: None,
+                    review_after_merge: None,
                     position: None,
                 };
                 let id = add_status(tx, &self.access(), &input)?;

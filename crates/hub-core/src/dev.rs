@@ -69,6 +69,8 @@ impl Default for DriftConfig {
 
 pub struct DriftInput<'a> {
     pub category: StatusCategory,
+    /// The status is where merged work waits for review or QA (`Status::review_after_merge`).
+    pub review_after_merge: bool,
     /// When the issue entered its current status.
     pub in_status_since: &'a str,
     pub dev: &'a DevSummary,
@@ -98,7 +100,7 @@ pub fn classify_drift(input: &DriftInput, config: DriftConfig, now: DateTime<Utc
             }
         }
         StatusCategory::InProgress => {
-            if merged > 0 && open.is_empty() {
+            if merged > 0 && open.is_empty() && !input.review_after_merge {
                 kinds.push(DriftKind::MergedNotDone);
             }
 
@@ -157,7 +159,7 @@ mod tests {
     }
 
     fn drift(category: StatusCategory, since: &str, dev: DevSummary) -> Vec<DriftKind> {
-        classify_drift(&DriftInput { category, in_status_since: since, dev: &dev }, DriftConfig::default(), now())
+        classify_drift(&DriftInput { category, review_after_merge: false, in_status_since: since, dev: &dev }, DriftConfig::default(), now())
     }
 
     #[test]
@@ -216,12 +218,28 @@ mod tests {
     }
 
     #[test]
+    fn merged_work_waiting_for_review_is_not_drift() {
+        let dev = |prs: Vec<PrBadge>| DevSummary { prs, ..Default::default() };
+        let review = |category, dev: &DevSummary| {
+            classify_drift(&DriftInput { category, review_after_merge: true, in_status_since: "", dev }, DriftConfig::default(), now())
+        };
+
+        assert!(review(StatusCategory::InProgress, &dev(vec![pr(PrState::Merged)])).is_empty());
+        // A closed, unmerged pull request is still news there, and so is a failing open one.
+        assert_eq!(review(StatusCategory::InProgress, &dev(vec![pr(PrState::Closed)])), vec![DriftKind::ClosedUnmerged]);
+        let failing = PrBadge { checks: Some(CheckState::Failing), ..pr(PrState::Open) };
+        assert_eq!(review(StatusCategory::InProgress, &dev(vec![failing])), vec![DriftKind::ChecksFailing]);
+        // Plain in progress with nothing open left keeps the alarm.
+        assert_eq!(drift(StatusCategory::InProgress, "", dev(vec![pr(PrState::Merged)])), vec![DriftKind::MergedNotDone]);
+    }
+
+    #[test]
     fn many_inputs_keep_their_order() {
         let merged = DevSummary { prs: vec![pr(PrState::Merged)], ..Default::default() };
         let empty = DevSummary::default();
         let inputs = [
-            DriftInput { category: StatusCategory::InProgress, in_status_since: "", dev: &merged },
-            DriftInput { category: StatusCategory::Todo, in_status_since: "", dev: &empty },
+            DriftInput { category: StatusCategory::InProgress, review_after_merge: false, in_status_since: "", dev: &merged },
+            DriftInput { category: StatusCategory::Todo, review_after_merge: false, in_status_since: "", dev: &empty },
         ];
 
         assert_eq!(classify_drift_many(&inputs, DriftConfig::default(), now()), vec![vec![DriftKind::MergedNotDone], vec![]]);
