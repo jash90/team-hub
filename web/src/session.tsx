@@ -4,6 +4,7 @@ import { api, errorMessage, setCsrf } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
+import { currentLanguage } from './i18n/index.ts';
 
 export type LiveEvent = {
   id: number;
@@ -36,6 +37,36 @@ export function useSession(): Session {
   return session;
 }
 
+const LANGUAGE_SENT = 'team-hub:language-sent';
+
+/**
+ * Tells the server the language this browser shows, once for each person and language: the
+ * mail the server sends them is written in it.
+ */
+function sendLanguage(userId: number): void {
+  const language = currentLanguage();
+  const sent = `${userId}:${language}`;
+
+  try {
+    if (window.localStorage.getItem(LANGUAGE_SENT) === sent) {
+      return;
+    }
+  } catch {
+    // Without storage it would be sent on every load; once a session is enough then.
+  }
+
+  api
+    .patch('/api/me/mail', { language })
+    .then(() => {
+      try {
+        window.localStorage.setItem(LANGUAGE_SENT, sent);
+      } catch {
+        // Sent again next time; nothing else to do.
+      }
+    })
+    .catch(() => undefined);
+}
+
 export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; refresh: () => Promise<void>; children: ReactNode }) {
   const session = useMemo<Session | null>(() => {
     if (!boot.user) {
@@ -53,6 +84,13 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
       moduleEnabled: (id) => enabled.has(id),
     };
   }, [boot, refresh]);
+  const userId = boot.user?.id;
+
+  useEffect(() => {
+    if (userId !== undefined) {
+      sendLanguage(userId);
+    }
+  }, [userId]);
 
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
 }

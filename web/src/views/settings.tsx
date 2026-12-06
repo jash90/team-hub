@@ -11,6 +11,7 @@ import { useModules } from '../modules.ts';
 import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { MailCard } from './settings-mail.tsx';
+import { NotificationsCard } from './settings-notifications.tsx';
 import { People } from './settings-people.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
@@ -20,6 +21,7 @@ export function SettingsView({ tab }: { tab?: string }) {
   const moduleTabs = modules.flatMap((module) => module.settings ?? []).filter((entry) => admin || !entry.adminOnly);
   const tabs = [
     { id: 'profile', label: t('Profile') },
+    { id: 'notifications', label: t('Notifications') },
     { id: 'tokens', label: t('API tokens') },
     { id: 'keys', label: t('My keys') },
     ...(admin
@@ -43,6 +45,7 @@ export function SettingsView({ tab }: { tab?: string }) {
       <Tabs tabs={tabs} active={active} onChange={(id) => navigate(`/settings/${id}`)} />
       <div className="settings-body">
         {active === 'profile' && <Profile />}
+        {active === 'notifications' && <NotificationsCard />}
         {active === 'tokens' && <Tokens />}
         {active === 'keys' && <Keys />}
         {active === 'users' && admin && <People />}

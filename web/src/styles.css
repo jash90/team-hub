@@ -347,6 +347,15 @@ textarea.input {
   gap: 14px;
 }
 
+.notification-row {
+  align-items: center;
+  justify-content: space-between;
+}
+
+.notification-row p {
+  margin: 2px 0 0;
+}
+
 .inline-form {
   display: flex;
   align-items: center;
