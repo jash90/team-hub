@@ -42,7 +42,7 @@ const card = (lang, [kicker, claim, fact]) => `<!doctype html>
 <body>
 <div class="in">
   <div class="row">
-    <span class="brand"><img src="${assets}favicon.svg" alt="">team-hub</span>
+    <span class="brand"><img src="${assets}favicon.svg" alt="">TeamHub</span>
     <span class="kicker">${kicker}</span>
   </div>
   <h1><span class="claim">${claim}</span><span>${fact}</span></h1>

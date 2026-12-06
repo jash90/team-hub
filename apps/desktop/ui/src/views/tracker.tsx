@@ -46,11 +46,11 @@ export function TrackerView() {
     return (
       <div className="desk-web desk-web-note">
         <h1>{t('Tracker')}</h1>
-        <p className="muted">{t('Inside the app this place shows the web interface of your team-hub: board, backlog, issues, the knowledge base. A browser cannot show one site inside another, so open it in a tab.')}</p>
+        <p className="muted">{t('Inside the app this place shows the web interface of your TeamHub: board, backlog, issues, the knowledge base. A browser cannot show one site inside another, so open it in a tab.')}</p>
         {address && (
           <div>
             <Button variant="primary" icon="external" onClick={() => void openExternal(address)}>
-              {t('Open team-hub in a tab')}
+              {t('Open TeamHub in a tab')}
             </Button>
           </div>
         )}

@@ -367,13 +367,13 @@ function Shell() {
     <div className={collapsed ? 'shell shell-collapsed' : 'shell'}>
       <aside className="sidebar">
         <div className="brand">
-          <Link href="/" className="brand-mark" aria-label="team-hub">
+          <Link href="/" className="brand-mark" aria-label="TeamHub">
             <svg viewBox="0 0 32 32" width="26" height="26">
               <rect width="32" height="32" rx="8" fill="var(--accent)" />
               <path d="M9 16.5l4.5 4.5L23 11" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </Link>
-          <span className="brand-name">team-hub</span>
+          <span className="brand-name">TeamHub</span>
           <Button variant="ghost" icon="menu" onClick={() => setCollapsed(!collapsed)} aria-label={t('Toggle navigation')} />
         </div>
         <nav className="nav">

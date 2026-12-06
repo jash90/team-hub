@@ -227,7 +227,7 @@ impl RunnerEnv {
 
         if self.shared {
             limits.push(format!(
-                "A shared runner: it works with the keys each person stores in team-hub (Settings → My keys), and {TOKEN_VARIABLE} has to be an administrator's"
+                "A shared runner: it works with the keys each person stores in TeamHub (Settings → My keys), and {TOKEN_VARIABLE} has to be an administrator's"
             ));
         } else if self.model_key.is_none() {
             limits.push(format!("{MODEL_KEY_VARIABLE} is not set: this runner takes test jobs only, no agent runs"));

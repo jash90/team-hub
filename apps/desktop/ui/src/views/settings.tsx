@@ -98,7 +98,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
           <Tag tone={status.online ? 'green' : 'amber'}>{status.online ? t('online') : t('offline')}</Tag>
         </header>
         <p>
-          <code>{status.serverUrl}</code> {status.user && <span className="muted">· {status.user.name}</span>} {status.serverVersion && <span className="muted">· team-hub {status.serverVersion}</span>}
+          <code>{status.serverUrl}</code> {status.user && <span className="muted">· {status.user.name}</span>} {status.serverVersion && <span className="muted">· TeamHub {status.serverVersion}</span>}
         </p>
         <p className="muted">
           {status.cache === 'encrypted'
@@ -174,7 +174,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
         </p>
       </section>
       <div className="row-end">
-        <span className="muted">team-hub desktop {status.appVersion}</span>
+        <span className="muted">TeamHub desktop {status.appVersion}</span>
         <Button variant="primary" disabled={!dirty || busy} onClick={save}>
           {t('Save')}
         </Button>

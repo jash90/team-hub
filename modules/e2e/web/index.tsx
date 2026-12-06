@@ -332,7 +332,7 @@ function TestsView() {
         data &&
         (data.latestRun === null ? (
           <Empty icon="check" title={t('No test run has arrived yet')}>
-            {t('Start a job with “Run tests”, add the team-hub reporter to your e2e config, or post the report from CI.')}{' '}
+            {t('Start a job with “Run tests”, add the TeamHub reporter to your e2e config, or post the report from CI.')}{' '}
             <Link href={`/p/${project.key}/settings/e2e`}>{t('How to send results')}</Link>
           </Empty>
         ) : (

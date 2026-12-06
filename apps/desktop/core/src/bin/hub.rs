@@ -16,7 +16,7 @@ use hub_desktop_core::{CoreError, CoreResult, Desktop, OpenOptions};
 use serde::Serialize;
 
 #[derive(Parser)]
-#[command(name = "hub", version, about = "team-hub from the terminal: my work, repositories, agent threads, the runner")]
+#[command(name = "hub", version, about = "TeamHub from the terminal: my work, repositories, agent threads, the runner")]
 struct Cli {
     /// Print JSON instead of text.
     #[arg(long, global = true)]
@@ -329,7 +329,7 @@ async fn run(cli: Cli, desktop: &Desktop) -> CoreResult<ExitCode> {
             let token = match std::env::var(TOKEN_VARIABLE) {
                 Ok(token) if !token.trim().is_empty() => token,
                 _ => {
-                    eprintln!("Paste the API token (team-hub → Settings → API tokens) and press Enter:");
+                    eprintln!("Paste the API token (TeamHub → Settings → API tokens) and press Enter:");
 
                     std::io::stdin().lock().lines().next().transpose()?.unwrap_or_default()
                 }

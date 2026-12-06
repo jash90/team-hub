@@ -161,7 +161,7 @@ export function ConnectView({ status, onConnected }: { status: ConnectionStatus;
           <span className="brand-mark" />
           TeamHub
         </div>
-        <h1>{t('Connect to your team-hub')}</h1>
+        <h1>{t('Connect to your TeamHub')}</h1>
         <p className="muted">{t('Sign in with the account you use in the browser. The password goes to your server and is kept nowhere; the app gets a token of its own, in the keychain of this computer.')}</p>
         <form className="form" onSubmit={withPassword}>
           <Field label={t('Server address')}>
@@ -189,7 +189,7 @@ export function ConnectView({ status, onConnected }: { status: ConnectionStatus;
             </div>
           </div>
           <form className="form" onSubmit={withToken}>
-            <p className="muted">{t('Or paste an API token, for a computer where nobody can sign in. Create one in team-hub under Settings → API tokens; it is kept in the keychain of this computer and nowhere else.')}</p>
+            <p className="muted">{t('Or paste an API token, for a computer where nobody can sign in. Create one in TeamHub under Settings → API tokens; it is kept in the keychain of this computer and nowhere else.')}</p>
             <Field label={t('API token')}>
               <input className="input input-mono" type="password" placeholder="th_…" value={token} onChange={(event) => setToken(event.target.value)} autoComplete="off" required />
             </Field>

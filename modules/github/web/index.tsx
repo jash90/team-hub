@@ -504,7 +504,7 @@ function AdminSettings() {
 
       {SHOW_LEGACY_ACCESS && (
         <>
-      <SettingsCard title={t('Webhook')} lead={t('GitHub tells team-hub about pushes, pull requests, reviews and checks as they happen. Add a webhook to each repository (or to the organisation) with this address, content type application/json, the secret below, and the events: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.')}>
+      <SettingsCard title={t('Webhook')} lead={t('GitHub tells TeamHub about pushes, pull requests, reviews and checks as they happen. Add a webhook to each repository (or to the organisation) with this address, content type application/json, the secret below, and the events: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.')}>
         <div className="form">
           <Field label={t('Payload URL')}>
             <span className="copy-row">
@@ -532,7 +532,7 @@ function AdminSettings() {
         </div>
       </SettingsCard>
 
-      <SettingsCard title={t('API access')} lead={t('Optional. With a token team-hub can catch up on what webhooks missed and create branches from issues. A fine-grained token with read access to pull requests, contents, checks and commit statuses is enough; creating branches needs write access to contents.')}>
+      <SettingsCard title={t('API access')} lead={t('Optional. With a token TeamHub can catch up on what webhooks missed and create branches from issues. A fine-grained token with read access to pull requests, contents, checks and commit statuses is enough; creating branches needs write access to contents.')}>
         <form
           className="form"
           onSubmit={(event) => {
@@ -817,7 +817,7 @@ function AppCard() {
             </>
           }
         >
-          <p>{t('team-hub forgets its key and stops using its installations. The app itself stays on GitHub until you delete it there.')}</p>
+          <p>{t('TeamHub forgets its key and stops using its installations. The app itself stays on GitHub until you delete it there.')}</p>
         </Dialog>
       )}
     </SettingsCard>

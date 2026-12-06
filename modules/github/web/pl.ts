@@ -61,8 +61,8 @@ export const polish: Record<string, string> = {
   'A pull request that says “Fixes {key}-12” finishes the issue when merged, even without a rule.':
     'Pull request z tekstem „Fixes {key}-12” kończy zadanie po zmergowaniu, nawet bez reguły.',
   Webhook: 'Webhook',
-  'GitHub tells team-hub about pushes, pull requests, reviews and checks as they happen. Add a webhook to each repository (or to the organisation) with this address, content type application/json, the secret below, and the events: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.':
-    'GitHub na bieżąco informuje team-hub o pushach, pull requestach, review i testach. Dodaj webhook do każdego repozytorium (albo do organizacji) z tym adresem, typem application/json, poniższym sekretem i zdarzeniami: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.',
+  'GitHub tells TeamHub about pushes, pull requests, reviews and checks as they happen. Add a webhook to each repository (or to the organisation) with this address, content type application/json, the secret below, and the events: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.':
+    'GitHub na bieżąco informuje TeamHub o pushach, pull requestach, review i testach. Dodaj webhook do każdego repozytorium (albo do organizacji) z tym adresem, typem application/json, poniższym sekretem i zdarzeniami: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.',
   'Payload URL': 'Adres (Payload URL)',
   Secret: 'Sekret',
   'Stored encrypted. It is shown once, when generated.': 'Przechowywany w postaci zaszyfrowanej. Jest pokazywany raz, przy wygenerowaniu.',
@@ -70,8 +70,8 @@ export const polish: Record<string, string> = {
   'Generate a new one': 'Wygeneruj nowy',
   Generate: 'Wygeneruj',
   'API access': 'Dostęp do API',
-  'Optional. With a token team-hub can catch up on what webhooks missed and create branches from issues. A fine-grained token with read access to pull requests, contents, checks and commit statuses is enough; creating branches needs write access to contents.':
-    'Opcjonalne. Z tokenem team-hub nadrabia to, co ominęło webhooki, i tworzy gałęzie z zadań. Wystarczy token fine-grained z odczytem pull requestów, zawartości, testów i statusów commitów; tworzenie gałęzi wymaga zapisu zawartości.',
+  'Optional. With a token TeamHub can catch up on what webhooks missed and create branches from issues. A fine-grained token with read access to pull requests, contents, checks and commit statuses is enough; creating branches needs write access to contents.':
+    'Opcjonalne. Z tokenem TeamHub nadrabia to, co ominęło webhooki, i tworzy gałęzie z zadań. Wystarczy token fine-grained z odczytem pull requestów, zawartości, testów i statusów commitów; tworzenie gałęzi wymaga zapisu zawartości.',
   Token: 'Token',
   'A token ending in {hint} is stored. Leave blank to keep it.': 'Zapisany jest token kończący się na {hint}. Zostaw puste, żeby go zachować.',
   'No token is stored.': 'Nie zapisano tokenu.',
@@ -129,6 +129,6 @@ export const polish: Record<string, string> = {
   'Remove the app': 'Usuń aplikację',
   'Remove the GitHub App?': 'Usunąć aplikację GitHub?',
   'The GitHub App is removed': 'Aplikacja GitHub została usunięta',
-  'team-hub forgets its key and stops using its installations. The app itself stays on GitHub until you delete it there.':
-    'team-hub zapomina jej klucz i przestaje używać jej instalacji. Sama aplikacja zostaje na GitHubie, dopóki jej tam nie usuniesz.',
+  'TeamHub forgets its key and stops using its installations. The app itself stays on GitHub until you delete it there.':
+    'TeamHub zapomina jej klucz i przestaje używać jej instalacji. Sama aplikacja zostaje na GitHubie, dopóki jej tam nie usuniesz.',
 };

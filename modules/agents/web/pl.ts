@@ -2,8 +2,8 @@
 export const polish: Record<string, string> = {
   'AI agents': 'Agenci AI',
   'Connect an AI agent': 'Podłącz agenta AI',
-  'team-hub speaks MCP (Model Context Protocol), the standard way for coding agents such as Claude Code to use the tools of other systems. A connected agent can read, create and update issues from inside a repository, as you and with your permissions.':
-    'team-hub obsługuje MCP (Model Context Protocol), czyli standard, przez który agenci programistyczni, tacy jak Claude Code, korzystają z narzędzi innych systemów. Podłączony agent może czytać, tworzyć i zmieniać zadania wprost z repozytorium, jako Ty i z Twoimi uprawnieniami.',
+  'TeamHub speaks MCP (Model Context Protocol), the standard way for coding agents such as Claude Code to use the tools of other systems. A connected agent can read, create and update issues from inside a repository, as you and with your permissions.':
+    'TeamHub obsługuje MCP (Model Context Protocol), czyli standard, przez który agenci programistyczni, tacy jak Claude Code, korzystają z narzędzi innych systemów. Podłączony agent może czytać, tworzyć i zmieniać zadania wprost z repozytorium, jako Ty i z Twoimi uprawnieniami.',
   'Create an API token': 'Utwórz token API',
   'The agent signs in with a token of yours. A token is shown once, when you create it.': 'Agent loguje się Twoim tokenem. Token jest pokazywany raz, w chwili utworzenia.',
   'Open Settings → API tokens': 'Otwórz Ustawienia → Tokeny API',
@@ -212,8 +212,8 @@ export const polish: Record<string, string> = {
   'Only change this to go through a gateway of your own. It must be https.': 'Zmień tylko wtedy, gdy ruch ma iść przez własną bramkę. Adres musi zaczynać się od https.',
   'Key removed': 'Klucz usunięty',
   'Remove key': 'Usuń klucz',
-  'Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner on someone’s machine: the team-hub desktop app, or a coding agent connected as above, which finds its work with the list_my_runs tool. A runner signs in with your API token and takes the runs you delegate, or anyone’s that are marked as shared.':
-    'Pracę w repozytorium (implementację zadania, przegląd pull requesta) wykonuje runner na czyimś komputerze: aplikacja desktopowa team-hub albo agent programistyczny podłączony jak wyżej, który znajduje swoje zlecenia narzędziem list_my_runs. Runner loguje się Twoim tokenem API i podejmuje zlecenia, które zlecasz Ty, albo dowolne oznaczone jako wspólne.',
+  'Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner on someone’s machine: the TeamHub desktop app, or a coding agent connected as above, which finds its work with the list_my_runs tool. A runner signs in with your API token and takes the runs you delegate, or anyone’s that are marked as shared.':
+    'Pracę w repozytorium (implementację zadania, przegląd pull requesta) wykonuje runner na czyimś komputerze: aplikacja desktopowa TeamHub albo agent programistyczny podłączony jak wyżej, który znajduje swoje zlecenia narzędziem list_my_runs. Runner loguje się Twoim tokenem API i podejmuje zlecenia, które zlecasz Ty, albo dowolne oznaczone jako wspólne.',
   'No runner has connected yet.': 'Żaden runner jeszcze się nie podłączył.',
   'What agents may do without asking': 'Co agenci mogą robić bez pytania',
   'An agent proposes and a person decides. For the kinds ticked here, this project skips the decision: the proposal is applied at once, in the name of whoever asked for the run. Leave everything unticked to review every change.':

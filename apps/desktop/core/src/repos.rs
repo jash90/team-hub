@@ -61,7 +61,7 @@ impl Repos {
     fn unreadable(&self, name: &str, error: CoreError) -> CoreError {
         match (self.shared, error) {
             (true, CoreError::Git { command, reason }) => CoreError::not_possible(format!(
-                "Your GitHub token cannot read {name} (git {command}: {reason}). Set one that can in team-hub under Settings → My keys, and start this again"
+                "Your GitHub token cannot read {name} (git {command}: {reason}). Set one that can in TeamHub under Settings → My keys, and start this again"
             )),
             (_, error) => error,
         }

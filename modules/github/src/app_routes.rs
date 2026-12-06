@@ -69,7 +69,7 @@ fn finish(outcome: ApiResult<Response>) -> Response {
 }
 
 fn admin(user: MaybeUser) -> ApiResult<AuthUser> {
-    let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to team-hub as an administrator, then try again"))?;
+    let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub as an administrator, then try again"))?;
     user.require_admin()?;
 
     Ok(user)
@@ -281,7 +281,7 @@ pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): 
                 id: created["id"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not send the app's id"))?,
                 slug: field("slug")?,
                 client_id: field("client_id")?,
-                name: created["name"].as_str().unwrap_or("team-hub").to_string(),
+                name: created["name"].as_str().unwrap_or("TeamHub").to_string(),
                 owner: created["owner"]["login"].as_str().map(String::from),
                 html_url: created["html_url"].as_str().map(String::from),
             };

@@ -363,7 +363,7 @@ impl Core {
         let token = Secret::new(token.trim());
 
         if token.expose().is_empty() {
-            return Err(CoreError::not_possible("An API token is needed: create one in team-hub under Settings → API tokens"));
+            return Err(CoreError::not_possible("An API token is needed: create one in TeamHub under Settings → API tokens"));
         }
 
         let client = HubClient::new(&url, token.clone());
@@ -2051,7 +2051,7 @@ impl Core {
         for notification in notifications.iter().filter(|notification| notification.id > seen && notification.read_at.is_none()) {
             if matches!(notification.kind.as_str(), "mention" | "assigned") {
                 self.emit(AppEvent::Notify {
-                    title: notification.issue_key.clone().unwrap_or_else(|| "team-hub".to_string()),
+                    title: notification.issue_key.clone().unwrap_or_else(|| "TeamHub".to_string()),
                     body: notification.text.clone(),
                     thread_id: None,
                     issue_key: notification.issue_key.clone(),
@@ -2293,7 +2293,7 @@ impl Core {
 
         held.anthropic_api_key.clone().map(Some).ok_or_else(|| {
             CoreError::not_possible(
-                "This run came without a model key. Store your Anthropic API key in team-hub under Settings → My keys and start it again.",
+                "This run came without a model key. Store your Anthropic API key in TeamHub under Settings → My keys and start it again.",
             )
         })
     }

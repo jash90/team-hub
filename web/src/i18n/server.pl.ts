@@ -425,7 +425,7 @@ export const exact: Record<string, string> = {
 
   // ---- GitHub: the instance's GitHub App ----
   Installation: 'instalacja',
-  'Sign in to team-hub as an administrator, then try again': 'Zaloguj się do team-hub jako administrator i spróbuj ponownie',
+  'Sign in to TeamHub as an administrator, then try again': 'Zaloguj się do TeamHub jako administrator i spróbuj ponownie',
   'A GitHub organization name has only letters, digits and dashes': 'Nazwa organizacji GitHub składa się tylko z liter, cyfr i myślników',
   'A GitHub App is already registered; remove it before registering another': 'Aplikacja GitHub jest już zarejestrowana; usuń ją, zanim zarejestrujesz kolejną',
   'GitHub did not send the app back': 'GitHub nie odesłał aplikacji',
@@ -441,7 +441,7 @@ export const exact: Record<string, string> = {
   'No GitHub App is registered': 'Nie zarejestrowano aplikacji GitHub',
   'The GitHub address must start with https://': 'Adres GitHuba musi zaczynać się od https://',
   'GitHub did not hand out an installation token': 'GitHub nie wydał tokenu instalacji',
-  'GitHub described the installation in a way team-hub does not understand': 'GitHub opisał instalację w sposób, którego team-hub nie rozumie',
+  'GitHub described the installation in a way TeamHub does not understand': 'GitHub opisał instalację w sposób, którego TeamHub nie rozumie',
 
   // ---- GitHub: the log of webhook deliveries ----
   pong: 'pong',
