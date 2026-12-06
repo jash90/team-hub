@@ -361,3 +361,53 @@ async fn the_tests_of_each_suite_are_kept_with_their_suite_and_a_list_without_su
     assert_eq!(catalog["suites"], json!([]));
     assert!(catalog["tests"][0]["suite"].is_null());
 }
+
+#[tokio::test]
+async fn the_folders_runners_found_suites_in_are_offered_with_the_newest_list_they_were_in() {
+    let hub = hub().await;
+    assert_eq!(hub.dev.get("/projects/WEB/suites").await["folders"], json!([]), "nothing listed yet");
+
+    let list = |git_ref: &'static str, sha: &'static str, suites: &'static [&'static str]| {
+        let (dev, runner) = (&hub.dev, &hub.runner);
+
+        async move {
+            let job = dev.post("/projects/WEB/catalog", json!({ "ref": git_ref, "sha": sha })).await["job"]["id"].as_i64().unwrap();
+            runner.post("/jobs/claim", claim(Some(&["run", "list", "suites"]))).await;
+            runner.patch(&format!("/jobs/{job}"), json!({ "state": "running", "commit": sha })).await;
+            let pairs: Vec<Value> = suites
+                .iter()
+                .map(|suite| {
+                    let mut pair = pair("a.e2e.ts", &["a"], "dev");
+                    pair["suite"] = json!(suite);
+                    pair
+                })
+                .collect();
+            runner.post(&format!("/jobs/{job}/catalog"), json!({ "pairs": pairs })).await;
+            runner.post(&format!("/jobs/{job}/finish"), json!({})).await;
+        }
+    };
+
+    list("main", SHA, &["apps/b", "apps/a", ""]).await;
+    list("next", "fedcba9876543210fedcba9876543210fedcba98", &["apps/b"]).await;
+
+    // Another project's lists are its own.
+    let admin = person(&hub.app, "Olga Owner", Role::Admin);
+    let ops = project(&hub.app, &admin, "OPS", true);
+    hub.app
+        .write(Actor::system("test"), |tx| {
+            tx.execute(
+                "INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, tests, listed_at) VALUES (?1, 'abc1234', '', 'main', ?2, '2099-01-01T00:00:00Z')",
+                rusqlite::params![ops, json!([{ "suite": "secret/suite", "file": "a.e2e.ts", "title": "a", "tags": [], "targets": [] }]).to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let folders = hub.dev.get("/projects/WEB/suites").await["folders"].clone();
+    let shown: Vec<(&str, &str)> =
+        folders.as_array().unwrap().iter().map(|folder| (folder["dir"].as_str().unwrap(), folder["gitRef"].as_str().unwrap())).collect();
+    assert_eq!(shown, [("apps/a", "main"), ("apps/b", "next")], "by folder, the root left out, each with its newest list");
+
+    let (status, _) = hub.dev.refused(Method::GET, "/projects/OPS/suites", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a private project's folders are for its members");
+}

@@ -33,6 +33,17 @@ export (letters, digits, `_`), and one name is not both.
 Secret values are encrypted at rest with the instance key and leave the server in one place
 only: the answer to the runner that claims a job.
 
+`GET /projects/{key}/suites` (anyone who sees the project) gives what `directory` can be picked
+from: the folders the project's runners found suites in, in its latest 50 lists (see "Listing a
+branch's tests"), by folder, each with the ref and time of the newest list it was in. Every list
+counts, not only the newest, since a list made while `directory` names a folder holds only that
+folder's suites. A suite at the repository's root is left out: an empty `directory` already
+means the whole repository. Any other folder can still be typed.
+
+```ts
+type E2eSuiteFolders = { folders: { dir: string; gitRef: string; listedAt: string }[] };
+```
+
 ## Jobs, for people
 
 ```ts

@@ -19,7 +19,7 @@ use serde_json::json;
 
 use crate::jobs::{self, NewJob};
 use crate::report::TITLE_SEPARATOR;
-use crate::types::{E2eCatalog, E2eCatalogState, E2eCatalogTest, E2eJobKind, E2eStatus};
+use crate::types::{E2eCatalog, E2eCatalogState, E2eCatalogTest, E2eJobKind, E2eStatus, E2eSuiteFolder, E2eSuiteFolders};
 use crate::{runners, settings};
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -32,6 +32,7 @@ pub const MAX_TESTS: usize = 20_000;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/projects/{key}/catalog", get(catalog_state).post(ask_for_catalog))
+        .route("/projects/{key}/suites", get(suite_folders))
         .route("/jobs/{id}/catalog", post(take_list).layer(DefaultBodyLimit::max(MAX_LIST_BYTES)))
 }
 
@@ -192,6 +193,40 @@ fn suites_of(tests: &[E2eCatalogTest]) -> Vec<String> {
     suites.sort();
     suites.dedup();
     suites
+}
+
+/// Lists read for the folders of their suites, newest first.
+const FOLDER_LISTS: i64 = 50;
+
+/// The folders the project's latest lists found suites in, each with the newest list it was in.
+/// Every list counts, not only the newest: a list made while the settings name a folder has
+/// only that folder's suites. The root suite is left out, since no folder is the whole repository.
+pub fn suite_folders_of(connection: &Connection, project_id: Id) -> ApiResult<Vec<E2eSuiteFolder>> {
+    query_all(
+        connection,
+        "SELECT dir, git_ref, listed_at FROM (
+             SELECT json_extract(test.value, '$.suite') AS dir, list.git_ref, list.listed_at,
+                    ROW_NUMBER() OVER (PARTITION BY json_extract(test.value, '$.suite') ORDER BY list.listed_at DESC, list.id DESC) AS newest
+             FROM (SELECT id, git_ref, listed_at, tests FROM e2e_catalog WHERE project_id = ?1 ORDER BY listed_at DESC, id DESC LIMIT ?2) AS list,
+                  json_each(list.tests) AS test
+             WHERE json_extract(test.value, '$.suite') != ''
+         )
+         WHERE newest = 1 ORDER BY dir",
+        (project_id, FOLDER_LISTS),
+        |row| Ok(E2eSuiteFolder { dir: row.get(0)?, git_ref: row.get(1)?, listed_at: row.get(2)? }),
+    )
+}
+
+async fn suite_folders(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<E2eSuiteFolders> {
+    app.run(move |app| {
+        app.read(|connection| {
+            let access = project_access(connection, &user, &key)?;
+
+            Ok(E2eSuiteFolders { folders: suite_folders_of(connection, access.id)? })
+        })
+    })
+    .await
+    .map(Json)
 }
 
 /// Whether the list job has delivered its tests.
