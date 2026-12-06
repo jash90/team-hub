@@ -811,6 +811,58 @@ async fn the_api_backfills_what_webhooks_missed_and_creates_branches() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_repository_connected_where_github_can_be_called_is_read_at_once() {
+    let mut client = Client::new(build_router(test_app(modules())));
+    client.setup(false).await;
+    client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Sync me" })).await;
+
+    // Nothing to call GitHub with: connected as typed, nothing tried, nothing failed.
+    let code = client.post("/api/m/github/projects/WEB/repos", json!({ "fullName": "acme/web" })).await;
+    assert_eq!((code["repos"][0]["defaultBranch"].as_str(), code["repos"][0]["syncError"].is_null()), (Some("main"), true));
+    assert_eq!(code["pulls"], json!([]));
+    client.delete(&format!("/api/m/github/repos/{}", code["repos"][0]["id"])).await;
+
+    // A token GitHub rejects: still connected, with the reason.
+    let api = fake_github().await;
+    client.put("/api/m/github/settings", json!({ "apiUrl": api, "token": "wrong" })).await;
+    let code = client.post("/api/m/github/projects/WEB/repos", json!({ "fullName": "acme/web" })).await;
+    assert_eq!(code["repos"][0]["syncError"], "GitHub rejected the token");
+    client.delete(&format!("/api/m/github/repos/{}", code["repos"][0]["id"])).await;
+
+    client.put("/api/m/github/settings", json!({ "token": "ghp_test_token" })).await;
+    let code = client.post("/api/m/github/projects/WEB/repos", json!({ "fullName": "acme/web" })).await;
+
+    assert_eq!(code["repos"][0]["defaultBranch"], "trunk", "the default branch, without waiting for a poll");
+    assert!(code["repos"][0]["syncError"].is_null());
+    assert_eq!(code["pulls"].as_array().unwrap().iter().map(|pull| pull["number"].as_i64().unwrap()).collect::<Vec<_>>(), [5]);
+    assert_eq!(client.get("/api/issues/WEB-1").await["ext"]["github"]["prs"][0]["number"], 5);
+    assert_eq!(
+        client.get("/api/projects/WEB/repositories").await,
+        json!([{ "fullName": "acme/web", "defaultBranch": "trunk" }]),
+        "what forms offer to work in"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_repository_names_the_other_project_only_to_who_may_open_it() {
+    let mut admin = Client::new(build_router(test_app(modules())));
+    admin.setup(false).await;
+    let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;
+    admin.post("/api/projects", json!({ "key": "SEC", "name": "Secret", "isPrivate": true })).await;
+    admin.post("/api/projects", json!({ "key": "OPS", "name": "Ops", "isPrivate": true })).await;
+    admin.put(&format!("/api/projects/OPS/members/{anna_id}"), json!({ "role": "admin" })).await;
+    admin.post("/api/m/github/projects/SEC/repos", json!({ "fullName": "acme/web" })).await;
+
+    let (status, refused) = anna.send(Method::POST, "/api/m/github/projects/OPS/repos", Some(json!({ "fullName": "Acme/Web" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["message"], "Acme/Web is already connected to another project");
+
+    let (_, refused) = admin.send(Method::POST, "/api/m/github/projects/OPS/repos", Some(json!({ "fullName": "acme/web" }))).await;
+    assert_eq!(refused["error"]["message"], "acme/web is already connected to project SEC");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_demo_shows_code_next_to_issues() {
     let mut client = Client::new(build_router(test_app(modules())));
     client.setup(true).await;

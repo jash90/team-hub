@@ -9,6 +9,7 @@ import type { SearchResult } from '../../bindings/SearchResult.ts';
 import type { TaskField } from '../../bindings/TaskField.ts';
 import type { TaskKind } from '../../bindings/TaskKind.ts';
 import type { TaskSlot } from '../../bindings/TaskSlot.ts';
+import { ProjectRepositoryPicker } from '../../components/project-repository-picker.tsx';
 import { QueryHints, withClause } from '../../components/query-hints.tsx';
 import { Button, Dialog, Field, Picker, useBusy } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
@@ -87,7 +88,7 @@ function QueryInput({ value, onChange, required }: { value: string; onChange: (v
 }
 
 /** One field of a kind's form. What the labels say comes from the module, in English. */
-function ConfigField({ field, value, onChange }: { field: TaskField; value: unknown; onChange: (value: unknown) => void }) {
+function ConfigField({ projectKey, field, value, onChange }: { projectKey: string; field: TaskField; value: unknown; onChange: (value: unknown) => void }) {
   const label = translateServer(field.label);
   const hint = field.hint ? translateServer(field.hint) : undefined;
   const text = typeof value === 'string' ? value : '';
@@ -110,6 +111,14 @@ function ConfigField({ field, value, onChange }: { field: TaskField; value: unkn
     return (
       <Field label={label} hint={hint}>
         <Picker value={text} options={field.required ? options : [{ value: '', label: t('None') }, ...options]} onChange={onChange} label={label} />
+      </Field>
+    );
+  }
+
+  if (field.type === 'repository') {
+    return (
+      <Field label={label} hint={hint}>
+        <ProjectRepositoryPicker projectKey={projectKey} value={text} onChange={onChange} emptyLabel={field.required ? t('Pick a repository') : t('None')} />
       </Field>
     );
   }
@@ -231,7 +240,7 @@ export function TaskDialog({ project, kinds, settings, task, onClose, onSaved }:
           </Field>
         </div>
         {kind.fields.map((field) => (
-          <ConfigField key={field.name} field={field} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} />
+          <ConfigField key={field.name} projectKey={project.key} field={field} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} />
         ))}
       </form>
     </Dialog>

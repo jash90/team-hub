@@ -573,7 +573,7 @@ export const exact: Record<string, string> = {
   Instructions: 'Wskazówki',
   'Extra guidance for the agent, the same for every issue.': 'Dodatkowe wskazówki dla agenta, takie same dla każdego zadania.',
   'Code repository': 'Repozytorium kodu',
-  'For work in code, as owner/name.': 'Do pracy w kodzie, w postaci właściciel/nazwa.',
+  'For work in code. Empty: the runner chooses.': 'Do pracy w kodzie. Puste: wybiera runner.',
   'Any runner of the project may take the runs': 'Zlecenia może podjąć dowolny runner projektu',
   'Otherwise only the runners of the person the task runs as.': 'W przeciwnym razie tylko runnery osoby, jako która działa czynność.',
   'Choose what the agent does': 'Wybierz, co ma zrobić agent',
@@ -818,6 +818,7 @@ export const patterns: Record<string, string> = {
   'GitHub is unreachable: {error}': 'Nie udało się połączyć z GitHubem: {error}',
   'GitHub answered {status} to {method} {path}: {message}': 'GitHub odpowiedział kodem {status} na {method} {path}: {t:message}',
   '{owner}/{name} is already connected to project {project}': 'Repozytorium {owner}/{name} jest już podłączone do projektu {project}',
+  '{owner}/{name} is already connected to another project': 'Repozytorium {owner}/{name} jest już podłączone do innego projektu',
   "GitHub cannot reach {url}: set TEAM_HUB_BASE_URL to this instance's public https address first":
     'GitHub nie dotrze do adresu {url}: najpierw ustaw TEAM_HUB_BASE_URL na publiczny adres https tej instancji',
   "GitHub did not send the app's {name}": 'GitHub nie przesłał pola aplikacji: {name}',

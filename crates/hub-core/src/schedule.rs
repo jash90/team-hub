@@ -21,7 +21,8 @@ string_enum!(
     TaskState { Idle => "idle", Running => "running", Ok => "ok", Failed => "failed" }
 );
 string_enum!(
-    /// What a field of a kind's form holds. `query` is text in the tracker's query language.
+    /// What a field of a kind's form holds. `query` is text in the tracker's query language;
+    /// `repository` is an `owner/name`, picked from the repositories connected to the project.
     #[derive(Default)]
     TaskFieldType {
         #[default]
@@ -31,6 +32,7 @@ string_enum!(
         Select => "select",
         Boolean => "boolean",
         Number => "number",
+        Repository => "repository",
     }
 );
 

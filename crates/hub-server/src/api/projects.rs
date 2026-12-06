@@ -5,7 +5,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use hub_app::access::project_access;
 use hub_app::services::projects::{self, NewProject, ProjectPatch};
-use hub_app::{App, AuthUser};
+use hub_app::{App, AuthUser, ProjectRepository};
 use hub_core::{Project, ProjectSummary};
 use serde::Deserialize;
 use serde_json::Value;
@@ -16,6 +16,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{key}", get(get_project).patch(update_project).delete(delete_project))
+        .route("/projects/{key}/repositories", get(project_repositories))
 }
 
 async fn list_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<ProjectSummary>> {
@@ -28,6 +29,20 @@ async fn create_project(State(app): State<App>, user: AuthUser, Json(new): Json<
 
 async fn get_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Project> {
     app.run(move |app| app.read(|connection| projects::get_project(connection, &user, &key))).await.map(Json)
+}
+
+/// The code repositories the project's switched-on modules connect to it, the main one first:
+/// what a form offers when it asks which repository to work in.
+async fn project_repositories(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<ProjectRepository>> {
+    app.run(move |app| {
+        app.read(|connection| {
+            let access = project_access(connection, &user, &key)?;
+
+            app.project_repositories(connection, access.id)
+        })
+    })
+    .await
+    .map(Json)
 }
 
 async fn update_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(patch): Json<ProjectPatch>) -> Reply<Project> {
