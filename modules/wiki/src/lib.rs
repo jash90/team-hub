@@ -88,6 +88,16 @@ r#"
 -- which forgets the organization cannot land in the first one.
 ALTER TABLE wiki_space ADD COLUMN org_id INTEGER REFERENCES organization (id);
 UPDATE wiki_space SET org_id = 1;
+"#,
+    r#"
+-- Organizations (TEAM-54), second step. A version from before organizations may have run on this
+-- database after the first step, during a rollback: what it wrote gets organization 1 here. From
+-- now on a row without an organization is refused.
+UPDATE wiki_space SET org_id = 1 WHERE org_id IS NULL;
+CREATE TRIGGER wiki_space_needs_org BEFORE INSERT ON wiki_space WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'wiki_space needs an organization'); END;
+CREATE TRIGGER wiki_space_keeps_org BEFORE UPDATE OF org_id ON wiki_space WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'wiki_space needs an organization'); END;
 "#];
 
 impl Module for WikiModule {

@@ -233,4 +233,14 @@ UPDATE e2e_settings SET install_command = '' WHERE install_command = 'npm ci';
 ALTER TABLE e2e_runner ADD COLUMN org_id INTEGER REFERENCES organization (id);
 UPDATE e2e_runner SET org_id = 1;
 "#,
+    r#"
+-- Organizations (TEAM-54), second step. A version from before organizations may have run on this
+-- database after the first step, during a rollback: what it wrote gets organization 1 here. From
+-- now on a row without an organization is refused.
+UPDATE e2e_runner SET org_id = 1 WHERE org_id IS NULL;
+CREATE TRIGGER e2e_runner_needs_org BEFORE INSERT ON e2e_runner WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
+CREATE TRIGGER e2e_runner_keeps_org BEFORE UPDATE OF org_id ON e2e_runner WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
+"#,
 ];

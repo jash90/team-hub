@@ -378,6 +378,26 @@ UPDATE jira_job SET org_id = 1;
 UPDATE jira_upload SET org_id = 1;
 UPDATE jira_user SET org_id = 1;
 "#,
+    r#"
+-- Organizations (TEAM-54), second step. A version from before organizations may have run on this
+-- database after the first step, during a rollback: what it wrote gets organization 1 here. From
+-- now on a row without an organization is refused.
+UPDATE jira_job SET org_id = 1 WHERE org_id IS NULL;
+UPDATE jira_upload SET org_id = 1 WHERE org_id IS NULL;
+UPDATE jira_user SET org_id = 1 WHERE org_id IS NULL;
+CREATE TRIGGER jira_job_needs_org BEFORE INSERT ON jira_job WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'jira_job needs an organization'); END;
+CREATE TRIGGER jira_job_keeps_org BEFORE UPDATE OF org_id ON jira_job WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'jira_job needs an organization'); END;
+CREATE TRIGGER jira_upload_needs_org BEFORE INSERT ON jira_upload WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'jira_upload needs an organization'); END;
+CREATE TRIGGER jira_upload_keeps_org BEFORE UPDATE OF org_id ON jira_upload WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'jira_upload needs an organization'); END;
+CREATE TRIGGER jira_user_needs_org BEFORE INSERT ON jira_user WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'jira_user needs an organization'); END;
+CREATE TRIGGER jira_user_keeps_org BEFORE UPDATE OF org_id ON jira_user WHEN NEW.org_id IS NULL
+BEGIN SELECT RAISE(ABORT, 'jira_user needs an organization'); END;
+"#,
 ];
 
 impl Module for JiraModule {
