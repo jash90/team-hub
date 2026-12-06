@@ -9,14 +9,14 @@ use rusqlite::Connection;
 
 use crate::model::{dev_summaries, id_list};
 
-/// Recomputes drift for `issue_ids`. Only issues of projects with a connected repository
-/// are judged: without one, "in progress with no code" would be true of everything. Epics
-/// and subtasks are not judged either; the code belongs to the issue between them.
 /// SQL, true when the status `s` of an issue is where its project's "pull request opened" rule
 /// moves issues, and not also where a new branch moves them: a status for review.
 pub(crate) const IN_REVIEW: &str = "(s.id IN (SELECT status_id FROM gh_rule WHERE project_id = s.project_id AND trigger = 'pr_opened')
      AND s.id NOT IN (SELECT status_id FROM gh_rule WHERE project_id = s.project_id AND trigger = 'branch_created'))";
 
+/// Recomputes drift for `issue_ids`. Only issues of projects with a connected repository
+/// are judged: without one, "in progress with no code" would be true of everything. Epics
+/// and subtasks are not judged either; the code belongs to the issue between them.
 pub fn recompute_drift(connection: &Connection, issue_ids: &[Id]) -> ApiResult<()> {
     if issue_ids.is_empty() {
         return Ok(());
