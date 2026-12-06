@@ -406,6 +406,7 @@ export const exact: Record<string, string> = {
 
   // ---- GitHub ----
   Repository: 'repozytorium',
+  'Pull request': 'pull request',
   'The GitHub API address must start with https://': 'Adres API GitHuba musi zaczynać się od https://',
   'No GitHub token is configured (Settings → GitHub)': 'Nie ustawiono tokenu GitHuba (Ustawienia → GitHub)',
   'GitHub rejected the token': 'GitHub odrzucił token',

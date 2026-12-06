@@ -2828,6 +2828,62 @@ td > .picker-field {
   color: var(--ink);
 }
 
+.pr-external {
+  flex: none;
+  color: var(--muted);
+}
+
+/* The page of one pull request. */
+.pr-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.pr-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 6px 0 0;
+}
+
+.pr-section {
+  margin-bottom: 16px;
+}
+
+.pr-section > .markdown,
+.pr-section > p {
+  padding: 10px 14px;
+  margin: 0;
+}
+
+.pr-check-row,
+.pr-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pr-check-row:last-child,
+.pr-commit-row:last-child {
+  border-bottom: 0;
+}
+
+.pr-commit-message {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .pr-ref {
   flex: none;
   font-size: 12.5px;

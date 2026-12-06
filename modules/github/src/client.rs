@@ -8,11 +8,12 @@ use hub_app::app::get_setting;
 use hub_app::db::now_iso;
 use hub_app::secrets::{get_secret, secret_hint};
 use hub_app::{Actor, ApiError, ApiResult, App};
+use hub_core::dev::CheckState;
 use serde_json::{json, Value};
 
 use crate::drift::recompute_all;
 use crate::ingest::{normalize_time, project_keys, upsert_branch, upsert_commits, upsert_pr, CommitAuthor, NewCommit};
-use crate::model::{GithubRepo, GithubSyncReport};
+use crate::model::{GithubCheckRun, GithubPrCommit, GithubRepo, GithubSyncReport};
 
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 pub const API_URL_SETTING: &str = "github:api_url";
@@ -67,6 +68,20 @@ pub fn clean_api_url(url: &str) -> ApiResult<String> {
 
 pub fn api_url(app: &App) -> ApiResult<String> {
     Ok(app.read(|connection| get_setting::<String>(connection, API_URL_SETTING))?.unwrap_or_else(|| DEFAULT_API_URL.to_string()))
+}
+
+/// Pages of 100 read for a pull request's page: GitHub lists at most 250 of its commits.
+const PR_PAGES: u32 = 3;
+
+/// What one check run says: failed, still going, or passed (success, neutral, skipped).
+fn run_state(run: &Value) -> CheckState {
+    if matches!(run["conclusion"].as_str(), Some("failure" | "timed_out" | "cancelled" | "action_required" | "startup_failure")) {
+        CheckState::Failing
+    } else if run["status"].as_str() != Some("completed") {
+        CheckState::Running
+    } else {
+        CheckState::Passing
+    }
 }
 
 impl GithubClient {
@@ -221,17 +236,67 @@ impl GithubClient {
             return Ok(None);
         }
 
-        let failed =
-            |run: &Value| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out" | "cancelled" | "action_required" | "startup_failure"));
-        let running = |run: &Value| run["status"].as_str() != Some("completed");
+        let states: Vec<CheckState> = runs.iter().map(run_state).collect();
 
-        Ok(Some(if runs.iter().any(failed) {
+        Ok(Some(if states.contains(&CheckState::Failing) {
             "failing"
-        } else if runs.iter().any(running) {
+        } else if states.contains(&CheckState::Running) {
             "running"
         } else {
             "passing"
         }))
+    }
+
+    /// The commits of a pull request, oldest first: every one GitHub lists, which is at most 250.
+    pub fn pull_commits(&self, full_name: &str, number: i64) -> ApiResult<Vec<GithubPrCommit>> {
+        let mut commits = Vec::new();
+
+        for page in 1..=PR_PAGES {
+            let listed = self.get(&format!("/repos/{full_name}/pulls/{number}/commits?per_page=100&page={page}"))?;
+            let listed = listed.as_array().cloned().unwrap_or_default();
+            let last = listed.len() < 100;
+
+            commits.extend(listed.iter().filter_map(|commit| {
+                Some(GithubPrCommit {
+                    sha: commit["sha"].as_str()?.to_string(),
+                    message: commit["commit"]["message"].as_str().unwrap_or_default().to_string(),
+                    author_name: commit["commit"]["author"]["name"].as_str().map(String::from),
+                    author_login: commit["author"]["login"].as_str().map(String::from),
+                    committed_at: commit["commit"]["author"]["date"].as_str().map(normalize_time),
+                    url: commit["html_url"].as_str().unwrap_or_default().to_string(),
+                })
+            }));
+
+            if last {
+                break;
+            }
+        }
+
+        Ok(commits)
+    }
+
+    /// The check runs of a commit, as GitHub lists them, up to 300.
+    pub fn check_runs(&self, full_name: &str, sha: &str) -> ApiResult<Vec<GithubCheckRun>> {
+        let mut runs = Vec::new();
+
+        for page in 1..=PR_PAGES {
+            let listed = self.get(&format!("/repos/{full_name}/commits/{sha}/check-runs?per_page=100&page={page}"))?;
+            let listed = listed["check_runs"].as_array().cloned().unwrap_or_default();
+            let last = listed.len() < 100;
+
+            runs.extend(listed.iter().map(|run| GithubCheckRun {
+                name: run["name"].as_str().unwrap_or_default().to_string(),
+                state: run_state(run),
+                conclusion: run["conclusion"].as_str().map(String::from),
+                url: run["html_url"].as_str().map(String::from),
+            }));
+
+            if last {
+                break;
+            }
+        }
+
+        Ok(runs)
     }
 
     /// Reads a repository's pull requests, branches and recent commits and links them to

@@ -7,4 +7,8 @@ export type GithubPr = { id: number, repo: string, number: number, title: string
 /**
  * Issues this pull request is linked to.
  */
-issueKeys: Array<string>, };
+issueKeys: Array<string>, 
+/**
+ * The project whose repository the pull request is in; its page is under that project.
+ */
+projectKey: string, };

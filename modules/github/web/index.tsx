@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
-import type { CheckState } from '@/bindings/CheckState.ts';
 import type { DevSummary } from '@/bindings/DevSummary.ts';
 import type { DriftKind } from '@/bindings/DriftKind.ts';
 import type { GithubAppState } from '@/bindings/GithubAppState.ts';
@@ -15,19 +14,20 @@ import type { GithubSyncReport } from '@/bindings/GithubSyncReport.ts';
 import type { GithubTrigger } from '@/bindings/GithubTrigger.ts';
 import type { Issue } from '@/bindings/Issue.ts';
 import type { IssueRow } from '@/bindings/IssueRow.ts';
-import type { PrState } from '@/bindings/PrState.ts';
 import type { Project } from '@/bindings/Project.ts';
-import type { ReviewState } from '@/bindings/ReviewState.ts';
-import { Icon, type IconName } from '@/components/icon.tsx';
+import { Icon } from '@/components/icon.tsx';
 import { IssueKey, IssueLine, canEdit } from '@/components/issue-bits.tsx';
 import { RepositoryInput } from '@/components/repository-input.tsx';
 import { Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Spinner, Tabs, Tag, attempt, copyText, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
+import { Link } from '@/router.tsx';
 import { useProject, useRemote, useSession, useStored } from '@/session.tsx';
 
 import { polish } from './pl.ts';
+import { ChecksTag, ReviewTag, STATE_ICON, checkMark, pullPath } from './pr-bits.tsx';
+import { PullView } from './pull.tsx';
 
 const DRIFT_TEXT: Record<DriftKind, string> = {
   done_with_open_pr: 'Done, but a pull request is still open',
@@ -39,28 +39,6 @@ const DRIFT_TEXT: Record<DriftKind, string> = {
   stale_pr: 'The pull request has gone quiet',
   closed_unmerged: 'The pull request was closed without merging',
 };
-
-const STATE_ICON: Record<PrState, IconName> = { open: 'pullRequest', merged: 'merge', closed: 'pullRequest' };
-
-function checkMark(checks: CheckState | null): string {
-  return checks === 'passing' ? '✓' : checks === 'failing' ? '✕' : checks === 'running' ? '●' : '';
-}
-
-function ChecksTag({ checks }: { checks: CheckState | null }) {
-  if (!checks) {
-    return null;
-  }
-
-  return <Tag tone={checks === 'passing' ? 'green' : checks === 'failing' ? 'red' : 'amber'}>{checks === 'passing' ? t('checks pass') : checks === 'failing' ? t('checks fail') : t('checks running')}</Tag>;
-}
-
-function ReviewTag({ review }: { review: ReviewState | null }) {
-  if (!review || review === 'pending') {
-    return null;
-  }
-
-  return <Tag tone={review === 'approved' ? 'green' : 'amber'}>{review === 'approved' ? t('approved') : t('changes requested')}</Tag>;
-}
 
 function DriftList({ kinds }: { kinds: DriftKind[] }) {
   return (
@@ -121,8 +99,11 @@ function PullRow({ pr, showIssues }: { pr: GithubPr; showIssues?: boolean }) {
         <Icon name={STATE_ICON[pr.state]} size={14} />
         {pr.draft && pr.state === 'open' ? t('draft') : t(pr.state)}
       </span>
-      <a href={pr.url} target="_blank" rel="noreferrer" className="pr-title">
+      <Link href={pullPath(pr)} className="pr-title">
         {pr.title}
+      </Link>
+      <a href={pr.url} target="_blank" rel="noreferrer" className="pr-external" title={t('Open on GitHub')} aria-label={t('Open on GitHub')}>
+        <Icon name="external" size={12} />
       </a>
       <span className="muted pr-ref">
         {pr.repo}#{pr.number}
@@ -877,7 +858,10 @@ function DashboardPart({ data }: { data: unknown }) {
 const githubModule: WebModule = {
   id: 'github',
   projectNav: (projectKey) => [{ id: 'code', label: () => t('Code'), icon: 'branch', path: `/p/${projectKey}/code` }],
-  routes: [{ pattern: '/p/:key/code', render: () => <CodeView /> }],
+  routes: [
+    { pattern: '/p/:key/code', render: () => <CodeView /> },
+    { pattern: '/p/:key/code/pulls/:id', render: (params) => <PullView id={Number(params.id)} /> },
+  ],
   badges: Badges,
   issuePanel: IssuePanel,
   dashboard: DashboardPart,

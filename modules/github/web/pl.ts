@@ -134,4 +134,22 @@ export const polish: Record<string, string> = {
   'The GitHub App is removed': 'Aplikacja GitHub została usunięta',
   'TeamHub forgets its key and stops using its installations. The app itself stays on GitHub until you delete it there.':
     'TeamHub zapomina jej klucz i przestaje używać jej instalacji. Sama aplikacja zostaje na GitHubie, dopóki jej tam nie usuniesz.',
+  // the page of one pull request
+  'Open on GitHub': 'Otwórz na GitHubie',
+  'No description.': 'Brak opisu.',
+  'Read from GitHub, which could not be asked: {reason}': 'Czytane z GitHuba, a nie udało się go zapytać: {reason}',
+  Checks: 'Checki',
+  'No checks ran on the last commit.': 'Na ostatnim commicie nie uruchomiono żadnych checków.',
+  Commits: 'Commity',
+  'No commits': 'Brak commitów',
+  running: 'w toku',
+  success: 'sukces',
+  failure: 'błąd',
+  skipped: 'pominięty',
+  neutral: 'neutralny',
+  cancelled: 'anulowany',
+  timed_out: 'przekroczony czas',
+  action_required: 'wymaga działania',
+  startup_failure: 'nie wystartował',
+  stale: 'nieaktualny',
 };

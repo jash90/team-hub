@@ -25,7 +25,7 @@ use crate::drift::recompute_drift;
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
     id_list, issue_branches, issue_commits, issue_pulls, project_repos, project_rules, pulls_where, repo_by_id, stored_drift, GithubDelivery,
-    GithubDriftItem, GithubIssuePanel, GithubProjectCode, GithubRepoRef, GithubRule, GithubSettings, GithubSyncReport, GithubTrigger,
+    GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubProjectCode, GithubRepoRef, GithubRule, GithubSettings, GithubSyncReport, GithubTrigger,
 };
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -41,6 +41,7 @@ pub fn routes() -> Router<App> {
         .route("/projects/{key}/rules", put(set_rules))
         .route("/repos/{id}", delete(remove_repo))
         .route("/repos/{id}/sync", post(sync_repo))
+        .route("/pulls/{id}", get(pull_detail))
         .route("/issues/{key}/branch", post(create_branch))
         .route("/issues/{key}/pull-request", post(create_pull_request))
         .route("/app", get(app_routes::get_app).delete(app_routes::remove_app))
@@ -187,6 +188,59 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
 
 async fn project_code(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<GithubProjectCode> {
     app.run(move |app| app.read(|connection| load_project_code(app, connection, &user, &key))).await.map(Json)
+}
+
+/// One pull request with its description, and its commits and check runs read from GitHub.
+/// Whoever sees the project of its repository sees it. When GitHub cannot be asked (no token,
+/// unreachable), the stored part comes back with `commitsError` and `checksError` saying why.
+async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<GithubPrDetail> {
+    let (mut detail, repo, head_sha) = app
+        .run(move |app| {
+            app.read(|connection| {
+                let stored: Option<(Id, String, Option<String>)> =
+                    query_one(connection, "SELECT repo_id, body, head_sha FROM gh_pr WHERE id = ?1", [id], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                    })?;
+                let (repo_id, body, head_sha) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
+                let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
+                project_access_by_id(connection, &user, repo.project_id)?;
+                let pr = pulls_where(connection, &format!("p.id = {id}"), 1)?.pop().ok_or_else(|| ApiError::not_found("Pull request"))?;
+                let detail = GithubPrDetail { pr, body, commits: Vec::new(), check_runs: Vec::new(), commits_error: None, checks_error: None };
+
+                Ok((detail, repo, head_sha))
+            })
+        })
+        .await?;
+
+    let worker = app.clone();
+    let number = detail.pr.number;
+    // Each part on its own: commits that loaded are shown even when the checks did not.
+    let (commits, runs) = tokio::task::spawn_blocking(move || match GithubClient::for_repo(&worker, &repo) {
+        Ok(client) => {
+            let commits = client.pull_commits(&repo.full_name, number);
+            let runs = match head_sha {
+                Some(sha) => client.check_runs(&repo.full_name, &sha),
+                None => Ok(Vec::new()),
+            };
+
+            (commits, runs)
+        }
+        Err(error) => (Err(error.clone()), Err(error)),
+    })
+    .await
+    .map_err(|_| ApiError::internal("reading the pull request was interrupted"))?;
+
+    match commits {
+        Ok(commits) => detail.commits = commits,
+        Err(error) => detail.commits_error = Some(error.message),
+    }
+
+    match runs {
+        Ok(runs) => detail.check_runs = runs,
+        Err(error) => detail.checks_error = Some(error.message),
+    }
+
+    Ok(Json(detail))
 }
 
 /// Repositories to suggest where somebody in this project types `owner/name`: the project's
