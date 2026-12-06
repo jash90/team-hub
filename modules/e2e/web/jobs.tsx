@@ -72,7 +72,11 @@ export function useJobs(project: Project): Remote<E2eJob[]> {
 }
 
 export function useTestSettings(project: Project): Remote<E2eSettings> {
-  return useRemote(() => api.get<E2eSettings>(`${BASE}/projects/${project.key}/settings`), [project.key], (event) => event.projectId === project.id && event.kind === 'e2e.settings');
+  return useRemote(
+    () => api.get<E2eSettings>(`${BASE}/projects/${project.key}/settings`),
+    [project.key],
+    (event) => event.projectId === project.id && (event.kind === 'e2e.settings' || event.kind === 'project.repositories'),
+  );
 }
 
 /** The runners that take test jobs for this project, connected or not. */

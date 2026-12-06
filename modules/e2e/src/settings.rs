@@ -130,9 +130,19 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
 }
 
 /// The project's settings with `project_repo`: what is shown, and what a job is made from.
+/// Until the settings are first saved, the ref is that repository's default branch.
 pub fn load_with_project_repo(app: &App, connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
     let mut settings = load(connection, project_id)?;
-    settings.project_repo = app.project_repositories(connection, project_id)?.into_iter().next();
+
+    if let Some(repository) = app.project_repositories(connection, project_id)?.into_iter().next() {
+        let saved = query_one(connection, "SELECT 1 FROM e2e_settings WHERE project_id = ?1", [project_id], |_| Ok(()))?.is_some();
+
+        if !saved {
+            settings.git_ref = repository.default_branch;
+        }
+
+        settings.project_repo = Some(repository.full_name);
+    }
 
     Ok(settings)
 }
@@ -320,7 +330,7 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     let access = project_access(tx, user, project_key)?;
     access.require_admin()?;
 
-    let settings = merged(load(tx, access.id)?, input)?;
+    let settings = merged(load_with_project_repo(app, tx, access.id)?, input)?;
 
     tx.execute(
         "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at)

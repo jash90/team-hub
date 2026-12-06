@@ -85,6 +85,15 @@ pub trait KeySource: Send + Sync {
     fn abandon(&self, app: &App, tickets: &[IssueTicket], error: ApiError) -> ApiError;
 }
 
+/// A code repository a module connects to a project. When a module changes which ones it
+/// connects, it emits `project.repositories` for the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRepository {
+    /// `owner/name`.
+    pub full_name: String,
+    pub default_branch: String,
+}
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -113,9 +122,9 @@ pub trait Module: Send + Sync + 'static {
     /// Called after the transaction that produced the event has committed.
     fn on_event(&self, _app: &App, _event: &Event) {}
 
-    /// The code repositories (`owner/name`) this module connects to the project, the main one
-    /// first; other modules ask through `App::project_repositories`.
-    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<String>> {
+    /// The code repositories this module connects to the project, the main one first; other
+    /// modules ask through `App::project_repositories`.
+    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
         Ok(Vec::new())
     }
 

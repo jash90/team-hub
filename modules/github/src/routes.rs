@@ -282,6 +282,7 @@ async fn add_repo(State(app): State<App>, user: AuthUser, Path(key): Path<String
             access.require_admin()?;
             connect_repo(tx, access.id, &input.full_name)?;
             tx.emit("github.synced", Some(access.id), None, json!({ "repo": input.full_name }))?;
+            tx.emit("project.repositories", Some(access.id), None, json!({ "key": access.key }))?;
 
             load_project_code(app, tx, &user, &key)
         })
@@ -312,7 +313,8 @@ async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
             tx.execute("DELETE FROM gh_repo WHERE id = ?1", [id])?;
             tx.execute(&format!("DELETE FROM gh_drift WHERE issue_id IN ({})", id_list(&issues)), [])?;
             recompute_drift(tx, &issues)?;
-            tx.emit("github.synced", Some(repo.project_id), None, json!({ "repo": repo.full_name }))
+            tx.emit("github.synced", Some(repo.project_id), None, json!({ "repo": repo.full_name }))?;
+            tx.emit("project.repositories", Some(repo.project_id), None, json!({}))
         })
     })
     .await?;

@@ -414,13 +414,13 @@ impl App {
 
     /// The code repositories the modules switched on for the project connect to it, the main
     /// one first.
-    pub fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<String>> {
+    pub fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<crate::module::ProjectRepository>> {
         let disabled = crate::services::project_modules::disabled_modules(connection, project_id)?;
-        let mut repositories: Vec<String> = Vec::new();
+        let mut repositories: Vec<crate::module::ProjectRepository> = Vec::new();
 
         for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
             for repository in module.project_repositories(connection, project_id)? {
-                if !repositories.contains(&repository) {
+                if !repositories.iter().any(|known| known.full_name.eq_ignore_ascii_case(&repository.full_name)) {
                     repositories.push(repository);
                 }
             }
