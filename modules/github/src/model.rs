@@ -173,8 +173,9 @@ pub enum FileChange {
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum DiffOmission {
-    /// GitHub gives no text diff for a binary file.
-    Binary,
+    /// GitHub gives no text diff and counts no changed lines: a binary file, an empty file, or a
+    /// change of mode only. GitHub does not say which.
+    NoTextChanges,
     /// Moved or copied with the content untouched.
     NoContentChange,
     /// Too big for GitHub to send, or for the page to show without slowing down.

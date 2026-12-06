@@ -14,6 +14,14 @@ import { initiallyOpen, parsePatch } from './diff.ts';
 
 const CHANGE_TONE: Partial<Record<FileChange, 'green' | 'red' | 'amber'>> = { added: 'green', removed: 'red', renamed: 'amber', copied: 'amber' };
 
+/** The tag of a file's change. Its own keys (`added|file`), because plain `added` and `removed` mean other things elsewhere. */
+function changeLabel(change: FileChange): string {
+  const key = `${change}|file`;
+  const text = t(key);
+
+  return text === key ? change : text;
+}
+
 /**
  * The files a pull request changes, each with its unified diff, loaded apart from the rest of the
  * page. Large files start folded so a big pull request does not stall the page.
@@ -81,7 +89,7 @@ function FileDiff({ file, open, onToggle, url }: { file: GithubPrFile; open: boo
     <div className="pr-file">
       <button type="button" className="pr-file-head" onClick={onToggle} aria-expanded={open}>
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
-        {tone && <Tag tone={tone}>{t(file.change)}</Tag>}
+        {tone && <Tag tone={tone}>{changeLabel(file.change)}</Tag>}
         <span className="pr-file-path mono" title={file.path}>
           {file.previousPath && file.previousPath !== file.path && <span className="muted">{file.previousPath} → </span>}
           {file.path}
@@ -100,8 +108,8 @@ function FileBody({ file, url }: { file: GithubPrFile; url: string }) {
 
   if (file.patch === null) {
     const why =
-      file.omitted === 'binary'
-        ? t('Binary file, no diff to show.')
+      file.omitted === 'no_text_changes'
+        ? t('No text changes to show: a binary or empty file, or only its mode changed.')
         : file.omitted === 'no_content_change'
           ? t('Moved without changes to its content.')
           : t('This diff is too large to show here.');

@@ -471,8 +471,8 @@ pub fn sync_and_record(app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncRepo
     outcome
 }
 
-/// GitHub's listed files as team-hub shows them. GitHub leaves `patch` out for a binary file,
-/// for a rename without changes and for a diff too large to send; the counts tell them apart.
+/// GitHub's listed files as team-hub shows them. GitHub leaves `patch` out for a binary or empty
+/// file, for a rename without changes and for a diff too large to send; the counts tell them apart.
 fn changed_files(listed: &[Value]) -> Vec<GithubPrFile> {
     let mut budget = MAX_PATCHES;
 
@@ -501,7 +501,7 @@ fn changed_files(listed: &[Value]) -> Vec<GithubPrFile> {
                 None if matches!(change, FileChange::Renamed | FileChange::Copied | FileChange::Unchanged) => {
                     (None, Some(DiffOmission::NoContentChange))
                 }
-                None => (None, Some(DiffOmission::Binary)),
+                None => (None, Some(DiffOmission::NoTextChanges)),
             };
 
             Some(GithubPrFile {
@@ -566,7 +566,7 @@ mod tests {
             shown,
             [
                 (FileChange::Modified, true, None),
-                (FileChange::Added, false, Some(DiffOmission::Binary)),
+                (FileChange::Added, false, Some(DiffOmission::NoTextChanges)),
                 (FileChange::Renamed, false, Some(DiffOmission::NoContentChange)),
                 (FileChange::Modified, false, Some(DiffOmission::TooLarge)),
                 (FileChange::Modified, false, Some(DiffOmission::TooLarge)),

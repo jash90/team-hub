@@ -3,4 +3,4 @@
 /**
  * Why a file's diff is not shown.
  */
-export type DiffOmission = "binary" | "no_content_change" | "too_large";
+export type DiffOmission = "no_text_changes" | "no_content_change" | "too_large";
