@@ -6,4 +6,8 @@ import type { ReviewState } from "./ReviewState";
 /**
  * A pull request reduced to what board cards and drift detection need.
  */
-export type PrBadge = { repo: string, number: number, title: string, url: string, state: PrState, draft: boolean, review: ReviewState | null, checks: CheckState | null, updatedAt: string, };
+export type PrBadge = { repo: string, number: number, title: string, url: string, state: PrState, draft: boolean, review: ReviewState | null, checks: CheckState | null, updatedAt: string, 
+/**
+ * Set when the pull request says it delivers only part of this issue: what is left, maybe "".
+ */
+partial: string | null, };

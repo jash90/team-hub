@@ -143,4 +143,11 @@ ALTER TABLE gh_delivery ADD COLUMN installation_id INTEGER;
 -- reads every page; a repository connected before this was read 300 pull requests deep.
 ALTER TABLE gh_repo ADD COLUMN pulls_backfilled INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- For a pull request linked to an issue: NULL when it delivers the issue, otherwise what is left
+-- ("Partial: WEB-12 — the export"), possibly ''. The next sync reads every pull request again so
+-- that the ones already stored are judged too.
+ALTER TABLE gh_ref ADD COLUMN partial TEXT;
+UPDATE gh_repo SET pulls_backfilled = 0;
+"#,
 ];

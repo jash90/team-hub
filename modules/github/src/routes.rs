@@ -24,8 +24,9 @@ use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubCli
 use crate::drift::recompute_drift;
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
-    id_list, issue_branches, issue_commits, issue_pulls, project_repos, project_rules, pulls_where, repo_by_id, stored_drift, GithubDelivery,
-    GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubProjectCode, GithubRepoRef, GithubRule, GithubSettings, GithubSyncReport, GithubTrigger,
+    id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, stored_drift,
+    GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubPrDetail, GithubProjectCode, GithubRepoRef, GithubRule, GithubSettings,
+    GithubSyncReport, GithubTrigger,
 };
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -169,6 +170,7 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
         |row| row.get(0),
     )?;
     let kinds = stored_drift(connection, &drifting)?;
+    let mut remaining = partial_notes(connection, &drifting)?;
     let rows: Vec<IssueRow> = rows_by_ids(app, connection, &drifting)?;
 
     let repos = project_repos(connection, project_id)?;
@@ -178,7 +180,14 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
         repos,
         rules: project_rules(connection, project_id)?,
         pulls,
-        drift: rows.into_iter().map(|issue| GithubDriftItem { kinds: kinds.get(&issue.id).cloned().unwrap_or_default(), issue }).collect(),
+        drift: rows
+            .into_iter()
+            .map(|issue| GithubDriftItem {
+                kinds: kinds.get(&issue.id).cloned().unwrap_or_default(),
+                remaining: remaining.remove(&issue.id).unwrap_or_default(),
+                issue,
+            })
+            .collect(),
         can_admin: access.require_admin().is_ok(),
         can_sync,
         webhook_configured: secret_hint(connection, WEBHOOK_SECRET)?.is_some(),
@@ -437,6 +446,7 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
 
     Ok(Some(GithubIssuePanel {
         drift: stored_drift(connection, &[issue.id])?.remove(&issue.id).unwrap_or_default(),
+        remaining: partial_notes(connection, &[issue.id])?.remove(&issue.id).unwrap_or_default(),
         suggested_branch: suggest_branch_name(&issue.key, &issue.summary, &type_name),
         can_create_branch,
         repos: repos.into_iter().map(|repo| GithubRepoRef { id: repo.id, full_name: repo.full_name }).collect(),

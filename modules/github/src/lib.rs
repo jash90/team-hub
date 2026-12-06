@@ -230,7 +230,7 @@ impl Module for GithubModule {
         let drifting = query_all(
             connection,
             &format!(
-                "SELECT i.key, i.summary, group_concat(d.kind) FROM gh_drift d JOIN issue i ON i.id = d.issue_id
+                "SELECT i.key, i.summary, group_concat(d.kind), i.id FROM gh_drift d JOIN issue i ON i.id = d.issue_id
                  WHERE i.assignee_id = ?1 AND {} GROUP BY i.id ORDER BY i.updated_at DESC LIMIT 20",
                 on("i.project_id")
             ),
@@ -238,9 +238,20 @@ impl Module for GithubModule {
             |row| {
                 let kinds: String = row.get(2)?;
 
-                Ok(json!({ "key": row.get::<_, String>(0)?, "summary": row.get::<_, String>(1)?, "kinds": kinds.split(',').collect::<Vec<_>>() }))
+                Ok((
+                    row.get::<_, Id>(3)?,
+                    json!({ "key": row.get::<_, String>(0)?, "summary": row.get::<_, String>(1)?, "kinds": kinds.split(',').collect::<Vec<_>>() }),
+                ))
             },
         )?;
+        let mut remaining = model::partial_notes(connection, &drifting.iter().map(|(id, _)| *id).collect::<Vec<_>>())?;
+        let drifting: Vec<Value> = drifting
+            .into_iter()
+            .map(|(id, mut item)| {
+                item["remaining"] = json!(remaining.remove(&id).unwrap_or_default());
+                item
+            })
+            .collect();
 
         if pulls.is_empty() && drifting.is_empty() {
             return Ok(None);

@@ -266,6 +266,53 @@ async fn merged_work_waiting_in_a_review_status_is_not_drift() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_that_delivers_part_of_an_issue_says_what_is_left() {
+    let mut hub = Hub::new().await;
+    let search = hub.issue("Search").await;
+    let export = hub.issue("Export").await;
+    let docs = hub.issue("Docs").await;
+    let body = json!({ "body": "Adds search.\n\nPartial: WEB-2 — the CSV export is left" });
+
+    hub.deliver("pull_request", pull(1, "WEB-1 WEB-2 search", "search", "opened", body.clone())).await;
+    assert_eq!((hub.status(&search).await, hub.status(&export).await), ("In Review".into(), "In Review".into()));
+
+    let mut merged = body.clone();
+    merged["state"] = json!("closed");
+    merged["merged"] = json!(true);
+    hub.deliver("pull_request", pull(1, "WEB-1 WEB-2 search", "search", "closed", merged)).await;
+    assert_eq!(hub.status(&search).await, "Done", "the same pull request delivers its other key in full");
+    assert_eq!(hub.status(&export).await, "In Review", "merging part of the work does not finish the issue");
+
+    let project = hub.client.get("/api/projects/WEB").await;
+    let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).unwrap()["id"].clone();
+    let (to_do, in_progress) = (status("To Do"), status("In Progress"));
+    hub.client.patch(&format!("/api/issues/{export}"), json!({ "statusId": in_progress })).await;
+    assert_eq!(hub.drift(&export).await, json!([]), "in progress with part of it merged: status and code agree");
+
+    let panel = hub.client.get(&format!("/api/issues/{export}")).await["panels"]["github"].clone();
+    assert_eq!(panel["remaining"], json!(["#1: the CSV export is left"]));
+
+    hub.client.patch(&format!("/api/issues/{export}"), json!({ "statusId": to_do })).await;
+    assert_eq!(hub.drift(&export).await, json!(["partially_delivered"]), "not \"code exists, not started\"");
+
+    let code = hub.client.get("/api/m/github/projects/WEB").await;
+    let item = code["drift"].as_array().unwrap().iter().find(|item| item["issue"]["key"] == export).unwrap().clone();
+    assert_eq!((item["kinds"].clone(), item["remaining"].clone()), (json!(["partially_delivered"]), json!(["#1: the CSV export is left"])));
+
+    // A later pull request that does not say it is partial delivers the rest.
+    hub.client.put("/api/m/github/projects/WEB/rules", json!([])).await;
+    hub.deliver("pull_request", pull(2, "WEB-2 export", "export", "opened", json!({}))).await;
+    hub.deliver("pull_request", pull(2, "WEB-2 export", "export", "closed", json!({ "state": "closed", "merged": true }))).await;
+    assert_eq!(hub.drift(&export).await, json!(["todo_with_code"]));
+
+    // A closing phrase does not close an issue the same description calls partial.
+    let typos = json!({ "body": "Fixes WEB-3\n- **Częściowo:** WEB-3: zostaje README", "state": "closed", "merged": true });
+    hub.deliver("pull_request", pull(3, "Typos", "typos", "closed", typos)).await;
+    assert_eq!(hub.status(&docs).await, "To Do");
+    assert_eq!(hub.drift(&docs).await, json!(["partially_delivered"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rules_can_be_changed_and_a_closing_phrase_works_without_one() {
     let mut hub = Hub::new().await;
     let key = hub.issue("Typos").await;

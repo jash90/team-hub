@@ -8,7 +8,11 @@ import type { GithubRepoRef } from "./GithubRepoRef";
 /**
  * The "Development" panel of an issue.
  */
-export type GithubIssuePanel = { branches: Array<GithubBranch>, commits: Array<GithubCommit>, prs: Array<GithubPr>, drift: Array<DriftKind>, suggestedBranch: string, 
+export type GithubIssuePanel = { branches: Array<GithubBranch>, commits: Array<GithubCommit>, prs: Array<GithubPr>, drift: Array<DriftKind>, 
+/**
+ * What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+ */
+remaining: Array<string>, suggestedBranch: string, 
 /**
  * Repositories a branch for this issue can be created in.
  */
