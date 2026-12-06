@@ -214,7 +214,9 @@ export const pl: Record<string, string> = {
   'Only the fields you set here change. Either every issue changes or none does.': 'Zmieniają się tylko pola ustawione tutaj. Zmieniają się wszystkie zadania albo żadne.',
   'Change…': 'Zmień…',
   'Leave as is': 'Bez zmian',
-  'Status and sprint can be changed when all selected issues are in one project.': 'Status i sprint można zmienić, gdy wszystkie zaznaczone zadania są z jednego projektu.',
+  'Status, sprint, epic and version can be changed when all selected issues are in one project.':
+    'Status, sprint, epik i wersję można zmienić, gdy wszystkie zaznaczone zadania są z jednego projektu.',
+  'Empty removes the due date.': 'Puste pole usuwa termin.',
 
   // backlog and board
   'What needs to be done? Enter adds it here': 'Co trzeba zrobić? Enter dodaje tutaj',
