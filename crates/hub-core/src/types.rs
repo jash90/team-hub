@@ -566,6 +566,9 @@ pub struct Bootstrap {
     /// of a server from before there was such a token.
     #[serde(default)]
     pub setup_token_required: bool,
+    /// Anybody may create an account (`/register`). Absent from the answer of an older server.
+    #[serde(default)]
+    pub registration_open: bool,
     pub user: Option<User>,
     pub csrf: Option<String>,
     pub users: Vec<User>,

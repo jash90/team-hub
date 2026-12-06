@@ -15,7 +15,7 @@ import { loadModules, useModules, type NavEntry, type WebModule } from './module
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
 import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
-import { InviteView, LoginView, SetupView } from './views/auth.tsx';
+import { InviteView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import {
   BacklogView,
   BoardView,
@@ -89,9 +89,10 @@ export function App() {
   }, [boot?.user?.id]);
 
   // The front page's "Sign in" leads to /login: an address where the sign-in form shows,
-  // and no page of the application. Whoever is signed in there belongs on the start page.
+  // and no page of the application; /register is the same for the form that creates an
+  // account. Whoever is signed in on either belongs on the start page.
   useLayoutEffect(() => {
-    if (boot?.user && window.location.pathname === '/login') {
+    if (boot?.user && (window.location.pathname === '/login' || window.location.pathname === '/register')) {
       navigate('/', { replace: true });
     }
   }, [boot?.user?.id]);
@@ -133,7 +134,7 @@ export function App() {
   if (!boot.user) {
     return (
       <>
-        <LoginView onDone={refresh} />
+        {path === '/register' && boot.registrationOpen ? <RegisterView onDone={refresh} /> : <LoginView onDone={refresh} registrationOpen={boot.registrationOpen} />}
         <Toaster />
       </>
     );

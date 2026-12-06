@@ -213,17 +213,17 @@ pub fn end_other_sessions(tx: &Tx, user_id: Id, keep_token: Option<&str>) -> Api
 }
 
 pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiResult<(User, Session)> {
-    auth::count_login_attempt(email, client)?;
+    // Addresses are stored in lower case, so `Anna@Example.com` finds the account too.
+    let email = email.trim().to_lowercase();
+    auth::count_login_attempt(&email, client)?;
 
     let found: Option<(Id, Option<String>)> = app.read(|connection| {
-        query_one(connection, "SELECT id, password_hash FROM user WHERE email = ?1 AND active = 1", [email.trim()], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        query_one(connection, "SELECT id, password_hash FROM user WHERE email = ?1 AND active = 1", [&email], |row| Ok((row.get(0)?, row.get(1)?)))
     })?;
     let verified = found.and_then(|(id, hash)| hash.filter(|hash| auth::verify_password(password, hash)).map(|_| id));
     let Some(id) = verified else { return Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong e-mail or password")) };
 
-    auth::forget_login_attempts(email, client);
+    auth::forget_login_attempts(&email, client);
 
     app.db.write(|tx| Ok((get_user(tx, id)?, auth::create_session(tx, id)?)))
 }

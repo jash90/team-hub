@@ -77,7 +77,8 @@ export function RunView({ runId }: { runId: number }) {
       <div className="desk-view-head">
         <Icon name="bot" size={18} />
         <h1>
-          <IssueKeyLink issueKey={agentRun.issueKey} /> {agentRun.issueSummary}
+          {/* A project's run (intake) has no issue until it makes one. */}
+          {agentRun.issueKey ? <IssueKeyLink issueKey={agentRun.issueKey} /> : agentRun.projectKey} {agentRun.issueSummary}
         </h1>
       </div>
       <div className="issue-line">

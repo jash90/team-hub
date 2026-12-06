@@ -5,6 +5,7 @@ import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
 import { Button, ErrorNote, Field, Spinner, useBusy } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
+import { navigate } from '../router.tsx';
 
 function AuthFrame({ title, lead, children }: { title: string; lead: string; children: ReactNode }) {
   return (
@@ -70,7 +71,7 @@ export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<voi
   );
 }
 
-export function LoginView({ onDone }: { onDone: () => Promise<void> }) {
+export function LoginView({ onDone, registrationOpen = false }: { onDone: () => Promise<void>; registrationOpen?: boolean }) {
   const [form, setForm] = useState({ email: '', password: '' });
   const [busy, run] = useBusy();
 
@@ -95,6 +96,53 @@ export function LoginView({ onDone }: { onDone: () => Promise<void> }) {
           {t('Sign in')}
         </Button>
       </form>
+      {registrationOpen && (
+        <p className="auth-switch muted">
+          {t('No account yet?')}{' '}
+          <button type="button" className="link-button" onClick={() => navigate('/register')}>
+            {t('Create one')}
+          </button>
+        </p>
+      )}
+    </AuthFrame>
+  );
+}
+
+/** Anybody creates an account of their own here, and is signed in to it straight away. */
+export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
+  const [form, setForm] = useState({ name: '', email: '', password: '' });
+  const [busy, run] = useBusy();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    void run(async () => {
+      await api.post('/api/register', form);
+      await onDone();
+    });
+  }
+
+  return (
+    <AuthFrame title={t('Create an account')} lead={t('From then on you sign in with this e-mail address and password.')}>
+      <form className="form" onSubmit={submit}>
+        <Field label={t('Your name')}>
+          <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoComplete="name" />
+        </Field>
+        <Field label={t('E-mail')}>
+          <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="email" />
+        </Field>
+        <Field label={t('Password')} hint={t('At least 8 characters')}>
+          <input className="input" type="password" required minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="new-password" />
+        </Field>
+        <Button variant="primary" type="submit" disabled={busy}>
+          {busy ? t('Creating the account…') : t('Create account')}
+        </Button>
+      </form>
+      <p className="auth-switch muted">
+        {t('Already have an account?')}{' '}
+        <button type="button" className="link-button" onClick={() => navigate('/login')}>
+          {t('Sign in')}
+        </button>
+      </p>
     </AuthFrame>
   );
 }

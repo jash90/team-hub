@@ -1,4 +1,4 @@
-//! Signing in and out, the first-run setup, and the caller's API tokens.
+//! Signing in and out, the first-run setup, registration, and the caller's API tokens.
 
 use axum::extract::{Path, State};
 use axum::http::header::SET_COOKIE;
@@ -21,6 +21,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/bootstrap", get(bootstrap))
         .route("/setup", post(setup))
+        .route("/register", post(register))
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/me/tokens", get(list_tokens).post(create_token))
@@ -38,6 +39,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
             Ok(Bootstrap {
                 setup_required,
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
+                registration_open: app.config.registration && !setup_required,
                 csrf: caller.csrf.clone(),
                 users: if signed_in.is_some() { users::list_users(connection)? } else { Vec::new() },
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
@@ -114,6 +116,54 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
             let session = app.db.write(|tx| auth::create_session(tx, user.id))?;
 
             Ok((user, session))
+        })
+        .await?;
+
+    Ok(signed_in(&app, user, session))
+}
+
+#[derive(Deserialize)]
+struct RegisterRequest {
+    name: String,
+    email: String,
+    password: String,
+}
+
+/// Anybody creates an account of their own, a member, and is signed in to it. Only where the
+/// operator has opened registration (`TEAM_HUB_REGISTRATION`), and once the instance has its
+/// administrator: before that, the first account comes from the setup.
+async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
+    if !app.config.registration {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "registration_closed",
+            "This instance does not take new accounts; ask an administrator for an invitation",
+        ));
+    }
+
+    auth::count_registration(&client)?;
+
+    let (user, session) = app
+        .run(move |app| {
+            app.db.write(|tx| {
+                if users::setup_required(tx)? {
+                    return Err(ApiError::conflict("This instance is not set up yet"));
+                }
+
+                // An account somebody added or imported without a password keeps its address:
+                // it is claimed through an invitation, and here it is a conflict like any other.
+                let new = NewUser {
+                    name: request.name,
+                    email: request.email,
+                    password: Some(request.password),
+                    role: Some(Role::Member),
+                    github_login: None,
+                };
+                let user = users::create_user(tx, &new)?;
+                let session = auth::create_session(tx, user.id)?;
+
+                Ok((user, session))
+            })
         })
         .await?;
 
