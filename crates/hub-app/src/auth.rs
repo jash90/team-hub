@@ -116,6 +116,30 @@ static ADDRESS: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(100, Duration:
 /// Tries at one account from anywhere: what stops guessing from many addresses. High enough
 /// that locking somebody else out takes a lot of work.
 static ACCOUNT: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(50, Duration::from_secs(900), LIMITED_KEYS));
+/// New accounts from one address that is the caller's own, per hour.
+static REGISTRATIONS_FROM_ADDRESS: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(5, Duration::from_secs(3600), LIMITED_KEYS));
+/// New accounts per hour from callers without an address of their own: behind a proxy whose
+/// header is not configured, that is everybody together.
+static REGISTRATIONS_SHARED: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(30, Duration::from_secs(3600), 1));
+
+/// Counts an attempt to register, made or refused: a refusal tells whether an address has an
+/// account, so trying addresses one after another is limited too.
+pub fn count_registration(client: &ClientIp) -> ApiResult<()> {
+    let allowed = match client.own() {
+        Some(address) => REGISTRATIONS_FROM_ADDRESS.hit(&address.to_string()),
+        None => REGISTRATIONS_SHARED.hit(""),
+    };
+
+    if !allowed {
+        return Err(ApiError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "too_many_registrations",
+            "Too many accounts were created from here; try again in an hour",
+        ));
+    }
+
+    Ok(())
+}
 const LIMITED_KEYS: usize = 10_000;
 
 /// No address is longer, so a longer text is nobody's account and needs no more of the memory.

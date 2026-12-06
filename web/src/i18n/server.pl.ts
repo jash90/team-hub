@@ -114,6 +114,8 @@ export const exact: Record<string, string> = {
   'Sending e-mail is not set up; an administrator can do that in Settings → E-mail': 'Wysyłanie e-maili nie jest skonfigurowane; administrator może to zrobić w Ustawienia → E-mail',
   'Wrong e-mail or password': 'Nieprawidłowy e-mail lub hasło',
   'Too many attempts; try again in a few minutes': 'Zbyt wiele prób; spróbuj ponownie za kilka minut',
+  'Too many accounts were created from here; try again in an hour': 'Z tego adresu założono już zbyt wiele kont; spróbuj ponownie za godzinę',
+  'This instance does not take new accounts; ask an administrator for an invitation': 'Ta instancja nie przyjmuje nowych kont; poproś administratora o zaproszenie',
   'Missing or stale CSRF token; reload the page': 'Brak tokenu CSRF albo token jest nieaktualny; odśwież stronę',
   'The setup token is not right': 'Token instalacyjny jest nieprawidłowy',
   'This instance is already set up': 'Ta instancja jest już skonfigurowana',

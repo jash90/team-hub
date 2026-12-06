@@ -27,6 +27,9 @@ pub struct Config {
     /// `x-real-ip`. Only set it when the server is reachable through that proxy alone: anybody
     /// else could send the header and choose the address limits count them under.
     pub client_ip_header: Option<String>,
+    /// Anybody who has the address may create an account of their own (`TEAM_HUB_REGISTRATION`).
+    /// Off by default: a signed-in member sees every open project and everybody's address.
+    pub registration: bool,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -94,6 +97,8 @@ impl Config {
             setup_token: env("TEAM_HUB_SETUP_TOKEN").map(|token| token.trim().to_string()),
             resend_url: env("TEAM_HUB_RESEND_URL").unwrap_or_else(|| "https://api.resend.com".to_string()),
             client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
+            registration: env("TEAM_HUB_REGISTRATION")
+                .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")),
         })
     }
 
@@ -111,6 +116,7 @@ impl Config {
             // Nothing listens there: no test sends a message by accident.
             resend_url: "http://127.0.0.1:9".to_string(),
             client_ip_header: None,
+            registration: false,
         }
     }
 

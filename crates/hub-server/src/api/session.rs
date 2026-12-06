@@ -39,6 +39,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
             Ok(Bootstrap {
                 setup_required,
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
+                registration_open: app.config.registration && !setup_required,
                 csrf: caller.csrf.clone(),
                 users: if signed_in.is_some() { users::list_users(connection)? } else { Vec::new() },
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
@@ -128,9 +129,20 @@ struct RegisterRequest {
     password: String,
 }
 
-/// Anybody creates an account of their own, a member, and is signed in to it. Only once the
-/// instance has its administrator: before that, the first account comes from the setup.
-async fn register(State(app): State<App>, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
+/// Anybody creates an account of their own, a member, and is signed in to it. Only where the
+/// operator has opened registration (`TEAM_HUB_REGISTRATION`), and once the instance has its
+/// administrator: before that, the first account comes from the setup.
+async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
+    if !app.config.registration {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "registration_closed",
+            "This instance does not take new accounts; ask an administrator for an invitation",
+        ));
+    }
+
+    auth::count_registration(&client)?;
+
     let (user, session) = app
         .run(move |app| {
             app.db.write(|tx| {

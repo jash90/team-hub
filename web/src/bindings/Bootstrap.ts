@@ -8,4 +8,8 @@ export type Bootstrap = { setupRequired: boolean,
  * The first account needs the instance's setup token as well. Absent from the answer
  * of a server from before there was such a token.
  */
-setupTokenRequired: boolean, user: User | null, csrf: string | null, users: Array<User>, projects: Array<ProjectSummary>, modules: Array<ModuleInfo>, version: string, unreadNotifications: number, };
+setupTokenRequired: boolean, 
+/**
+ * Anybody may create an account (`/register`). Absent from the answer of an older server.
+ */
+registrationOpen: boolean, user: User | null, csrf: string | null, users: Array<User>, projects: Array<ProjectSummary>, modules: Array<ModuleInfo>, version: string, unreadNotifications: number, };

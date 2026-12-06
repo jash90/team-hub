@@ -111,6 +111,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_LANDING_DIR` | `landing` | Where that page is |
 | `TEAM_HUB_SECRET_KEY` | generated into the data directory | 64 hex characters; encrypts stored integration tokens |
 | `TEAM_HUB_SETUP_TOKEN` | none | When set, creating the first account asks for it. Set it wherever the address is reachable by others before you have set the instance up. |
+| `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own, a member's, from `/register` (at most 5 an hour from one address). Leave it off while the instance holds one company's work: a member sees every open project and everybody's e-mail address. |
 | `TEAM_HUB_CLIENT_IP_HEADER` | none | The header the proxy in front writes the caller's address to, such as `X-Real-IP` (Railway). Limits on signing in and on desktop pairing then count per address. Set it only when the server is reachable through that proxy alone and the proxy overwrites the header, or a caller could choose its own address. Without it a public address of the connection counts; a private one (most likely the proxy) counts for nobody in particular. |
 
 ### In a container

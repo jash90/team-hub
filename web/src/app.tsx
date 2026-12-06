@@ -134,7 +134,7 @@ export function App() {
   if (!boot.user) {
     return (
       <>
-        {path === '/register' ? <RegisterView onDone={refresh} /> : <LoginView onDone={refresh} />}
+        {path === '/register' && boot.registrationOpen ? <RegisterView onDone={refresh} /> : <LoginView onDone={refresh} registrationOpen={boot.registrationOpen} />}
         <Toaster />
       </>
     );

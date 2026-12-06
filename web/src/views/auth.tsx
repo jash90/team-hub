@@ -71,7 +71,7 @@ export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<voi
   );
 }
 
-export function LoginView({ onDone }: { onDone: () => Promise<void> }) {
+export function LoginView({ onDone, registrationOpen = false }: { onDone: () => Promise<void>; registrationOpen?: boolean }) {
   const [form, setForm] = useState({ email: '', password: '' });
   const [busy, run] = useBusy();
 
@@ -96,12 +96,14 @@ export function LoginView({ onDone }: { onDone: () => Promise<void> }) {
           {t('Sign in')}
         </Button>
       </form>
-      <p className="auth-switch muted">
-        {t('No account yet?')}{' '}
-        <button type="button" className="link-button" onClick={() => navigate('/register')}>
-          {t('Create one')}
-        </button>
-      </p>
+      {registrationOpen && (
+        <p className="auth-switch muted">
+          {t('No account yet?')}{' '}
+          <button type="button" className="link-button" onClick={() => navigate('/register')}>
+            {t('Create one')}
+          </button>
+        </p>
+      )}
     </AuthFrame>
   );
 }
