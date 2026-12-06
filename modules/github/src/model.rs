@@ -496,9 +496,11 @@ pub fn partial_notes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
 }
 
 /// For each of `issue_ids` whose stored drift a status change would end, the status to move it to:
-/// merged but not done → done; done with a pull request still open → to do; not started with
-/// code → done when everything that delivers it is merged, in progress otherwise. Partial pull
-/// requests do not count as delivering. Other kinds of drift are about the code, not the status.
+/// merged but not done → done; done with a pull request still open → in progress (a to-do status
+/// would only trade the alarm for "code exists, not started"); not started with code → done when
+/// everything that delivers it is merged and nothing is left open, in progress otherwise. A merged
+/// partial pull request does not count as delivering, while an open one still keeps the issue from
+/// Done. Other kinds of drift are about the code, not the status.
 pub fn status_fixes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<HashMap<Id, GithubStatusFix>> {
     let drift = stored_drift(connection, issue_ids)?;
     let ids: Vec<Id> = drift.keys().copied().collect();
@@ -507,7 +509,7 @@ pub fn status_fixes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Hash
         &format!(
             "SELECT i.id, i.project_id, i.status_id,
                     (SELECT count(*) FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id
-                      WHERE f.kind = 'pr' AND f.issue_id = i.id AND f.partial IS NULL AND p.state = 'open'),
+                      WHERE f.kind = 'pr' AND f.issue_id = i.id AND p.state = 'open'),
                     (SELECT count(*) FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id
                       WHERE f.kind = 'pr' AND f.issue_id = i.id AND f.partial IS NULL AND p.state = 'merged')
              FROM issue i WHERE i.id IN ({})",
@@ -523,7 +525,7 @@ pub fn status_fixes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Hash
         let category = if kinds.contains(&DriftKind::MergedNotDone) {
             "done"
         } else if kinds.contains(&DriftKind::DoneWithOpenPr) {
-            "todo"
+            "in_progress"
         } else if kinds.contains(&DriftKind::TodoWithCode) {
             if open == 0 && merged > 0 {
                 "done"
@@ -533,12 +535,11 @@ pub fn status_fixes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Hash
         } else {
             continue;
         };
-        // In progress means being worked on, not waiting for review after a merge; of several
-        // to-do statuses the last one (To Do rather than Backlog) is the one next to the work.
-        let order = if category == "todo" { "position DESC, id DESC" } else { "review_after_merge, position, id" };
+        // In progress means being worked on, not waiting for review after a merge.
         let target = query_one(
             connection,
-            &format!("SELECT id, name FROM status WHERE project_id = ?1 AND category = ?2 AND id != ?3 ORDER BY {order} LIMIT 1"),
+            "SELECT id, name FROM status WHERE project_id = ?1 AND category = ?2 AND id != ?3
+             ORDER BY review_after_merge, position, id LIMIT 1",
             (project_id, category, status_id),
             |row| Ok(GithubStatusFix { status_id: row.get(0)?, name: row.get(1)? }),
         )?;

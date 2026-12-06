@@ -343,20 +343,23 @@ async fn a_disagreement_offers_the_status_that_ends_it() {
     hub.client.patch(&format!("/api/issues/{search}"), json!({ "statusId": status("Done") })).await;
     hub.deliver("pull_request", pull(3, "WEB-2 follow-up", "more", "opened", json!({}))).await;
     let panel = hub.client.get(&format!("/api/issues/{search}")).await["panels"]["github"].clone();
-    assert_eq!((panel["drift"].clone(), fix(&panel).0), (json!(["done_with_open_pr"]), json!("To Do")));
+    assert_eq!(
+        (panel["drift"].clone(), fix(&panel).0),
+        (json!(["done_with_open_pr"]), json!("In Progress")),
+        "a to-do status would only trade it for \"code exists, not started\""
+    );
+    hub.client.patch(&format!("/api/issues/{search}"), json!({ "statusId": panel["fix"]["statusId"] })).await;
+    assert_eq!(hub.drift(&search).await, json!([]), "the offered status ends the disagreement");
 
-    // Of a kanban project's to-do statuses, To Do is next to the work, not Backlog.
-    let ops = hub.client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
-    hub.client.post("/api/m/github/projects/OPS/repos", json!({ "fullName": "acme/ops" })).await;
-    let done = ops["statuses"].as_array().unwrap().iter().find(|status| status["category"] == "done").unwrap()["id"].clone();
-    let deploy = hub.client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Deploy", "statusId": done })).await["key"].as_str().unwrap().to_string();
-    hub.deliver("pull_request", pull(4, &format!("{deploy} deploy"), "deploy", "opened", json!({}))).await;
-    let panel = hub.client.get(&format!("/api/issues/{deploy}")).await["panels"]["github"].clone();
-    assert_eq!((panel["drift"].clone(), fix(&panel).0), (json!(["done_with_open_pr"]), json!("To Do")));
+    // Merged in full, but a partial pull request is still open: Done would leave it open.
+    let export = hub.issue("Export").await;
+    hub.deliver("pull_request", pull(5, &format!("{export} export"), "export", "closed", json!({ "state": "closed", "merged": true }))).await;
+    hub.deliver("pull_request", pull(6, "More export", "export-2", "opened", json!({ "body": format!("Partial: {export} — the PDF") }))).await;
+    let panel = hub.client.get(&format!("/api/issues/{export}")).await["panels"]["github"].clone();
+    assert_eq!((panel["drift"].clone(), fix(&panel).0), (json!(["todo_with_code"]), json!("In Progress")));
 
     // Drift about the code itself is not fixed by a status.
     let stale = json!({ "updated_at": days_ago(10) });
-    hub.client.patch(&format!("/api/issues/{search}"), json!({ "statusId": status("In Progress") })).await;
     hub.deliver("pull_request", pull(3, "WEB-2 follow-up", "more", "synchronize", stale)).await;
     let panel = hub.client.get(&format!("/api/issues/{search}")).await["panels"]["github"].clone();
     assert_eq!((panel["drift"].clone(), panel["fix"].clone()), (json!(["stale_pr"]), Value::Null));
