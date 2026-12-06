@@ -299,7 +299,7 @@ fn ask(tx: &Tx, user: &AuthUser, key: &str, ask: &Ask) -> ApiResult<E2eCatalogSt
     let git_ref = match (&sha, &typed) {
         (Some(sha), _) => sha.clone(),
         (None, Some(typed)) => typed.clone(),
-        (None, None) => settings::load(tx, access.id)?.git_ref,
+        (None, None) => settings::load_with_project_repo(tx.app(), tx, access.id)?.git_ref,
     };
 
     let job = match open_list_job(tx, access.id, &git_ref, on_runner.as_deref())? {

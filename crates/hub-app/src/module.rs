@@ -86,7 +86,8 @@ pub trait KeySource: Send + Sync {
 }
 
 /// A code repository a module connects to a project. When a module changes which ones it
-/// connects, it emits `project.repositories` for the project.
+/// connects, or learns a new default branch of one, it emits `project.repositories` for the
+/// project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectRepository {
     /// `owner/name`.
