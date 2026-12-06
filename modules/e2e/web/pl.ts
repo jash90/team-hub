@@ -355,6 +355,7 @@ export const polish: Record<string, string> = {
   '2. Tests on {ref}': '2. Testy na {ref}',
   'A runner is finding the tests on this branch…': 'Runner wyszukuje testy na tym branchu…',
   'Branches': 'Branche',
+  'Show branches': 'Pokaż branche',
   'Find a branch': 'Znajdź branch',
   'Find again': 'Wyszukaj ponownie',
   'Find tests': 'Znajdź testy',

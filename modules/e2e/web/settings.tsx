@@ -7,6 +7,7 @@ import { RepositoryInput } from '@/components/repository-input.tsx';
 import { Button, ErrorNote, Field, SettingsCard, Spinner, Tag, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 
+import { BranchInput } from './branch-input.tsx';
 import { VIDEO_MODES, useTestSettings } from './jobs.tsx';
 import { BASE } from './shared.tsx';
 
@@ -191,7 +192,7 @@ export function TestSettings({ project }: { project: Project }) {
             <RepositoryInput projectKey={project.key} value={plain.repo} placeholder="acme/shop" disabled={!admin} onChange={(repo) => set({ repo })} />
           </Field>
           <Field label={t('Branch, tag or commit')} hint={t('What a job runs unless it names another.')}>
-            <input className="input input-mono" value={plain.ref} placeholder="main" disabled={!admin} onChange={(event) => set({ ref: event.target.value })} />
+            <BranchInput projectKey={project.key} savedRepo={loaded.repo} value={plain.ref} disabled={!admin} onChange={(ref) => set({ ref })} />
           </Field>
         </div>
         <div className="form-row e2e-settings-row">

@@ -1073,7 +1073,7 @@ td > .picker-field {
   padding: 8px 10px;
 }
 
-.repo-input {
+.suggest-input {
   position: relative;
   display: flex;
   align-items: center;
@@ -1081,23 +1081,23 @@ td > .picker-field {
   min-width: 0;
 }
 
-.inline-form .repo-input {
+.inline-form .suggest-input {
   max-width: 320px;
 }
 
-.repo-input-field {
+.suggest-input-field {
   padding-left: 30px;
   padding-right: 32px;
 }
 
-.repo-input-icon {
+.suggest-input-icon {
   position: absolute;
   left: 10px;
   color: var(--muted);
   pointer-events: none;
 }
 
-.repo-input-toggle {
+.suggest-input-toggle {
   position: absolute;
   right: 3px;
   display: grid;
@@ -1111,29 +1111,29 @@ td > .picker-field {
   cursor: pointer;
 }
 
-.repo-input-toggle:hover {
+.suggest-input-toggle:hover {
   background: var(--sunk);
   color: var(--ink);
 }
 
-.repo-option .picker-option-body {
+.suggest-option .picker-option-body {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.repo-option-icon {
+.suggest-option-icon {
   flex: none;
   color: var(--muted);
 }
 
-.repo-option .mono {
+.suggest-option .mono {
   overflow: hidden;
   text-overflow: ellipsis;
   font-size: 13px;
 }
 
-.repo-option strong {
+.suggest-option strong {
   font-weight: 600;
 }
 
