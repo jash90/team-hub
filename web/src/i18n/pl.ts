@@ -543,6 +543,7 @@ export const pl: Record<string, string> = {
   Deactivate: 'Dezaktywuj',
   Reactivate: 'Aktywuj ponownie',
   'Account created': 'Konto utworzone',
+  '{name} is back in this organization': '{name} znów należy do tej organizacji',
   'Initial password': 'Hasło początkowe',
   'Give it to them directly; they can change it in their profile.': 'Przekaż je osobiście; można je zmienić w profilu.',
   Role: 'Rola',

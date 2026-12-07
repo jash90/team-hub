@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import type { Invitation } from '../bindings/Invitation.ts';
 import type { PersonAccess } from '../bindings/PersonAccess.ts';
 import type { User } from '../bindings/User.ts';
-import { Avatar, Button, Dialog, Field, Picker, SettingsCard, Tag, attempt, useBusy } from '../components/ui.tsx';
+import { Avatar, Button, Dialog, Field, Picker, SettingsCard, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
@@ -264,30 +264,44 @@ function PasswordLinkDialog({ user, onClose, onSent }: { user: User; onClose: ()
 }
 
 function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; onClose: () => void; onAdded: () => void }) {
-  const { refresh } = useSession();
+  const { boot, refresh } = useSession();
   const [form, setForm] = useState({ name: '', email: '', password: '', orgRole: 'member' });
   const [busy, run] = useBusy();
   const invites = mailReady && form.password === '';
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    void run(
-      async () => {
-        const user = await api.post<User>('/api/users', { ...form, password: form.password || null });
+    void run(async () => {
+      const user = await api.post<User>('/api/users', { ...form, password: form.password || null });
+      // Somebody who left the organization, or was removed from it, is taken back with the
+      // account they have: their name and password stay theirs, so one who can sign in already
+      // gets no invitation (the server would refuse it).
+      const returning = boot.formerUsers.some((former) => former.id === user.id);
 
-        // The account is there from here on, whatever becomes of the message.
-        try {
-          if (invites) {
+      // The account is there from here on, whatever becomes of the message.
+      try {
+        if (returning) {
+          const access = await api.get<PersonAccess[]>('/api/admin/access');
+          const signsIn = user.active && (access.find((one) => one.userId === user.id)?.hasPassword ?? false);
+
+          if (invites && !signsIn) {
             await api.post(`/api/users/${user.id}/invitation`, { email: form.email, language: currentLanguage() });
+            toast(t('Invitation sent to {email}', { email: form.email }));
+          } else {
+            toast(t('{name} is back in this organization', { name: user.name }));
           }
-        } finally {
-          await refresh();
-          onAdded();
-          onClose();
+        } else if (invites) {
+          await api.post(`/api/users/${user.id}/invitation`, { email: form.email, language: currentLanguage() });
+          toast(t('Invitation sent to {email}', { email: form.email }));
+        } else {
+          toast(t('Account created'));
         }
-      },
-      invites ? t('Invitation sent to {email}', { email: form.email }) : t('Account created'),
-    );
+      } finally {
+        await refresh();
+        onAdded();
+        onClose();
+      }
+    });
   }
 
   return (
