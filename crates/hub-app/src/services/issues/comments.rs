@@ -71,7 +71,7 @@ pub fn add_comment(tx: &Tx, issue_id: Id, body: &str) -> ApiResult<Comment> {
 fn own_comment(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<(Comment, Current)> {
     let comment = get_comment(connection, id)?;
     let current = load_current(connection, comment.issue_id)?;
-    let access = access::project_access_by_id(connection, user, current.project_id)?;
+    let access = access::project_access_by_id(connection, user, current.project_id).map_err(|_| ApiError::not_found("Comment"))?;
 
     if comment.author_id != Some(user.id) && access.require_admin().is_err() {
         return Err(ApiError::forbidden("You can only change your own comments"));

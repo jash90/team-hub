@@ -49,7 +49,7 @@ pub fn delete_worklog(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<()> {
         query_one(tx, "SELECT issue_id, user_id FROM worklog WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?
             .ok_or_else(|| ApiError::not_found("Work log"))?;
     let current = load_current(tx, issue_id)?;
-    let access = access::project_access_by_id(tx, user, current.project_id)?;
+    let access = access::project_access_by_id(tx, user, current.project_id).map_err(|_| ApiError::not_found("Work log"))?;
 
     if owner != Some(user.id) && access.require_admin().is_err() {
         return Err(ApiError::forbidden("You can only remove your own work logs"));

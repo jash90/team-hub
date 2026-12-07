@@ -571,3 +571,26 @@ async fn info_gives_the_endpoint_and_the_command_that_registers_it_with_claude_c
         })
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_knows_only_the_people_of_its_own_organization() {
+    let world = world();
+    world
+        .app
+        .db
+        .write(|tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')", [])?;
+            let new = NewUser { name: "Olga Other".to_string(), email: "olga@other.example".to_string(), password: None, role: None, github_login: None };
+            create_user(tx, 2, &new)?;
+
+            Ok(())
+        })
+        .expect("a second organization with a person");
+
+    let web = world.agent.ok("get_project", json!({ "key": "WEB" })).await;
+    assert_eq!(web["people"], json!(["Bartek Admin"]));
+    world.agent.ok("create_issue", json!({ "projectKey": "WEB", "summary": "Somebody's job" })).await;
+    let theirs = world.agent.error("update_issue", json!({ "key": "WEB-1", "assignee": "Olga Other" })).await;
+    let nobody = world.agent.error("update_issue", json!({ "key": "WEB-1", "assignee": "Nobody Atall" })).await;
+    assert_eq!(theirs.replace("Olga Other", "…"), nobody.replace("Nobody Atall", "…"));
+}

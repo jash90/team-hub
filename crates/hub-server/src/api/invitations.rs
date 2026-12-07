@@ -6,6 +6,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hub_app::services::invitations::{self, InvitationInput};
 use hub_app::services::mail::{self, MailPatch};
+use hub_app::services::orgs;
 use hub_app::services::users;
 use hub_app::{ApiResult, App, AuthUser};
 use hub_core::{Id, Invitation, InvitationOffer, MailSettings, PersonAccess};
@@ -63,7 +64,7 @@ async fn test_mail(State(app): State<App>, user: AuthUser, Json(request): Json<T
 
 async fn list_access(State(app): State<App>, user: AuthUser) -> Reply<Vec<PersonAccess>> {
     user.require_admin()?;
-    app.run(|app| app.read(invitations::list_access)).await.map(Json)
+    app.run(move |app| app.read(|connection| invitations::list_access(connection, user.org))).await.map(Json)
 }
 
 async fn invite(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(input): Json<InvitationInput>) -> Reply<Invitation> {
@@ -85,7 +86,13 @@ async fn password_link(State(app): State<App>, user: AuthUser, Path(id): Path<Id
 
 async fn withdraw(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
     user.require_admin()?;
-    app.run(move |app| app.db.write(|tx| invitations::forget(tx, id))).await?;
+    app.run(move |app| {
+        app.db.write(|tx| {
+            orgs::require_member(tx, user.org, id)?;
+            invitations::forget(tx, id)
+        })
+    })
+    .await?;
 
     Ok(OK)
 }

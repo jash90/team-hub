@@ -183,8 +183,11 @@ impl Compiler<'_> {
         QueryError::new(format!("That operator cannot be used with \"{}\"", clause.field), clause.position)
     }
 
+    /// Ids found by `sql` for `value` (`?1`) in the caller's organization (`?2`): a name used only
+    /// in another organization is as unknown as one used nowhere.
     fn lookup(&self, sql: &str, value: &str, clause: &Clause) -> Result<Vec<Id>, QueryError> {
-        query_all(self.connection, sql, [value], |row| row.get(0)).map_err(|error| QueryError::new(error.message, clause.position))
+        query_all(self.connection, sql, (value, self.scope.user.org), |row| row.get(0))
+            .map_err(|error| QueryError::new(error.message, clause.position))
     }
 
     fn texts(&self, clause: &Clause) -> Result<Vec<String>, QueryError> {
@@ -235,7 +238,8 @@ impl Compiler<'_> {
                 QueryValue::Func(name) => return Err(QueryError::new(format!("Unknown function {name}()"), clause.position)),
                 other => {
                     let text = value_text(other).unwrap_or_default();
-                    let found = resolve_user(self.connection, &text).map_err(|error| QueryError::new(error.message, clause.position))?;
+                    let found =
+                        resolve_user(self.connection, self.scope.user.org, &text).map_err(|error| QueryError::new(error.message, clause.position))?;
 
                     ids.push(found.ok_or_else(|| QueryError::new(format!("There is nobody called \"{text}\""), clause.position))?);
                 }
@@ -258,11 +262,11 @@ impl Compiler<'_> {
                         _ => return Err(QueryError::new(format!("Unknown function {name}()"), clause.position)),
                     };
 
-                    self.lookup("SELECT id FROM sprint WHERE state = ?1", state, clause)?
+                    self.lookup("SELECT id FROM sprint WHERE state = ?1 AND project_id IN (SELECT id FROM project WHERE org_id = ?2)", state, clause)?
                 }
                 other => {
                     let text = value_text(other).unwrap_or_default();
-                    let found = self.lookup("SELECT id FROM sprint WHERE name = ?1 COLLATE NOCASE OR CAST(id AS TEXT) = ?1", &text, clause)?;
+                    let found = self.lookup("SELECT id FROM sprint WHERE (name = ?1 COLLATE NOCASE OR CAST(id AS TEXT) = ?1) AND project_id IN (SELECT id FROM project WHERE org_id = ?2)", &text, clause)?;
 
                     if found.is_empty() {
                         return Err(QueryError::new(format!("There is no sprint called \"{text}\""), clause.position));
@@ -391,17 +395,29 @@ impl Compiler<'_> {
 
         match field.as_str() {
             "project" => {
-                let ids = self.named_ids(clause, "SELECT id FROM project WHERE key = ?1 COLLATE NOCASE OR name = ?1 COLLATE NOCASE", "project")?;
+                let ids = self.named_ids(
+                    clause,
+                    "SELECT id FROM project WHERE org_id = ?2 AND (key = ?1 COLLATE NOCASE OR name = ?1 COLLATE NOCASE)",
+                    "project",
+                )?;
 
                 self.id_condition(clause, "i.project_id", &ids)
             }
             "type" => {
-                let ids = self.named_ids(clause, "SELECT id FROM issue_type WHERE name = ?1", "issue type")?;
+                let ids = self.named_ids(
+                    clause,
+                    "SELECT id FROM issue_type WHERE name = ?1 AND project_id IN (SELECT id FROM project WHERE org_id = ?2)",
+                    "issue type",
+                )?;
 
                 self.id_condition(clause, "i.type_id", &ids)
             }
             "status" => {
-                let ids = self.named_ids(clause, "SELECT id FROM status WHERE name = ?1", "status")?;
+                let ids = self.named_ids(
+                    clause,
+                    "SELECT id FROM status WHERE name = ?1 AND project_id IN (SELECT id FROM project WHERE org_id = ?2)",
+                    "status",
+                )?;
 
                 self.id_condition(clause, "i.status_id", &ids)
             }
@@ -483,7 +499,11 @@ impl Compiler<'_> {
                 self.id_condition(clause, "i.sprint_id", &ids)
             }
             "version" => {
-                let ids = self.named_ids(clause, "SELECT id FROM version WHERE name = ?1", "version")?;
+                let ids = self.named_ids(
+                    clause,
+                    "SELECT id FROM version WHERE name = ?1 AND project_id IN (SELECT id FROM project WHERE org_id = ?2)",
+                    "version",
+                )?;
 
                 self.id_condition(clause, "i.version_id", &ids)
             }
@@ -494,7 +514,11 @@ impl Compiler<'_> {
                     let (project, number) =
                         parse_issue_key(&text).ok_or_else(|| QueryError::new(format!("\"{text}\" is not an issue key"), clause.position))?;
 
-                    ids.extend(self.lookup("SELECT id FROM issue WHERE key = ?1", &format!("{project}-{number}"), clause)?);
+                    ids.extend(self.lookup(
+                        "SELECT id FROM issue WHERE key = ?1 AND project_id IN (SELECT id FROM project WHERE org_id = ?2)",
+                        &format!("{project}-{number}"),
+                        clause,
+                    )?);
                 }
 
                 self.id_condition(clause, if field == "key" { "i.id" } else { "i.parent_id" }, &ids)

@@ -149,7 +149,9 @@ async fn nothing_is_queued_for_ones_own_change_unwanted_news_or_without_a_sender
         .db
         .write(|tx| {
             tx.execute("INSERT INTO user (email, name, role, active, color, created_at) VALUES ('zofia@example.com', 'Zofia', 'member', 1, '#fff', '2026-01-01')", [])?;
-            Ok(tx.last_insert_rowid())
+            let id = tx.last_insert_rowid();
+            tx.execute("INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (1, ?1, 'member', 1, '2026-01-01')", [id])?;
+            Ok(id)
         })
         .unwrap();
     world.assign("WEB-4", imported).await;
@@ -444,17 +446,19 @@ async fn a_member_of_another_organization_gets_a_daily_summary_by_its_schedule_t
     world.connect().await;
     let (mut ola, ola_id) = world.admin.member("Ola Nowak", "ola@example.com").await;
     ola.patch("/api/me/mail", json!({ "kinds": { "assigned": "digest" } })).await;
+    world.assign("WEB-1", ola_id).await;
+    // Ola and her project go over to the other organization: one sees only what is in one's own.
     world
         .app
         .db
         .write(|tx| {
             tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Tokyo', 'tokyo', '2026-01-01')", [])?;
             tx.execute("UPDATE org_member SET org_id = 2 WHERE user_id = ?1", [ola_id])?;
+            tx.execute("UPDATE project SET org_id = 2 WHERE key = 'WEB'", [])?;
             set_org_setting(tx, 2, "schedule", &json!({ "morning": "07:30", "afternoon": "16:00", "timezone": "Asia/Tokyo", "weekdaysOnly": false }))
         })
         .unwrap();
 
-    world.assign("WEB-1", ola_id).await;
     world.round();
     world.round();
 

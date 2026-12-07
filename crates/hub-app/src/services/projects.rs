@@ -13,7 +13,7 @@ use crate::auth::AuthUser;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::history::{record_change, FieldChange};
-use crate::services::{sprints, versions};
+use crate::services::{orgs, sprints, versions};
 
 fn map_summary(row: &rusqlite::Row) -> rusqlite::Result<ProjectSummary> {
     let mode: String = row.get(5)?;
@@ -196,6 +196,10 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
 
     let mode = new.board_mode.unwrap_or(BoardMode::Scrum);
 
+    if let Some(lead_id) = new.lead_id {
+        orgs::require_member(tx, user.org, lead_id)?;
+    }
+
     // Never the id of a deleted project: what still holds that id is not about this one.
     let last: Id = tx.query_row("SELECT coalesce(max(id), 0) FROM project", [], |row| row.get(0))?;
     let project_id = last.max(get_setting(tx, LAST_DELETED)?.unwrap_or(0)) + 1;
@@ -247,7 +251,7 @@ pub fn delete_project(app: &App, tx: &Tx, access: &ProjectAccess, confirmed: &st
 
     // The numbers of the events must go on rising, so this one is there before the others go.
     // It is about no project: nobody may see this one any more, and everybody is to ask again.
-    tx.emit("project.deleted", None, None, json!({}))?;
+    tx.emit_in(orgs::project_org(tx, access.id)?, "project.deleted", None, json!({}))?;
 
     let mine = "(SELECT id FROM issue WHERE project_id = ?1)";
     let mine_as_text = "(SELECT CAST(id AS TEXT) FROM issue WHERE project_id = ?1)";
@@ -293,6 +297,7 @@ pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> 
     }
 
     if let Some(lead_id) = patch.lead_id {
+        require_person(tx, access, lead_id)?;
         tx.execute("UPDATE project SET lead_id = ?1 WHERE id = ?2", (lead_id, access.id))?;
     }
 
@@ -345,6 +350,11 @@ pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> 
     }
 
     tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))
+}
+
+/// Refuses a person who is not in the project's organization, as if there were nobody by that id.
+fn require_person(connection: &Connection, access: &ProjectAccess, user_id: Id) -> ApiResult<()> {
+    orgs::require_member(connection, orgs::project_org(connection, access.id)?, user_id)
 }
 
 fn clean_label(name: &str, what: &str) -> ApiResult<String> {
@@ -582,6 +592,10 @@ pub fn add_component(tx: &Tx, access: &ProjectAccess, input: &ComponentInput) ->
     access.require_admin()?;
     let name = clean_label(input.name.as_deref().unwrap_or(""), "A component")?;
 
+    if let Some(lead_id) = input.lead_id.flatten() {
+        require_person(tx, access, lead_id)?;
+    }
+
     tx.execute(
         "INSERT INTO component (project_id, name, description, lead_id) VALUES (?1, ?2, ?3, ?4)",
         (access.id, name, input.description.as_deref().unwrap_or("").trim(), input.lead_id.flatten()),
@@ -605,6 +619,10 @@ pub fn update_component(tx: &Tx, access: &ProjectAccess, id: Id, input: &Compone
     }
 
     if let Some(lead_id) = input.lead_id {
+        if let Some(lead_id) = lead_id {
+            require_person(tx, access, lead_id)?;
+        }
+
         tx.execute("UPDATE component SET lead_id = ?1 WHERE id = ?2", (lead_id, id))?;
     }
 
@@ -624,6 +642,7 @@ pub fn set_member(tx: &Tx, access: &ProjectAccess, user_id: Id, role: Option<Pro
 
     match role {
         Some(role) => {
+            require_person(tx, access, user_id)?;
             tx.execute(
                 "INSERT INTO project_member (project_id, user_id, role) VALUES (?1, ?2, ?3)
                  ON CONFLICT (project_id, user_id) DO UPDATE SET role = ?3",

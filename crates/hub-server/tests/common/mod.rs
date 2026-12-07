@@ -176,3 +176,39 @@ impl Client {
 pub fn keys(value: &Value) -> Vec<String> {
     value.as_array().expect("an array").iter().map(|item| item["key"].as_str().unwrap_or("").to_string()).collect()
 }
+
+/// Organization 2, another company, with `name` as an administrator who belongs to it alone.
+/// `admin` is organization 1's administrator, signed in. Answers a client signed in to
+/// organization 2 and the new person's id.
+pub async fn other_org(app: &App, admin: &mut Client, name: &str, email: &str) -> (Client, i64) {
+    let user = admin.post("/api/users", json!({ "name": name, "email": email, "password": "long enough" })).await;
+    let user_id = user["id"].as_i64().expect("a user id");
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')",
+                [],
+            )?;
+            tx.execute("UPDATE org_member SET org_id = 2, role = 'owner' WHERE user_id = ?1", [user_id])?;
+            tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [user_id])?;
+            Ok(())
+        })
+        .expect("organization 2");
+    let mut client = Client::new(admin.router.clone());
+    client.post("/api/login", json!({ "email": email, "password": "long enough" })).await;
+
+    (client, user_id)
+}
+
+/// Makes `user_id` a member of organization `org_id` as well.
+pub fn join_org(app: &App, org_id: i64, user_id: i64) {
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, 'member', 1, '2026-01-01')",
+                (org_id, user_id),
+            )?;
+            Ok(())
+        })
+        .expect("another membership");
+}

@@ -12,6 +12,7 @@ use crate::auth::{self, AuthUser, Session};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message};
+use crate::services::orgs;
 use crate::services::users::{clean_email, get_user};
 
 const DAYS: i64 = 7;
@@ -44,12 +45,13 @@ fn may_be_invited(connection: &Connection, user_id: Id) -> ApiResult<()> {
     }
 }
 
-/// Who can sign in and who has an invitation, for administrators.
-pub fn list_access(connection: &Connection) -> ApiResult<Vec<PersonAccess>> {
+/// Who of the people of `org_id` can sign in and who has an invitation, for its administrators.
+pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonAccess>> {
     query_all(
         connection,
-        "SELECT u.id, u.password_hash IS NOT NULL, i.email, i.sent_at, i.expires_at, i.kind FROM user u LEFT JOIN invitation i ON i.user_id = u.id ORDER BY u.id",
-        [],
+        "SELECT u.id, u.password_hash IS NOT NULL, i.email, i.sent_at, i.expires_at, i.kind FROM user u LEFT JOIN invitation i ON i.user_id = u.id
+         WHERE u.id IN (SELECT user_id FROM org_member WHERE org_id = ?1) ORDER BY u.id",
+        [org_id],
         |row| {
             let email: Option<String> = row.get(2)?;
 
@@ -197,6 +199,18 @@ fn letter(email: &str, subject: String, hello: String, lines: Vec<String>, butto
 
 /// Sends somebody an invitation. One sent before stops working once this one has gone out.
 pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput) -> ApiResult<Invitation> {
+    app.read(|connection| {
+        orgs::require_member(connection, caller.org, user_id)?;
+
+        // Accepting sets the account's address, password and activity, which are every
+        // organization's the person is in: until each keeps its own (TEAM-62), only one that has
+        // the person to itself invites them.
+        if orgs::belongs_elsewhere(connection, caller.org, user_id)? {
+            return Err(ApiError::conflict("This person belongs to another organization too, so they cannot be invited from here"));
+        }
+
+        Ok(())
+    })?;
     let email = clean_email(&input.email)?;
 
     if unreachable(&email) {
@@ -227,6 +241,7 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
 /// instead of typing one for them, so only whoever reads that person's mail can use it.
 pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str) -> ApiResult<Invitation> {
     let person = app.read(|connection| {
+        orgs::require_member(connection, caller.org, user_id)?;
         may_reset(connection, user_id)?;
         get_user(connection, user_id)
     })?;

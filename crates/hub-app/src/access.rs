@@ -4,6 +4,10 @@
 //! private project exists only for its members. Viewers read; members edit issues;
 //! project admins (and the lead, and instance administrators) change its configuration.
 //!
+//! Organizations are cut off from each other here (TEAM-59): a request sees only the projects
+//! of the organization it acts in, and an instance administrator is an administrator of the
+//! projects of that organization alone. Who owns an organization decides that later (TEAM-62).
+//!
 //! A request that passes through a module (`AuthUser::through`) sees one thing less: a
 //! project that has switched that module off is, for that request, not there. So a module's
 //! routes and tools need no check of their own to respect the project's switch.
@@ -48,7 +52,7 @@ impl ProjectAccess {
 /// The role a person has in a project, or none when it is private and they are not in it. The
 /// one rule for a request (`resolve`) and for somebody who is not the caller (`user_sees_project`).
 fn role_in(connection: &Connection, user_id: Id, is_admin: bool, project: &ProjectRow) -> ApiResult<Option<ProjectRole>> {
-    let (id, _, lead_id, is_private) = project;
+    let (id, _, lead_id, is_private, _) = project;
     let membership: Option<String> =
         query_one(connection, "SELECT role FROM project_member WHERE project_id = ?1 AND user_id = ?2", (id, user_id), |row| row.get(0))?;
 
@@ -64,10 +68,11 @@ fn role_in(connection: &Connection, user_id: Id, is_admin: bool, project: &Proje
 }
 
 fn resolve(connection: &Connection, user: &AuthUser, found: Option<ProjectRow>) -> ApiResult<ProjectAccess> {
-    let project = found.ok_or_else(|| ApiError::not_found("Project"))?;
-    // A private project is indistinguishable from a missing one for outsiders.
+    // A project of another organization, like a private one for outsiders, is indistinguishable
+    // from a missing one.
+    let project = found.filter(|project| project.4 == user.org).ok_or_else(|| ApiError::not_found("Project"))?;
     let role = role_in(connection, user.id, user.is_admin(), &project)?.ok_or_else(|| ApiError::not_found("Project"))?;
-    let (id, key, _, _) = project;
+    let (id, key, _, _, _) = project;
 
     for module_id in &user.through {
         let off: Option<i64> =
@@ -81,47 +86,58 @@ fn resolve(connection: &Connection, user: &AuthUser, found: Option<ProjectRow>) 
     Ok(ProjectAccess { id, key, role })
 }
 
-type ProjectRow = (Id, String, Option<Id>, bool);
+/// Id, key, lead, private, organization.
+type ProjectRow = (Id, String, Option<Id>, bool, Id);
+
+const PROJECT_COLUMNS: &str = "SELECT id, key, lead_id, is_private, org_id FROM project";
 
 fn project_row(row: &rusqlite::Row) -> rusqlite::Result<ProjectRow> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
 }
 
 pub fn project_access(connection: &Connection, user: &AuthUser, key: &str) -> ApiResult<ProjectAccess> {
-    let found = query_one(connection, "SELECT id, key, lead_id, is_private FROM project WHERE key = ?1 COLLATE NOCASE", [key], project_row)?;
+    let found = query_one(connection, &format!("{PROJECT_COLUMNS} WHERE key = ?1 COLLATE NOCASE"), [key], project_row)?;
 
     resolve(connection, user, found)
 }
 
 pub fn project_access_by_id(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<ProjectAccess> {
-    let found = query_one(connection, "SELECT id, key, lead_id, is_private FROM project WHERE id = ?1", [id], project_row)?;
+    let found = query_one(connection, &format!("{PROJECT_COLUMNS} WHERE id = ?1"), [id], project_row)?;
 
     resolve(connection, user, found)
 }
 
 /// Whether somebody, not necessarily the caller, may see a project: for what is sent to people
-/// (notifications), which must not tell anybody about a project they are not in.
+/// (notifications), which must not tell anybody about a project they are not in. Nobody sees a
+/// project of an organization they are not an active member of.
 pub fn user_sees_project(connection: &Connection, user_id: Id, project_id: Id) -> ApiResult<bool> {
-    let Some(role) = query_one(connection, "SELECT role FROM user WHERE id = ?1", [user_id], |row| row.get::<_, String>(0))? else {
+    let Some(project) = query_one(connection, &format!("{PROJECT_COLUMNS} WHERE id = ?1"), [project_id], project_row)? else {
         return Ok(false);
     };
-    let Some(project) = query_one(connection, "SELECT id, key, lead_id, is_private FROM project WHERE id = ?1", [project_id], project_row)? else {
+    let Some(role) = query_one(
+        connection,
+        "SELECT u.role FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?2 AND m.active = 1 WHERE u.id = ?1",
+        (user_id, project.4),
+        |row| row.get::<_, String>(0),
+    )?
+    else {
         return Ok(false);
     };
 
     Ok(role_in(connection, user_id, Role::parse(&role) == Some(Role::Admin), &project)?.is_some())
 }
 
-/// A condition limiting `column` (a project id) to the projects `user` may see.
+/// A condition limiting `column` (a project id) to the projects `user` may see: those of the
+/// organization the request acts in, and of them the private ones only to their people.
 pub fn visible_projects(user: &AuthUser, column: &str) -> (String, Vec<Value>) {
     let (mut condition, mut params) = if user.is_admin() {
-        ("1 = 1".to_string(), Vec::new())
+        (format!("{column} IN (SELECT id FROM project WHERE org_id = ?)"), vec![Value::Integer(user.org)])
     } else {
         (
             format!(
-                "{column} IN (SELECT id FROM project WHERE is_private = 0 OR lead_id = ? OR id IN (SELECT project_id FROM project_member WHERE user_id = ?))"
+                "{column} IN (SELECT id FROM project WHERE org_id = ? AND (is_private = 0 OR lead_id = ? OR id IN (SELECT project_id FROM project_member WHERE user_id = ?)))"
             ),
-            vec![Value::Integer(user.id), Value::Integer(user.id)],
+            vec![Value::Integer(user.org), Value::Integer(user.id), Value::Integer(user.id)],
         )
     };
 

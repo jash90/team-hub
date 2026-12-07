@@ -225,7 +225,7 @@ fn get_project(app: &App, user: &AuthUser, input: KeyInput) -> ApiResult<Value> 
             "versions": versions,
             "components": project.components.iter().map(|component| component.name.as_str()).collect::<Vec<_>>(),
             "labels": project.labels,
-            "people": names::active_people(connection)?,
+            "people": names::active_people(connection, user.org)?,
         }))
     })
 }

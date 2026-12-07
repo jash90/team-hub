@@ -35,8 +35,13 @@ pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
         None => {
             let wanted_level = match &parent_key {
                 Some(parent) => {
-                    let parent_type: Option<Id> =
-                        query_one(tx, "SELECT type_id FROM issue WHERE key = ?1 COLLATE NOCASE", [parent.trim()], |row| row.get(0))?;
+                    // Only an issue of this project can be the parent; resolve_parent says so of any other.
+                    let parent_type: Option<Id> = query_one(
+                        tx,
+                        "SELECT type_id FROM issue WHERE key = ?1 COLLATE NOCASE AND project_id = ?2",
+                        (parent.trim(), project_id),
+                        |row| row.get(0),
+                    )?;
                     let parent_level = parent_type.map(|type_id| type_level(tx, type_id, project_id)).transpose()?;
 
                     if parent_level == Some(TypeLevel::Standard) {
@@ -78,7 +83,11 @@ pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
     let version_id = fields.version_id.flatten();
 
     if let Some(assignee_id) = assignee_id {
-        require_user(tx, assignee_id)?;
+        require_user(tx, assignee_id, project_id)?;
+    }
+
+    if let Some(reporter_id) = fields.reporter_id.flatten() {
+        require_user(tx, reporter_id, project_id)?;
     }
 
     if let Some(sprint_id) = sprint_id {

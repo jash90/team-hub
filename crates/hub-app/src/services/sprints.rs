@@ -38,6 +38,11 @@ pub fn get_sprint(connection: &Connection, id: Id) -> ApiResult<Sprint> {
     query_one(connection, &format!("SELECT {COLUMNS} FROM sprint WHERE id = ?1"), [id], map_sprint)?.ok_or_else(|| ApiError::not_found("Sprint"))
 }
 
+/// The sprint `id` if it is one of `project_id`; one of another project is none of its business.
+pub fn sprint_of(connection: &Connection, project_id: Id, id: Id) -> ApiResult<Option<Sprint>> {
+    query_one(connection, &format!("SELECT {COLUMNS} FROM sprint WHERE id = ?1 AND project_id = ?2"), (id, project_id), map_sprint)
+}
+
 pub fn active_sprint(connection: &Connection, project_id: Id) -> ApiResult<Option<Sprint>> {
     query_one(
         connection,
@@ -50,7 +55,7 @@ pub fn active_sprint(connection: &Connection, project_id: Id) -> ApiResult<Optio
 /// The sprint and the caller's access to its project.
 pub fn sprint_access(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<(Sprint, ProjectAccess)> {
     let sprint = get_sprint(connection, id)?;
-    let access = access::project_access_by_id(connection, user, sprint.project_id)?;
+    let access = access::project_access_by_id(connection, user, sprint.project_id).map_err(|_| ApiError::not_found("Sprint"))?;
 
     Ok((sprint, access))
 }
@@ -177,9 +182,9 @@ pub fn complete_sprint(tx: &Tx, user: &AuthUser, id: Id, move_to: Option<Id>) ->
 
     let target = match move_to {
         Some(target_id) => {
-            let target = get_sprint(tx, target_id)?;
+            let target = sprint_of(tx, access.id, target_id)?.ok_or_else(|| ApiError::not_found("Sprint"))?;
 
-            if target.project_id != access.id || target.state == SprintState::Closed || target.id == id {
+            if target.state == SprintState::Closed || target.id == id {
                 return Err(ApiError::bad_request("Unfinished issues can only move to an open sprint of the same project"));
             }
 

@@ -42,7 +42,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
                 registration_open: app.config.registration && !setup_required,
                 csrf: caller.csrf.clone(),
-                users: if signed_in.is_some() { users::list_users(connection)? } else { Vec::new() },
+                users: signed_in.map(|user| users::list_users(connection, user.org)).transpose()?.unwrap_or_default(),
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
                 modules: if signed_in.is_some() { app.module_infos() } else { Vec::new() },
                 version: env!("CARGO_PKG_VERSION").to_string(),

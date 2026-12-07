@@ -2,13 +2,14 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use common::{test_app, Client};
+use common::{other_org, test_app, Client};
 use http_body_util::BodyExt;
-use hub_app::Actor;
+use hub_app::{Actor, Module, ModuleMeta};
 use hub_server::build_router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -69,8 +70,8 @@ async fn an_event_reaches_only_those_who_may_see_what_it_is_about() {
     admin.post("/api/issues", json!({ "projectKey": "SEC", "summary": "Hidden plan" })).await;
     admin.post("/api/issues", json!({ "projectKey": "PUB", "summary": "Open plan" })).await;
     app.write(Actor::system("test"), |tx| {
-        tx.emit_to_admins("import.progress", json!({ "projectKey": "SEC" }))?;
-        tx.emit("instance.note", None, None, json!({}))
+        tx.emit_to_admins(1, "import.progress", json!({ "projectKey": "SEC" }))?;
+        tx.emit_in(1, "instance.note", None, json!({}))
     })
     .expect("the events are recorded");
 
@@ -85,4 +86,52 @@ async fn an_event_reaches_only_those_who_may_see_what_it_is_about() {
 
     let heard = for_outsider.heard().await;
     assert_eq!((created(&heard), has(&heard, "import.progress"), has(&heard, "instance.note")), (1, false, true), "{heard:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_company_hears_nothing_of_another() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    olga.post("/api/projects", json!({ "key": "OTH", "name": "Other" })).await;
+
+    let mut first = Listener::open(&admin).await;
+    let mut second = Listener::open(&olga).await;
+
+    admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Ours" })).await;
+    app.write(Actor::system("test"), |tx| {
+        tx.emit_to_admins(1, "import.progress", json!({}))?;
+        tx.emit_in(1, "instance.note", None, json!({}))
+    })
+    .expect("the events are recorded");
+    olga.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Theirs" })).await;
+
+    assert_eq!(first.heard().await, ["issue.created", "import.progress", "instance.note"]);
+    assert_eq!(second.heard().await, ["issue.created"], "the second company hears only its own issue");
+}
+
+/// A module that does nothing but can be switched on and off.
+struct Quiet;
+
+impl Module for Quiet {
+    fn meta(&self) -> ModuleMeta {
+        ModuleMeta { id: "quiet", name: "Quiet", description: "Nothing.", version: "0", depends_on: &[], default_enabled: true }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_company_hears_that_a_module_of_the_instance_was_switched() {
+    let app = test_app(vec![Arc::new(Quiet) as Arc<dyn Module>]);
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+
+    let mut first = Listener::open(&admin).await;
+    let mut second = Listener::open(&olga).await;
+    admin.put("/api/admin/modules/quiet", json!({ "enabled": false })).await;
+
+    assert_eq!(first.heard().await, ["instance.modules"]);
+    assert_eq!(second.heard().await, ["instance.modules"], "the switch is the instance's, so the other company's screens change too");
 }

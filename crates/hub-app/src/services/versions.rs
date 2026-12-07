@@ -50,7 +50,7 @@ pub fn get_version(connection: &Connection, id: Id) -> ApiResult<Version> {
 
 pub fn version_access(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<(Version, ProjectAccess)> {
     let version = get_version(connection, id)?;
-    let access = access::project_access_by_id(connection, user, version.project_id)?;
+    let access = access::project_access_by_id(connection, user, version.project_id).map_err(|_| ApiError::not_found("Version"))?;
 
     Ok((version, access))
 }
@@ -126,9 +126,14 @@ pub fn set_released(tx: &Tx, user: &AuthUser, id: Id, released: bool, move_open_
 
     if released {
         if let Some(target_id) = move_open_to {
+            // One of another project is as absent as one of none.
             let target = get_version(tx, target_id)?;
 
-            if target.project_id != access.id || target.released || target.id == id {
+            if target.project_id != access.id {
+                return Err(ApiError::not_found("Version"));
+            }
+
+            if target.released || target.id == id {
                 return Err(ApiError::bad_request("Unfinished issues can only move to an unreleased version of the same project"));
             }
 

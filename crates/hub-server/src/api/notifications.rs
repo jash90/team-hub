@@ -25,7 +25,7 @@ struct ReadRequest {
 }
 
 async fn mark_read(State(app): State<App>, user: AuthUser, Json(request): Json<ReadRequest>) -> Reply<Value> {
-    app.run(move |app| app.db.write(|tx| notifications::mark_read(tx, user.id, request.id))).await?;
+    app.run(move |app| app.db.write(|tx| notifications::mark_read(tx, user.id, user.org, request.id))).await?;
 
     Ok(OK)
 }

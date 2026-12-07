@@ -28,8 +28,11 @@ fn map_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
     })
 }
 
-pub fn list_users(connection: &Connection) -> ApiResult<Vec<User>> {
-    query_all(connection, &format!("SELECT {COLUMNS} FROM user ORDER BY name COLLATE NOCASE"), [], map_user)
+/// The people of `org_id`, active in it or not; those of other organizations stay unknown.
+pub fn list_users(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
+    let sql = format!("SELECT {COLUMNS} FROM user WHERE id IN (SELECT user_id FROM org_member WHERE org_id = ?1) ORDER BY name COLLATE NOCASE");
+
+    query_all(connection, &sql, [org_id], map_user)
 }
 
 pub fn get_user(connection: &Connection, id: Id) -> ApiResult<User> {
@@ -126,8 +129,13 @@ pub struct UserPatch {
 /// The e-mail address and the password belong to the account's owner alone: whoever could change
 /// them for somebody else could sign in as that person. An administrator sends a link instead.
 pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> ApiResult<User> {
-    let current = get_user(tx, id)?;
     let own = caller.id == id;
+
+    if !own {
+        orgs::require_member(tx, caller.org, id)?;
+    }
+
+    let current = get_user(tx, id)?;
 
     if !own && !caller.is_admin() {
         return Err(ApiError::forbidden("You can only change your own account"));
@@ -144,10 +152,25 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         return Err(ApiError::forbidden("Only an administrator can change roles"));
     }
 
+    // The role and the activity are kept on the account, and so are the name and the GitHub login
+    // another person would set, so they would change in every organization the person is in.
+    // Until each organization keeps its own (TEAM-62), only one that has the person to itself
+    // changes them.
+    let renames = !own
+        && (patch.name.as_deref().is_some_and(|name| name.trim() != current.name)
+            || patch.github_login.as_deref().is_some_and(|login| Some(login.trim()).filter(|login| !login.is_empty()) != current.github_login.as_deref()));
+    let account_wide =
+        renames || patch.role.is_some_and(|role| role != current.role) || patch.active.is_some_and(|active| active != current.active);
+
+    if account_wide && orgs::belongs_elsewhere(tx, caller.org, id)? {
+        return Err(ApiError::conflict("This person belongs to another organization too, so their account cannot be changed here"));
+    }
+
     let demotes = patch.role.is_some_and(|role| role != Role::Admin) || patch.active == Some(false);
 
     if demotes && current.role == Role::Admin && current.active {
-        let admins: i64 = tx.query_row("SELECT count(*) FROM user WHERE role = 'admin' AND active = 1", [], |row| row.get(0))?;
+        let sql = format!("SELECT count(*) FROM user WHERE role = 'admin' AND active = 1 AND {}", orgs::members_of("id"));
+        let admins: i64 = tx.query_row(&sql, [caller.org], |row| row.get(0))?;
 
         if admins <= 1 {
             return Err(ApiError::conflict("This is the last administrator"));
@@ -234,12 +257,12 @@ pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiRe
     app.db.write(|tx| Ok((get_user(tx, id)?, auth::create_session(tx, id)?)))
 }
 
-/// The user a piece of text names: an e-mail, a full name, or a mention handle (`anna.nowak`).
-pub fn resolve_user(connection: &Connection, text: &str) -> ApiResult<Option<Id>> {
+/// The member of `org_id` a piece of text names: an e-mail, a full name, or a mention handle
+/// (`anna.nowak`). People of other organizations are not found.
+pub fn resolve_user(connection: &Connection, org_id: Id, text: &str) -> ApiResult<Option<Id>> {
     let wanted = fold(text.trim().trim_start_matches('@'));
-    let users = query_all(connection, "SELECT id, name, email FROM user", [], |row| {
-        Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
-    })?;
+    let sql = format!("SELECT id, name, email FROM user WHERE {}", orgs::members_of("id"));
+    let users = query_all(connection, &sql, [org_id], |row| Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
 
     Ok(users
         .into_iter()

@@ -7,6 +7,7 @@ use super::current::type_level;
 use super::rows::issue_id_by_key;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::orgs;
 
 const MAX_SUMMARY: usize = 255;
 
@@ -53,8 +54,16 @@ pub(super) fn clean_labels(labels: &[String]) -> Vec<String> {
     cleaned
 }
 
-pub(super) fn require_user(connection: &Connection, id: Id) -> ApiResult<()> {
-    let found: Option<Id> = query_one(connection, "SELECT id FROM user WHERE id = ?1 AND active = 1", [id], |row| row.get(0))?;
+/// Refuses somebody who is not an active member of the project's organization in the words used
+/// for nobody at all, so that the people of another organization stay unknown.
+pub(super) fn require_user(connection: &Connection, id: Id, project_id: Id) -> ApiResult<()> {
+    let found: Option<Id> = query_one(
+        connection,
+        "SELECT u.id FROM user u JOIN org_member m ON m.user_id = u.id AND m.active = 1
+         WHERE u.id = ?1 AND u.active = 1 AND m.org_id = (SELECT org_id FROM project WHERE id = ?2)",
+        (id, project_id),
+        |row| row.get(0),
+    )?;
 
     found.map(|_| ()).ok_or_else(|| ApiError::bad_request("That person does not exist or is no longer active"))
 }
@@ -95,8 +104,13 @@ pub(super) fn resolve_parent(
 
         return Ok(None);
     };
-    let (parent_id, parent_project) =
-        issue_id_by_key(connection, parent_key)?.ok_or_else(|| ApiError::bad_request(format!("{parent_key} does not exist")))?;
+    let missing = || ApiError::bad_request(format!("{parent_key} does not exist"));
+    let (parent_id, parent_project) = issue_id_by_key(connection, parent_key)?.ok_or_else(missing)?;
+
+    // An issue of another organization is as absent as one of none.
+    if parent_project != project_id && orgs::project_org(connection, parent_project)? != orgs::project_org(connection, project_id)? {
+        return Err(missing());
+    }
 
     if parent_project != project_id {
         return Err(ApiError::bad_request("The parent must be in the same project"));

@@ -14,8 +14,8 @@ pub fn routes() -> Router<App> {
     Router::new().route("/users", get(list_users).post(create_user)).route("/users/{id}", patch(update_user))
 }
 
-async fn list_users(State(app): State<App>, _user: AuthUser) -> Reply<Vec<User>> {
-    app.run(|app| app.read(users::list_users)).await.map(Json)
+async fn list_users(State(app): State<App>, user: AuthUser) -> Reply<Vec<User>> {
+    app.run(move |app| app.read(|connection| users::list_users(connection, user.org))).await.map(Json)
 }
 
 async fn create_user(State(app): State<App>, user: AuthUser, Json(new): Json<NewUser>) -> Reply<User> {

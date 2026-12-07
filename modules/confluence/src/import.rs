@@ -215,10 +215,10 @@ fn store_pages(
              ON CONFLICT (space_id) DO UPDATE SET last_run_at = ?2, last_report = ?3",
             (space.id, &tx.now, serde_json::to_string(&report)?),
         )?;
-        tx.emit(
+        tx.emit_in(
+            space.org_id,
             "confluence.imported",
             space.project_id,
-            None,
             json!({
                 "wikiSpaceKey": space.key,
                 "spaceKey": config.space_key,

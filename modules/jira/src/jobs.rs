@@ -67,7 +67,10 @@ pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: &AuthUser) -> 
 /// Tells the open pages that a job moved. Only administrators hear it: the import page is
 /// theirs, and the project being imported may be one that not everybody will see.
 fn announce(tx: &Tx, job: &JiraJob) -> ApiResult<()> {
+    let org_id: Id = tx.query_row("SELECT org_id FROM jira_job WHERE id = ?1", [job.id], |row| row.get(0))?;
+
     tx.emit_to_admins(
+        org_id,
         EVENT,
         json!({
             "jobId": job.id,

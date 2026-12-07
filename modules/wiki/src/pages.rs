@@ -200,7 +200,7 @@ fn announce(tx: &Tx, kind: &str, space: &SpaceRecord, page_id: Id, title: &str, 
         payload["change"] = json!(change);
     }
 
-    tx.emit(kind, space.project_id, None, payload)
+    tx.emit_in(space.org_id, kind, space.project_id, payload)
 }
 
 /// Creates a page at the end of its siblings. The caller has already checked that the actor
@@ -397,7 +397,12 @@ pub fn delete_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, recursive: boo
         tx.execute("DELETE FROM wiki_page WHERE id = ?1", [id])?;
     }
 
-    tx.emit("page.deleted", space.project_id, None, json!({ "pageId": page.id, "spaceKey": space.key, "title": page.title, "pages": doomed.len() }))?;
+    tx.emit_in(
+        space.org_id,
+        "page.deleted",
+        space.project_id,
+        json!({ "pageId": page.id, "spaceKey": space.key, "title": page.title, "pages": doomed.len() }),
+    )?;
 
     Ok(doomed.len())
 }
