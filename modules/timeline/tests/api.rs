@@ -211,7 +211,7 @@ async fn a_span_is_set_changed_and_cleared_and_every_change_is_announced() {
 
     // A deleted issue takes its start with it.
     app.write(admin.user.actor(), |tx| {
-        let (id, _) = issue_id_by_key(tx, &cart)?.expect("the issue");
+        let (id, _) = issue_id_by_key(tx, hub_app::services::orgs::FIRST_ORG, &cart)?.expect("the issue");
 
         delete_issue(tx, id).map(|_| ())
     })

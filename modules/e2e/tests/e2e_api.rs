@@ -352,7 +352,7 @@ async fn issues_show_their_tests_on_the_panel_the_card_and_in_queries() {
     let module = E2eModule;
     let panel_of = |key: &str| {
         app.read(|connection| {
-            let (issue_id, _) = issue_id_by_key(connection, key)?.expect("the issue");
+            let (issue_id, _) = issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, key)?.expect("the issue");
             let row = hub_app::services::issues::row_by_id(&app, connection, issue_id)?;
 
             Ok((module.issue_panel(&app, connection, &row, &ci.user)?, row))
@@ -543,7 +543,7 @@ async fn runs_tests_and_issues_can_be_removed() {
     };
     assert_eq!(links(&app), 1);
     app.write(admin.user.actor(), |tx| {
-        let (issue_id, _) = issue_id_by_key(tx, "WEB-3")?.expect("the issue");
+        let (issue_id, _) = issue_id_by_key(tx, hub_app::services::orgs::FIRST_ORG, "WEB-3")?.expect("the issue");
 
         delete_issue(tx, issue_id).map(|_| ())
     })

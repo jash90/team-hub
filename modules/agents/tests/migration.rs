@@ -83,7 +83,7 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_run_may_then_have_no_is
             for summary in ["One", "Two"] {
                 let fields = IssuePatch { summary: Some(summary.to_string()), ..Default::default() };
 
-                create_issue(tx, &NewIssue { project_key: "WEB".to_string(), fields })?;
+                create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".to_string(), fields })?;
             }
 
             tx.execute_batch(&format!(

@@ -137,7 +137,7 @@ pub fn issue(app: &App, who: &Client, project_key: &str, summary: &str) -> Strin
     let new = NewIssue { project_key: project_key.to_string(), fields };
 
     app.write(Actor::user(who.user.id), |tx| {
-        let id = create_issue(tx, &new)?;
+        let id = create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
 
         Ok(tx.query_row("SELECT key FROM issue WHERE id = ?1", [id], |row| row.get(0))?)
     })

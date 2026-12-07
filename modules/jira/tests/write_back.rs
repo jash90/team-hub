@@ -131,7 +131,9 @@ async fn create(setup: &Setup, fields: IssuePatch) -> ApiResult<Id> {
     let (app, actor) = (setup.app.clone(), setup.admin.user.actor());
 
     tokio::task::spawn_blocking(move || {
-        app.write_creating(actor, |tx| create_issue(tx, &NewIssue { project_key: "WEB".to_string(), fields: fields.clone() }))
+        app.write_creating(actor, |tx| {
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".to_string(), fields: fields.clone() })
+        })
     })
     .await
     .unwrap()
@@ -425,7 +427,7 @@ async fn a_creation_without_jira_is_refused() {
     // And by a way that cannot ask Jira.
     let project = NewIssue { project_key: "WEB".to_string(), fields: titled("Made here") };
 
-    assert!(setup.app.write(setup.admin.user.actor(), |tx| create_issue(tx, &project)).is_err());
+    assert!(setup.app.write(setup.admin.user.actor(), |tx| create_issue(tx, hub_app::services::orgs::FIRST_ORG, &project)).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -955,9 +957,10 @@ async fn what_was_created_before_a_refusal_is_named() {
     let (app, actor) = (setup.app.clone(), setup.admin.user.actor());
     let error = tokio::task::spawn_blocking(move || {
         app.write_creating(actor, |tx| {
-            create_issue(tx, &NewIssue { project_key: "WEB".to_string(), fields: titled("First") })?;
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".to_string(), fields: titled("First") })?;
             create_issue(
                 tx,
+                hub_app::services::orgs::FIRST_ORG,
                 &NewIssue {
                     project_key: "WEB".to_string(),
                     fields: IssuePatch { due_date: Some(Some("2026-01-01".to_string())), ..titled("Second") },
@@ -983,12 +986,13 @@ async fn create_with_child(setup: &Setup, parent_type: &str, child_type: &str) -
         app.write_creating(actor, |tx| {
             let parent = create_issue(
                 tx,
+                hub_app::services::orgs::FIRST_ORG,
                 &NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { type_id: Some(parent_type), ..titled("Payments") } },
             )?;
             let key: String = tx.query_row("SELECT key FROM issue WHERE id = ?1", [parent], |row| row.get(0))?;
             let fields = IssuePatch { type_id: Some(child_type), parent_key: Some(Some(key)), ..titled("Card payments") };
 
-            create_issue(tx, &NewIssue { project_key: "WEB".to_string(), fields }).map(|_| ())
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".to_string(), fields }).map(|_| ())
         })
     })
     .await

@@ -152,7 +152,12 @@ fn an_issue_gets_the_number_the_other_system_gave_it() {
     let hub = hub();
     let ids = hub
         .app
-        .write_creating(hub.actor(), |tx| Ok(vec![issues::create_issue(tx, &new("WEB", "One"))?, issues::create_issue(tx, &new("WEB", "Two"))?]))
+        .write_creating(hub.actor(), |tx| {
+            Ok(vec![
+                issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "One"))?,
+                issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "Two"))?,
+            ])
+        })
         .unwrap();
 
     assert_eq!(hub.keys(), ["WEB-100", "WEB-101"]);
@@ -172,7 +177,7 @@ fn in_another_project_the_work_runs_once_and_nobody_is_asked() {
         .write_creating(hub.actor(), |tx| {
             runs.fetch_add(1, Ordering::SeqCst);
 
-            issues::create_issue(tx, &new("OPS", "One"))
+            issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("OPS", "One"))
         })
         .unwrap();
 
@@ -182,7 +187,7 @@ fn in_another_project_the_work_runs_once_and_nobody_is_asked() {
 #[test]
 fn without_a_ticket_an_issue_is_refused() {
     let hub = hub();
-    let error = hub.app.write(hub.actor(), |tx| issues::create_issue(tx, &new("WEB", "One"))).unwrap_err();
+    let error = hub.app.write(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "One"))).unwrap_err();
 
     assert_eq!((error.code, hub.keys().len(), hub.created()), ("conflict", 0, 0));
 }
@@ -191,7 +196,7 @@ fn without_a_ticket_an_issue_is_refused() {
 fn work_that_is_refused_here_is_never_asked_of_the_other_system() {
     let hub = hub();
 
-    assert!(hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, &new("WEB", "  "))).is_err());
+    assert!(hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "  "))).is_err());
     assert_eq!((hub.keys().len(), hub.created()), (0, 0));
 }
 
@@ -199,7 +204,8 @@ fn work_that_is_refused_here_is_never_asked_of_the_other_system() {
 fn nothing_is_created_here_when_the_other_system_does_not_answer() {
     let hub = hub();
     *hub.remote.refuses.lock().unwrap() = Some("out of order".into());
-    let error = hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, &new("WEB", "One"))).unwrap_err();
+    let error =
+        hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "One"))).unwrap_err();
 
     assert_eq!((error.message.as_str(), hub.keys().len()), ("out of order", 0));
     assert!(hub.remote.abandoned.lock().unwrap().is_empty());
@@ -217,7 +223,7 @@ fn what_changed_meanwhile_gives_the_tickets_back() {
                 let count = if run.fetch_add(1, Ordering::SeqCst) == 0 { 2 } else { times };
 
                 for index in 0..count {
-                    issues::create_issue(tx, &new("WEB", &format!("Issue {index}")))?;
+                    issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", &format!("Issue {index}")))?;
                 }
 
                 Ok(())
@@ -243,7 +249,7 @@ fn an_issue_that_became_another_meanwhile_gives_its_ticket_back() {
         .write_creating(hub.actor(), |tx| {
             let name: String = tx.query_row("SELECT name FROM project WHERE key = 'WEB'", [], |row| row.get(0))?;
 
-            issues::create_issue(tx, &new("WEB", &format!("About {name}")))
+            issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", &format!("About {name}")))
         })
         .unwrap_err();
 
@@ -254,10 +260,10 @@ fn an_issue_that_became_another_meanwhile_gives_its_ticket_back() {
 #[test]
 fn a_number_taken_here_gives_the_ticket_back() {
     let hub = hub();
-    hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, &new("WEB", "One"))).unwrap();
+    hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "One"))).unwrap();
     hub.remote.next.store(0, Ordering::SeqCst);
 
-    assert!(hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, &new("WEB", "Two"))).is_err());
+    assert!(hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "Two"))).is_err());
     assert_eq!((hub.keys(), hub.remote.abandoned.lock().unwrap().clone()), (vec!["WEB-100".to_string()], vec![100]));
 }
 
@@ -268,7 +274,7 @@ fn a_module_switched_off_in_the_project_gives_no_keys() {
         .write(hub.actor(), |tx| {
             tx.execute("INSERT INTO project_module_off (project_id, module_id) SELECT id, 'fake' FROM project WHERE key = 'WEB'", [])?;
 
-            issues::create_issue(tx, &new("WEB", "One"))
+            issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "One"))
         })
         .unwrap();
 
@@ -280,9 +286,9 @@ fn issues_of_two_projects_each_get_their_own_number() {
     let hub = hub();
     hub.app
         .write_creating(hub.actor(), |tx| {
-            issues::create_issue(tx, &new("OPS", "Local"))?;
-            issues::create_issue(tx, &new("WEB", "Theirs"))?;
-            issues::create_issue(tx, &new("OPS", "Local too"))
+            issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("OPS", "Local"))?;
+            issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "Theirs"))?;
+            issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("OPS", "Local too"))
         })
         .unwrap();
 

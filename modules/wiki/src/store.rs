@@ -16,8 +16,8 @@ use rusqlite::Connection;
 
 use crate::links::{self, Resolver};
 use crate::pages::{self, Source};
+pub use crate::spaces::{access_to, space_access, space_by_key, spaces_by_source, SpaceAccess, SpaceRecord};
 use crate::spaces::{clean_key, create_space, NewSpace};
-pub use crate::spaces::{space_access, space_by_key, spaces_by_source, SpaceAccess, SpaceRecord};
 
 const MAX_TITLE: usize = 255;
 
@@ -41,7 +41,7 @@ pub fn is_space_key(key: &str) -> bool {
 /// The space an import writes into: created on the first run, and on later runs given the
 /// new `source_ref`. A space that exists but mirrors something else, or nothing, is refused.
 pub fn upsert_space(tx: &Tx, space: &ImportedSpace) -> ApiResult<SpaceRecord> {
-    let Some(existing) = space_by_key(tx, space.key)? else {
+    let Some(existing) = space_by_key(tx, space.org_id, space.key)? else {
         return create_space(
             tx,
             &NewSpace {

@@ -34,7 +34,12 @@ fn date(day: i64) -> String {
 pub fn seed_demo(app: &App) -> ApiResult<()> {
     for plan in PLANS {
         let found: Option<(Id, Option<Id>)> = app.read(|connection| {
-            query_one(connection, "SELECT id, reporter_id FROM issue WHERE key = ?1", [plan.key], |row| Ok((row.get(0)?, row.get(1)?)))
+            query_one(
+                connection,
+                "SELECT i.id, i.reporter_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+                (plan.key, hub_app::services::orgs::FIRST_ORG),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
         })?;
         let Some((issue_id, reporter)) = found else { continue };
         let actor = reporter.map(Actor::user).unwrap_or_else(|| Actor::system("Timeline"));

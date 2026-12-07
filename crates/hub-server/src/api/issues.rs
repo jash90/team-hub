@@ -26,7 +26,7 @@ async fn create_issue(State(app): State<App>, user: AuthUser, Json(new): Json<Ne
     app.run_blocking(move |app| {
         app.write_creating(user.actor(), |tx| {
             project_access(tx, &user, &new.project_key)?.require_edit()?;
-            let id = issues::create_issue(tx, &new)?;
+            let id = issues::create_issue(tx, user.org, &new)?;
 
             issues::row_by_id(app, tx, id)
         })

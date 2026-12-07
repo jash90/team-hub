@@ -191,7 +191,7 @@ pub fn sync_page(tx: &Tx, resolver: &mut Resolver, page_id: Id, space_id: Id, bo
     let mut issues: Vec<Id> = Vec::new();
 
     for key in extract_issue_keys(body, &resolver.projects, KeyCase::Exact) {
-        if let Some((issue_id, _)) = hub_app::services::issues::issue_id_by_key(tx, &key)? {
+        if let Some((issue_id, _)) = hub_app::services::issues::issue_id_by_key(tx, resolver.org_id, &key)? {
             issues.push(issue_id);
         }
     }

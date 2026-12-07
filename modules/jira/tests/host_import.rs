@@ -102,7 +102,7 @@ fn an_imported_issue_keeps_its_number_and_its_times() {
     assert_eq!(count(&app, "SELECT issue_seq FROM project"), 123);
 
     let new = NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { summary: Some("Made here".to_string()), ..Default::default() } };
-    let made = app.write(admin.actor(), |tx| create_issue(tx, &new)).unwrap();
+    let made = app.write(admin.actor(), |tx| create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new)).unwrap();
 
     assert_eq!(count(&app, &format!("SELECT number FROM issue WHERE id = {made}")), 124);
 

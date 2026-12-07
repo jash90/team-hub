@@ -96,7 +96,8 @@ fn project_row(row: &rusqlite::Row) -> rusqlite::Result<ProjectRow> {
 }
 
 pub fn project_access(connection: &Connection, user: &AuthUser, key: &str) -> ApiResult<ProjectAccess> {
-    let found = query_one(connection, &format!("{PROJECT_COLUMNS} WHERE key = ?1 COLLATE NOCASE"), [key], project_row)?;
+    // The same key may name a project of another organization, which is never the one meant.
+    let found = query_one(connection, &format!("{PROJECT_COLUMNS} WHERE key = ?1 COLLATE NOCASE AND org_id = ?2"), (key, user.org), project_row)?;
 
     resolve(connection, user, found)
 }

@@ -70,7 +70,10 @@ async fn c_nothing_goes_out() {
 
     let issue = id_of(&app, "WEB-7");
     let user = admin.user.clone();
-    app.write(user.actor(), |tx| create_issue(tx, &NewIssue { project_key: "WEB".into(), fields: plain("Made here") })).unwrap();
+    app.write(user.actor(), |tx| {
+        create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".into(), fields: plain("Made here") })
+    })
+    .unwrap();
     app.write(user.actor(), |tx| update_issue(tx, issue, &plain("Edited here"))).unwrap();
     app.write(user.actor(), |tx| update_issue(tx, issue, &IssuePatch { status_id: Some(done), ..Default::default() })).unwrap();
     app.write(user.actor(), |tx| add_comment(tx, issue, "From TeamHub")).unwrap();
@@ -107,6 +110,7 @@ async fn c01_key_collision() {
         .write(user.actor(), |tx| {
             create_issue(
                 tx,
+                hub_app::services::orgs::FIRST_ORG,
                 &NewIssue { project_key: "WEB".into(), fields: IssuePatch { description: Some("LOCAL description".into()), ..plain("LOCAL issue") } },
             )
         })

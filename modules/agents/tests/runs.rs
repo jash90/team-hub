@@ -418,7 +418,10 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
 fn issue(world: &World, project: &str, summary: &str, description: &str) {
     let fields = IssuePatch { summary: Some(summary.to_string()), description: Some(description.to_string()), ..Default::default() };
 
-    world.app.write(world.admin.actor(), |tx| create_issue(tx, &NewIssue { project_key: project.to_string(), fields })).expect("an issue");
+    world
+        .app
+        .write(world.admin.actor(), |tx| create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: project.to_string(), fields }))
+        .expect("an issue");
 }
 
 fn project(world: &World, key: &str, is_private: bool) {
@@ -898,7 +901,7 @@ fn other_organization(world: &World) -> String {
     world.app.write(olga.actor(), |tx| create_project(tx, &olga, &other)).unwrap();
     for summary in ["Rotate the keys", "Renew the certificate"] {
         let fields = IssuePatch { summary: Some(summary.to_string()), ..Default::default() };
-        world.app.write(olga.actor(), |tx| create_issue(tx, &NewIssue { project_key: "OPS".to_string(), fields })).unwrap();
+        world.app.write(olga.actor(), |tx| create_issue(tx, olga.org, &NewIssue { project_key: "OPS".to_string(), fields })).unwrap();
     }
 
     olga_token
@@ -1801,6 +1804,7 @@ async fn in_a_project_whose_keys_another_system_gives_approving_creates_through_
         .write_creating(world.admin.actor(), |tx| {
             create_issue(
                 tx,
+                hub_app::services::orgs::FIRST_ORG,
                 &NewIssue { project_key: "JIR".to_string(), fields: IssuePatch { summary: Some("Import".to_string()), ..Default::default() } },
             )
         })
@@ -2392,9 +2396,9 @@ async fn intake_under_a_chosen_epic_proposes_issues_under_it_and_sees_its_childr
                     ..Default::default()
                 },
             };
-            create_issue(tx, &new("Reports", Some(epic), None))?;
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("Reports", Some(epic), None))?;
 
-            create_issue(tx, &new("Export as XLSX", None, None)).and_then(|_| {
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("Export as XLSX", None, None)).and_then(|_| {
                 tx.execute("UPDATE issue SET parent_id = (SELECT id FROM issue WHERE key = 'WEB-3') WHERE key = 'WEB-4'", [])?;
                 Ok(())
             })

@@ -18,15 +18,18 @@ use crate::services::history::clean_date;
 use crate::services::notifications::{notify_and_mail, notify_mentions};
 use crate::services::outbox::News;
 
-/// Creates an issue. The caller has already checked that the actor may do so. In a project whose
-/// keys another system gives out this takes a transaction of `App::write_creating`.
-pub fn create_issue(tx: &Tx, new: &NewIssue) -> ApiResult<Id> {
+/// Creates an issue in the project `new.project_key` of organization `org_id`. The caller has
+/// already checked that the actor may do so. In a project whose keys another system gives out
+/// this takes a transaction of `App::write_creating`.
+pub fn create_issue(tx: &Tx, org_id: Id, new: &NewIssue) -> ApiResult<Id> {
     let fields = &new.fields;
-    let (project_id, project_key, sequence): (Id, String, i64) =
-        query_one(tx, "SELECT id, key, issue_seq FROM project WHERE key = ?1 COLLATE NOCASE", [new.project_key.trim()], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
-        .ok_or_else(|| ApiError::not_found("Project"))?;
+    let (project_id, project_key, sequence): (Id, String, i64) = query_one(
+        tx,
+        "SELECT id, key, issue_seq FROM project WHERE key = ?1 COLLATE NOCASE AND org_id = ?2",
+        (new.project_key.trim(), org_id),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?
+    .ok_or_else(|| ApiError::not_found("Project"))?;
     let summary = clean_summary(fields.summary.as_deref().unwrap_or(""))?;
     let parent_key = fields.parent_key.clone().flatten();
 

@@ -264,8 +264,15 @@ fn seed_space(app: &App, language: DemoLanguage, owner: Id, space: &Space, demo_
 pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
     let (people, project_id, seeded) = app.read(|connection| {
         let people: Vec<Id> = query_all(connection, "SELECT id FROM user WHERE active = 1 ORDER BY id LIMIT 5", [], |row| row.get(0))?;
-        let project_id: Option<Id> = query_one(connection, "SELECT id FROM project WHERE key = 'WEB'", [], |row| row.get(0))?;
-        let seeded = spaces::space_by_key(connection, WEB_SPACE.key)?.is_some() || spaces::space_by_key(connection, TEAM_SPACE.key)?.is_some();
+        // The example data lives in the organization of whoever set the instance up.
+        let org = match people.first() {
+            Some(owner) => orgs::home_org(connection, *owner)?,
+            None => None,
+        };
+        let Some(org) = org else { return Ok((people, None, true)) };
+        let project_id: Option<Id> = query_one(connection, "SELECT id FROM project WHERE key = 'WEB' AND org_id = ?1", [org], |row| row.get(0))?;
+        let seeded =
+            spaces::space_by_key(connection, org, WEB_SPACE.key)?.is_some() || spaces::space_by_key(connection, org, TEAM_SPACE.key)?.is_some();
 
         Ok((people, project_id, seeded))
     })?;

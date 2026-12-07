@@ -246,6 +246,7 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
         tests.entry(test_id).or_default().extend(result.issue_keys.iter().cloned());
     }
 
+    let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
     let mut may_see: HashMap<Id, bool> = HashMap::new();
     let mut affected: BTreeSet<Id> = BTreeSet::new();
 
@@ -254,7 +255,8 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
         let mut named: Vec<Id> = Vec::new();
 
         for key in keys {
-            let Some((issue_id, issue_project)) = issue_id_by_key(tx, key)? else { continue };
+            // A key of another organization names nothing here.
+            let Some((issue_id, issue_project)) = issue_id_by_key(tx, org_id, key)? else { continue };
             let visible = match poster {
                 None => true,
                 Some(poster) => *may_see.entry(issue_project).or_insert_with(|| project_access_by_id(tx, poster, issue_project).is_ok()),

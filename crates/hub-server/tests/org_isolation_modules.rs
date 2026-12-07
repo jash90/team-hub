@@ -140,3 +140,47 @@ async fn a_page_does_not_link_to_the_issues_and_pages_of_another_company() {
     assert_eq!(theirs, nowhere);
     assert_eq!(nowhere.0, axum::http::StatusCode::BAD_REQUEST, "{nowhere:?}");
 }
+
+/// What an AI tool answers: whether it is an error, and its text with `key` written as `KEY`,
+/// so that an answer about another company's key can be compared with one about no key at all.
+async fn tool_answer(machine: &mut Client, name: &str, arguments: Value, key: &str) -> (bool, String) {
+    let answer = machine
+        .post("/api/m/agents/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } }))
+        .await;
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap_or_default().replace(key, "KEY");
+
+    (answer["result"]["isError"] == true, text)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ai_tools_of_one_company_find_nothing_of_the_other_by_its_key() {
+    let Scene { mut first, mut second, .. } = scene().await;
+    first.post("/api/m/wiki/spaces", json!({ "key": "ENG", "name": "Engineering" })).await;
+    let mut machine = with_token(&mut second).await;
+
+    for (name, theirs, nowhere, key, other) in [
+        ("get_issue", json!({ "key": "WEB-1" }), json!({ "key": "NONE-1" }), "WEB-1", "NONE-1"),
+        ("add_comment", json!({ "key": "WEB-1", "body": "Hi" }), json!({ "key": "NONE-1", "body": "Hi" }), "WEB-1", "NONE-1"),
+        (
+            "create_issue",
+            json!({ "projectKey": "WEB", "summary": "Sneaked in" }),
+            json!({ "projectKey": "NONE", "summary": "Sneaked in" }),
+            "WEB",
+            "NONE",
+        ),
+        (
+            "create_page",
+            json!({ "spaceKey": "ENG", "title": "Sneaked in", "body": "" }),
+            json!({ "spaceKey": "NONE", "title": "Sneaked in", "body": "" }),
+            "ENG",
+            "NONE",
+        ),
+    ] {
+        let answer = tool_answer(&mut machine, name, theirs, key).await;
+        assert!(answer.0, "{name} reached the other company: {answer:?}");
+        assert_eq!(answer, tool_answer(&mut machine, name, nowhere, other).await, "{name} tells that {key} exists");
+    }
+
+    let issue = first.get("/api/issues/WEB-1").await;
+    assert_eq!(issue["comments"].as_array().map(Vec::len), Some(0), "nobody commented on WEB-1: {issue}");
+}

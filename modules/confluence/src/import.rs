@@ -93,9 +93,9 @@ fn convert(page: &RemotePage) -> Result<String, String> {
     std::panic::catch_unwind(|| storage_to_markdown(storage)).map_err(|_| "The page could not be converted to Markdown".to_string())
 }
 
-/// The space an import of `org_id` writes into, when it exists; a space of another organization,
-/// or one that is not a Confluence mirror, is refused before anything is fetched and again in the
-/// transaction that writes.
+/// The space an import of `org_id` writes into, when it exists. A space of another organization
+/// is never found; one of this organization that is not a Confluence mirror is refused before
+/// anything is fetched and again in the transaction that writes.
 fn target_space(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<SpaceRecord>> {
     if !store::is_space_key(key) {
         return Err(ApiError::bad_request(format!(
@@ -103,13 +103,7 @@ fn target_space(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Opt
         )));
     }
 
-    let space = store::space_by_key(connection, key)?;
-
-    // Keys are still the instance's (TEAM-61), so a taken one is said to be taken, as when a
-    // space is created; nothing more of it is told or touched.
-    if space.as_ref().is_some_and(|space| space.org_id != org_id) {
-        return Err(ApiError::conflict(format!("The space key {key} is already taken")));
-    }
+    let space = store::space_by_key(connection, org_id, key)?;
 
     if let Some(other) = space.as_ref().filter(|space| space.source != SOURCE) {
         return Err(ApiError::conflict(format!(
@@ -284,7 +278,8 @@ pub fn list(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<Confluenc
     let mut imports = Vec::new();
 
     for space in store::spaces_by_source(connection, SOURCE)? {
-        if store::space_access(connection, user, &space.key).is_err() {
+        // Access is decided on the space itself: its key may also be another organization's.
+        if store::access_to(connection, user, space.clone()).is_err() {
             continue;
         }
 
@@ -312,8 +307,8 @@ pub fn list(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<Confluenc
 /// The stored configuration of the import behind a knowledge base space of `org_id`; one of
 /// another organization is as missing as none.
 pub fn stored_config(connection: &Connection, org_id: Id, wiki_space_key: &str) -> ApiResult<(String, ImportConfig)> {
-    let space = store::space_by_key(connection, wiki_space_key)?
-        .filter(|space| space.source == SOURCE && space.org_id == org_id)
+    let space = store::space_by_key(connection, org_id, wiki_space_key)?
+        .filter(|space| space.source == SOURCE)
         .ok_or_else(|| ApiError::not_found("Import"))?;
     let config = ImportConfig::of(&space).filter(|config| !config.space_key.is_empty()).ok_or_else(|| ApiError::not_found("Import"))?;
 

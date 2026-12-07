@@ -111,7 +111,7 @@ pub fn issue_at(app: &App, who: &Client, project_key: &str, summary: &str, at: S
             due_date: Some(fields.due.clone()),
             ..Default::default()
         };
-        let id = create_issue(tx, &NewIssue { project_key: project_key.to_string(), fields: patch })?;
+        let id = create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: project_key.to_string(), fields: patch })?;
 
         Ok(tx.query_row("SELECT key FROM issue WHERE id = ?1", [id], |row| row.get(0))?)
     })
