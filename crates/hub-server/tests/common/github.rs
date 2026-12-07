@@ -1,0 +1,612 @@
+//! A stand-in GitHub for the GitHub module's tests, and an instance whose GitHub App it serves:
+//! registering the app, claiming an installation, connecting repositories and delivering the
+//! app's webhook events.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use hub_app::{App, Config};
+use hub_server::{build_router, modules};
+use ring::signature::{KeyPair, RsaKeyPair, UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
+use serde_json::{json, Value};
+use sha2::Sha256;
+
+use super::Client;
+
+pub const PEM: &str = include_str!("../fixtures/github-app.pem");
+pub const CLIENT_ID: &str = "Iv1.test";
+/// The secret GitHub signs the app's webhook deliveries with.
+pub const WEBHOOK_SECRET: &str = "app-webhook-secret";
+/// Where GitHub delivers the app's webhook events.
+pub const APP_EVENTS: &str = "/hooks/github/app/events";
+
+/// One call to a repository's API, as the stand-in GitHub received it.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    /// The Authorization header, "" when none was sent.
+    pub authorization: String,
+    /// The JSON body, `Value::Null` when there was none.
+    pub body: Value,
+}
+
+impl Call {
+    /// "METHOD path body", the body left out when there is none.
+    pub fn line(&self) -> String {
+        match &self.body {
+            Value::Null => format!("{} {}", self.method, self.path),
+            body => format!("{} {} {body}", self.method, self.path),
+        }
+    }
+}
+
+/// What a repository holds. Every repository answers with these contents.
+pub struct Repository {
+    /// `GET /repos/{owner}/{repo}`.
+    pub info: Value,
+    /// Listed in this order, 100 to a page; also read, closed, reopened and merged one by one.
+    /// A pull request opened through the API goes first.
+    pub pulls: Vec<Value>,
+    /// Listed 100 to a page. A pull request is opened only from one of them; deleting one
+    /// removes it, and one that is not here "does not exist".
+    pub branches: Vec<Value>,
+    /// Branch names GitHub refuses to delete.
+    pub protected: Vec<String>,
+    pub commits: Vec<Value>,
+    /// Every pull request's reviews, commits, changed files, and every commit's check runs.
+    pub reviews: Value,
+    pub pull_commits: Value,
+    pub files: Value,
+    pub check_runs: Value,
+}
+
+impl Default for Repository {
+    /// An open pull request of WEB-1 with an approval and a check still running, a merged one
+    /// of "Old work", two branches and a commit.
+    fn default() -> Self {
+        Self {
+            info: json!({ "default_branch": "trunk" }),
+            pulls: vec![
+                json!({ "number": 5, "title": "WEB-1 Sync me", "state": "open", "draft": false, "user": { "login": "octocat" },
+                        "head": { "ref": "feature/sync", "sha": "s5" }, "base": { "ref": "trunk" }, "html_url": "https://github.com/acme/web/pull/5",
+                        "updated_at": "2026-11-12T08:00:00Z", "created_at": "2026-11-11T08:00:00Z" }),
+                json!({ "number": 4, "title": "Old work", "state": "closed", "merged_at": "2026-11-01T08:00:00Z", "user": { "login": "octocat" },
+                        "head": { "ref": "web-2-old", "sha": "s4" }, "base": { "ref": "trunk" }, "html_url": "https://github.com/acme/web/pull/4",
+                        "updated_at": "2026-11-01T08:00:00Z" }),
+            ],
+            branches: vec![branch("trunk", "t"), branch("feature/WEB-1-sync", "s5")],
+            protected: Vec::new(),
+            commits: vec![json!({ "sha": "c1", "html_url": "https://github.com/acme/web/commit/c1", "author": { "login": "octocat" },
+                                  "commit": { "message": "WEB-1 first #done", "author": { "name": "Mona", "email": "m@example.com", "date": "2026-11-12T07:00:00Z" } } })],
+            reviews: json!([{ "user": { "login": "a" }, "state": "CHANGES_REQUESTED" }, { "user": { "login": "a" }, "state": "APPROVED" }]),
+            pull_commits: json!([{ "sha": "c5a", "html_url": "https://github.com/acme/web/commit/c5a", "author": { "login": "octocat" },
+                                   "commit": { "message": "WEB-1 Sync the catalog", "author": { "name": "Mona", "date": "2026-11-12T07:00:00Z" } } }]),
+            files: json!([
+                { "filename": "src/catalog.rs", "status": "modified", "additions": 2, "deletions": 1, "changes": 3,
+                  "patch": "@@ -1,2 +1,3 @@\n fn read() {\n-    old();\n+    new();\n+    more();" },
+                { "filename": "logo.png", "status": "renamed", "previous_filename": "old.png", "additions": 0, "deletions": 0, "changes": 0 }
+            ]),
+            check_runs: json!({ "check_runs": [
+                { "name": "test", "status": "completed", "conclusion": "success", "html_url": "https://github.com/acme/web/runs/1" },
+                { "name": "lint", "status": "in_progress", "conclusion": null }
+            ] }),
+        }
+    }
+}
+
+/// A branch as GitHub lists it.
+pub fn branch(name: &str, sha: &str) -> Value {
+    json!({ "name": name, "commit": { "sha": sha } })
+}
+
+/// What the stand-in GitHub was asked, and how it answers.
+pub struct GithubState {
+    pub tokens_minted: u32,
+    /// How long an installation token it hands out lives.
+    pub token_minutes: i64,
+    /// The body of every request for an installation token.
+    pub token_requests: Vec<Value>,
+    /// The installations the person's user token reaches.
+    pub user_installations: Vec<i64>,
+    /// The repositories an installation reaches, as `/installation/repositories` lists them.
+    pub installation_repos: Vec<Value>,
+    /// How many times in a row listing an installation's repositories fails.
+    pub listing_failures: u32,
+    /// Answers every repository call with 401, as GitHub does for a revoked token.
+    pub reject_tokens: bool,
+    /// Repository calls answered with 502, as "GET /repos/acme/web/pulls/11".
+    pub down: Vec<String>,
+    /// Legacy (see github_legacy.rs): a token pasted on the instance, accepted as well as
+    /// installation tokens.
+    pub instance_token: Option<String>,
+    /// Every repository call, accepted or not.
+    pub calls: Vec<Call>,
+    pub repository: Repository,
+}
+
+/// GitHub's API and its web pages under one address.
+#[derive(Clone)]
+pub struct FakeGithub {
+    pub url: String,
+    state: Arc<Mutex<GithubState>>,
+}
+
+impl FakeGithub {
+    pub async fn start() -> Self {
+        let state = GithubState {
+            tokens_minted: 0,
+            token_minutes: 60,
+            token_requests: Vec::new(),
+            user_installations: Vec::new(),
+            installation_repos: vec![json!({ "id": 101, "full_name": "acme/web", "default_branch": "trunk" })],
+            listing_failures: 0,
+            reject_tokens: false,
+            down: Vec::new(),
+            instance_token: None,
+            calls: Vec::new(),
+            repository: Repository::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let github = Self { url: format!("http://{}", listener.local_addr().unwrap()), state: Arc::new(Mutex::new(state)) };
+        let router = router(github.clone());
+
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        github
+    }
+
+    /// Hold it only for a statement: GitHub cannot answer while it is held.
+    pub fn state(&self) -> MutexGuard<'_, GithubState> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn calls(&self) -> Vec<Call> {
+        self.state().calls.clone()
+    }
+
+    pub fn forget_calls(&self) {
+        self.state().calls.clear();
+    }
+}
+
+fn answer(status: StatusCode, body: Value) -> Response {
+    (status, Json(body)).into_response()
+}
+
+fn not_found() -> Response {
+    answer(StatusCode::NOT_FOUND, json!({ "message": "Not Found" }))
+}
+
+fn unauthorized() -> Response {
+    answer(StatusCode::UNAUTHORIZED, json!({ "message": "Bad credentials" }))
+}
+
+fn authorization(headers: &HeaderMap) -> String {
+    headers.get("authorization").and_then(|value| value.to_str().ok()).unwrap_or("").to_string()
+}
+
+/// A JWT signed with the app's key, issued by the app, living at most ten minutes.
+fn signed_by_app(headers: &HeaderMap) -> bool {
+    let header = authorization(headers);
+    let Some(token) = header.strip_prefix("Bearer ") else { return false };
+    let parts: Vec<&str> = token.split('.').collect();
+
+    if parts.len() != 3 {
+        return false;
+    }
+
+    let body: String = PEM.lines().filter(|line| !line.starts_with("-----")).collect();
+    let key = RsaKeyPair::from_der(&STANDARD.decode(body).unwrap()).unwrap();
+    let public = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public_key().as_ref().to_vec());
+    let signature = URL_SAFE_NO_PAD.decode(parts[2]).unwrap_or_default();
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap_or_default()).unwrap_or(Value::Null);
+    let lifetime = claims["exp"].as_i64().unwrap_or(0) - claims["iat"].as_i64().unwrap_or(0);
+
+    public.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature).is_ok() && claims["iss"] == CLIENT_ID && lifetime <= 600
+}
+
+/// One page of `items`, as GitHub pages a list.
+fn page(items: &[Value], query: &HashMap<String, String>) -> Value {
+    let number: usize = query.get("page").and_then(|page| page.parse().ok()).unwrap_or(1).max(1);
+    let size: usize = query.get("per_page").and_then(|size| size.parse().ok()).unwrap_or(30);
+
+    json!(items.iter().skip((number - 1) * size).take(size).collect::<Vec<_>>())
+}
+
+fn router(github: FakeGithub) -> Router {
+    let repository = Router::new()
+        .route("/repos/{owner}/{repo}", get(repository_info))
+        .route("/repos/{owner}/{repo}/pulls", get(list_pulls).post(open_pull))
+        .route("/repos/{owner}/{repo}/pulls/{number}", get(read_pull).patch(change_pull))
+        .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(merge_pull))
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/reviews",
+            get(|State(github): State<FakeGithub>| async move { Json(github.state().repository.reviews.clone()) }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/commits",
+            get(|State(github): State<FakeGithub>| async move { Json(github.state().repository.pull_commits.clone()) }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/files",
+            get(|State(github): State<FakeGithub>| async move { Json(github.state().repository.files.clone()) }),
+        )
+        .route("/repos/{owner}/{repo}/commits", get(|State(github): State<FakeGithub>| async move { Json(json!(github.state().repository.commits)) }))
+        .route(
+            "/repos/{owner}/{repo}/commits/{sha}/check-runs",
+            get(|State(github): State<FakeGithub>| async move { Json(github.state().repository.check_runs.clone()) }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/branches",
+            get(|State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>| async move {
+                Json(page(&github.state().repository.branches, &query))
+            }),
+        )
+        .route("/repos/{owner}/{repo}/git/ref/heads/{*branch}", get(read_ref))
+        .route("/repos/{owner}/{repo}/git/refs", post(create_ref))
+        .route("/repos/{owner}/{repo}/git/refs/heads/{*branch}", axum::routing::delete(delete_ref))
+        .route_layer(middleware::from_fn_with_state(github.clone(), repository_call));
+
+    Router::new()
+        .route("/app-manifests/{code}/conversions", post(convert_manifest))
+        .route("/login/oauth/access_token", post(user_token))
+        .route("/user/installations", get(user_installations))
+        .route("/app/installations/{id}", get(installation))
+        .route("/app/installations/{id}/access_tokens", post(installation_token))
+        .route("/installation/repositories", get(installation_repositories))
+        .merge(repository)
+        .with_state(github)
+}
+
+async fn convert_manifest(Path(code): Path<String>) -> Response {
+    if code != "good" {
+        return not_found();
+    }
+
+    answer(
+        StatusCode::CREATED,
+        json!({
+            "id": 77, "slug": "team-hub-test", "name": "team-hub (hub.example)", "client_id": CLIENT_ID,
+            "client_secret": "client-secret", "webhook_secret": WEBHOOK_SECRET, "pem": PEM,
+            "owner": { "login": "acme" }, "html_url": "https://github.com/apps/team-hub-test"
+        }),
+    )
+}
+
+async fn user_token(Json(body): Json<Value>) -> Response {
+    if body["client_id"] == CLIENT_ID && body["client_secret"] == "client-secret" && body["code"] == "user-code" {
+        answer(StatusCode::OK, json!({ "access_token": "ghu_user", "token_type": "bearer" }))
+    } else {
+        answer(StatusCode::OK, json!({ "error": "bad_verification_code" }))
+    }
+}
+
+async fn user_installations(State(github): State<FakeGithub>, headers: HeaderMap) -> Response {
+    if authorization(&headers) != "Bearer ghu_user" {
+        return unauthorized();
+    }
+
+    let ids = github.state().user_installations.clone();
+
+    answer(StatusCode::OK, json!({ "total_count": ids.len(), "installations": ids.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() }))
+}
+
+async fn installation(Path(id): Path<i64>, headers: HeaderMap) -> Response {
+    if !signed_by_app(&headers) {
+        return unauthorized();
+    }
+
+    answer(
+        StatusCode::OK,
+        json!({ "id": id, "account": { "login": "acme", "type": "Organization" }, "repository_selection": "selected", "suspended_at": null }),
+    )
+}
+
+async fn installation_token(State(github): State<FakeGithub>, headers: HeaderMap, body: Option<Json<Value>>) -> Response {
+    if !signed_by_app(&headers) {
+        return unauthorized();
+    }
+
+    let mut state = github.state();
+    state.token_requests.push(body.map_or(Value::Null, |Json(body)| body));
+    state.tokens_minted += 1;
+    let expires = chrono::Utc::now() + chrono::Duration::minutes(state.token_minutes);
+
+    answer(StatusCode::CREATED, json!({ "token": format!("ghs_{}", state.tokens_minted), "expires_at": expires.to_rfc3339() }))
+}
+
+async fn installation_repositories(State(github): State<FakeGithub>, headers: HeaderMap) -> Response {
+    if !authorization(&headers).starts_with("Bearer ghs_") {
+        return unauthorized();
+    }
+
+    let mut state = github.state();
+
+    if state.listing_failures > 0 {
+        state.listing_failures -= 1;
+
+        return answer(StatusCode::BAD_GATEWAY, json!({ "message": "Server Error" }));
+    }
+
+    answer(StatusCode::OK, json!({ "total_count": state.installation_repos.len(), "repositories": state.installation_repos }))
+}
+
+/// Writes every repository call down; one without an installation token (or the legacy instance
+/// token) is refused, and so is every one while tokens are rejected.
+async fn repository_call(State(github): State<FakeGithub>, request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
+    let call = Call {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_string(),
+        query: parts.uri.query().unwrap_or("").to_string(),
+        authorization: authorization(&parts.headers),
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    };
+    let (accepted, down) = {
+        let mut state = github.state();
+        let instance = state.instance_token.as_ref().is_some_and(|token| call.authorization == format!("Bearer {token}"));
+        let accepted = !state.reject_tokens && (call.authorization.starts_with("Bearer ghs_") || instance);
+        let down = state.down.contains(&format!("{} {}", call.method, call.path));
+        state.calls.push(call);
+
+        (accepted, down)
+    };
+
+    if !accepted {
+        return unauthorized();
+    }
+
+    if down {
+        return answer(StatusCode::BAD_GATEWAY, json!({ "message": "Server Error" }));
+    }
+
+    next.run(Request::from_parts(parts, Body::from(bytes))).await
+}
+
+async fn repository_info(State(github): State<FakeGithub>) -> Response {
+    answer(StatusCode::OK, github.state().repository.info.clone())
+}
+
+async fn list_pulls(State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>) -> Response {
+    answer(StatusCode::OK, page(&github.state().repository.pulls, &query))
+}
+
+async fn open_pull(State(github): State<FakeGithub>, Path((owner, repo)): Path<(String, String)>, Json(body): Json<Value>) -> Response {
+    let mut state = github.state();
+    let repository = &mut state.repository;
+    let Some(head) = repository.branches.iter().find(|branch| branch["name"] == body["head"]).cloned() else {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Validation Failed" }));
+    };
+    let number = repository.pulls.iter().filter_map(|pull| pull["number"].as_i64()).max().unwrap_or(0) + 1;
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let pull = json!({
+        "number": number, "title": body["title"], "body": body["body"], "state": "open", "draft": body["draft"],
+        "user": { "login": "team-hub-bot" }, "head": { "ref": body["head"], "sha": head["commit"]["sha"] }, "base": { "ref": body["base"] },
+        "html_url": format!("https://github.com/{owner}/{repo}/pull/{number}"), "created_at": now, "updated_at": now
+    });
+    repository.pulls.insert(0, pull.clone());
+
+    answer(StatusCode::CREATED, pull)
+}
+
+fn find_pull(repository: &mut Repository, number: i64) -> Option<&mut Value> {
+    repository.pulls.iter_mut().find(|pull| pull["number"] == number)
+}
+
+async fn read_pull(State(github): State<FakeGithub>, Path((_, _, number)): Path<(String, String, i64)>) -> Response {
+    match find_pull(&mut github.state().repository, number) {
+        Some(pull) => answer(StatusCode::OK, pull.clone()),
+        None => not_found(),
+    }
+}
+
+async fn change_pull(State(github): State<FakeGithub>, Path((_, _, number)): Path<(String, String, i64)>, Json(body): Json<Value>) -> Response {
+    match find_pull(&mut github.state().repository, number) {
+        Some(pull) => {
+            if let Some(state) = body.get("state") {
+                pull["state"] = state.clone();
+            }
+
+            answer(StatusCode::OK, pull.clone())
+        }
+        None => not_found(),
+    }
+}
+
+/// Merges only an open pull request, and only if its head is still the one asked about.
+async fn merge_pull(State(github): State<FakeGithub>, Path((_, _, number)): Path<(String, String, i64)>, Json(body): Json<Value>) -> Response {
+    let mut state = github.state();
+    let Some(pull) = find_pull(&mut state.repository, number) else { return not_found() };
+
+    if pull["state"] != "open" {
+        return answer(StatusCode::METHOD_NOT_ALLOWED, json!({ "message": "Pull Request is not mergeable" }));
+    }
+
+    if body.get("sha").is_some_and(|sha| *sha != pull["head"]["sha"]) {
+        return answer(StatusCode::CONFLICT, json!({ "message": "Head branch was modified" }));
+    }
+
+    pull["state"] = json!("closed");
+    pull["merged"] = json!(true);
+    pull["merged_at"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+
+    answer(StatusCode::OK, json!({ "sha": "m3rg3d", "merged": true }))
+}
+
+async fn read_ref(State(github): State<FakeGithub>, Path((_, _, name)): Path<(String, String, String)>) -> Response {
+    match github.state().repository.branches.iter().find(|branch| branch["name"] == name) {
+        Some(branch) => answer(StatusCode::OK, json!({ "ref": format!("refs/heads/{name}"), "object": { "sha": branch["commit"]["sha"] } })),
+        None => not_found(),
+    }
+}
+
+async fn create_ref(State(github): State<FakeGithub>, Json(body): Json<Value>) -> Response {
+    let name = body["ref"].as_str().unwrap_or("").trim_start_matches("refs/heads/");
+    github.state().repository.branches.push(branch(name, body["sha"].as_str().unwrap_or("")));
+
+    answer(StatusCode::CREATED, body)
+}
+
+async fn delete_ref(State(github): State<FakeGithub>, Path((_, _, name)): Path<(String, String, String)>) -> Response {
+    let mut state = github.state();
+    let repository = &mut state.repository;
+
+    if repository.protected.contains(&name) {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Cannot delete protected branch" }));
+    }
+
+    let before = repository.branches.len();
+    repository.branches.retain(|branch| branch["name"] != name);
+
+    if repository.branches.len() == before {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Reference does not exist" }));
+    }
+
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// `sha256=` and the HMAC of `body` with `secret`, as GitHub signs a delivery.
+pub fn signature(secret: &str, body: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+    mac.update(body);
+
+    format!("sha256={}", hex::encode(mac.finalize().into_bytes()))
+}
+
+/// A query parameter of an address.
+pub fn parameter(location: &str, name: &str) -> Option<String> {
+    location.split(['?', '&']).find_map(|pair| pair.strip_prefix(&format!("{name}="))).map(String::from)
+}
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+/// An instance at a public address GitHub can reach, with every module.
+pub fn public_app() -> App {
+    let directory = std::env::temp_dir().join(format!("team-hub-github-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    let config = Config { base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
+
+    App::new(config, modules()).unwrap()
+}
+
+pub struct Hub {
+    pub app: App,
+    /// Organization 1's administrator, signed in.
+    pub admin: Client,
+    pub github: FakeGithub,
+    /// Deliveries sent so far; the next one is numbered after them.
+    pub deliveries: u32,
+}
+
+impl Hub {
+    /// An instance at a public address with its administrator signed in, and a stand-in GitHub
+    /// it calls. No project yet, and no app.
+    pub async fn start() -> Self {
+        let github = FakeGithub::start().await;
+        let app = public_app();
+        let mut admin = Client::new(build_router(app.clone()));
+        admin.setup(false).await;
+        admin.put("/api/m/github/settings", json!({ "apiUrl": github.url })).await;
+
+        Self { app, admin, github, deliveries: 0 }
+    }
+
+    /// Registers the instance's app from its manifest on the stand-in GitHub.
+    pub async fn register(&mut self) -> Value {
+        let github = self.github.url.clone();
+        let started = self.admin.post("/api/m/github/app/manifest", json!({ "webUrl": github })).await;
+        let state = started["state"].as_str().unwrap().to_string();
+        assert_eq!(started["action"], format!("{github}/settings/apps/new?state={state}"));
+
+        let (status, location) = self.admin.visit(&format!("/hooks/github/app/created?code=good&state={state}")).await;
+        assert_eq!((status, location.as_deref()), (StatusCode::SEE_OTHER, Some("/settings/github?app=created")));
+
+        started
+    }
+
+    /// Installs the app as `client`: GitHub's setup redirect, then the authorization; returns
+    /// where the person lands at the end.
+    pub async fn install_as(github: &FakeGithub, client: &mut Client, installation: i64) -> String {
+        let (status, location) = client.visit(&format!("/hooks/github/app/setup?installation_id={installation}&setup_action=install")).await;
+        let location = location.unwrap();
+        assert_eq!(status, StatusCode::SEE_OTHER);
+
+        if !location.starts_with(&github.url) {
+            return location;
+        }
+
+        assert!(location.starts_with(&format!("{}/login/oauth/authorize?client_id={CLIENT_ID}&state=", github.url)), "{location}");
+        assert!(location.ends_with("redirect_uri=https%3A%2F%2Fhub.example%2Fhooks%2Fgithub%2Fapp%2Fauthorized"), "{location}");
+        let state = parameter(&location, "state").unwrap();
+
+        client.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await.1.unwrap()
+    }
+
+    /// Installs the app as organization 1's administrator.
+    pub async fn install(&mut self, installation: i64) -> String {
+        Self::install_as(&self.github.clone(), &mut self.admin, installation).await
+    }
+
+    /// Claims `installation` for `client`'s organization: their GitHub account reaches it, and
+    /// it ends connected.
+    pub async fn claim_as(github: &FakeGithub, client: &mut Client, installation: i64) {
+        if !github.state().user_installations.contains(&installation) {
+            github.state().user_installations.push(installation);
+        }
+
+        assert_eq!(Self::install_as(github, client, installation).await, "/settings/github?installed=acme");
+    }
+
+    /// Claims `installation` for organization 1.
+    pub async fn claim(&mut self, installation: i64) {
+        Self::claim_as(&self.github.clone(), &mut self.admin, installation).await;
+    }
+
+    /// Connects a repository to a project; answers the project's code.
+    pub async fn connect(&mut self, project: &str, full_name: &str) -> Value {
+        self.admin.post(&format!("/api/m/github/projects/{project}/repos"), json!({ "fullName": full_name })).await
+    }
+
+    /// Sends `payload` to `path` as GitHub would, with the delivery id and signature given.
+    pub async fn send_event(&mut self, path: &str, event: &str, payload: &Value, delivery: &str, signature: &str) -> (StatusCode, Value) {
+        let headers =
+            [("x-github-event", event.to_string()), ("x-github-delivery", delivery.to_string()), ("x-hub-signature-256", signature.to_string())];
+
+        self.admin.send_raw(path, &headers, payload.to_string().into_bytes()).await
+    }
+
+    /// Sends the next delivery to `path`, signed with `secret`.
+    pub async fn event_as(&mut self, event: &str, payload: &Value, secret: &str, path: &str) -> (StatusCode, Value) {
+        self.deliveries += 1;
+        let delivery = format!("delivery-{}", self.deliveries);
+
+        self.send_event(path, event, payload, &delivery, &signature(secret, payload.to_string().as_bytes())).await
+    }
+
+    /// Delivers an event to the app's webhook; answers its outcome.
+    pub async fn event(&mut self, event: &str, payload: Value) -> String {
+        let (status, answer) = self.event_as(event, &payload, WEBHOOK_SECRET, APP_EVENTS).await;
+        assert_eq!(status, StatusCode::OK, "{event}: {answer}");
+
+        answer["outcome"].as_str().unwrap().to_string()
+    }
+
+    /// The installations organization 1 has.
+    pub async fn installations(&mut self) -> Vec<Value> {
+        self.admin.get("/api/m/github/app").await["installations"].as_array().unwrap().clone()
+    }
+}
