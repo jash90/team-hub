@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use chrono::Utc;
 use common::resend::Resend;
-use common::Client;
+use common::{other_org, Client};
 use hub_app::app::{set_org_setting, Actor};
 use hub_app::services::outbox::{self, News, Postman};
 use hub_app::{App, Config};
@@ -225,6 +225,49 @@ async fn a_queued_mail_is_checked_again_when_it_goes_out() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{broken}");
     }
     assert_eq!(world.count("SELECT count(*) FROM mail_preference"), 1);
+}
+
+/// Who hears about a private project goes by the role in its organization (TEAM-62): its owner
+/// does, though she is not in the project, and the instance's administrator, who is only a member
+/// there, does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_hears_about_a_private_project_and_the_instances_administrator_who_is_only_a_member_does_not() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (mut olga, olga_id) = other_org(&world.app, &mut world.admin, "Olga Other", "olga@other.example").await;
+    let mut people = Vec::new();
+
+    for (name, email) in [("Piotr Other", "piotr@other.example"), ("Igor Operator", "igor@example.com")] {
+        let id = olga.post("/api/users", json!({ "name": name, "email": email, "password": "long enough" })).await["id"].as_i64().unwrap();
+        let mut client = Client::new(build_router(world.app.clone()));
+        client.post("/api/login", json!({ "email": email, "password": "long enough" })).await;
+        people.push((client, id));
+    }
+
+    let (mut igor, igor_id) = people.pop().unwrap();
+    let (mut piotr, _) = people.pop().unwrap();
+    world.app.db.write(|tx| Ok(tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [igor_id])?)).unwrap();
+    assert_eq!(igor.get("/api/bootstrap").await["user"]["role"], "admin");
+
+    piotr.post("/api/projects", json!({ "key": "OTH", "name": "Other things", "isPrivate": true })).await;
+    piotr.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Buy the competitor" })).await;
+    piotr.patch("/api/issues/OTH-1", json!({ "assigneeId": igor_id })).await;
+    piotr.post("/api/issues/OTH-1/comments", json!({ "body": "@igor.operator would know the price" })).await;
+    piotr.patch("/api/issues/OTH-1", json!({ "assigneeId": olga_id })).await;
+
+    assert_eq!(igor.get("/api/notifications").await, json!([]));
+    assert_eq!(world.count(&format!("SELECT count(*) FROM notification WHERE user_id = {igor_id}")), 0, "nothing is written for him either");
+    let told = olga.get("/api/notifications").await;
+    assert_eq!(told.as_array().map(Vec::len), Some(1), "{told}");
+
+    world.round();
+    world.round();
+    let sent: Vec<Value> = world.sent().iter().map(|mail| mail["to"].clone()).collect();
+    assert_eq!(sent, [json!(["olga@other.example"])]);
+    let given_up = world.count(&format!(
+        "SELECT count(*) FROM mail_outbox WHERE user_id = {igor_id} AND sent_at IS NULL AND error = 'The person may no longer read the issue'"
+    ));
+    assert!(given_up > 0 && given_up == world.count(&format!("SELECT count(*) FROM mail_outbox WHERE user_id = {igor_id}")), "{given_up}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
