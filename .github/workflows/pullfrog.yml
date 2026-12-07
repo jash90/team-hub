@@ -16,7 +16,9 @@ permissions:
 
 jobs:
   pullfrog:
-    runs-on: ubuntu-latest
+    # The repository's own runner team-hub-linux-1 (label team-hub, Incus VM ci-runners on
+    # linux-desktop), so reviews do not wait for GitHub-hosted runners. It is a persistent runner.
+    runs-on: [self-hosted, team-hub]
     permissions:
       id-token: write
       contents: read
