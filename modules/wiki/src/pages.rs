@@ -113,7 +113,14 @@ fn parent_of(connection: &Connection, id: Id) -> ApiResult<Option<Id>> {
 }
 
 fn require_in_space(connection: &Connection, page_id: Id, space_id: Id) -> ApiResult<()> {
-    let space: Option<Id> = query_one(connection, "SELECT space_id FROM wiki_page WHERE id = ?1", [page_id], |row| row.get(0))?;
+    // A page of another organization answers like one that does not exist.
+    let space: Option<Id> = query_one(
+        connection,
+        "SELECT p.space_id FROM wiki_page p JOIN wiki_space s ON s.id = p.space_id
+         WHERE p.id = ?1 AND s.org_id = (SELECT org_id FROM wiki_space WHERE id = ?2)",
+        (page_id, space_id),
+        |row| row.get(0),
+    )?;
 
     match space {
         Some(found) if found == space_id => Ok(()),
@@ -214,7 +221,7 @@ pub fn create_page(tx: &Tx, space: &SpaceRecord, title: &str, body: &str, parent
     }
 
     let id = insert_page(tx, space.id, parent_id, &title, body, None)?;
-    let mut resolver = Resolver::new(tx)?;
+    let mut resolver = Resolver::new(tx, space.org_id)?;
 
     links::sync_page(tx, &mut resolver, id, space.id, body)?;
     links::refresh_referrers(tx, &mut resolver, id, &[&title])?;
@@ -227,7 +234,7 @@ pub fn create_page(tx: &Tx, space: &SpaceRecord, title: &str, body: &str, parent
 fn save(tx: &Tx, space: &SpaceRecord, page: &WikiPage, title: &str, body: &str, message: &str, change: &str) -> ApiResult<()> {
     write_version(tx, page, title, body, message)?;
 
-    let mut resolver = Resolver::new(tx)?;
+    let mut resolver = Resolver::new(tx, space.org_id)?;
     links::sync_page(tx, &mut resolver, page.id, page.space_id, body)?;
 
     if title != page.title {
@@ -440,7 +447,8 @@ pub fn tasks_to_issues(
         return Err(ApiError::bad_request("Choose at least one task"));
     }
 
-    let projects: HashSet<String> = query_all(tx, "SELECT key FROM project", [], |row| row.get::<_, String>(0))?.into_iter().collect();
+    let projects: HashSet<String> =
+        query_all(tx, "SELECT key FROM project WHERE org_id = ?1", [space.org_id], |row| row.get::<_, String>(0))?.into_iter().collect();
     let mut body_lines: Vec<String> = page.body.split('\n').map(String::from).collect();
     let mut keys = Vec::new();
     let origin = format!(

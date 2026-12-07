@@ -87,6 +87,15 @@ GitHub, each person's (or the runner's own) fine-grained token with *Contents: r
 write* on the repositories is enough; pull requests are opened by the server with its own
 token (Settings → GitHub), so the repository has to be connected to the project there.
 
+### One runner per organization
+
+A runner works for the organization of its token and for no other (`docs/runners.md` → The
+list). Each company on the instance that wants a cloud runner gets a service of its own:
+the steps above once more, with a volume of its own, a `RUNNER_NAME` the company will
+recognize, and `TEAM_HUB_TOKEN` made in that organization by an account made for the runner
+alone. Nothing is shared between two companies' runners: not clones, not keys, not
+threads. For now the operator creates these services by hand; there is no button for it.
+
 Anywhere else it is the same container: `docker build -f apps/runner/Dockerfile -t team-hub-runner .`
 from the repository root, a volume at `/data`, the variables. The process ends within ten
 seconds of `SIGTERM`; runs it was working on stay its own and continue when it is back (the

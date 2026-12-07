@@ -300,7 +300,7 @@ fn state(connection: &Connection, user: &AuthUser, key: &str, look: &Look) -> Ap
         None => None,
     };
 
-    Ok(E2eCatalogState { catalog, job, runner_ready: runners::can_list(connection, key, look.on_runner.as_deref(), Utc::now())? })
+    Ok(E2eCatalogState { catalog, job, runner_ready: runners::can_list(connection, &access, look.on_runner.as_deref(), Utc::now())? })
 }
 
 async fn catalog_state(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Query(look): Query<Look>) -> Reply<E2eCatalogState> {

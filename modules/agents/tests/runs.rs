@@ -1502,6 +1502,31 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_held_by_a_runner_that_now_works_for_another_organization_returns_to_the_queue() {
+    let world = world();
+    world.post("/runners/heartbeat", json!({ "runnerId": "desk-1", "name": "Desktop", "kinds": ["implement"], "version": "1" })).await;
+    let id = world.start("WEB-1", "implement", "").await;
+    claim(&world, &world.token, "desk-1", json!(["implement"])).await;
+
+    // Its owner runs it for organization 2 now: it is heard from there, never again on this run.
+    let later = Utc::now() + Duration::minutes(11);
+    world
+        .app
+        .write(Actor::system("test"), |tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')", [])?;
+            tx.execute(
+                "UPDATE agent_runner SET org_id = 2, last_seen_at = ?1 WHERE id = 'desk-1'",
+                [later.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)],
+            )?;
+            Ok(())
+        })
+        .expect("a runner of organization 2");
+
+    assert_eq!(world.app.write(Actor::system("test"), |tx| runs::requeue_stale(tx, later)).expect("a sweep"), 1);
+    assert_eq!(world.run(id).await["run"]["state"], "queued");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_claimed_run_whose_runner_went_silent_for_ten_minutes_returns_to_the_queue() {
     let world = world();
     world.post("/runners/heartbeat", json!({ "runnerId": "desk-1", "name": "Desktop", "kinds": ["implement"], "version": "1" })).await;

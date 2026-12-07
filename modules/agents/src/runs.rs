@@ -721,7 +721,7 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
 
     tx.execute(
         "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (id) DO UPDATE SET name = ?2, kinds = ?4, projects = ?5, version = ?6, last_seen_at = ?7, interactive = ?8, pinned_only = ?9, shared = ?10",
+         ON CONFLICT (id) DO UPDATE SET name = ?2, kinds = ?4, projects = ?5, version = ?6, last_seen_at = ?7, interactive = ?8, pinned_only = ?9, shared = ?10, org_id = ?11",
         (
             id,
             name,
@@ -745,7 +745,7 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
 /// start the run.
 fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_key: &str) -> ApiResult<String> {
     let found: Option<(Id, String, String, Option<String>, bool, bool)> =
-        query_one(tx, "SELECT user_id, name, kinds, projects, interactive, shared FROM agent_runner WHERE id = ?1", [runner], |row| {
+        query_one(tx, "SELECT user_id, name, kinds, projects, interactive, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
         })?;
     let Some((owner, name, kinds, projects, interactive, shared)) = found else {
@@ -806,7 +806,7 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         return Ok(None);
     }
 
-    tx.execute("UPDATE agent_runner SET last_seen_at = ?1 WHERE id = ?2", (&tx.now, runner))?;
+    tx.execute("UPDATE agent_runner SET last_seen_at = ?1, org_id = ?3 WHERE id = ?2", (&tx.now, runner, user.org))?;
 
     let (pinned_only, shared): (bool, bool) =
         query_one(tx, "SELECT pinned_only, shared FROM agent_runner WHERE id = ?1", [runner], |row| Ok((row.get(0)?, row.get(1)?)))?.unwrap_or((false, false));
@@ -952,7 +952,8 @@ pub fn requeue_stale(tx: &Tx, now: DateTime<Utc>) -> ApiResult<usize> {
     let cutoff = iso(now - Duration::minutes(STALE_AFTER_MINUTES));
     let stale: Vec<Id> = query_all(
         tx,
-        "SELECT r.id FROM agent_run r LEFT JOIN agent_runner n ON n.id = r.runner_id
+        // A runner heard from for another organization now is not keeping this run alive.
+        "SELECT r.id FROM agent_run r LEFT JOIN agent_runner n ON n.id = r.runner_id AND n.org_id = (SELECT org_id FROM project WHERE id = r.project_id)
          WHERE r.state IN ('claimed', 'running') AND r.runner_id IS NOT NULL AND r.runner_id != ?1
            AND max(coalesce(r.runner_seen_at, ''), coalesce(n.last_seen_at, '')) < ?2",
         (SERVER_RUNNER, cutoff),
@@ -978,13 +979,14 @@ pub fn requeue_interrupted(tx: &Tx) -> ApiResult<usize> {
     Ok(interrupted.len())
 }
 
-/// The caller's own runners, and other people's that are online (those can take shared runs).
+/// The caller's own runners, and other people's that are online (those can take shared runs):
+/// those working for the caller's organization.
 pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> ApiResult<Vec<AgentRunner>> {
     let online_since = iso(now - Duration::seconds(ONLINE_FOR_SECONDS));
     let all = query_all(
         connection,
-        "SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared FROM agent_runner ORDER BY last_seen_at DESC",
-        [],
+        "SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared FROM agent_runner WHERE org_id = ?1 ORDER BY last_seen_at DESC",
+        [user.org],
         |row| {
             let kinds: String = row.get(3)?;
             let projects: Option<String> = row.get(4)?;

@@ -88,8 +88,8 @@ pub struct Stored {
     pub issues: Vec<Id>,
 }
 
-pub fn project_keys(connection: &Connection) -> ApiResult<HashSet<String>> {
-    Ok(query_all(connection, "SELECT key FROM project", [], |row| row.get::<_, String>(0))?.into_iter().collect())
+pub fn project_keys(connection: &Connection, org_id: Id) -> ApiResult<HashSet<String>> {
+    Ok(query_all(connection, "SELECT key FROM project WHERE org_id = ?1", [org_id], |row| row.get::<_, String>(0))?.into_iter().collect())
 }
 
 /// The issues a test is linked to, with whether each link was set by hand.
