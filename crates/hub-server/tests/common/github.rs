@@ -20,7 +20,7 @@ use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 use ring::signature::{KeyPair, RsaKeyPair, UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256};
 use serde_json::{json, Value};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 use super::Client;
 
@@ -41,6 +41,20 @@ pub struct Call {
     pub authorization: String,
     /// The JSON body, `Value::Null` when there was none.
     pub body: Value,
+    /// The If-None-Match header, "" when none was sent.
+    pub if_none_match: String,
+    /// The status it was answered with.
+    pub status: u16,
+}
+
+/// How the stand-in GitHub holds a repository call back, as its rate limits do.
+#[derive(Clone, Copy, Debug)]
+pub enum Throttle {
+    /// The primary rate limit used up: 403 with `x-ratelimit-remaining: 0`, filling up again in
+    /// an hour. Every time.
+    Exhausted,
+    /// A secondary rate limit: 429 with `Retry-After` of this many seconds. Once.
+    RetryAfter(u64),
 }
 
 impl Call {
@@ -129,6 +143,8 @@ pub struct GithubState {
     pub reject_tokens: bool,
     /// Repository calls answered with 502, as "GET /repos/acme/web/pulls/11".
     pub down: Vec<String>,
+    /// Repository calls held back, as "GET /repos/acme/web/pulls".
+    pub throttled: Vec<(String, Throttle)>,
     /// Every repository call, accepted or not.
     pub calls: Vec<Call>,
     pub repository: Repository,
@@ -166,6 +182,7 @@ impl FakeGithub {
             listing_failures: 0,
             reject_tokens: false,
             down: Vec::new(),
+            throttled: Vec::new(),
             calls: Vec::new(),
             repository: Repository::default(),
             account: json!({ "id": 583231, "login": "octocat" }),
@@ -421,25 +438,87 @@ async fn repository_call(State(github): State<FakeGithub>, request: Request, nex
         query: parts.uri.query().unwrap_or("").to_string(),
         authorization: authorization(&parts.headers),
         body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        if_none_match: parts.headers.get("if-none-match").and_then(|value| value.to_str().ok()).unwrap_or("").to_string(),
+        status: 0,
     };
-    let (accepted, down) = {
+    let (index, accepted, down, throttle) = {
         let mut state = github.state();
         let accepted = !state.reject_tokens && call.authorization.starts_with("Bearer ghs_");
-        let down = state.down.contains(&format!("{} {}", call.method, call.path));
-        state.calls.push(call);
+        let route = format!("{} {}", call.method, call.path);
+        let down = state.down.contains(&route);
+        let throttle = state.throttled.iter().position(|(held, _)| *held == route).map(|at| match state.throttled[at].1 {
+            Throttle::Exhausted => Throttle::Exhausted,
+            Throttle::RetryAfter(_) => state.throttled.remove(at).1,
+        });
+        state.calls.push(call.clone());
 
-        (accepted, down)
+        (state.calls.len() - 1, accepted, down, throttle)
+    };
+    let response = if !accepted {
+        unauthorized()
+    } else if down {
+        answer(StatusCode::BAD_GATEWAY, json!({ "message": "Server Error" }))
+    } else if let Some(throttle) = throttle {
+        throttled(throttle)
+    } else {
+        with_etag(&call, next.run(Request::from_parts(parts, Body::from(bytes))).await).await
     };
 
-    if !accepted {
-        return unauthorized();
+    if let Some(recorded) = github.state().calls.get_mut(index) {
+        recorded.status = response.status().as_u16();
     }
 
-    if down {
-        return answer(StatusCode::BAD_GATEWAY, json!({ "message": "Server Error" }));
+    response
+}
+
+/// The answer GitHub gives a call it holds back.
+fn throttled(throttle: Throttle) -> Response {
+    let reset = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp().to_string();
+    let mut response = match throttle {
+        Throttle::Exhausted => answer(StatusCode::FORBIDDEN, json!({ "message": "API rate limit exceeded for installation ID 5." })),
+        Throttle::RetryAfter(_) => answer(StatusCode::TOO_MANY_REQUESTS, json!({ "message": "You have exceeded a secondary rate limit." })),
+    };
+    let headers = response.headers_mut();
+    headers.insert("x-ratelimit-reset", reset.parse().unwrap());
+
+    match throttle {
+        Throttle::Exhausted => {
+            headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        }
+        Throttle::RetryAfter(seconds) => {
+            headers.insert("x-ratelimit-remaining", "4000".parse().unwrap());
+            headers.insert("retry-after", seconds.to_string().parse().unwrap());
+        }
     }
 
-    next.run(Request::from_parts(parts, Body::from(bytes))).await
+    response
+}
+
+/// A successful GET carries an ETag made from its body, and is answered 304 with no body when
+/// the caller already holds that one, as GitHub does. Every answer says what is left of the
+/// rate limit.
+async fn with_etag(call: &Call, response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
+    parts.headers.insert("x-ratelimit-remaining", "4999".parse().unwrap());
+    parts.headers.insert("x-ratelimit-reset", (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp().to_string().parse().unwrap());
+
+    if call.method != "GET" || parts.status != StatusCode::OK {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+
+    let etag = format!("W/\"{}\"", hex::encode(Sha256::digest(&bytes)));
+    parts.headers.insert("etag", etag.parse().unwrap());
+
+    if call.if_none_match == etag {
+        parts.status = StatusCode::NOT_MODIFIED;
+        parts.headers.remove("content-type");
+        parts.headers.remove("content-length");
+
+        return Response::from_parts(parts, Body::empty());
+    }
+
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 async fn repository_info(State(github): State<FakeGithub>) -> Response {

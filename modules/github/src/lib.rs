@@ -17,6 +17,7 @@ mod seed;
 use std::time::Duration;
 
 use axum::Router;
+use chrono::{DateTime, Utc};
 use hub_app::db::query_all;
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
@@ -32,6 +33,62 @@ use crate::model::{dev_summaries, pulls_where, stored_drift};
 pub struct GithubModule;
 
 const POLL_EVERY: Duration = Duration::from_secs(600);
+/// Webhooks are how a repository keeps current; polling is the fallback for when they fall
+/// silent. A repository whose webhooks spoke since its last sync is still polled once this long
+/// after it, for events lost on the way.
+const SAFETY_WINDOW: Duration = Duration::from_secs(6 * 60 * 60);
+/// A repository no webhook reached since its last sync, or whose last sync failed, is polled
+/// again once its last good sync is this old: every round, give or take how long the previous
+/// round took.
+const QUIET_POLL_AFTER: Duration = Duration::from_secs(POLL_EVERY.as_secs() - 60);
+
+/// What the poller knows of a repository when it decides whether to sync it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PollState<'a> {
+    /// The last sync that went through.
+    pub last_synced_at: Option<&'a str>,
+    pub last_event_at: Option<&'a str>,
+    /// Its last sync failed: `sync_error` is set.
+    pub failed: bool,
+    /// When its installation's used-up rate limit fills up again, if that is the last thing
+    /// GitHub said of it, past or not.
+    pub held_until: Option<DateTime<Utc>>,
+}
+
+/// Whether the poller syncs a repository now.
+///
+/// - Not while its installation's rate limit is used up; at once after it fills up, if its
+///   sync failed.
+/// - Never synced (or a timestamp that cannot be read): yes.
+/// - Last good sync older than the safety window: yes.
+/// - Last sync failed: on the normal schedule, whatever webhooks arrive, since they do not
+///   catch up on what the failed sync missed.
+/// - Otherwise only when no webhook event came since the last sync and that sync is a round old.
+pub fn needs_poll(state: PollState, now: DateTime<Utc>) -> bool {
+    if state.held_until.is_some_and(|until| until > now) {
+        return false;
+    }
+
+    let parse = |at: &str| DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&Utc));
+    let Some(synced) = state.last_synced_at.and_then(parse) else { return true };
+    let age = now.signed_duration_since(synced).to_std().unwrap_or_default();
+
+    if state.failed && state.held_until.is_some() {
+        return true;
+    }
+
+    if age >= SAFETY_WINDOW {
+        return true;
+    }
+
+    if state.failed {
+        return age >= QUIET_POLL_AFTER;
+    }
+
+    let heard_since = state.last_event_at.and_then(parse).is_some_and(|event| event > synced);
+
+    !heard_since && age >= QUIET_POLL_AFTER
+}
 const ISSUE_PR: &str = "SELECT 1 FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id WHERE f.kind = 'pr' AND f.issue_id = i.id";
 
 fn clause_texts(clause: &Clause) -> ApiResult<Vec<String>> {
@@ -304,8 +361,9 @@ impl Module for GithubModule {
         }))
     }
 
-    /// Every ten minutes: catch up through the API when a GitHub App installation is there
-    /// (webhooks can be missed), and re-judge drift, some of which appears just by time passing.
+    /// Every ten minutes: catch up through the API on the repositories whose webhooks have
+    /// fallen silent (see `needs_poll`), and re-judge drift, some of which appears just by time
+    /// passing. An installation whose rate limit is used up is left alone until it fills up.
     fn start(&self, app: &App) {
         let app = app.clone();
 
@@ -317,15 +375,28 @@ impl Module for GithubModule {
             }
 
             if app.read(app::any_active_installation).unwrap_or(false) {
+                let now = Utc::now();
+
                 for repo in app.read(model::all_repos).unwrap_or_default() {
-                    let off = app.read(|connection| hub_app::services::project_modules::disabled_modules(connection, repo.project_id)).unwrap_or_default();
+                    let off =
+                        app.read(|connection| hub_app::services::project_modules::disabled_modules(connection, repo.project_id)).unwrap_or_default();
 
                     if off.iter().any(|id| id == "github") {
                         continue;
                     }
 
                     // Only a repository its own organization's installation reaches can be read.
-                    if !app.read(|connection| client::can_call(connection, &repo)).unwrap_or(false) {
+                    let Some(installation) = app.read(|connection| client::installation_of(connection, &repo)).unwrap_or(None) else { continue };
+                    // While the installation's rate limit is used up, its repositories wait; the
+                    // one that ran into it has it in its sync error.
+                    let state = PollState {
+                        last_synced_at: repo.last_synced_at.as_deref(),
+                        last_event_at: repo.last_event_at.as_deref(),
+                        failed: repo.sync_error.is_some(),
+                        held_until: client::rate_limit_hold(&app, &client::TokenIdentity::Installation(installation)),
+                    };
+
+                    if !needs_poll(state, now) {
                         continue;
                     }
 
@@ -347,5 +418,68 @@ impl Module for GithubModule {
 
     fn seed_demo(&self, app: &App, language: DemoLanguage) -> ApiResult<()> {
         seed::seed_demo(app, language)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-07T12:00:00.000Z".parse().unwrap()
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        text.parse().unwrap()
+    }
+
+    /// A repository last synced at `synced` and last heard from at `event`, its sync fine.
+    fn poll<'a>(synced: Option<&'a str>, event: Option<&'a str>) -> PollState<'a> {
+        PollState { last_synced_at: synced, last_event_at: event, ..PollState::default() }
+    }
+
+    #[test]
+    fn a_repository_never_synced_is_polled() {
+        assert!(needs_poll(poll(None, None), now()));
+        assert!(needs_poll(poll(None, Some("2026-12-07T11:59:00.000Z")), now()), "an event alone has not caught up on the history");
+        assert!(needs_poll(poll(Some("not a time"), Some("2026-12-07T11:59:00.000Z")), now()));
+    }
+
+    #[test]
+    fn a_repository_whose_webhooks_are_silent_is_polled_every_round() {
+        assert!(needs_poll(poll(Some("2026-12-07T11:50:00.000Z"), None), now()), "ten minutes since the last sync");
+        assert!(
+            needs_poll(poll(Some("2026-12-07T11:51:00.000Z"), Some("2026-12-07T09:00:00.000Z")), now()),
+            "nine minutes, the event before the sync"
+        );
+        assert!(!needs_poll(poll(Some("2026-12-07T11:55:00.000Z"), None), now()), "synced five minutes ago, by hand");
+    }
+
+    #[test]
+    fn a_repository_whose_webhooks_speak_is_left_to_them_for_the_safety_window() {
+        assert!(!needs_poll(poll(Some("2026-12-07T11:00:00.000Z"), Some("2026-12-07T11:30:00.000Z")), now()));
+        assert!(!needs_poll(poll(Some("2026-12-07T06:00:01.000Z"), Some("2026-12-07T06:05:00.000Z")), now()), "just under six hours");
+        assert!(needs_poll(poll(Some("2026-12-07T06:00:00.000Z"), Some("2026-12-07T11:59:00.000Z")), now()), "six hours: polled whatever came since");
+        assert!(needs_poll(poll(Some("2026-12-07T11:00:00.000Z"), Some("garbled")), now()), "an unreadable event is no event");
+    }
+
+    #[test]
+    fn a_repository_whose_sync_failed_is_retried_every_round_whatever_webhooks_arrive() {
+        let failed = |synced| PollState { failed: true, ..poll(Some(synced), Some("2026-12-07T11:58:00.000Z")) };
+
+        assert!(needs_poll(failed("2026-12-07T11:00:00.000Z"), now()), "an hour since the last good sync, events since");
+        assert!(needs_poll(failed("2026-12-07T11:51:00.000Z"), now()), "a round");
+        assert!(!needs_poll(failed("2026-12-07T11:55:00.000Z"), now()), "not twice in a round");
+        assert!(!needs_poll(poll(Some("2026-12-07T11:00:00.000Z"), Some("2026-12-07T11:58:00.000Z")), now()), "the same without the failure waits");
+    }
+
+    #[test]
+    fn a_rate_limited_repository_waits_for_the_reset_and_is_retried_right_after() {
+        let held = |until: &str, failed| PollState { failed, held_until: Some(at(until)), ..poll(Some("2026-12-07T11:58:00.000Z"), None) };
+
+        assert!(!needs_poll(held("2026-12-07T12:30:00.000Z", true), now()), "the limit fills up in half an hour");
+        assert!(!needs_poll(PollState { held_until: Some(at("2026-12-07T12:30:00.000Z")), ..poll(None, None) }, now()), "even never synced");
+        assert!(needs_poll(held("2026-12-07T11:59:00.000Z", true), now()), "it filled up a minute ago: retried though synced two minutes ago");
+        assert!(!needs_poll(held("2026-12-07T11:59:00.000Z", false), now()), "one that did not fail goes by the usual rules");
     }
 }
