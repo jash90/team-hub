@@ -14,6 +14,8 @@ use hub_app::services::sprints::{complete_sprint, create_sprint, start_sprint, u
 use hub_app::services::versions::{create_version, update_version, VersionInput};
 use hub_app::{Actor, ApiResult, App};
 use hub_core::{Id, IssuePatch, LinkType, NewIssue, ProjectRole};
+use hub_app::services::orgs::{OrgRole, FIRST_ORG};
+use hub_app::services::users::{create_user, NewUser};
 use hub_mod_jira::push;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -184,6 +186,52 @@ async fn changes_go_to_jira_only_while_whoever_switched_it_on_owns_the_organizat
     setup.app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'owner' WHERE user_id = ?1", [ada])?)).unwrap();
     switch_on(&setup).await;
     sent(&setup.app).await;
+}
+
+/// Whoever switched sending on must still be in the organization (TEAM-62): one who left it, or
+/// was taken out of it, sends nothing in its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_go_to_jira_only_while_whoever_switched_it_on_is_in_the_organization() {
+    let setup = on().await;
+    let ada = setup.admin.user.id;
+
+    setup.app.db.write(|tx| Ok(tx.execute("DELETE FROM org_member WHERE user_id = ?1", [ada])?)).unwrap();
+    edit(&setup, "WEB-2", &titled("Edited here"));
+    assert_eq!(
+        round(&setup.app, false).await.as_deref(),
+        Some("Whoever switched on sending changes to Jira no longer owns the organization; switch it on again")
+    );
+    assert_eq!(writes(&setup), Vec::<String>::new());
+}
+
+/// Jira is asked for a person's account by address only while they are one of the organization's
+/// people (TEAM-62). Somebody taken out of it is not looked up in its Jira; one whose account it
+/// knew stays on the issue there too, as here.
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_taken_out_of_the_organization_is_not_looked_up_in_jira_but_keeps_the_account_it_knew() {
+    let setup = on().await;
+    let app = &setup.app;
+    setup.fake.with(|upstream| {
+        // First, so that the first page of a search finds her.
+        upstream.users.insert(0, fake::FakeUser { account: "acc-nina".to_string(), name: "Nina New".to_string(), email: Some("nina@example.com".to_string()) })
+    });
+    let new = NewUser { name: "Nina New".to_string(), email: "nina@example.com".to_string(), password: None, role: None };
+    let nina = change(&setup, |tx| create_user(tx, FIRST_ORG, OrgRole::Member, &new)).id;
+    let marek = setup.member.user.id;
+    let out = |user_id: Id| app.db.write(|tx| Ok(tx.execute("DELETE FROM org_member WHERE user_id = ?1", [user_id])?)).unwrap();
+
+    // Given WEB-7 while a member, taken out before the change went out.
+    edit(&setup, "WEB-7", &IssuePatch { assignee_id: Some(Some(nina)), ..Default::default() });
+    out(nina);
+    round(app, false).await;
+    assert_ne!(there(&setup, "WEB-7", |issue| issue.assignee.clone()).as_deref(), Some("acc-nina"));
+    assert_eq!(problems(app), ["assignee: Nina New has no account in Jira that is known here"]);
+    assert_eq!(count(app, &format!("SELECT count(*) FROM jira_user WHERE user_id = {nina}")), 0, "nothing learnt of her");
+
+    edit(&setup, "WEB-7", &IssuePatch { assignee_id: Some(Some(marek)), ..Default::default() });
+    out(marek);
+    round(app, false).await;
+    assert_eq!(there(&setup, "WEB-7", |issue| issue.assignee.clone()).as_deref(), Some("acc-marek"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
