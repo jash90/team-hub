@@ -96,7 +96,8 @@ pub fn delivery(connection: &Connection, user_id: Id, kind: &str) -> ApiResult<D
 /// Somebody who signed in at least once and still may: a person imported or invited who never
 /// came in gets no mail about the work they were given.
 fn receives(connection: &Connection, user_id: Id) -> ApiResult<bool> {
-    let found = query_one(connection, "SELECT active = 1 AND password_hash IS NOT NULL FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
+    let sql = format!("SELECT {} FROM user u WHERE u.id = ?1", crate::services::membership::CAN_SIGN_IN);
+    let found = query_one(connection, &sql, [user_id], |row| row.get(0))?;
 
     Ok(found.unwrap_or(false))
 }

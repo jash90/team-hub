@@ -9,7 +9,7 @@ use crate::client::ClientIp;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::invitations;
-use crate::services::orgs;
+use crate::services::{membership, orgs};
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 /// The same, of a member of an organization, with their role in it; active means active in it too.
@@ -28,6 +28,7 @@ fn map_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
         color: row.get(5)?,
         github_login: row.get(6)?,
         org_role: None,
+        former: None,
     })
 }
 
@@ -43,6 +44,33 @@ pub fn list_users(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
     let sql = format!("SELECT {MEMBER_COLUMNS} FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1 ORDER BY u.name COLLATE NOCASE");
 
     query_all(connection, &sql, [org_id], map_member)
+}
+
+/// Everybody who has left `org_id` or was removed from it, whether its work still names them or
+/// not: what the pages show of them wherever it does, their name and colour, and nothing the
+/// organization no longer has a reason to know (their address). Somebody who has come back is a
+/// member again, not a former one.
+pub fn former_members(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
+    query_all(
+        connection,
+        "SELECT u.id, u.name, u.color FROM org_former_member f JOIN user u ON u.id = f.user_id
+         WHERE f.org_id = ?1 AND u.id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
+         ORDER BY u.name COLLATE NOCASE",
+        [org_id],
+        |row| {
+            Ok(User {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                email: String::new(),
+                role: Role::Member,
+                active: false,
+                color: row.get(2)?,
+                github_login: None,
+                org_role: None,
+                former: Some(true),
+            })
+        },
+    )
 }
 
 /// A person of `org_id`, active in it or not, with their role in it.
@@ -135,19 +163,20 @@ pub struct UserPatch {
     pub role: Option<Role>,
     /// The role in the caller's organization, which its owners give or take.
     pub org_role: Option<OrgRole>,
+    /// Whether the person is active in the caller's organization, which its owners decide.
     pub active: Option<bool>,
     pub password: Option<String>,
     /// Required when people change their own password.
     pub current_password: Option<String>,
 }
 
-/// Changes a user. People may change their own name, e-mail and password; the role in the
-/// organization and activity are for its owners, who cannot leave it without an active owner.
-/// The role on the instance, and whether an account that has it is active, are for its
-/// administrator, who cannot leave it without one. The role on the instance they give and take
-/// in an organization they do not own as well, since an owner may make them a member of it.
-/// The e-mail address and the password belong to the account's owner alone: whoever could change
-/// them for somebody else could sign in as that person. An owner sends a link instead.
+/// Changes a user. People change their own name, e-mail and password: these are the account's,
+/// the same in every organization the person is in, so nobody else changes them. An owner sends
+/// a link to set a password instead. The role in the organization, and whether the person is
+/// active in it, are its owners' (TEAM-62): they write the membership alone, and an organization
+/// keeps an active owner who can sign in. The role on the instance is its administrator's, who
+/// cannot leave it without one who can sign in; they give and take it in an organization they do
+/// not own as well, since an owner may make them a member of it.
 /// The GitHub login is not changed here: it is the account a person linked through the GitHub
 /// App, and only linking sets it.
 pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> ApiResult<User> {
@@ -161,20 +190,21 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     let current = get_member(tx, caller.org, id)?;
 
     let changes_role = patch.role.is_some_and(|role| role != current.role);
-    // Switching an administrator's account off or back on takes the instance's administration
-    // away or gives it back, as a change of role would.
-    let switches_operator = current.role == Role::Admin && patch.active.is_some_and(|active| active != current.active);
     // The instance's administrator gives and takes its role in an organization they act in
-    // without owning it. Switching an account off or on stays the owners' there too: otherwise
-    // making somebody an administrator first would let one switch anybody.
+    // without owning it; the rest stays the owners'.
     let operates = !own && caller.is_operator() && patch.name.is_none() && patch.org_role.is_none() && patch.active.is_none();
 
     if !own && !caller.is_owner() && !operates {
         return Err(ApiError::forbidden("You can only change your own account"));
     }
 
-    // The form sends the address it shows; only a different one is a change.
+    // The form sends what it shows; only a different value is a change.
     let new_email = patch.email.as_deref().map(clean_email).transpose()?.filter(|email| !email.eq_ignore_ascii_case(&current.email));
+    let renames = !own && patch.name.as_deref().is_some_and(|name| name.split_whitespace().collect::<Vec<_>>().join(" ") != current.name);
+
+    if renames {
+        return Err(ApiError::forbidden("Only the person changes their own name"));
+    }
 
     if !own && (new_email.is_some() || patch.password.is_some()) {
         return Err(ApiError::forbidden("Only its owner can change an account's e-mail address or password; send a link to set a password instead"));
@@ -184,38 +214,27 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         return Err(ApiError::forbidden("Only an owner of the organization can change roles"));
     }
 
-    if (changes_role || switches_operator) && !caller.is_operator() {
+    if changes_role && !caller.is_operator() {
         return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
     }
 
-    // The activity is kept on the account, and so is the name another person would set, so they
-    // would change in every organization the person is in. Until each organization keeps its own,
-    // only one that has the person to itself changes them. The role in the organization is its
-    // own, and the role on the instance is nobody's but the instance's.
-    let renames = !own && patch.name.as_deref().is_some_and(|name| name.trim() != current.name);
-    let account_wide = renames || patch.active.is_some_and(|active| active != current.active);
-
-    if account_wide && orgs::belongs_elsewhere(tx, caller.org, id)? {
-        return Err(ApiError::conflict("This person belongs to another organization too, so their account cannot be changed here"));
+    // Switched on again, an administrator of the instance has its powers back, with any API token
+    // they kept: theirs to give back is the instance administrator's, as an invitation is (`invite`).
+    if patch.active == Some(true) && !current.active && current.role == Role::Admin && !caller.is_operator() {
+        return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
     }
 
-    let stops_owning = patch.org_role.is_some_and(|role| role != OrgRole::Owner) || patch.active == Some(false);
+    let demoted = patch.org_role.is_some_and(|role| role != OrgRole::Owner);
 
-    if stops_owning && current.org_role == Some(OrgRole::Owner) && current.active && orgs::other_owners(tx, caller.org, id)? == 0 {
+    if demoted && current.org_role == Some(OrgRole::Owner) && current.active && orgs::other_owners(tx, caller.org, id)? == 0 {
         return Err(ApiError::conflict("This is the last owner of the organization"));
     }
 
-    let stops_operating = patch.role.is_some_and(|role| role != Role::Admin) || patch.active == Some(false);
-
-    if stops_operating && current.role == Role::Admin && current.active {
-        let operators: i64 = tx.query_row("SELECT count(*) FROM user WHERE role = 'admin' AND active = 1", [], |row| row.get(0))?;
-
-        if operators <= 1 {
-            return Err(ApiError::conflict("This is the last administrator of this instance"));
-        }
+    if changes_role && current.role == Role::Admin && membership::other_operators(tx, id)? == 0 {
+        return Err(ApiError::conflict("This is the last administrator of this instance"));
     }
 
-    if let Some(name) = &patch.name {
+    if let Some(name) = patch.name.as_ref().filter(|_| own) {
         tx.execute("UPDATE user SET name = ?1 WHERE id = ?2", (clean_name(name)?, id))?;
     }
 
@@ -246,8 +265,11 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     if let Some(role) = patch.role {
         tx.execute("UPDATE user SET role = ?1 WHERE id = ?2", (role.as_str(), id))?;
 
-        // A link an owner sent before would hand whoever reads it an account it was not sent for.
-        if changes_role {
+        // A link an owner sent before would hand whoever reads it an account that administers the
+        // instance, which it was not sent for. One sent to an administrator who becomes a member
+        // stays: it hands over less than it was sent for, and an owner who only acts in the
+        // organization must not withdraw it by taking the role away and giving it back.
+        if changes_role && role == Role::Admin {
             invitations::forget(tx, id)?;
         }
     }
@@ -256,15 +278,10 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         tx.execute("UPDATE org_member SET role = ?1 WHERE org_id = ?2 AND user_id = ?3", (role.as_str(), caller.org, id))?;
     }
 
+    // In this organization alone: the person stays active in their others, and so do their
+    // sessions there.
     if let Some(active) = patch.active {
-        // The account and the membership together, so that they stay in step.
-        tx.execute("UPDATE user SET active = ?1 WHERE id = ?2", (active, id))?;
-        tx.execute("UPDATE org_member SET active = ?1 WHERE org_id = ?2 AND user_id = ?3", (active, caller.org, id))?;
-
-        if !active {
-            tx.execute("DELETE FROM session WHERE user_id = ?1", [id])?;
-            invitations::forget(tx, id)?;
-        }
+        membership::set_active(tx, caller.org, id, active)?;
     }
 
     if let Some(password) = &patch.password {
@@ -290,8 +307,12 @@ pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiRe
     let email = email.trim().to_lowercase();
     auth::count_login_attempt(&email, client)?;
 
+    // Somebody active in no organization is refused like a wrong password, before the password
+    // is checked: the answer would otherwise tell a right guess from a wrong one.
     let found: Option<(Id, Option<String>)> = app.read(|connection| {
-        query_one(connection, "SELECT id, password_hash FROM user WHERE email = ?1 AND active = 1", [&email], |row| Ok((row.get(0)?, row.get(1)?)))
+        let sql = format!("SELECT u.id, u.password_hash FROM user u WHERE u.email = ?1 AND {}", membership::CAN_SIGN_IN);
+
+        query_one(connection, &sql, [&email], |row| Ok((row.get(0)?, row.get(1)?)))
     })?;
     let verified = found.and_then(|(id, hash)| hash.filter(|hash| auth::verify_password(password, hash)).map(|_| id));
     let Some(id) = verified else { return Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong e-mail or password")) };

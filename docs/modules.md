@@ -64,6 +64,7 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | Routes other systems call | `fn hooks()`, mounted at `/hooks/<id>`. The module authenticates the caller (signature, token). |
 | Reacting to changes | `fn on_event(&App, &Event)`, called after the transaction committed. |
 | A project being deleted | `fn project_deleting(&Tx, project_id)`, in its transaction. Rows with a foreign key to the project go by themselves; this is for the rest, or to refuse. |
+| A person leaving an organization, or removed from it | `fn member_removed(&Tx, org_id, user_id)`, in its transaction, for switched-off modules too: delete what the module keeps of theirs in that organization that lets them act in it (agents and e2e: their runners there). Nothing of other organizations. An error refuses the removal. |
 | Badges on issue cards and rows | `fn decorate_issues`: put a JSON value into `row.ext["<id>"]`. |
 | A panel on the issue page | `fn issue_panel` → JSON, delivered as `issue.panels["<id>"]`. |
 | Query language fields | `fn query_fields` (for the editor) and `fn compile_field` (SQL on the issue aliased `i`). |
@@ -203,7 +204,10 @@ interface then asks for the list of projects again.
   `user.require_operator()`: the instance's administrator (`user.role`), who owns nothing in an
   organization for being it (TEAM-62). Work in the background acts as a person through
   `hub_app::auth::acting_in(connection, user_id, org_id)`, with their role in the project's
-  organization.
+  organization. Whether somebody is active is their membership's (`org_member.active`), each
+  organization's own; the account's `user.active` is no organization's to change. A person
+  removed from an organization keeps their account, and issues keep naming them (the bootstrap
+  lists them as `formerUsers`); nothing may be assigned to them there any more.
 - **Secrets** go through `hub_app::secrets` (encrypted at rest) and are never returned by a
   route; show `secret_hint` instead. A blank field in a settings form means "keep what is stored".
 - **Changing issues** goes through `hub_app::services::issues` (`create_issue`, `update_issue`,

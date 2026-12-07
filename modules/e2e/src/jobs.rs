@@ -177,7 +177,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
     // A runner from before suites were found would list or run the folder of the settings.
     if let Some(runner_id) = on_runner.as_deref() {
-        if (new.kind == E2eJobKind::List || suite.is_some()) && !runners::runner_finds_suites(tx, runner_id)? {
+        if (new.kind == E2eJobKind::List || suite.is_some()) && !runners::runner_finds_suites(tx, user.org, runner_id)? {
             return Err(ApiError::bad_request(
                 "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits",
             ));

@@ -5,7 +5,7 @@ import type { Change } from '../../bindings/Change.ts';
 import type { Comment } from '../../bindings/Comment.ts';
 import type { Issue } from '../../bindings/Issue.ts';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
-import { Avatar, Button, Tabs, attempt, useBusy } from '../../components/ui.tsx';
+import { Avatar, Button, Tabs, attempt, personName, useBusy } from '../../components/ui.tsx';
 import { formatDate, formatDateTime, formatMinutes, t, timeAgo } from '../../i18n/index.ts';
 import { useSession, useStored } from '../../session.tsx';
 
@@ -53,8 +53,8 @@ export function Activity({ issue, editable, reload }: { issue: Issue; editable: 
 
     return (
       <>
-        <Avatar user={person} size={26} label={person?.name ?? label ?? undefined} />
-        <strong>{person?.name ?? label ?? t('Someone')}</strong>
+        <Avatar user={person} size={26} label={(person && personName(person)) ?? label ?? undefined} />
+        <strong>{(person && personName(person)) ?? label ?? t('Someone')}</strong>
         {person && label && <span className="tag tag-neutral">{label}</span>}
         <span className="muted" title={formatDateTime(comment.createdAt)}>
           {timeAgo(comment.createdAt)}

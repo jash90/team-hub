@@ -163,9 +163,9 @@ fn memberships_that_drifted_from_their_accounts_are_set_from_them_again() {
             member(1, 4, "owner", false),
             member(1, 5, "member", true),
             member(2, 2, "owner", true),
-            member(2, 3, "member", true),
+            member(2, 3, "member", false),
         ],
-        "organization 1 follows the accounts; organization 2 keeps what it says"
+        "organization 1 follows the accounts; organization 2 keeps its roles, and a switched-off account is switched off there too (the next version)"
     );
 
     let promoted = auth::user_for_token(&app, "th_promoted").unwrap().expect("a token from before still signs in");
@@ -173,6 +173,49 @@ fn memberships_that_drifted_from_their_accounts_are_set_from_them_again() {
 
     let demoted = auth::user_for_token(&app, "th_demoted").unwrap().expect("a token from before still signs in");
     assert_eq!(demoted.org_role, OrgRole::Member, "somebody demoted since TEAM-54 no longer owns organization 1");
+}
+
+/// How many core migrations there were before activity belonged to the membership (TEAM-62).
+fn before_membership_activity() -> usize {
+    MIGRATIONS.iter().position(|sql| sql.contains("Whether somebody is active belongs to their membership")).expect("the activity migration")
+}
+
+/// An account switched off before activity belonged to the membership is switched off in every
+/// organization it is in, and the account itself is active again: reactivating a membership then
+/// lets the person in. Nobody gains anything on the way.
+#[test]
+fn an_account_switched_off_is_switched_off_in_each_of_its_organizations_and_the_account_is_active() {
+    let config = Config::for_tests(directory());
+    let old = Db::open(&config.database_path()).unwrap();
+
+    old.migrate("core", &MIGRATIONS[..before_membership_activity()]).unwrap();
+    old.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO user (id, email, name, role, active, color, created_at, password_hash) VALUES
+                 (1, 'here@example.com', 'Here', 'admin', 1, '#fff', '2026-01-01', 'x'),
+                 (2, 'gone@example.com', 'Gone', 'member', 0, '#fff', '2026-01-01', 'x');
+             INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01');
+             INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES
+                 (1, 1, 'owner', 1, '2026-01-01'),
+                 (1, 2, 'member', 0, '2026-01-01'),
+                 (2, 2, 'member', 1, '2026-01-01');
+             INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id) VALUES (2, 'ci', '{gone}', '…one', '2026-01-01', 2);",
+            gone = auth::digest("th_gone"),
+        ))?;
+
+        Ok(())
+    })
+    .unwrap();
+    drop(old);
+
+    let app = App::new(config, Vec::new()).expect("the new version starts on the old database");
+    let state: Vec<(i64, i64, bool)> = app
+        .read(|connection| query_all(connection, "SELECT org_id, user_id, active FROM org_member ORDER BY org_id, user_id", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))))
+        .unwrap();
+    assert_eq!(state, [(1, 1, true), (1, 2, false), (2, 2, false)]);
+    let accounts: Vec<bool> = app.read(|connection| query_all(connection, "SELECT active FROM user ORDER BY id", [], |row| row.get(0))).unwrap();
+    assert_eq!(accounts, [true, true]);
+    assert!(auth::user_for_token(&app, "th_gone").unwrap().is_none(), "a token of an account switched off still does nothing");
 }
 
 #[test]

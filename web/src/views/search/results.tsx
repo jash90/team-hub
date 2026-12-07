@@ -4,7 +4,7 @@ import { api } from '../../api.ts';
 import type { IssueRow } from '../../bindings/IssueRow.ts';
 import type { Project } from '../../bindings/Project.ts';
 import { DueDate, IssueKey, ModuleBadges, PriorityIcon, StatusPill, TypeIcon } from '../../components/issue-bits.tsx';
-import { Avatar } from '../../components/ui.tsx';
+import { Avatar, personName } from '../../components/ui.tsx';
 import { t, timeAgo } from '../../i18n/index.ts';
 import { useSession } from '../../session.tsx';
 
@@ -91,7 +91,7 @@ function ResultRow({ issue, project, selected, onToggle }: { issue: IssueRow; pr
       <td className="cell-date">
         <span className="with-avatar">
           <Avatar user={assignee} size={20} />
-          <span className={assignee ? '' : 'muted'}>{assignee?.name ?? t('Unassigned')}</span>
+          <span className={assignee ? '' : 'muted'}>{assignee ? personName(assignee) : t('Unassigned')}</span>
         </span>
       </td>
       <td className="cell-narrow">

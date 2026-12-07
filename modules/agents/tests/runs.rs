@@ -1549,6 +1549,34 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
     assert!(own["run"]["id"].is_i64() && own.get("credentials").is_none(), "{own}");
 }
 
+/// A runner's id is its organization's (TEAM-62): organization 1's `cloud` is the team's, with
+/// nobody at it, organization 2's is Olga's computer. Each run is given what the runner of its own
+/// organization is given: the requester's model key on the shared one, nothing on the computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_id_of_two_organizations_is_given_for_each_run_what_its_own_organizations_runner_is() {
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let olga_token = other_organization(&world);
+    let (piotr, piotr_token) = person(&world.app, "Piotr Member", "piotr@example.com", Role::Member);
+    store_key(&world, &piotr, "anthropic_api_key", "sk-ant-piotr-0001");
+    world.post("/runners/heartbeat", json!({ "runnerId": "cloud", "name": "Team cloud", "kinds": ["implement"], "version": "1", "interactive": false, "shared": true })).await;
+    let computer = json!({ "runnerId": "cloud", "name": "Olga's laptop", "kinds": ["implement"], "version": "1", "interactive": true });
+    assert_eq!(world.send(&olga_token, Method::POST, "/runners/heartbeat", Some(computer)).await.0, StatusCode::OK);
+
+    let (status, hers) = world.send(&olga_token, Method::POST, "/issues/OPS-1/runs", Some(json!({ "kind": "implement" }))).await;
+    assert_eq!(status, StatusCode::OK, "{hers}");
+    let on_her_computer = claim(&world, &olga_token, "cloud", json!(["implement"])).await;
+    assert_eq!(on_her_computer["run"]["id"], hers["id"]);
+    assert_eq!(on_her_computer["run"]["runnerInteractive"], true, "{on_her_computer}");
+    assert!(on_her_computer.get("credentials").is_none(), "{on_her_computer}");
+
+    let (status, his) = world.send(&piotr_token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "implement", "repo": "acme/shop" }))).await;
+    assert_eq!(status, StatusCode::OK, "{his}");
+    let on_the_team_runner = claim(&world, &world.token, "cloud", json!(["implement"])).await;
+    assert_eq!(on_the_team_runner["run"]["id"], his["id"]);
+    assert_eq!(on_the_team_runner["run"]["runnerInteractive"], false, "{on_the_team_runner}");
+    assert_eq!(on_the_team_runner["credentials"]["anthropicApiKey"], "sk-ant-piotr-0001", "{on_the_team_runner}");
+}
+
 /// The id of an issue, by its key.
 fn issue_id(world: &World, key: &str) -> Id {
     world.app.read(|connection| Ok(issue_access(connection, &world.admin, key)?.0)).expect("the issue")

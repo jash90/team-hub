@@ -178,8 +178,9 @@ pub fn user_id(connection: &Connection, caller: &AuthUser, name: &str) -> ApiRes
 
 /// The names of the active people of `org_id`.
 pub fn active_people(connection: &Connection, org_id: Id) -> ApiResult<Vec<String>> {
-    let sql = format!("SELECT name FROM user WHERE active = 1 AND {} ORDER BY name COLLATE NOCASE", hub_app::services::orgs::members_of("id"));
-    query_all(connection, &sql, [org_id], |row| row.get(0))
+    // Active in that organization, which is the membership's to say.
+    let sql = "SELECT u.name FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1 AND m.active = 1 WHERE u.active = 1 ORDER BY u.name COLLATE NOCASE";
+    query_all(connection, sql, [org_id], |row| row.get(0))
 }
 
 /// A priority given as its name ("High") or its number (1 is the highest, 5 the lowest).

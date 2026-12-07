@@ -113,6 +113,14 @@ impl Module for E2eModule {
     }
 
     /// The secrets of a project's test runs are kept under its id.
+    /// Their runners in that organization: a runner works with its person's token, which went with
+    /// the membership, and one called by its id there must not be theirs any more.
+    fn member_removed(&self, tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
+        tx.execute("DELETE FROM e2e_runner WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+
+        Ok(())
+    }
+
     fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
         settings::forget_secrets(tx, project_id)
     }

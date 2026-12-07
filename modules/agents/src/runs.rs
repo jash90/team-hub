@@ -37,7 +37,7 @@ const SELECT: &str =
         r.model, r.repo, r.branch, r.pull_request_url, r.summary, r.input_tokens, r.output_tokens, r.cost_usd, r.cancel_requested,
         (SELECT count(*) FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'),
         r.question_pending, r.created_at, r.started_at, r.finished_at, r.issue_id, r.project_id, r.runner_user_id,
-        coalesce((SELECT n.interactive FROM agent_runner n WHERE n.id = r.runner_id), 1),
+        coalesce((SELECT n.interactive FROM agent_runner n WHERE n.id = r.runner_id AND n.org_id = p.org_id), 1),
         EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
 
@@ -710,14 +710,19 @@ fn runner_id(text: &str) -> ApiResult<&str> {
 pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
     let id = runner_id(&beat.runner_id)?;
     let name = optional(Some(&beat.name), "runner name", 120)?.unwrap_or_else(|| id.to_string());
-    let owner: Option<Id> = query_one(tx, "SELECT user_id FROM agent_runner WHERE id = ?1", [id], |row| row.get(0))?;
+    // A runner's id is its organization's: another organization's runner of the same id is
+    // another runner.
+    let owner: Option<Id> = query_one(tx, "SELECT user_id FROM agent_runner WHERE id = ?1 AND org_id = ?2", (id, user.org), |row| row.get(0))?;
 
     if owner.is_some_and(|owner| owner != user.id) {
         return Err(ApiError::conflict("That runner id belongs to somebody else's runner"));
     }
 
-    // A shared runner is handed other people's keys: only the instance's administrator runs one,
-    // until runners belong to an organization (TEAM-62, later).
+    // A shared runner is handed other people's model keys (`MODEL_KEY`), which they store on their
+    // account and not in one organization: whoever runs such a runner, and the address its model
+    // calls go to, could read every one. So only the instance's administrator runs one, not an
+    // owner of the organization, who could otherwise collect the keys its members keep for runs
+    // anywhere (docs/runners.md).
     if beat.shared && (beat.interactive || !user.is_operator()) {
         return Err(ApiError::forbidden("Only an administrator's runner with nobody at it can be shared"));
     }
@@ -726,7 +731,7 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
 
     tx.execute(
         "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (id) DO UPDATE SET name = ?2, kinds = ?4, projects = ?5, version = ?6, last_seen_at = ?7, interactive = ?8, pinned_only = ?9, shared = ?10, org_id = ?11",
+         ON CONFLICT (org_id, id) DO UPDATE SET name = ?2, kinds = ?4, projects = ?5, version = ?6, last_seen_at = ?7, interactive = ?8, pinned_only = ?9, shared = ?10",
         (
             id,
             name,
@@ -794,7 +799,7 @@ pub struct Claim {
 /// The name of the caller's runner with this id; none when it has not announced itself.
 fn own_runner(tx: &Tx, user: &AuthUser, runner: &str) -> ApiResult<Option<String>> {
     let owner: Option<(Id, String)> =
-        query_one(tx, "SELECT user_id, name FROM agent_runner WHERE id = ?1", [runner], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        query_one(tx, "SELECT user_id, name FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| Ok((row.get(0)?, row.get(1)?)))?;
 
     match owner {
         Some((owner, _)) if owner != user.id => Err(ApiError::conflict("That runner id belongs to somebody else's runner")),
@@ -813,10 +818,15 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         return Ok(None);
     }
 
-    tx.execute("UPDATE agent_runner SET last_seen_at = ?1, org_id = ?3 WHERE id = ?2", (&tx.now, runner, user.org))?;
+    // A runner announced as shared stops being shared once its person no longer administers the
+    // instance: it would be handed other people's keys.
+    tx.execute(
+        "UPDATE agent_runner SET last_seen_at = ?1, shared = shared AND ?4 WHERE id = ?2 AND org_id = ?3",
+        (&tx.now, runner, user.org, user.is_operator()),
+    )?;
 
     let (pinned_only, shared): (bool, bool) =
-        query_one(tx, "SELECT pinned_only, shared FROM agent_runner WHERE id = ?1", [runner], |row| Ok((row.get(0)?, row.get(1)?)))?
+        query_one(tx, "SELECT pinned_only, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| Ok((row.get(0)?, row.get(1)?)))?
             .unwrap_or((false, false));
     let (visible, mut params) = visible_projects(user, "r.project_id");
     // Sent to this runner by name; or to nobody, and then its requester's own or one marked
@@ -833,6 +843,9 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         "r.issue_id IS NOT NULL".to_string(),
         offered.to_string(),
         format!("r.kind IN ({})", placeholders(wanted.kinds.len())),
+        // A run of somebody who has left the organization, or is switched off there, waits for
+        // nobody: no runner works on it in their name, and no shared one with their key.
+        "r.requested_by IN (SELECT m.user_id FROM org_member m WHERE m.org_id = p.org_id AND m.active = 1)".to_string(),
     ];
     params.push(SqlValue::Text(runner.to_string()));
 
@@ -879,7 +892,8 @@ struct Holder {
 fn holder_of(connection: &Connection, id: Id) -> ApiResult<Option<Holder>> {
     query_one(
         connection,
-        "SELECT n.shared, n.interactive, r.runner_user_id FROM agent_run r JOIN agent_runner n ON n.id = r.runner_id WHERE r.id = ?1",
+        "SELECT n.shared, n.interactive, r.runner_user_id FROM agent_run r
+         JOIN agent_runner n ON n.id = r.runner_id AND n.org_id = (SELECT p.org_id FROM project p WHERE p.id = r.project_id) WHERE r.id = ?1",
         [id],
         |row| Ok(Holder { shared: row.get(0)?, interactive: row.get(1)?, owner: row.get(2)? }),
     )

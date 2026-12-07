@@ -3,6 +3,7 @@ mod common;
 use common::{connected, fake, local, small, Setup};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::{add_comment, create_issue, issue_detail, update_issue};
+use hub_app::services::membership;
 use hub_app::services::projects::{create_project, get_project, NewProject};
 use hub_app::App;
 use hub_core::{IssuePatch, NewIssue, SprintState, StatusCategory, TypeLevel};
@@ -190,10 +191,12 @@ async fn brings_the_project_over(cloud: bool) {
     assert_eq!(state(&app, "WEB-8"), issue_state("Wishlist", "Done", "Story", Some("WEB-9"), None, Some("03-20T11:00")));
     assert_eq!(state(&app, "WEB-9"), issue_state("Account", "Open", "Epic", None, None, None));
 
-    // People: matched by e-mail (whatever its case), or created switched off and without a password.
+    // People: matched by e-mail (whatever its case), or created switched off in the organization
+    // (TEAM-62: activity is the membership's) and without a password.
     let people: Vec<(String, String, bool, bool)> = app
         .read(|connection| {
-            query_all(connection, "SELECT name, email, active, password_hash IS NULL FROM user ORDER BY id", [], |row| {
+            let sql = "SELECT u.name, u.email, u.active AND m.active, u.password_hash IS NULL FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = 1 ORDER BY u.id";
+            query_all(connection, sql, [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
         })
@@ -490,6 +493,45 @@ async fn a_second_import_updates_what_changed_and_duplicates_nothing_cloud() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_import_updates_what_changed_and_duplicates_nothing_server() {
     imports_again_without_duplicates(false).await;
+}
+
+/// Somebody who left the organization, or was removed from it, is still who Jira's account was
+/// (TEAM-62): an import afterwards names them as before, found by the account it met or, for
+/// one whose Jira account no import met, by their address, and makes no new account for them nor
+/// takes them back in.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_after_somebody_left_names_the_former_member_and_makes_nobody_new() {
+    let Setup { app, admin, member, fake, .. } = connected(small(true)).await;
+    admin.import(json!({ "projectKey": "WEB" })).await;
+    let marek = member.user.id;
+    let zofia = count(&app, "SELECT user_id FROM jira_user WHERE account = 'acc-zofia'");
+    assert_eq!(count(&app, "SELECT user_id FROM jira_user WHERE account = 'acc-marek'"), marek);
+    let named = |app: &App, user_id: i64| count(app, &format!("SELECT count(*) FROM issue WHERE {user_id} IN (assignee_id, reporter_id)"));
+    let named_before = (named(&app, marek), named(&app, zofia));
+    assert!(named_before.0 > 0 && named_before.1 > 0, "both are named by issues: {named_before:?}");
+
+    // Marek, matched by his address, and Zofia, an account an import made, both taken out.
+    for user_id in [marek, zofia] {
+        app.write(admin.user.actor(), |tx| membership::remove(tx, 1, user_id)).expect("taken out");
+    }
+    // Marek as if he had left before any import met his Jira account: only his address finds him,
+    // also where the changelog names him by account alone.
+    app.db.write(|tx| Ok(tx.execute("DELETE FROM jira_user WHERE account = 'acc-marek'", [])?)).unwrap();
+    let people = (count(&app, "SELECT count(*) FROM user"), count(&app, "SELECT count(*) FROM org_member"));
+
+    // Jira moves on, so the issues that name them are read again.
+    fake.with(|upstream| {
+        for issue in &mut upstream.issues {
+            issue.updated = local("03-25T10:00");
+        }
+    });
+    let again = admin.import(json!({ "projectKey": "WEB" })).await;
+    assert_eq!(again["report"]["usersCreated"], json!([]), "{again}");
+
+    assert_eq!((count(&app, "SELECT count(*) FROM user"), count(&app, "SELECT count(*) FROM org_member")), people, "nobody new, nobody back");
+    assert_eq!(count(&app, "SELECT user_id FROM jira_user WHERE account = 'acc-marek'"), marek);
+    assert_eq!(count(&app, "SELECT user_id FROM jira_user WHERE account = 'acc-zofia'"), zofia);
+    assert_eq!((named(&app, marek), named(&app, zofia)), named_before, "their issues still name them");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -3,7 +3,7 @@ import type { Sprint } from '../../bindings/Sprint.ts';
 import type { User } from '../../bindings/User.ts';
 import { t } from '../../i18n/index.ts';
 import { useSession } from '../../session.tsx';
-import { Avatar } from '../ui/avatar.tsx';
+import { Avatar, personName } from '../ui/avatar.tsx';
 import { Picker, type Option } from '../ui/picker.tsx';
 import { PRIORITIES, PriorityIcon } from './priority.tsx';
 import { StatusPill } from './status-pill.tsx';
@@ -12,12 +12,12 @@ import { TypeIcon } from './type-icon.tsx';
 function userOption(user: User): Option<number | null> {
   return {
     value: user.id,
-    label: user.name,
+    label: personName(user),
     keywords: user.email,
     render: (
       <span className="with-avatar">
         <Avatar user={user} size={20} />
-        {user.name}
+        {personName(user)}
       </span>
     ),
   };
@@ -25,7 +25,9 @@ function userOption(user: User): Option<number | null> {
 
 export function UserPicker({ value, onChange, variant, allowNone = true, disabled }: { value: number | null; onChange: (value: number | null) => void; variant?: 'field' | 'inline'; allowNone?: boolean; disabled?: boolean }) {
   const { boot } = useSession();
-  const people = boot.users.filter((user) => user.active || user.id === value).map(userOption);
+  // Somebody who has left the organization is offered to nobody; one an issue names still shows.
+  const former = (boot.formerUsers ?? []).filter((user) => user.id === value);
+  const people = [...boot.users.filter((user) => user.active || user.id === value), ...former].map(userOption);
   const none: Option<number | null> = {
     value: null,
     label: t('Unassigned'),

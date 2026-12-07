@@ -666,4 +666,28 @@ SET role = CASE WHEN (SELECT u.role FROM user u WHERE u.id = org_member.user_id)
     active = (SELECT u.active FROM user u WHERE u.id = org_member.user_id)
 WHERE org_id = 1;
 "#,
+    r#"
+-- Whether somebody is active belongs to their membership, each organization's own (TEAM-62):
+-- an owner switches a person off in one organization, and the person stays in their others.
+-- Until now switching off wrote the account too (`user.active`), and version 18 copied that into
+-- organization 1's memberships. An account switched off that way is switched off in every
+-- organization it is in, and the account itself is active again: from now on only the memberships
+-- say who may come in, so reactivating a membership lets the person in. Nobody gains anything:
+-- a session and an API token need an active membership.
+UPDATE org_member SET active = 0 WHERE user_id IN (SELECT id FROM user WHERE active = 0);
+UPDATE user SET active = 1 WHERE active = 0;
+"#,
+    r#"
+-- Who has left an organization, or was removed from it (TEAM-62). Their account stays, and the
+-- organization's issues, comments, changes, work logs and files still name them: the pages show
+-- them as former members, with their name and colour, and offer them for nothing. Kept here
+-- rather than searched for in all of those on every load. Somebody who comes back is a member
+-- again, and no longer shown as a former one.
+CREATE TABLE org_former_member (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    left_at TEXT NOT NULL,
+    PRIMARY KEY (org_id, user_id)
+);
+"#,
 ];

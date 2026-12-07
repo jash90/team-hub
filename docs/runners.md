@@ -33,13 +33,17 @@ A runner is **online** while it was heard from in the last two minutes.
 are online, of the organization you are signed in to. Modules contribute what they know
 (`Module::runners`); the core merges by id.
 
-**A runner works for one organization:** the one of the API token it signs in with. Each
-heartbeat and claim records it again, so a runner moved to a token of another organization
-becomes that organization's. It is listed, can be named in `onRunner`, and counts as able to
-list a project's tests only in that organization; elsewhere, naming it in `onRunner` answers
-like naming a runner that never connected. Its claims are offered work in that
-organization's projects only. Runner ids are still the instance's: an id another person's
-runner uses is refused (409) whichever organization it works for. A
+**A runner works for one organization:** the one of the API token it signs in with. It is
+listed, can be named in `onRunner`, and counts as able to list a project's tests only in that
+organization; elsewhere, naming it in `onRunner` answers like naming a runner that never
+connected. Its claims are offered work in that organization's projects only. **A runner id is
+its organization's** (TEAM-62): two organizations may each have a runner called `ci`, and one
+machine that signs in with a token of each is a runner in each, under the same id. Within one
+organization an id belongs to the person whose token used it first; anybody else using it there
+is refused (409). Runners that were connected before keep their ids, in the organization they
+last worked for, and need no new version. When a person leaves an organization or is removed
+from it, their runners there go with their membership (and their API tokens there with it);
+their runners elsewhere stay. A
 company that wants a cloud runner gets one of its own (`apps/runner/README.md` → One runner
 per organization).
 
@@ -136,9 +140,20 @@ user token, which stays on the server. Without a linked account, or without `run
 App's installation token opens it.
 
 **A shared runner** is one that says `shared: true` when it announces itself (heartbeat,
-and the test-job claim) and is not `interactive`. The server accepts that only from an
-instance administrator's token (`user.role`), not from an organization owner's: whoever
-operates the instance operates its runners, until runners belong to an organization (TEAM-62).
+and the test-job claim) and is not `interactive`. Who may run one depends on what its work
+hands it:
+
+- **Test jobs:** a token of an owner of the runner's organization, or of the instance's
+  administrator. A test job hands the runner the project's secrets and an installation token
+  of the organization's GitHub App, which its owners hold anyway, and nobody's own key. It is
+  checked on every claim, so a runner stops being shared once its person stops owning.
+- **Agent runs:** only the instance's administrator's token (`user.role`), not an owner's. An
+  agent run hands the runner the requester's own `anthropic_api_key`, which a person keeps on
+  their account for every organization they are in, and the model's address is the runner's to
+  choose: an owner's shared runner could collect the keys of everybody in the organization.
+  Every claim checks it again; a runner whose person no longer administers the instance stops
+  being shared.
+
 For such a runner:
 
 - It is offered anyone's queued runs and jobs in the projects it works for, not only its
@@ -154,8 +169,9 @@ For such a runner:
 
 `Runner.shared` says so in the list, and the pages show it.
 
-Not built: a runner identity of its own. A shared runner signs in with an administrator's
-API token, so that token should be one made for it and for nothing else.
+Not built: a runner identity of its own. A shared runner signs in with a person's API token
+(an owner's for test jobs only, the instance administrator's for agent runs too), so that token
+should be one made for it and for nothing else.
 
 ## What the desktop app does with this
 

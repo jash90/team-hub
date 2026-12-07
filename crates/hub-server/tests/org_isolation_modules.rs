@@ -87,7 +87,9 @@ async fn a_company_sees_and_sends_work_only_to_its_own_runners() {
     assert_eq!(first.get("/api/m/e2e/projects/WEB/catalog").await["runnerReady"], false);
     assert_eq!(second.get("/api/m/e2e/projects/OTH/catalog").await["runnerReady"], true);
 
-    // The laptop's owner joins organization 2 and runs it there now: it is organization 2's.
+    // The laptop's owner joins organization 2 and runs it there too, under the same id: a runner's
+    // id is its organization's (TEAM-62), so organization 2 gets a runner of its own and
+    // organization 1 keeps the one it had.
     join_org(&app, 2, 1);
     let mut elsewhere = with_token(&mut first).await;
     app.db
@@ -98,7 +100,7 @@ async fn a_company_sees_and_sends_work_only_to_its_own_runners() {
         .expect("a token of organization 2");
     elsewhere.post("/api/m/agents/runners/heartbeat", json!({ "runnerId": "web-laptop", "name": "Web laptop", "kinds": ["implement"], "version": "0.1.0" })).await;
     elsewhere.post("/api/m/e2e/jobs/claim", json!({ "runnerId": "web-laptop", "runnerName": "Web laptop", "pinnedOnly": true, "version": "0.1.0" })).await;
-    assert_eq!(ids(&first.get("/api/runners").await), Vec::<String>::new());
+    assert_eq!(ids(&first.get("/api/runners").await), ["web-laptop"]);
     let mut moved = ids(&second.get("/api/runners").await);
     moved.sort();
     assert_eq!(moved, ["oth-cloud", "web-laptop"]);

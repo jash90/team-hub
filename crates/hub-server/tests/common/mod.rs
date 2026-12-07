@@ -212,3 +212,17 @@ pub fn join_org(app: &App, org_id: i64, user_id: i64) {
         })
         .expect("another membership");
 }
+
+/// Moves the newest session of `user_id` to organization `org_id`, of which they are a member:
+/// a client signed in afterwards then acts there, as one that switched would.
+pub fn act_in(app: &App, user_id: i64, org_id: i64) {
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "UPDATE session SET org_id = ?2 WHERE id = (SELECT id FROM session WHERE user_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 1)",
+                (user_id, org_id),
+            )?;
+            Ok(())
+        })
+        .expect("a session in that organization");
+}

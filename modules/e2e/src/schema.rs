@@ -243,4 +243,31 @@ BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
 CREATE TRIGGER e2e_runner_keeps_org BEFORE UPDATE OF org_id ON e2e_runner WHEN NEW.org_id IS NULL
 BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
 "#,
+    // Roll forward only: a version from before this one upserts `ON CONFLICT (id)`, which no
+    // longer names a key of `e2e_runner`, so its runners could neither announce themselves nor take work.
+    r#"
+-- A runner's id belongs to the organization it works for (TEAM-62): two organizations may each
+-- have a runner called `ci`, and the same machine may work for both with a token of each. Until
+-- now the id was the instance's. Runners already out there keep their ids, in the organization
+-- they last worked for; they need no new version. `org_id` cannot be empty, as the triggers of
+-- the old table made sure, and nothing points at this table, so a plain rebuild does.
+CREATE TABLE e2e_runner_next (
+    org_id INTEGER NOT NULL REFERENCES organization (id),
+    id TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    projects TEXT,
+    interactive INTEGER NOT NULL DEFAULT 1,
+    pinned_only INTEGER NOT NULL DEFAULT 0,
+    version TEXT NOT NULL DEFAULT '',
+    last_seen_at TEXT NOT NULL,
+    shared INTEGER NOT NULL DEFAULT 0,
+    kinds TEXT NOT NULL DEFAULT '["run"]',
+    PRIMARY KEY (org_id, id)
+);
+INSERT INTO e2e_runner_next (org_id, id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds)
+SELECT org_id, id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds FROM e2e_runner;
+DROP TABLE e2e_runner;
+ALTER TABLE e2e_runner_next RENAME TO e2e_runner;
+"#,
 ];

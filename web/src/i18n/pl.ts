@@ -485,6 +485,14 @@ export const pl: Record<string, string> = {
   'To invite people, first set up sending e-mail.': 'Aby zapraszać, skonfiguruj najpierw wysyłanie e-maili.',
   'To invite people, the administrator of this instance first sets up sending e-mail.': 'Aby zapraszać, administrator tej instancji musi najpierw skonfigurować wysyłanie e-maili.',
   'instance administrator': 'administrator instancji',
+  '{name} (former member)': '{name} (były członek organizacji)',
+  'Remove from organization': 'Usuń z organizacji',
+  'Remove {name} from this organization? They keep their account and stay on the issues they worked on, as a former member.':
+    'Usunąć {name} z tej organizacji? Ta osoba zachowa konto i zostanie przy zadaniach, nad którymi pracowała, jako były członek organizacji.',
+  'Leave the organization': 'Opuść organizację',
+  'Leave this organization?': 'Opuścić tę organizację?',
+  'You stop being one of its people: its projects, tokens and runners are no longer yours. Your account stays, and the issues you worked on keep your name. Without another organization you cannot sign in until one takes you in.':
+    'Przestajesz należeć do jej ludzi: jej projekty, tokeny i runnery nie są już Twoje. Konto zostaje, a Twoje zadania nadal pokazują Twoje nazwisko. Bez innej organizacji nie zalogujesz się, dopóki któraś Cię nie przyjmie.',
   'Remove instance administrator': 'Odbierz rolę administratora instancji',
   'Make instance administrator': 'Nadaj rolę administratora instancji',
   'Set up e-mail': 'Skonfiguruj e-mail',
@@ -535,6 +543,7 @@ export const pl: Record<string, string> = {
   Deactivate: 'Dezaktywuj',
   Reactivate: 'Aktywuj ponownie',
   'Account created': 'Konto utworzone',
+  '{name} is back in this organization': '{name} znów należy do tej organizacji',
   'Initial password': 'Hasło początkowe',
   'Give it to them directly; they can change it in their profile.': 'Przekaż je osobiście; można je zmienić w profilu.',
   Role: 'Rola',

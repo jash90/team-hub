@@ -73,7 +73,8 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
       return null;
     }
 
-    const users = new Map(boot.users.map((user) => [user.id, user]));
+    // Former members too, whom the organization's issues still name (TEAM-62).
+    const users = new Map([...boot.users, ...(boot.formerUsers ?? [])].map((user) => [user.id, user]));
     const enabled = new Set(boot.modules.filter((module) => module.enabled).map((module) => module.id));
 
     return {
@@ -95,8 +96,20 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
 }
 
+/** The CSRF token of the session the page was loaded for. */
+let loadedCsrf: string | null = null;
+
 export async function loadBootstrap(): Promise<Bootstrap> {
   const boot = await api.get<Bootstrap>('/api/bootstrap');
+
+  // The session got another token: it was moved to another organization, whose projects may
+  // have the same keys as the one this page shows. The whole page, its live stream too, starts
+  // again there.
+  if (loadedCsrf !== null && boot.csrf !== null && boot.csrf !== loadedCsrf) {
+    window.location.assign('/');
+  }
+
+  loadedCsrf = boot.csrf;
   setCsrf(boot.csrf);
 
   return boot;

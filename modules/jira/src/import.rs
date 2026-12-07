@@ -128,6 +128,22 @@ pub fn known_person(connection: &Connection, org_id: Id, account: &str) -> ApiRe
     )
 }
 
+/// A former member of `org_id` (`org_former_member`) behind a person of Jira: whom an earlier
+/// import matched the account to, or the one with their address.
+fn former_person(connection: &Connection, org_id: Id, account: &str, email: Option<&str>) -> ApiResult<Option<Id>> {
+    let email = email.map(str::trim).filter(|email| !email.is_empty()).unwrap_or_default();
+
+    query_one(
+        connection,
+        "SELECT f.user_id FROM org_former_member f JOIN user u ON u.id = f.user_id
+         WHERE f.org_id = ?1 AND f.user_id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
+           AND (f.user_id IN (SELECT user_id FROM jira_user WHERE org_id = ?1 AND account = ?2) OR u.email = ?3)
+         ORDER BY f.user_id IN (SELECT user_id FROM jira_user WHERE org_id = ?1 AND account = ?2) DESC LIMIT 1",
+        (org_id, account, email),
+        |row| row.get(0),
+    )
+}
+
 /// Runs the job on a thread of its own: it blocks on the network and may take long.
 pub fn spawn(app: &App, request: Request, source: Source) -> ApiResult<()> {
     let app = app.clone();
@@ -773,6 +789,9 @@ pub(crate) struct Importer {
     status_ids: HashMap<String, String>,
     priorities: HashMap<String, i64>,
     user_choices: HashMap<String, Id>,
+    /// Jira's people's addresses by account, as its list of people has them: the changelog names
+    /// a person by account alone, and the address still finds who they are here.
+    user_emails: HashMap<String, String>,
     sprint_info: HashMap<String, RemoteSprint>,
     off_board: Option<HashSet<String>>,
     cache: Cache,
@@ -880,6 +899,7 @@ impl Importer {
                 .collect(),
             priorities: mapping.priorities.iter().map(|entry| (fold(&entry.jira_name), entry.priority.clamp(1, 5))).collect(),
             user_choices: mapping.users.iter().filter_map(|entry| Some((entry.account.clone(), entry.user_id?))).collect(),
+            user_emails: mapping.users.iter().filter_map(|entry| Some((entry.account.clone(), entry.email.clone()?))).collect(),
             sprint_info: structure.sprints.iter().map(|sprint| (sprint.id.clone(), sprint.clone())).collect(),
             off_board: structure.off_board.clone(),
             cache: Cache::default(),
@@ -1168,7 +1188,7 @@ impl Importer {
                 let lead_email = structure.lead.as_ref().and_then(|lead| lead.email.clone()).unwrap_or_default();
                 let lead: Option<Id> = query_one(
                     tx,
-                    &format!("SELECT id FROM user WHERE email = ? AND active = 1 AND {}", members_of("id")),
+                    "SELECT u.id FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?2 AND m.active = 1 WHERE u.email = ?1 AND u.active = 1",
                     (lead_email.trim(), self.admin.org),
                     |row| row.get(0),
                 )?;
@@ -1339,10 +1359,21 @@ impl Importer {
             found = known_person(tx, org, &person.account)?;
         }
 
+        // Where Jira names the person without an address (the changelog does), the one its list of
+        // people gives them.
+        let email = person.email.as_deref().or_else(|| self.user_emails.get(&person.account).map(String::as_str));
+
         if found.is_none() {
-            if let Some(email) = person.email.as_deref().map(str::trim).filter(|email| !email.is_empty()) {
+            if let Some(email) = email.map(str::trim).filter(|email| !email.is_empty()) {
                 found = query_one(tx, &format!("SELECT id FROM user WHERE email = ? AND {}", members_of("id")), (email, org), |row| row.get(0))?;
             }
+        }
+
+        // Somebody who has left the organization, or was removed from it, is still the person its
+        // work names: found by the account an import met or by their address, neither taken back
+        // in nor made again as a new account.
+        if found.is_none() {
+            found = former_person(tx, org, &person.account, email)?;
         }
 
         if found.is_some() && self.matched.insert(person.account.clone()) {

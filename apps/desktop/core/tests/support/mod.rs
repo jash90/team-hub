@@ -199,6 +199,7 @@ fn user() -> User {
         color: "#4f46e5".into(),
         github_login: None,
         org_role: None,
+        former: None,
     }
 }
 
@@ -467,6 +468,7 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         user: signed_in.then(user),
         csrf: None,
         users: if signed_in { vec![user()] } else { Vec::new() },
+        former_users: Vec::new(),
         projects: if signed_in { vec![state.project.summary.clone()] } else { Vec::new() },
         modules: Vec::new(),
         version: "0.1.0".into(),

@@ -219,9 +219,9 @@ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
             return Err(gone());
         }
 
-        let active: Option<bool> = query_one(tx, "SELECT active FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
-
-        if active != Some(true) {
+        // Still active in that organization: one switched off there, or taken out of it, after
+        // saying yes gets no token for it.
+        if auth::acting_in(tx, user_id, org_id)?.is_none() {
             return Err(gone());
         }
 

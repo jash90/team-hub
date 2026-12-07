@@ -49,6 +49,17 @@ impl Listener {
 
         kinds
     }
+
+    /// Whether the server has closed the stream: it ends, rather than only falling quiet.
+    async fn ended(&mut self) -> bool {
+        loop {
+            match tokio::time::timeout(Duration::from_millis(300), self.body.frame()).await {
+                Ok(Some(Ok(_))) => continue,
+                Ok(_) => return true,
+                Err(_) => return false,
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -142,6 +153,36 @@ async fn what_is_for_owners_reaches_the_owners_and_not_the_instances_administrat
 
     assert_eq!(owner.heard().await, ["import.progress", "instance.note"]);
     assert_eq!(operator.heard().await, ["instance.note"]);
+}
+
+/// Who listens is read again for each event (TEAM-62): an owner made a member stops hearing what
+/// is for owners and of the private projects only owners see, at once, and the stream of
+/// somebody taken out of the organization ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_follows_its_listener_being_demoted_and_removed() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    admin.post("/api/projects", json!({ "key": "SEC", "name": "Secret", "isPrivate": true })).await;
+    let (anna, anna_id) = admin.member("Anna Owner", "anna@example.com").await;
+    admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
+    let (piotr, piotr_id) = admin.member("Piotr Member", "piotr@example.com").await;
+
+    let mut demoted = Listener::open(&anna).await;
+    let mut removed = Listener::open(&piotr).await;
+    admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "member" })).await;
+    admin.post("/api/issues", json!({ "projectKey": "SEC", "summary": "Hidden plan" })).await;
+    app.write(Actor::system("test"), |tx| {
+        tx.emit_to_owners(1, "import.progress", json!({}))?;
+        tx.emit_in(1, "instance.note", None, json!({}))
+    })
+    .expect("the events are recorded");
+    assert_eq!(demoted.heard().await, ["instance.note"], "neither the private project's issue nor what is for owners");
+
+    admin.delete(&format!("/api/users/{piotr_id}/membership")).await;
+    app.write(Actor::system("test"), |tx| tx.emit_in(1, "instance.note", None, json!({}))).expect("an event");
+    assert!(removed.ended().await, "the stream of somebody no longer in the organization ends");
+    assert!(!demoted.ended().await, "the member's goes on");
 }
 
 /// A module that does nothing but can be switched on and off.

@@ -706,9 +706,11 @@ async fn an_address_and_a_password_are_changed_by_their_owner_alone() {
     // Whoever could do this for somebody else could sign in as them.
     assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "password": "reset by admin" }))).await, StatusCode::FORBIDDEN);
     assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "email": "mine@example.com" }))).await, StatusCode::FORBIDDEN);
-    // What the people page sends back unchanged is no change.
-    let renamed = admin.patch(&path, json!({ "name": "Anna Nowak-Kowalska", "email": "ANNA@example.com" })).await;
-    assert_eq!(renamed["email"], "anna@example.com");
+    // The name is the account's too, the same in every organization (TEAM-62): only the person
+    // changes it. What a form sends back unchanged is no change.
+    assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "name": "Anna Nowak-Kowalska" }))).await, StatusCode::FORBIDDEN);
+    let unchanged = admin.patch(&path, json!({ "name": " Anna  Nowak ", "email": "ANNA@example.com" })).await;
+    assert_eq!((unchanged["name"].as_str(), unchanged["email"].as_str()), (Some("Anna Nowak"), Some("anna@example.com")));
 
     let mut admin_login = Client::new(admin.router.clone());
     let refused = admin_login.refused(Method::POST, "/api/login", Some(json!({ "email": "anna@example.com", "password": "reset by admin" }))).await;

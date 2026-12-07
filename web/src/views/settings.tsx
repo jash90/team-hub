@@ -139,6 +139,29 @@ function Profile() {
           ]}
         />
       </SettingsCard>
+      <SettingsCard
+        title={t('Leave the organization')}
+        lead={t('You stop being one of its people: its projects, tokens and runners are no longer yours. Your account stays, and the issues you worked on keep your name. Without another organization you cannot sign in until one takes you in.')}
+      >
+        <div>
+          <Button
+            variant="danger"
+            disabled={busy}
+            onClick={() => {
+              if (window.confirm(t('Leave this organization?'))) {
+                void run(async () => {
+                  await api.post('/api/org/leave', {});
+                  // The session now acts in another organization, or has ended: the whole page,
+                  // its live stream too, starts again there.
+                  window.location.assign('/');
+                });
+              }
+            }}
+          >
+            {t('Leave the organization')}
+          </Button>
+        </div>
+      </SettingsCard>
     </>
   );
 }

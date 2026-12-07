@@ -86,6 +86,11 @@ pub struct User {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org_role: Option<OrgRole>,
+    /// No longer one of the organization's people: somebody who left it or was removed from it,
+    /// shown as a former member wherever its work names them; absent for everybody else.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub former: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -617,6 +622,11 @@ pub struct Bootstrap {
     pub user: Option<User>,
     pub csrf: Option<String>,
     pub users: Vec<User>,
+    /// Everybody who has left the organization or was removed from it (TEAM-62), with their name
+    /// and colour alone: what the pages show of them wherever its work names them, marked as
+    /// former members. Nobody picks them for anything. Absent from the answer of an older server.
+    #[serde(default)]
+    pub former_users: Vec<User>,
     pub projects: Vec<ProjectSummary>,
     pub modules: Vec<ModuleInfo>,
     pub version: String,

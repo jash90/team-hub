@@ -12,6 +12,7 @@ use crate::auth::{self, AuthUser, Session};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message};
+use crate::services::membership::CAN_SIGN_IN;
 use crate::services::orgs;
 use crate::services::users::{clean_email, get_user};
 
@@ -34,9 +35,15 @@ fn taken(connection: &Connection, email: &str, user_id: Id) -> ApiResult<()> {
     }
 }
 
+/// Whether `user_id` can sign in now (`membership::CAN_SIGN_IN`); `None` when there is no such account.
+fn can_sign_in(connection: &Connection, user_id: Id) -> ApiResult<Option<bool>> {
+    query_one(connection, &format!("SELECT {CAN_SIGN_IN} FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
+}
+
+/// Who may be invited: somebody who cannot sign in, because they have no password yet or are
+/// active in no organization.
 fn may_be_invited(connection: &Connection, user_id: Id) -> ApiResult<()> {
-    let has_access: Option<bool> =
-        query_one(connection, "SELECT active = 1 AND password_hash IS NOT NULL FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
+    let has_access = can_sign_in(connection, user_id)?;
 
     match has_access {
         None => Err(ApiError::not_found("User")),
@@ -87,10 +94,7 @@ fn keeps_address(connection: &Connection, user_id: Id, email: &str) -> ApiResult
 
 /// Who may get a link to set a new password: somebody who can sign in now.
 fn may_reset(connection: &Connection, user_id: Id) -> ApiResult<()> {
-    let can_sign_in: Option<bool> =
-        query_one(connection, "SELECT active = 1 AND password_hash IS NOT NULL FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
-
-    match can_sign_in {
+    match can_sign_in(connection, user_id)? {
         None => Err(ApiError::not_found("User")),
         Some(false) => Err(ApiError::conflict("Only somebody who can sign in gets a link to set a new password; invite the others")),
         Some(true) => Ok(()),
@@ -99,6 +103,21 @@ fn may_reset(connection: &Connection, user_id: Id) -> ApiResult<()> {
 
 pub fn forget(connection: &Connection, user_id: Id) -> ApiResult<()> {
     connection.execute("DELETE FROM invitation WHERE user_id = ?1", [user_id])?;
+
+    Ok(())
+}
+
+/// After `user_id` stopped being active in an organization (switched off, left, removed): an
+/// invitation to come in goes, since only an organization that has the person to itself sends
+/// one (`invite`), and that is the one they left. A link to set a new password stays while the
+/// person can still sign in to another organization, since it is about the account; once they can
+/// sign in nowhere it goes too.
+pub fn forget_on_departure(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM invitation WHERE user_id = ?1 AND kind = 'invite'", [user_id])?;
+
+    if can_sign_in(connection, user_id)? != Some(true) {
+        forget(connection, user_id)?;
+    }
 
     Ok(())
 }
@@ -203,9 +222,9 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
         // A deactivated person is invited too, to come back.
         orgs::require_member(connection, caller.org, user_id)?;
 
-        // Accepting sets the account's address, password and activity, which are every
-        // organization's the person is in: until each keeps its own (TEAM-62), only one that has
-        // the person to itself invites them.
+        // Accepting sets the account's address and password, which are every organization's the
+        // person is in, and ends what the account holds anywhere: until invitations belong to one
+        // organization, only one that has the person to itself invites them.
         if orgs::belongs_elsewhere(connection, caller.org, user_id)? {
             return Err(ApiError::conflict("This person belongs to another organization too, so they cannot be invited from here"));
         }
@@ -350,19 +369,18 @@ pub fn offer(connection: &Connection, token: &str) -> ApiResult<InvitationOffer>
 
 /// Sets the password, lets the account in and signs it in.
 pub fn accept(tx: &Connection, token: &str, password: &str) -> ApiResult<(Id, Session)> {
-    let (user_id, email, _, _) = find(tx, token)?;
+    let (user_id, email, _, kind) = find(tx, token)?;
     taken(tx, &email, user_id)?;
     // Checked again here, not only when the link was sent: the address may have changed while it
     // was on its way, and a link made before the rule existed must not get round it.
     keeps_address(tx, user_id, &email).map_err(|_| no_invitation())?;
 
-    let was_active: bool = tx.query_row("SELECT active = 1 FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
     tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1 WHERE id = ?3", (&email, auth::hash_password(password)?, user_id))?;
 
-    // A deactivated account comes back as an active member: the account and the membership stay
-    // in step. Only an organization that has the person to itself invites them (`invite`), so
-    // that is every membership they have.
-    if !was_active {
+    // Somebody switched off comes back as an active member of the organization that invited them.
+    // Only an organization that has the person to itself invites them (`invite`), so that is every
+    // membership they have. A link to set a new password changes no membership.
+    if kind == InvitationKind::Invite {
         tx.execute("UPDATE org_member SET active = 1 WHERE user_id = ?1", [user_id])?;
     }
     // What an account had before it was switched off does not come back with it, nor does what

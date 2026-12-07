@@ -5,10 +5,11 @@ import type { Board } from '../bindings/Board.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
 import type { Sprint } from '../bindings/Sprint.ts';
+import type { User } from '../bindings/User.ts';
 import { useIssueDrag, type DropSpot } from '../components/dnd.ts';
 import { Icon } from '../components/icon.tsx';
 import { DueDate, EpicChip, ModuleBadges, PriorityIcon, TypeIcon, canEdit, openIssue } from '../components/issue-bits.tsx';
-import { Avatar, Button, Dialog, Empty, ErrorNote, Field, Picker, ProgressBar, Spinner, attempt, useBusy } from '../components/ui.tsx';
+import { Avatar, Button, Dialog, Empty, personName, ErrorNote, Field, Picker, ProgressBar, Spinner, attempt, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { changesIssues, useProject, useRemote, useSession, useStored } from '../session.tsx';
@@ -20,6 +21,11 @@ type Lane = { id: string; title: string; assigneeId?: number | null; matches: (i
 
 
 export type IssueFilter = { text: string; assignees: number[]; unassigned: boolean };
+
+/** The title of an assignee's lane; somebody who has left the organization is marked so. */
+function laneTitle(user: User | undefined): string {
+  return user ? personName(user) : '?';
+}
 
 export function matchesFilter(issue: IssueRow, filter: IssueFilter): boolean {
   const text = filter.text.trim().toLowerCase();
@@ -209,7 +215,7 @@ export function BoardView() {
 
       return ids
         .sort((left, right) => (left === null ? 1 : right === null ? -1 : (userById(left)?.name ?? '').localeCompare(userById(right)?.name ?? '')))
-        .map((id) => ({ id: String(id), title: id === null ? t('Unassigned') : (userById(id)?.name ?? '?'), assigneeId: id, matches: (issue: IssueRow) => issue.assigneeId === id }));
+        .map((id) => ({ id: String(id), title: id === null ? t('Unassigned') : laneTitle(userById(id)), assigneeId: id, matches: (issue: IssueRow) => issue.assigneeId === id }));
     }
 
     return [{ id: 'all', title: '', matches: () => true }];

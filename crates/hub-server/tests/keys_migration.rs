@@ -327,6 +327,8 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter(|table| before.get(*table) != after.get(*table))
+        // A table a later core migration adds comes empty (org_former_member, TEAM-62).
+        .filter(|table| before.contains_key(*table) || !after.get(*table).is_some_and(Vec::is_empty))
         .map(|table| (table, before.get(table), after.get(table)))
         .collect();
     assert!(changed.is_empty(), "every row of every table is kept, every value as it was; changed (table, before, after): {changed:?}");
@@ -360,7 +362,10 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     drop(connection);
     App::new(config.clone(), modules()).expect("the next start");
     let connection = Connection::open(config.database_path()).unwrap();
-    assert_eq!((dump(&connection), migrations(&connection)), (before, recorded), "a second start changes nothing");
+    let mut again = dump(&connection);
+    // Tables later core migrations add, which come empty (org_former_member, TEAM-62).
+    again.retain(|table, rows| before.contains_key(table) || !rows.is_empty());
+    assert_eq!((again, migrations(&connection)), (before, recorded), "a second start changes nothing");
 }
 
 #[test]
