@@ -28,8 +28,8 @@ use crate::git;
 use crate::headless::Folders;
 use crate::model::SandboxState;
 use crate::runner::say;
+use crate::repos::WorkGit;
 use crate::runs::WorkKeys;
-use crate::secrets::Secret;
 use crate::suites::{self, is_inside_path, shown, Suite};
 use crate::threads::kill_group;
 
@@ -561,7 +561,7 @@ impl JobRunner {
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
         let Some(ClaimedJob { job, settings, credentials }) = claimed else { return Ok(false) };
         // Held for this job only, and dropped with it.
-        let token = credentials.and_then(|keys| keys.github_token);
+        let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
         let mut session = Session {
             id: job.id,
@@ -576,7 +576,7 @@ impl JobRunner {
 
         say(&format!("Test job {} for {}: {} at {}", job.id, job.project_key, job.repo, job.reference));
 
-        let outcome = self.carry_out(&job, &settings, token, &folder, &mut session, stop).await;
+        let outcome = self.carry_out(&job, &settings, work, &folder, &mut session, stop).await;
         let error = outcome.as_ref().err().map(Failure::text);
 
         if let Some(error) = &error {
@@ -648,7 +648,7 @@ impl JobRunner {
         &self,
         job: &TestJob,
         settings: &JobSettings,
-        token: Option<Secret>,
+        work: Option<WorkGit>,
         folder: &Path,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
@@ -665,7 +665,7 @@ impl JobRunner {
         let (core, wanted, place) = (Arc::clone(&self.core), job.clone(), folder.to_path_buf());
         let source = folder.join("src");
         let home = folder.join("home");
-        let checked_out = tokio::task::spawn_blocking(move || check_out(&core, &wanted, token.as_ref(), &place)).await;
+        let checked_out = tokio::task::spawn_blocking(move || check_out(&core, &wanted, work.as_ref(), &place)).await;
         let commit = match checked_out {
             Ok(Ok(commit)) => commit,
             Ok(Err(error)) => return Err(Failure::because(format!("{} could not be checked out at {}: {error}", job.repo, job.reference))),
@@ -1131,8 +1131,8 @@ async fn forward(output: impl AsyncRead + Unpin, lines: mpsc::UnboundedSender<St
 
 /// Clones or fetches the job's repository and checks its ref out under `folder/src`. The
 /// commit that was checked out.
-fn check_out(core: &Core, job: &TestJob, token: Option<&Secret>, folder: &Path) -> CoreResult<String> {
-    let clone = core.clone_for_job(&job.project_key, &job.repo, token)?;
+fn check_out(core: &Core, job: &TestJob, work: Option<&WorkGit>, folder: &Path) -> CoreResult<String> {
+    let clone = core.clone_for_job(&job.project_key, &job.repo, work)?;
     let commit = git::resolve_commit(&clone, &job.reference)?;
     let asked_by_name = !commit.starts_with(job.reference.trim());
 

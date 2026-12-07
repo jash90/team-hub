@@ -870,6 +870,15 @@ pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
 
     keys.extend(git_token(app, &row)?);
 
+    // Where the run's repository is cloned from: the runner is not set up with it.
+    match app.git_base(row.project_id) {
+        Ok(Some(base)) => {
+            keys.insert("gitBase".to_string(), Value::String(base));
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!("no git address for run {}: {}", row.run.id, error.message),
+    }
+
     Ok(Some(Value::Object(keys)))
 }
 

@@ -515,7 +515,9 @@ async fn a_shared_runner_checks_a_job_out_with_the_requesters_token_or_fails_wit
     hub.set_e2e(settings("pass"), &[]);
     hub.state().person_keys = json!({ "githubToken": PERSON_GITHUB_TOKEN });
 
-    let bench = open_headless("shared-job", &hub, &host, &[("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", "")], |_| {}).await;
+    // Its own address for git leads nowhere: the job is cloned from where the hub says.
+    let variables = [("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", ""), ("RUNNER_GIT_BASE", "http://127.0.0.1:9")];
+    let bench = open_headless("shared-job", &hub, &host, &variables, |_| {}).await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
     let job = hub.queue_job(None, None, "off", None);
 

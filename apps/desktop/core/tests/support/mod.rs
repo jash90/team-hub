@@ -141,6 +141,9 @@ pub struct HubState {
     /// What a shared runner is given when it asks for a new GitHub token for a run it holds
     /// (`POST /runs/{id}/git-token`); null: it is refused, as for a runner with keys of its own.
     pub renewed_keys: Value,
+    /// Where the hub says repositories are cloned from (`gitBase`), given with a shared
+    /// runner's keys; null: it says nothing, as a hub older than the runner.
+    pub git_base: Value,
     /// What headless runners uploaded as their runs' changes: run id → the body.
     pub changes: BTreeMap<i64, Value>,
     /// Test jobs and what runners sent for them (docs/e2e-jobs.md).
@@ -840,6 +843,10 @@ async fn claim(State(state): Shared, headers: HeaderMap, Json(body): Json<Value>
     // A shared runner gets the requester's own keys with the run, and only it does.
     if state.runners.iter().any(|runner| runner["runnerId"] == body["runnerId"] && runner["shared"] == true) && !state.person_keys.is_null() {
         answer["credentials"] = state.person_keys.clone();
+
+        if !state.git_base.is_null() {
+            answer["credentials"]["gitBase"] = state.git_base.clone();
+        }
     }
 
     Json(answer).into_response()
@@ -1122,6 +1129,7 @@ impl FakeHub {
             refuses_shared: false,
             person_keys: Value::Null,
             renewed_keys: Value::Null,
+            git_base: Value::Null,
             changes: BTreeMap::new(),
             e2e: cloud::E2eState::default(),
             pairings: BTreeMap::new(),

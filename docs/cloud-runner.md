@@ -30,7 +30,10 @@ the model provider.
 | `RUNNER_ALLOW_SHELL` | `1` lets agent threads use a shell where no OS sandbox is available. Off by default: see Safety |
 | `RUNNER_DATA_DIR` | Clones, working trees, state; default `/data` (mount a volume) |
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job` (the image has it). Root without such a user runs no jobs |
-| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from; default `https://github.com` |
+| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from; default `https://github.com`. A runner's own `GITHUB_TOKEN` goes to this address alone. A shared runner is told the address with each piece of work when the instance has a GitHub App, and uses this one otherwise |
+
+A shared runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume: the keys, and where
+the work's repository is cloned from, come from the server with each run and job.
 
 Missing `TEAM_HUB_URL` or `TEAM_HUB_TOKEN`: the runner says so once a minute and does nothing
 else, so a half-configured service stays up and readable instead of crash-looping. A value
@@ -45,7 +48,8 @@ one after a restart on the same volume, and two runners with a volume each are t
 
 A run or a job names its repository as `owner/name`. The runner keeps one clone per
 repository under `RUNNER_DATA_DIR/repos/<owner>/<name>` (cloned on first use, fetched before
-each use) and maps it to the project by itself. The token is the one that came with the
+each use) and maps it to the project by itself. It clones `<address>/owner/name.git`: on a
+shared runner the address that came with the work (`gitBase`), and otherwise `RUNNER_GIT_BASE`. The token is the one that came with the
 claimed work or `GITHUB_TOKEN` (a runner that is not shared). On a shared runner that is a
 token the server makes for that one repository when the GitHub App reaches it, renewed
 before it runs out, and otherwise the requester's own. It is passed to git for that one command and is in no git config, no remote

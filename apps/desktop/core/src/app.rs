@@ -29,7 +29,7 @@ use crate::model::{
 use crate::policy;
 use crate::protocol::{self, HubTool};
 use crate::push_guard;
-use crate::repos::Repos;
+use crate::repos::{Repos, WorkGit};
 use crate::runs::{
     AgentRun, AgentRunDetail, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
 };
@@ -1851,8 +1851,8 @@ impl Core {
                     "the run names no repository. A cloud runner works in the repository a run names as owner/name: connect one to the project and start the run again",
                 )
             })?;
-            let token = self.github_token_of(run.id)?;
-            let path = headless.repos.ensure(name, token.as_ref())?;
+            let work = self.work_git_of(run.id)?;
+            let path = headless.repos.ensure(name, work.as_ref())?;
 
             self.store.add_repo(project_key, Some(&name.to_lowercase()), &path.to_string_lossy())
         };
@@ -2185,9 +2185,9 @@ impl Core {
     /// clone mapped to the project when there is one, fetched with the person's own git
     /// sign-in (their checkout is not touched: the job gets a copy of one commit), and
     /// otherwise a clone of its own.
-    pub fn clone_for_job(&self, project_key: &str, repo: &str, token: Option<&Secret>) -> CoreResult<PathBuf> {
+    pub fn clone_for_job(&self, project_key: &str, repo: &str, work: Option<&WorkGit>) -> CoreResult<PathBuf> {
         if self.headless.is_some() {
-            return self.clones()?.ensure(repo, token);
+            return self.clones()?.ensure(repo, work);
         }
 
         match self.repo_for(project_key, None, Some(repo)) {
@@ -2334,31 +2334,33 @@ impl Core {
         })
     }
 
-    /// The GitHub token for a run's git commands: on a shared runner the one the run came
-    /// with (none: the person stored none, and only what is public can be read), renewed when
-    /// it is about to run out; else the runner's own, which `Repos` holds.
-    fn github_token_of(&self, run_id: i64) -> CoreResult<Option<Secret>> {
+    /// What a run's git commands are given: on a shared runner the address and the token the
+    /// run came with (no token: the person stored none, and only what is public can be read),
+    /// the token renewed when it is about to run out; else nothing, and `Repos` uses the
+    /// runner's own token.
+    fn work_git_of(&self, run_id: i64) -> CoreResult<Option<WorkGit>> {
         let Some(headless) = self.headless.as_ref().filter(|headless| headless.shared) else { return Ok(None) };
-        let keys = lock(&headless.keys).get(&run_id).cloned().ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
+        let mut keys = lock(&headless.keys).get(&run_id).cloned().ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
         let now = chrono::Utc::now();
 
-        if !keys.github_token_expiring(now, chrono::Duration::minutes(TOKEN_RENEWAL_MINUTES)) {
-            return Ok(keys.github_token);
-        }
+        if keys.github_token_expiring(now, chrono::Duration::minutes(TOKEN_RENEWAL_MINUTES)) {
+            match self.client().and_then(|client| self.seen(client.renew_git_token(run_id))) {
+                Ok(renewed) => {
+                    keys.github_token = renewed.github_token;
+                    keys.github_token_expires_at = renewed.github_token_expires_at;
 
-        match self.client().and_then(|client| self.seen(client.renew_git_token(run_id))) {
-            Ok(renewed) => {
-                if let Some(held) = lock(&headless.keys).get_mut(&run_id) {
-                    held.github_token = renewed.github_token.clone();
-                    held.github_token_expires_at = renewed.github_token_expires_at.clone();
+                    if let Some(held) = lock(&headless.keys).get_mut(&run_id) {
+                        held.github_token = keys.github_token.clone();
+                        held.github_token_expires_at = keys.github_token_expires_at.clone();
+                    }
                 }
-
-                Ok(renewed.github_token)
+                // The one held still works for a while: git is given that rather than nothing.
+                Err(_) if !keys.github_token_expiring(now, chrono::Duration::zero()) => {}
+                Err(error) => return Err(error),
             }
-            // The one held still works for a while: git is given that rather than nothing.
-            Err(_) if !keys.github_token_expiring(now, chrono::Duration::zero()) => Ok(keys.github_token),
-            Err(error) => Err(error),
         }
+
+        Ok(Some(keys.git()))
     }
 
     /// Forgets the keys of runs that are over: nothing of theirs is left to do here.
@@ -2483,10 +2485,10 @@ impl Core {
             return Err(CoreError::not_possible("The approved proposal does not name the commit this runner showed, so nothing was pushed."));
         }
 
-        let token = thread.run_id.map(|run_id| self.github_token_of(run_id)).transpose()?.flatten();
+        let work = thread.run_id.map(|run_id| self.work_git_of(run_id)).transpose()?.flatten();
 
         // The server's branch as it is now, so that what is read and judged is what would be sent.
-        self.clones()?.fetch(Path::new(&thread.repo_path), token.as_ref())?;
+        self.clones()?.fetch(Path::new(&thread.repo_path), work.as_ref())?;
 
         let (read, branch) = self.push_read(thread, Some(shown))?;
 
@@ -2504,7 +2506,7 @@ impl Core {
             )));
         }
 
-        self.clones()?.push(Path::new(&thread.repo_path), &branch, &read.commit, token.as_ref())?;
+        self.clones()?.push(Path::new(&thread.repo_path), &branch, &read.commit, work.as_ref())?;
         self.say_pushed(thread.id, &branch, &read)?;
 
         Ok(json!({ "commit": read.commit }))

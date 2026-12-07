@@ -779,6 +779,9 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     let (run, credentials) = claimed_run(&mut hub.admin, &mut cloud, "cloud-1", "WEB-1", "acme/web").await;
     let first = credentials["githubToken"].as_str().unwrap().to_string();
     assert!(first.starts_with("ghs_") && credentials["githubTokenExpiresAt"].is_string(), "{credentials}");
+    // It is told where the repository is cloned from: the GitHub the app was made on.
+    let git_base = json!(hub.github.trim_end_matches('/'));
+    assert_eq!(credentials["gitBase"], git_base);
     assert_eq!(hub.seen.lock().unwrap().token_requests.last(), Some(&json!({ "repositories": ["web"], "permissions": { "contents": "write" } })));
 
     // Before it runs out, the runner holding the run asks for another; nobody else may.
@@ -792,7 +795,7 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     let before = hub.seen.lock().unwrap().tokens_minted;
     for (issue, repo) in [("WEB-1", "acme/api"), ("WEB-1", "evil/elsewhere"), ("OTH-1", "acme/web")] {
         let (_, credentials) = claimed_run(&mut hub.admin, &mut cloud, "cloud-1", issue, repo).await;
-        assert_eq!(credentials, json!({ "anthropicApiKey": "sk-ant-admin-0001", "githubToken": "ghp_admin_0001" }), "{issue} in {repo}");
+        assert_eq!(credentials, json!({ "anthropicApiKey": "sk-ant-admin-0001", "githubToken": "ghp_admin_0001", "gitBase": git_base }), "{issue} in {repo}");
     }
     assert_eq!(hub.seen.lock().unwrap().tokens_minted, before);
 
@@ -810,4 +813,5 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     hub.admin.post("/api/m/e2e/projects/WEB/jobs", json!({ "onRunner": "cloud-1" })).await;
     let job = cloud.post("/api/m/e2e/jobs/claim", claim).await;
     assert!(job["credentials"]["githubToken"].as_str().is_some_and(|token| token.starts_with("ghs_")) && job["credentials"]["githubTokenExpiresAt"].is_string(), "{job}");
+    assert_eq!(job["credentials"]["gitBase"], git_base);
 }
