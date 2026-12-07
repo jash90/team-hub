@@ -76,6 +76,15 @@ pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: &AuthUser) -> 
     Ok(job)
 }
 
+/// Records the project here that job `id` imports into, once it is known.
+pub fn attach(tx: &Tx, id: Id, project_id: Id) -> ApiResult<()> {
+    if id != NO_JOB {
+        tx.execute("UPDATE jira_job SET project_id = ?1 WHERE id = ?2", [project_id, id])?;
+    }
+
+    Ok(())
+}
+
 /// Tells the open pages that a job moved. Only administrators hear it: the import page is
 /// theirs, and the project being imported may be one that not everybody will see.
 fn announce(tx: &Tx, job: &JiraJob) -> ApiResult<()> {

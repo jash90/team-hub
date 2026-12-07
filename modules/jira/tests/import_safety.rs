@@ -3509,8 +3509,9 @@ async fn an_edit_made_while_another_project_was_imported_is_kept() {
             &format!(
                 "UPDATE jira_item SET body_digest = NULL;
                  DELETE FROM jira_job;
-                 INSERT INTO jira_job (kind, project_key, state, created_at, finished_at, org_id)
-                     SELECT 'import', '{project}', 'done', updated_at, updated_at, 1 FROM comment WHERE id = {comment};"
+                 INSERT INTO jira_job (kind, project_key, state, created_at, finished_at, org_id, project_id)
+                     SELECT 'import', '{project}', 'done', updated_at, updated_at, 1,
+                         (SELECT id FROM project WHERE key = '{project}' COLLATE NOCASE AND org_id = 1) FROM comment WHERE id = {comment};"
             ),
         );
         fake.with(|upstream| {

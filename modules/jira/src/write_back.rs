@@ -39,11 +39,13 @@ pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
         return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
     }
 
+    // A job that has not found its project yet knows it only by Jira's key.
     let importing: Option<i64> = query_one(
         tx,
         "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running') AND org_id = (SELECT org_id FROM project WHERE id = ?1)
-            AND (project_key = (SELECT key FROM project WHERE id = ?1) COLLATE NOCASE
-                OR project_key = (SELECT remote_key FROM jira_project WHERE project_id = ?1) COLLATE NOCASE)",
+            AND (project_id = ?1
+                OR project_id IS NULL AND (project_key = (SELECT key FROM project WHERE id = ?1) COLLATE NOCASE
+                    OR project_key = (SELECT remote_key FROM jira_project WHERE project_id = ?1) COLLATE NOCASE))",
         [project_id],
         |row| row.get(0),
     )?;

@@ -603,7 +603,10 @@ async fn switch_write_back(
             let _exclusive = write_back::exclusive();
             let job = app.write(user.actor(), |tx| {
                 write_back::switch_on(tx, project_id, &user)?;
-                jobs::create(tx, "api", &remote_key, &user)
+                let job = jobs::create(tx, "api", &remote_key, &user)?;
+                jobs::attach(tx, job.id, project_id)?;
+
+                Ok(job)
             })?;
             let options = Options { into_existing: true, overwrite_local: false, full: true };
             let request = Request { job_id: job.id, admin: user.clone(), project_key: remote_key, options, mapping: None };

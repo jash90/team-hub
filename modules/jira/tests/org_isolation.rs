@@ -9,7 +9,9 @@ use common::{connected, fake, other_company, small, Client, Setup, EMAIL, TOKEN}
 use hub_app::db::{query_all, query_one};
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_user, NewUser};
+use hub_app::Actor;
 use hub_core::Role;
+use hub_mod_jira::write_back;
 use serde_json::json;
 
 /// Organization 1 has Ada and Marek, whose addresses are those of Jira's Ada and Marek, and has
@@ -275,4 +277,73 @@ async fn sending_ones_own_changes_to_jira_now_sends_nothing_of_another_company()
         })
         .expect("a read");
     assert!(waiting > 0, "organization 2's changes were taken by organization 1's request");
+}
+
+/// Why project `id` may not be deleted yet, if it may not.
+fn held(setup: &Setup, id: i64) -> Option<String> {
+    setup.app.write(Actor::system("test"), |tx| Ok(write_back::let_go(tx, id).err().map(|error| error.message))).expect("a check")
+}
+
+fn job_project(setup: &Setup, job: &serde_json::Value) -> Option<i64> {
+    let id = job["id"].as_i64().expect("a job id");
+
+    setup.app.db.read(|connection| Ok(connection.query_row("SELECT project_id FROM jira_job WHERE id = ?1", [id], |row| row.get(0))?)).expect("a read")
+}
+
+#[tokio::test]
+async fn an_import_in_progress_holds_only_the_project_of_its_own_organization() {
+    let (setup, other, _theirs) = imported_by_the_other_company().await;
+    let theirs = their_project(&setup);
+    let first = &setup.admin;
+    let new = NewProject { key: "OURS".to_string(), name: "Ours".to_string(), description: String::new(), board_mode: None, is_private: false, lead_id: None };
+
+    // The import knows the project it found or created by its id, and so does the next one.
+    let done = other.get("/jira/jobs").await.as_array().expect("jobs").iter().find(|job| job["projectKey"] == "WEB").cloned().expect("their import");
+    assert_eq!(job_project(&setup, &done), Some(theirs));
+    let again = other.import(json!({ "projectKey": "WEB" })).await;
+    let again_id = again["id"].as_i64().expect("a job id");
+    assert_eq!(job_project(&setup, &again), Some(theirs));
+
+    // Organization 1 imported its own Jira's WEB too, into its OURS, and imports it again: the job
+    // has not reached the project yet. Organization 2's imports are over.
+    let (ours, ours_job) = setup
+        .app
+        .write(first.user.actor(), |tx| {
+            let ours = create_project(tx, &first.user, &new)?.summary.id;
+            tx.execute("INSERT INTO jira_project (project_id, remote_key, base_url) VALUES (?1, 'WEB', ?2)", (ours, &setup.fake.base_url))?;
+            tx.execute("UPDATE jira_job SET state = 'done' WHERE project_key = 'SECRET'", [])?;
+            tx.execute(
+                "INSERT INTO jira_job (kind, project_key, state, step, started_by, created_at, org_id) VALUES ('api', 'WEB', 'queued', 'waiting', ?1, '2026-01-01', 1)",
+                [first.user.id],
+            )?;
+            Ok((ours, tx.last_insert_rowid()))
+        })
+        .expect("organization 1's import");
+
+    assert!(held(&setup, ours).is_some_and(|reason| reason.contains("being imported")), "a queued import does not hold its project");
+    assert_eq!(held(&setup, theirs), None, "organization 1's import holds organization 2's WEB");
+
+    // Organization 1's import found OURS; organization 2 imports its WEB again.
+    setup
+        .app
+        .write(Actor::system("test"), |tx| {
+            tx.execute("UPDATE jira_job SET state = 'running', project_id = ?1 WHERE id = ?2", [ours, ours_job])?;
+            tx.execute("UPDATE jira_job SET state = 'running' WHERE id = ?1", [again_id])?;
+            Ok(())
+        })
+        .expect("both running");
+    assert!(held(&setup, ours).is_some_and(|reason| reason.contains("being imported")));
+    assert!(held(&setup, theirs).is_some_and(|reason| reason.contains("being imported")));
+
+    // Organization 1's import ends. A running import holds its project by the id, whatever key it was started with.
+    setup
+        .app
+        .write(Actor::system("test"), |tx| {
+            tx.execute("UPDATE jira_job SET state = 'done' WHERE id = ?1", [ours_job])?;
+            tx.execute("UPDATE jira_job SET project_key = 'ELSEWHERE' WHERE id = ?1", [again_id])?;
+            Ok(())
+        })
+        .expect("organization 1's import ends");
+    assert_eq!(held(&setup, ours), None, "organization 2's import holds organization 1's project");
+    assert!(held(&setup, theirs).is_some_and(|reason| reason.contains("being imported")), "a running import lost its project");
 }
