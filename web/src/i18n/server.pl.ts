@@ -465,6 +465,11 @@ export const exact: Record<string, string> = {
   'Your GitHub account cannot see this installation': 'Twoje konto GitHub nie widzi tej instalacji',
   'No installation in the payload': 'Brak instalacji w treści zdarzenia',
   'No GitHub App is registered': 'Nie zarejestrowano aplikacji GitHub',
+  'GitHub did not say whose account this is': 'GitHub nie podał, czyje to konto',
+  'Your GitHub account is linked in the browser, signed in, not with an API token': 'Konto GitHub łączy się w przeglądarce po zalogowaniu, nie tokenem API',
+  'Another person on this instance has linked this GitHub account': 'Ktoś inny na tej instancji połączył już to konto GitHub',
+  'Sign in to TeamHub, then link your GitHub account again': 'Zaloguj się do TeamHub i połącz konto GitHub jeszcze raz',
+  'This link did not start here, or took over an hour; link your account again': 'To łączenie nie zaczęło się tutaj albo trwało ponad godzinę; połącz konto jeszcze raz',
   'The GitHub address must start with https://': 'Adres GitHuba musi zaczynać się od https://',
   'GitHub did not hand out an installation token': 'GitHub nie wydał tokenu instalacji',
   'GitHub described the installation in a way TeamHub does not understand': 'GitHub opisał instalację w sposób, którego TeamHub nie rozumie',
@@ -841,6 +846,8 @@ export const patterns: Record<string, string> = {
     'GitHub nie dotrze do adresu {url}: najpierw ustaw TEAM_HUB_BASE_URL na publiczny adres https tej instancji',
   "GitHub did not send the app's {name}": 'GitHub nie przesłał pola aplikacji: {name}',
   'GitHub did not accept the authorization: {reason}': 'GitHub nie przyjął autoryzacji: {t:reason}',
+  'GitHub did not renew the token: {reason}': 'GitHub nie odnowił tokenu: {t:reason}',
+  'GitHub answered {status}': 'GitHub odpowiedział kodem {status}',
 
   // ---- GitHub: the log of webhook deliveries ----
   'ignored: {reason}': 'pominięto: {t:reason}',

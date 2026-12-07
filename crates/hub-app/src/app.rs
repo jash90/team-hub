@@ -483,6 +483,20 @@ impl App {
         Ok(None)
     }
 
+    /// A person's own token for the code host, from the first module switched on that has an
+    /// account of theirs linked (`Module::user_token`); `None` when none has.
+    pub fn user_token(&self, user_id: Id) -> ApiResult<Option<crate::module::UserToken>> {
+        for module in self.enabled_modules() {
+            match module.user_token(self, user_id) {
+                Some(Ok(Some(token))) => return Ok(Some(token)),
+                Some(Err(error)) => return Err(error),
+                _ => {}
+            }
+        }
+
+        Ok(None)
+    }
+
     pub fn module_infos(&self) -> Vec<ModuleInfo> {
         self.modules
             .iter()

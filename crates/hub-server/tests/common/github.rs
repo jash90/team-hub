@@ -132,6 +132,20 @@ pub struct GithubState {
     /// Every repository call, accepted or not.
     pub calls: Vec<Call>,
     pub repository: Repository,
+    /// The account `GET /user` answers with, for any user token.
+    pub account: Value,
+    /// How long a user token lives, in seconds; `None` when the app's user tokens do not expire,
+    /// and then none comes with a refresh token.
+    pub user_token_seconds: Option<i64>,
+    /// The refresh token GitHub takes next; it takes each once.
+    pub refresh_token: Option<String>,
+    /// Tokens renewed so far.
+    pub renewals: u32,
+    /// Renewals answer without a refresh token or an expiry, as after the app's expiring user
+    /// tokens were turned off.
+    pub renew_without_refresh: bool,
+    /// Renewals are answered with 502.
+    pub renewals_down: bool,
 }
 
 /// GitHub's API and its web pages under one address.
@@ -154,6 +168,12 @@ impl FakeGithub {
             down: Vec::new(),
             calls: Vec::new(),
             repository: Repository::default(),
+            account: json!({ "id": 583231, "login": "octocat" }),
+            user_token_seconds: None,
+            refresh_token: None,
+            renewals: 0,
+            renew_without_refresh: false,
+            renewals_down: false,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let github = Self { url: format!("http://{}", listener.local_addr().unwrap()), state: Arc::new(Mutex::new(state)) };
@@ -259,6 +279,7 @@ fn router(github: FakeGithub) -> Router {
     Router::new()
         .route("/app-manifests/{code}/conversions", post(convert_manifest))
         .route("/login/oauth/access_token", post(user_token))
+        .route("/user", get(user_account))
         .route("/user/installations", get(user_installations))
         .route("/app/installations/{id}", get(installation))
         .route("/app/installations/{id}/access_tokens", post(installation_token))
@@ -282,12 +303,61 @@ async fn convert_manifest(Path(code): Path<String>) -> Response {
     )
 }
 
-async fn user_token(Json(body): Json<Value>) -> Response {
-    if body["client_id"] == CLIENT_ID && body["client_secret"] == "client-secret" && body["code"] == "user-code" {
-        answer(StatusCode::OK, json!({ "access_token": "ghu_user", "token_type": "bearer" }))
-    } else {
-        answer(StatusCode::OK, json!({ "error": "bad_verification_code" }))
+/// A user token for the code of an authorization, or for a refresh token. One that expires comes
+/// with a refresh token, which is taken once.
+async fn user_token(State(github): State<FakeGithub>, Json(body): Json<Value>) -> Response {
+    if body["client_id"] != CLIENT_ID || body["client_secret"] != "client-secret" {
+        return answer(StatusCode::OK, json!({ "error": "incorrect_client_credentials" }));
     }
+
+    let mut state = github.state();
+    let token = if body["grant_type"] == "refresh_token" {
+        if state.renewals_down {
+            return answer(StatusCode::BAD_GATEWAY, json!({ "message": "Server Error" }));
+        }
+
+        if state.refresh_token.is_none() || body["refresh_token"].as_str() != state.refresh_token.as_deref() {
+            return answer(
+                StatusCode::OK,
+                json!({ "error": "bad_refresh_token", "error_description": "The refresh token passed is incorrect or expired." }),
+            );
+        }
+
+        state.renewals += 1;
+
+        if state.renew_without_refresh {
+            state.refresh_token = None;
+
+            return answer(StatusCode::OK, json!({ "access_token": format!("ghu_renewed_{}", state.renewals), "token_type": "bearer" }));
+        }
+
+        format!("ghu_renewed_{}", state.renewals)
+    } else if body["code"] == "user-code" {
+        "ghu_user".to_string()
+    } else {
+        return answer(StatusCode::OK, json!({ "error": "bad_verification_code" }));
+    };
+
+    match state.user_token_seconds {
+        Some(seconds) => {
+            let refresh = format!("ghr_{}", state.renewals);
+            state.refresh_token = Some(refresh.clone());
+
+            answer(
+                StatusCode::OK,
+                json!({ "access_token": token, "token_type": "bearer", "expires_in": seconds, "refresh_token": refresh, "refresh_token_expires_in": 15897600 }),
+            )
+        }
+        None => answer(StatusCode::OK, json!({ "access_token": token, "token_type": "bearer" })),
+    }
+}
+
+async fn user_account(State(github): State<FakeGithub>, headers: HeaderMap) -> Response {
+    if !authorization(&headers).starts_with("Bearer ghu_") {
+        return unauthorized();
+    }
+
+    answer(StatusCode::OK, github.state().account.clone())
 }
 
 async fn user_installations(State(github): State<FakeGithub>, headers: HeaderMap) -> Response {

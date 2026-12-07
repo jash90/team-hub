@@ -18,4 +18,6 @@ pub use app::{Actor, App, Event, Tx};
 pub use auth::AuthUser;
 pub use config::Config;
 pub use error::{ApiError, ApiResult};
-pub use module::{FieldSql, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, ProjectRepository, QueryScope, RepositoryToken, ToolSpec};
+pub use module::{
+    FieldSql, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, ProjectRepository, QueryScope, RepositoryToken, ToolSpec, UserToken,
+};

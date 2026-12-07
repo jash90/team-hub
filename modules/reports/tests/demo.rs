@@ -27,7 +27,7 @@ struct Demo {
 }
 
 fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) {
-    let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role), github_login: None };
+    let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
     let (user, token) = app
         .db
         .write(|tx| {

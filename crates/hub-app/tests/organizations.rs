@@ -105,7 +105,7 @@ fn a_database_from_before_organizations_moves_into_the_first_one() {
 fn a_new_account_belongs_to_the_organization_it_was_made_in_and_signs_in_there() {
     let app = App::new(Config::for_tests(directory()), Vec::new()).unwrap();
     let new =
-        |email: &str, role| NewUser { name: "Somebody".to_string(), email: email.to_string(), password: None, role: Some(role), github_login: None };
+        |email: &str, role| NewUser { name: "Somebody".to_string(), email: email.to_string(), password: None, role: Some(role) };
 
     app.db
         .write(|tx| {

@@ -104,7 +104,6 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
                     email: request.email,
                     password: Some(request.password),
                     role: Some(Role::Admin),
-                    github_login: None,
                 };
 
                 users::create_user(tx, FIRST_ORG, &new)
@@ -158,7 +157,6 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
                     email: request.email,
                     password: Some(request.password),
                     role: Some(Role::Member),
-                    github_login: None,
                 };
                 // Into the first organization until registration founds or joins one (TEAM-64).
                 let user = users::create_user(tx, FIRST_ORG, &new)?;

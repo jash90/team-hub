@@ -374,6 +374,17 @@ pub struct GithubInstallation {
     pub repos: i64,
 }
 
+/// A person's own GitHub account, as their profile shows it. `app_ready` is false while the
+/// instance has no GitHub App to link it through.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubLink {
+    pub linked: bool,
+    pub login: Option<String>,
+    pub app_ready: bool,
+}
+
 /// The GitHub App as the operator sees it.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

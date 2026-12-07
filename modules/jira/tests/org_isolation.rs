@@ -22,7 +22,6 @@ async fn imported_by_the_other_company() -> (Setup, Client, fake::Fake) {
         email: "jira-acc-zofia@imported.invalid".to_string(),
         password: None,
         role: Some(Role::Member),
-        github_login: None,
     };
     setup
         .app

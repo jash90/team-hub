@@ -49,18 +49,26 @@ fn base_url_usable(app: &App) -> bool {
     !host.is_empty() && host != "localhost" && !host.starts_with("127.") && host != "[::1]"
 }
 
-fn encode(text: &str) -> String {
+pub(crate) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") })
         .collect()
 }
 
-fn redirect(location: String) -> Response {
+pub(crate) fn redirect(location: String) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
 }
 
 fn back(parameter: &str, value: &str) -> Response {
     redirect(format!("{SETTINGS_PAGE}?{parameter}={}", encode(value)))
+}
+
+/// GitHub's page where a person authorizes the app. It sends them back, with `state`, to the one
+/// callback address the app was registered with.
+pub(crate) fn authorize_url(app: &App, client_id: &str, state: &str) -> ApiResult<String> {
+    let callback = format!("{}/hooks/github/app/authorized", base(app));
+
+    Ok(format!("{}/login/oauth/authorize?client_id={}&state={state}&redirect_uri={}", web_url(app)?, encode(client_id), encode(&callback)))
 }
 
 /// A browser return from GitHub: an error goes back to the settings page as a message, not as
@@ -342,22 +350,23 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Qu
                 )?;
                 new_state(tx, user.id, "install", Some(installation), &now_iso())
             })?;
-            let callback = format!("{}/hooks/github/app/authorized", base(app));
-
-            Ok(redirect(format!(
-                "{}/login/oauth/authorize?client_id={}&state={state}&redirect_uri={}",
-                web_url(app)?,
-                encode(&registration.client_id),
-                encode(&callback)
-            )))
+            Ok(redirect(authorize_url(app, &registration.client_id, &state)?))
         })
         .await,
     )
 }
 
 /// GitHub sends the person back here after they authorized the app. The installation is
-/// claimed only when their user token reaches it.
+/// claimed only when their user token reaches it. A person who linked their own account comes
+/// back here too (the app has one callback address), and is told apart by the kind of the trip
+/// before anybody needs to be an administrator.
 pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
+    let state = query.get("state").cloned();
+
+    if app.run(move |app| app.read(|connection| crate::link::is_link(connection, state.as_deref()))).await.unwrap_or(false) {
+        return crate::link::authorized(app, user, query).await;
+    }
+
     finish(
         app.run(move |app| {
             let user = admin(user)?;
@@ -373,7 +382,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
             }
 
             let code = query.get("code").ok_or_else(|| ApiError::bad_request("GitHub did not send an authorization code"))?;
-            let user_token = exchange_code(app, code)?;
+            let user_token = exchange_code(app, code)?.access_token;
 
             if !user_installation_ids(app, &user_token)?.contains(&installation) {
                 return Err(ApiError::forbidden("Your GitHub account cannot see this installation"));

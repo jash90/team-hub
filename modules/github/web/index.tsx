@@ -6,6 +6,7 @@ import type { DriftKind } from '@/bindings/DriftKind.ts';
 import type { GithubAppState } from '@/bindings/GithubAppState.ts';
 import type { GithubDelivery } from '@/bindings/GithubDelivery.ts';
 import type { GithubInstallation } from '@/bindings/GithubInstallation.ts';
+import type { GithubLink } from '@/bindings/GithubLink.ts';
 import type { GithubIssuePanel } from '@/bindings/GithubIssuePanel.ts';
 import type { GithubPr } from '@/bindings/GithubPr.ts';
 import type { GithubProjectCode } from '@/bindings/GithubProjectCode.ts';
@@ -627,6 +628,81 @@ function InstallationRow({ installation, busy, onChange }: { installation: Githu
   );
 }
 
+/** The person's own GitHub account, linked through the instance's GitHub App: GitHub confirms
+ * whose it is, so nobody can claim somebody else's commits by typing their login. */
+function GithubAccountCard() {
+  const link = useRemote(() => api.get<GithubLink>('/api/m/github/me/link'), []);
+  // Read once: the note answers the trip to GitHub, and the next action replaces it.
+  const [returned, setReturned] = useState(() => window.location.search);
+  const [redirecting, setRedirecting] = useState(false);
+  const [busy, run] = useBusy();
+
+  useEffect(() => {
+    if (window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
+
+  const search = new URLSearchParams(returned);
+  const error = search.get('error');
+  const data = link.data;
+
+  return (
+    <SettingsCard title={t('GitHub account')} lead={t('Lets commits and pull requests be recognised as yours. GitHub confirms the account when you link it.')}>
+      <div className="form">
+        {error ? (
+          <ErrorNote message={translateServer(error)} />
+        ) : search.get('github') === 'linked' ? (
+          <div className="note" role="status">
+            <Icon name="info" />
+            <span>{t('Your GitHub account is linked.')}</span>
+          </div>
+        ) : null}
+        {!data ? (
+          link.error ? (
+            <ErrorNote message={link.error} />
+          ) : (
+            <Spinner />
+          )
+        ) : data.linked ? (
+          <div className="inline-form">
+            <span>{t('Linked to {login} on GitHub.', { login: data.login ?? '' })}</span>
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  link.set(await api.del<GithubLink>('/api/m/github/me/link'));
+                  setReturned('');
+                }, t('Your GitHub account is unlinked'))
+              }
+            >
+              {t('Unlink')}
+            </Button>
+          </div>
+        ) : data.appReady ? (
+          <div className="inline-form">
+            <Button
+              variant="primary"
+              disabled={busy || redirecting}
+              onClick={() =>
+                void run(async () => {
+                  const started = await api.post<{ url: string }>('/api/m/github/me/link', {});
+                  setRedirecting(true);
+                  window.location.assign(started.url);
+                })
+              }
+            >
+              {t('Link your GitHub account')}
+            </Button>
+          </div>
+        ) : (
+          <p className="muted">{t('This instance has no GitHub App yet, so a GitHub account cannot be linked. An administrator sets it up in the GitHub settings.')}</p>
+        )}
+      </div>
+    </SettingsCard>
+  );
+}
+
 /** The instance's GitHub App: registered once by the operator, installed by each company. */
 function AppCard() {
   const app = useRemote(() => api.get<GithubAppState>('/api/m/github/app'), []);
@@ -820,6 +896,7 @@ const githubModule: WebModule = {
   issuePanel: IssuePanel,
   dashboard: DashboardPart,
   projectSettings: [{ id: 'github', label: () => 'GitHub', render: (project) => <ProjectSettings project={project} /> }],
+  profile: () => <GithubAccountCard />,
   settings: [{ id: 'github', label: () => 'GitHub', adminOnly: true, render: () => <AdminSettings /> }],
   polish,
 };

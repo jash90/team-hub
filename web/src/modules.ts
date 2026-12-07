@@ -38,6 +38,8 @@ export type WebModule = {
   dashboard?: (props: { data: unknown }) => ReactNode;
   /** Tabs in a project's settings. */
   projectSettings?: { id: string; label: () => string; render: (project: Project) => ReactNode }[];
+  /** A card on everybody's own profile, under their account. */
+  profile?: () => ReactNode;
   /** Tabs in the instance settings. */
   settings?: { id: string; label: () => string; adminOnly?: boolean; render: () => ReactNode }[];
   /** Where projects can be brought from, offered while there is none. */

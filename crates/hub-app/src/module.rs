@@ -105,6 +105,15 @@ pub struct RepositoryToken {
     pub expires_at: String,
 }
 
+/// A person's own token for the code host, which acts there as them (the account they linked,
+/// `login`), until `expires_at` (RFC 3339) when it expires at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserToken {
+    pub token: String,
+    pub expires_at: Option<String>,
+    pub login: String,
+}
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -150,6 +159,14 @@ pub trait Module: Send + Sync + 'static {
     /// `<base>/owner/name.git` (e.g. `https://github.com`), so a runner is told it with its work
     /// instead of being set up with it; other modules ask through `App::git_base`.
     fn git_base(&self, _app: &App, _project_id: Id) -> Option<ApiResult<String>> {
+        None
+    }
+
+    /// The token of the code host account `user_id` linked through this module, renewed first
+    /// when it is about to expire; `Some(Ok(None))` when the person has linked none. Other
+    /// modules ask through `App::user_token`. It may ask the code host, so it is never called
+    /// inside a write.
+    fn user_token(&self, _app: &App, _user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
         None
     }
 

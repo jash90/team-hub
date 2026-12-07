@@ -203,27 +203,77 @@ pub fn fetch_installation_repos(app: &App, installation: i64) -> ApiResult<Vec<I
     Ok(repos)
 }
 
-/// Trades the code GitHub sent back after a person authorized the app for their user token.
-pub fn exchange_code(app: &App, code: &str) -> ApiResult<String> {
+/// What GitHub hands out for a person who authorized the app: their user token, and, when the
+/// app has expiring user tokens turned on, how long it lives and the refresh token that renews it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserGrant {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    /// Seconds until `access_token` expires.
+    pub expires_in: Option<i64>,
+    /// Seconds until `refresh_token` expires.
+    pub refresh_token_expires_in: Option<i64>,
+}
+
+/// GitHub's answer to a request for a user token: the grant, or the error code and reason it
+/// refused with.
+fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<UserGrant, (String, String)>> {
     let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
-    let client_secret = secret(app, APP_CLIENT_SECRET)?;
+    body["client_id"] = json!(registration.client_id);
+    body["client_secret"] = json!(secret(app, APP_CLIENT_SECRET)?);
     let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).http_status_as_error(false).build();
     let agent = ureq::Agent::new_with_config(config);
     let mut response = agent
         .post(format!("{}/login/oauth/access_token", web_url(app)?))
         .header("Accept", "application/json")
         .header("User-Agent", "team-hub")
-        .send_json(json!({ "client_id": registration.client_id, "client_secret": client_secret, "code": code }))
+        .send_json(body)
         .map_err(|error| ApiError::upstream(format!("GitHub is unreachable: {error}")))?;
+    let status = response.status();
     let value: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
 
-    match value["access_token"].as_str() {
-        Some(token) => Ok(token.to_string()),
-        None => {
-            let reason = value["error_description"].as_str().or_else(|| value["error"].as_str()).unwrap_or("no details");
+    if let Some(token) = value["access_token"].as_str() {
+        return Ok(Ok(UserGrant {
+            access_token: token.to_string(),
+            refresh_token: value["refresh_token"].as_str().filter(|token| !token.is_empty()).map(String::from),
+            expires_in: value["expires_in"].as_i64(),
+            refresh_token_expires_in: value["refresh_token_expires_in"].as_i64(),
+        }));
+    }
 
-            Err(ApiError::upstream(format!("GitHub did not accept the authorization: {reason}")))
-        }
+    if status.is_server_error() {
+        return Err(ApiError::upstream(format!("GitHub answered {status}")));
+    }
+
+    let code = value["error"].as_str().unwrap_or("").to_string();
+    let reason = value["error_description"].as_str().or_else(|| value["error"].as_str()).unwrap_or("no details").to_string();
+
+    Ok(Err((code, reason)))
+}
+
+/// Trades the code GitHub sent back after a person authorized the app for their user token.
+pub fn exchange_code(app: &App, code: &str) -> ApiResult<UserGrant> {
+    token_grant(app, json!({ "code": code }))?.map_err(|(_, reason)| ApiError::upstream(format!("GitHub did not accept the authorization: {reason}")))
+}
+
+/// Renews a person's user token with their refresh token. `None` when GitHub refuses the refresh
+/// token itself (`bad_refresh_token`: it expired, or was used or revoked), when only a new
+/// authorization helps. Any other failure is an error, and the refresh token stays good.
+pub fn refresh_user_token(app: &App, refresh_token: &str) -> ApiResult<Option<UserGrant>> {
+    match token_grant(app, json!({ "grant_type": "refresh_token", "refresh_token": refresh_token }))? {
+        Ok(grant) => Ok(Some(grant)),
+        Err((code, _)) if code == "bad_refresh_token" => Ok(None),
+        Err((_, reason)) => Err(ApiError::upstream(format!("GitHub did not renew the token: {reason}"))),
+    }
+}
+
+/// The GitHub account a user token belongs to: its id and login.
+pub fn fetch_user(app: &App, user_token: &str) -> ApiResult<(i64, String)> {
+    let value = GithubClient::new(api_url(app)?, Some(user_token.to_string())).get("/user")?;
+
+    match (value["id"].as_i64(), value["login"].as_str().filter(|login| !login.is_empty())) {
+        (Some(id), Some(login)) => Ok((id, login.to_string())),
+        _ => Err(ApiError::upstream("GitHub did not say whose account this is")),
     }
 }
 

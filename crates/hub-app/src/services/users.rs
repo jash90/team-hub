@@ -81,7 +81,6 @@ pub struct NewUser {
     pub email: String,
     pub password: Option<String>,
     pub role: Option<Role>,
-    pub github_login: Option<String>,
 }
 
 /// Creates an account and makes it a member of `org_id`.
@@ -97,13 +96,11 @@ pub fn create_user(connection: &Connection, org_id: Id, new: &NewUser) -> ApiRes
 
     let count: i64 = connection.query_row("SELECT count(*) FROM user", [], |row| row.get(0))?;
     let color = COLORS[count as usize % COLORS.len()];
-    let github_login = new.github_login.as_deref().map(str::trim).filter(|login| !login.is_empty());
-
     let role = new.role.unwrap_or(Role::Member);
 
     connection.execute(
-        "INSERT INTO user (email, name, password_hash, role, color, github_login, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (&email, &name, hash, role.as_str(), color, github_login, now_iso()),
+        "INSERT INTO user (email, name, password_hash, role, color, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        (&email, &name, hash, role.as_str(), color, now_iso()),
     )?;
     let id = connection.last_insert_rowid();
     orgs::add_member(connection, org_id, id, OrgRole::for_role(role))?;
@@ -121,13 +118,14 @@ pub struct UserPatch {
     pub password: Option<String>,
     /// Required when people change their own password.
     pub current_password: Option<String>,
-    pub github_login: Option<String>,
 }
 
-/// Changes a user. People may change their own name, e-mail, password and GitHub login; role
+/// Changes a user. People may change their own name, e-mail and password; role
 /// and activity are for administrators, who cannot remove the last active administrator.
 /// The e-mail address and the password belong to the account's owner alone: whoever could change
 /// them for somebody else could sign in as that person. An administrator sends a link instead.
+/// The GitHub login is not changed here: it is the account a person linked through the GitHub
+/// App, and only linking sets it.
 pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> ApiResult<User> {
     let own = caller.id == id;
 
@@ -152,15 +150,11 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         return Err(ApiError::forbidden("Only an administrator can change roles"));
     }
 
-    // The role and the activity are kept on the account, and so are the name and the GitHub login
-    // another person would set, so they would change in every organization the person is in.
-    // Until each organization keeps its own (TEAM-62), only one that has the person to itself
-    // changes them.
-    let renames = !own
-        && (patch.name.as_deref().is_some_and(|name| name.trim() != current.name)
-            || patch.github_login.as_deref().is_some_and(|login| Some(login.trim()).filter(|login| !login.is_empty()) != current.github_login.as_deref()));
-    let account_wide =
-        renames || patch.role.is_some_and(|role| role != current.role) || patch.active.is_some_and(|active| active != current.active);
+    // The role and the activity are kept on the account, and so is the name another person would
+    // set, so they would change in every organization the person is in. Until each organization
+    // keeps its own (TEAM-62), only one that has the person to itself changes them.
+    let renames = !own && patch.name.as_deref().is_some_and(|name| name.trim() != current.name);
+    let account_wide = renames || patch.role.is_some_and(|role| role != current.role) || patch.active.is_some_and(|active| active != current.active);
 
     if account_wide && orgs::belongs_elsewhere(tx, caller.org, id)? {
         return Err(ApiError::conflict("This person belongs to another organization too, so their account cannot be changed here"));
@@ -221,11 +215,6 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     if let Some(password) = &patch.password {
         tx.execute("UPDATE user SET password_hash = ?1 WHERE id = ?2", (auth::hash_password(password)?, id))?;
         invitations::forget(tx, id)?;
-    }
-
-    if let Some(login) = &patch.github_login {
-        let login = Some(login.trim()).filter(|login| !login.is_empty());
-        tx.execute("UPDATE user SET github_login = ?1 WHERE id = ?2", (login, id))?;
     }
 
     get_user(tx, id)
