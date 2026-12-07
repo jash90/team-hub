@@ -7,8 +7,10 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::now_iso;
 use hub_app::secrets::{get_secret, secret_hint};
+use hub_app::services::orgs::{project_org, FIRST_ORG};
 use hub_app::{Actor, ApiError, ApiResult, App};
 use hub_core::dev::CheckState;
+use hub_core::Id;
 use serde_json::{json, Value};
 
 use crate::drift::recompute_all;
@@ -21,12 +23,21 @@ pub const DEFAULT_API_URL: &str = "https://api.github.com";
 pub const API_URL_SETTING: &str = "github:api_url";
 pub const TOKEN_SECRET: &str = "github.token";
 
-/// Whether team-hub can call GitHub for this repository: through an installation of the app
-/// that reaches it, or with the instance's token.
-pub fn can_call(connection: &rusqlite::Connection, full_name: &str) -> ApiResult<bool> {
-    let (owner, name) = full_name.split_once('/').unwrap_or_default();
+/// Whether the instance's own token may call GitHub for a repository of `org_id`. It was pasted
+/// before there were organizations and reaches whatever its owner can, so it serves organization
+/// 1 alone until TEAM-68 replaces it with installation tokens.
+pub fn instance_token_serves(org_id: Id) -> bool {
+    org_id == FIRST_ORG
+}
 
-    Ok(crate::app::installation_for(connection, owner, name)?.is_some() || secret_hint(connection, TOKEN_SECRET)?.is_some())
+/// Whether team-hub can call GitHub for this repository: through an installation of its
+/// organization that reaches it, or with the instance's token where that serves.
+pub fn can_call(connection: &rusqlite::Connection, repo: &GithubRepo) -> ApiResult<bool> {
+    let org_id = project_org(connection, repo.project_id)?;
+    let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
+
+    Ok(crate::app::installation_for(connection, org_id, owner, name)?.is_some()
+        || (instance_token_serves(org_id) && secret_hint(connection, TOKEN_SECRET)?.is_some()))
 }
 pub const WEBHOOK_SECRET: &str = "github.webhook_secret";
 
@@ -111,14 +122,20 @@ impl GithubClient {
         Ok(Self::new(api_url(app)?, Some(token)))
     }
 
-    /// For a repository: the GitHub App's installation token when a claimed installation
-    /// reaches the repository, the instance's token otherwise.
+    /// For a repository: the token of an installation of the repository's organization that
+    /// reaches it, otherwise the instance's token where that serves (`instance_token_serves`).
     pub fn for_repo(app: &App, repo: &GithubRepo) -> ApiResult<Self> {
-        let Some((owner, name)) = repo.full_name.split_once('/') else { return Self::from_app(app) };
+        let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
+        let (org_id, installation) = app.read(|connection| {
+            let org_id = project_org(connection, repo.project_id)?;
 
-        match app.read(|connection| crate::app::installation_for(connection, owner, name))? {
+            Ok((org_id, crate::app::installation_for(connection, org_id, owner, name)?))
+        })?;
+
+        match installation {
             Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?))),
-            None => Self::from_app(app),
+            None if instance_token_serves(org_id) => Self::from_app(app),
+            None => Err(ApiError::conflict(format!("No GitHub App installation of this organization reaches {}", repo.full_name))),
         }
     }
 
@@ -451,7 +468,7 @@ impl GithubClient {
         let commits = commits.as_array().cloned().unwrap_or_default();
 
         app.write(Actor::system("GitHub"), |tx| {
-            let projects = project_keys(tx)?;
+            let projects = project_keys(tx, crate::ingest::repo_org(tx, repo.id)?)?;
             let mut report = GithubSyncReport::default();
             let mut touched: Vec<i64> = Vec::new();
 

@@ -327,8 +327,10 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
         Ok(())
     })?;
 
-    let deliver =
-        |day: i64, event: &str, payload: &Value| app.write_at(Actor::system("GitHub"), at(day, 2), |tx| ingest(tx, event, payload).map(|_| ()));
+    let org_id = app.read(|connection| hub_app::services::orgs::project_org(connection, web))?;
+    let deliver = |day: i64, event: &str, payload: &Value| {
+        app.write_at(Actor::system("GitHub"), at(day, 2), |tx| ingest(tx, org_id, event, payload).map(|_| ()))
+    };
 
     for pull in PULLS {
         let author = login(pull.author);

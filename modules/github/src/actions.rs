@@ -98,12 +98,16 @@ fn apply_rule(app: &App, issue_id: Id, trigger: GithubTrigger, closes: bool) -> 
     })
 }
 
-/// The user behind a commit: by GitHub login first, then by e-mail address.
-fn actor_for(app: &App, author: &CommitAuthor) -> ApiResult<Actor> {
+/// The user behind a commit to an issue: by GitHub login first, then by e-mail address, among
+/// the active members of the issue's organization. Somebody of another company is nobody here.
+fn actor_for(app: &App, issue_id: Id, author: &CommitAuthor) -> ApiResult<Actor> {
     let label = author.login.clone().or_else(|| author.name.clone()).unwrap_or_else(|| "unknown".to_string());
     let user: Option<Id> = app.read(|connection| {
+        let member = "SELECT u.id FROM user u JOIN org_member m ON m.user_id = u.id AND m.active = 1
+                      WHERE u.active = 1 AND m.org_id = (SELECT p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?2)";
+
         if let Some(login) = &author.login {
-            let found = query_one(connection, "SELECT id FROM user WHERE github_login = ?1 AND active = 1", [login], |row| row.get(0))?;
+            let found = query_one(connection, &format!("{member} AND u.github_login = ?1"), (login, issue_id), |row| row.get(0))?;
 
             if found.is_some() {
                 return Ok(found);
@@ -111,7 +115,7 @@ fn actor_for(app: &App, author: &CommitAuthor) -> ApiResult<Actor> {
         }
 
         match &author.email {
-            Some(email) => query_one(connection, "SELECT id FROM user WHERE email = ?1 AND active = 1", [email], |row| row.get(0)),
+            Some(email) => query_one(connection, &format!("{member} AND u.email = ?1"), (email, issue_id), |row| row.get(0)),
             None => Ok(None),
         }
     })?;
@@ -123,7 +127,7 @@ fn actor_for(app: &App, author: &CommitAuthor) -> ApiResult<Actor> {
 }
 
 fn apply_smart(app: &App, issue_id: Id, command: &SmartCommand, author: &CommitAuthor) -> ApiResult<String> {
-    let actor = actor_for(app, author)?;
+    let actor = actor_for(app, issue_id, author)?;
 
     app.write(actor, |tx| {
         let Some(issue) = standing(tx, issue_id)? else { return Ok("issue gone".to_string()) };

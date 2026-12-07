@@ -213,6 +213,7 @@ async fn fake_github() -> (String, Shared) {
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 struct Hub {
+    app: App,
     admin: Client,
     github: String,
     seen: Shared,
@@ -232,14 +233,14 @@ impl Hub {
         let _ = std::fs::remove_dir_all(&directory);
         let config = Config { base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
         let app = App::new(config, modules()).unwrap();
-        let mut admin = Client::new(build_router(app));
+        let mut admin = Client::new(build_router(app.clone()));
         admin.setup(false).await;
         admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
         admin.post("/api/m/github/projects/WEB/repos", json!({ "fullName": "acme/web" })).await;
         admin.post("/api/m/github/projects/WEB/repos", json!({ "fullName": "acme/api" })).await;
         admin.put("/api/m/github/settings", json!({ "apiUrl": github, "token": "ghp_test_token" })).await;
 
-        Self { admin, github, seen, deliveries: 0 }
+        Self { app, admin, github, seen, deliveries: 0 }
     }
 
     async fn register(&mut self) -> Value {
@@ -490,7 +491,7 @@ async fn the_app_webhook_reads_only_claimed_installations_and_the_repositories_t
 
     // GitHub reports the installation before the person is back in team-hub.
     assert_eq!(hub.event("installation", installation(5, "created")).await, "installation created");
-    assert_eq!(hub.installations().await[0]["state"], "unclaimed");
+    assert!(hub.installations().await.is_empty(), "nobody claimed it, so no organization lists it");
     assert_eq!(hub.event("push", push("acme/web", Some(5), "feature/a")).await, "ignored: unknown installation");
     assert_eq!(hub.repo("acme/web").await["branches"], 0);
 
@@ -610,4 +611,70 @@ async fn a_manual_webhook_is_skipped_for_a_repository_the_app_reaches() {
     assert!(manual["outcome"].as_str().unwrap().starts_with("branch"), "{manual}");
 
     assert_eq!(hub.admin.get("/api/m/github/app").await["manualWebhooks"], json!(["acme/web"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installation_serves_only_the_organization_that_claimed_it() {
+    let mut hub = Hub::new().await;
+    hub.register().await;
+    hub.seen.lock().unwrap().user_installations = vec![5, 7];
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
+    let app = hub.app.clone();
+    let github = hub.github.clone();
+    let (mut second, _) = common::other_org(&app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+    second.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+
+    // The app's registration, the instance's token and the manual webhook are the instance's.
+    assert_eq!(second.get("/api/m/github/settings").await["tokenHint"], Value::Null, "the instance's token does not serve organization 2");
+    for (method, path, body) in [
+        (Method::PUT, "/api/m/github/settings", Some(json!({ "token": "ghp_theirs" }))),
+        (Method::POST, "/api/m/github/settings/webhook-secret", Some(json!({}))),
+        (Method::POST, "/api/m/github/app/manifest", Some(json!({ "webUrl": github }))),
+        (Method::DELETE, "/api/m/github/app", None),
+    ] {
+        assert_eq!(second.refused(method, path, body).await, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert!(hub.admin.get("/api/m/github/settings").await["tokenHint"].is_string());
+    assert!(second.get("/api/m/github/app").await["installUrl"].is_string(), "organization 2 still installs the instance's app");
+
+    assert_eq!(second.get("/api/m/github/projects/OTH/repo-suggestions").await, json!([]), "nor are the repositories it reaches");
+    for (method, path) in [(Method::DELETE, "/api/m/github/app/installations/5"), (Method::POST, "/api/m/github/app/installations/5/refresh")] {
+        let theirs = second.send(method.clone(), path, None).await;
+        let nowhere = second.send(method, &path.replace('5', "9999"), None).await;
+        assert_eq!(theirs, nowhere, "{path}: another company's installation answers like a missing one");
+    }
+    let refused = Hub::install_as(&mut second, &github, 5).await;
+    assert!(refused.starts_with("/settings/github?error=Another%20organization"), "{refused}");
+    assert_eq!(hub.installations().await[0]["state"], "connected", "and keeps it");
+    let mut suspended = installation(5, "suspend");
+    suspended["installation"]["suspended_at"] = json!("2026-12-01T00:00:00Z");
+    assert_eq!(hub.event("installation", suspended).await, "installation suspended");
+    assert_eq!(hub.installations().await[0]["state"], "suspended");
+    let refused = Hub::install_as(&mut second, &github, 5).await;
+    assert!(refused.starts_with("/settings/github?error=Another%20organization"), "also while GitHub has it suspended: {refused}");
+    assert_eq!(hub.event("installation", installation(5, "unsuspend")).await, "installation resumed");
+
+    // Without an installation of its own organization 2 does not call GitHub: the instance's token
+    // is organization 1's.
+    second.post("/api/m/github/projects/OTH/repos", json!({ "fullName": "acme/other" })).await;
+    let code = second.get("/api/m/github/projects/OTH").await;
+    let other_repo = code["repos"][0]["id"].as_i64().unwrap();
+    hub.seen.lock().unwrap().calls.clear();
+    assert_eq!(second.refused(Method::POST, &format!("/api/m/github/repos/{other_repo}/sync"), Some(json!({}))).await, StatusCode::CONFLICT);
+    assert!(hub.seen.lock().unwrap().calls.is_empty(), "no call with the instance's token");
+
+    // Organization 2's own installation reaches acme/web too, a repository of organization 1.
+    assert_eq!(Hub::install_as(&mut second, &github, 7).await, "/settings/github?installed=acme");
+    assert_eq!(second.get("/api/m/github/projects/OTH/repo-suggestions").await, json!(["acme/other", "acme/web"]));
+    assert_eq!(hub.installations().await.len(), 1);
+
+    let branches = hub.repo("acme/web").await["branches"].clone();
+    assert_eq!(hub.event("push", push("acme/web", Some(7), "feature/theirs")).await, "ignored: this repository is not connected to a project");
+    assert_eq!(hub.repo("acme/web").await["branches"], branches, "organization 2's delivery does not reach organization 1's repository");
+    let logged = |deliveries: &Value| deliveries.as_array().unwrap().iter().any(|delivery| delivery["outcome"].as_str().unwrap().contains("not connected"));
+    assert!(logged(&second.get("/api/m/github/deliveries").await), "the delivery is in the log of the organization it came for");
+    assert!(!logged(&hub.admin.get("/api/m/github/deliveries").await), "and in no other");
+
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    assert_eq!(hub.sync("acme/web").await, INSTANCE_TOKEN, "organization 2's installation does not call GitHub for organization 1");
 }

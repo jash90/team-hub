@@ -172,4 +172,13 @@ BEGIN SELECT RAISE(ABORT, 'gh_installation needs an organization'); END;
 CREATE TRIGGER gh_installation_keeps_org BEFORE UPDATE OF claimed_by, org_id ON gh_installation WHEN NEW.claimed_by IS NOT NULL AND NEW.org_id IS NULL
 BEGIN SELECT RAISE(ABORT, 'gh_installation needs an organization'); END;
 "#,
+    r#"
+-- Organizations (TEAM-60): a delivery belongs to the organization it was read for, so that its log
+-- stays that organization's even if the installation later serves another. Everything delivered
+-- so far was read for organization 1, the only one there was. From now on a delivery of an
+-- installation nobody has claimed (a ping, an unknown installation) belongs to none.
+ALTER TABLE gh_delivery ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE gh_delivery SET org_id = 1;
+CREATE INDEX gh_delivery_by_org ON gh_delivery (org_id, id);
+"#,
 ];

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
-use hub_app::{ApiResult, Tx};
+use hub_app::{ApiError, ApiResult, Tx};
 use hub_core::keys::{extract_issue_keys, extract_issue_keys_many, KeyCase};
 use hub_core::smart_commits::{closing_keys, parse_smart_commits, partial_keys, SmartCommand};
 use hub_core::Id;
@@ -73,30 +73,53 @@ pub fn normalize_time(text: &str) -> String {
         .unwrap_or_else(|_| text.to_string())
 }
 
-pub fn project_keys(connection: &Connection) -> ApiResult<HashSet<String>> {
-    Ok(query_all(connection, "SELECT key FROM project", [], |row| row.get::<_, String>(0))?.into_iter().collect())
+/// The keys of the projects of `org_id`: what a repository of that organization says is read for
+/// these alone, so that `B-12` in one company's commit never names another company's issue.
+pub fn project_keys(connection: &Connection, org_id: Id) -> ApiResult<HashSet<String>> {
+    Ok(query_all(connection, "SELECT key FROM project WHERE org_id = ?1", [org_id], |row| row.get::<_, String>(0))?.into_iter().collect())
 }
 
-pub fn repo_id(connection: &Connection, full_name: &str) -> ApiResult<Option<Id>> {
+/// The organization of a connected repository: its project's.
+pub fn repo_org(connection: &Connection, repo: Id) -> ApiResult<Id> {
+    query_one(connection, "SELECT p.org_id FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.id = ?1", [repo], |row| row.get(0))?
+        .ok_or_else(|| ApiError::not_found("Repository"))
+}
+
+/// The issue of `org_id` with this key, if there is one.
+fn issue_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<Id>> {
+    query_one(
+        connection,
+        "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+        (key, org_id),
+        |row| row.get(0),
+    )
+}
+
+/// The repository `full_name` connected to a project of `org_id`. A delivery about a repository
+/// another organization connected is, for this one, about a repository that is not connected.
+pub fn repo_id(connection: &Connection, org_id: Id, full_name: &str) -> ApiResult<Option<Id>> {
     let Some((owner, name)) = full_name.split_once('/') else { return Ok(None) };
 
     // A repository of a project that has switched this module off is, for a delivery, not connected.
-    let on = hub_app::services::project_modules::on_in_project("github", "project_id");
+    let on = hub_app::services::project_modules::on_in_project("github", "r.project_id");
 
-    query_one(connection, &format!("SELECT id FROM gh_repo WHERE owner = ?1 AND name = ?2 AND {on}"), (owner, name), |row| row.get(0))
+    query_one(
+        connection,
+        &format!("SELECT r.id FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.owner = ?1 AND r.name = ?2 AND p.org_id = ?3 AND {on}"),
+        (owner, name, org_id),
+        |row| row.get(0),
+    )
 }
 
-/// Replaces the issues one pull request, branch or commit is linked to; returns the issues
-/// linked before or after.
-fn set_refs(connection: &Connection, kind: &str, ref_id: Id, keys: &[String]) -> ApiResult<Vec<Id>> {
+/// Replaces the issues one pull request, branch or commit of a repository of `org_id` is linked
+/// to; returns the issues linked before or after.
+fn set_refs(connection: &Connection, org_id: Id, kind: &str, ref_id: Id, keys: &[String]) -> ApiResult<Vec<Id>> {
     let mut affected: Vec<Id> =
         query_all(connection, "SELECT issue_id FROM gh_ref WHERE kind = ?1 AND ref_id = ?2", (kind, ref_id), |row| row.get(0))?;
     connection.execute("DELETE FROM gh_ref WHERE kind = ?1 AND ref_id = ?2", (kind, ref_id))?;
 
     for key in keys {
-        let issue_id: Option<Id> = query_one(connection, "SELECT id FROM issue WHERE key = ?1", [key], |row| row.get(0))?;
-
-        if let Some(issue_id) = issue_id {
+        if let Some(issue_id) = issue_by_key(connection, org_id, key)? {
             connection.execute("INSERT OR IGNORE INTO gh_ref (issue_id, kind, ref_id) VALUES (?1, ?2, ?3)", (issue_id, kind, ref_id))?;
 
             if !affected.contains(&issue_id) {
@@ -195,16 +218,13 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
         }
     }
 
-    let issues = set_refs(connection, "pr", id, &keys)?;
+    let org_id = repo_org(connection, repo)?;
+    let issues = set_refs(connection, org_id, "pr", id, &keys)?;
     let mut partly = Vec::new();
 
     for (key, left) in &partial {
-        connection.execute(
-            "UPDATE gh_ref SET partial = ?3 WHERE kind = 'pr' AND ref_id = ?1 AND issue_id = (SELECT id FROM issue WHERE key = ?2)",
-            (id, key, left),
-        )?;
-
-        if let Some(issue_id) = query_one(connection, "SELECT id FROM issue WHERE key = ?1", [key], |row| row.get::<_, Id>(0))? {
+        if let Some(issue_id) = issue_by_key(connection, org_id, key)? {
+            connection.execute("UPDATE gh_ref SET partial = ?3 WHERE kind = 'pr' AND ref_id = ?1 AND issue_id = ?2", (id, issue_id, left))?;
             partly.push(issue_id);
         }
     }
@@ -212,7 +232,7 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
     let mut closes = Vec::new();
 
     for key in &closing {
-        if let Some(issue_id) = query_one(connection, "SELECT id FROM issue WHERE key = ?1", [key], |row| row.get::<_, Id>(0))? {
+        if let Some(issue_id) = issue_by_key(connection, org_id, key)? {
             closes.push(issue_id);
         }
     }
@@ -255,7 +275,7 @@ pub fn upsert_branch(
         (repo, name, sha, url, at),
     )?;
     let id: Id = connection.query_row("SELECT id FROM gh_branch WHERE repo_id = ?1 AND name = ?2", (repo, name), |row| row.get(0))?;
-    let issues = set_refs(connection, "branch", id, &extract_issue_keys(name, projects, KeyCase::Any))?;
+    let issues = set_refs(connection, repo_org(connection, repo)?, "branch", id, &extract_issue_keys(name, projects, KeyCase::Any))?;
 
     Ok((issues, existing.is_none_or(|(_, deleted)| deleted)))
 }
@@ -280,6 +300,7 @@ pub fn upsert_commits(
 ) -> ApiResult<(Vec<Id>, Vec<Action>, i64)> {
     let messages: Vec<&str> = commits.iter().map(|commit| commit.message).collect();
     let keys = extract_issue_keys_many(&messages, projects, KeyCase::Exact);
+    let org_id = repo_org(connection, repo)?;
     let mut touched = Vec::new();
     let mut actions = Vec::new();
     let mut stored = 0;
@@ -300,7 +321,7 @@ pub fn upsert_commits(
         )?;
         let id: Id = connection.query_row("SELECT id FROM gh_commit WHERE repo_id = ?1 AND sha = ?2", (repo, commit.sha), |row| row.get(0))?;
 
-        for issue_id in set_refs(connection, "commit", id, &keys)? {
+        for issue_id in set_refs(connection, org_id, "commit", id, &keys)? {
             if !touched.contains(&issue_id) {
                 touched.push(issue_id);
             }
@@ -313,8 +334,7 @@ pub fn upsert_commits(
         stored += 1;
 
         for smart in parse_smart_commits(commit.message, projects) {
-            let issue_id: Option<Id> = query_one(connection, "SELECT id FROM issue WHERE key = ?1", [&smart.key], |row| row.get(0))?;
-            let Some(issue_id) = issue_id else { continue };
+            let Some(issue_id) = issue_by_key(connection, org_id, &smart.key)? else { continue };
 
             for command in smart.commands {
                 actions.push(Action::Smart { issue_id, command, author: commit.author.clone() });
@@ -366,16 +386,17 @@ fn announce(tx: &Tx, issue_id: Id, action: &str, repo_name: &str, pr: &Value) ->
     )
 }
 
-/// Handles one webhook delivery. Everything it stores is idempotent, so a redelivery
-/// changes nothing.
-pub fn ingest(tx: &Tx, event: &str, payload: &Value) -> ApiResult<Ingested> {
+/// Handles one webhook delivery for `org_id`: the organization of the installation it came
+/// through, or of the person whose action it repeats. Everything it stores is idempotent, so a
+/// redelivery changes nothing.
+pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<Ingested> {
     if event == "ping" {
         return Ok(Ingested { outcome: "pong".to_string(), ..Default::default() });
     }
 
     let Some(repo_name) = text(payload, &["repository", "full_name"]) else { return Ok(Ingested::ignored("no repository in the payload")) };
-    let Some(repo) = repo_id(tx, repo_name)? else { return Ok(Ingested::ignored("this repository is not connected to a project")) };
-    let projects = project_keys(tx)?;
+    let Some(repo) = repo_id(tx, org_id, repo_name)? else { return Ok(Ingested::ignored("this repository is not connected to a project")) };
+    let projects = project_keys(tx, org_id)?;
     let mut result = Ingested::default();
 
     tx.execute("UPDATE gh_repo SET last_event_at = ?1 WHERE id = ?2", (&tx.now, repo))?;

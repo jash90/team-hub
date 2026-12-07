@@ -1096,3 +1096,77 @@ async fn a_pull_request_has_a_page_of_its_own() {
     assert_eq!(hub.client.refused(Method::GET, "/api/m/github/pulls/999999", None).await, StatusCode::NOT_FOUND);
     assert_eq!(hub.client.refused(Method::GET, "/api/m/github/pulls/999999/files", None).await, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_commit_names_only_issues_and_people_of_its_own_organization() {
+    let app = test_app(modules());
+    let mut client = Client::new(build_router(app.clone()));
+    client.setup(false).await;
+    client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    client.post("/api/m/github/projects/WEB/repos", json!({ "fullName": "acme/web" })).await;
+    let secret = client.post("/api/m/github/settings/webhook-secret", json!({})).await["secret"].as_str().unwrap().to_string();
+    let (mut other, _) = common::other_org(&app, &mut client, "Olga Other", "olga@other.example").await;
+    other.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+    let theirs = other.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Secret plan" })).await["key"].as_str().unwrap().to_string();
+    let mut hub = Hub { client, secret, deliveries: 0 };
+    let ours = hub.issue("Search").await;
+
+    // A commit in organization 1's repository by somebody whose e-mail is organization 2's.
+    let commit = |id: &str, message: &str| {
+        json!({
+            "id": id, "message": message, "timestamp": "2026-11-12T11:00:00+01:00", "url": format!("https://github.com/acme/web/commit/{id}"),
+            "author": { "name": "Olga", "email": "olga@other.example" },
+        })
+    };
+    let payload = json!({
+        "ref": "refs/heads/main", "created": false, "deleted": false, "after": "abc", "repository": { "full_name": "acme/web" },
+        "commits": [commit("c1", &format!("{theirs} #comment Moved by A #done")), commit("c2", &format!("{ours} #comment Written by Olga"))],
+    });
+    hub.deliver("push", payload).await;
+
+    let their_issue = other.get(&format!("/api/issues/{theirs}")).await;
+    assert_eq!(their_issue["comments"], json!([]), "another company's key in a commit is just text");
+    assert_eq!(their_issue["panels"]["github"]["commits"].as_array().map(Vec::len).unwrap_or(0), 0);
+    assert!(their_issue["resolvedAt"].is_null(), "nor does it finish the issue");
+
+    let our_issue = hub.client.get(&format!("/api/issues/{ours}")).await;
+    assert_eq!(our_issue["comments"][0]["body"], "Written by Olga");
+    assert_eq!(our_issue["comments"][0]["authorId"], Value::Null, "an e-mail of another company's person matches nobody here");
+
+    // Organization 1's repository and pull request, asked about from organization 2, answer like
+    // ones that do not exist.
+    hub.deliver("pull_request", pull(7, &format!("{ours} search"), "feature/search", "opened", json!({}))).await;
+    let code = hub.client.get("/api/m/github/projects/WEB").await;
+    let (repo, pr) = (code["repos"][0]["id"].as_i64().unwrap(), code["pulls"][0]["id"].as_i64().unwrap());
+    for (method, path) in [
+        (Method::POST, format!("/api/m/github/repos/{repo}/sync")),
+        (Method::DELETE, format!("/api/m/github/repos/{repo}")),
+        (Method::GET, format!("/api/m/github/pulls/{pr}")),
+        (Method::GET, format!("/api/m/github/pulls/{pr}/files")),
+        (Method::POST, format!("/api/m/github/pulls/{pr}/state")),
+    ] {
+        let body = (method != Method::GET).then(|| json!({ "state": "closed" }));
+        let theirs = other.send(method.clone(), &path, body.clone()).await;
+        let nowhere = other.send(method, &path.replace(&format!("/{repo}"), "/9999").replace(&format!("/{pr}"), "/9999"), body).await;
+        assert_eq!(theirs, nowhere, "{path}");
+    }
+
+    // A person in both companies sees in organization 1 only organization 1's pull requests.
+    let admin = hub.client.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    common::join_org(&app, 2, admin);
+    other.post("/api/m/github/projects/OTH/repos", json!({ "fullName": "acme/other" })).await;
+    app.db
+        .write(|tx| {
+            tx.execute("UPDATE user SET github_login = 'octocat' WHERE id = ?1", [admin])?;
+            tx.execute(
+                "INSERT INTO gh_pr (repo_id, number, title, state, author, head_ref, base_ref, url, updated_at)
+                 SELECT id, 99, 'Their plan', 'open', 'octocat', 'x', 'main', 'https://github.com/acme/other/pull/99', '2026-12-01' FROM gh_repo WHERE name = 'other'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let numbers: Vec<Value> =
+        hub.client.get("/api/dashboard").await["ext"]["github"]["pulls"].as_array().unwrap().iter().map(|pull| pull["number"].clone()).collect();
+    assert_eq!(numbers, vec![json!(7)]);
+}
