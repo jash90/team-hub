@@ -26,6 +26,7 @@ pub fn router() -> Router<App> {
         .route("/runs/{id}/cancel", post(cancel))
         .route("/runs/{id}/answer", post(answer))
         .route("/runs/{id}/events", post(add_event))
+        .route("/runs/{id}/git-token", post(git_token))
         .route("/runs/{id}/proposals", post(add_proposal))
         .route("/proposals/{id}/decide", post(decide))
         .route("/proposals/{id}/settle", post(settle))
@@ -141,17 +142,31 @@ async fn heartbeat(State(app): State<App>, user: AuthUser, Json(beat): Json<Hear
 /// The claimed run as `AgentRunDetail`, and for a shared runner `credentials`: the
 /// requester's own keys (`docs/runners.md`). `null` when nothing is queued for the caller.
 async fn claim(State(app): State<App>, user: AuthUser, Json(wanted): Json<Claim>) -> Reply<Value> {
-    app.run(move |app| {
-        app.write(agent(), |tx| {
-            let Some(id) = runs::claim(tx, &user, &wanted)? else { return Ok(Value::Null) };
-            let mut claimed = serde_json::to_value(runs::detail(tx, id)?).map_err(|error| hub_app::ApiError::internal(error.to_string()))?;
+    app.run_blocking(move |app| {
+        let claimed = app.write(agent(), |tx| {
+            let Some(id) = runs::claim(tx, &user, &wanted)? else { return Ok(None) };
 
-            if let Some(credentials) = runs::credentials(app, tx, id)? {
-                claimed["credentials"] = credentials;
-            }
+            Ok(Some((id, serde_json::to_value(runs::detail(tx, id)?).map_err(|error| hub_app::ApiError::internal(error.to_string()))?)))
+        })?;
+        let Some((id, mut claimed)) = claimed else { return Ok(Value::Null) };
 
-            Ok(claimed)
-        })
+        if let Some(credentials) = runs::credentials(app, id)? {
+            claimed["credentials"] = credentials;
+        }
+
+        Ok(claimed)
+    })
+    .await
+    .map(Json)
+}
+
+/// A new `githubToken` for the shared runner holding the run, before the one it claimed with
+/// expires (`docs/runners.md`).
+async fn git_token(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+    app.run_blocking(move |app| {
+        app.write(agent(), |tx| runs::held(tx, &user, id).map(|_| ()))?;
+
+        runs::renewed_git_token(app, id)
     })
     .await
     .map(Json)

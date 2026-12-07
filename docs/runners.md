@@ -110,10 +110,19 @@ For such a runner:
   may start that work.
 - An agent run is offered to it only when its requester has an `anthropic_api_key`.
   Naming it in `onRunner` without one is refused (409) with where to set the key.
-- The claim's answer carries `credentials: { anthropicApiKey?: string, githubToken?: string }`
-  of the requester (for a scheduled task: of the person the task runs as). The runner
-  uses them for that run or job only: the model key in that one helper process's
-  environment, the token for that run's git commands. It writes neither to disk.
+- The claim's answer carries `credentials: { anthropicApiKey?: string, githubToken?: string,
+  githubTokenExpiresAt?: string }`. The model key is the requester's (for a scheduled task:
+  of the person the task runs as). The GitHub token is, when the GitHub App of the project's
+  organization reaches the work's repository and that repository is connected to the
+  project, an installation token for that one repository with `contents: write`, which
+  runs out at `githubTokenExpiresAt` (about an hour); otherwise the requester's own
+  `github_token`, with no expiry. The runner uses them for that run or job only: the model
+  key in that one helper process's environment, the token for that run's git commands. It
+  writes neither to disk.
+- `POST /api/m/agents/runs/{id}/git-token` gives the shared runner holding an unfinished run a
+  new `{ githubToken, githubTokenExpiresAt? }` the same way; the runner asks when the one it
+  holds runs out within ten minutes, before a fetch or a push. Any other caller is refused,
+  and a runner that is not shared too (409): it uses keys of its own.
 - A repository's clone is shared between people on the runner. Before each use the runner
   fetches with the requester's token, and the work fails with the reason when that token
   cannot read the repository, so a clone made with one person's token is never a way for

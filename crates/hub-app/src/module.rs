@@ -97,6 +97,14 @@ pub struct ProjectRepository {
     pub default_branch: String,
 }
 
+/// A token that lets a runner clone, fetch and push one repository connected to a project and
+/// nothing else, until `expires_at` (RFC 3339, about an hour away).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryToken {
+    pub token: String,
+    pub expires_at: String,
+}
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -129,6 +137,13 @@ pub trait Module: Send + Sync + 'static {
     /// modules ask through `App::project_repositories`.
     fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
         Ok(Vec::new())
+    }
+
+    /// A token for `repo` (`owner/name`), when it is one of the repositories this module
+    /// connects to the project and the module can give one; other modules ask through
+    /// `App::repository_token`. It may ask the code host, so it is never called inside a write.
+    fn repository_token(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryToken>> {
+        None
     }
 
     /// Fields this module adds to the query language.

@@ -35,6 +35,8 @@ struct Seen {
     calls: Vec<(String, String)>,
     /// How many times in a row listing an installation's repositories fails.
     listing_failures: u32,
+    /// The body of every request for an installation token.
+    token_requests: Vec<Value>,
 }
 
 type Shared = Arc<Mutex<Seen>>;
@@ -83,7 +85,7 @@ fn repository_call(seen: &Shared, repo: String, headers: &HeaderMap, answer: Val
 /// GitHub's API and its web pages under one address.
 async fn fake_github() -> (String, Shared) {
     let seen: Shared =
-        Arc::new(Mutex::new(Seen { tokens_minted: 0, token_minutes: 60, user_installations: Vec::new(), calls: Vec::new(), listing_failures: 0 }));
+        Arc::new(Mutex::new(Seen { tokens_minted: 0, token_minutes: 60, user_installations: Vec::new(), calls: Vec::new(), listing_failures: 0, token_requests: Vec::new() }));
     let (users, tokens, repos, pulls, branches, commits, refs, new_refs, listings) =
         (seen.clone(), seen.clone(), seen.clone(), seen.clone(), seen.clone(), seen.clone(), seen.clone(), seen.clone(), seen.clone());
     let router = Router::new()
@@ -138,12 +140,13 @@ async fn fake_github() -> (String, Shared) {
         )
         .route(
             "/app/installations/{id}/access_tokens",
-            post(move |headers: HeaderMap| async move {
+            post(move |headers: HeaderMap, body: Option<Json<Value>>| async move {
                 if !signed_by_app(&headers) {
                     return unauthorized();
                 }
 
                 let mut seen = tokens.lock().unwrap();
+                seen.token_requests.push(body.map_or(Value::Null, |Json(body)| body));
                 seen.tokens_minted += 1;
                 let expires = chrono::Utc::now() + chrono::Duration::minutes(seen.token_minutes);
 
@@ -735,4 +738,76 @@ async fn what_an_unfinished_installation_sends_is_shown_to_nobody_until_its_orga
     assert_eq!(Hub::install_as(&mut second, &github, 5).await, "/settings/github?installed=acme");
     assert_eq!(outcomes(second.get("/api/m/github/deliveries").await).first().map(String::as_str), Some("ignored: unknown installation"));
     assert_eq!(unfinished_ids(second.get("/api/m/github/app").await), [9999]);
+}
+
+/// A client that sends the person's API token instead of their session.
+async fn with_token(person: &mut Client) -> Client {
+    let token = person.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().expect("a token").to_string();
+    let mut client = Client::new(person.router.clone());
+    client.bearer = Some(token);
+
+    client
+}
+
+/// Queues a run of `issue` in `repo` for whoever claims it, lets `runner` claim it, and returns
+/// the run's id and what the claim brought.
+async fn claimed_run(requester: &mut Client, runner: &mut Client, runner_id: &str, issue: &str, repo: &str) -> (i64, Value) {
+    let run = requester.post(&format!("/api/m/agents/issues/{issue}/runs"), json!({ "kind": "implement", "repo": repo, "onRunner": runner_id })).await;
+    let claimed = runner.post("/api/m/agents/runs/claim", json!({ "runnerId": runner_id, "kinds": ["implement"] })).await;
+    assert_eq!(claimed["run"]["id"], run["id"], "{claimed}");
+
+    (run["id"].as_i64().unwrap(), claimed["credentials"].clone())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
+    let mut hub = Hub::new().await;
+    hub.register().await;
+    hub.seen.lock().unwrap().user_installations = vec![5];
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
+    hub.event("installation", installation(5, "created")).await;
+    hub.admin.put("/api/me/keys/github_token", json!({ "value": "ghp_admin_0001" })).await;
+    hub.admin.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-admin-0001" })).await;
+    hub.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Card form" })).await;
+    hub.admin.post("/api/projects", json!({ "key": "OTH", "name": "Other" })).await;
+    hub.admin.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Elsewhere" })).await;
+    let mut cloud = with_token(&mut hub.admin).await;
+    let beat = json!({ "runnerId": "cloud-1", "name": "Cloud 1", "kinds": ["implement"], "version": "0.1.0", "interactive": false, "shared": true });
+    cloud.post("/api/m/agents/runners/heartbeat", beat).await;
+
+    // The app reaches acme/web: a token for that repository and its contents, for the hour.
+    let (run, credentials) = claimed_run(&mut hub.admin, &mut cloud, "cloud-1", "WEB-1", "acme/web").await;
+    let first = credentials["githubToken"].as_str().unwrap().to_string();
+    assert!(first.starts_with("ghs_") && credentials["githubTokenExpiresAt"].is_string(), "{credentials}");
+    assert_eq!(hub.seen.lock().unwrap().token_requests.last(), Some(&json!({ "repositories": ["web"], "permissions": { "contents": "write" } })));
+
+    // Before it runs out, the runner holding the run asks for another; nobody else may.
+    let renewed = cloud.post(&format!("/api/m/agents/runs/{run}/git-token"), json!({})).await;
+    assert!(renewed["githubToken"].as_str().is_some_and(|token| token.starts_with("ghs_") && token != first), "{renewed}");
+    let (mut anna, _) = hub.admin.member("Anna Nowak", "anna@example.com").await;
+    assert_eq!(anna.refused(Method::POST, &format!("/api/m/agents/runs/{run}/git-token"), Some(json!({}))).await, StatusCode::FORBIDDEN);
+
+    // A repository the app does not reach, one not connected to the project, and one connected
+    // to another project: the requester's own key, and nothing is asked of the app.
+    let before = hub.seen.lock().unwrap().tokens_minted;
+    for (issue, repo) in [("WEB-1", "acme/api"), ("WEB-1", "evil/elsewhere"), ("OTH-1", "acme/web")] {
+        let (_, credentials) = claimed_run(&mut hub.admin, &mut cloud, "cloud-1", issue, repo).await;
+        assert_eq!(credentials, json!({ "anthropicApiKey": "sk-ant-admin-0001", "githubToken": "ghp_admin_0001" }), "{issue} in {repo}");
+    }
+    assert_eq!(hub.seen.lock().unwrap().tokens_minted, before);
+
+    // A runner of one's own uses its own keys: it is given none, and cannot renew any.
+    let mut laptop = with_token(&mut hub.admin).await;
+    laptop.post("/api/m/agents/runners/heartbeat", json!({ "runnerId": "laptop", "name": "Laptop", "kinds": ["implement"], "version": "0.1.0" })).await;
+    let (own, credentials) = claimed_run(&mut hub.admin, &mut laptop, "laptop", "WEB-1", "acme/web").await;
+    assert_eq!(credentials, Value::Null);
+    assert_eq!(laptop.refused(Method::POST, &format!("/api/m/agents/runs/{own}/git-token"), Some(json!({}))).await, StatusCode::CONFLICT);
+
+    // A test job in acme/web is cloned with such a token too.
+    let claim = json!({ "runnerId": "cloud-1", "runnerName": "Cloud 1", "interactive": false, "shared": true, "version": "0.1.0" });
+    assert_eq!(cloud.post("/api/m/e2e/jobs/claim", claim.clone()).await, Value::Null);
+    hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+    hub.admin.post("/api/m/e2e/projects/WEB/jobs", json!({ "onRunner": "cloud-1" })).await;
+    let job = cloud.post("/api/m/e2e/jobs/claim", claim).await;
+    assert!(job["credentials"]["githubToken"].as_str().is_some_and(|token| token.starts_with("ghs_")) && job["credentials"]["githubTokenExpiresAt"].is_string(), "{job}");
 }

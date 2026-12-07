@@ -455,6 +455,20 @@ impl App {
         Ok(repositories)
     }
 
+    /// A token for one repository connected to the project, from the first module switched on
+    /// for it that can give one (`Module::repository_token`); `None` when none can.
+    pub fn repository_token(&self, project_id: Id, repo: &str) -> ApiResult<Option<crate::module::RepositoryToken>> {
+        let disabled = self.read(|connection| crate::services::project_modules::disabled_modules(connection, project_id))?;
+
+        for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
+            if let Some(token) = module.repository_token(self, project_id, repo) {
+                return token.map(Some);
+            }
+        }
+
+        Ok(None)
+    }
+
     pub fn module_infos(&self) -> Vec<ModuleInfo> {
         self.modules
             .iter()

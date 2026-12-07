@@ -288,6 +288,7 @@ export const exact: Record<string, string> = {
   'A runner cannot put a run back in the queue': 'Runner nie może odesłać zlecenia z powrotem do kolejki',
   'A runner id is 1 to 100 characters without spaces': 'Identyfikator runnera to od 1 do 100 znaków bez spacji',
   "That runner id belongs to somebody else's runner": 'Ten identyfikator należy do runnera innej osoby',
+  'No GitHub token can be given for this run: its runner uses keys of its own': 'Dla tego uruchomienia nie można wydać tokenu GitHuba: jego runner używa własnych kluczy',
   'Give either runnerId (the caller is the runner) or onRunner (send it to one), not both': 'Podaj runnerId (wywołujący jest runnerem) albo onRunner (wyślij do wskazanego), nie oba naraz',
   'That runner has not connected to this server': 'Ten runner nie połączył się jeszcze z tym serwerem',
   "That runner is somebody's computer; only its owner sends work to it by name": 'Ten runner to czyjś komputer; pracę może do niego wysłać tylko właściciel',

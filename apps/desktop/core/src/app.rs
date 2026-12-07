@@ -41,6 +41,9 @@ const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 const MAX_CLAIMS_PER_TICK: usize = 20;
 const MAX_SUBTASKS: usize = 20;
 const RECORDED: &str = "A person will decide; do not wait for the decision.";
+/// How long before a run's GitHub token runs out a new one is asked for: longer than any git
+/// command it is wanted for takes.
+const TOKEN_RENEWAL_MINUTES: i64 = 10;
 const LOST_KEYS: &str = "The runner restarted and no longer holds your keys; start the run again.";
 
 /// How the core is opened. Tests and the command line replace the keychain and the helper.
@@ -2332,12 +2335,30 @@ impl Core {
     }
 
     /// The GitHub token for a run's git commands: on a shared runner the one the run came
-    /// with (none: the person stored none, and only what is public can be read); else the
-    /// runner's own, which `Repos` holds.
+    /// with (none: the person stored none, and only what is public can be read), renewed when
+    /// it is about to run out; else the runner's own, which `Repos` holds.
     fn github_token_of(&self, run_id: i64) -> CoreResult<Option<Secret>> {
         let Some(headless) = self.headless.as_ref().filter(|headless| headless.shared) else { return Ok(None) };
+        let keys = lock(&headless.keys).get(&run_id).cloned().ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
+        let now = chrono::Utc::now();
 
-        lock(&headless.keys).get(&run_id).map(|keys| keys.github_token.clone()).ok_or_else(|| CoreError::not_possible(LOST_KEYS))
+        if !keys.github_token_expiring(now, chrono::Duration::minutes(TOKEN_RENEWAL_MINUTES)) {
+            return Ok(keys.github_token);
+        }
+
+        match self.client().and_then(|client| self.seen(client.renew_git_token(run_id))) {
+            Ok(renewed) => {
+                if let Some(held) = lock(&headless.keys).get_mut(&run_id) {
+                    held.github_token = renewed.github_token.clone();
+                    held.github_token_expires_at = renewed.github_token_expires_at.clone();
+                }
+
+                Ok(renewed.github_token)
+            }
+            // The one held still works for a while: git is given that rather than nothing.
+            Err(_) if !keys.github_token_expiring(now, chrono::Duration::zero()) => Ok(keys.github_token),
+            Err(error) => Err(error),
+        }
     }
 
     /// Forgets the keys of runs that are over: nothing of theirs is left to do here.

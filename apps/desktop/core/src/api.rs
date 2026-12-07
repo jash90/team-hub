@@ -450,6 +450,12 @@ impl HubClient {
         self.patch(&format!("{AGENTS}/runs/{id}"), &serde_json::to_value(patch)?)
     }
 
+    /// A new GitHub token for a run this shared runner holds, before the one it claimed with
+    /// runs out (`githubToken`, `githubTokenExpiresAt`).
+    pub fn renew_git_token(&self, id: i64) -> CoreResult<crate::runs::WorkKeys> {
+        self.post(&format!("{AGENTS}/runs/{id}/git-token"), &json!({}))
+    }
+
     pub fn add_run_event(&self, id: i64, kind: RunEventKind, text: &str, data: &Value) -> CoreResult<i64> {
         let answer: Value = self.post(&format!("{AGENTS}/runs/{id}/events"), &json!({ "kind": kind, "text": text, "data": data }))?;
 

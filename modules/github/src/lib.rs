@@ -100,6 +100,10 @@ impl Module for GithubModule {
         })
     }
 
+    fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryToken>> {
+        app::repository_token(app, project_id, repo).transpose()
+    }
+
     fn hooks(&self) -> Option<Router<App>> {
         Some(routes::hooks())
     }

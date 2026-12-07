@@ -46,8 +46,9 @@ one after a restart on the same volume, and two runners with a volume each are t
 A run or a job names its repository as `owner/name`. The runner keeps one clone per
 repository under `RUNNER_DATA_DIR/repos/<owner>/<name>` (cloned on first use, fetched before
 each use) and maps it to the project by itself. The token is the one that came with the
-claimed work (a shared runner: the requester's own) or `GITHUB_TOKEN` (a runner that is not
-shared). It is passed to git for that one command and is in no git config, no remote
+claimed work or `GITHUB_TOKEN` (a runner that is not shared). On a shared runner that is a
+token the server makes for that one repository when the GitHub App reaches it, renewed
+before it runs out, and otherwise the requester's own. It is passed to git for that one command and is in no git config, no remote
 address, no file and no child process's environment. When the fetch fails with the
 requester's token the work fails with the reason: an older clone is not used instead.
 

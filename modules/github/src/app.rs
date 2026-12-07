@@ -336,6 +336,39 @@ pub fn installation_for(connection: &Connection, org_id: Id, owner: &str, name: 
     )
 }
 
+/// A token for a runner's work in `repo`: it reaches that one repository and may only read and
+/// write its contents. Given only for a repository connected to the project and reached by an
+/// installation of the project's organization; `None` otherwise, as for one that is not
+/// connected at all. Never cached: each piece of work gets a token of its own.
+pub fn repository_token(app: &App, project_id: Id, repo: &str) -> ApiResult<Option<hub_app::RepositoryToken>> {
+    let Some((owner, name)) = repo.trim().split_once('/') else { return Ok(None) };
+    let found = app.read(|connection| {
+        let connected: Option<(String, String)> = query_one(
+            connection,
+            "SELECT owner, name FROM gh_repo WHERE project_id = ?1 AND owner = ?2 AND name = ?3",
+            (project_id, owner, name),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let Some((owner, name)) = connected else { return Ok(None) };
+        let org_id = hub_app::services::orgs::project_org(connection, project_id)?;
+
+        Ok(installation_for(connection, org_id, &owner, &name)?.map(|installation| (installation, name)))
+    })?;
+    let Some((installation, name)) = found else { return Ok(None) };
+
+    let body = json!({ "repositories": [name], "permissions": { "contents": "write" } });
+    let answer = as_app(app)?.request("POST", &format!("/app/installations/{installation}/access_tokens"), Some(&body))?;
+    let token = answer["token"].as_str().ok_or_else(|| ApiError::upstream("GitHub did not hand out an installation token"))?.to_string();
+    let expires_at = answer["expires_at"]
+        .as_str()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+        .unwrap_or_else(|| Utc::now() + ChronoDuration::minutes(55))
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+
+    Ok(Some(hub_app::RepositoryToken { token, expires_at }))
+}
+
 pub fn installation_reaches(connection: &Connection, installation: i64, full_name: &str) -> ApiResult<bool> {
     let Some((owner, name)) = full_name.split_once('/') else { return Ok(false) };
     let found: Option<i64> = query_one(
