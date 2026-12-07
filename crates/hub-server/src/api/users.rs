@@ -37,7 +37,9 @@ struct NewPerson {
 }
 
 /// An owner adds somebody to their organization. Only the instance's administrator makes a new
-/// account an administrator of the instance.
+/// account an administrator of the instance. Somebody who left the organization or was removed
+/// from it is taken back by the address of their account, which stays as it is
+/// (`membership::take_back`); any other address in use is a conflict.
 async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<NewPerson>) -> Reply<User> {
     user.require_owner()?;
 
@@ -46,7 +48,14 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
     }
 
     let org_role = person.org_role.unwrap_or(OrgRole::Member);
-    app.run(move |app| app.db.write(|tx| users::create_user(tx, user.org, org_role, &person.new))).await.map(Json)
+    app.run(move |app| {
+        app.db.write(|tx| match membership::take_back(tx, &user, &person.new.email, org_role)? {
+            Some(id) => users::get_member(tx, user.org, id),
+            None => users::create_user(tx, user.org, org_role, &person.new),
+        })
+    })
+    .await
+    .map(Json)
 }
 
 async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(id): Path<Id>, Json(patch): Json<UserPatch>) -> Reply<User> {

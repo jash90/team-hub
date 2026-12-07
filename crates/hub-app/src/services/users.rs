@@ -46,10 +46,10 @@ pub fn list_users(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
     query_all(connection, &sql, [org_id], map_member)
 }
 
-/// The people who have left `org_id` or were removed from it, and whom its work still names (as
-/// assignee, reporter, author of a comment, a change, a work log or a file): what the pages show of
-/// them, their name and colour, and nothing the organization no longer has a reason to know (their
-/// address). Somebody who has come back is a member again, not a former one.
+/// Everybody who has left `org_id` or was removed from it, whether its work still names them or
+/// not: what the pages show of them wherever it does, their name and colour, and nothing the
+/// organization no longer has a reason to know (their address). Somebody who has come back is a
+/// member again, not a former one.
 pub fn former_members(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
     query_all(
         connection,
@@ -218,6 +218,12 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
     }
 
+    // Switched on again, an administrator of the instance has its powers back, with any API token
+    // they kept: theirs to give back is the instance administrator's, as an invitation is (`invite`).
+    if patch.active == Some(true) && !current.active && current.role == Role::Admin && !caller.is_operator() {
+        return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
+    }
+
     let demoted = patch.org_role.is_some_and(|role| role != OrgRole::Owner);
 
     if demoted && current.org_role == Some(OrgRole::Owner) && current.active && orgs::other_owners(tx, caller.org, id)? == 0 {
@@ -301,8 +307,12 @@ pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiRe
     let email = email.trim().to_lowercase();
     auth::count_login_attempt(&email, client)?;
 
+    // Somebody active in no organization is refused like a wrong password, before the password
+    // is checked: the answer would otherwise tell a right guess from a wrong one.
     let found: Option<(Id, Option<String>)> = app.read(|connection| {
-        query_one(connection, "SELECT id, password_hash FROM user WHERE email = ?1 AND active = 1", [&email], |row| Ok((row.get(0)?, row.get(1)?)))
+        let sql = format!("SELECT u.id, u.password_hash FROM user u WHERE u.email = ?1 AND {}", membership::CAN_SIGN_IN);
+
+        query_one(connection, &sql, [&email], |row| Ok((row.get(0)?, row.get(1)?)))
     })?;
     let verified = found.and_then(|(id, hash)| hash.filter(|hash| auth::verify_password(password, hash)).map(|_| id));
     let Some(id) = verified else { return Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong e-mail or password")) };

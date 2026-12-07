@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use chrono::Utc;
 use common::resend::Resend;
-use common::{other_org, Client};
+use common::{act_in, join_org, other_org, Client};
 use hub_app::app::{set_org_setting, Actor};
 use hub_app::services::outbox::{self, News, Postman};
 use hub_app::{App, Config};
@@ -268,6 +268,40 @@ async fn an_owner_hears_about_a_private_project_and_the_instances_administrator_
         "SELECT count(*) FROM mail_outbox WHERE user_id = {igor_id} AND sent_at IS NULL AND error = 'The person may no longer read the issue'"
     ));
     assert!(given_up > 0 && given_up == world.count(&format!("SELECT count(*) FROM mail_outbox WHERE user_id = {igor_id}")), "{given_up}");
+}
+
+/// Somebody taken out of an organization is mailed nothing more about its issues (TEAM-62), though
+/// they reported one and can still sign in to another organization: what is queued for them is
+/// given up when it goes out, since they may no longer read the issue.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_former_member_is_mailed_nothing_more_about_the_organizations_issues() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (mut olga, _) = other_org(&world.app, &mut world.admin, "Olga Other", "olga@other.example").await;
+    olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+    let (_, bart_id) = world.admin.member("Bart Both", "bart@example.com").await;
+    join_org(&world.app, 2, bart_id);
+    let mut bart = Client::new(build_router(world.app.clone()));
+    bart.post("/api/login", json!({ "email": "bart@example.com", "password": "long enough" })).await;
+    act_in(&world.app, bart_id, 2);
+
+    // While he is one of its people, he hears of his issue.
+    bart.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Reported by Bart" })).await;
+    olga.patch("/api/issues/OTH-1", json!({ "assigneeId": bart_id })).await;
+    world.round();
+    let to_bart = |world: &World| world.sent().iter().filter(|mail| mail["to"] == json!(["bart@example.com"])).count();
+    assert_eq!(to_bart(&world), 1);
+
+    olga.delete(&format!("/api/users/{bart_id}/membership")).await;
+    let done = olga.get("/api/projects/OTH").await["statuses"].as_array().unwrap().iter().find(|status| status["category"] == "done").unwrap()["id"].clone();
+    olga.patch("/api/issues/OTH-1", json!({ "statusId": done })).await;
+    olga.post("/api/issues/OTH-1/comments", json!({ "body": "Done, @bart.both" })).await;
+    world.pass(60);
+    world.round();
+    world.round();
+
+    assert_eq!(to_bart(&world), 1, "nothing more went to him");
+    assert_eq!(world.count(&format!("SELECT count(*) FROM mail_outbox WHERE user_id = {bart_id} AND sent_at IS NULL AND given_up_at IS NULL")), 0, "nothing waits for him either");
 }
 
 #[tokio::test(flavor = "multi_thread")]

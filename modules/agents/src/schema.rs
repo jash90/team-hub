@@ -173,6 +173,8 @@ BEGIN SELECT RAISE(ABORT, 'agent_runner needs an organization'); END;
 -- GitHub App), so the personal GitHub key is gone; the tokens people stored go with it.
 DELETE FROM secret WHERE name LIKE 'user:%:github_token';
 "#,
+    // Roll forward only: a version from before this one upserts `ON CONFLICT (id)`, which no
+    // longer names a key of `agent_runner`, so its runners could neither announce themselves nor take work.
     r#"
 -- A runner's id belongs to the organization it works for (TEAM-62): two organizations may each
 -- have a runner called `ci`, and the same machine may work for both with a token of each. Until

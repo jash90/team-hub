@@ -128,6 +128,22 @@ pub fn known_person(connection: &Connection, org_id: Id, account: &str) -> ApiRe
     )
 }
 
+/// A former member of `org_id` (`org_former_member`) behind a person of Jira: whom an earlier
+/// import matched the account to, or the one with their address.
+fn former_person(connection: &Connection, org_id: Id, account: &str, email: Option<&str>) -> ApiResult<Option<Id>> {
+    let email = email.map(str::trim).filter(|email| !email.is_empty()).unwrap_or_default();
+
+    query_one(
+        connection,
+        "SELECT f.user_id FROM org_former_member f JOIN user u ON u.id = f.user_id
+         WHERE f.org_id = ?1 AND f.user_id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
+           AND (f.user_id IN (SELECT user_id FROM jira_user WHERE org_id = ?1 AND account = ?2) OR u.email = ?3)
+         ORDER BY f.user_id IN (SELECT user_id FROM jira_user WHERE org_id = ?1 AND account = ?2) DESC LIMIT 1",
+        (org_id, account, email),
+        |row| row.get(0),
+    )
+}
+
 /// Runs the job on a thread of its own: it blocks on the network and may take long.
 pub fn spawn(app: &App, request: Request, source: Source) -> ApiResult<()> {
     let app = app.clone();
@@ -1343,6 +1359,13 @@ impl Importer {
             if let Some(email) = person.email.as_deref().map(str::trim).filter(|email| !email.is_empty()) {
                 found = query_one(tx, &format!("SELECT id FROM user WHERE email = ? AND {}", members_of("id")), (email, org), |row| row.get(0))?;
             }
+        }
+
+        // Somebody who has left the organization, or was removed from it, is still the person its
+        // work names: found by the account an import met or by their address, neither taken back
+        // in nor made again as a new account.
+        if found.is_none() {
+            found = former_person(tx, org, &person.account, person.email.as_deref())?;
         }
 
         if found.is_some() && self.matched.insert(person.account.clone()) {

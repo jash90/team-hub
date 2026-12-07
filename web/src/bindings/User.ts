@@ -8,7 +8,7 @@ export type User = { id: number, name: string, email: string, role: Role, active
  */
 orgRole?: OrgRole, 
 /**
- * No longer one of the organization's people, but named by its issues still (as assignee,
- * reporter or author), and shown as a former member there; absent for everybody else.
+ * No longer one of the organization's people: somebody who left it or was removed from it,
+ * shown as a former member wherever its work names them; absent for everybody else.
  */
 former?: boolean, };

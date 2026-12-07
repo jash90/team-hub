@@ -243,6 +243,8 @@ BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
 CREATE TRIGGER e2e_runner_keeps_org BEFORE UPDATE OF org_id ON e2e_runner WHEN NEW.org_id IS NULL
 BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
 "#,
+    // Roll forward only: a version from before this one upserts `ON CONFLICT (id)`, which no
+    // longer names a key of `e2e_runner`, so its runners could neither announce themselves nor take work.
     r#"
 -- A runner's id belongs to the organization it works for (TEAM-62): two organizations may each
 -- have a runner called `ci`, and the same machine may work for both with a token of each. Until

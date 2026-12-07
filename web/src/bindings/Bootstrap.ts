@@ -14,8 +14,8 @@ setupTokenRequired: boolean,
  */
 registrationOpen: boolean, user: User | null, csrf: string | null, users: Array<User>, 
 /**
- * People who have left the organization or were removed from it (TEAM-62), whom its work
- * still names, with their name and colour alone: what the pages show of them, marked as
+ * Everybody who has left the organization or was removed from it (TEAM-62), with their name
+ * and colour alone: what the pages show of them wherever its work names them, marked as
  * former members. Nobody picks them for anything. Absent from the answer of an older server.
  */
 formerUsers: Array<User>, projects: Array<ProjectSummary>, modules: Array<ModuleInfo>, version: string, unreadNotifications: number, };

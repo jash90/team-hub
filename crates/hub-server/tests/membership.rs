@@ -81,6 +81,13 @@ async fn removal_from_one_organization_leaves_everything_of_the_other_as_it_was(
 
     let mut first_machine = with_token(&mut bart).await;
     let mut second_machine = with_token(&mut bart_in_second).await;
+    // In organization 1 he watches WEB-1 and is told he was given it.
+    admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "For Bart", "assigneeId": bart_id })).await;
+    bart.put("/api/issues/WEB-1/watch", json!({ "watching": true })).await;
+    let watched = "SELECT count(*) FROM watcher w JOIN issue i ON i.id = w.issue_id JOIN project p ON p.id = i.project_id WHERE p.org_id = 1 AND w.user_id = ?1";
+    let told = "SELECT count(*) FROM notification WHERE org_id = 1 AND user_id = ?1";
+    let (watching, notifications) = (count(&app, watched, bart_id), count(&app, told, bart_id));
+    assert!(watching > 0 && notifications > 0, "{watching} watched, {notifications} told");
     // The same runner id in both: each organization has its own runner by that name.
     announce_runner(&mut first_machine, "laptop").await;
     announce_runner(&mut second_machine, "laptop").await;
@@ -115,6 +122,12 @@ async fn removal_from_one_organization_leaves_everything_of_the_other_as_it_was(
     assert_eq!(project_keys(&first_machine.get("/api/projects").await), ["WEB"]);
     assert!(ids(&admin.get("/api/users").await).contains(&bart_id));
     assert_eq!(runner_ids(&admin.get("/api/runners").await), ["laptop"]);
+    // Both runners by that name, each module's, not only one of them (the list merges the two).
+    for table in ["agent_runner", "e2e_runner"] {
+        assert_eq!(count(&app, &format!("SELECT count(*) FROM {table} WHERE org_id = 1 AND user_id = ?1"), bart_id), 1, "{table} of organization 1");
+        assert_eq!(count(&app, &format!("SELECT count(*) FROM {table} WHERE org_id = 2 AND user_id = ?1"), bart_id), 0, "{table} of organization 2");
+    }
+    assert_eq!((count(&app, watched, bart_id), count(&app, told, bart_id)), (watching, notifications), "what he watches and was told in organization 1");
     assert_eq!(count(&app, "SELECT count(*) FROM project_member m JOIN project p ON p.id = m.project_id WHERE p.key = 'WEB' AND m.user_id = ?1", bart_id), 1);
     assert_eq!(count(&app, "SELECT count(*) FROM desktop_pairing WHERE org_id = 1 AND user_id = ?1", bart_id), 1);
 
@@ -154,8 +167,12 @@ async fn an_organization_keeps_an_active_owner_who_can_sign_in_and_owners_name_o
     olga.post("/api/org/leave", json!({})).await;
     assert_eq!(olga.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
     let mut again = Client::new(olga.router.clone());
-    let (status, _) = again.send(Method::POST, "/api/login", Some(json!({ "email": "olga@other.example", "password": "long enough" }))).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "the account stays, with no organization to sign in to");
+    // The account stays, with no organization to sign in to; the right password is answered as a
+    // wrong one, so the answer does not tell a right guess.
+    let right = again.send(Method::POST, "/api/login", Some(json!({ "email": "olga@other.example", "password": "long enough" }))).await;
+    let wrong = again.send(Method::POST, "/api/login", Some(json!({ "email": "olga@other.example", "password": "not the one" }))).await;
+    assert_eq!(right.0, StatusCode::UNAUTHORIZED, "{}", right.1);
+    assert_eq!(right, wrong);
 
     // Bart is the last one now.
     last(bart_in_second.send(Method::PATCH, &format!("/api/users/{bart_id}"), Some(json!({ "orgRole": "member" }))).await);
@@ -193,6 +210,12 @@ async fn switched_off_in_one_organization_a_person_works_on_in_the_other() {
     assert_eq!(project_keys(&bart_in_second.get("/api/projects").await), ["WEB"]);
     assert_eq!(project_keys(&first_machine.get("/api/projects").await), ["WEB"]);
     assert_eq!(second_machine.refused(Method::GET, "/api/projects", None).await, StatusCode::UNAUTHORIZED);
+    // A page still open on organization 2 writes nothing into organization 1 by its keys: the moved
+    // session has another CSRF token, which the page gets once it loads again.
+    let own = json!({ "name": "Bart Both" });
+    assert_eq!(bart_in_second.refused(Method::PATCH, &path, Some(own.clone())).await, StatusCode::FORBIDDEN);
+    bart_in_second.get("/api/bootstrap").await;
+    bart_in_second.patch(&path, own).await;
     assert_eq!(count(&app, "SELECT active FROM org_member WHERE org_id = 1 AND user_id = ?1", bart_id), 1);
     assert_eq!(count(&app, "SELECT active FROM user WHERE id = ?1", bart_id), 1, "the account is everybody's, and stays active");
     // Still one of organization 2's people, to be switched on again.
@@ -223,8 +246,9 @@ async fn a_former_member_stays_on_the_issues_and_is_shown_as_one_but_offered_for
     let done = olga.get("/api/projects/OTH").await["statuses"].as_array().unwrap().iter().find(|status| status["category"] == "done").unwrap()["id"].clone();
     olga.patch("/api/issues/OTH-1", json!({ "statusId": done })).await;
     olga.patch("/api/issues/OTH-2", json!({ "statusId": done })).await;
+    // Mail about it, which goes out only to those who may read the issue then, is pinned in
+    // mail_outbox.rs (`a_former_member_is_mailed_nothing_more_about_the_organizations_issues`).
     assert_eq!(count(&app, "SELECT count(*) FROM notification WHERE user_id = ?1", bart_id), 0);
-    assert_eq!(count(&app, "SELECT count(*) FROM mail_outbox WHERE user_id = ?1", bart_id), 0);
 
     let boot = olga.get("/api/bootstrap").await;
     assert!(!ids(&boot["users"]).contains(&bart_id));
@@ -248,6 +272,58 @@ async fn a_former_member_stays_on_the_issues_and_is_shown_as_one_but_offered_for
     // He hears nothing more of it.
     assert_eq!(count(&app, "SELECT count(*) FROM watcher WHERE user_id = ?1", bart_id), 0);
     assert_eq!(count(&app, "SELECT count(*) FROM notification WHERE org_id = 2 AND user_id = ?1", bart_id), 0);
+}
+
+/// Somebody removed from every organization they had, or who left it, signs in nowhere; an owner
+/// takes them back by the address of their account, which comes back as it was: their name and
+/// password, and nothing of what went with the membership.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_takes_a_former_member_back_by_the_address_of_their_account() {
+    let app = test_app(modules());
+    let mut config = app.config.clone();
+    config.registration = true;
+    let app = App::new(config, modules()).expect("an instance open to registration");
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    admin.post("/api/projects", json!({ "key": "WEB", "name": "Web shop", "isPrivate": true })).await;
+    let (_, bart_id) = admin.member("Bart Both", "bart@example.com").await;
+    admin.put(&format!("/api/projects/WEB/members/{bart_id}"), json!({ "role": "member" })).await;
+    admin.delete(&format!("/api/users/{bart_id}/membership")).await;
+
+    let mut bart = Client::new(admin.router.clone());
+    let login = json!({ "email": "bart@example.com", "password": "long enough" });
+    assert_eq!(bart.refused(Method::POST, "/api/login", Some(login.clone())).await, StatusCode::UNAUTHORIZED);
+    // Nobody else takes his address, and registering with it makes no new account.
+    let (status, _) = Client::new(admin.router.clone()).send(Method::POST, "/api/register", Some(json!({ "name": "Not Bart", "email": "bart@example.com", "password": "taken over" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // What the owner types for name and password is the account's, not theirs to change.
+    let back = admin.post("/api/users", json!({ "name": "Someone Else", "email": "Bart@Example.com", "password": "chosen by the owner", "orgRole": "member" })).await;
+    assert_eq!((back["id"].as_i64(), back["name"].as_str(), back["orgRole"].as_str()), (Some(bart_id), Some("Bart Both"), Some("member")), "{back}");
+    assert!(ids(&admin.get("/api/users").await).contains(&bart_id));
+    assert_eq!(admin.get("/api/bootstrap").await["formerUsers"], json!([]));
+
+    bart.post("/api/login", login).await;
+    assert_eq!(bart.get("/api/bootstrap").await["user"]["id"], bart_id);
+    assert_eq!(project_keys(&bart.get("/api/projects").await), Vec::<String>::new(), "his place in WEB went with the membership");
+    let (status, _) = Client::new(admin.router.clone()).send(Method::POST, "/api/login", Some(json!({ "email": "bart@example.com", "password": "chosen by the owner" }))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // An address somebody of the organization, or of nobody's past here, already uses is a conflict.
+    let (status, _) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Bart Again", "email": "bart@example.com" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let (status, _) = olga.send(Method::POST, "/api/users", Some(json!({ "name": "Bart", "email": "bart@example.com" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "Bart was never one of organization 2's people");
+
+    // Taken back, an administrator of the instance would administer it again: an owner who is not
+    // one leaves that to the instance's administrator, as with switching one on.
+    let igor_id = olga.post("/api/users", json!({ "name": "Igor Operator", "email": "igor@example.com", "password": "long enough" })).await["id"].as_i64().unwrap();
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [igor_id])?)).unwrap();
+    olga.delete(&format!("/api/users/{igor_id}/membership")).await;
+    let refused = olga.send(Method::POST, "/api/users", Some(json!({ "name": "Igor", "email": "igor@example.com" }))).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE user_id = ?1", igor_id), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -356,20 +432,152 @@ async fn an_owner_shares_a_test_runner_but_only_the_instances_administrator_an_a
     assert_eq!(status, StatusCode::CONFLICT);
 }
 
-/// A queued agent run of somebody taken out of the organization waits for nobody: no shared
-/// runner takes it, and so none is handed their model key for the organization's work.
+/// A queued agent run of somebody switched off in the organization, or taken out of it, waits for
+/// nobody: no shared runner takes it, and so none is handed their model key for the organization's
+/// work. Switched on again, theirs is offered as before.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_former_members_queued_run_is_offered_to_no_runner() {
-    let Scene { mut admin, mut bart, bart_id, .. } = scene().await;
+async fn a_former_or_switched_off_members_queued_run_is_offered_to_no_runner() {
+    let Scene { app, mut admin, mut bart, bart_id, .. } = scene().await;
     admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
     bart.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-bart-0001" })).await;
-    let run = bart.post("/api/m/agents/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
-    assert_eq!(run["state"], "queued", "{run}");
+    for _ in 0..2 {
+        let run = bart.post("/api/m/agents/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
+        assert_eq!(run["state"], "queued", "{run}");
+    }
+    let queued = "SELECT count(*) FROM agent_run WHERE state = 'queued' AND requested_by = ?1";
 
     let mut cloud = with_token(&mut admin).await;
     let claim = json!({ "runnerId": "cloud", "kinds": ["implement"] });
     cloud.post("/api/m/agents/runners/heartbeat", json!({ "runnerId": "cloud", "name": "Cloud", "kinds": ["implement"], "interactive": false, "shared": true, "version": "0.1.0" })).await;
+    let path = format!("/api/users/{bart_id}");
 
-    admin.delete(&format!("/api/users/{bart_id}/membership")).await;
+    admin.patch(&path, json!({ "active": false })).await;
+    assert_eq!(cloud.post("/api/m/agents/runs/claim", claim.clone()).await, Value::Null);
+    assert_eq!(count(&app, queued, bart_id), 2);
+
+    // Switched on, his run is taken (and, naming no repository, ends at once: it left the queue).
+    admin.patch(&path, json!({ "active": true })).await;
+    cloud.send(Method::POST, "/api/m/agents/runs/claim", Some(claim.clone())).await;
+    assert_eq!(count(&app, queued, bart_id), 1);
+
+    admin.delete(&format!("{path}/membership")).await;
     assert_eq!(cloud.post("/api/m/agents/runs/claim", claim).await, Value::Null);
+    assert_eq!(count(&app, queued, bart_id), 1);
+}
+
+/// A shared agent runner stops being shared as soon as its person no longer administers the
+/// instance, even before it announces itself again: it would be handed other people's keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_agent_runner_stops_being_shared_once_its_person_is_no_administrator() {
+    let Scene { app, mut admin, mut bart, bart_id, .. } = scene().await;
+    let admin_id = admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
+    bart.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-bart-0001" })).await;
+    bart.post("/api/m/agents/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
+    let queued = "SELECT count(*) FROM agent_run WHERE state = 'queued' AND requested_by = ?1";
+
+    let mut cloud = with_token(&mut admin).await;
+    let claim = json!({ "runnerId": "cloud", "kinds": ["implement"] });
+    let beat = json!({ "runnerId": "cloud", "name": "Cloud", "kinds": ["implement"], "interactive": false, "shared": true, "version": "0.1.0" });
+    cloud.post("/api/m/agents/runners/heartbeat", beat.clone()).await;
+    let shared = |list: &Value| list.as_array().expect("runners").iter().find(|runner| runner["id"] == "cloud").map(|runner| runner["shared"].clone());
+    assert_eq!(shared(&admin.get("/api/runners").await), Some(json!(true)));
+
+    // Another administrator, who can sign in, takes the role away.
+    let (mut igor, igor_id) = admin.member("Igor Operator", "igor@example.com").await;
+    admin.patch(&format!("/api/users/{igor_id}"), json!({ "role": "admin" })).await;
+    igor.patch(&format!("/api/users/{admin_id}"), json!({ "role": "member" })).await;
+
+    assert_eq!(cloud.post("/api/m/agents/runs/claim", claim.clone()).await, Value::Null);
+    assert_eq!(shared(&admin.get("/api/runners").await), Some(json!(false)));
+    assert_eq!(count(&app, queued, bart_id), 1);
+
+    // An administrator again, announcing it as shared once more, it takes Bart's run.
+    igor.patch(&format!("/api/users/{admin_id}"), json!({ "role": "admin" })).await;
+    cloud.post("/api/m/agents/runners/heartbeat", beat).await;
+    cloud.send(Method::POST, "/api/m/agents/runs/claim", Some(claim)).await;
+    assert_eq!(count(&app, queued, bart_id), 0);
+}
+
+/// Two people of two organizations may each have a runner called `ci`: the id is each
+/// organization's, for announcing it, for claiming with it, and in the list of each.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_of_two_organizations_each_have_a_runner_of_the_same_id() {
+    let Scene { mut admin, mut olga, .. } = scene().await;
+    let admin_id = admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    let olga_id = olga.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    let mut admins = with_token(&mut admin).await;
+    let mut olgas = with_token(&mut olga).await;
+
+    announce_runner(&mut admins, "ci").await;
+    announce_runner(&mut olgas, "ci").await;
+    let claim = json!({ "runnerId": "ci", "kinds": ["implement"] });
+    assert_eq!(olgas.post("/api/m/agents/runs/claim", claim.clone()).await, Value::Null);
+    assert_eq!(admins.post("/api/m/agents/runs/claim", claim).await, Value::Null);
+
+    for (person, id) in [(&mut admin, admin_id), (&mut olga, olga_id)] {
+        let listed = person.get("/api/runners").await;
+        let people: Vec<(String, i64)> =
+            listed.as_array().expect("runners").iter().map(|runner| (runner["id"].as_str().unwrap_or("").to_string(), runner["userId"].as_i64().unwrap_or_default())).collect();
+        assert_eq!(people, [("ci".to_string(), id)], "{listed}");
+    }
+}
+
+/// The last administrator of the instance who can sign in leaves an organization while active in
+/// another, and their session moves there; in the one they have left they stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_administrator_leaves_one_organization_while_active_in_another_but_not_the_last() {
+    let Scene { app, mut admin, mut bart, bart_id, .. } = scene().await;
+    let admin_id = admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    // Bart owns organization 1 too, so the administrator is not its last owner.
+    admin.patch(&format!("/api/users/{bart_id}"), json!({ "orgRole": "owner" })).await;
+    join_org(&app, 2, admin_id);
+    let mut admin_in_second = Client::new(admin.router.clone());
+    admin_in_second.post("/api/login", json!({ "email": "admin@example.com", "password": "correct horse" })).await;
+    act_in(&app, admin_id, 2);
+
+    admin_in_second.post("/api/org/leave", json!({})).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1", admin_id), 0);
+    assert_eq!(admin_in_second.get("/api/bootstrap").await["user"]["id"], admin_id, "the session acts in organization 1 now");
+
+    let last = |answer: (StatusCode, Value)| {
+        assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+        assert_eq!(answer.1["error"]["message"], "This is the last administrator of this instance");
+    };
+    last(admin_in_second.send(Method::POST, "/api/org/leave", Some(json!({}))).await);
+    last(bart.send(Method::PATCH, &format!("/api/users/{admin_id}"), Some(json!({ "active": false }))).await);
+    last(bart.send(Method::DELETE, &format!("/api/users/{admin_id}/membership"), None).await);
+}
+
+/// A link to set a new password is about the account: it stays while the person can sign in to
+/// another organization, goes once they can sign in nowhere, and switches no membership back on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_link_outlives_leaving_one_organization_but_not_the_last_and_switches_nothing_on() {
+    let Scene { app, mut admin, mut olga, bart_id, .. } = scene().await;
+    let reset = |app: &App, token: &str| {
+        app.db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO invitation (user_id, token_hash, email, sent_at, expires_at, kind) VALUES (?1, ?2, 'bart@example.com', '2026-12-01', '2999-01-01', 'password')",
+                    (bart_id, hub_app::auth::digest(token)),
+                )?;
+                Ok(())
+            })
+            .unwrap()
+    };
+    let links = |app: &App| count(app, "SELECT count(*) FROM invitation WHERE user_id = ?1", bart_id);
+
+    // Switched off in organization 2, active in 1: the link he uses sets his password and leaves
+    // him switched off in 2.
+    olga.patch(&format!("/api/users/{bart_id}"), json!({ "active": false })).await;
+    reset(&app, "first-link");
+    Client::new(admin.router.clone()).post("/api/invitations/accept", json!({ "token": "first-link", "password": "a new one here" })).await;
+    assert_eq!(count(&app, "SELECT active FROM org_member WHERE org_id = 2 AND user_id = ?1", bart_id), 0);
+    assert_eq!(count(&app, "SELECT active FROM org_member WHERE org_id = 1 AND user_id = ?1", bart_id), 1);
+
+    reset(&app, "second-link");
+    olga.delete(&format!("/api/users/{bart_id}/membership")).await;
+    assert_eq!(links(&app), 1, "he still signs in to organization 1");
+    admin.delete(&format!("/api/users/{bart_id}/membership")).await;
+    assert_eq!(links(&app), 0, "he signs in nowhere");
 }
