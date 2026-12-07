@@ -579,4 +579,78 @@ INSERT INTO org_secret (org_id, name, nonce, sealed, hint, updated_at)
 SELECT 1, name, nonce, sealed, hint, updated_at FROM secret
 WHERE name IN ('agents.api_key', 'jira.token', 'confluence.token');
 "#,
+    r#"
+-- foreign_keys: off
+-- Keys are unique within an organization (TEAM-61): two companies can each have project WEB and
+-- issue WEB-1. SQLite cannot change a table's constraints, so `project` and `issue` are made again
+-- and their rows copied with their ids: whatever points to them points to the same rows. Their
+-- indexes and triggers, the modules' among them, come back by themselves (`Db::migrate`). A
+-- project's organization becomes NOT NULL, in place of the trigger `project_needs_org`.
+CREATE TABLE project_next (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    lead_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    issue_seq INTEGER NOT NULL DEFAULT 0,
+    board_mode TEXT NOT NULL DEFAULT 'scrum',
+    strict_workflow INTEGER NOT NULL DEFAULT 0,
+    is_private INTEGER NOT NULL DEFAULT 0,
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    kanban_backlog INTEGER NOT NULL DEFAULT 0,
+    branch_pattern TEXT NOT NULL DEFAULT '',
+    org_id INTEGER NOT NULL REFERENCES organization (id),
+    UNIQUE (org_id, key)
+);
+INSERT INTO project_next (id, key, name, description, lead_id, issue_seq, board_mode, strict_workflow, is_private, archived, created_at,
+                          kanban_backlog, branch_pattern, org_id)
+SELECT id, key, name, description, lead_id, issue_seq, board_mode, strict_workflow, is_private, archived, created_at,
+       kanban_backlog, branch_pattern, org_id
+FROM project;
+DROP TABLE project;
+ALTER TABLE project_next RENAME TO project;
+
+-- An issue's key is its project's key and its number, so `UNIQUE (project_id, number)` keeps it
+-- unique within the organization.
+CREATE TABLE issue_next (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    type_id INTEGER NOT NULL REFERENCES issue_type (id),
+    status_id INTEGER NOT NULL REFERENCES status (id),
+    priority INTEGER NOT NULL DEFAULT 3,
+    summary TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    assignee_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    reporter_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    parent_id INTEGER REFERENCES issue (id) ON DELETE SET NULL,
+    sprint_id INTEGER REFERENCES sprint (id) ON DELETE SET NULL,
+    version_id INTEGER REFERENCES version (id) ON DELETE SET NULL,
+    points REAL,
+    due_date TEXT,
+    estimate_minutes INTEGER,
+    rank TEXT NOT NULL,
+    status_since TEXT NOT NULL,
+    resolved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    on_board INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (project_id, number)
+);
+INSERT INTO issue_next (id, project_id, number, key, type_id, status_id, priority, summary, description, assignee_id, reporter_id,
+                        parent_id, sprint_id, version_id, points, due_date, estimate_minutes, rank, status_since, resolved_at,
+                        created_at, updated_at, on_board)
+SELECT id, project_id, number, key, type_id, status_id, priority, summary, description, assignee_id, reporter_id,
+       parent_id, sprint_id, version_id, points, due_date, estimate_minutes, rank, status_since, resolved_at,
+       created_at, updated_at, on_board
+FROM issue;
+DROP TABLE issue;
+ALTER TABLE issue_next RENAME TO issue;
+-- indexes and triggers come back here
+DROP TRIGGER project_needs_org;
+-- Lookups by key compare with COLLATE NOCASE, so that they use this index.
+CREATE INDEX issue_by_key ON issue (key COLLATE NOCASE);
+"#,
 ];

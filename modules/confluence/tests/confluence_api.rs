@@ -401,11 +401,12 @@ async fn another_organization_cannot_import_into_or_sync_a_space_that_is_not_its
     let nowhere = other.send(Method::POST, "/confluence/imports/none/sync", Some(json!({}))).await;
     assert_eq!(theirs.0, StatusCode::NOT_FOUND, "{}", theirs.1);
     assert_eq!(theirs, nowhere);
-    // The other organization's DOC is not looked at. Until keys are unique per organization the
-    // database still refuses a second DOC, without telling whose the first one is.
+    // The other organization's DOC is not looked at: this one imports into a DOC of its own.
     let (status, body) = other.send(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(!body["error"]["message"].as_str().unwrap_or_default().contains("DOC"), "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(page(&other, "DOC", "Home").await["body"].as_str().unwrap_or_default().contains("Written by somebody else."));
+    assert_ne!(page(&other, "DOC", "Home").await["id"], home["id"]);
+    assert_eq!(other.post("/confluence/imports/DOC/sync", json!({})).await["gone"], json!([]), "and syncs it");
     assert_eq!(page(&admin, "DOC", "Home").await, home, "the first organization's space is untouched");
 }
 

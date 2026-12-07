@@ -89,7 +89,7 @@ pub fn repo_org(connection: &Connection, repo: Id) -> ApiResult<Id> {
 fn issue_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<Id>> {
     query_one(
         connection,
-        "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+        "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
         (key, org_id),
         |row| row.get(0),
     )

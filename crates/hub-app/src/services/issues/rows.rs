@@ -103,7 +103,7 @@ pub fn issue_id_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiRes
 
     query_one(
         connection,
-        "SELECT i.id, i.project_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+        "SELECT i.id, i.project_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
         (format!("{project}-{number}"), org_id),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )

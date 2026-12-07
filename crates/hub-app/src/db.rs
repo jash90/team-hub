@@ -115,17 +115,19 @@ impl Db {
         Ok(result)
     }
 
-    /// Applies the migrations of `namespace` that have not run yet, in order.
+    /// Applies the migrations of `namespace` that have not run yet, in order. One that starts with
+    /// [`FOREIGN_KEYS_OFF`] runs with foreign keys off (docs/modules.md, "Rebuilding a table").
     pub fn migrate(&self, namespace: &str, migrations: &[&str]) -> ApiResult<()> {
         for (index, sql) in migrations.iter().enumerate() {
             let version = index as i64 + 1;
 
-            self.write(|tx| {
-                let applied: Option<i64> = tx
-                    .query_row("SELECT 1 FROM migration WHERE namespace = ?1 AND version = ?2", (namespace, version), |row| row.get(0))
-                    .optional()?;
+            if sql.trim_start().starts_with(FOREIGN_KEYS_OFF) {
+                self.migrate_without_foreign_keys(namespace, version, sql)?;
+                continue;
+            }
 
-                if applied.is_some() {
+            self.write(|tx| {
+                if applied(tx, namespace, version)? {
                     return Ok(());
                 }
 
@@ -137,6 +139,132 @@ impl Db {
         }
 
         Ok(())
+    }
+
+    /// A migration that rebuilds tables others point to. `PRAGMA foreign_keys` does nothing inside a
+    /// transaction, so it is switched off before the transaction begins, and on again however this
+    /// ends. With foreign keys on, `DROP TABLE project` would first delete every project and so,
+    /// through `ON DELETE CASCADE`, the rows of some forty tables of the core and the modules.
+    ///
+    /// The indexes and triggers of a rebuilt table go with the old table, the modules' among them
+    /// (jira's `jira_issue_gone` and `jira_issue_deleted` on `issue`): what was there before is put
+    /// back from `sqlite_master`, in the same transaction, once the migration's SQL up to
+    /// [`RESTORE_HERE`] has run. A migration of the core cannot name the modules' triggers itself:
+    /// it does not know which modules the build has, and a module's own migration to put them back
+    /// would leave them missing until that module's migrations run, or for good in a build without it.
+    ///
+    /// Before the version is written down, `PRAGMA foreign_key_check` must find nothing: a row that
+    /// points nowhere rolls everything back, and the error names its table.
+    fn migrate_without_foreign_keys(&self, namespace: &str, version: i64, sql: &str) -> ApiResult<()> {
+        let failed = |error: rusqlite::Error| ApiError::internal(format!("migration {namespace}/{version}: {error}"));
+        let mut writer = self.writer();
+
+        // Every start comes by here: one that has nothing to do leaves the connection alone.
+        if applied(&writer, namespace, version)? {
+            return Ok(());
+        }
+
+        let off = ForeignKeysOff::new(&mut writer)?;
+        let tx = off.0.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+
+        let attached = attached_objects(&tx)?;
+        let (rebuild, afterwards) = sql.split_once(RESTORE_HERE).unwrap_or((sql, ""));
+
+        tx.execute_batch(rebuild).map_err(failed)?;
+
+        for (name, table, create) in &attached {
+            let gone: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?1)", [name], |row| row.get(0))?;
+            let rebuilt: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)", [table], |row| row.get(0))?;
+
+            if gone && rebuilt {
+                tx.execute_batch(create).map_err(failed)?;
+            }
+        }
+
+        tx.execute_batch(afterwards).map_err(failed)?;
+
+        let broken = query_all(&tx, "SELECT DISTINCT \"table\" || ' → ' || parent FROM pragma_foreign_key_check ORDER BY 1", [], |row| row.get::<_, String>(0))?;
+
+        if !broken.is_empty() {
+            return Err(ApiError::internal(format!(
+                "migration {namespace}/{version}: rows point to rows that do not exist ({}); nothing was changed",
+                broken.join(", ")
+            )));
+        }
+
+        tx.execute("INSERT INTO migration (namespace, version, applied_at) VALUES (?1, ?2, ?3)", (namespace, version, now_iso()))?;
+        tx.commit()?;
+
+        Ok(())
+    }
+}
+
+/// The first line of a migration that runs with foreign keys off: one that rebuilds a table
+/// (docs/modules.md, "Rebuilding a table").
+pub const FOREIGN_KEYS_OFF: &str = "-- foreign_keys: off";
+
+/// In a migration with [`FOREIGN_KEYS_OFF`], the line where the indexes and triggers of the tables
+/// it rebuilt come back, so that what follows can drop or change them. Without it they come back
+/// at the end.
+pub const RESTORE_HERE: &str = "-- indexes and triggers come back here";
+
+fn applied(connection: &Connection, namespace: &str, version: i64) -> ApiResult<bool> {
+    let applied: Option<i64> =
+        connection.query_row("SELECT 1 FROM migration WHERE namespace = ?1 AND version = ?2", (namespace, version), |row| row.get(0)).optional()?;
+
+    Ok(applied.is_some())
+}
+
+/// Every index and trigger written in SQL (not the ones a UNIQUE or PRIMARY KEY makes), with its
+/// table and the statement that made it, in the order they were made.
+fn attached_objects(connection: &Connection) -> ApiResult<Vec<(String, String, String)>> {
+    query_all(
+        connection,
+        "SELECT name, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+}
+
+/// The writing connection with foreign keys off and `legacy_alter_table` on, until this is dropped.
+///
+/// Why the legacy flag (tried on SQLite 3.54.1, TEAM-61): with it off, `ALTER TABLE project_next
+/// RENAME TO project` checks every trigger and view of the schema and fails with "error in trigger
+/// jira_issue_deleted: no such table: main.project", because jira's triggers name `project` in their
+/// bodies and `project` was just dropped. With it on, the rename checks and rewrites nothing else: the
+/// triggers of other tables and the `REFERENCES project` of the tables pointing to it are left as
+/// they are, and point to the new table once it has the old one's name.
+struct ForeignKeysOff<'a>(&'a mut Connection);
+
+impl<'a> ForeignKeysOff<'a> {
+    fn new(connection: &'a mut Connection) -> ApiResult<Self> {
+        connection.pragma_update(None, "foreign_keys", false)?;
+        // From here on, every way out puts both back.
+        let off = Self(connection);
+        off.0.pragma_update(None, "legacy_alter_table", true)?;
+        let on: bool = off.0.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
+
+        if on {
+            return Err(ApiError::internal("foreign keys could not be switched off: the writing connection is in a transaction"));
+        }
+
+        Ok(off)
+    }
+}
+
+impl Drop for ForeignKeysOff<'_> {
+    fn drop(&mut self) {
+        let back = self
+            .0
+            .pragma_update(None, "legacy_alter_table", false)
+            .and_then(|()| self.0.pragma_update(None, "foreign_keys", true))
+            .and_then(|()| self.0.query_row("PRAGMA foreign_keys", [], |row| row.get::<_, bool>(0)));
+
+        match back {
+            Ok(true) => {}
+            Ok(false) => tracing::error!("foreign keys stay off on the writing connection after a migration"),
+            Err(error) => tracing::error!("foreign keys may stay off on the writing connection after a migration: {error}"),
+        }
     }
 }
 

@@ -230,14 +230,20 @@ async fn an_import_into_an_existing_project_does_not_reach_a_project_of_another_
 
     setup.app.db.write(|tx| Ok(tx.execute("UPDATE jira_job SET state = 'done' WHERE project_key = 'SECRET'", [])?)).expect("organization 1's import ends");
 
-    let (status, _) = setup.admin.send(Method::POST, "/jira/import", Some(json!({ "projectKey": "WEB", "intoExisting": true, "full": true }))).await;
+    // Organization 1 has no WEB of its own: the import makes one, next to organization 2's.
+    let (status, body) = setup.admin.send(Method::POST, "/jira/import", Some(json!({ "projectKey": "WEB", "intoExisting": true, "full": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let job = setup.admin.get("/jira/jobs").await.as_array().expect("jobs").iter().find(|job| job["projectKey"] == "WEB").cloned().expect("the import");
+    let job = setup.admin.finished(&job).await;
+    assert_eq!((&job["state"], &job["report"]["projectCreated"]), (&json!("done"), &json!(true)), "{job}");
 
-    if status == StatusCode::OK {
-        let job = setup.admin.get("/jira/jobs").await.as_array().expect("jobs").iter().find(|job| job["projectKey"] == "WEB").cloned().expect("the import");
-        let job = setup.admin.finished(&job).await;
-        assert_eq!(job["state"], "failed", "{job}");
-    }
-
+    let webs: Vec<(i64, i64)> = setup
+        .app
+        .db
+        .read(|connection| hub_app::db::query_all(connection, "SELECT id, org_id FROM project WHERE key = 'WEB' ORDER BY org_id", [], |row| Ok((row.get(0)?, row.get(1)?))))
+        .expect("the projects WEB");
+    assert_eq!(webs.len(), 2, "{webs:?}");
+    assert_eq!((webs[0].1, webs[1]), (1, (project, 2)), "organization 1's WEB is a new project of its own");
     assert_eq!(base_url(&setup), theirs.base_url, "organization 1's import wrote into organization 2's project");
 }
 

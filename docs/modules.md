@@ -74,6 +74,33 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | Background work | `fn start(&App)`: spawn a plain thread; never block the Rayon pool on the network. |
 | Demo data | `fn seed_demo(&App, DemoLanguage)`. See below. |
 
+### Rebuilding a table
+
+SQLite cannot add or drop a constraint (UNIQUE, NOT NULL) on a table that exists: the table is
+made again under another name, its rows are copied with their ids, the old one is dropped and
+the new one renamed. With foreign keys on, `DROP TABLE` first deletes every row, and
+`ON DELETE CASCADE` takes the rows of every table pointing to it, in the core and in every
+module; and `PRAGMA foreign_keys` does nothing inside the transaction a migration runs in.
+
+So a migration (of the core or of a module) whose SQL starts with the line
+`-- foreign_keys: off` runs differently (`Db::migrate`):
+
+1. foreign keys are switched off on the writing connection, before its transaction begins, and
+   `legacy_alter_table` is switched on: otherwise the final `RENAME` fails on any trigger whose
+   body names the table while it is gone (jira's name `project`);
+2. in one transaction: the SQL up to the line `-- indexes and triggers come back here` (or all
+   of it); then every index and trigger that was there before and went with a table that
+   exists again, from its statement in `sqlite_master`, so the triggers other modules put on
+   the table come back too; then the rest of the SQL, which may drop or change them;
+3. `PRAGMA foreign_key_check` must find nothing: a row pointing to a row that does not exist
+   rolls the whole migration back, and the error names its table. Only then is the version
+   written down and the transaction committed;
+4. foreign keys are on again, however this ended.
+
+Write `REFERENCES <table>` with the table's own name in the new table (not `<table>_next`),
+copy the columns by name, and keep the columns in their order. The core's version 17 (`project`
+and `issue`) and the wiki's version 4 (`wiki_space`) are examples.
+
 ### Work on a schedule
 
 The core owns the schedule ([schedule.md](schedule.md)): tasks, the two daily slots, the
