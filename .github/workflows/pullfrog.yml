@@ -16,7 +16,9 @@ permissions:
 
 jobs:
   pullfrog:
-    runs-on: ubuntu-latest
+    # Our own runner (label team-hub, Incus VM ci-runners on linux-desktop): reviews keep running when
+    # GitHub-hosted runners are short. Only Pullfrog dispatches this workflow, so a fork cannot run code on it.
+    runs-on: [self-hosted, team-hub]
     permissions:
       id-token: write
       contents: read
