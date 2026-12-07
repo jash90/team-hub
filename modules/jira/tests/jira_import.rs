@@ -190,10 +190,12 @@ async fn brings_the_project_over(cloud: bool) {
     assert_eq!(state(&app, "WEB-8"), issue_state("Wishlist", "Done", "Story", Some("WEB-9"), None, Some("03-20T11:00")));
     assert_eq!(state(&app, "WEB-9"), issue_state("Account", "Open", "Epic", None, None, None));
 
-    // People: matched by e-mail (whatever its case), or created switched off and without a password.
+    // People: matched by e-mail (whatever its case), or created switched off in the organization
+    // (TEAM-62: activity is the membership's) and without a password.
     let people: Vec<(String, String, bool, bool)> = app
         .read(|connection| {
-            query_all(connection, "SELECT name, email, active, password_hash IS NULL FROM user ORDER BY id", [], |row| {
+            let sql = "SELECT u.name, u.email, u.active AND m.active, u.password_hash IS NULL FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = 1 ORDER BY u.id";
+            query_all(connection, sql, [], |row| {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
         })

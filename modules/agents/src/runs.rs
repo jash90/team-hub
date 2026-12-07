@@ -843,6 +843,9 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         "r.issue_id IS NOT NULL".to_string(),
         offered.to_string(),
         format!("r.kind IN ({})", placeholders(wanted.kinds.len())),
+        // A run of somebody who has left the organization, or is switched off there, waits for
+        // nobody: no runner works on it in their name, and no shared one with their key.
+        "r.requested_by IN (SELECT m.user_id FROM org_member m WHERE m.org_id = p.org_id AND m.active = 1)".to_string(),
     ];
     params.push(SqlValue::Text(runner.to_string()));
 

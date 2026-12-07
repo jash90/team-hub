@@ -338,3 +338,21 @@ async fn an_owner_shares_a_test_runner_but_only_the_instances_administrator_an_a
     let (status, _) = members.send(Method::POST, "/api/m/e2e/jobs/claim", Some(tests(false))).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
+
+/// A queued agent run of somebody taken out of the organization waits for nobody: no shared
+/// runner takes it, and so none is handed their model key for the organization's work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_former_members_queued_run_is_offered_to_no_runner() {
+    let Scene { mut admin, mut bart, bart_id, .. } = scene().await;
+    admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
+    bart.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-bart-0001" })).await;
+    let run = bart.post("/api/m/agents/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
+    assert_eq!(run["state"], "queued", "{run}");
+
+    let mut cloud = with_token(&mut admin).await;
+    let claim = json!({ "runnerId": "cloud", "kinds": ["implement"] });
+    cloud.post("/api/m/agents/runners/heartbeat", json!({ "runnerId": "cloud", "name": "Cloud", "kinds": ["implement"], "interactive": false, "shared": true, "version": "0.1.0" })).await;
+
+    admin.delete(&format!("/api/users/{bart_id}/membership")).await;
+    assert_eq!(cloud.post("/api/m/agents/runs/claim", claim).await, Value::Null);
+}

@@ -528,29 +528,33 @@ async fn a_job_can_be_sent_to_one_runner_and_is_offered_to_no_other() {
     assert_eq!((by_task.on_runner.as_deref(), by_task.on_runner_name.as_deref()), (Some("cloud-1"), Some("Cloud runner")));
 }
 
-/// Owning the organization does not make a runner the team's: a shared one is handed other
-/// people's keys, so only the instance's administrator runs it (TEAM-62).
+/// An owner of the organization runs its shared test runner (TEAM-62): what a test job hands it
+/// is the organization's (the project's secrets, a token of its GitHub App), which owners hold
+/// anyway. It stops being shared once its person stops owning.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_owner_who_does_not_run_the_instance_runs_no_shared_runner() {
+async fn an_owner_of_the_organization_runs_a_shared_test_runner_while_they_own_it() {
     let Hub { app, runner, .. } = hub().await;
-    app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'owner' WHERE user_id = ?1", [runner.user.id])?)).unwrap();
-
     let shared = json!({ "runnerId": "cloud-shared", "runnerName": "Team runner", "interactive": false, "shared": true });
-    assert_eq!(
-        runner.refused(Method::POST, "/jobs/claim", Some(shared)).await,
-        (StatusCode::FORBIDDEN, "Only an administrator's runner can be shared".to_string())
-    );
+    let refused = (StatusCode::FORBIDDEN, "Only a runner of an owner of the organization, with nobody at it, can be shared".to_string());
+    let set = |role: &str| app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = ?1 WHERE user_id = ?2", (role, runner.user.id))?)).unwrap();
+
+    assert_eq!(runner.refused(Method::POST, "/jobs/claim", Some(shared.clone())).await, refused);
+    set("owner");
+    assert_eq!(runner.post("/jobs/claim", shared.clone()).await, Value::Null);
+    set("member");
+    assert_eq!(runner.refused(Method::POST, "/jobs/claim", Some(shared)).await, refused);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_runner_clones_anyones_job_with_a_token_for_its_repository_alone() {
     let Hub { app, admin, dev, runner, .. } = hub().await;
 
-    // Only whoever operates the instance operates its shared runners, and a person's computer is never one.
+    // Only an owner of the organization (or the instance's administrator) runs its shared runners,
+    // and a person's computer is never one.
     let shared = json!({ "runnerId": "cloud-shared", "runnerName": "Team runner", "interactive": false, "shared": true });
     assert_eq!(
         runner.refused(Method::POST, "/jobs/claim", Some(shared.clone())).await,
-        (StatusCode::FORBIDDEN, "Only an administrator's runner can be shared".to_string())
+        (StatusCode::FORBIDDEN, "Only a runner of an owner of the organization, with nobody at it, can be shared".to_string())
     );
     let at_a_desk = json!({ "runnerId": "adas-laptop", "shared": true });
     assert_eq!(admin.refused(Method::POST, "/jobs/claim", Some(at_a_desk)).await.0, StatusCode::FORBIDDEN);
