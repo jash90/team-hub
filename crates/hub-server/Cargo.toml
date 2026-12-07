@@ -51,6 +51,10 @@ name = "github"
 required-features = ["github"]
 
 [[test]]
+name = "github_link"
+required-features = ["github"]
+
+[[test]]
 name = "project_modules"
 required-features = ["github", "wiki"]
 

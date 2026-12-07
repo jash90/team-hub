@@ -452,8 +452,6 @@ export const pl: Record<string, string> = {
   'Changes in issues I watch or reported': 'Zmiany w obserwowanych i zgłoszonych przeze mnie zadaniach',
   'Comments and status changes; a few minutes of changes to one issue come in one mail.': 'Komentarze i zmiany statusu; zmiany jednego zadania z kilku minut przychodzą w jednym mailu.',
   'Your account': 'Twoje konto',
-  'GitHub login': 'Login GitHub',
-  'Lets commits and pull requests be recognised as yours.': 'Pozwala rozpoznać Twoje commity i pull requesty.',
   'Password changed': 'Hasło zmienione',
   'New password': 'Nowe hasło',
   'Current password': 'Obecne hasło',

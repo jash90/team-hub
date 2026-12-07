@@ -8,6 +8,7 @@ pub mod app_routes;
 pub mod client;
 pub mod drift;
 pub mod ingest;
+pub mod link;
 pub mod model;
 pub mod routes;
 mod schema;
@@ -101,6 +102,11 @@ impl Module for GithubModule {
 
     fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryToken>> {
         app::repository_token(app, project_id, repo).transpose()
+    }
+
+    /// The token of the GitHub account the person linked through the app.
+    fn user_token(&self, app: &App, user_id: Id) -> Option<ApiResult<Option<hub_app::UserToken>>> {
+        Some(link::user_token(app, user_id))
     }
 
     /// Only the address the app was made on: an instance without one says nothing, and the

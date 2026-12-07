@@ -199,4 +199,23 @@ CREATE TABLE gh_unfinished_installation (
 -- manual repository webhook are no longer read, so they are not kept either.
 DELETE FROM secret WHERE name IN ('github.token', 'github.webhook_secret');
 "#,
+    r#"
+-- A person's own GitHub account (TEAM-68), linked through the instance's GitHub App: GitHub
+-- confirmed the login, so it is the person's from now on. The tokens are kept, encrypted with the
+-- instance key, among the instance's secrets as `user:{id}:github.user_token` and
+-- `user:{id}:github.refresh_token`.
+CREATE TABLE gh_user_link (
+    user_id INTEGER PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+    github_user_id INTEGER NOT NULL UNIQUE,
+    login TEXT NOT NULL COLLATE NOCASE,
+    expires_at TEXT,
+    refresh_expires_at TEXT,
+    linked_at TEXT NOT NULL
+);
+
+-- A login typed by hand was never confirmed: from now on only linking sets one, and one
+-- GitHub account belongs to one person on the instance.
+UPDATE user SET github_login = NULL;
+CREATE UNIQUE INDEX user_github_login ON user (github_login) WHERE github_login IS NOT NULL;
+"#,
 ];

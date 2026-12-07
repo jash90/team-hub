@@ -22,6 +22,7 @@ use crate::app_routes;
 use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING};
 use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
+use crate::link;
 use crate::model::{
     id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, status_fixes,
     stored_drift, GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubMerged, GithubPrActions, GithubPrDetail, GithubPrFiles, GithubProjectCode,
@@ -50,6 +51,7 @@ pub fn routes() -> Router<App> {
         .route("/app/manifest", post(app_routes::create_manifest))
         .route("/app/installations/{id}/refresh", post(app_routes::refresh_installation))
         .route("/app/installations/{id}", delete(app_routes::disconnect_installation))
+        .route("/me/link", get(link::get_link).post(link::start_link).delete(link::remove_link))
 }
 
 pub fn hooks() -> Router<App> {

@@ -58,9 +58,9 @@ export function SettingsView({ tab }: { tab?: string }) {
 }
 
 function Profile() {
-  const { user, boot, refresh } = useSession();
-  const me = boot.users.find((candidate) => candidate.id === user.id);
-  const [form, setForm] = useState({ name: user.name, email: user.email, githubLogin: me?.githubLogin ?? '' });
+  const { user, refresh } = useSession();
+  const modules = useModules();
+  const [form, setForm] = useState({ name: user.name, email: user.email });
   const [password, setPassword] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [busy, run] = useBusy();
@@ -96,9 +96,6 @@ function Profile() {
               <input className="input" type="password" required autoComplete="current-password" value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} />
             </Field>
           )}
-          <Field label={t('GitHub login')} hint={t('Lets commits and pull requests be recognised as yours.')}>
-            <input className="input" value={form.githubLogin} onChange={(event) => setForm({ ...form, githubLogin: event.target.value })} />
-          </Field>
           <div>
             <Button variant="primary" type="submit" disabled={busy}>
               {t('Save')}
@@ -106,6 +103,11 @@ function Profile() {
           </div>
         </form>
       </SettingsCard>
+      {modules.map((module) => {
+        const Card = module.profile;
+
+        return Card ? <Card key={module.id} /> : null;
+      })}
       <SettingsCard title={t('Password')}>
         <form
           className="inline-form"

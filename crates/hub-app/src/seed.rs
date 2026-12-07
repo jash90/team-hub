@@ -662,9 +662,16 @@ fn seed_people(app: &App, language: DemoLanguage, owner_id: Id, org_id: Id) -> A
             email: person.email.pick(language).to_string(),
             password: None,
             role: Some(Role::Member),
-            github_login: Some(person.github_login.pick(language).to_string()),
         };
-        people.push(app.db.write(|tx| create_user(tx, org_id, &new))?.id);
+        // Demo people stand for accounts linked on GitHub: their logins are written as they are,
+        // unless somebody on the instance has that login already.
+        let login = person.github_login.pick(language);
+        people.push(app.db.write(|tx| {
+            let id = create_user(tx, org_id, &new)?.id;
+            tx.execute("UPDATE user SET github_login = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM user WHERE github_login = ?1)", (login, id))?;
+
+            Ok(id)
+        })?);
     }
 
     Ok(people)

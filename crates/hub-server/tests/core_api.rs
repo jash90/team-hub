@@ -707,7 +707,7 @@ async fn an_address_and_a_password_are_changed_by_their_owner_alone() {
     assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "password": "reset by admin" }))).await, StatusCode::FORBIDDEN);
     assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "email": "mine@example.com" }))).await, StatusCode::FORBIDDEN);
     // What the people page sends back unchanged is no change.
-    let renamed = admin.patch(&path, json!({ "name": "Anna Nowak-Kowalska", "email": "ANNA@example.com", "githubLogin": "anna" })).await;
+    let renamed = admin.patch(&path, json!({ "name": "Anna Nowak-Kowalska", "email": "ANNA@example.com" })).await;
     assert_eq!(renamed["email"], "anna@example.com");
 
     let mut admin_login = Client::new(admin.router.clone());

@@ -145,6 +145,17 @@ export const polish: Record<string, string> = {
   'owned by {owner}': 'właściciel: {owner}',
   'private key {hint}': 'klucz prywatny {hint}',
   'Connect with GitHub': 'Połącz z GitHubem',
+  // the person's own GitHub account, on their profile
+  'GitHub account': 'Konto GitHub',
+  'Lets commits and pull requests be recognised as yours. GitHub confirms the account when you link it.':
+    'Pozwala rozpoznać Twoje commity i pull requesty. GitHub potwierdza konto, gdy je łączysz.',
+  'Your GitHub account is linked.': 'Twoje konto GitHub jest połączone.',
+  'Linked to {login} on GitHub.': 'Połączone z kontem {login} na GitHubie.',
+  Unlink: 'Rozłącz',
+  'Your GitHub account is unlinked': 'Konto GitHub zostało odłączone',
+  'Link your GitHub account': 'Połącz z GitHub',
+  'This instance has no GitHub App yet, so a GitHub account cannot be linked. An administrator sets it up in the GitHub settings.':
+    'Ta instancja nie ma jeszcze aplikacji GitHub, więc nie da się połączyć konta GitHub. Administrator konfiguruje ją w ustawieniach GitHub.',
   'The GitHub App installation {number}, started {date}{by}, is not connected yet. Until it is, nothing GitHub sends from it is shown.':
     'Instalacja aplikacji GitHub nr {number}, rozpoczęta {date}{by}, nie jest jeszcze połączona. Dopóki tego nie dokończysz, nic z tego, co z niej przysyła GitHub, nie jest pokazywane.',
   ' by {name}': ' przez {name}',

@@ -134,7 +134,7 @@ impl World {
         let _ = std::fs::remove_dir_all(&directory);
         let app = App::new(Config::for_tests(directory), vec![std::sync::Arc::new(AgentsModule)]).expect("the application starts");
         let new =
-            NewUser { name: "Bartek Admin".into(), email: "admin@example.com".into(), password: None, role: Some(Role::Admin), github_login: None };
+            NewUser { name: "Bartek Admin".into(), email: "admin@example.com".into(), password: None, role: Some(Role::Admin) };
         let (admin, token) = app
             .db
             .write(|tx| {

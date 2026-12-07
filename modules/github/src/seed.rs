@@ -306,7 +306,13 @@ fn pull_request(language: DemoLanguage, pull: &Pull, author: &str, action: &str)
 /// instance up gets a login first, so "my pull requests" has something to show.
 fn demo_logins(app: &App) -> ApiResult<Vec<String>> {
     app.db.write(|tx| {
-        tx.execute("UPDATE user SET github_login = lower(replace(substr(email, 1, instr(email, '@') - 1), '.', '-')) WHERE id = (SELECT min(id) FROM user) AND github_login IS NULL", [])?;
+        // A login is one person's: the owner gets none that a demo person already has.
+        tx.execute(
+            "UPDATE user SET github_login = lower(replace(substr(email, 1, instr(email, '@') - 1), '.', '-'))
+             WHERE id = (SELECT min(id) FROM user) AND github_login IS NULL
+               AND NOT EXISTS (SELECT 1 FROM user other WHERE other.github_login = lower(replace(substr(user.email, 1, instr(user.email, '@') - 1), '.', '-')))",
+            [],
+        )?;
 
         query_all(tx, "SELECT github_login FROM user WHERE github_login IS NOT NULL ORDER BY id LIMIT 5", [], |row| row.get(0))
     })

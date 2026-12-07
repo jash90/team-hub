@@ -43,7 +43,7 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
 /// Somebody of organization `org_id`, which exists already.
 pub fn person_in(app: &App, org_id: Id, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
-    let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
+    let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role) };
     let user = app.db.write(|tx| create_user(tx, org_id, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, org_id, "tests")).expect("a token");
 

@@ -170,7 +170,7 @@ struct World {
 }
 
 fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) {
-    let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role), github_login: None };
+    let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
     let (user, token) = app
         .db
         .write(|tx| {
@@ -580,7 +580,7 @@ async fn an_agent_knows_only_the_people_of_its_own_organization() {
         .db
         .write(|tx| {
             tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')", [])?;
-            let new = NewUser { name: "Olga Other".to_string(), email: "olga@other.example".to_string(), password: None, role: None, github_login: None };
+            let new = NewUser { name: "Olga Other".to_string(), email: "olga@other.example".to_string(), password: None, role: None };
             create_user(tx, 2, &new)?;
 
             Ok(())

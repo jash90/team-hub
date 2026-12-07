@@ -102,7 +102,6 @@ fn hub() -> Hub {
                     email: "anna@example.com".into(),
                     password: Some("a long password".into()),
                     role: Some(Role::Admin),
-                    github_login: None,
                 },
             )?;
 

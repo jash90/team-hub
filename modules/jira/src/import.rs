@@ -1371,7 +1371,7 @@ impl Importer {
     fn create_account(&mut self, tx: &Tx, person: &RemoteUser) -> ApiResult<Id> {
         let name: String = person.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
         let name = if name.is_empty() { person.account.chars().take(80).collect() } else { name };
-        let new = |email: String| NewUser { name: name.clone(), email, password: None, role: Some(Role::Member), github_login: None };
+        let new = |email: String| NewUser { name: name.clone(), email, password: None, role: Some(Role::Member) };
         let slug = slugify(&person.account, 48);
         let slug = if slug.is_empty() { hex::encode(&Sha256::digest(person.account.as_bytes())[..8]) } else { slug };
         // Jira Cloud rarely tells e-mail addresses; an address that cannot exist stands in. The
