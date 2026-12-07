@@ -146,6 +146,13 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
+    /// Where the repositories this module connects to the project are cloned from as
+    /// `<base>/owner/name.git` (e.g. `https://github.com`), so a runner is told it with its work
+    /// instead of being set up with it; other modules ask through `App::git_base`.
+    fn git_base(&self, _app: &App, _project_id: Id) -> Option<ApiResult<String>> {
+        None
+    }
+
     /// Fields this module adds to the query language.
     fn query_fields(&self) -> Vec<QueryFieldInfo> {
         Vec::new()

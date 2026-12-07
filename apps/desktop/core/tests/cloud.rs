@@ -496,11 +496,27 @@ mod shared {
     use super::support::{Bench, FakeHub, TempDir};
     use super::{carried_out, said, thread_of, until, BRANCH};
 
-    /// No key of its own in the environment: that is what makes a runner shared.
-    const NO_KEYS: [(&str, &str); 2] = [("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", "")];
+    /// No key of its own in the environment: that is what makes a runner shared. An address
+    /// for git that leads nowhere: a shared runner clones from where the hub says.
+    const NO_KEYS: [(&str, &str); 3] = [("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", ""), ("RUNNER_GIT_BASE", "http://127.0.0.1:9")];
 
     fn person_keys() -> serde_json::Value {
         json!({ "anthropicApiKey": PERSON_MODEL_KEY, "githubToken": PERSON_GITHUB_TOKEN })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hub_that_says_no_address_for_git_leaves_the_runner_at_its_own() {
+        let hub = FakeHub::start().await;
+        let host = github("shared-own-address").await;
+        let bench = open_headless("shared-own-address", &hub, &host, &[("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", "")], |_| {}).await;
+
+        hub.state().person_keys = person_keys();
+        hub.state().git_base = serde_json::Value::Null;
+
+        let (run_id, _) = carried_out(&bench, &hub, "[fake:environment]").await;
+
+        assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
+        assert!(host.authorised_requests() >= 2 && bench.data.path().join("repos/acme/web/.git").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]

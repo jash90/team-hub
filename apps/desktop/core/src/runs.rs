@@ -229,9 +229,18 @@ pub struct WorkKeys {
     /// work's repository alone, which lasts about an hour; none for a person's own key.
     #[serde(default)]
     pub github_token_expires_at: Option<String>,
+    /// Where the work's repository is cloned from, e.g. `https://github.com`; none: where the
+    /// runner was set up to clone from (`RUNNER_GIT_BASE`).
+    #[serde(default)]
+    pub git_base: Option<String>,
 }
 
 impl WorkKeys {
+    /// What git is given for the work: its address, and its token.
+    pub fn git(&self) -> crate::repos::WorkGit {
+        crate::repos::WorkGit::new(self.git_base.as_deref(), self.github_token.clone())
+    }
+
     /// Whether the GitHub token runs out within `margin` of `now`, so that a new one is asked
     /// for before git uses it. An expiry that cannot be read counts as running out.
     pub fn github_token_expiring(&self, now: chrono::DateTime<chrono::Utc>, margin: chrono::Duration) -> bool {

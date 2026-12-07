@@ -411,6 +411,7 @@ mod tests {
 
         assert!(told.shared && told.github_token.is_none() && told.model_key.is_none());
         assert_eq!(told.remarks.len(), 1);
+
     }
 
     #[test]

@@ -111,8 +111,11 @@ For such a runner:
 - An agent run is offered to it only when its requester has an `anthropic_api_key`.
   Naming it in `onRunner` without one is refused (409) with where to set the key.
 - The claim's answer carries `credentials: { anthropicApiKey?: string, githubToken?: string,
-  githubTokenExpiresAt?: string }`. The model key is the requester's (for a scheduled task:
-  of the person the task runs as). The GitHub token is, when the GitHub App of the project's
+  githubTokenExpiresAt?: string, gitBase?: string }`. `gitBase` is where the work's
+  repository is cloned from as `<gitBase>/owner/name.git`: the GitHub address the instance's
+  app was made on, absent when no app was made. The runner gives the token to that address
+  alone; without `gitBase` it uses its own `RUNNER_GIT_BASE`, as before servers said one.
+  The model key is the requester's (for a scheduled task: of the person the task runs as). The GitHub token is, when the GitHub App of the project's
   organization reaches the work's repository and that repository is connected to the
   project, an installation token for that one repository with `contents: write`, which
   runs out at `githubTokenExpiresAt` (about an hour); otherwise the requester's own

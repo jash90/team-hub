@@ -186,8 +186,8 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
     let mut answer = json!({ "job": state.e2e.jobs[index], "settings": settings });
 
-    if body["shared"] == true && !state.person_keys["githubToken"].is_null() {
-        answer["credentials"] = json!({ "githubToken": state.person_keys["githubToken"] });
+    if body["shared"] == true {
+        answer["credentials"] = json!({ "githubToken": state.person_keys["githubToken"], "gitBase": state.git_base });
     }
 
     Json(answer).into_response()
@@ -574,7 +574,7 @@ impl FakeHub {
 /// token as GitHub takes it (any user name, the token as the password).
 pub struct GitHost {
     pub root: TempDir,
-    /// What `RUNNER_GIT_BASE` is set to.
+    /// What `RUNNER_GIT_BASE` is set to, and what the fake hub says repositories are cloned from.
     pub url: String,
     pub requests: GitRequests,
 }
@@ -709,9 +709,13 @@ impl GitHost {
 
 // ---------- the headless core, wired for tests ----------
 
-/// The environment of a shared runner: an address, a token, and no keys of its own.
+/// The environment of a shared runner: an address, a token, no keys of its own, and no
+/// address for git, which comes with each piece of work.
 pub fn shared_variables(hub: &FakeHub, git_host: &GitHost, data: &Path) -> Vec<(String, String)> {
-    runner_variables(hub, git_host, data).into_iter().filter(|(name, _)| name != "GITHUB_TOKEN" && name != "ANTHROPIC_API_KEY").collect()
+    runner_variables(hub, git_host, data)
+        .into_iter()
+        .filter(|(name, _)| name != "GITHUB_TOKEN" && name != "ANTHROPIC_API_KEY" && name != "RUNNER_GIT_BASE")
+        .collect()
 }
 
 /// The environment a cloud runner would be given, as name and value pairs.
@@ -754,6 +758,8 @@ pub async fn open_headless_in(
     adjust: impl FnOnce(&mut OpenOptions),
 ) -> Bench {
     let mut variables = runner_variables(hub, git_host, data.path());
+
+    hub.state().git_base = json!(git_host.url);
 
     for (name, value) in more {
         variables.retain(|(known, _)| known != name);

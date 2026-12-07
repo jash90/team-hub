@@ -93,7 +93,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string } }`; `null` when there is none |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string } }`; `null` when there is none |
 | `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error? }` | `E2eJob`; read `cancelRequested` from it |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
@@ -121,7 +121,10 @@ runners and people's own keys"). It is accepted only from an instance administra
 token and with `interactive: false`: 403 "Only an administrator's runner can be shared"
 otherwise. The answer to a shared runner's claim carries `credentials`, the stored keys of
 the person who asked for the job: `githubToken` (their personal key `github_token`, absent
-when they have stored none), for that job's clone and fetch only. A runner that is not
+when they have stored none), for that job's clone and fetch only, and `gitBase`, where the
+repository is cloned from (`docs/runners.md`). When the GitHub App of the project's
+organization reaches the repository, `githubToken` is instead a token for that repository
+alone that runs out at `githubTokenExpiresAt`. A runner that is not
 shared gets no `credentials` field. The token is read when the claim is answered; it is
 not kept on the job and no other route returns it.
 

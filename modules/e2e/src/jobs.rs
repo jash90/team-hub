@@ -426,6 +426,9 @@ struct Credentials {
     github_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     github_token_expires_at: Option<String>,
+    /// Where the job's repository is cloned from: the runner is not set up with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_base: Option<String>,
 }
 
 /// It may ask GitHub, so it is never called inside a write.
@@ -435,11 +438,17 @@ fn credentials(app: &App, project_id: Id, job: &E2eJob) -> ApiResult<Credentials
         None
     });
 
+    let git_base = app.git_base(project_id).unwrap_or_else(|error| {
+        tracing::warn!("no git address for test job {}: {}", job.id, error.message);
+        None
+    });
+
     Ok(match repository {
-        Some(token) => Credentials { github_token: Some(token.token), github_token_expires_at: Some(token.expires_at) },
+        Some(token) => Credentials { github_token: Some(token.token), github_token_expires_at: Some(token.expires_at), git_base },
         None => Credentials {
             github_token: app.read(|connection| personal_keys::reveal(app, connection, job.requested_by, GITHUB_TOKEN_KEY))?,
             github_token_expires_at: None,
+            git_base,
         },
     })
 }

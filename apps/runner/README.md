@@ -34,7 +34,10 @@ server, to GitHub, to the model provider. What it is built to is in
 | `RUNNER_ALLOW_SHELL` | `1` gives agent threads a shell where the sandbox does not work. Off by default; read Safety first |
 | `RUNNER_DATA_DIR` | Clones, working trees, browsers, state; `/data` in the image. Mount a volume there |
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; `job` in the image |
-| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from; default `https://github.com` (a GitHub Enterprise address, or a test's stand-in) |
+| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from; default `https://github.com` (a GitHub Enterprise address, or a test's stand-in). A shared runner is told the address with each piece of work when the instance has a GitHub App, and uses this one otherwise |
+
+A shared runner needs only the first two and a volume at `/data`: the keys, and where the
+work's repository is cloned from, come from team-hub with each run and job.
 
 With `TEAM_HUB_URL` or `TEAM_HUB_TOKEN` missing the runner stays up, says once a minute what
 is missing and does nothing else. A value it cannot use (a number that is not one, a kind it
@@ -153,7 +156,7 @@ and says so.
 
 - It does not open pull requests itself: the server does, with its own GitHub token.
 - No shell for agents on platforms without user namespaces, unless you switch it on (above).
-- Jobs of different projects share the browsers' folder and the `job` user. A suite could
+- Jobs of the organization's different projects share the browsers' folder and the `job` user. A suite could
   leave something there for the next project's suite to run into: give projects that must not
   trust each other runners of their own (`RUNNER_PROJECTS`).
 - It installs a suite's dependencies fresh for every job (`npm ci`); only browsers are kept.

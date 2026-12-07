@@ -104,6 +104,12 @@ impl Module for GithubModule {
         app::repository_token(app, project_id, repo).transpose()
     }
 
+    /// Only the address the app was made on: an instance without one says nothing, and the
+    /// runner keeps to the address it was set up with.
+    fn git_base(&self, app: &App, _project_id: Id) -> Option<ApiResult<String>> {
+        app.read(|connection| hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)).transpose()
+    }
+
     fn hooks(&self) -> Option<Router<App>> {
         Some(routes::hooks())
     }
