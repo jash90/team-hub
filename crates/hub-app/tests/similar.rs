@@ -136,10 +136,10 @@ fn tracker() -> Tracker {
         }
 
         for (summary, description) in CORPUS {
-            create_issue(tx, &new("WEB", summary, description))?;
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", summary, description))?;
         }
 
-        create_issue(tx, &new("PRV", "Logowanie przez Google: klucze produkcyjne", "Sekrety OAuth dla Google."))?;
+        create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("PRV", "Logowanie przez Google: klucze produkcyjne", "Sekrety OAuth dla Google."))?;
 
         for key in DONE {
             let (id, done): (Id, Id) = tx.query_row(

@@ -188,7 +188,7 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
         return Err(ApiError::bad_request("The project needs a name"));
     }
 
-    let taken: Option<Id> = query_one(tx, "SELECT id FROM project WHERE key = ?1", [&key], |row| row.get(0))?;
+    let taken: Option<Id> = query_one(tx, "SELECT id FROM project WHERE key = ?1 AND org_id = ?2", (&key, user.org), |row| row.get(0))?;
 
     if taken.is_some() {
         return Err(ApiError::conflict(format!("The key {key} is already taken")));

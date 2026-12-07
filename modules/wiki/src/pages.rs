@@ -473,7 +473,7 @@ pub fn tasks_to_issues(
             project_key: project_key.to_string(),
             fields: IssuePatch { summary: Some(truncate(task.text, MAX_SUMMARY)), description: Some(origin.clone()), type_id, ..Default::default() },
         };
-        let issue_id = create_issue(tx, &new)?;
+        let issue_id = create_issue(tx, space.org_id, &new)?;
         let key: String = tx.query_row("SELECT key FROM issue WHERE id = ?1", [issue_id], |row| row.get(0))?;
 
         body_lines[index] = format!("{}{key} {}{}", task.prefix, task.text, task.suffix);

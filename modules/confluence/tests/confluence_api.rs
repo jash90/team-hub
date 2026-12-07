@@ -240,6 +240,7 @@ async fn a_space_is_imported_page_by_page_as_a_locked_mirror() {
 
         hub_app::services::issues::create_issue(
             tx,
+            hub_app::services::orgs::FIRST_ORG,
             &NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { summary: Some("Klucze".to_string()), ..Default::default() } },
         )
     })
@@ -400,9 +401,11 @@ async fn another_organization_cannot_import_into_or_sync_a_space_that_is_not_its
     let nowhere = other.send(Method::POST, "/confluence/imports/none/sync", Some(json!({}))).await;
     assert_eq!(theirs.0, StatusCode::NOT_FOUND, "{}", theirs.1);
     assert_eq!(theirs, nowhere);
-    // Keys are still the instance's, so the key is only said to be taken.
+    // The other organization's DOC is not looked at. Until keys are unique per organization the
+    // database still refuses a second DOC, without telling whose the first one is.
     let (status, body) = other.send(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }))).await;
-    assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::CONFLICT, Some("The space key DOC is already taken")));
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(!body["error"]["message"].as_str().unwrap_or_default().contains("DOC"), "{body}");
     assert_eq!(page(&admin, "DOC", "Home").await, home, "the first organization's space is untouched");
 }
 

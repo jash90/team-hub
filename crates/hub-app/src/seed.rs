@@ -18,7 +18,7 @@ use crate::services::issues::{add_comment, add_link, add_worklog, create_issue, 
 use crate::services::projects::{add_component, create_project, ComponentInput, NewProject};
 use crate::services::schedule::Ticker;
 use crate::services::sprints::{complete_sprint, create_sprint, start_sprint, SprintInput};
-use crate::services::orgs::home_org;
+use crate::services::orgs::{home_org, project_org};
 use crate::services::users::{create_user, get_user, NewUser};
 use crate::services::versions::{create_version, set_released, VersionInput};
 
@@ -477,7 +477,7 @@ fn seed_issues(app: &App, language: DemoLanguage, target: &Target, specs: &[Spec
             },
         };
 
-        app.write_at(Actor::user(reporter), at(spec.created, index as i64), |tx| create_issue(tx, &new))?;
+        app.write_at(Actor::user(reporter), at(spec.created, index as i64), |tx| create_issue(tx, project_org(tx, project_id)?, &new))?;
     }
 
     Ok(())
@@ -498,7 +498,7 @@ fn seed_moves(app: &App, project_key: &str, project_id: Id, specs: &[Spec], peop
                 let actor = spec.assignee.map(|person| people[person]).unwrap_or(people[0]);
 
                 app.write_at(Actor::user(actor), at(day, index as i64), |tx| {
-                    let (issue_id, _) = issue_id_by_key(tx, &key)?.ok_or_else(|| ApiError::not_found("Issue"))?;
+                    let (issue_id, _) = issue_id_by_key(tx, project_org(tx, project_id)?, &key)?.ok_or_else(|| ApiError::not_found("Issue"))?;
 
                     update_issue(tx, issue_id, &IssuePatch { status_id: Some(status_id), ..Default::default() })
                 })?;
@@ -640,10 +640,10 @@ const WEB_WORKLOGS: &[(i64, Text)] = &[
     (3 * 60 + 30, Text::new("Integration with the gateway's sandbox", "Integracja z sandboxem bramki")),
 ];
 
-fn seed_comments(app: &App, language: DemoLanguage, people: &[Id], comments: &[Comment]) -> ApiResult<()> {
+fn seed_comments(app: &App, language: DemoLanguage, org_id: Id, people: &[Id], comments: &[Comment]) -> ApiResult<()> {
     for comment in comments {
         app.write_at(Actor::user(people[comment.author]), at(comment.day, 2), |tx| {
-            let (issue_id, _) = issue_id_by_key(tx, comment.key)?.ok_or_else(|| ApiError::not_found("Issue"))?;
+            let (issue_id, _) = issue_id_by_key(tx, org_id, comment.key)?.ok_or_else(|| ApiError::not_found("Issue"))?;
 
             add_comment(tx, issue_id, comment.body.pick(language)).map(|_| ())
         })?;
@@ -712,7 +712,7 @@ fn seed_web_plan(app: &App, language: DemoLanguage, admin: &AuthUser) -> ApiResu
 /// Links, due dates and logged time around the card payment.
 fn seed_web_details(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id]) -> ApiResult<()> {
     app.write_at(admin.actor(), at(-4, 1), |tx| {
-        let id_of = |key: &str| -> ApiResult<Id> { Ok(issue_id_by_key(tx, key)?.ok_or_else(|| ApiError::not_found("Issue"))?.0) };
+        let id_of = |key: &str| -> ApiResult<Id> { Ok(issue_id_by_key(tx, admin.org, key)?.ok_or_else(|| ApiError::not_found("Issue"))?.0) };
 
         add_link(tx, admin, id_of("WEB-9")?, LinkType::Blocks, "WEB-16")?;
         add_link(tx, admin, id_of("WEB-11")?, LinkType::Relates, "WEB-6")?;
@@ -728,7 +728,7 @@ fn seed_web_details(app: &App, language: DemoLanguage, admin: &AuthUser, people:
         Ok(())
     })?;
     app.write_at(Actor::user(people[1]), at(-3, 3), |tx| {
-        let (issue_id, _) = issue_id_by_key(tx, "WEB-9")?.ok_or_else(|| ApiError::not_found("Issue"))?;
+        let (issue_id, _) = issue_id_by_key(tx, admin.org, "WEB-9")?.ok_or_else(|| ApiError::not_found("Issue"))?;
 
         for (minutes, note) in WEB_WORKLOGS {
             add_worklog(tx, issue_id, *minutes, None, note.pick(language))?;
@@ -770,7 +770,7 @@ fn seed_web(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id]) 
     })?;
     seed_moves(app, "WEB", web_id, WEB, people, -6..1)?;
 
-    seed_comments(app, language, people, WEB_COMMENTS)?;
+    seed_comments(app, language, admin.org, people, WEB_COMMENTS)?;
     seed_web_details(app, language, admin, people)
 }
 
@@ -794,7 +794,7 @@ fn seed_api(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id]) 
 
     seed_issues(app, language, &Target { project_key: "API", project_id: api_id, people, sprints: &[], versions: &[] }, API)?;
     seed_moves(app, "API", api_id, API, people, -20..1)?;
-    seed_comments(app, language, people, API_COMMENTS)
+    seed_comments(app, language, admin.org, people, API_COMMENTS)
 }
 
 /// Fills an instance that has exactly one user (whoever just set it up) with example data,

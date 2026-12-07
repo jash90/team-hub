@@ -186,12 +186,13 @@ fn find(app: &App, task: &ScheduledTask, actor: &AuthUser, wanted: &Wanted) -> A
     })
 }
 
-/// Whether the issue has a run of this kind that has not ended yet.
-fn has_unfinished(tx: &Tx, key: &str, kind: AgentRunKind) -> ApiResult<bool> {
+/// Whether the issue `key` of organization `org_id` has a run of this kind that has not ended yet.
+fn has_unfinished(tx: &Tx, org_id: Id, key: &str, kind: AgentRunKind) -> ApiResult<bool> {
     let states: Vec<String> = query_all(
         tx,
-        "SELECT r.state FROM agent_run r JOIN issue i ON i.id = r.issue_id WHERE i.key = ?1 AND r.kind = ?2",
-        (key, kind.as_str()),
+        "SELECT r.state FROM agent_run r JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = i.project_id
+         WHERE i.key = ?1 AND p.org_id = ?3 AND r.kind = ?2",
+        (key, kind.as_str(), org_id),
         |row| row.get(0),
     )?;
 
@@ -206,7 +207,7 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
         let mut started = Vec::new();
 
         for key in &found {
-            if !has_unfinished(tx, key, wanted.run.kind)? {
+            if !has_unfinished(tx, actor.org, key, wanted.run.kind)? {
                 runs::create(tx, actor, key, &wanted.run)?;
                 started.push(key.clone());
             }
@@ -290,8 +291,8 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
     let found: Option<(String, Id, Id)> = app.read(|connection| {
         query_one(
             connection,
-            "SELECT p.key, u.id, p.org_id FROM project p, user u WHERE p.key = 'WEB' AND u.role = 'admin' AND u.active = 1 ORDER BY u.id LIMIT 1",
-            [],
+            "SELECT p.key, u.id, p.org_id FROM project p, user u WHERE p.key = 'WEB' AND p.org_id = ?1 AND u.role = 'admin' AND u.active = 1 ORDER BY u.id LIMIT 1",
+            [hub_app::services::orgs::FIRST_ORG],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
     })?;

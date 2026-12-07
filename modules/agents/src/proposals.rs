@@ -376,7 +376,8 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
             }
 
             if let Some(parent) = &issue.parent_key {
-                issues::issue_id_by_key(connection, parent)?.ok_or_else(|| ApiError::bad_request(format!("{parent} does not exist")))?;
+                issues::issue_id_by_key(connection, requester.org, parent)?
+                    .ok_or_else(|| ApiError::bad_request(format!("{parent} does not exist")))?;
             }
 
             json!(issue)
@@ -534,7 +535,12 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
         }
         AgentProposalKind::CreateIssue => {
             let issue: IssuePayload = parse(payload)?;
-            let project_id: Option<Id> = query_one(connection, "SELECT id FROM project WHERE key = ?1", [&issue.project_key], |row| row.get(0))?;
+            let project_id: Option<Id> = query_one(
+                connection,
+                "SELECT id FROM project WHERE key = ?1 COLLATE NOCASE AND org_id = ?2",
+                (&issue.project_key, orgs::project_org(connection, row.project_id)?),
+                |row| row.get(0),
+            )?;
 
             preview.issue_type = match (issue.issue_type, project_id) {
                 (Some(name), _) => Some(name),
@@ -620,7 +626,8 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
                     sprint_id: sprint.map(Some),
                     ..Default::default()
                 };
-                let id = issues::create_issue(tx, &NewIssue { project_key: row.run.project_key.clone(), fields })?;
+                let id =
+                    issues::create_issue(tx, orgs::project_org(tx, row.project_id)?, &NewIssue { project_key: row.run.project_key.clone(), fields })?;
 
                 keys.push(tx.query_row("SELECT key FROM issue WHERE id = ?1", [id], |row| row.get::<_, String>(0))?);
             }
@@ -638,7 +645,7 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
                 parent_key: issue.parent_key.map(Some),
                 ..Default::default()
             };
-            let id = issues::create_issue(tx, &NewIssue { project_key: access.key, fields })?;
+            let id = issues::create_issue(tx, approver.org, &NewIssue { project_key: access.key, fields })?;
 
             json!({ "key": tx.query_row("SELECT key FROM issue WHERE id = ?1", [id], |row| row.get::<_, String>(0))? })
         }
@@ -663,7 +670,8 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
                     parent_key: parent_key.map(|key| Some(key.to_string())),
                     ..Default::default()
                 };
-                let id = issues::create_issue(tx, &NewIssue { project_key: row.run.project_key.clone(), fields })?;
+                let id =
+                    issues::create_issue(tx, orgs::project_org(tx, row.project_id)?, &NewIssue { project_key: row.run.project_key.clone(), fields })?;
 
                 Ok((id, tx.query_row("SELECT key FROM issue WHERE id = ?1", [id], |row| row.get(0))?))
             };
@@ -702,7 +710,7 @@ fn apply(tx: &Tx, approver: &AuthUser, row: &RunRow, kind: AgentProposalKind, pa
             // The run now belongs to what it made: the new epic, the chosen one, or the first issue.
             let pinned = match (&epic, &parent) {
                 (Some((id, _)), _) => Some(*id),
-                (None, Some(key)) => issues::issue_id_by_key(tx, key)?.map(|(id, _)| id),
+                (None, Some(key)) => issues::issue_id_by_key(tx, approver.org, key)?.map(|(id, _)| id),
                 (None, None) => made.first().map(|(id, _)| *id),
             };
             tx.execute("UPDATE agent_run SET issue_id = ?1 WHERE id = ?2", (pinned, row.run.id))?;

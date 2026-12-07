@@ -320,7 +320,11 @@ fn demo_logins(app: &App) -> ApiResult<Vec<String>> {
 
 pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
     let project = |key: &str| -> ApiResult<Option<Id>> {
-        app.read(|connection| query_one(connection, "SELECT id FROM project WHERE key = ?1", [key], |row| row.get(0)))
+        app.read(|connection| {
+            query_one(connection, "SELECT id FROM project WHERE key = ?1 AND org_id = ?2", (key, hub_app::services::orgs::FIRST_ORG), |row| {
+                row.get(0)
+            })
+        })
     };
     let (Some(web), Some(api)) = (project("WEB")?, project("API")?) else { return Ok(()) };
     let logins = demo_logins(app)?;

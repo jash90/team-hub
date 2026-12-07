@@ -180,6 +180,7 @@ async fn an_issue_that_did_not_come_from_jira_is_never_overwritten() {
         .write(user.actor(), |tx| {
             create_issue(
                 tx,
+                hub_app::services::orgs::FIRST_ORG,
                 &NewIssue { project_key: "WEB".into(), fields: IssuePatch { description: Some("LOCAL description".into()), ..plain("LOCAL issue") } },
             )
         })
@@ -423,6 +424,7 @@ async fn an_issue_of_jira_whose_key_is_taken_here_arrives_once_the_local_issue_i
         .write(user.actor(), |tx| {
             create_issue(
                 tx,
+                hub_app::services::orgs::FIRST_ORG,
                 &NewIssue { project_key: "WEB".into(), fields: IssuePatch { description: Some("LOCAL description".into()), ..plain("LOCAL issue") } },
             )
         })
@@ -799,7 +801,11 @@ async fn a_csv_import_never_moves_the_mark() {
     assert_eq!(cursor(&app).as_deref(), Some(local("03-20T12:00").as_str()));
 
     // Made here after the import: the file has an unrelated issue under the same key.
-    let made = app.write(admin.user.actor(), |tx| create_issue(tx, &NewIssue { project_key: "WEB".into(), fields: plain("LOCAL issue") })).unwrap();
+    let made = app
+        .write(admin.user.actor(), |tx| {
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".into(), fields: plain("LOCAL issue") })
+        })
+        .unwrap();
 
     assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-10"));
 
@@ -835,7 +841,11 @@ async fn a_project_imported_from_a_file_gets_a_whole_first_import_from_jira() {
     from_file(&admin, "first.csv", "Issue key,Summary,Issue Type,Status,Created,Updated\nWEB-1,Checkout,Story,In Progress,2024-02-20 09:00,04/Mar/24 10:00 AM\nWEB-2,Cart,Story,Done,2024-02-21 09:00,08/Mar/24 12:00 PM\nWEB-9,Account,Epic,Open,2024-03-03 09:00,03/Mar/24 09:00 AM\n").await;
     assert_eq!(cursor(&app), None, "nothing of Jira was read yet");
 
-    let made = app.write(admin.user.actor(), |tx| create_issue(tx, &NewIssue { project_key: "WEB".into(), fields: plain("LOCAL issue") })).unwrap();
+    let made = app
+        .write(admin.user.actor(), |tx| {
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".into(), fields: plain("LOCAL issue") })
+        })
+        .unwrap();
 
     assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-10"));
 
@@ -2728,7 +2738,11 @@ async fn three_waiting() -> (Setup, Vec<(String, String)>) {
     again(admin, json!({})).await;
     issue_edited_here_and_in_jira(admin, app, fake).await;
 
-    let made = app.write(admin.user.actor(), |tx| create_issue(tx, &NewIssue { project_key: "WEB".into(), fields: plain("LOCAL issue") })).unwrap();
+    let made = app
+        .write(admin.user.actor(), |tx| {
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".into(), fields: plain("LOCAL issue") })
+        })
+        .unwrap();
 
     assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-10"));
     // Dated inside the coming window, and another issue later still, so that the next one does not bring them.

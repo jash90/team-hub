@@ -362,7 +362,9 @@ fn report(language: DemoLanguage, run: &Run, position: usize) -> Value {
 }
 
 pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
-    let web: Option<Id> = app.read(|connection| query_one(connection, "SELECT id FROM project WHERE key = 'WEB'", [], |row| row.get(0)))?;
+    let web: Option<Id> = app.read(|connection| {
+        query_one(connection, "SELECT id FROM project WHERE key = 'WEB' AND org_id = ?1", [hub_app::services::orgs::FIRST_ORG], |row| row.get(0))
+    })?;
     let Some(web) = web else { return Ok(()) };
     let projects = app.read(|connection| project_keys(connection, hub_app::services::orgs::project_org(connection, web)?))?;
     let repo = REPO.pick(language);

@@ -460,7 +460,7 @@ async fn issue_keys_in_the_body_become_links_and_show_on_the_issue() {
     // The issue's page lists the pages, for those who may see them.
     let panel = |viewer: &Client, key: &str| -> Value {
         app.read(|connection| {
-            let (issue_id, _) = issues::issue_id_by_key(connection, key)?.expect("the issue exists");
+            let (issue_id, _) = issues::issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, key)?.expect("the issue exists");
             let row = issues::row_by_id(&app, connection, issue_id)?;
 
             Ok(WikiModule.issue_panel(&app, connection, &row, &viewer.user)?.expect("a panel"))
@@ -484,7 +484,7 @@ async fn issue_keys_in_the_body_become_links_and_show_on_the_issue() {
 
     // Deleting an issue takes its links along, so a later issue with the same id inherits nothing.
     app.write(admin.user.actor(), |tx| {
-        let (issue_id, _) = issues::issue_id_by_key(tx, &blik)?.expect("the issue exists");
+        let (issue_id, _) = issues::issue_id_by_key(tx, hub_app::services::orgs::FIRST_ORG, &blik)?.expect("the issue exists");
 
         issues::delete_issue(tx, issue_id).map(|_| ())
     })
@@ -832,7 +832,7 @@ async fn the_demo_has_a_knowledge_base_tied_to_its_issues() {
 
     let panel = app
         .read(|connection| {
-            let (issue_id, _) = issues::issue_id_by_key(connection, "WEB-9")?.expect("the issue exists");
+            let (issue_id, _) = issues::issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, "WEB-9")?.expect("the issue exists");
 
             WikiModule.issue_panel(&app, connection, &issues::row_by_id(&app, connection, issue_id)?, &admin.user)
         })

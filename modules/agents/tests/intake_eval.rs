@@ -159,7 +159,10 @@ impl World {
 
         for (summary, description) in CORPUS {
             let fields = IssuePatch { summary: Some(summary.to_string()), description: Some(description.to_string()), ..Default::default() };
-            app.write(admin.actor(), |tx| create_issue(tx, &NewIssue { project_key: "WEB".into(), fields }).map(|_| ())).expect("an issue");
+            app.write(admin.actor(), |tx| {
+                create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".into(), fields }).map(|_| ())
+            })
+            .expect("an issue");
         }
 
         for key in DONE {

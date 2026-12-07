@@ -292,3 +292,18 @@ async fn a_mention_of_somebody_in_the_other_company_reaches_nobody() {
     scene.first.post("/api/issues/WEB-1/comments", json!({ "body": "@anna.nowak can you look?" })).await;
     assert_eq!(anna.get("/api/notifications").await.as_array().unwrap().len(), 1, "a mention in one's own company still arrives");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_taken_in_the_other_company_is_not_said_to_be_taken() {
+    let mut scene = scene().await;
+
+    // Organization 1 is told that its own key is taken.
+    let (status, body) = scene.first.send(Method::POST, "/api/projects", Some(json!({ "key": "WEB", "name": "Again" }))).await;
+    assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::CONFLICT, Some("The key WEB is already taken")));
+
+    // Organization 2 is not told whose WEB it is. Until keys are unique per organization the
+    // database still refuses a second WEB.
+    let (status, body) = scene.second.send(Method::POST, "/api/projects", Some(json!({ "key": "WEB", "name": "Ours" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(!body["error"]["message"].as_str().unwrap_or_default().contains("WEB"), "{body}");
+}

@@ -53,8 +53,10 @@ fn map_space(row: &rusqlite::Row) -> rusqlite::Result<SpaceRecord> {
     })
 }
 
-pub fn space_by_key(connection: &Connection, key: &str) -> ApiResult<Option<SpaceRecord>> {
-    query_one(connection, &format!("{SPACE_SELECT} WHERE s.key = ?1 COLLATE NOCASE"), [key.trim()], map_space)
+/// The space `key` of organization `org_id`: the same key may name a space of another
+/// organization, which is never the one meant.
+pub fn space_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<SpaceRecord>> {
+    query_one(connection, &format!("{SPACE_SELECT} WHERE s.key = ?1 COLLATE NOCASE AND s.org_id = ?2"), (key.trim(), org_id), map_space)
 }
 
 pub fn space_by_id(connection: &Connection, id: Id) -> ApiResult<Option<SpaceRecord>> {
@@ -123,7 +125,7 @@ pub fn access_to(connection: &Connection, user: &AuthUser, space: SpaceRecord) -
 }
 
 pub fn space_access(connection: &Connection, user: &AuthUser, key: &str) -> ApiResult<SpaceAccess> {
-    let space = space_by_key(connection, key)?.ok_or_else(|| ApiError::not_found("Space"))?;
+    let space = space_by_key(connection, user.org, key)?.ok_or_else(|| ApiError::not_found("Space"))?;
 
     access_to(connection, user, space)
 }
@@ -220,14 +222,14 @@ pub fn create_space(tx: &Tx, new: &NewSpace) -> ApiResult<SpaceRecord> {
     let name = clean_name(new.name)?;
     let description = clean_description(new.description)?;
 
-    if space_by_key(tx, &key)?.is_some() {
-        return Err(ApiError::conflict(format!("The space key {key} is already taken")));
-    }
-
     let org_id = match new.project_id {
         Some(project_id) => orgs::project_org(tx, project_id)?,
         None => new.org_id,
     };
+
+    if space_by_key(tx, org_id, &key)?.is_some() {
+        return Err(ApiError::conflict(format!("The space key {key} is already taken")));
+    }
 
     tx.execute(
         "INSERT INTO wiki_space (key, name, description, project_id, source, source_ref, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

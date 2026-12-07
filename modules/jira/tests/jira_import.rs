@@ -341,7 +341,7 @@ async fn brings_the_project_over(cloud: bool) {
     // New work continues after Jira's numbers.
     let new =
         NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { summary: Some("First issue made here".to_string()), ..Default::default() } };
-    let id = app.write(admin.user.actor(), |tx| create_issue(tx, &new)).unwrap();
+    let id = app.write(admin.user.actor(), |tx| create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new)).unwrap();
 
     assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {id}")).as_deref(), Some("WEB-10"));
 }
@@ -560,7 +560,7 @@ async fn an_existing_project_is_only_written_into_when_asked() {
         fields: IssuePatch { summary: Some("Our own epic".to_string()), type_id: Some(epic), ..Default::default() },
     };
 
-    app.write(admin.user.actor(), |tx| create_issue(tx, &own)).unwrap();
+    app.write(admin.user.actor(), |tx| create_issue(tx, hub_app::services::orgs::FIRST_ORG, &own)).unwrap();
 
     let refused = admin.finished(&admin.post("/jira/import", json!({ "projectKey": "WEB" })).await).await;
 

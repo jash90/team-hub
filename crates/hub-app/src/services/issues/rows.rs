@@ -96,16 +96,23 @@ pub fn row_by_id(app: &App, connection: &Connection, id: Id) -> ApiResult<IssueR
     load_rows(app, connection, "WHERE i.id = ?", vec![Value::Integer(id)])?.pop().ok_or_else(|| ApiError::not_found("Issue"))
 }
 
-pub fn issue_id_by_key(connection: &Connection, key: &str) -> ApiResult<Option<(Id, Id)>> {
+/// The id and project of the issue `key` in organization `org_id`: the same key may belong to
+/// an issue of another organization, which is never the one meant.
+pub fn issue_id_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<(Id, Id)>> {
     let Some((project, number)) = parse_issue_key(key) else { return Ok(None) };
 
-    query_one(connection, "SELECT id, project_id FROM issue WHERE key = ?1", [format!("{project}-{number}")], |row| Ok((row.get(0)?, row.get(1)?)))
+    query_one(
+        connection,
+        "SELECT i.id, i.project_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+        (format!("{project}-{number}"), org_id),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
 }
 
 /// The issue's id and the caller's access to its project. A key the caller may not see is
 /// reported as missing.
 pub fn issue_access(connection: &Connection, user: &AuthUser, key: &str) -> ApiResult<(Id, ProjectAccess)> {
-    let (id, project_id) = issue_id_by_key(connection, key)?.ok_or_else(|| ApiError::not_found("Issue"))?;
+    let (id, project_id) = issue_id_by_key(connection, user.org, key)?.ok_or_else(|| ApiError::not_found("Issue"))?;
     let access = access::project_access_by_id(connection, user, project_id).map_err(|_| ApiError::not_found("Issue"))?;
 
     Ok((id, access))

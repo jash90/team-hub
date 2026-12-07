@@ -352,7 +352,7 @@ fn create_issue(app: &App, user: &AuthUser, input: CreateInput) -> ApiResult<Val
             points: input.points.map(Some),
             ..Default::default()
         };
-        let id = issues::create_issue(tx, &NewIssue { project_key: access.key.clone(), fields })?;
+        let id = issues::create_issue(tx, user.org, &NewIssue { project_key: access.key.clone(), fields })?;
 
         changed_row(app, tx, id)
     })

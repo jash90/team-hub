@@ -105,12 +105,9 @@ pub(super) fn resolve_parent(
         return Ok(None);
     };
     let missing = || ApiError::bad_request(format!("{parent_key} does not exist"));
-    let (parent_id, parent_project) = issue_id_by_key(connection, parent_key)?.ok_or_else(missing)?;
-
     // An issue of another organization is as absent as one of none.
-    if parent_project != project_id && orgs::project_org(connection, parent_project)? != orgs::project_org(connection, project_id)? {
-        return Err(missing());
-    }
+    let org_id = orgs::project_org(connection, project_id)?;
+    let (parent_id, parent_project) = issue_id_by_key(connection, org_id, parent_key)?.ok_or_else(missing)?;
 
     if parent_project != project_id {
         return Err(ApiError::bad_request("The parent must be in the same project"));
