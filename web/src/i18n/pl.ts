@@ -7,6 +7,7 @@ export const pl: Record<string, string> = {
   Board: 'Tablica',
   Backlog: 'Backlog',
   Issues: 'Zadania',
+  Epics: 'Epiki',
   Releases: 'Wydania',
   'Project settings': 'Ustawienia projektu',
   'Toggle navigation': 'Zwiń lub rozwiń nawigację',
@@ -397,6 +398,18 @@ export const pl: Record<string, string> = {
   Added: 'Dodano',
   Viewer: 'Obserwator',
 
+  // epics
+  'Each epic with the issues in it and how many of them are done.': 'Każdy epik z jego zadaniami i tym, ile z nich jest gotowych.',
+  'Show done': 'Pokaż gotowe',
+  'Create an epic': 'Utwórz epik',
+  'No epics yet': 'Nie ma jeszcze epików',
+  'Every epic is done': 'Wszystkie epiki są gotowe',
+  'An epic is a larger piece of work that groups issues. Here you see what is in each one and how far along it is.':
+    'Epik to większa część pracy, która grupuje zadania. Tutaj widać, co jest w każdym z nich i jak daleko jest jego realizacja.',
+  'Tick "Show done" to see them.': 'Zaznacz „Pokaż gotowe”, aby je zobaczyć.',
+  'Issues in {key}': 'Zadania w {key}',
+  '{done} of {total} issues done': 'Gotowe zadania: {done} z {total}',
+
   // releases
   'Versions gather the issues that ship together.': 'Wersja zbiera zadania, które wychodzą razem.',
   'Show released': 'Pokaż wydane',
@@ -682,6 +695,7 @@ export const pl: Record<string, string> = {
 /** Polish plural forms (one, few, many), keyed by the English singular. */
 export const plPlurals: Record<string, [string, string, string]> = {
   issue: ['zadanie', 'zadania', 'zadań'],
+  epic: ['epik', 'epiki', 'epików'],
   'open issue': ['otwarte zadanie', 'otwarte zadania', 'otwartych zadań'],
   page: ['strona', 'strony', 'stron'],
   commit: ['commit', 'commity', 'commitów'],

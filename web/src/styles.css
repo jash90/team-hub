@@ -2640,6 +2640,37 @@ td > .picker-field {
   border-top: 1px solid var(--line);
 }
 
+/* One line per epic: the summary gives way (ellipsis), the status and the progress do not. */
+.epic-row > .release-head {
+  flex-wrap: nowrap;
+}
+
+.epic-row > .release-head > :not(.epic-row-summary) {
+  flex-shrink: 0;
+}
+
+.epic-row-summary {
+  min-width: 0;
+  text-align: left;
+}
+
+@media (max-width: 640px) {
+  .epic-row > .release-head {
+    flex-wrap: wrap;
+  }
+}
+
+.epic-row-summary strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.epic-count {
+  margin: 4px 2px;
+}
+
 .settings-card {
   padding-bottom: 14px;
 }
