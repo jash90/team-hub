@@ -485,6 +485,8 @@ export const pl: Record<string, string> = {
   'To invite people, first set up sending e-mail.': 'Aby zapraszać, skonfiguruj najpierw wysyłanie e-maili.',
   'To invite people, the administrator of this instance first sets up sending e-mail.': 'Aby zapraszać, administrator tej instancji musi najpierw skonfigurować wysyłanie e-maili.',
   'instance administrator': 'administrator instancji',
+  'Remove instance administrator': 'Odbierz rolę administratora instancji',
+  'Make instance administrator': 'Nadaj rolę administratora instancji',
   'Set up e-mail': 'Skonfiguruj e-mail',
   'no e-mail address': 'brak adresu e-mail',
   Invite: 'Zaproś',

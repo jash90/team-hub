@@ -295,6 +295,44 @@ async fn an_owner_who_does_not_run_the_instance_does_not_switch_its_administrato
     assert_eq!((back["active"].as_bool(), back["role"].as_str()), (Some(true), Some("admin")));
 }
 
+/// An owner may make the instance's administrator a member of the organization; the administrator
+/// still gives and takes the instance's role there, and switches the accounts that have it, but
+/// changes nothing else of anybody's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_instances_administrator_whom_an_owner_made_a_member_still_hands_out_the_instances_role() {
+    let app = test_app(modules());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let admin_id = admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    let (mut anna, anna_id) = admin.member("Anna Owner", "anna@example.com").await;
+    admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
+    let (_, igor_id) = admin.member("Igor Operator", "igor@example.com").await;
+    let (_, marta_id) = admin.member("Marta Member", "marta@example.com").await;
+    let igor_path = format!("/api/users/{igor_id}");
+    let marta_path = format!("/api/users/{marta_id}");
+
+    let demoted = anna.patch(&format!("/api/users/{admin_id}"), json!({ "orgRole": "member" })).await;
+    assert_eq!((demoted["orgRole"].as_str(), demoted["role"].as_str()), (Some("member"), Some("admin")));
+
+    let made = admin.patch(&igor_path, json!({ "role": "admin" })).await;
+    assert_eq!((made["role"].as_str(), made["orgRole"].as_str()), (Some("admin"), Some("member")));
+    assert_eq!(admin.patch(&igor_path, json!({ "active": false })).await["active"], false);
+    assert_eq!(admin.patch(&igor_path, json!({ "active": true })).await["active"], true);
+    assert_eq!(admin.patch(&igor_path, json!({ "role": "member" })).await["role"], "member");
+
+    // The organization stays its owners'.
+    for (path, patch) in [
+        (&igor_path, json!({ "orgRole": "owner" })),
+        (&igor_path, json!({ "name": "Renamed" })),
+        (&marta_path, json!({ "active": false })),
+        (&marta_path, json!({ "role": "admin", "orgRole": "owner" })),
+        (&marta_path, json!({ "role": "admin", "active": false })),
+    ] {
+        assert_eq!(admin.refused(Method::PATCH, path, Some(patch.clone())).await, StatusCode::FORBIDDEN, "{patch}");
+    }
+    assert_eq!(admin.refused(Method::PATCH, &format!("/api/users/{admin_id}"), Some(json!({ "orgRole": "owner" }))).await, StatusCode::FORBIDDEN);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deactivated_person_is_still_listed_and_comes_back_when_reactivated() {
     let app = test_app(modules());

@@ -117,6 +117,11 @@ export function People() {
                       {user.active ? t('Deactivate') : t('Reactivate')}
                     </Button>
                   )}
+                  {operator && user.id !== me.id && (
+                    <Button size="sm" onClick={() => void change(user, { role: user.role === 'admin' ? 'member' : 'admin' })}>
+                      {user.role === 'admin' ? t('Remove instance administrator') : t('Make instance administrator')}
+                    </Button>
+                  )}
                 </td>
               </tr>
             );
