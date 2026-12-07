@@ -12,11 +12,25 @@ describe('Epics', { session: 'admin' }, () => {
     await expect(epic.getByRole('button', 'Proces zakupowy')).toBeVisible();
     await expect(epic.getByText(/^\d+\/\d+$/)).toBeVisible();
 
-    await epic.getByRole('button', 'Issues in WEB-1').tap();
+    await epic.getByRole('button', 'Proces zakupowy').tap();
     await expect(epic.getByText('Płatność kartą przez bramkę')).toBeVisible();
 
     await epic.getByRole('link', 'WEB-1').tap();
     await expect(screen.getByRole('dialog', 'WEB-1')).toBeVisible();
     await expect(browser).toHaveURL(/\/p\/WEB\/epics\?issue=WEB-1$/);
+  });
+
+  test('WEB-2 choosing an epic in the backlog shows only its issues, and one click shows all again', async ({ app, screen }) => {
+    await app.open('/p/WEB/backlog');
+
+    const panel = screen.getByRole('complementary', 'Epics');
+    await panel.getByRole('button', /^Konto klienta WEB-2/).tap();
+
+    await expect(screen.getByRole('status').filter({ hasText: 'Showing issues in Konto klienta' })).toBeVisible();
+    await expect(screen.getByText('Historia zamówień w profilu')).toBeVisible();
+    await expect(screen.getByText('Płatność kartą przez bramkę')).toBeHidden();
+
+    await screen.getByRole('button', 'Show all issues').tap();
+    await expect(screen.getByText('Płatność kartą przez bramkę')).toBeVisible();
   });
 });

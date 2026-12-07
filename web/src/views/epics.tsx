@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
-import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
+import { EpicFacts, useEpicIssues } from '../components/epic-facts.tsx';
 import { Icon } from '../components/icon.tsx';
 import { DueDate, IssueKey, IssueLine, StatusPill, TypeIcon, canEdit } from '../components/issue-bits.tsx';
 import { Avatar, Button, Empty, ErrorNote, ProgressBar, Spinner } from '../components/ui.tsx';
@@ -71,16 +71,16 @@ export function EpicsView() {
         return (
           <section key={epic.id} className="panel epic-row" aria-label={`${epic.key} ${epic.summary}`}>
             <header className="release-head">
-              <button type="button" className="fold" aria-expanded={open} aria-label={t('Issues in {key}', { key: epic.key })} onClick={() => toggle(epic.key)}>
+              {/* The arrow and the summary (which takes the free width) both open the row; the summary is the one control for keyboards. */}
+              <button type="button" className="fold epic-row-arrow" tabIndex={-1} aria-hidden="true" onClick={() => toggle(epic.key)}>
                 <Icon name={open ? 'chevronDown' : 'chevronRight'} />
               </button>
               <TypeIcon type={type} />
               <IssueKey issue={epic} done={status?.category === 'done'} />
-              <button type="button" className="fold epic-row-summary" title={epic.summary} onClick={() => toggle(epic.key)}>
+              <button type="button" className="fold epic-row-summary" aria-expanded={open} title={epic.summary} onClick={() => toggle(epic.key)}>
                 <strong>{epic.summary}</strong>
               </button>
               {status && <StatusPill status={status} />}
-              <span className="filter-spacer" />
               <DueDate date={epic.dueDate} done={status?.category === 'done'} short />
               <Avatar user={userById(epic.assigneeId)} size={22} />
               <span className="release-progress" title={t('{done} of {total} issues done', { done, total })}>
@@ -104,11 +104,7 @@ export function EpicsView() {
 
 function EpicIssues({ epic }: { epic: IssueRow }) {
   const project = useProject();
-  const issues = useRemote(
-    () => api.get<{ issues: IssueRow[] }>(`/api/search?limit=200&q=${encodeURIComponent(`parent = ${epic.key} ORDER BY status, rank`)}`).then((result) => result.issues),
-    [epic.key],
-    (event) => event.projectId === project.id && changesIssues(event),
-  );
+  const issues = useEpicIssues(project, epic.key);
 
   if (issues.error) {
     return <ErrorNote message={issues.error} />;
@@ -119,8 +115,11 @@ function EpicIssues({ epic }: { epic: IssueRow }) {
   }
 
   return (
-    <div className="release-issues">
-      {issues.data.length === 0 ? <p className="muted panel-empty">{t('No issues in this epic yet.')}</p> : issues.data.map((issue) => <IssueLine key={issue.id} issue={issue} project={project} compact />)}
-    </div>
+    <>
+      <EpicFacts project={project} epicKey={epic.key} data={issues.data} layout="strip" />
+      <div className="release-issues">
+        {issues.data.issues.length === 0 ? <p className="muted panel-empty">{t('No issues in this epic yet.')}</p> : issues.data.issues.map((issue) => <IssueLine key={issue.id} issue={issue} project={project} compact />)}
+      </div>
+    </>
   );
 }

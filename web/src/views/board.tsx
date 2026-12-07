@@ -345,7 +345,7 @@ export function BoardView() {
 }
 
 /** The epic an issue belongs to: its parent, or for a subtask its parent's parent. */
-function epicOf(issue: IssueRow, all: IssueRow[]): [string | null, string] {
+export function epicOf(issue: IssueRow, all: IssueRow[]): [string | null, string] {
   const parent = issue.parentKey ? all.find((candidate) => candidate.key === issue.parentKey) : undefined;
 
   if (parent) {

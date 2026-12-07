@@ -2640,24 +2640,27 @@ td > .picker-field {
   border-top: 1px solid var(--line);
 }
 
-/* One line per epic: the summary gives way (ellipsis), the status and the progress do not. */
+/* One line per epic: the summary takes the free width (so most of the row opens it) and gives
+   way with an ellipsis; the status and the progress do not shrink. */
 .epic-row > .release-head {
   flex-wrap: nowrap;
+  padding: 6px 14px;
 }
 
 .epic-row > .release-head > :not(.epic-row-summary) {
   flex-shrink: 0;
 }
 
-.epic-row-summary {
-  min-width: 0;
-  text-align: left;
+.epic-row-arrow {
+  align-self: stretch;
+  padding: 0 4px;
 }
 
-@media (max-width: 640px) {
-  .epic-row > .release-head {
-    flex-wrap: wrap;
-  }
+.epic-row-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  text-align: left;
 }
 
 .epic-row-summary strong {
@@ -2667,8 +2670,285 @@ td > .picker-field {
   white-space: nowrap;
 }
 
+.epic-row > .release-head:hover {
+  background: var(--sunk);
+}
+
+/* The rows and cards turn grey on hover; the bar's track stays visible against that. */
+.epic-row .progress,
+.epics-panel .progress {
+  background: var(--line);
+}
+
+@media (max-width: 640px) {
+  .epic-row > .release-head {
+    flex-wrap: wrap;
+  }
+}
+
 .epic-count {
   margin: 4px 2px;
+}
+
+/* What is in an epic, in numbers: one line on the Epics page, label and value in the panel. */
+.epic-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 18px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--sunk);
+  font-size: 13px;
+}
+
+.epic-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.epic-facts dt {
+  color: var(--muted);
+}
+
+.epic-facts dd {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.epic-facts-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.epic-facts-links {
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+/* ---------- the backlog's Epics panel ---------- */
+
+.backlog-layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.backlog-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.epics-panel {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.epics-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 4px 4px;
+}
+
+/* Every choice is a whole card: one big target, never a small name inside it. */
+.epics-panel-choice {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.epics-panel-epic {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.epics-panel-choice:hover,
+.epics-panel-epic:hover {
+  border-color: var(--line-strong);
+  background: var(--sunk);
+}
+
+.epics-panel-choice.is-on,
+.epics-panel-epic.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.epics-panel-epic-head {
+  display: flex;
+  align-items: stretch;
+}
+
+.epics-panel-pick {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 4px 9px 10px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.epics-panel-pick strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.epics-panel-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.epics-panel-bar {
+  display: flex;
+  flex: 1;
+}
+
+.epics-panel-bar .progress {
+  flex: 1;
+  width: auto;
+}
+
+.epics-panel-key {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.epics-panel-more {
+  flex: none;
+  width: 36px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.epics-panel-more:hover {
+  background: var(--line);
+  color: var(--ink);
+}
+
+.epics-panel-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+/* While an issue is dragged every epic shows it can take it; the one under the pointer says so. */
+.epics-panel-dragging .epics-panel-epic,
+.epics-panel-dragging .epics-panel-zone .epics-panel-choice {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+.epics-panel-drop.epics-panel-epic,
+.epics-panel-drop .epics-panel-choice {
+  border-style: solid;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.epics-panel-drop-label {
+  margin: 0;
+  padding: 0 10px 8px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.epics-panel-zone .epics-panel-drop-label {
+  padding-top: 4px;
+}
+
+.epics-panel-empty,
+.epics-panel-hint {
+  margin: 2px 4px;
+  font-size: 12px;
+}
+
+/* Over the backlog while an epic is chosen: the effect is said where it shows, with the way out. */
+.epic-filter-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
+.toast-action {
+  margin-left: 6px;
+  padding: 2px 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (max-width: 960px) {
+  .backlog-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Beside each other, wrapping, so the panel does not push the backlog a screen down. */
+  .epics-panel {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    max-height: none;
+  }
+
+  .epics-panel > * {
+    flex: 1 1 200px;
+  }
+
+  .epics-panel > .epics-panel-head,
+  .epics-panel > .epics-panel-hint {
+    flex-basis: 100%;
+  }
 }
 
 .settings-card {
