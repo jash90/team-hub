@@ -18,7 +18,7 @@ the model provider.
 | Variable | Meaning |
 |---|---|
 | `TEAM_HUB_URL` | The server, e.g. `http://team-hub.railway.internal:8080` or the public address |
-| `TEAM_HUB_TOKEN` | An API token the runner signs in with (Settings → API tokens). For a shared runner: an administrator's, made for the runner alone |
+| `TEAM_HUB_TOKEN` | An API token the runner signs in with (Settings → API tokens). For a shared runner: an administrator's, made for the runner alone. The runner works for the token's organization only: one runner per organization (`apps/runner/README.md`) |
 | `RUNNER_SHARED` | `1` (the default when no key below is set): the runner is the team's and works with each person's own keys (`docs/runners.md` → Shared runners). `0`: it is its owner's and uses the two keys below |
 | `GITHUB_TOKEN` | Only for a runner that is not shared: clones, fetches and pushes over HTTPS. Never given to an agent or to a test job |
 | `ANTHROPIC_API_KEY` | Only for a runner that is not shared: the model key for agent runs; without it such a runner takes test jobs only |

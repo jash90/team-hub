@@ -79,6 +79,11 @@ fn by_id(connection: &Connection, id: &str) -> ApiResult<Option<Known>> {
     query_one(connection, &format!("SELECT {COLUMNS} FROM e2e_runner WHERE id = ?1"), [id], map_known)
 }
 
+/// A runner working for this organization; another's answers like one never seen.
+fn in_org(connection: &Connection, org_id: Id, id: &str) -> ApiResult<Option<Known>> {
+    query_one(connection, &format!("SELECT {COLUMNS} FROM e2e_runner WHERE id = ?1 AND org_id = ?2"), (id, org_id), map_known)
+}
+
 fn works_for(projects: Option<&[String]>, key: &str) -> bool {
     projects.is_none_or(|projects| projects.iter().any(|project| project.eq_ignore_ascii_case(key)))
 }
@@ -97,7 +102,7 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
 
     tx.execute(
         "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10",
+         ON CONFLICT (id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10, org_id = ?11",
         rusqlite::params![
             presence.id,
             user.id,
@@ -134,7 +139,7 @@ pub fn runner_finds_suites(connection: &Connection, runner_id: &str) -> ApiResul
 }
 
 pub fn pinnable(connection: &Connection, user: &AuthUser, project: &ProjectAccess, runner_id: &str) -> ApiResult<String> {
-    let runner = by_id(connection, runner_id)?.ok_or_else(|| ApiError::bad_request("That runner has not connected to this server"))?;
+    let runner = in_org(connection, user.org, runner_id)?.ok_or_else(|| ApiError::bad_request("That runner has not connected to this server"))?;
 
     if runner.interactive && runner.user_id != user.id {
         return Err(ApiError::forbidden("That runner is somebody's computer; only its owner sends work to it by name"));
@@ -147,11 +152,18 @@ pub fn pinnable(connection: &Connection, user: &AuthUser, project: &ProjectAcces
     Ok(runner.name)
 }
 
-/// Whether a connected runner could list this project's tests now: one that can list, works
-/// for the project, and takes work from anyone, or is the runner the job would be sent to.
-pub fn can_list(connection: &Connection, project_key: &str, on_runner: Option<&str>, now: DateTime<Utc>) -> ApiResult<bool> {
+/// Whether a connected runner of the project's organization could list its tests now: one
+/// that can list, works for the project, and takes work from anyone, or is the runner the job
+/// would be sent to.
+pub fn can_list(connection: &Connection, project: &ProjectAccess, on_runner: Option<&str>, now: DateTime<Utc>) -> ApiResult<bool> {
     let online_since = iso(now - Duration::minutes(ONLINE_MINUTES));
-    let runners = query_all(connection, &format!("SELECT {COLUMNS} FROM e2e_runner WHERE last_seen_at >= ?1"), [&online_since], map_known)?;
+    let runners = query_all(
+        connection,
+        &format!("SELECT {COLUMNS} FROM e2e_runner WHERE last_seen_at >= ?1 AND org_id = (SELECT org_id FROM project WHERE id = ?2)"),
+        (&online_since, project.id),
+        map_known,
+    )?;
+    let project_key = project.key.as_str();
 
     Ok(runners.iter().any(|runner| {
         let reachable = match on_runner {
@@ -167,9 +179,9 @@ fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// The runners as the list every module contributes to shows them: the viewer's own, and
-/// other people's while they are connected, each with the jobs it holds in projects the
-/// viewer may see.
+/// The runners of the viewer's organization as the list every module contributes to shows
+/// them: the viewer's own, and other people's while they are connected, each with the jobs it
+/// holds in projects the viewer may see.
 pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> ApiResult<Vec<Runner>> {
     let online_since = iso(now - Duration::minutes(ONLINE_MINUTES));
     let (visible, params) = visible_projects(viewer, "j.project_id");
@@ -188,8 +200,8 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
     )?;
     let runners = query_all(
         connection,
-        &format!("SELECT {COLUMNS} FROM e2e_runner WHERE user_id = ?1 OR last_seen_at >= ?2 ORDER BY name, id"),
-        (viewer.id, &online_since),
+        &format!("SELECT {COLUMNS} FROM e2e_runner WHERE org_id = ?3 AND (user_id = ?1 OR last_seen_at >= ?2) ORDER BY name, id"),
+        (viewer.id, &online_since, viewer.org),
         map_known,
     )?;
 

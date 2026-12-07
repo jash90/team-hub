@@ -5,6 +5,7 @@
 //! An import runs in three steps: `upsert_space`, then `upsert_imported_page` for every page
 //! with parents before their children, then `refresh_links` once for the pages written.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use hub_app::db::query_all;
@@ -177,13 +178,20 @@ pub fn upsert_imported_page(tx: &Tx, space: &SpaceRecord, page: &ImportedPage) -
 /// Re-reads the issue mentions and `[[Title]]` links of the given pages. Called once after
 /// all pages of an import are stored, so links between them resolve whatever their order.
 pub fn refresh_links(tx: &Tx, page_ids: &[Id]) -> ApiResult<()> {
-    let mut resolver = Resolver::new(tx)?;
+    let mut resolvers: HashMap<Id, Resolver> = HashMap::new();
 
     for page_id in page_ids {
-        let (space_id, body): (Id, String) =
-            tx.query_row("SELECT space_id, body FROM wiki_page WHERE id = ?1", [page_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let (space_id, org_id, body): (Id, Id, String) = tx.query_row(
+            "SELECT p.space_id, s.org_id, p.body FROM wiki_page p JOIN wiki_space s ON s.id = p.space_id WHERE p.id = ?1",
+            [page_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let resolver = match resolvers.entry(org_id) {
+            Entry::Occupied(found) => found.into_mut(),
+            Entry::Vacant(slot) => slot.insert(Resolver::new(tx, org_id)?),
+        };
 
-        links::sync_page(tx, &mut resolver, *page_id, space_id, &body)?;
+        links::sync_page(tx, resolver, *page_id, space_id, &body)?;
     }
 
     Ok(())

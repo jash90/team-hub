@@ -364,7 +364,7 @@ fn report(language: DemoLanguage, run: &Run, position: usize) -> Value {
 pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
     let web: Option<Id> = app.read(|connection| query_one(connection, "SELECT id FROM project WHERE key = 'WEB'", [], |row| row.get(0)))?;
     let Some(web) = web else { return Ok(()) };
-    let projects = app.read(project_keys)?;
+    let projects = app.read(|connection| project_keys(connection, hub_app::services::orgs::project_org(connection, web)?))?;
     let repo = REPO.pick(language);
 
     for (position, run) in RUNS.iter().enumerate() {

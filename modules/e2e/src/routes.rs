@@ -115,7 +115,7 @@ async fn post_run(
         // Whether the caller may post is settled before the report is read.
         let projects = app.read(|connection| {
             project_access(connection, &user, &key)?.require_edit()?;
-            project_keys(connection)
+            project_keys(connection, user.org)
         })?;
         let mut run = report::parse(&body, content_type.as_deref())?;
         run.find_issue_keys(&projects);

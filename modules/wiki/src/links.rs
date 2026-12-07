@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hub_app::db::query_all;
+use hub_app::db::{query_all, query_one};
 use hub_app::{ApiResult, Tx};
 use hub_core::keys::{extract_issue_keys, is_project_key, KeyCase};
 use hub_core::text::fold;
@@ -116,22 +116,25 @@ fn title_key(title: &str) -> String {
     fold(title).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Looks up what links point at. Built once per save (or once per import), after the rows it
-/// should see have been written.
+/// Looks up what links on the pages of one organization point at: its own projects and
+/// spaces only. Built once per save (or once per import), after the rows it should see have
+/// been written.
 pub struct Resolver<'a> {
     connection: &'a Connection,
+    org_id: Id,
     pub projects: HashSet<String>,
     spaces: HashMap<String, Id>,
     titles: HashMap<Id, HashMap<String, Id>>,
 }
 
 impl<'a> Resolver<'a> {
-    pub fn new(connection: &'a Connection) -> ApiResult<Self> {
-        let projects = query_all(connection, "SELECT key FROM project", [], |row| row.get::<_, String>(0))?.into_iter().collect();
-        let spaces =
-            query_all(connection, "SELECT key, id FROM wiki_space", [], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?.into_iter().collect();
+    pub fn new(connection: &'a Connection, org_id: Id) -> ApiResult<Self> {
+        let projects = query_all(connection, "SELECT key FROM project WHERE org_id = ?1", [org_id], |row| row.get::<_, String>(0))?.into_iter().collect();
+        let spaces = query_all(connection, "SELECT key, id FROM wiki_space WHERE org_id = ?1", [org_id], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+            .into_iter()
+            .collect();
 
-        Ok(Self { connection, projects, spaces, titles: HashMap::new() })
+        Ok(Self { connection, org_id, projects, spaces, titles: HashMap::new() })
     }
 
     fn titles_of(&mut self, space_id: Id) -> ApiResult<&HashMap<String, Id>> {
@@ -230,8 +233,16 @@ pub fn refresh_referrers(tx: &Tx, resolver: &mut Resolver, page_id: Id, titles: 
     referrers.dedup();
 
     for referrer in referrers {
-        let (space_id, body): (Id, String) =
-            tx.query_row("SELECT space_id, body FROM wiki_page WHERE id = ?1", [referrer], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        // A page of another organization may name the same title; its links are not ours to read.
+        let Some((space_id, body)): Option<(Id, String)> = query_one(
+            tx,
+            "SELECT p.space_id, p.body FROM wiki_page p JOIN wiki_space s ON s.id = p.space_id WHERE p.id = ?1 AND s.org_id = ?2",
+            (referrer, resolver.org_id),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?
+        else {
+            continue;
+        };
 
         if body.contains("[[") {
             sync_page(tx, resolver, referrer, space_id, &body)?;

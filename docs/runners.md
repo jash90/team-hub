@@ -30,7 +30,18 @@ A runner is **online** while it was heard from in the last two minutes.
 ## The list
 
 `GET /api/runners` (any signed-in person): your own runners, and other people's while they
-are online. Modules contribute what they know (`Module::runners`); the core merges by id.
+are online, of the organization you are signed in to. Modules contribute what they know
+(`Module::runners`); the core merges by id.
+
+**A runner works for one organization:** the one of the API token it signs in with. Each
+heartbeat and claim records it again, so a runner moved to a token of another organization
+becomes that organization's. It is listed, can be named in `onRunner`, and counts as able to
+list a project's tests only in that organization; elsewhere, naming it in `onRunner` answers
+like naming a runner that never connected. Its claims are offered work in that
+organization's projects only. Runner ids are still the instance's: an id another person's
+runner uses is refused (409) whichever organization it works for. A
+company that wants a cloud runner gets one of its own (`apps/runner/README.md` → One runner
+per organization).
 
 ```ts
 type Runner = {
