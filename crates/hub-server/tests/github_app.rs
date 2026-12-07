@@ -325,6 +325,32 @@ async fn synchronisation_uses_the_installation_token_for_its_repositories_and_re
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn without_an_installation_nothing_calls_github_and_no_manual_webhook_is_taken() {
+    let mut hub = web().await;
+    hub.register().await;
+
+    // A token or a webhook secret pasted on the instance is not taken: the settings are GitHub's address.
+    let settings = hub.admin.put("/api/m/github/settings", json!({ "token": "ghp_pasted", "webhookSecret": "pasted" })).await;
+    assert_eq!(settings, json!({ "apiUrl": hub.github.url }));
+    assert_eq!(hub.admin.get("/api/m/github/settings").await, settings);
+    assert_eq!(hub.admin.refused(Method::POST, "/api/m/github/settings/webhook-secret", Some(json!({}))).await, StatusCode::NOT_FOUND);
+
+    assert_eq!(hub.unreached("acme/web").await, StatusCode::CONFLICT, "no installation, no call to GitHub");
+    let issue = hub.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Card form" })).await["key"].as_str().unwrap().to_string();
+    let repo = hub.repo("acme/web").await["id"].as_i64().unwrap();
+    hub.github.forget_calls();
+    let branch = json!({ "repoId": repo, "name": format!("{issue}-card") });
+    assert_eq!(hub.admin.refused(Method::POST, &format!("/api/m/github/issues/{issue}/branch"), Some(branch)).await, StatusCode::CONFLICT);
+    assert!(hub.github.calls().is_empty(), "{:?}", hub.github.calls());
+
+    // Events come through the app's webhook alone.
+    let branches = hub.repo("acme/web").await["branches"].clone();
+    let (status, _) = hub.event_as("push", &push("acme/web", None, "feature/a"), "pasted", "/hooks/github").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(hub.repo("acme/web").await["branches"], branches);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_installation_serves_only_the_organization_that_claimed_it() {
     let mut hub = web().await;
     hub.register().await;

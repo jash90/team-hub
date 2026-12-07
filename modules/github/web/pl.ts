@@ -90,9 +90,6 @@ export const polish: Record<string, string> = {
   'No repository connected yet.': 'Nie podłączono jeszcze repozytorium.',
   'Repository connected': 'Repozytorium podłączone',
   Connect: 'Podłącz',
-  'Webhook address for the repository settings on GitHub:': 'Adres webhooka do ustawień repozytorium na GitHubie:',
-  'No webhook secret is set yet (an administrator sets it in Settings → GitHub). Webhook address:':
-    'Sekret webhooka nie jest jeszcze ustawiony (administrator ustawia go w Ustawienia → GitHub). Adres webhooka:',
   'Workflow rules': 'Reguły workflow',
   'What happens to an issue when something happens to its code. Finished work is never reopened, and a merge finishes an issue only when none of its pull requests is still open.':
     'Co dzieje się z zadaniem, gdy coś dzieje się z jego kodem. Ukończona praca nie jest otwierana ponownie, a merge kończy zadanie dopiero wtedy, gdy żaden jego pull request nie jest już otwarty.',
@@ -100,30 +97,10 @@ export const polish: Record<string, string> = {
   'Commit messages can act too:': 'Opisy commitów też mogą działać:',
   'A pull request that says “Fixes {key}-12” finishes the issue when merged, even without a rule.':
     'Pull request z tekstem „Fixes {key}-12” kończy zadanie po zmergowaniu, nawet bez reguły.',
-  Webhook: 'Webhook',
-  'GitHub tells TeamHub about pushes, pull requests, reviews and checks as they happen. Add a webhook to each repository (or to the organisation) with this address, content type application/json, the secret below, and the events: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.':
-    'GitHub na bieżąco informuje TeamHub o pushach, pull requestach, review i testach. Dodaj webhook do każdego repozytorium (albo do organizacji) z tym adresem, typem application/json, poniższym sekretem i zdarzeniami: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.',
-  'Payload URL': 'Adres (Payload URL)',
-  Secret: 'Sekret',
-  'Stored encrypted. It is shown once, when generated.': 'Przechowywany w postaci zaszyfrowanej. Jest pokazywany raz, przy wygenerowaniu.',
-  'not set': 'nie ustawiono',
-  'Generate a new one': 'Wygeneruj nowy',
-  Generate: 'Wygeneruj',
-  'API access': 'Dostęp do API',
-  'Optional. With a token TeamHub can catch up on what webhooks missed and create branches from issues. A fine-grained token with read access to pull requests, contents, checks and commit statuses is enough; creating branches needs write access to contents.':
-    'Opcjonalne. Z tokenem TeamHub nadrabia to, co ominęło webhooki, i tworzy gałęzie z zadań. Wystarczy token fine-grained z odczytem pull requestów, zawartości, testów i statusów commitów; tworzenie gałęzi wymaga zapisu zawartości.',
-  Token: 'Token',
-  'A token ending in {hint} is stored. Leave blank to keep it.': 'Zapisany jest token kończący się na {hint}. Zostaw puste, żeby go zachować.',
-  'No token is stored.': 'Nie zapisano tokenu.',
-  'API address': 'Adres API',
   'Only for GitHub Enterprise Server. Currently {url}': 'Tylko dla GitHub Enterprise Server. Obecnie {url}',
-  'Token removed': 'Token usunięty',
-  'Remove token': 'Usuń token',
   'Recent deliveries': 'Ostatnie dostawy',
   Refresh: 'Odśwież',
   'Nothing has arrived yet.': 'Jeszcze nic nie dotarło.',
-  'Webhook secret': 'Sekret webhooka',
-  'Paste it into the “Secret” field of the webhook on GitHub. It is shown only this once.': 'Wklej go w pole „Secret” webhooka na GitHubie. Jest pokazywany tylko ten jeden raz.',
   'My pull requests': 'Moje pull requesty',
 
   'Done, but a pull request is still open': 'Gotowe, a pull request nadal otwarty',
@@ -167,8 +144,6 @@ export const polish: Record<string, string> = {
   'Create the GitHub App': 'Utwórz aplikację GitHub',
   'owned by {owner}': 'właściciel: {owner}',
   'private key {hint}': 'klucz prywatny {hint}',
-  'These repositories get their events through the app; delete their manual webhook on GitHub: {repos}':
-    'Te repozytoria dostają zdarzenia przez aplikację; usuń ich ręczny webhook na GitHubie: {repos}',
   'Connect with GitHub': 'Połącz z GitHubem',
   'The GitHub App installation {number}, started {date}{by}, is not connected yet. Until it is, nothing GitHub sends from it is shown.':
     'Instalacja aplikacji GitHub nr {number}, rozpoczęta {date}{by}, nie jest jeszcze połączona. Dopóki tego nie dokończysz, nic z tego, co z niej przysyła GitHub, nie jest pokazywane.',

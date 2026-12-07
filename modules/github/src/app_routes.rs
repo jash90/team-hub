@@ -80,19 +80,6 @@ pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Github
     let registration = registration(connection)?;
     let web =
         hub_app::app::get_setting::<String>(connection, crate::app::WEB_URL_SETTING)?.unwrap_or_else(|| crate::app::DEFAULT_WEB_URL.to_string());
-    // A repository reached by an active installation of this organization whose manual webhook
-    // still delivered in the last week: the manual webhook can go.
-    let manual_webhooks = query_all(
-        connection,
-        "SELECT DISTINCT d.repo FROM gh_delivery d
-         JOIN gh_installation_repo r ON d.repo = r.owner || '/' || r.name COLLATE NOCASE
-         JOIN gh_installation i ON i.id = r.installation_id
-         WHERE d.installation_id IS NULL AND d.received_at > ?1
-           AND i.claimed_by IS NOT NULL AND i.removed_at IS NULL AND i.suspended_at IS NULL AND i.org_id = ?2
-         ORDER BY d.repo",
-        ((chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true), org_id),
-        |row| row.get::<_, String>(0),
-    )?;
     let unfinished = query_all(
         connection,
         "SELECT u.installation_id, p.name, u.started_at FROM gh_unfinished_installation u
@@ -126,7 +113,6 @@ pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Github
         base_url_usable: base_url_usable(app),
         base_url: base(app),
         installations: installations(connection, org_id)?,
-        manual_webhooks,
         unfinished,
     })
 }

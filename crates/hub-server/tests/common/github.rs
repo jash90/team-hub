@@ -129,9 +129,6 @@ pub struct GithubState {
     pub reject_tokens: bool,
     /// Repository calls answered with 502, as "GET /repos/acme/web/pulls/11".
     pub down: Vec<String>,
-    /// Legacy (see github_legacy.rs): a token pasted on the instance, accepted as well as
-    /// installation tokens.
-    pub instance_token: Option<String>,
     /// Every repository call, accepted or not.
     pub calls: Vec<Call>,
     pub repository: Repository,
@@ -155,7 +152,6 @@ impl FakeGithub {
             listing_failures: 0,
             reject_tokens: false,
             down: Vec::new(),
-            instance_token: None,
             calls: Vec::new(),
             repository: Repository::default(),
         };
@@ -344,8 +340,8 @@ async fn installation_repositories(State(github): State<FakeGithub>, headers: He
     answer(StatusCode::OK, json!({ "total_count": state.installation_repos.len(), "repositories": state.installation_repos }))
 }
 
-/// Writes every repository call down; one without an installation token (or the legacy instance
-/// token) is refused, and so is every one while tokens are rejected.
+/// Writes every repository call down; one without an installation token is refused, and so is
+/// every one while tokens are rejected.
 async fn repository_call(State(github): State<FakeGithub>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
     let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
@@ -358,8 +354,7 @@ async fn repository_call(State(github): State<FakeGithub>, request: Request, nex
     };
     let (accepted, down) = {
         let mut state = github.state();
-        let instance = state.instance_token.as_ref().is_some_and(|token| call.authorization == format!("Bearer {token}"));
-        let accepted = !state.reject_tokens && (call.authorization.starts_with("Bearer ghs_") || instance);
+        let accepted = !state.reject_tokens && call.authorization.starts_with("Bearer ghs_");
         let down = state.down.contains(&format!("{} {}", call.method, call.path));
         state.calls.push(call);
 

@@ -215,8 +215,8 @@ what the app downloads at its first start is described above.
 - There is no automatic update: install a newer release over this one.
 - One server and one account. No review remarks in line.
 - A pull request is opened with `gh` when it is installed (it is then yours). Without it the
-  server opens it with its own GitHub token when the repository is connected to the project
-  there; failing both, the app opens GitHub's compare page and you paste the address back.
+  server opens it with its GitHub App's installation token when the repository is connected to
+  the project there; failing both, the app opens GitHub's compare page and you paste the address back.
 - Agent proposals are limited to a comment, a status change, subtasks, a push and a pull
   request.
 - Messages of the core (errors, status lines of threads) are English only; the interface is in

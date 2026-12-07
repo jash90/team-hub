@@ -462,7 +462,7 @@ impl HubClient {
         Ok(answer["id"].as_i64().unwrap_or_default())
     }
 
-    /// Asks the server to open a pull request for the issue with its own GitHub token.
+    /// Asks the server to open a pull request for the issue with its GitHub App's installation token.
     pub fn open_pull_request(&self, issue_key: &str, new: &Value) -> CoreResult<Value> {
         self.post(&format!("/api/m/github/issues/{}/pull-request", encode(issue_key)), new)
     }

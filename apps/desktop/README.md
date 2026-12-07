@@ -559,8 +559,8 @@ Actions. Its first run is its first test.
 - On Windows the core starts git and the helper without hiding their console, so windows may
   flash; nobody has looked.
 - A pull request is opened with the `gh` command when it is installed (it is then yours). Without
-  it, the server opens it with its own GitHub token when the repository is connected to the
-  issue's project there, so the pull request is authored by whoever that token belongs to.
+  it, the server opens it through its GitHub App when the repository is connected to the
+  issue's project there.
   Failing both, the app opens GitHub's compare page and you paste the address back. The app has
   no GitHub token of its own.
 - One server and one account. No review remarks in line, no evidence or device tooling, no

@@ -194,4 +194,9 @@ CREATE TABLE gh_unfinished_installation (
     PRIMARY KEY (installation_id, org_id)
 );
 "#,
+    r#"
+-- GitHub through the App alone (TEAM-68): the token pasted on the instance and the secret of the
+-- manual repository webhook are no longer read, so they are not kept either.
+DELETE FROM secret WHERE name IN ('github.token', 'github.webhook_secret');
+"#,
 ];

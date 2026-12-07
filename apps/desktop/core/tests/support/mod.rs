@@ -701,7 +701,7 @@ async fn add_worklog(State(state): Shared, headers: HeaderMap, UrlPath(key): Url
     Json(json!({ "id": 1, "issueId": issue.row.id, "userId": 1, "minutes": minutes, "startedAt": NOW, "note": body["note"] })).into_response()
 }
 
-/// The code module's route that opens a pull request with the server's own GitHub token.
+/// The code module's route that opens a pull request with the server's GitHub App installation token.
 async fn open_pull_request(State(state): Shared, headers: HeaderMap, UrlPath(key): UrlPath<String>, Json(body): Json<Value>) -> Response {
     let mut state = guard!(state, headers);
 

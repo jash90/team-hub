@@ -1,18 +1,14 @@
-use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use hmac::{Hmac, Mac};
 use hub_app::access::{project_access, project_access_by_id};
 use hub_app::app::set_setting;
-use hub_app::auth::random_token;
 use hub_app::db::{now_iso, query_all, query_one};
-use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::services::issues::{issue_access, rows_by_ids};
 use hub_app::services::orgs::FIRST_ORG;
 use hub_app::services::projects::branch_pattern;
-use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
+use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::dev::PrState;
 use hub_core::keys::branch_name;
 use hub_core::{Id, IssueRow};
@@ -23,9 +19,7 @@ use sha2::Sha256;
 
 use crate::actions::run_actions;
 use crate::app_routes;
-use crate::client::{
-    api_url, can_call, clean_api_url, instance_token_serves, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING, TOKEN_SECRET, WEBHOOK_SECRET,
-};
+use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING};
 use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
@@ -39,7 +33,6 @@ type Reply<T> = ApiResult<Json<T>>;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/settings", get(get_settings).put(put_settings))
-        .route("/settings/webhook-secret", post(generate_webhook_secret))
         .route("/deliveries", get(deliveries))
         .route("/projects/{key}", get(project_code))
         .route("/projects/{key}/repos", post(add_repo))
@@ -61,28 +54,19 @@ pub fn routes() -> Router<App> {
 
 pub fn hooks() -> Router<App> {
     Router::new()
-        .route("/", post(webhook))
         .route("/app/events", post(app_routes::app_events))
         .route("/app/created", get(app_routes::app_created))
         .route("/app/setup", get(app_routes::app_setup))
         .route("/app/authorized", get(app_routes::app_authorized))
 }
 
-fn webhook_url(app: &App) -> String {
-    format!("{}/hooks/github", app.config.base_url.trim_end_matches('/'))
-}
-
-fn settings(app: &App, connection: &Connection) -> ApiResult<GithubSettings> {
+fn settings(connection: &Connection) -> ApiResult<GithubSettings> {
     Ok(GithubSettings {
         api_url: hub_app::app::get_setting::<String>(connection, API_URL_SETTING)?.unwrap_or_else(|| crate::client::DEFAULT_API_URL.to_string()),
-        token_hint: secret_hint(connection, TOKEN_SECRET)?,
-        webhook_secret_hint: secret_hint(connection, WEBHOOK_SECRET)?,
-        webhook_url: webhook_url(app),
     })
 }
 
-/// The GitHub App's registration, the instance's token and the manual webhook are the instance's,
-/// not an organization's: the administrators of organization 1, which runs the instance, change
+/// The GitHub App's registration and the address of GitHub are the instance's, not an organization's: the administrators of organization 1, which runs the instance, change
 /// them, until the instance has an operator of its own (TEAM-62).
 pub fn require_operator(user: &AuthUser) -> ApiResult<()> {
     user.require_admin()?;
@@ -96,29 +80,13 @@ pub fn require_operator(user: &AuthUser) -> ApiResult<()> {
 
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<GithubSettings> {
     user.require_admin()?;
-    app.run(move |app| {
-        let mut settings = app.read(|connection| settings(app, connection))?;
-
-        // The instance's token and manual webhook serve organization 1 alone (`instance_token_serves`).
-        if !instance_token_serves(user.org) {
-            settings.token_hint = None;
-            settings.webhook_secret_hint = None;
-        }
-
-        Ok(settings)
-    })
-    .await
-    .map(Json)
+    app.run(|app| app.read(settings)).await.map(Json)
 }
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct SettingsInput {
     api_url: Option<String>,
-    /// Blank keeps the stored token: the form cannot show what it holds.
-    token: Option<String>,
-    clear_token: bool,
-    webhook_secret: Option<String>,
 }
 
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<SettingsInput>) -> Reply<GithubSettings> {
@@ -130,37 +98,11 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
                 set_setting(tx, API_URL_SETTING, &clean_api_url(url)?)?;
             }
 
-            if input.clear_token {
-                clear_secret(tx, TOKEN_SECRET)?;
-            } else if let Some(token) = input.token.as_deref().map(str::trim).filter(|token| !token.is_empty()) {
-                set_secret(tx, &app.config.secret_key, TOKEN_SECRET, token)?;
-            }
-
-            if let Some(secret) = input.webhook_secret.as_deref().map(str::trim).filter(|secret| !secret.is_empty()) {
-                set_secret(tx, &app.config.secret_key, WEBHOOK_SECRET, secret)?;
-            }
-
-            settings(app, tx)
+            settings(tx)
         })
     })
     .await
     .map(Json)
-}
-
-/// Makes a new webhook secret and shows it once, to be pasted into GitHub.
-async fn generate_webhook_secret(State(app): State<App>, user: AuthUser) -> Reply<Value> {
-    require_operator(&user)?;
-
-    let secret = app
-        .run(|app| {
-            let secret = random_token()?;
-            app.db.write(|tx| set_secret(tx, &app.config.secret_key, WEBHOOK_SECRET, &secret))?;
-
-            Ok(secret)
-        })
-        .await?;
-
-    Ok(Json(json!({ "secret": secret, "webhookUrl": webhook_url(&app) })))
 }
 
 /// The deliveries read for the organization. Those that belong to none (a ping, an installation
@@ -231,8 +173,6 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
             .collect(),
         can_admin: access.require_admin().is_ok(),
         can_sync,
-        webhook_configured: secret_hint(connection, WEBHOOK_SECRET)?.is_some(),
-        webhook_url: webhook_url(app),
     })
 }
 
@@ -241,8 +181,8 @@ async fn project_code(State(app): State<App>, user: AuthUser, Path(key): Path<St
 }
 
 /// One pull request with its description, and its commits and check runs read from GitHub.
-/// Whoever sees the project of its repository sees it. When GitHub cannot be asked (no token,
-/// unreachable), the stored part comes back with `commitsError` and `checksError` saying why.
+/// Whoever sees the project of its repository sees it. When GitHub cannot be asked (no installation
+/// reaches the repository, unreachable), the stored part comes back with `commitsError` and `checksError` saying why.
 async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<GithubPrDetail> {
     let (mut detail, repo, head_sha, can_edit) = app
         .run(move |app| {
@@ -868,62 +808,6 @@ pub(crate) fn signature_matches(secret: &str, body: &[u8], header: Option<&str>)
     mac.update(body);
 
     mac.verify_slice(&sent).is_ok()
-}
-
-/// The webhook GitHub calls. Only deliveries signed with the configured secret are read;
-/// a redelivery of one already handled is acknowledged and ignored.
-async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply<Value> {
-    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(String::from);
-    let event = header("x-github-event").ok_or_else(|| ApiError::bad_request("Missing X-GitHub-Event"))?;
-    let delivery = header("x-github-delivery");
-    let signature = header("x-hub-signature-256");
-
-    app.run(move |app| {
-        let secret = app
-            .read(|connection| get_secret(connection, &app.config.secret_key, WEBHOOK_SECRET))?
-            .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "not_configured", "No webhook secret is configured"))?;
-
-        if !signature_matches(&secret, &body, signature.as_deref()) {
-            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "bad_signature", "The signature does not match"));
-        }
-
-        if let Some(delivery) = &delivery {
-            let seen: Option<Id> =
-                app.read(|connection| query_one(connection, "SELECT id FROM gh_delivery WHERE delivery_id = ?1", [delivery], |row| row.get(0)))?;
-
-            if seen.is_some() {
-                return Ok(json!({ "outcome": "duplicate" }));
-            }
-        }
-
-        let payload: Value = serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("The payload is not JSON"))?;
-        let repo = payload["repository"]["full_name"].as_str().map(String::from);
-        // A repository the GitHub App reaches gets its events from the app; the same event
-        // through a manual webhook would be handled twice.
-        let through_app = match repo.as_deref().and_then(|name| name.split_once('/')) {
-            Some((owner, name)) => app.read(|connection| crate::app::installation_for(connection, FIRST_ORG, owner, name))?.is_some(),
-            None => false,
-        };
-        let ingested = if through_app {
-            crate::ingest::Ingested::ignored("this repository sends events through the GitHub App")
-        } else {
-            // The manual webhook was set up before there were organizations; like the instance's
-            // token it serves organization 1 alone, until TEAM-68 removes it.
-            app.write(Actor::system("GitHub"), |tx| ingest(tx, FIRST_ORG, &event, &payload))?
-        };
-        let notes = run_actions(app, ingested.actions);
-
-        app.db.write(|tx| {
-            Ok(tx.execute(
-                "INSERT OR IGNORE INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                (&delivery, &event, &repo, now_iso(), &ingested.outcome, notes.join("; "), FIRST_ORG),
-            )?)
-        })?;
-
-        Ok(json!({ "outcome": ingested.outcome, "notes": notes }))
-    })
-    .await
-    .map(Json)
 }
 
 pub fn configured_api_url(app: &App) -> ApiResult<String> {

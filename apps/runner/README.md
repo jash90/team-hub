@@ -154,7 +154,7 @@ and says so.
 
 ## What it does not do
 
-- It does not open pull requests itself: the server does, with its own GitHub token.
+- It does not open pull requests itself: the server does, with its GitHub App's installation token.
 - No shell for agents on platforms without user namespaces, unless you switch it on (above).
 - Jobs of the organization's different projects share the browsers' folder and the `job` user. A suite could
   leave something there for the next project's suite to run into: give projects that must not

@@ -1507,7 +1507,7 @@ impl Core {
     }
 
     /// The server's id of the repository, when it is connected to the issue's project there:
-    /// the server can then open the pull request with its own GitHub token.
+    /// the server can then open the pull request with its GitHub App's installation token.
     fn repo_on_server(code: Option<&Value>, repo: Option<&str>) -> Option<i64> {
         let repo = repo?;
 

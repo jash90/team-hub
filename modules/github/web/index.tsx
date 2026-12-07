@@ -479,11 +479,6 @@ function ProjectSettings({ project }: { project: Project }) {
             {t('Connect')}
           </Button>
         </form>
-        {SHOW_LEGACY_ACCESS && (
-          <p className="muted settings-lead">
-            {data.webhookConfigured ? t('Webhook address for the repository settings on GitHub:') : t('No webhook secret is set yet (an administrator sets it in Settings → GitHub). Webhook address:')} <code>{data.webhookUrl}</code>
-          </p>
-        )}
       </SettingsCard>
 
       <SettingsCard title={t('Workflow rules')} lead={t('What happens to an issue when something happens to its code. Finished work is never reopened, and a merge finishes an issue only when none of its pull requests is still open.')}>
@@ -518,90 +513,17 @@ function ProjectSettings({ project }: { project: Project }) {
   );
 }
 
-/** The repository webhook and the instance token: hidden while everything goes through the GitHub
- * App. The server still honours both where they are set. */
-const SHOW_LEGACY_ACCESS = false;
-
 function AdminSettings() {
   const settings = useRemote(() => api.get<GithubSettings>('/api/m/github/settings'), []);
   const deliveries = useRemote(() => api.get<GithubDelivery[]>('/api/m/github/deliveries'), []);
-  const [token, setToken] = useState('');
-  const [apiUrl, setApiUrl] = useState('');
-  const [secret, setSecret] = useState<string | null>(null);
-  const [busy, run] = useBusy();
 
   if (!settings.data) {
     return settings.error ? <ErrorNote message={settings.error} /> : <Spinner />;
   }
 
-  const data = settings.data;
-
   return (
     <>
       <AppCard />
-
-      {SHOW_LEGACY_ACCESS && (
-        <>
-      <SettingsCard title={t('Webhook')} lead={t('GitHub tells TeamHub about pushes, pull requests, reviews and checks as they happen. Add a webhook to each repository (or to the organisation) with this address, content type application/json, the secret below, and the events: pushes, branch creation and deletion, pull requests, pull request reviews, check suites, statuses.')}>
-        <div className="form">
-          <Field label={t('Payload URL')}>
-            <span className="copy-row">
-              <code className="code-block">{data.webhookUrl}</code>
-              <Button icon="copy" aria-label={t('Copy')} onClick={() => void copyText(data.webhookUrl)} />
-            </span>
-          </Field>
-          <Field label={t('Secret')} hint={t('Stored encrypted. It is shown once, when generated.')}>
-            <span className="copy-row">
-              <code className="code-block">{data.webhookSecretHint ?? t('not set')}</code>
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    const made = await api.post<{ secret: string }>('/api/m/github/settings/webhook-secret', {});
-                    setSecret(made.secret);
-                    await settings.reload();
-                  })
-                }
-              >
-                {data.webhookSecretHint ? t('Generate a new one') : t('Generate')}
-              </Button>
-            </span>
-          </Field>
-        </div>
-      </SettingsCard>
-
-      <SettingsCard title={t('API access')} lead={t('Optional. With a token TeamHub can catch up on what webhooks missed and create branches from issues. A fine-grained token with read access to pull requests, contents, checks and commit statuses is enough; creating branches needs write access to contents.')}>
-        <form
-          className="form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void run(async () => {
-              settings.set(await api.put<GithubSettings>('/api/m/github/settings', { token, apiUrl }));
-              setToken('');
-              setApiUrl('');
-            }, t('Saved'));
-          }}
-        >
-          <Field label={t('Token')} hint={data.tokenHint ? t('A token ending in {hint} is stored. Leave blank to keep it.', { hint: data.tokenHint }) : t('No token is stored.')}>
-            <input className="input input-mono" type="password" autoComplete="off" value={token} onChange={(event) => setToken(event.target.value)} placeholder="github_pat_…" />
-          </Field>
-          <Field label={t('API address')} hint={t('Only for GitHub Enterprise Server. Currently {url}', { url: data.apiUrl })}>
-            <input className="input input-mono" value={apiUrl} onChange={(event) => setApiUrl(event.target.value)} placeholder="https://github.example.com/api/v3" />
-          </Field>
-          <div className="inline-form">
-            <Button variant="primary" type="submit" disabled={busy || (!token.trim() && !apiUrl.trim())}>
-              {t('Save')}
-            </Button>
-            {data.tokenHint && (
-              <Button variant="danger" disabled={busy} onClick={() => void run(async () => settings.set(await api.put<GithubSettings>('/api/m/github/settings', { clearToken: true })), t('Token removed'))}>
-                {t('Remove token')}
-              </Button>
-            )}
-          </div>
-        </form>
-      </SettingsCard>
-        </>
-      )}
 
       <SettingsCard
         title={t('Recent deliveries')}
@@ -630,28 +552,6 @@ function AdminSettings() {
           </tbody>
         </table>
       </SettingsCard>
-
-      {secret && (
-        <Dialog
-          title={t('Webhook secret')}
-          onClose={() => setSecret(null)}
-          footer={
-            <>
-              <Button icon="copy" onClick={() => void copyText(secret)}>
-                {t('Copy')}
-              </Button>
-              <Button variant="primary" onClick={() => setSecret(null)}>
-                {t('Done')}
-              </Button>
-            </>
-          }
-        >
-          <div className="form">
-            <p>{t('Paste it into the “Secret” field of the webhook on GitHub. It is shown only this once.')}</p>
-            <code className="code-block">{secret}</code>
-          </div>
-        </Dialog>
-      )}
     </>
   );
 }
@@ -824,14 +724,6 @@ function AppCard() {
                 </span>
               </div>
             ))}
-            {data.manualWebhooks.length > 0 && (
-              <div className="note" role="status">
-                <Icon name="info" />
-                <span>
-                  {t('These repositories get their events through the app; delete their manual webhook on GitHub: {repos}', { repos: data.manualWebhooks.join(', ') })}
-                </span>
-              </div>
-            )}
             <div className="inline-form">
               {data.installUrl && (
                 <a className="button button-primary button-md" href={data.installUrl}>
