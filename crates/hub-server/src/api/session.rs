@@ -44,6 +44,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 registration_open: app.config.registration && !setup_required,
                 csrf: caller.csrf.clone(),
                 users: signed_in.map(|user| users::list_users(connection, user.org)).transpose()?.unwrap_or_default(),
+                former_users: signed_in.map(|user| users::former_members(connection, user.org)).transpose()?.unwrap_or_default(),
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
                 modules: if signed_in.is_some() { app.module_infos() } else { Vec::new() },
                 version: env!("CARGO_PKG_VERSION").to_string(),

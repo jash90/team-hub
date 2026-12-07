@@ -288,6 +288,13 @@ pub fn acting_in(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<
     )
 }
 
+/// `user` as they are now: their role in the organization read again, for a request that lasts
+/// (the live stream). `None` once they are no longer an active member of it, or their account is
+/// switched off.
+pub fn refreshed(connection: &Connection, user: &AuthUser) -> ApiResult<Option<AuthUser>> {
+    Ok(acting_in(connection, user.id, user.org)?.map(|now| AuthUser { via_token: user.via_token, through: user.through.clone(), ..now }))
+}
+
 /// The user an API token belongs to. Also used by modules that accept tokens on their own routes.
 pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
     let hash = digest(token);

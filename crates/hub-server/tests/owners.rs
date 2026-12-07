@@ -274,25 +274,34 @@ async fn an_owner_who_cannot_sign_in_yet_does_not_keep_the_organization_owned() 
     assert_eq!(demoted["orgRole"], "member");
 }
 
-/// Switching an administrator's account off or on takes the instance's administration away or
-/// gives it back: an owner who does not administer the instance does neither.
+/// Whether somebody is active is their membership's (TEAM-62): an owner who does not administer
+/// the instance switches its administrator off and on in their organization like anybody else,
+/// and the role on the instance stays. The instance keeps an administrator who can sign in.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_owner_who_does_not_run_the_instance_does_not_switch_its_administrators_off_or_on() {
+async fn an_owner_switches_the_instances_administrator_off_in_their_organization_but_not_the_last_one_who_can_sign_in() {
     let app = test_app(modules());
     let mut admin = Client::new(build_router(app.clone()));
     admin.setup(false).await;
+    let admin_id = admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
     let (mut anna, anna_id) = admin.member("Anna Owner", "anna@example.com").await;
     admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
-    // A second administrator, so that the last one's guard is not what refuses.
     let (_, igor_id) = admin.member("Igor Operator", "igor@example.com").await;
     let igor_path = format!("/api/users/{igor_id}");
     admin.patch(&igor_path, json!({ "role": "admin" })).await;
 
-    assert_eq!(anna.refused(Method::PATCH, &igor_path, Some(json!({ "active": false }))).await, StatusCode::FORBIDDEN);
-    admin.patch(&igor_path, json!({ "active": false })).await;
-    assert_eq!(anna.refused(Method::PATCH, &igor_path, Some(json!({ "active": true }))).await, StatusCode::FORBIDDEN);
-    let back = admin.patch(&igor_path, json!({ "active": true })).await;
+    let off = anna.patch(&igor_path, json!({ "active": false })).await;
+    assert_eq!((off["active"].as_bool(), off["role"].as_str()), (Some(false), Some("admin")));
+
+    // Igor can sign in nowhere now, so the instance's other administrator is its last one who can.
+    let last = anna.send(Method::PATCH, &format!("/api/users/{admin_id}"), Some(json!({ "active": false }))).await;
+    assert_eq!(last.0, StatusCode::CONFLICT, "{}", last.1);
+    assert_eq!(last.1["error"]["message"], "This is the last administrator of this instance");
+    let removed = anna.send(Method::DELETE, &format!("/api/users/{admin_id}/membership"), None).await;
+    assert_eq!(removed.1["error"]["message"], "This is the last administrator of this instance");
+
+    let back = anna.patch(&igor_path, json!({ "active": true })).await;
     assert_eq!((back["active"].as_bool(), back["role"].as_str()), (Some(true), Some("admin")));
+    anna.patch(&format!("/api/users/{admin_id}"), json!({ "active": false })).await;
 }
 
 /// An owner may make the instance's administrator a member of the organization; the administrator
@@ -348,12 +357,15 @@ async fn a_deactivated_person_is_still_listed_and_comes_back_when_reactivated() 
     let membership: (String, bool) = app
         .read(|connection| Ok(connection.query_row("SELECT role, active FROM org_member WHERE user_id = ?1", [anna_id], |row| Ok((row.get(0)?, row.get(1)?)))?))
         .unwrap();
-    assert_eq!(membership, ("member".to_string(), false), "the membership follows the account");
+    assert_eq!(membership, ("member".to_string(), false), "the membership is switched off");
+    let account: bool = app.read(|connection| Ok(connection.query_row("SELECT active FROM user WHERE id = ?1", [anna_id], |row| row.get(0))?)).unwrap();
+    assert!(account, "the account is not: it is every organization's the person is in");
     assert_eq!(person(&admin.get("/api/users").await, anna_id)["active"], false, "a deactivated person is still one of the organization's");
 
+    // With no other organization there is nothing to sign in to.
     let mut anna = Client::new(admin.router.clone());
     let (refused, _) = anna.send(Method::POST, "/api/login", Some(json!({ "email": "anna@example.com", "password": "long enough" }))).await;
-    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+    assert_eq!(refused, StatusCode::FORBIDDEN);
 
     let back = admin.patch(&path, json!({ "active": true })).await;
     assert_eq!((back["active"].as_bool(), back["orgRole"].as_str()), (Some(true), Some("member")));

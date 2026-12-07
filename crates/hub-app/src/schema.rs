@@ -666,4 +666,15 @@ SET role = CASE WHEN (SELECT u.role FROM user u WHERE u.id = org_member.user_id)
     active = (SELECT u.active FROM user u WHERE u.id = org_member.user_id)
 WHERE org_id = 1;
 "#,
+    r#"
+-- Whether somebody is active belongs to their membership, each organization's own (TEAM-62):
+-- an owner switches a person off in one organization, and the person stays in their others.
+-- Until now switching off wrote the account too (`user.active`), and version 18 copied that into
+-- organization 1's memberships. An account switched off that way is switched off in every
+-- organization it is in, and the account itself is active again: from now on only the memberships
+-- say who may come in, so reactivating a membership lets the person in. Nobody gains anything:
+-- a session and an API token need an active membership.
+UPDATE org_member SET active = 0 WHERE user_id IN (SELECT id FROM user WHERE active = 0);
+UPDATE user SET active = 1 WHERE active = 0;
+"#,
 ];

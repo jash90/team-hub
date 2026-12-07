@@ -23,8 +23,7 @@ export const exact: Record<string, string> = {
   // ---- Organizations ----
   'This person belongs to another organization too, so they cannot be invited from here':
     'Ta osoba należy też do innej organizacji, więc nie można jej zaprosić stąd',
-  'This person belongs to another organization too, so their account cannot be changed here':
-    'Ta osoba należy też do innej organizacji, więc jej konta nie można zmienić stąd',
+  'Only the person changes their own name': 'Imię i nazwisko zmienia tylko ta osoba',
   'Another organization on this instance uses this installation; it has to disconnect it first':
     'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',
   'Only an owner of the organization can do that': 'To może zrobić tylko właściciel organizacji',
@@ -535,7 +534,7 @@ export const exact: Record<string, string> = {
   '"runnerId" is required: a name that stays the same for this runner': 'Pole "runnerId" jest wymagane: nazwa, która dla tego runnera się nie zmienia',
   "A runner sets a job's state to running or failed; finish ends it": 'Runner ustawia stan uruchomienia na running albo failed; kończy je finish',
   'That job belongs to another project': 'To uruchomienie należy do innego projektu',
-  "Only an administrator's runner can be shared": 'Wspólny może być tylko runner administratora',
+  'Only a runner of an owner of the organization, with nobody at it, can be shared': 'Wspólny może być tylko runner właściciela organizacji, przy którym nikt nie siedzi',
   'the runner stopped answering': 'runner przestał odpowiadać',
   'the runner finished without sending a report': 'runner zakończył pracę, nie przysyłając raportu',
   'the runner finished without sending the tests it found': 'runner zakończył pracę, nie przysyłając znalezionych testów',

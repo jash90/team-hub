@@ -73,7 +73,8 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
       return null;
     }
 
-    const users = new Map(boot.users.map((user) => [user.id, user]));
+    // Former members too, whom the organization's issues still name (TEAM-62).
+    const users = new Map([...boot.users, ...(boot.formerUsers ?? [])].map((user) => [user.id, user]));
     const enabled = new Set(boot.modules.filter((module) => module.enabled).map((module) => module.id));
 
     return {

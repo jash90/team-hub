@@ -155,6 +155,14 @@ pub trait Module: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Called in the transaction that takes a person out of an organization (they leave, or an
+    /// owner removes them), for switched-off modules too: what the module keeps of theirs in that
+    /// organization, and that would let them act in it, goes. Nothing of other organizations is
+    /// touched. An error refuses the removal.
+    fn member_removed(&self, _tx: &Tx, _org_id: Id, _user_id: Id) -> ApiResult<()> {
+        Ok(())
+    }
+
     /// Called after the transaction that produced the event has committed.
     fn on_event(&self, _app: &App, _event: &Event) {}
 

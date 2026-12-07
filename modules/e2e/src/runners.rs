@@ -75,10 +75,6 @@ fn map_known(row: &Row) -> rusqlite::Result<Known> {
     })
 }
 
-fn by_id(connection: &Connection, id: &str) -> ApiResult<Option<Known>> {
-    query_one(connection, &format!("SELECT {COLUMNS} FROM e2e_runner WHERE id = ?1"), [id], map_known)
-}
-
 /// A runner working for this organization; another's answers like one never seen.
 fn in_org(connection: &Connection, org_id: Id, id: &str) -> ApiResult<Option<Known>> {
     query_one(connection, &format!("SELECT {COLUMNS} FROM e2e_runner WHERE id = ?1 AND org_id = ?2"), (id, org_id), map_known)
@@ -89,20 +85,23 @@ fn works_for(projects: Option<&[String]>, key: &str) -> bool {
 }
 
 /// Notes that a runner is there, with what it now says about itself. An id belongs to the
-/// person whose token first used it. Only a service the instance's administrator runs can be
-/// the team's shared runner: it is handed other people's keys.
+/// organization the runner works for, and in it to the person whose token first used it. A
+/// service an owner of that organization runs, or the instance's administrator, can be its
+/// shared runner: what a test job hands it (the project's secrets, a token of the GitHub App for
+/// the job's repository) is the organization's, which its owners hold anyway, and no person's own
+/// key. Checked on every claim, so a runner stops being shared once its person stops owning.
 pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
-    if presence.shared && (presence.interactive || !user.is_operator()) {
-        return Err(ApiError::forbidden("Only an administrator's runner can be shared"));
+    if presence.shared && (presence.interactive || !(user.is_owner() || user.is_operator())) {
+        return Err(ApiError::forbidden("Only a runner of an owner of the organization, with nobody at it, can be shared"));
     }
 
-    if by_id(tx, &presence.id)?.is_some_and(|known| known.user_id != user.id) {
+    if in_org(tx, user.org, &presence.id)?.is_some_and(|known| known.user_id != user.id) {
         return Err(ApiError::conflict("That runner id belongs to somebody else's runner"));
     }
 
     tx.execute(
         "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10, org_id = ?11",
+         ON CONFLICT (org_id, id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10",
         rusqlite::params![
             presence.id,
             user.id,
@@ -133,9 +132,9 @@ pub fn lists_tests(kinds: &[String]) -> bool {
     kinds.iter().any(|kind| kind == "list") && finds_suites(kinds)
 }
 
-/// Whether the runner with this id finds suites itself.
-pub fn runner_finds_suites(connection: &Connection, runner_id: &str) -> ApiResult<bool> {
-    Ok(by_id(connection, runner_id)?.is_some_and(|runner| finds_suites(&runner.kinds)))
+/// Whether the runner of `org_id` with this id finds suites itself.
+pub fn runner_finds_suites(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| finds_suites(&runner.kinds)))
 }
 
 pub fn pinnable(connection: &Connection, user: &AuthUser, project: &ProjectAccess, runner_id: &str) -> ApiResult<String> {

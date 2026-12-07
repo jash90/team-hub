@@ -16,7 +16,7 @@ use super::tasks::{announce, exists, list, load, owns, startable, task_access, T
 use crate::access::{project_access, project_access_by_id};
 use crate::app::{Actor, App, Tx};
 use crate::auth::{acting_in, AuthUser};
-use crate::db::query_all;
+use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::orgs;
 use crate::services::users::get_user;
@@ -103,8 +103,16 @@ fn unavailable() -> ApiError {
 fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str) -> ApiResult<AuthUser> {
     let person = get_user(connection, row.task.run_as)?;
     let name = &person.name;
+    let org_id = orgs::project_org(connection, row.project_id)?;
+    // Whether they are active is their membership's in the project's organization (TEAM-62).
+    let active: Option<bool> = query_one(
+        connection,
+        "SELECT m.active = 1 AND u.active = 1 FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = ?1 AND m.user_id = ?2",
+        (org_id, person.id),
+        |row| row.get(0),
+    )?;
 
-    if !person.active {
+    if active == Some(false) {
         return Err(ApiError::forbidden(format!(
             "{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself"
         )));
@@ -117,7 +125,7 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
     };
     // In the project's organization, never the person's, with their role there: work in the
     // background acts where the project is. Somebody no longer in it sees none of its projects.
-    let actor = acting_in(connection, person.id, orgs::project_org(connection, row.project_id)?)?.ok_or_else(gone)?.through(module_id);
+    let actor = acting_in(connection, person.id, org_id)?.ok_or_else(gone)?.through(module_id);
 
     project_access_by_id(connection, &actor, row.project_id).map_err(|_| gone())?;
 

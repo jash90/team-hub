@@ -29,6 +29,17 @@ export function People() {
     access.reload();
   }
 
+  /** Takes somebody out of this organization; their account and their other organizations stay. */
+  async function remove(user: User): Promise<void> {
+    if (!window.confirm(t('Remove {name} from this organization? They keep their account and stay on the issues they worked on, as a former member.', { name: user.name }))) {
+      return;
+    }
+
+    await attempt(() => api.del(`/api/users/${user.id}/membership`));
+    await refresh();
+    access.reload();
+  }
+
   async function withdraw(user: User): Promise<void> {
     await attempt(() => api.del(`/api/users/${user.id}/invitation`));
     access.reload();
@@ -55,8 +66,8 @@ export function People() {
           {boot.users.map((user) => {
             const own = access.data?.find((one) => one.userId === user.id);
             const invitation = own?.invitation ?? null;
-            // An account that administers the instance is invited, switched off and on by its
-            // administrator alone.
+            // An account that administers the instance is invited by its administrator alone.
+            // Switching somebody off or removing them is this organization's, whoever they are.
             const instances = user.role === 'admin' && !operator;
             const invitable = own !== undefined && user.id !== me.id && !instances && !(user.active && own.hasPassword);
             // Somebody who signs in now gets a link to set a new password, in their own mailbox.
@@ -112,9 +123,14 @@ export function People() {
                       {t('Withdraw')}
                     </Button>
                   )}
-                  {user.id !== me.id && !pending && !instances && (
+                  {user.id !== me.id && !pending && (
                     <Button size="sm" onClick={() => void change(user, { active: !user.active })}>
                       {user.active ? t('Deactivate') : t('Reactivate')}
+                    </Button>
+                  )}
+                  {user.id !== me.id && (
+                    <Button size="sm" variant="danger" onClick={() => void remove(user)}>
+                      {t('Remove from organization')}
                     </Button>
                   )}
                   {operator && user.id !== me.id && (

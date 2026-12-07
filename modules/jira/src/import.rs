@@ -1168,7 +1168,7 @@ impl Importer {
                 let lead_email = structure.lead.as_ref().and_then(|lead| lead.email.clone()).unwrap_or_default();
                 let lead: Option<Id> = query_one(
                     tx,
-                    &format!("SELECT id FROM user WHERE email = ? AND active = 1 AND {}", members_of("id")),
+                    "SELECT u.id FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?2 AND m.active = 1 WHERE u.email = ?1 AND u.active = 1",
                     (lead_email.trim(), self.admin.org),
                     |row| row.get(0),
                 )?;

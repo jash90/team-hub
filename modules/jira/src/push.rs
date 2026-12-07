@@ -105,10 +105,18 @@ impl Session {
         }
     }
 
+    /// The person's account in Jira. One the project's organization knows already is used for
+    /// anybody, a former member too: an issue they stay on keeps them in Jira as well. Jira is
+    /// asked by address, and what it answers remembered, for one of the organization's people
+    /// alone: somebody who has left it is not looked up in its Jira under their address.
     fn account_of(&self, app: &App, user_id: Id) -> ApiResult<Option<String>> {
-        let known: Option<String> = app.read(|connection| account(connection, project_org(connection, self.project_id)?, user_id))?;
+        let (known, member): (Option<String>, bool) = app.read(|connection| {
+            let org_id = project_org(connection, self.project_id)?;
 
-        if known.is_some() {
+            Ok((account(connection, org_id, user_id)?, hub_app::services::orgs::is_member(connection, org_id, user_id)?))
+        })?;
+
+        if known.is_some() || !member {
             return Ok(known);
         }
 
