@@ -162,6 +162,8 @@ pub struct GithubState {
     pub renew_without_refresh: bool,
     /// Renewals are answered with 502.
     pub renewals_down: bool,
+    /// The user tokens whose grant the app took back, in order.
+    pub revoked_grants: Vec<String>,
 }
 
 /// GitHub's API and its web pages under one address.
@@ -191,6 +193,7 @@ impl FakeGithub {
             renewals: 0,
             renew_without_refresh: false,
             renewals_down: false,
+            revoked_grants: Vec::new(),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let github = Self { url: format!("http://{}", listener.local_addr().unwrap()), state: Arc::new(Mutex::new(state)) };
@@ -301,6 +304,7 @@ fn router(github: FakeGithub) -> Router {
         .route("/app/installations/{id}", get(installation))
         .route("/app/installations/{id}/access_tokens", post(installation_token))
         .route("/installation/repositories", get(installation_repositories))
+        .route("/applications/{client_id}/grant", axum::routing::delete(revoke_grant))
         .merge(repository)
         .with_state(github)
 }
@@ -427,8 +431,25 @@ async fn installation_repositories(State(github): State<FakeGithub>, headers: He
     answer(StatusCode::OK, json!({ "total_count": state.installation_repos.len(), "repositories": state.installation_repos }))
 }
 
-/// Writes every repository call down; one without an installation token is refused, and so is
-/// every one while tokens are rejected.
+/// Takes back what a person granted the app, with the app's client id and secret as Basic
+/// credentials and the person's token in the body, as GitHub does.
+async fn revoke_grant(State(github): State<FakeGithub>, Path(client_id): Path<String>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let basic = format!("Basic {}", STANDARD.encode(format!("{CLIENT_ID}:client-secret")));
+
+    if client_id != CLIENT_ID || authorization(&headers) != basic {
+        return unauthorized();
+    }
+
+    let Some(token) = body["access_token"].as_str() else {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Validation Failed" }));
+    };
+    github.state().revoked_grants.push(token.to_string());
+
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Writes every repository call down; one without an installation token or a person's user
+/// token is refused, and so is every one while tokens are rejected.
 async fn repository_call(State(github): State<FakeGithub>, request: Request, next: Next) -> Response {
     let (parts, body) = request.into_parts();
     let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap_or_default();
@@ -443,7 +464,7 @@ async fn repository_call(State(github): State<FakeGithub>, request: Request, nex
     };
     let (index, accepted, down, throttle) = {
         let mut state = github.state();
-        let accepted = !state.reject_tokens && call.authorization.starts_with("Bearer ghs_");
+        let accepted = !state.reject_tokens && (call.authorization.starts_with("Bearer ghs_") || call.authorization.starts_with("Bearer ghu_"));
         let route = format!("{} {}", call.method, call.path);
         let down = state.down.contains(&route);
         let throttle = state.throttled.iter().position(|(held, _)| *held == route).map(|at| match state.throttled[at].1 {
@@ -718,6 +739,17 @@ impl Hub {
     /// Claims `installation` for organization 1.
     pub async fn claim(&mut self, installation: i64) {
         Self::claim_as(&self.github.clone(), &mut self.admin, installation).await;
+    }
+
+    /// Links `client`'s GitHub account: starts linking and follows GitHub back to the instance,
+    /// as the account GitHub knows now; answers where the person lands.
+    pub async fn link(&self, client: &mut Client) -> String {
+        let url = client.post("/api/m/github/me/link", json!({})).await["url"].as_str().unwrap().to_string();
+        assert!(url.starts_with(&format!("{}/login/oauth/authorize?client_id={CLIENT_ID}&state=", self.github.url)), "{url}");
+        assert!(url.ends_with("redirect_uri=https%3A%2F%2Fhub.example%2Fhooks%2Fgithub%2Fapp%2Fauthorized"), "{url}");
+        let state = parameter(&url, "state").unwrap();
+
+        client.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await.1.unwrap()
     }
 
     /// Connects a repository to a project; answers the project's code.

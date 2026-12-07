@@ -19,5 +19,6 @@ pub use auth::AuthUser;
 pub use config::Config;
 pub use error::{ApiError, ApiResult};
 pub use module::{
-    FieldSql, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, ProjectRepository, QueryScope, RepositoryToken, ToolSpec, UserToken,
+    FieldSql, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, ProjectRepository, QueryScope, RepositoryBranch, RepositoryBranches,
+    RepositoryToken, ToolSpec, UserToken,
 };

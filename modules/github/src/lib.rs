@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod app;
 pub mod app_routes;
+pub mod branches;
 pub mod client;
 pub mod drift;
 pub mod ingest;
@@ -159,6 +160,10 @@ impl Module for GithubModule {
 
     fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryToken>> {
         app::repository_token(app, project_id, repo).transpose()
+    }
+
+    fn repository_branches(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryBranches>> {
+        branches::list(app, project_id, repo)
     }
 
     /// The token of the GitHub account the person linked through the app.

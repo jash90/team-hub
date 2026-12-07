@@ -4,9 +4,10 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{events, member, person, project, switch_module, test_app, Client};
+use common::{events, member, person, project, switch_module, test_app, test_app_with, Client, CodeHost};
 use hub_app::{App, Module};
 use hub_core::{Id, ProjectRole, Role};
 use hub_mod_e2e::{artifacts, jobs, E2eModule};
@@ -32,7 +33,10 @@ struct Hub {
 
 /// Project WEB with a repository set, an administrator, two members and a viewer.
 async fn hub() -> Hub {
-    let app = test_app();
+    hub_on(test_app()).await
+}
+
+async fn hub_on(app: App) -> Hub {
     let admin = person(&app, "Ada Admin", Role::Admin);
     let dev = person(&app, "Daria Dev", Role::Member);
     let runner = person(&app, "Robert Runner", Role::Member);
@@ -525,16 +529,8 @@ async fn a_job_can_be_sent_to_one_runner_and_is_offered_to_no_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_shared_runner_works_on_anyones_job_with_that_persons_own_token() {
+async fn a_shared_runner_clones_anyones_job_with_a_token_for_its_repository_alone() {
     let Hub { app, admin, dev, runner, .. } = hub().await;
-    // People store their own keys in a browser session, not with an API token.
-    let store = |who: &Client, value: &str| {
-        let in_person = hub_app::AuthUser { via_token: false, ..who.user.clone() };
-
-        app.db.write(|tx| hub_app::services::personal_keys::set(&app, tx, &in_person, "github_token", value)).unwrap();
-    };
-    store(&dev, "github_pat_darias-own");
-    store(&admin, "github_pat_the-administrators");
 
     // Only whoever operates the instance operates its shared runners, and a person's computer is never one.
     let shared = json!({ "runnerId": "cloud-shared", "runnerName": "Team runner", "interactive": false, "shared": true });
@@ -547,18 +543,15 @@ async fn a_shared_runner_works_on_anyones_job_with_that_persons_own_token() {
     // The refused runners were not taken note of.
     assert!(app.read(|connection| E2eModule.runners(connection, &admin.user.through("e2e"), chrono::Utc::now())).unwrap().is_empty());
 
-    // The shared runner takes Daria's job, and is handed Daria's token for it: not its operator's.
+    // The shared runner takes Daria's job and is handed a token of the App for the job's
+    // repository: neither Daria's own nor its operator's.
     let darias = dev.post("/projects/WEB/jobs", json!({})).await;
     let claimed = admin.post("/jobs/claim", shared.clone()).await;
     assert_eq!(claimed["job"]["id"], darias["id"]);
-    assert_eq!(claimed["credentials"], json!({ "githubToken": "github_pat_darias-own" }));
+    assert_eq!(claimed["credentials"], json!({ "githubToken": "ghs_acme/shop", "githubTokenExpiresAt": "2030-01-01T01:00:00Z" }));
     // It is in the claim's answer and nowhere else: not on the job as anybody reads it later.
-    assert!(!admin.get(&format!("/jobs/{}", darias["id"])).await.to_string().contains("github_pat"));
-    assert!(!admin.get("/projects/WEB/jobs").await.to_string().contains("github_pat"));
-
-    // Somebody without a stored token: the credentials are there, and empty.
-    runner.post("/projects/WEB/jobs", json!({})).await;
-    assert_eq!(admin.post("/jobs/claim", shared.clone()).await["credentials"], json!({}));
+    assert!(!admin.get(&format!("/jobs/{}", darias["id"])).await.to_string().contains("ghs_"));
+    assert!(!admin.get("/projects/WEB/jobs").await.to_string().contains("ghs_"));
 
     // A shared runner can be named by anyone who may start jobs, and shows as shared in the list.
     let named = dev.post("/projects/WEB/jobs", json!({ "onRunner": "cloud-shared" })).await;
@@ -569,15 +562,43 @@ async fn a_shared_runner_works_on_anyones_job_with_that_persons_own_token() {
         vec![("cloud-shared", true, false)]
     );
 
-    // A runner that is not shared works with what it has: no credentials at all, even its owner's.
-    admin.post("/projects/WEB/jobs", json!({})).await;
-    let own = admin.post("/jobs/claim", json!({ "runnerId": "adas-own-runner", "interactive": false })).await;
-    assert!(own["job"]["id"].is_i64());
-    assert!(own.get("credentials").is_none(), "{own}");
+    // No module declares a personal key for test jobs any more.
+    assert!(E2eModule.personal_keys().is_empty());
+}
 
-    // The key is declared, so it shows under "My keys" whichever modules are on.
-    let keys = E2eModule.personal_keys();
-    assert_eq!(keys.iter().map(|key| (key.name.as_str(), key.label.as_str())).collect::<Vec<_>>(), vec![("github_token", "GitHub token")]);
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_of_ones_own_clones_as_its_owner_and_anybody_elses_job_with_a_token_for_the_repository() {
+    let host = Arc::new(CodeHost::default());
+    let Hub { admin, dev, .. } = hub_on(test_app_with(host.clone())).await;
+    let service = json!({ "runnerId": "adas-box", "interactive": false });
+
+    // The owner's own job: the owner's own GitHub token.
+    let own = admin.post("/projects/WEB/jobs", json!({})).await;
+    let claimed = admin.post("/jobs/claim", service.clone()).await;
+    assert_eq!(claimed["job"]["id"], own["id"]);
+    assert_eq!(claimed["credentials"], json!({ "githubToken": format!("ghu_{}", admin.user.id), "githubTokenExpiresAt": "2030-01-01T08:00:00Z" }));
+
+    // Daria's job on Ada's machine: never Daria's token, a token for the repository alone.
+    let darias = dev.post("/projects/WEB/jobs", json!({})).await;
+    let claimed = admin.post("/jobs/claim", service.clone()).await;
+    assert_eq!(claimed["job"]["id"], darias["id"]);
+    assert_eq!(claimed["credentials"]["githubToken"], "ghs_acme/shop");
+
+    // Somebody's computer works with their own git sign-in: nothing is handed to it.
+    dev.post("/projects/WEB/jobs", json!({})).await;
+    let laptop = dev.post("/jobs/claim", json!({ "runnerId": "darias-laptop" })).await;
+    assert!(laptop["job"]["id"].is_i64() && laptop.get("credentials").is_none(), "{laptop}");
+
+    // The owner without a linked account: the job ends with the reason, and the queue goes on.
+    host.unlinked.lock().unwrap().push(admin.user.id);
+    let unlinked = admin.post("/projects/WEB/jobs", json!({})).await;
+    let (status, message) = admin.refused(Method::POST, "/jobs/claim", Some(service.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(message.contains("Settings → Profile"), "{message}");
+    let ended = admin.get(&format!("/jobs/{}", unlinked["id"])).await;
+    assert_eq!(ended["job"]["state"], "failed");
+    assert!(ended["job"]["error"].as_str().unwrap().contains("Settings → Profile"), "{ended}");
+    assert_eq!(admin.post("/jobs/claim", service).await, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

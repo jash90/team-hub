@@ -217,6 +217,31 @@ pub struct UserGrant {
 
 /// GitHub's answer to a request for a user token: the grant, or the error code and reason it
 /// refused with.
+/// Takes back what a person granted the app on GitHub, with every token it gave them, once
+/// they unlink their account: the app is then no longer listed among their authorized ones.
+/// GitHub takes the app's client id and secret as Basic credentials here, not a bearer token;
+/// a grant already gone is not an error.
+pub fn revoke_grant(app: &App, access_token: &str) -> ApiResult<()> {
+    let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
+    let basic = STANDARD.encode(format!("{}:{}", registration.client_id, secret(app, APP_CLIENT_SECRET)?));
+    let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).http_status_as_error(false).build();
+    let agent = ureq::Agent::new_with_config(config);
+    let response = agent
+        .delete(format!("{}/applications/{}/grant", api_url(app)?, registration.client_id))
+        .header("Authorization", format!("Basic {basic}"))
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .header("User-Agent", "team-hub")
+        .force_send_body()
+        .send_json(json!({ "access_token": access_token }))
+        .map_err(|error| ApiError::upstream(format!("GitHub is unreachable: {error}")))?;
+
+    match response.status().as_u16() {
+        204 | 404 => Ok(()),
+        status => Err(ApiError::upstream(format!("GitHub answered {status} when the grant was revoked"))),
+    }
+}
+
 fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<UserGrant, (String, String)>> {
     let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
     body["client_id"] = json!(registration.client_id);

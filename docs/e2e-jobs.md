@@ -117,16 +117,18 @@ before suites were found would list or run the folder of `directory` instead. A 
 `suite` goes to any runner that runs.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
-runners and people's own keys"). It is accepted only from an instance administrator's
-token and with `interactive: false`: 403 "Only an administrator's runner can be shared"
-otherwise. The answer to a shared runner's claim carries `credentials`, the stored keys of
-the person who asked for the job: `githubToken` (their personal key `github_token`, absent
-when they have stored none), for that job's clone and fetch only, and `gitBase`, where the
-repository is cloned from (`docs/runners.md`). When the GitHub App of the project's
-organization reaches the repository, `githubToken` is instead a token for that repository
-alone that runs out at `githubTokenExpiresAt`. A runner that is not
-shared gets no `credentials` field. The token is read when the claim is answered; it is
-not kept on the job and no other route returns it.
+runners, people's own keys and git access"). It is accepted only from an instance
+administrator's token and with `interactive: false`: 403 "Only an administrator's runner can
+be shared" otherwise. The answer to the claim of any runner that is not `interactive`
+carries `credentials: { githubToken, githubTokenExpiresAt?, gitBase? }` for that job's clone
+and fetch only (`docs/runners.md` → "Git access per runner kind"): on a shared runner, and
+for anybody else's job on a runner of somebody's own, a token of the GitHub App for the
+job's repository alone; for the owner's own job on their runner, the owner's own token from
+their linked GitHub account. When none can be given the claim answers 409 and the job fails
+with the reason (no App installation reaches the repository, or the owner's account is not
+linked). An interactive runner (the desktop app) gets no `credentials` field: it uses the
+person's own git sign-in. The token is made when the claim is answered; it is not kept on
+the job and no other route returns it.
 
 A claimed or running job whose runner has not been heard from for ten minutes fails with
 "the runner stopped answering" (any write to the job counts as an answer: a `PATCH`, log
@@ -218,7 +220,7 @@ type E2eCatalogState = { catalog: E2eCatalog | null; job: E2eJob | null; runnerR
 
 | Request | Answer |
 |---|---|
-| `GET /projects/{key}/branches` | `E2eBranches`: every branch of `repo` (up to 3000), the default first. GitHub is asked with the caller's own personal key `github_token`; without it, or when GitHub does not show the repository to it, `available: false` with the `reason`, and the ref is typed |
+| `GET /projects/{key}/branches` | `E2eBranches`: every branch of `repo` (up to 3000), the default first. GitHub is asked through the GitHub App, the same for anybody who can see the project; when no App installation reaches the repository, or it is not connected to the project, `available: false` with the `reason`, and the ref is typed |
 | `POST /projects/{key}/catalog` `{ ref?, sha?, onRunner?, fresh? }` | `E2eCatalogState` (members). With `sha`, the kept list of that commit when there is one; otherwise the open `list` job for it and the same `onRunner`, or a new one at `sha` (or at `ref` when no `sha` is given). `fresh` lists the commit again |
 | `GET /projects/{key}/catalog?sha=&job=&onRunner=` | `E2eCatalogState` as it stands: the list of commit `sha`, or the one job `job` delivered |
 

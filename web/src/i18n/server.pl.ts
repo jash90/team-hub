@@ -288,7 +288,17 @@ export const exact: Record<string, string> = {
   'A runner cannot put a run back in the queue': 'Runner nie może odesłać zlecenia z powrotem do kolejki',
   'A runner id is 1 to 100 characters without spaces': 'Identyfikator runnera to od 1 do 100 znaków bez spacji',
   "That runner id belongs to somebody else's runner": 'Ten identyfikator należy do runnera innej osoby',
-  'No GitHub token can be given for this run: its runner uses keys of its own': 'Dla tego uruchomienia nie można wydać tokenu GitHuba: jego runner używa własnych kluczy',
+  "No GitHub token can be given for this run: its runner is somebody's computer, which uses their own git sign-in":
+    'Dla tego uruchomienia nie można wydać tokenu GitHuba: jego runner to czyjś komputer, który korzysta z własnego logowania do gita',
+  'This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again':
+    'To uruchomienie jest na Twoim runnerze, który działa w GitHubie jako Ty, ale Twoje konto GitHub nie jest połączone; połącz je w Ustawienia → Profil i uruchom ponownie',
+  "This run names no repository, and only the requester's own runner works without one; nothing can be given to this runner for git":
+    'To uruchomienie nie wskazuje repozytorium, a bez niego działa tylko własny runner zlecającego; temu runnerowi nie można wydać dostępu do gita',
+  'This test job is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then run the tests again':
+    'Ten test jest na Twoim runnerze, który działa w GitHubie jako Ty, ale Twoje konto GitHub nie jest połączone; połącz je w Ustawienia → Profil i uruchom testy ponownie',
+  'not a revoked authorization': 'to nie jest cofnięcie autoryzacji',
+  'the GitHub account was unlinked': 'konto GitHub zostało odłączone',
+  'nobody linked this GitHub account': 'nikt nie połączył tego konta GitHub',
   'Give either runnerId (the caller is the runner) or onRunner (send it to one), not both': 'Podaj runnerId (wywołujący jest runnerem) albo onRunner (wyślij do wskazanego), nie oba naraz',
   'That runner has not connected to this server': 'Ten runner nie połączył się jeszcze z tym serwerem',
   "That runner is somebody's computer; only its owner sends work to it by name": 'Ten runner to czyjś komputer; pracę może do niego wysłać tylko właściciel',
@@ -301,9 +311,7 @@ export const exact: Record<string, string> = {
   'Your keys are changed in the browser, signed in, not with an API token': 'Klucze zmienia się w przeglądarce po zalogowaniu, nie tokenem API',
   'A key is one line without spaces': 'Klucz to jedna linia bez spacji',
   'Anthropic API key': 'Klucz API Anthropic',
-  'GitHub token': 'Token GitHuba',
   'The model key for your agent runs on a shared runner; those runs are billed to it. The desktop app does not use it: it works with your own Claude sign-in.': 'Klucz modelu dla Twoich zadań agentów na wspólnym runnerze; ich koszt idzie na ten klucz. Aplikacja desktopowa go nie używa: pracuje na Twoim własnym logowaniu do Claude.',
-  'Used to clone repositories for your test jobs and agent runs on a shared runner, and to list a repository’s branches when you run tests. A fine-grained token with read access to contents is enough for tests; pushing needs write access.': 'Służy do klonowania repozytoriów dla Twoich testów i zadań agentów na wspólnym runnerze oraz do pobierania listy branchy repozytorium, gdy uruchamiasz testy. Do testów wystarczy token z dostępem do odczytu zawartości; wypychanie wymaga zapisu.',
   'The API address must start with https://': 'Adres API musi zaczynać się od https://',
   'That is not one of the models the server can use': 'To nie jest żaden z modeli, których może używać serwer',
   'The monthly cap is an amount in US dollars': 'Miesięczny limit to kwota w dolarach USA',
@@ -535,11 +543,6 @@ export const exact: Record<string, string> = {
     'Zanim wyślesz testy, podaj, który commit został pobrany (PATCH zadania z polem "commit")',
   'That job runs the suite: its runner sends a report, not a list of tests': 'To zadanie uruchamia testy: jego runner wysyła raport, a nie listę testów',
   'This project has no repository to test': 'Ten projekt nie ma repozytorium do testowania',
-  'Add your GitHub token (Settings → My keys) to pick from the repository’s branches':
-    'Dodaj swój token GitHuba (Ustawienia → Moje klucze), aby wybierać spośród branchy repozytorium',
-  'GitHub rejected your GitHub token': 'GitHub odrzucił Twój token GitHuba',
-  'GitHub refused the request: the token cannot read this repository, or the rate limit is reached':
-    'GitHub odmówił: token nie ma dostępu do tego repozytorium albo wyczerpano limit zapytań',
   'the runner could not run the suite': 'runnerowi nie udało się uruchomić testów',
   'An artifact can be at most 200 MB': 'Jeden plik może mieć najwyżej 200 MB',
   'The artifacts of one run can take at most 2 GB together': 'Pliki jednego przebiegu mogą zajmować razem najwyżej 2 GB',
@@ -620,9 +623,15 @@ export const patterns: Record<string, string> = {
   'No mail is sent about "{kind}"': 'Nie wysyłamy maili o „{kind}”',
   'GitHub will not merge it: {said}': 'GitHub go nie scali: {t:said}',
   'GitHub answered {status} to the merge: {said}': 'GitHub odpowiedział kodem {status} na scalanie: {t:said}',
-  // ---- the branches of a project's test repository ----
-  'GitHub answered {status} when its branches were listed': 'GitHub odpowiedział kodem {status} przy pobieraniu listy branchy',
-  'GitHub does not show {repo} to your GitHub token': 'Twój token GitHuba nie widzi repozytorium {repo}',
+  // ---- git access a runner is given with its work ----
+  'No GitHub App installation reaches {repo} in this project, so the runner gets no git access for this run; connect the repository through the GitHub App, then start the run again':
+    'Żadna instalacja aplikacji GitHub nie sięga do {repo} w tym projekcie, więc runner nie dostaje dostępu do gita dla tego uruchomienia; połącz repozytorium przez aplikację GitHub i uruchom ponownie',
+  'No GitHub App installation reaches {repo} in this project, so the runner gets nothing to clone it with; connect the repository through the GitHub App, then run the tests again':
+    'Żadna instalacja aplikacji GitHub nie sięga do {repo} w tym projekcie, więc runner nie ma czym go sklonować; połącz repozytorium przez aplikację GitHub i uruchom testy ponownie',
+  '{repo} is not connected to this project through the GitHub App, so its branches cannot be listed':
+    'Repozytorium {repo} nie jest połączone z tym projektem przez aplikację GitHub, więc nie można pobrać listy jego branchy',
+  'GitHub answered {status} when the grant was revoked': 'GitHub odpowiedział kodem {status} przy cofaniu autoryzacji',
+  "GitHub's rate limit is used up until {at} UTC; team-hub waits for it": 'Limit zapytań do GitHuba jest wyczerpany do {at} UTC; team-hub czeka na jego odnowienie',
   // ---- with a thing's name in them ----
   '{what} not found': 'Nie znaleziono: {t:what}',
   '{what} needs a name of 1 to 60 characters': 'Nazwa musi mieć od 1 do 60 znaków ({t:what})',

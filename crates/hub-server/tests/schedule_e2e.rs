@@ -44,7 +44,8 @@ async fn claimed(scene: &mut Scene, id: i64) -> Value {
     assert_eq!(scene.admin.post(&format!("/api/tasks/{id}/run"), json!({})).await["state"], "running");
 
     for _ in 0..200 {
-        let claim = scene.runner.post("/api/m/e2e/jobs/claim", json!({ "runnerId": "cloud-1", "runnerName": "Cloud runner 1", "interactive": false })).await;
+        // A runner at somebody's desk: it clones with their own git sign-in, so no GitHub App is needed.
+        let claim = scene.runner.post("/api/m/e2e/jobs/claim", json!({ "runnerId": "cloud-1", "runnerName": "Cloud runner 1" })).await;
 
         if !claim.is_null() {
             return claim;
@@ -66,19 +67,27 @@ async fn a_scheduled_suite_stays_running_until_its_job_ends_and_reports_what_the
 
     let made = scene
         .admin
-        .post("/api/projects/WEB/tasks", json!({ "kind": "e2e.job", "name": "Nightly suite", "slot": "on_demand", "config": { "ref": "release", "filter": "tests/cart.e2e.ts" } }))
+        .post(
+            "/api/projects/WEB/tasks",
+            json!({ "kind": "e2e.job", "name": "Nightly suite", "slot": "on_demand", "config": { "ref": "release", "filter": "tests/cart.e2e.ts" } }),
+        )
         .await;
     let id = made["id"].as_i64().expect("a task id");
 
     let claim = claimed(&mut scene, id).await;
     let job = claim["job"]["id"].as_i64().unwrap();
-    assert_eq!((&claim["job"]["ref"], &claim["job"]["filter"], &claim["job"]["repo"]), (&json!("release"), &json!("tests/cart.e2e.ts"), &json!("acme/shop")));
+    assert_eq!(
+        (&claim["job"]["ref"], &claim["job"]["filter"], &claim["job"]["repo"]),
+        (&json!("release"), &json!("tests/cart.e2e.ts"), &json!("acme/shop"))
+    );
     let waiting = task(&mut scene, id).await;
     assert_eq!((&waiting["state"], &waiting["progress"]), (&json!("running"), &json!("Tests of release queued for a runner")));
 
     // The runner sends the report and finishes: the task's attempt ends with the job.
-    let (status, stored) =
-        scene.runner.send_raw(&format!("/api/m/e2e/projects/WEB/runs?job={job}"), &[("content-type", "application/xml".to_string())], REPORT.as_bytes().to_vec()).await;
+    let (status, stored) = scene
+        .runner
+        .send_raw(&format!("/api/m/e2e/projects/WEB/runs?job={job}"), &[("content-type", "application/xml".to_string())], REPORT.as_bytes().to_vec())
+        .await;
     assert_eq!(status, StatusCode::OK, "{stored}");
     assert_eq!(scene.runner.post(&format!("/api/m/e2e/jobs/{job}/finish"), json!({})).await["state"], "succeeded");
 
@@ -94,7 +103,10 @@ async fn a_scheduled_suite_stays_running_until_its_job_ends_and_reports_what_the
     let job = claim["job"]["id"].as_i64().unwrap();
     scene.runner.post(&format!("/api/m/e2e/jobs/{job}/finish"), json!({ "error": "npm ci exited with 1" })).await;
     let failed = task(&mut scene, id).await;
-    assert_eq!((&failed["state"], &failed["lastError"], &failed["result"]["summary"]), (&json!("failed"), &json!("npm ci exited with 1"), &json!("1 of 3 tests failed, 0 flaky")));
+    assert_eq!(
+        (&failed["state"], &failed["lastError"], &failed["result"]["summary"]),
+        (&json!("failed"), &json!("npm ci exited with 1"), &json!("1 of 3 tests failed, 0 flaky"))
+    );
 
     // Cancelled before any runner took it.
     assert_eq!(scene.admin.post(&format!("/api/tasks/{id}/run"), json!({})).await["state"], "running");
@@ -119,7 +131,10 @@ async fn a_scheduled_suite_stays_running_until_its_job_ends_and_reports_what_the
 async fn a_project_without_a_repository_to_test_fails_the_task_with_where_to_set_one() {
     let mut scene = scene().await;
     scene.admin.post("/api/projects", json!({ "key": "API", "name": "Api" })).await;
-    let id = scene.admin.post("/api/projects/API/tasks", json!({ "kind": "e2e.job", "name": "Suite", "slot": "on_demand", "config": {} })).await["id"].as_i64().unwrap();
+    let id = scene.admin.post("/api/projects/API/tasks", json!({ "kind": "e2e.job", "name": "Suite", "slot": "on_demand", "config": {} })).await
+        ["id"]
+        .as_i64()
+        .unwrap();
     scene.admin.post(&format!("/api/tasks/{id}/run"), json!({})).await;
     let mut seen = Value::Null;
 

@@ -52,7 +52,7 @@ export function RunnersView() {
       )}
       {runners.data?.some((runner) => runner.shared) && (
         <p className="muted runner-note">
-          {t('A shared runner works with your own keys.')} <Link href="/settings/keys">{t('Set them in Settings → My keys')}</Link>
+          {t('A shared runner works with your own model key.')} <Link href="/settings/keys">{t('Set it in Settings → My keys')}</Link>
         </p>
       )}
       {team.length > 0 && (
@@ -93,7 +93,7 @@ function RunnerCard({ runner, owner }: { runner: Runner; owner: string | null })
           {runner.interactive ? t('computer') : t('service')}
         </Tag>
         {runner.id === hereRunner() && <Tag tone="blue" title={t('The desktop app this page is shown in.')}>{t('this computer')}</Tag>}
-        {runner.shared && <Tag tone="green" title={t('The team’s runner: it takes anyone’s work and carries it out with that person’s own keys (Settings → My keys).')}>{t('shared')}</Tag>}
+        {runner.shared && <Tag tone="green" title={t('The team’s runner: it takes anyone’s work and carries it out with that person’s own model key (Settings → My keys) and the GitHub App’s access to the work’s repository.')}>{t('shared')}</Tag>}
         <code className="runner-id" title={t('The runner’s id: what a scheduled task names to send its work to this runner.')}>
           {runner.id}
         </code>

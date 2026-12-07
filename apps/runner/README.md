@@ -23,8 +23,7 @@ server, to GitHub, to the model provider. What it is built to is in
 |---|---|
 | `TEAM_HUB_URL` | The server: its private address (`http://team-hub.railway.internal:8080`) or the public one |
 | `TEAM_HUB_TOKEN` | An API token the runner signs in with (team-hub → Settings → API tokens). For a shared runner: an administrator's, made for the runner alone |
-| `RUNNER_SHARED` | `1` (the default when neither key below is set): the team's runner, which works with each person's own keys. `0`: its owner's, with the two keys below |
-| `GITHUB_TOKEN` | Only for a runner that is not shared: clones, fetches and pushes over HTTPS. Without it such a runner clones only public repositories and pushes nothing |
+| `RUNNER_SHARED` | `1` (the default when `ANTHROPIC_API_KEY` is not set): the team's runner, which works with each person's own model key. `0`: its owner's, with the key below |
 | `ANTHROPIC_API_KEY` | Only for a runner that is not shared: the model key for agent runs. Without it such a runner takes test jobs only |
 | `RUNNER_NAME` | Shown on runs, jobs and the Runners list; default `Cloud runner` |
 | `RUNNER_KINDS` | Agent run kinds it takes, comma-separated; default `implement,review,custom` |
@@ -34,10 +33,13 @@ server, to GitHub, to the model provider. What it is built to is in
 | `RUNNER_ALLOW_SHELL` | `1` gives agent threads a shell where the sandbox does not work. Off by default; read Safety first |
 | `RUNNER_DATA_DIR` | Clones, working trees, browsers, state; `/data` in the image. Mount a volume there |
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; `job` in the image |
-| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from; default `https://github.com` (a GitHub Enterprise address, or a test's stand-in). A shared runner is told the address with each piece of work when the instance has a GitHub App, and uses this one otherwise |
+| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when team-hub says no address with the work; default `https://github.com` (a GitHub Enterprise address, or a test's stand-in) |
 
-A shared runner needs only the first two and a volume at `/data`: the keys, and where the
-work's repository is cloned from, come from team-hub with each run and job.
+A runner needs only the first two and a volume at `/data`. It has no GitHub token of its
+own: git access, and where the work's repository is cloned from, come from team-hub with
+each run and job, through the instance's GitHub App (see below). `GITHUB_TOKEN` is not read
+any more: one left in the environment is removed from it all the same, and the log says to
+remove it.
 
 With `TEAM_HUB_URL` or `TEAM_HUB_TOKEN` missing the runner stays up, says once a minute what
 is missing and does nothing else. A value it cannot use (a number that is not one, a kind it
@@ -45,26 +47,32 @@ does not carry out) is replaced by the default and named in the log.
 
 ## Shared, or somebody's own
 
-**Shared** (the default, with no key in its environment): the runner is the team's. It has
-no model key and no GitHub token; each person stores their own in team-hub (Settings → My
-keys), and the runner is handed the requester's keys with every run or job it claims
-([`docs/runners.md`](../../docs/runners.md) → Shared runners). It uses them for that work
-only: the model key in the environment of that one helper process, the token for that
-work's git commands. It writes neither to disk; they are dropped when the work is over.
+**Shared** (the default, with no model key in its environment): the runner is the team's.
+It has no model key; each person stores their own in team-hub (Settings → My keys), and the
+runner is handed the requester's with every run it claims, together with a GitHub App token
+for that work's repository alone ([`docs/runners.md`](../../docs/runners.md) → Git access per
+runner kind). It uses them for that work only: the model key in the environment of that one
+helper process, the token for that work's git commands. It writes neither to disk; they are
+dropped when the work is over.
 
 - The server takes a runner as shared only from an **administrator's** token. With another
   one it answers 403; the runner says so in its log and asks again with each heartbeat.
-- Clones are shared between people. Before each use the runner fetches with the requester's
-  token, and when that token cannot read the repository the work fails with the reason; the
-  clone somebody else's token made is not used instead.
+- Clones are shared between people. Before each use the runner fetches with the token that
+  came with the work, and when that token cannot read the repository the work fails with the
+  reason; an older clone is not used instead.
 - When the runner restarts, the keys it held are gone. A run it was working on fails with
   "the runner restarted and no longer holds your keys; start the run again".
 - Two runners side by side are two services, each with a volume and a `RUNNER_NAME` of its
   own ("Cloud runner 1", "Cloud runner 2"). A runner's id is made once and kept on its volume.
 
-**Not shared** (`RUNNER_SHARED=0`, or a key of its own set): the runner is its owner's, takes
-their runs and those marked as shared, and uses `GITHUB_TOKEN` and `ANTHROPIC_API_KEY` from
-its environment. After a restart it continues its threads in the same session.
+**Not shared** (`RUNNER_SHARED=0`, or `ANTHROPIC_API_KEY` set): the runner is its owner's,
+takes their runs and those marked as shared, and uses `ANTHROPIC_API_KEY` from its
+environment. For git, team-hub gives it the owner's own token, from their linked GitHub
+account (Settings → Profile), with the owner's own work, and a GitHub App token for that
+repository alone with anybody else's: the owner's token never goes to somebody else's
+machine, and nobody else's to theirs. Without a linked account the owner's own work fails
+with where to link it. After a restart it continues its threads in the same session and
+asks team-hub for a new git token for each.
 
 ## On Railway, next to the server
 
@@ -78,17 +86,18 @@ its environment. After a restart it continues its threads in the same session.
 4. Service → **Variables**: `TEAM_HUB_URL=http://${{team-hub.RAILWAY_PRIVATE_DOMAIN}}:8080`
    (the server's service name in place of `team-hub`; the port is the one the server listens
    on) and `TEAM_HUB_TOKEN` (an administrator's, for a shared runner), plus `RUNNER_NAME` and
-   whatever else from the table. `GITHUB_TOKEN` and `ANTHROPIC_API_KEY` only for a runner
-   that is not shared.
+   whatever else from the table. `ANTHROPIC_API_KEY` only for a runner that is not shared;
+   no `GITHUB_TOKEN`.
    Private networking keeps the traffic inside the project; the public address works too.
 5. No domain and no port: the runner listens on nothing. One replica: two would share
    nothing and each be a runner of its own, which is fine, but each then needs its own volume.
 
 The token is a person's: the runner sees and may edit what that person may. Make an account
 for the runner alone (an administrator, for a shared one) and a token for nothing else. For
-GitHub, each person's (or the runner's own) fine-grained token with *Contents: read and
-write* on the repositories is enough; pull requests are opened by the server with its own
-token (Settings → GitHub), so the repository has to be connected to the project there.
+GitHub nothing goes in the runner's environment: the instance's GitHub App has to reach the
+repositories and they have to be connected to their projects (Settings → GitHub). Pull
+requests are opened by the server, in the name of the person who requested the run when
+their GitHub account is linked, and through the App otherwise.
 
 ### One runner per organization
 
@@ -110,8 +119,8 @@ server gives them to another runner if it stays away for ten minutes).
 (cd apps/desktop/sidecar && npm ci --omit=dev)
 cargo build --release -p hub-desktop-core --bin hub-runner
 TEAM_HUB_URL=http://localhost:8080 TEAM_HUB_TOKEN=th_… \
-RUNNER_DATA_DIR=$HOME/.team-hub-runner target/release/hub-runner        # shared; or with its own keys:
-# GITHUB_TOKEN=ghp_… ANTHROPIC_API_KEY=sk-ant-… (then RUNNER_SHARED is 0 by itself)
+RUNNER_DATA_DIR=$HOME/.team-hub-runner target/release/hub-runner        # shared; or with a model key of its own:
+# ANTHROPIC_API_KEY=sk-ant-… (then RUNNER_SHARED is 0 by itself)
 ```
 
 Needs git and Node 22.18 or newer on the PATH. Not being root, it runs test jobs as itself
@@ -135,10 +144,10 @@ and says so.
   you trust.
 - **The helper holds the model key and none of the runner's tokens.** Its environment is
   made from nothing: where programs are, proxy and certificate settings, a home of its own,
-  `ANTHROPIC_API_KEY` (on a shared runner: the key of the person that run is for). The runner removes `TEAM_HUB_TOKEN`, `GITHUB_TOKEN` and
+  `ANTHROPIC_API_KEY` (on a shared runner: the key of the person that run is for). The runner removes `TEAM_HUB_TOKEN`, `GITHUB_TOKEN` (not used, but removed should one be set) and
   `ANTHROPIC_API_KEY` from its own environment at start, also from what the kernel shows of
   it, and closes itself to inspection by its children.
-- **The GitHub token goes to git for one command at a time**, through that command's
+- **The GitHub token that came with the work goes to git for one command at a time**, through that command's
   environment, and is offered only to the host it is for. It is in no git config, no remote
   address, and no file under `/data`.
 - **A test job runs a repository's own code**, so it is kept apart: a folder of its own with

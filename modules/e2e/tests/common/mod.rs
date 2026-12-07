@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
@@ -12,7 +12,9 @@ use hub_app::services::issues::{create_issue, update_issue};
 use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::search::search;
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::{access, Actor, App, AuthUser, Config, Module};
+use hub_app::{
+    access, Actor, ApiResult, App, AuthUser, Config, Module, ModuleMeta, RepositoryBranch, RepositoryBranches, RepositoryToken, UserToken,
+};
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
 use serde_json::Value;
@@ -20,11 +22,64 @@ use tower::ServiceExt;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// Plays the part of the GitHub module: everybody has linked their GitHub account
+/// (`ghu_{user id}`) but the people in `unlinked`, the App reaches every repository of `acme`
+/// (`ghs_{repo}`), and lists the branches of `acme/shop`.
+#[derive(Default)]
+pub struct CodeHost {
+    pub unlinked: Mutex<Vec<Id>>,
+}
+
+impl Module for CodeHost {
+    fn meta(&self) -> ModuleMeta {
+        ModuleMeta { id: "code-host", name: "Code host", description: "", version: "1", depends_on: &[], default_enabled: true }
+    }
+
+    fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
+        let linked = !self.unlinked.lock().unwrap().contains(&user_id);
+
+        Some(Ok(linked.then(|| UserToken {
+            token: format!("ghu_{user_id}"),
+            expires_at: Some("2030-01-01T08:00:00Z".to_string()),
+            login: format!("person-{user_id}"),
+        })))
+    }
+
+    fn repository_token(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryToken>> {
+        repo.starts_with("acme/").then(|| Ok(RepositoryToken { token: format!("ghs_{repo}"), expires_at: "2030-01-01T01:00:00Z".to_string() }))
+    }
+
+    fn repository_branches(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryBranches>> {
+        (repo == "acme/shop").then(|| {
+            let branch = |name: &str| RepositoryBranch { name: name.to_string(), sha: format!("sha-of-{name}") };
+            let mut branches: Vec<RepositoryBranch> = (0..100).map(|n| branch(&format!("feature/{n:03}"))).collect();
+            branches.extend([branch("main"), branch("fix/a")]);
+
+            Ok(RepositoryBranches { default_branch: Some("main".to_string()), branches, truncated: false })
+        })
+    }
+}
+
+/// The application with this module and a stand-in code host (`CodeHost`).
 pub fn test_app() -> App {
+    test_app_with(Arc::new(CodeHost::default()))
+}
+
+/// The same with the code host given, to change it while the test runs.
+pub fn test_app_with(host: Arc<CodeHost>) -> App {
+    application(vec![Arc::new(E2eModule) as Arc<dyn Module>, host])
+}
+
+/// This module alone: no module connects repositories or gives git access.
+pub fn bare_app() -> App {
+    application(vec![Arc::new(E2eModule) as Arc<dyn Module>])
+}
+
+fn application(modules: Vec<Arc<dyn Module>>) -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-e2e-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
 
-    App::new(Config::for_tests(directory), vec![Arc::new(E2eModule) as Arc<dyn Module>]).expect("the test application starts")
+    App::new(Config::for_tests(directory), modules).expect("the test application starts")
 }
 
 /// The module's routes as the server mounts them: each request is marked as the module's, so

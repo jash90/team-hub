@@ -15,7 +15,6 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 # The branches of a project's repository, asked of GitHub with the person's own key.
-ureq.workspace = true
 ts-rs.workspace = true
 # Artifacts: the upload is written to disk as it arrives, and served back with Range support.
 tokio = { workspace = true, features = ["io-util"] }

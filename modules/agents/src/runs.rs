@@ -32,7 +32,8 @@ const MAX_EVENT_TEXT: usize = 100_000;
 const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CHANGED_ITEMS: usize = 2000;
 
-const SELECT: &str = "SELECT r.id, i.key, coalesce(i.summary, ''), p.key, r.kind, r.instructions, r.state, r.requested_by, r.shared, r.runner_id, r.runner_name,
+const SELECT: &str =
+    "SELECT r.id, i.key, coalesce(i.summary, ''), p.key, r.kind, r.instructions, r.state, r.requested_by, r.shared, r.runner_id, r.runner_name,
         r.model, r.repo, r.branch, r.pull_request_url, r.summary, r.input_tokens, r.output_tokens, r.cost_usd, r.cancel_requested,
         (SELECT count(*) FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'),
         r.question_pending, r.created_at, r.started_at, r.finished_at, r.issue_id, r.project_id, r.runner_user_id,
@@ -295,10 +296,13 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
     let id = tx.last_insert_rowid();
 
     match (&new.runner_id, &new.on_runner) {
-        (Some(_), Some(_)) => return Err(ApiError::bad_request("Give either runnerId (the caller is the runner) or onRunner (send it to one), not both")),
+        (Some(_), Some(_)) => {
+            return Err(ApiError::bad_request("Give either runnerId (the caller is the runner) or onRunner (send it to one), not both"))
+        }
         (Some(runner), None) => {
             let runner = runner_id(runner)?;
-            let name = own_runner(tx, user, runner)?.ok_or_else(|| ApiError::bad_request("That runner has not announced itself yet; send a heartbeat first"))?;
+            let name = own_runner(tx, user, runner)?
+                .ok_or_else(|| ApiError::bad_request("That runner has not announced itself yet; send a heartbeat first"))?;
 
             hold(tx, id, runner, &name, Some(user.id))?;
         }
@@ -685,9 +689,8 @@ pub struct Heartbeat {
     pub shared: bool,
 }
 
-/// The model key a person stores for their runs on a shared runner, and their GitHub token.
+/// The model key a person stores for their runs on a shared runner.
 pub const MODEL_KEY: &str = "anthropic_api_key";
-pub const GITHUB_KEY: &str = "github_token";
 
 fn yes() -> bool {
     true
@@ -744,10 +747,12 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
 /// Somebody's computer takes such work from its owner only; a service from anyone who may
 /// start the run.
 fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_key: &str) -> ApiResult<String> {
-    let found: Option<(Id, String, String, Option<String>, bool, bool)> =
-        query_one(tx, "SELECT user_id, name, kinds, projects, interactive, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
-        })?;
+    let found: Option<(Id, String, String, Option<String>, bool, bool)> = query_one(
+        tx,
+        "SELECT user_id, name, kinds, projects, interactive, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+        (runner, user.org),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+    )?;
     let Some((owner, name, kinds, projects, interactive, shared)) = found else {
         return Err(ApiError::bad_request("That runner has not connected to this server"));
     };
@@ -809,7 +814,8 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     tx.execute("UPDATE agent_runner SET last_seen_at = ?1, org_id = ?3 WHERE id = ?2", (&tx.now, runner, user.org))?;
 
     let (pinned_only, shared): (bool, bool) =
-        query_one(tx, "SELECT pinned_only, shared FROM agent_runner WHERE id = ?1", [runner], |row| Ok((row.get(0)?, row.get(1)?)))?.unwrap_or((false, false));
+        query_one(tx, "SELECT pinned_only, shared FROM agent_runner WHERE id = ?1", [runner], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .unwrap_or((false, false));
     let (visible, mut params) = visible_projects(user, "r.project_id");
     // Sent to this runner by name; or to nobody, and then its requester's own or one marked
     // as shared. The team's runner takes anyone's.
@@ -819,7 +825,13 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         (false, false) => "(r.on_runner = ? OR (r.on_runner IS NULL AND (r.requested_by = ? OR r.shared = 1)))",
     };
     // A project's run is the server's: no runner takes one.
-    let mut conditions = vec![visible, "r.state = 'queued'".to_string(), "r.issue_id IS NOT NULL".to_string(), offered.to_string(), format!("r.kind IN ({})", placeholders(wanted.kinds.len()))];
+    let mut conditions = vec![
+        visible,
+        "r.state = 'queued'".to_string(),
+        "r.issue_id IS NOT NULL".to_string(),
+        offered.to_string(),
+        format!("r.kind IN ({})", placeholders(wanted.kinds.len())),
+    ];
     params.push(SqlValue::Text(runner.to_string()));
 
     if !pinned_only && !shared {
@@ -844,7 +856,9 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         params.push(SqlValue::Integer(run_id));
     }
 
-    let Some(row) = rows(tx, &format!("WHERE {} ORDER BY r.on_runner IS NULL, r.id LIMIT 1", conditions.join(" AND ")), params)?.pop() else { return Ok(None) };
+    let Some(row) = rows(tx, &format!("WHERE {} ORDER BY r.on_runner IS NULL, r.id LIMIT 1", conditions.join(" AND ")), params)?.pop() else {
+        return Ok(None);
+    };
     let name = owner.unwrap_or_else(|| runner.to_string());
 
     hold(tx, row.run.id, runner, &name, Some(user.id))?;
@@ -852,23 +866,91 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     Ok(Some(row.run.id))
 }
 
-/// What the shared runner holding a run gets for it: the requester's model key, and for git a
-/// token for the run's repository alone (`git_token`). None for any other runner. This is the
-/// one place keys leave the server. It may ask GitHub, so it is never called inside a write.
+/// The runner holding a run, as far as what it is given goes: the team's (`shared`), one with
+/// a person at it (`interactive`), and whose it is.
+struct Holder {
+    shared: bool,
+    interactive: bool,
+    owner: Option<Id>,
+}
+
+fn holder_of(connection: &Connection, id: Id) -> ApiResult<Option<Holder>> {
+    query_one(
+        connection,
+        "SELECT n.shared, n.interactive, r.runner_user_id FROM agent_run r JOIN agent_runner n ON n.id = r.runner_id WHERE r.id = ?1",
+        [id],
+        |row| Ok(Holder { shared: row.get(0)?, interactive: row.get(1)?, owner: row.get(2)? }),
+    )
+}
+
+const NOT_LINKED: &str = "This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again";
+const NO_REPOSITORY: &str =
+    "This run names no repository, and only the requester's own runner works without one; nothing can be given to this runner for git";
+
+/// What the runner holding a run gets for it (`docs/runners.md`), on a runner nobody sits at:
+/// git access (`git_access`), and on a shared runner the requester's model key. None for
+/// somebody's computer, which works with that person's own sign-ins. This is the one place
+/// keys leave the server. It may ask GitHub, so it is never called inside a write. An error
+/// means the runner can get nothing to work on the run with: the caller ends the run
+/// (`refuse`).
 pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
-    let (row, shared) = app.read(|connection| Ok((load(connection, id)?, held_by_shared(connection, id)?)))?;
-
-    if !shared {
-        return Ok(None);
-    }
-
+    let (row, holder) = app.read(|connection| Ok((load(connection, id)?, holder_of(connection, id)?)))?;
+    let Some(holder) = holder.filter(|holder| !holder.interactive) else { return Ok(None) };
     let mut keys = serde_json::Map::new();
 
-    if let Some(value) = app.read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, MODEL_KEY))? {
-        keys.insert("anthropicApiKey".to_string(), Value::String(value));
+    if holder.shared {
+        if let Some(value) = app.read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, MODEL_KEY))? {
+            keys.insert("anthropicApiKey".to_string(), Value::String(value));
+        }
     }
 
-    keys.extend(git_token(app, &row)?);
+    keys.extend(git_access(app, &row, &holder)?);
+
+    Ok(Some(Value::Object(keys)))
+}
+
+/// A fresh git token for the runner holding a run, for a run that outlasts the one it claimed
+/// with or a runner that restarted (`githubToken`, `githubTokenExpiresAt`, `gitBase`).
+pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
+    let (row, holder) = app.read(|connection| Ok((load(connection, id)?, holder_of(connection, id)?)))?;
+    let Some(holder) = holder.filter(|holder| !holder.interactive) else {
+        return Err(ApiError::conflict(
+            "No GitHub token can be given for this run: its runner is somebody's computer, which uses their own git sign-in",
+        ));
+    };
+
+    git_access(app, &row, &holder).map(Value::Object)
+}
+
+/// `githubToken` for a run and `gitBase`, where its repository is cloned from. On the
+/// requester's own runner that is not shared, their own GitHub token (`App::user_token`), so
+/// what the agent pushes is theirs; on any other runner a token that reaches only the run's
+/// repository (`App::repository_token`): the requester's token never reaches somebody else's
+/// machine. Either may expire (`githubTokenExpiresAt`) and is renewed through
+/// `renewed_git_token`. There is no other key: without one of these the runner gets nothing,
+/// and the error says why.
+fn git_access(app: &App, row: &RunRow, holder: &Holder) -> ApiResult<serde_json::Map<String, Value>> {
+    let mut keys = serde_json::Map::new();
+    let (token, expires_at) = if !holder.shared && holder.owner == Some(row.run.requested_by) {
+        let token = app.user_token(row.run.requested_by)?.ok_or_else(|| ApiError::conflict(NOT_LINKED))?;
+
+        (token.token, token.expires_at)
+    } else {
+        let repo = row.run.repo.as_deref().map(str::trim).filter(|repo| !repo.is_empty()).ok_or_else(|| ApiError::conflict(NO_REPOSITORY))?;
+        let token = app.repository_token(row.project_id, repo)?.ok_or_else(|| {
+            ApiError::conflict(format!(
+                "No GitHub App installation reaches {repo} in this project, so the runner gets no git access for this run; connect the repository through the GitHub App, then start the run again"
+            ))
+        })?;
+
+        (token.token, Some(token.expires_at))
+    };
+
+    keys.insert("githubToken".to_string(), Value::String(token));
+
+    if let Some(at) = expires_at {
+        keys.insert("githubTokenExpiresAt".to_string(), Value::String(at));
+    }
 
     // Where the run's repository is cloned from: the runner is not set up with it.
     match app.git_base(row.project_id) {
@@ -879,55 +961,39 @@ pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
         Err(error) => tracing::warn!("no git address for run {}: {}", row.run.id, error.message),
     }
 
-    Ok(Some(Value::Object(keys)))
-}
-
-/// A fresh git token for the shared runner holding a run, for a run that outlasts the one it
-/// claimed with (`githubToken` and `githubTokenExpiresAt`).
-pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
-    let (row, shared) = app.read(|connection| Ok((load(connection, id)?, held_by_shared(connection, id)?)))?;
-    let token = match shared {
-        true => git_token(app, &row)?,
-        false => serde_json::Map::new(),
-    };
-
-    if token.is_empty() {
-        return Err(ApiError::conflict("No GitHub token can be given for this run: its runner uses keys of its own"));
-    }
-
-    Ok(Value::Object(token))
-}
-
-fn held_by_shared(connection: &Connection, id: Id) -> ApiResult<bool> {
-    Ok(query_one(connection, "SELECT n.shared FROM agent_run r JOIN agent_runner n ON n.id = r.runner_id WHERE r.id = ?1", [id], |row| row.get(0))?.unwrap_or(false))
-}
-
-/// `githubToken` for a run: a token that reaches only the run's repository and expires within
-/// the hour (`githubTokenExpiresAt`), when the project's code host can give one; otherwise the
-/// requester's own GitHub key, which does not expire.
-fn git_token(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value>> {
-    let mut keys = serde_json::Map::new();
-    let repository = match row.run.repo.as_deref() {
-        Some(repo) => app.repository_token(row.project_id, repo).unwrap_or_else(|error| {
-            tracing::warn!("no token for the repository of run {}: {}", row.run.id, error.message);
-            None
-        }),
-        None => None,
-    };
-
-    match repository {
-        Some(token) => {
-            keys.insert("githubToken".to_string(), Value::String(token.token));
-            keys.insert("githubTokenExpiresAt".to_string(), Value::String(token.expires_at));
-        }
-        None => {
-            if let Some(value) = app.read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, GITHUB_KEY))? {
-                keys.insert("githubToken".to_string(), Value::String(value));
-            }
-        }
-    }
-
     Ok(keys)
+}
+
+/// Ends a run its runner was just handed and can get nothing to work on with: left claimed it
+/// would come back to the same runner on every claim and block its queue.
+pub fn refuse(tx: &Tx, id: Id, why: &str) -> ApiResult<()> {
+    tx.execute("UPDATE agent_run SET summary = ?1 WHERE id = ?2", (why, id))?;
+    add_event(tx, id, AgentEventKind::Error, why, None, None)?;
+    finish(tx, id, AgentRunState::Failed)?;
+
+    announce(tx, id)
+}
+
+/// The person who requested a run, when that is the caller and a runner of their own holds it
+/// while it is for issue `issue_id` and not over (`Module::run_requester`): what is done for the
+/// run in their name, such as opening its pull request, is done with their own GitHub account.
+/// The same rule as `git_access`: whoever holds somebody else's run (a shared run, or one sent to
+/// their runner) never acts as its requester, and gets `None`.
+pub fn requester(connection: &Connection, caller: &AuthUser, id: Id, issue_id: Id) -> ApiResult<Option<Id>> {
+    let held_for_caller =
+        query_one(connection, "SELECT requested_by, runner_user_id, issue_id, state, runner_id FROM agent_run WHERE id = ?1", [id], |row| {
+            let (requested_by, runner_user, issue, state, runner): (Id, Option<Id>, Option<Id>, String, Option<String>) =
+                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
+            let held = requested_by == caller.id
+                && runner_user == Some(caller.id)
+                && issue == Some(issue_id)
+                && runner.as_deref().is_some_and(|runner| runner != SERVER_RUNNER)
+                && AgentRunState::parse(&state).is_some_and(|state| state != AgentRunState::Queued && !state.is_finished());
+
+            Ok(held.then_some(requested_by))
+        })?;
+
+    Ok(held_for_caller.flatten())
 }
 
 /// Marks a queued run as taken by a runner.
@@ -947,7 +1013,11 @@ pub fn known(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> Ap
     use hub_core::runners::{Runner, RunnerActive, RunnerWork};
 
     let (visible, params) = visible_projects(user, "r.project_id");
-    let held = rows(connection, &format!("WHERE {visible} AND r.state IN ('claimed', 'running', 'waiting') AND r.runner_id IS NOT NULL ORDER BY r.id"), params)?;
+    let held = rows(
+        connection,
+        &format!("WHERE {visible} AND r.state IN ('claimed', 'running', 'waiting') AND r.runner_id IS NOT NULL ORDER BY r.id"),
+        params,
+    )?;
 
     Ok(runners(connection, user, now)?
         .into_iter()

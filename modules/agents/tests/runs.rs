@@ -20,7 +20,9 @@ use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::search::search;
 use hub_app::services::sprints::{create_sprint, SprintInput};
 use hub_app::services::users::{create_token, create_user, update_user, NewUser, UserPatch};
-use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, Tx};
+use hub_app::{
+    Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, RepositoryToken, Tx, UserToken,
+};
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_agents::model::RETRY_BASE_MS;
 use hub_mod_agents::types::AgentProposalState;
@@ -289,6 +291,38 @@ struct Remote {
     created: Mutex<Vec<Value>>,
     /// When set, the next creation waits at it twice: once to say it has started, once to be let go.
     gate: Mutex<Option<Arc<Barrier>>>,
+}
+
+/// Plays the part of the GitHub module for git access: everybody has linked their GitHub
+/// account (`ghu_{user id}`) unless named in `unlinked`, and the App reaches `acme/shop` alone
+/// (`ghs_acme/shop`).
+#[derive(Default)]
+struct CodeHost {
+    unlinked: Mutex<Vec<Id>>,
+}
+
+impl Module for CodeHost {
+    fn meta(&self) -> ModuleMeta {
+        ModuleMeta { id: "code-host", name: "Code host", description: "", version: "1", depends_on: &[], default_enabled: true }
+    }
+
+    fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
+        let linked = !self.unlinked.lock().unwrap().contains(&user_id);
+
+        Some(Ok(linked.then(|| UserToken {
+            token: format!("ghu_{user_id}"),
+            expires_at: Some("2030-01-01T08:00:00Z".to_string()),
+            login: format!("person-{user_id}"),
+        })))
+    }
+
+    fn repository_token(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryToken>> {
+        (repo == "acme/shop").then(|| Ok(RepositoryToken { token: format!("ghs_{repo}"), expires_at: "2030-01-01T01:00:00Z".to_string() }))
+    }
+
+    fn git_base(&self, _app: &App, _project_id: Id) -> Option<ApiResult<String>> {
+        Some(Ok("https://github.example".to_string()))
+    }
 }
 
 /// Plays the part of the Jira module: issues of JIR exist there first and are numbered there.
@@ -841,12 +875,7 @@ fn other_organization(world: &World) -> String {
         .db
         .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
         .unwrap();
-    let new = NewUser {
-        name: "Olga Other".to_string(),
-        email: "olga@example.com".to_string(),
-        password: None,
-        role: Some(Role::Admin),
-    };
+    let new = NewUser { name: "Olga Other".to_string(), email: "olga@example.com".to_string(), password: None, role: Some(Role::Admin) };
     let (olga, olga_token) = world
         .app
         .db
@@ -1358,7 +1387,7 @@ async fn a_runner_with_nobody_at_it_has_its_pushes_decided_on_the_web_from_the_c
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such_work_from_its_owner_only() {
-    let world = world();
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
     let (_, other_token) = person(&world.app, "Piotr Runner", "piotr@example.com", Role::Member);
     let beat = |runner: &str, name: &str, more: Value| {
         let mut beat = json!({ "runnerId": runner, "name": name, "kinds": ["implement"], "version": "1" });
@@ -1417,7 +1446,7 @@ async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such
     // A service takes named work from anyone who may start it, shared or not; and what is
     // sent to it comes before the older run in the queue.
     let older = world.post("/issues/WEB-2/runs", json!({ "kind": "implement" })).await;
-    let (status, theirs) = start(&other_token, json!({ "kind": "implement", "onRunner": "cloud" })).await;
+    let (status, theirs) = start(&other_token, json!({ "kind": "implement", "onRunner": "cloud", "repo": "acme/shop" })).await;
     assert_eq!((status, &theirs["shared"]), (StatusCode::OK, &json!(false)), "{theirs}");
     assert_eq!(
         claim(&world, &other_token, "thinkpad", json!(["implement"])).await,
@@ -1446,7 +1475,7 @@ fn store_key(world: &World, user: &AuthUser, name: &str, value: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_own_keys() {
-    let world = world();
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
     let (piotr, piotr_token) = person(&world.app, "Piotr Member", "piotr@example.com", Role::Member);
     let shared =
         json!({ "runnerId": "cloud-1", "name": "Cloud runner 1", "kinds": ["implement"], "version": "1", "interactive": false, "shared": true });
@@ -1477,27 +1506,122 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
     let (_, loose) = start(json!({ "kind": "implement" })).await;
     assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await, Value::Null);
 
-    // With it: the run that was not shared and not the administrator's is taken, and the
-    // answer carries Piotr's keys, not the administrator's.
+    // With it the run that was not shared and not the administrator's is taken; but it names
+    // no repository, so the runner can be given nothing for git: the run ends with the reason
+    // and does not come back to the runner on its next claim.
     store_key(&world, &piotr, "anthropic_api_key", "sk-ant-piotr-0001");
     store_key(&world, &world.admin, "anthropic_api_key", "sk-ant-admin-9999");
-    let taken = claim(&world, &world.token, "cloud-1", json!(["implement"])).await;
-    assert_eq!((&taken["run"]["id"], &taken["run"]["runnerName"]), (&loose["id"], &json!("Cloud runner 1")));
-    assert_eq!(taken["credentials"], json!({ "anthropicApiKey": "sk-ant-piotr-0001" }), "no GitHub token stored, so none is sent");
+    let (status, refused) =
+        world.send(&world.token, Method::POST, "/runs/claim", Some(json!({ "runnerId": "cloud-1", "kinds": ["implement"] }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused["error"]["message"].as_str().unwrap().contains("names no repository"), "{refused}");
+    let ended = world.run(loose["id"].as_i64().unwrap()).await;
+    assert_eq!(ended["run"]["state"], "failed");
+    assert!(texts(&ended["events"]).iter().any(|text| text.contains("names no repository")), "{ended}");
+    assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await, Value::Null);
 
-    store_key(&world, &piotr, "github_token", "ghp_piotr");
-    let (status, named) = start(json!({ "kind": "implement", "onRunner": "cloud-1" })).await;
+    // With a repository: Piotr's model key and, for git, a token of the App for that repository
+    // alone, never Piotr's own GitHub token nor the administrator's.
+    let (status, named) = start(json!({ "kind": "implement", "onRunner": "cloud-1", "repo": "acme/shop" })).await;
     assert_eq!(status, StatusCode::OK, "{named}");
     let taken = claim(&world, &world.token, "cloud-1", json!(["implement"])).await;
-    assert_eq!(taken["credentials"], json!({ "anthropicApiKey": "sk-ant-piotr-0001", "githubToken": "ghp_piotr" }));
+    assert_eq!((&taken["run"]["id"], &taken["run"]["runnerName"]), (&named["id"], &json!("Cloud runner 1")));
+    assert_eq!(
+        taken["credentials"],
+        json!({
+            "anthropicApiKey": "sk-ant-piotr-0001",
+            "githubToken": "ghs_acme/shop",
+            "githubTokenExpiresAt": "2030-01-01T01:00:00Z",
+            "gitBase": "https://github.example"
+        })
+    );
 
     // Nowhere else: not on the run, not in its events, and not for a runner that is not shared.
     let detail = world.run(named["id"].as_i64().unwrap()).await;
-    assert!(!detail.to_string().contains("sk-ant-") && !detail.to_string().contains("ghp_"), "{detail}");
+    assert!(!detail.to_string().contains("sk-ant-") && !detail.to_string().contains("ghs_"), "{detail}");
     world.post("/runners/heartbeat", json!({ "runnerId": "desk", "name": "Desk", "kinds": ["implement"], "version": "1" })).await;
     world.post("/issues/WEB-2/runs", json!({ "kind": "implement" })).await;
     let own = claim(&world, &world.token, "desk", json!(["implement"])).await;
     assert!(own["run"]["id"].is_i64() && own.get("credentials").is_none(), "{own}");
+}
+
+/// The id of an issue, by its key.
+fn issue_id(world: &World, key: &str) -> Id {
+    world.app.read(|connection| Ok(issue_access(connection, &world.admin, key)?.0)).expect("the issue")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses_run_with_a_token_for_the_repository() {
+    let host = Arc::new(CodeHost::default());
+    let world = world_with(vec![host.clone() as Arc<dyn Module>]);
+    let (piotr, piotr_token) = person(&world.app, "Piotr Member", "piotr@example.com", Role::Member);
+    world
+        .post("/runners/heartbeat", json!({ "runnerId": "box", "name": "Build box", "kinds": ["implement"], "version": "1", "interactive": false }))
+        .await;
+    let renew = |token: &str, id: i64| {
+        let token = token.to_string();
+        let world = &world;
+        async move { world.send(&token, Method::POST, &format!("/runs/{id}/git-token"), Some(json!({}))).await }
+    };
+
+    // The owner's own run: their own GitHub token, so what the agent pushes is theirs; no model
+    // key, the runner has its own.
+    let own = world.post("/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
+    let own_id = own["id"].as_i64().unwrap();
+    let taken = claim(&world, &world.token, "box", json!(["implement"])).await;
+    assert_eq!(taken["run"]["id"], own["id"]);
+    let admin_token = format!("ghu_{}", world.admin.id);
+    assert_eq!(
+        taken["credentials"],
+        json!({ "githubToken": admin_token, "githubTokenExpiresAt": "2030-01-01T08:00:00Z", "gitBase": "https://github.example" })
+    );
+    let (status, renewed) = renew(&world.token, own_id).await;
+    assert_eq!((status, &renewed["githubToken"]), (StatusCode::OK, &json!(admin_token)), "{renewed}");
+    let (status, _) = renew(&piotr_token, own_id).await;
+    assert_ne!(status, StatusCode::OK, "only the holder renews");
+
+    // Whose the run is, for what is done in the requester's name: only for the holder, and only
+    // for the run's own issue.
+    let (web1, web2) = (issue_id(&world, "WEB-1"), issue_id(&world, "WEB-2"));
+    assert_eq!(world.app.run_requester(&world.admin, own_id, web1).unwrap(), Some(world.admin.id));
+    assert_eq!(world.app.run_requester(&world.admin, own_id, web2).unwrap(), None, "another issue");
+    assert_eq!(world.app.run_requester(&piotr, own_id, web1).unwrap(), None, "not the holder");
+
+    // Piotr's run sent to the box: his token never reaches the administrator's machine; it gets
+    // a token for the run's repository alone, and renews that.
+    let (status, theirs) = world
+        .send(&piotr_token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "implement", "onRunner": "box", "repo": "acme/shop" })))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{theirs}");
+    let theirs_id = theirs["id"].as_i64().unwrap();
+    let taken = claim(&world, &world.token, "box", json!(["implement"])).await;
+    assert_eq!(taken["run"]["id"], theirs["id"]);
+    assert_eq!(taken["credentials"]["githubToken"], "ghs_acme/shop");
+    assert!(!taken.to_string().contains(&format!("ghu_{}", piotr.id)), "{taken}");
+    assert_eq!(renew(&world.token, theirs_id).await.1["githubToken"], "ghs_acme/shop");
+    // Nor does the administrator act as Piotr for it: his run held on somebody else's runner
+    // is opened by the app, not in his name.
+    assert_eq!(world.app.run_requester(&world.admin, theirs_id, web2).unwrap(), None, "somebody else's run");
+    assert_eq!(world.app.run_requester(&piotr, theirs_id, web2).unwrap(), None, "not the holder");
+
+    // Piotr's run with no repository: nothing for git on somebody else's runner. It ends.
+    let (_, bare) = world.send(&piotr_token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "implement", "onRunner": "box" }))).await;
+    let (status, refused) = world.send(&world.token, Method::POST, "/runs/claim", Some(json!({ "runnerId": "box", "kinds": ["implement"] }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(world.run(bare["id"].as_i64().unwrap()).await["run"]["state"], "failed");
+
+    // The owner without a linked GitHub account: the run ends, saying what to do, and the
+    // runner's queue goes on.
+    host.unlinked.lock().unwrap().push(world.admin.id);
+    let unlinked = world.post("/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
+    let (status, refused) = world.send(&world.token, Method::POST, "/runs/claim", Some(json!({ "runnerId": "box", "kinds": ["implement"] }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused["error"]["message"].as_str().unwrap().contains("Settings → Profile"), "{refused}");
+    let ended = world.run(unlinked["id"].as_i64().unwrap()).await;
+    assert_eq!((&ended["run"]["state"], &ended["run"]["runnerId"]), (&json!("failed"), &json!("box")));
+    assert_eq!(claim(&world, &world.token, "box", json!(["implement"])).await, Value::Null);
+    let (status, _) = renew(&world.token, own_id).await;
+    assert_eq!(status, StatusCode::CONFLICT, "nor is a token renewed for somebody no longer linked");
 }
 
 #[tokio::test(flavor = "multi_thread")]

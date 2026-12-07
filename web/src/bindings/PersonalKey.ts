@@ -6,6 +6,6 @@
  */
 export type PersonalKey = { 
 /**
- * Lower-case letters and underscores, e.g. "github_token".
+ * Lower-case letters and underscores, e.g. "anthropic_api_key".
  */
 name: string, label: string, hint: string, };

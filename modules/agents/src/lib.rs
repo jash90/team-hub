@@ -136,12 +136,11 @@ impl Module for AgentsModule {
                 label: "Anthropic API key".into(),
                 hint: "The model key for your agent runs on a shared runner; those runs are billed to it. The desktop app does not use it: it works with your own Claude sign-in.".into(),
             },
-            hub_core::runners::PersonalKey {
-                name: runs::GITHUB_KEY.into(),
-                label: "GitHub token".into(),
-                hint: "Used to clone repositories for your test jobs and agent runs on a shared runner, and to list a repository’s branches when you run tests. A fine-grained token with read access to contents is enough for tests; pushing needs write access.".into(),
-            },
         ]
+    }
+
+    fn run_requester(&self, app: &App, caller: &AuthUser, run_id: Id, issue_id: Id) -> Option<ApiResult<Option<Id>>> {
+        Some(app.read(|connection| runs::requester(connection, caller, run_id, issue_id)))
     }
 
     fn runners(&self, connection: &Connection, viewer: &AuthUser, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<hub_core::runners::Runner>> {

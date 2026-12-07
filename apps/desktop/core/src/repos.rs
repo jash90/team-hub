@@ -1,7 +1,8 @@
 //! The clones a runner keeps by itself (docs/cloud-runner.md § Repositories): one per
 //! repository under its data folder, cloned the first time a run or a job names it and
-//! fetched before each use. The token goes to git for one command at a time (`git::RemoteAuth`)
-//! and is in no config, no remote address and no child process's environment.
+//! fetched before each use. A runner has no GitHub token of its own: each piece of work comes
+//! with one from TeamHub. It goes to git for one command at a time (`git::RemoteAuth`) and is
+//! in no config, no remote address and no child process's environment.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -13,8 +14,8 @@ use crate::secrets::Secret;
 
 pub const GITHUB: &str = "https://github.com";
 
-/// What a piece of work came with for git on a shared runner: where its repository is cloned
-/// from, as the server said, and the token for it (none: only what is public can be read).
+/// What a piece of work came with for git on a headless runner: where its repository is cloned
+/// from, as the server said, and the token for it.
 #[derive(Debug, Clone)]
 pub struct WorkGit {
     /// None when the server says no address (one older than this runner, or one without a
@@ -34,13 +35,11 @@ impl WorkGit {
 
 pub struct Repos {
     root: PathBuf,
-    /// Where `owner/name` is cloned from (`RUNNER_GIT_BASE`), unless the work says otherwise:
-    /// the runner's own token reaches only this address, whatever a server says.
+    /// Where `owner/name` is cloned from (`RUNNER_GIT_BASE`), unless the work says otherwise.
     base: String,
-    /// The runner's own token; none for a shared runner, which is given one with each piece of work.
-    auth: Option<RemoteAuth>,
-    /// A shared runner: a failure to read is the requester's token's, and is said so.
-    shared: bool,
+    /// The desktop app's clones, made with the person's own git sign-in; else a headless
+    /// runner's, which have only what each piece of work comes with.
+    persons_own: bool,
     /// One at a time per clone: git does not like two fetches into the same repository.
     busy: Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>,
 }
@@ -65,27 +64,34 @@ pub fn parse_name(name: &str) -> CoreResult<(String, String)> {
 }
 
 impl Repos {
-    pub fn new(root: PathBuf, base: &str, token: Option<Secret>, shared: bool) -> Self {
+    /// A headless runner's clones, under `root`, of repositories at `base` unless the work says
+    /// another address.
+    pub fn new(root: PathBuf, base: &str) -> Self {
         let base = base.trim().trim_end_matches('/').to_string();
 
-        Self { auth: token.map(|token| RemoteAuth::new(&base, token)), shared, root, base, busy: Mutex::new(HashMap::new()) }
+        Self { persons_own: false, root, base, busy: Mutex::new(HashMap::new()) }
     }
 
     /// The token for one command: the one that came with the work, for the address it came
-    /// with, else the runner's own.
-    fn auth_of(&self, work: Option<&WorkGit>) -> Option<RemoteAuth> {
-        match work {
-            Some(work) => work.token.clone().map(|token| RemoteAuth::new(self.base_of(Some(work)), token)),
-            None => self.auth.clone(),
+    /// with. The desktop app uses the person's own sign-in for what came with nothing; a
+    /// headless runner has nothing of its own to fall back on, and says so.
+    fn auth_of(&self, work: Option<&WorkGit>) -> CoreResult<Option<RemoteAuth>> {
+        match (work.and_then(|work| work.token.clone()), self.persons_own) {
+            (Some(token), _) => Ok(Some(RemoteAuth::new(self.base_of(work), token))),
+            (None, true) => Ok(work.is_none().then_some(RemoteAuth::PersonsOwn)),
+            (None, false) => Err(CoreError::not_possible(
+                "TeamHub gave no GitHub access with this work, and a runner has none of its own. The team's GitHub App has to reach the repository (Settings → GitHub), or, on a runner of your own, your GitHub account has to be linked (Settings → Profile); then start this again",
+            )),
         }
     }
 
-    /// On a shared runner a repository that cannot be read is the requester's to fix: the
-    /// reason names where, and the clone another person's token made is not used instead.
+    /// On a headless runner a repository that cannot be read with the token TeamHub gave is
+    /// to be fixed there: the reason names where, and a clone made earlier with another
+    /// token is not used instead.
     fn unreadable(&self, name: &str, error: CoreError) -> CoreError {
-        match (self.shared, error) {
-            (true, CoreError::Git { command, reason }) => CoreError::not_possible(format!(
-                "Your GitHub token cannot read {name} (git {command}: {reason}). Set one that can in TeamHub under Settings → My keys, and start this again"
+        match (self.persons_own, error) {
+            (false, CoreError::Git { command, reason }) => CoreError::not_possible(format!(
+                "The GitHub access TeamHub gave cannot read {name} (git {command}: {reason}). The team's GitHub App has to reach it, or, on a runner of your own, your linked GitHub account; then start this again"
             )),
             (_, error) => error,
         }
@@ -94,7 +100,7 @@ impl Repos {
     /// The desktop app's clones for test jobs of projects it has no mapped clone for: made
     /// with whatever the person has signed git in with.
     pub fn of_the_person(root: PathBuf) -> Self {
-        Self { auth: Some(RemoteAuth::PersonsOwn), shared: false, root, base: GITHUB.to_string(), busy: Mutex::new(HashMap::new()) }
+        Self { persons_own: true, root, base: GITHUB.to_string(), busy: Mutex::new(HashMap::new()) }
     }
 
     pub fn root(&self) -> &Path {
@@ -125,7 +131,7 @@ impl Repos {
     fn ensure_with(&self, name: &str, work: Option<&WorkGit>) -> CoreResult<PathBuf> {
         let (owner, repo) = parse_name(name)?;
         let url = self.url_of(work, &owner, &repo);
-        let auth = self.auth_of(work);
+        let auth = self.auth_of(work)?;
         let auth = auth.as_ref();
         let folder = self.root.join(&owner);
         let path = folder.join(&repo);
@@ -165,20 +171,24 @@ impl Repos {
 
     /// Fetches a clone this runner made. A clone it did not make gets no token.
     pub fn fetch(&self, clone: &Path, work: Option<&WorkGit>) -> CoreResult<()> {
-        let auth = self.auth_for(clone, work);
+        let auth = self.auth_for(clone, work)?;
 
         self.alone(clone, || git::fetch(clone, auth.as_ref()))
     }
 
     /// Pushes exactly `commit` to `branch` on origin, never forced.
     pub fn push(&self, clone: &Path, branch: &str, commit: &str, work: Option<&WorkGit>) -> CoreResult<()> {
-        let auth = self.auth_for(clone, work);
+        let auth = self.auth_for(clone, work)?;
 
         self.alone(clone, || git::push_as(clone, branch, commit, auth.as_ref()))
     }
 
-    fn auth_for(&self, clone: &Path, work: Option<&WorkGit>) -> Option<RemoteAuth> {
-        self.auth_of(work).filter(|_| clone.starts_with(&self.root))
+    fn auth_for(&self, clone: &Path, work: Option<&WorkGit>) -> CoreResult<Option<RemoteAuth>> {
+        if clone.starts_with(&self.root) {
+            self.auth_of(work)
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -198,33 +208,51 @@ mod tests {
 
     #[test]
     fn the_address_holds_no_token() {
-        let repos = Repos::new(PathBuf::from("/data/repos"), "https://github.com/", Some(Secret::new("ghp_secret")), false);
+        let repos = Repos::new(PathBuf::from("/data/repos"), "https://github.com/");
+        let work = WorkGit::new(None, Some(Secret::new("ghs_secret")));
 
-        assert_eq!(repos.url_of(None, "acme", "web"), "https://github.com/acme/web.git");
-        assert!(!format!("{:?}", repos.auth).contains("ghp_secret"));
+        assert_eq!(repos.url_of(Some(&work), "acme", "web"), "https://github.com/acme/web.git");
+        assert!(!format!("{:?}", repos.auth_of(Some(&work)).unwrap()).contains("ghs_secret"));
     }
 
     #[test]
-    fn work_is_cloned_from_where_the_server_says_and_the_runners_own_token_stays_at_its_own_address() {
-        let repos = Repos::new(PathBuf::from("/data/repos"), "https://github.com", Some(Secret::new("ghp_own")), false);
+    fn work_is_cloned_from_where_the_server_says_with_the_token_it_came_with_and_nothing_else() {
+        let repos = Repos::new(PathBuf::from("/data/repos"), "https://github.com");
         let work = WorkGit::new(Some(" https://ghes.example/ "), Some(Secret::new("ghs_work")));
 
         assert_eq!(repos.url_of(Some(&work), "acme", "web"), "https://ghes.example/acme/web.git");
-        assert!(matches!(repos.auth_of(Some(&work)), Some(RemoteAuth::Token { base, token }) if base == "https://ghes.example" && token.expose() == "ghs_work"));
-        assert!(matches!(repos.auth_of(None), Some(RemoteAuth::Token { base, token }) if base == "https://github.com" && token.expose() == "ghp_own"));
+        assert!(
+            matches!(repos.auth_of(Some(&work)), Ok(Some(RemoteAuth::Token { base, token })) if base == "https://ghes.example" && token.expose() == "ghs_work")
+        );
 
-        // Work that came without a token gets none, not the runner's own.
-        assert!(repos.auth_of(Some(&WorkGit::new(Some("https://ghes.example"), None))).is_none());
+        // Work that came without a token, or no work at all: a runner has nothing of its own
+        // to use instead, and says what gives it access.
+        for bare in [Some(WorkGit::new(Some("https://ghes.example"), None)), None] {
+            let error = repos.auth_of(bare.as_ref()).unwrap_err().to_string();
+
+            assert!(error.contains("no GitHub access") && error.contains("Settings → Profile"), "{error}");
+        }
+
+        // A clone outside its own folder gets no token whatever the work came with.
+        assert!(repos.auth_for(Path::new("/elsewhere/web"), Some(&work)).unwrap().is_none());
 
         // A server that says no address, or not a web one: the runner's own address, for the
         // work's token too.
-        let enterprise = Repos::new(PathBuf::from("/data/repos"), "https://ghes.example", None, true);
+        let enterprise = Repos::new(PathBuf::from("/data/repos"), "https://ghes.example");
 
         for odd in [None, Some(""), Some("/data/repos"), Some("file:///data/repos"), Some("ext::sh -c id"), Some("ssh://host")] {
-            let work = WorkGit::new(odd, Some(Secret::new("ghp_person")));
+            let work = WorkGit::new(odd, Some(Secret::new("ghs_person")));
 
             assert_eq!(enterprise.url_of(Some(&work), "acme", "web"), "https://ghes.example/acme/web.git", "{odd:?}");
-            assert!(matches!(enterprise.auth_of(Some(&work)), Some(RemoteAuth::Token { base, .. }) if base == "https://ghes.example"), "{odd:?}");
+            assert!(matches!(enterprise.auth_of(Some(&work)), Ok(Some(RemoteAuth::Token { base, .. })) if base == "https://ghes.example"), "{odd:?}");
         }
+    }
+
+    #[test]
+    fn the_desktop_apps_clones_use_the_persons_own_sign_in() {
+        let repos = Repos::of_the_person(PathBuf::from("/home/ada/clones"));
+
+        assert!(matches!(repos.auth_of(None), Ok(Some(RemoteAuth::PersonsOwn))));
+        assert!(matches!(repos.auth_of(Some(&WorkGit::new(None, Some(Secret::new("ghs_work"))))), Ok(Some(RemoteAuth::Token { .. }))));
     }
 }

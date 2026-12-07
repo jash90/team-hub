@@ -24,8 +24,8 @@ type Props = {
 
 /**
  * The ref a test job runs: a branch picked from the repository's list (the default one first),
- * or any branch, tag or commit typed. Without the person's GitHub token it is a plain field
- * that says why.
+ * or any branch, tag or commit typed. When the team's GitHub App does not reach the
+ * repository it is a plain field that says why.
  */
 export function BranchInput({ projectKey, savedRepo, value, onChange, placeholder, disabled }: Props) {
   const branches = useRemote(() => (savedRepo !== null ? api.get<E2eBranches>(`${BASE}/projects/${projectKey}/branches`) : Promise.resolve(null)), [projectKey, savedRepo]);

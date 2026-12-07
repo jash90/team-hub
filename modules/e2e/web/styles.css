@@ -804,11 +804,6 @@
   min-width: 0;
 }
 
-.e2e-where-note {
-  margin: 0;
-  font-size: 12.5px;
-}
-
 .e2e-runner-name {
   display: flex;
   align-items: center;

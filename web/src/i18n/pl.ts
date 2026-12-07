@@ -561,8 +561,8 @@ export const pl: Record<string, string> = {
   'To the start page': 'Do strony startowej',
   'The runner’s id: what a scheduled task names to send its work to this runner.': 'Identyfikator runnera: podaje się go w czynności harmonogramu, żeby wysłać jej pracę na ten runner.',
   'My keys': 'Moje klucze',
-  'A shared runner belongs to the team and has no keys of its own: it works on your agent runs and test jobs with yours, so your runs are billed to you and reach only what you can reach. The keys are stored encrypted, are never shown again, and leave the server only to a shared runner that has taken your work, or to GitHub when your GitHub token lists a repository’s branches for you. The desktop app does not need them.':
-    'Wspólny runner należy do zespołu i nie ma własnych kluczy: Twoje zadania agentów i testy wykonuje na Twoich kluczach, więc koszt idzie na Twoje konto, a runner sięga tylko tam, gdzie Ty masz dostęp. Klucze są przechowywane zaszyfrowane, nigdy nie są pokazywane ponownie i opuszczają serwer wyłącznie do wspólnego runnera, który podjął Twoją pracę, albo do GitHuba, gdy Twój token GitHuba pobiera dla Ciebie listę branchy repozytorium. Aplikacja desktopowa ich nie potrzebuje.',
+  'A shared runner belongs to the team and has no model key of its own: it works on your agent runs with yours, so they are billed to you. It reaches GitHub through the team’s GitHub App, for the repository of your work alone. Your key is stored encrypted, is never shown again, and leaves the server only to a shared runner that has taken your work. The desktop app does not need it.':
+    'Wspólny runner należy do zespołu i nie ma własnego klucza modelu: Twoje zadania agentów wykonuje na Twoim kluczu, więc koszt idzie na Twoje konto. Do GitHuba sięga przez aplikację GitHub zespołu, wyłącznie do repozytorium Twojej pracy. Klucz jest przechowywany zaszyfrowany, nigdy nie jest pokazywany ponownie i opuszcza serwer wyłącznie do wspólnego runnera, który podjął Twoją pracę. Aplikacja desktopowa go nie potrzebuje.',
   'No module that is switched on uses personal keys.': 'Żaden włączony moduł nie używa kluczy osobistych.',
   set: 'ustawiony',
   'not set': 'nieustawiony',
@@ -572,10 +572,11 @@ export const pl: Record<string, string> = {
   'Paste a new value to replace it': 'Wklej nową wartość, żeby go zastąpić',
   'Paste the key': 'Wklej klucz',
   Replace: 'Zastąp',
-  'The team’s runner: it takes anyone’s work and carries it out with that person’s own keys (Settings → My keys).': 'Runner zespołu: bierze pracę każdej osoby i wykonuje ją na jej własnych kluczach (Ustawienia → Moje klucze).',
+  'The team’s runner: it takes anyone’s work and carries it out with that person’s own model key (Settings → My keys) and the GitHub App’s access to the work’s repository.':
+    'Runner zespołu: bierze pracę każdej osoby i wykonuje ją na jej własnym kluczu modelu (Ustawienia → Moje klucze) i z dostępem aplikacji GitHub do repozytorium tej pracy.',
   shared: 'wspólny',
-  'A shared runner works with your own keys.': 'Wspólny runner pracuje na Twoich własnych kluczach.',
-  'Set them in Settings → My keys': 'Ustaw je w Ustawienia → Moje klucze',
+  'A shared runner works with your own model key.': 'Wspólny runner pracuje na Twoim własnym kluczu modelu.',
+  'Set it in Settings → My keys': 'Ustaw go w Ustawienia → Moje klucze',
   'The team’s': 'Zespołu',
   'Agent runs and test suites need a repository on disk. A runner has one and carries them out: the desktop app on somebody’s computer, using that computer, or a service in a container, using the container.':
     'Zadania agentów i testy potrzebują repozytorium na dysku. Runner je ma i wykonuje tę pracę: aplikacja desktopowa na czyimś komputerze korzysta z tego komputera, a usługa w kontenerze z zasobów kontenera.',

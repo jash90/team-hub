@@ -81,11 +81,14 @@ offered to nobody else; without it, any runner that fits takes it, as before.
 This is how a person chooses whose resources are used: "this computer" in the desktop app
 pins to the app's own id; "Cloud runner" pins to the service; "any" leaves it to the queue.
 
-## Shared runners and people's own keys
+## Shared runners, people's own keys and git access
 
-A cloud runner is the team's, not one person's: it carries out work for anyone, and it has
-no model key and no GitHub token of its own. Each person stores **their own** in team-hub,
-and a shared runner works on a person's run or job with that person's keys.
+A cloud runner has no GitHub token of its own: `GITHUB_TOKEN` is not read any more (it is
+still removed from the runner's environment, and the log says to remove it). Git access
+comes from team-hub with each piece of work a headless runner claims, through the GitHub
+App (Settings → GitHub). The desktop app is given nothing: it uses the person's own git
+sign-in. A runner that is the team's (shared) also has no model key of its own: each person
+stores **their own** in team-hub, and a shared runner works on a person's run with it.
 
 **A person's keys** (Settings → My keys; `GET /api/me/keys`, `PUT` / `DELETE
 /api/me/keys/{name}`). Modules say which keys exist (`Module::personal_keys`); today:
@@ -93,12 +96,44 @@ and a shared runner works on a person's run or job with that person's keys.
 | Name | Used for |
 |---|---|
 | `anthropic_api_key` | The model, for that person's agent runs on a shared runner. Their runs are billed to them |
-| `github_token` | Cloning, fetching and pushing for that person's runs and test jobs on a shared runner |
 
 A key is encrypted at rest with the instance key. No route gives it back: a page sees
 whether it is set and its last four characters. It leaves the server in one place only,
 the answer to a shared runner that claims that person's work. Keys are set and removed in
-a signed-in browser session, not with an API token.
+a signed-in browser session, not with an API token. (The personal key `github_token` of
+earlier versions is gone; stored values were deleted.)
+
+**Git access per runner kind.** The claim's answer of a headless runner (not
+`interactive`) carries `credentials: { anthropicApiKey?: string, githubToken?: string,
+githubTokenExpiresAt?: string, gitBase?: string }`:
+
+| Runner | Work | `githubToken` |
+|---|---|---|
+| Shared | anyone's | an installation token of the App for the work's repository alone (`contents: write`, about an hour) |
+| Somebody's own, not interactive | their own (they requested it) | their own user token from their linked GitHub account (Settings → Profile) |
+| Somebody's own, not interactive | anybody else's (pinned to it, or shared work) | an installation token for the work's repository alone: the requester's token never reaches somebody else's machine |
+| Interactive (the desktop app) | any | nothing: the person's own git sign-in |
+
+When none can be given, the claim answers 409 and the run or job ends as failed with the
+reason: no App installation reaches the repository (connect it through the App), the owner's
+GitHub account is not linked (link it in Settings → Profile), or an agent run names no
+repository and is not the owner's own. Nothing falls back to a key of the runner's own.
+`gitBase` is where the work's repository is cloned from as `<gitBase>/owner/name.git`: the
+GitHub address the instance's app was made on; without it the runner uses its own
+`RUNNER_GIT_BASE`. The runner gives the token to that address alone, for that run's or job's
+git commands only, and writes it nowhere.
+
+`POST /api/m/agents/runs/{id}/git-token` gives the headless runner holding an unfinished run
+a new `{ githubToken, githubTokenExpiresAt?, gitBase? }` the same way: before the one it holds
+runs out (within ten minutes, before a fetch or a push), and on a runner of somebody's own
+after a restart lost it. Any other caller, and an interactive runner, is refused (409), as
+is the owner's own run once they unlinked their account.
+
+**Pull requests** an agent opens through the server (`POST
+/api/m/github/issues/{key}/pull-request` with the run's `runId`) are opened in the name of
+the person who requested the run when their GitHub account is linked: the server uses their
+user token, which stays on the server. Without a linked account, or without `runId`, the
+App's installation token opens it.
 
 **A shared runner** is one that says `shared: true` when it announces itself (heartbeat,
 and the test-job claim) and is not `interactive`. The server accepts that only from an
@@ -109,27 +144,12 @@ For such a runner:
   owner's and the ones marked as shared, and it can be named in `onRunner` by anyone who
   may start that work.
 - An agent run is offered to it only when its requester has an `anthropic_api_key`.
-  Naming it in `onRunner` without one is refused (409) with where to set the key.
-- The claim's answer carries `credentials: { anthropicApiKey?: string, githubToken?: string,
-  githubTokenExpiresAt?: string, gitBase?: string }`. `gitBase` is where the work's
-  repository is cloned from as `<gitBase>/owner/name.git`: the GitHub address the instance's
-  app was made on, absent when no app was made. The runner gives the token to that address
-  alone; without `gitBase` it uses its own `RUNNER_GIT_BASE`, as before servers said one.
-  The model key is the requester's (for a scheduled task: of the person the task runs as). The GitHub token is, when the GitHub App of the project's
-  organization reaches the work's repository and that repository is connected to the
-  project, an installation token for that one repository with `contents: write`, which
-  runs out at `githubTokenExpiresAt` (about an hour); otherwise the requester's own
-  `github_token`, with no expiry. The runner uses them for that run or job only: the model
-  key in that one helper process's environment, the token for that run's git commands. It
-  writes neither to disk.
-- `POST /api/m/agents/runs/{id}/git-token` gives the shared runner holding an unfinished run a
-  new `{ githubToken, githubTokenExpiresAt? }` the same way; the runner asks when the one it
-  holds runs out within ten minutes, before a fetch or a push. Any other caller is refused,
-  and a runner that is not shared too (409): it uses keys of its own.
+  Naming it in `onRunner` without one is refused (409) with where to set the key. The
+  model key is the requester's (for a scheduled task: of the person the task runs as), in
+  that one helper process's environment, written nowhere.
 - A repository's clone is shared between people on the runner. Before each use the runner
-  fetches with the requester's token, and the work fails with the reason when that token
-  cannot read the repository, so a clone made with one person's token is never a way for
-  another to read a repository they have no access to.
+  fetches with the token that came with the work, and the work fails with the reason when
+  that token cannot read the repository.
 
 `Runner.shared` says so in the list, and the pages show it.
 

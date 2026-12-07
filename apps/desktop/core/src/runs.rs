@@ -216,19 +216,20 @@ pub struct AgentRunDetail {
     pub proposals: Vec<RunProposal>,
 }
 
-/// The keys of the person a piece of work is done for, as a shared runner gets them with
-/// the work it claims (docs/runners.md). Held in memory for that work only.
+/// What a headless runner is given with the work it claims (docs/runners.md): the
+/// requester's model key on a shared runner, and on any headless runner a GitHub token for
+/// the work (its owner's own on a runner of their own working for them, else one for the
+/// work's repository alone). Held in memory for that work only.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkKeys {
     #[serde(default)]
     pub anthropic_api_key: Option<Secret>,
-    #[serde(default)]
-    pub github_token: Option<Secret>,
-    /// When `github_token` stops working (RFC 3339): set for a token the server made for the
-    /// work's repository alone, which lasts about an hour; none for a person's own key.
-    #[serde(default)]
-    pub github_token_expires_at: Option<String>,
+    #[serde(default, rename = "githubToken")]
+    pub git_token: Option<Secret>,
+    /// When `git_token` stops working (RFC 3339); none for a token that does not expire.
+    #[serde(default, rename = "githubTokenExpiresAt")]
+    pub git_token_expires_at: Option<String>,
     /// Where the work's repository is cloned from, e.g. `https://github.com`; none: where the
     /// runner was set up to clone from (`RUNNER_GIT_BASE`).
     #[serde(default)]
@@ -238,19 +239,19 @@ pub struct WorkKeys {
 impl WorkKeys {
     /// What git is given for the work: its address, and its token.
     pub fn git(&self) -> crate::repos::WorkGit {
-        crate::repos::WorkGit::new(self.git_base.as_deref(), self.github_token.clone())
+        crate::repos::WorkGit::new(self.git_base.as_deref(), self.git_token.clone())
     }
 
     /// Whether the GitHub token runs out within `margin` of `now`, so that a new one is asked
     /// for before git uses it. An expiry that cannot be read counts as running out.
-    pub fn github_token_expiring(&self, now: chrono::DateTime<chrono::Utc>, margin: chrono::Duration) -> bool {
-        self.github_token_expires_at
+    pub fn git_token_expiring(&self, now: chrono::DateTime<chrono::Utc>, margin: chrono::Duration) -> bool {
+        self.git_token_expires_at
             .as_deref()
             .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).map_or(true, |at| at.with_timezone(&chrono::Utc) - now <= margin))
     }
 }
 
-/// The answer to a claim: the run, and for a shared runner its requester's keys.
+/// The answer to a claim: the run, and for a headless runner what it works with.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ClaimedRun {
     #[serde(flatten)]

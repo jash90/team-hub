@@ -565,7 +565,7 @@ pub struct E2eBranch {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct E2eBranches {
-    /// False when they cannot be listed (no repository, no GitHub token): the ref is typed.
+    /// False when they cannot be listed (no repository, or none the GitHub App reaches): the ref is typed.
     pub available: bool,
     pub reason: Option<String>,
     pub default_branch: Option<String>,

@@ -24,7 +24,9 @@ pub const DEFAULT_DATA_DIR: &str = "/data";
 pub const DEFAULT_JOB_USER: &str = "job";
 
 /// The variables that hold a secret. The runner reads them once and then removes them from
-/// its own environment, so no process it starts can find them there.
+/// its own environment, so no process it starts can find them there. `GITHUB_TOKEN` is no
+/// longer read (git access comes with each piece of work), but one left in a deployment's
+/// variables is still taken out of the environment.
 pub const SECRET_VARIABLES: [&str; 3] = [TOKEN_VARIABLE, GITHUB_TOKEN_VARIABLE, MODEL_KEY_VARIABLE];
 
 /// Where a headless runner keeps things under its data folder, beside the core's own state
@@ -73,9 +75,8 @@ pub struct Headless {
     pub max_running: u32,
     pub allow_shell: bool,
     pub model_key: Option<Secret>,
-    pub github_token: Option<Secret>,
-    /// The team's runner: it holds no keys of its own and is given each person's with their
-    /// work (docs/runners.md § Shared runners).
+    /// The team's runner: it holds no model key of its own and is given each person's with
+    /// their work (docs/runners.md § Shared runners).
     pub shared: bool,
     /// Where `owner/name` is cloned from.
     pub git_base: String,
@@ -103,7 +104,6 @@ impl Headless {
 pub struct RunnerEnv {
     pub url: Option<String>,
     pub token: Option<Secret>,
-    pub github_token: Option<Secret>,
     pub model_key: Option<Secret>,
     pub name: String,
     pub kinds: Vec<RunKind>,
@@ -111,7 +111,7 @@ pub struct RunnerEnv {
     pub max_running: u32,
     pub test_jobs: bool,
     pub allow_shell: bool,
-    /// The team's runner, working with each person's own keys; else its owner's, with its own.
+    /// The team's runner, working with each person's own model key; else its owner's, with its own.
     pub shared: bool,
     pub data_dir: PathBuf,
     pub git_base: String,
@@ -183,20 +183,23 @@ impl RunnerEnv {
             None => 2,
         };
 
-        let (github_token, model_key) = (secret(GITHUB_TOKEN_VARIABLE), secret(MODEL_KEY_VARIABLE));
-        // Shared unless it was given keys of its own, or told otherwise.
-        let shared = text("RUNNER_SHARED").map_or(github_token.is_none() && model_key.is_none(), |value| switched_on(&value));
+        let model_key = secret(MODEL_KEY_VARIABLE);
+        // Shared unless it was given a model key of its own, or told otherwise.
+        let shared = text("RUNNER_SHARED").map_or(model_key.is_none(), |value| switched_on(&value));
 
-        if shared && (github_token.is_some() || model_key.is_some()) {
+        if shared && model_key.is_some() {
+            remarks.push(format!("RUNNER_SHARED=1: {MODEL_KEY_VARIABLE} is not used; a shared runner works with each person's own key"));
+        }
+
+        if secret(GITHUB_TOKEN_VARIABLE).is_some() {
             remarks.push(format!(
-                "RUNNER_SHARED=1: {GITHUB_TOKEN_VARIABLE} and {MODEL_KEY_VARIABLE} are not used; a shared runner works with each person's own keys"
+                "{GITHUB_TOKEN_VARIABLE} is not used: TeamHub gives git access with each piece of work, through its GitHub App. Remove the variable"
             ));
         }
 
         Self {
             url,
             token: secret(TOKEN_VARIABLE),
-            github_token: github_token.filter(|_| !shared),
             model_key: model_key.filter(|_| !shared),
             shared,
             name: text("RUNNER_NAME").unwrap_or_else(|| DEFAULT_NAME.to_string()),
@@ -227,14 +230,10 @@ impl RunnerEnv {
 
         if self.shared {
             limits.push(format!(
-                "A shared runner: it works with the keys each person stores in TeamHub (Settings → My keys), and {TOKEN_VARIABLE} has to be an administrator's"
+                "A shared runner: it works with the model key each person stores in TeamHub (Settings → My keys), and {TOKEN_VARIABLE} has to be an administrator's"
             ));
         } else if self.model_key.is_none() {
             limits.push(format!("{MODEL_KEY_VARIABLE} is not set: this runner takes test jobs only, no agent runs"));
-        }
-
-        if !self.shared && self.github_token.is_none() {
-            limits.push(format!("{GITHUB_TOKEN_VARIABLE} is not set: only public repositories can be cloned, and nothing can be pushed"));
         }
 
         if !self.test_jobs {
@@ -268,7 +267,6 @@ impl RunnerEnv {
             max_running: self.max_running,
             allow_shell: self.allow_shell,
             model_key: self.model_key.clone(),
-            github_token: self.github_token.clone(),
             shared: self.shared,
             git_base: self.git_base.clone(),
             folders: self.folders(),
@@ -350,7 +348,6 @@ mod tests {
         let full = env(&[
             ("TEAM_HUB_URL", "http://team-hub.railway.internal:8080/"),
             ("TEAM_HUB_TOKEN", " th_abc "),
-            ("GITHUB_TOKEN", "ghp_x"),
             ("ANTHROPIC_API_KEY", "sk-ant-x"),
             ("RUNNER_NAME", "Railway"),
             ("RUNNER_KINDS", "review, implement"),
@@ -391,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runner_is_shared_unless_it_is_given_keys_of_its_own_or_told_otherwise() {
+    fn a_runner_is_shared_unless_it_is_given_a_model_key_of_its_own_or_told_otherwise() {
         let base = [("TEAM_HUB_URL", "https://hub.example.com"), ("TEAM_HUB_TOKEN", "th_abc")];
         let with = |more: &[(&'static str, &'static str)]| env(&[&base[..], more].concat());
 
@@ -403,15 +400,22 @@ mod tests {
         assert_eq!(headless.kinds, RUNNER_KINDS.to_vec());
         assert!(headless.settings(config::default_settings()).runner_enabled);
 
-        // Either key makes it its owner's; RUNNER_SHARED says it outright, both ways.
-        assert!(!with(&[("GITHUB_TOKEN", "ghp_x")]).shared && !with(&[("ANTHROPIC_API_KEY", "sk-ant-x")]).shared);
+        // A model key makes it its owner's; RUNNER_SHARED says it outright, both ways.
+        assert!(!with(&[("ANTHROPIC_API_KEY", "sk-ant-x")]).shared);
         assert!(!with(&[("RUNNER_SHARED", "0")]).shared);
 
-        let told = with(&[("RUNNER_SHARED", "1"), ("GITHUB_TOKEN", "ghp_x"), ("ANTHROPIC_API_KEY", "sk-ant-x")]);
+        let told = with(&[("RUNNER_SHARED", "1"), ("ANTHROPIC_API_KEY", "sk-ant-x")]);
 
-        assert!(told.shared && told.github_token.is_none() && told.model_key.is_none());
+        assert!(told.shared && told.model_key.is_none());
         assert_eq!(told.remarks.len(), 1);
 
+        // A GitHub token of its own is read by nothing: it does not make the runner anybody's,
+        // and the log says to remove it.
+        let old = with(&[("GITHUB_TOKEN", "ghp_x")]);
+
+        assert!(old.shared);
+        assert!(old.remarks.len() == 1 && old.remarks[0].contains("GITHUB_TOKEN is not used"), "{:?}", old.remarks);
+        assert!(!format!("{old:?}").contains("ghp_x"));
     }
 
     #[test]
@@ -422,6 +426,6 @@ mod tests {
         assert!(headless.kinds.is_empty());
         assert!(!headless.settings(config::default_settings()).runner_enabled);
         assert!(headless.settings(config::default_settings()).runner_id.starts_with("runner-"));
-        assert_eq!(jobs_only.limits().len(), 2);
+        assert_eq!(jobs_only.limits().len(), 1);
     }
 }

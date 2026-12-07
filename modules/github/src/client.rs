@@ -12,6 +12,7 @@ use hub_app::db::now_iso;
 use hub_app::services::orgs::project_org;
 use hub_app::{Actor, ApiError, ApiResult, App};
 use hub_core::dev::CheckState;
+use hub_core::Id;
 use serde_json::{json, Value};
 
 use crate::drift::recompute_all;
@@ -60,10 +61,13 @@ const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
 
 /// Whose token a call carries: GitHub counts its rate limit per token holder, and an answer
 /// one holder may read is kept for that holder alone. An installation's tokens are renewed
-/// every hour; they stay the same holder.
+/// every hour; they stay the same holder. So does a person's token through their link,
+/// renewed every eight hours.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TokenIdentity {
     Installation(i64),
+    /// A person of this instance (their user id), with the GitHub account they linked.
+    User(i64),
 }
 
 /// A token holder of one instance. The database is part of it so that two applications in one
@@ -257,6 +261,12 @@ impl GithubClient {
 
     /// For a repository: the token of an installation of the repository's organization that
     /// reaches it.
+    /// As the person `user_id`, with the token of the GitHub account they linked
+    /// (`link::user_token`): what is done through it is theirs on GitHub.
+    pub fn for_user(app: &App, user_id: Id, token: String) -> ApiResult<Self> {
+        Ok(Self::new(api_url(app)?, Some(token)).held_by(app, TokenIdentity::User(user_id)))
+    }
+
     pub fn for_repo(app: &App, repo: &GithubRepo) -> ApiResult<Self> {
         match app.read(|connection| installation_of(connection, repo))? {
             Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?))

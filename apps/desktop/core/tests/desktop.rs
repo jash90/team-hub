@@ -931,9 +931,9 @@ async fn without_gh_the_pull_request_is_opened_by_the_server_or_finished_in_the_
     let preview = bench.desktop.run(move |core| core.pull_request_preview(id)).await.unwrap();
     assert_eq!((preview.pushed, preview.can_create, preview.server_repo), (true, false, None));
 
-    // It knows it but has no token: the person still gets the page to finish on, and nothing is recorded.
+    // It knows it but no GitHub App reaches it: the person still gets the page to finish on, and nothing is recorded.
     hub.state().issues.get_mut("WEB-1").unwrap().panels.insert("github".into(), json!({ "prs": [], "repos": [{ "id": 3, "fullName": "Acme/Web" }] }));
-    hub.state().github_token_missing = true;
+    hub.state().no_github_app = true;
 
     let preview = bench.desktop.run(move |core| core.pull_request_preview(id)).await.unwrap();
     assert_eq!((preview.can_create, preview.server_repo), (true, Some(3)));
@@ -943,15 +943,19 @@ async fn without_gh_the_pull_request_is_opened_by_the_server_or_finished_in_the_
     assert!(by_hand.browser_url.as_deref().is_some_and(|url| url.starts_with("https://github.com/acme/web/compare/main...")), "{by_hand:?}");
     assert_eq!(bench.thread(id).await.pull_request_url, None);
 
-    // With a token the server opens it, for exactly the branch that was pushed.
-    hub.state().github_token_missing = false;
+    // With the App the server opens it, for exactly the branch that was pushed, and in the
+    // name of whoever asked for the thread's run when their GitHub account is linked.
+    hub.state().no_github_app = false;
 
     let opened = bench.desktop.run(move |core| core.open_pull_request(id, "WEB-1 Login", "Adds validation.")).await.unwrap();
     assert_eq!((opened.url.as_deref(), opened.browser_url), (Some("https://github.com/acme/web/pull/12"), None));
     assert_eq!(bench.thread(id).await.pull_request_url.as_deref(), Some("https://github.com/acme/web/pull/12"));
 
     let asked = hub.state().writes.iter().rev().find(|(_, path, _)| path.ends_with("/pull-request")).map(|(_, _, body)| body.clone()).unwrap();
-    assert_eq!(asked, json!({ "repoId": 3, "head": branch, "base": "main", "title": "WEB-1 Login", "body": "Adds validation." }));
+    assert_eq!(
+        asked,
+        json!({ "repoId": 3, "head": branch, "base": "main", "title": "WEB-1 Login", "body": "Adds validation.", "runId": thread.run_id })
+    );
 
     bench.desktop.tick(true).await.unwrap();
     assert_eq!(hub.run(thread.run_id.unwrap())["run"]["pullRequestUrl"], "https://github.com/acme/web/pull/12");

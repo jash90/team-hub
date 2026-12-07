@@ -195,7 +195,8 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
                     })?;
                 let (repo_id, body, head_sha) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
                 let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
-                let can_edit = project_access_by_id(connection, &user, repo.project_id).map_err(|_| ApiError::not_found("Pull request"))?.require_edit().is_ok();
+                let can_edit =
+                    project_access_by_id(connection, &user, repo.project_id).map_err(|_| ApiError::not_found("Pull request"))?.require_edit().is_ok();
                 let pr = pulls_where(connection, &format!("p.id = {id}"), 1)?.pop().ok_or_else(|| ApiError::not_found("Pull request"))?;
                 let detail = GithubPrDetail {
                     pr,
@@ -723,6 +724,24 @@ struct PullRequestInput {
     base: Option<String>,
     #[serde(default)]
     draft: bool,
+    /// The agent run whose work it is, when its runner opens it: the pull request is then the
+    /// requester's (`App::run_requester`).
+    run_id: Option<Id>,
+}
+
+/// Who opens a pull request: the requester of agent run `run_id`, when the caller is that
+/// requester, owns the runner holding it for this issue, and linked their GitHub account; the
+/// GitHub App otherwise, also for a run of somebody else's that the caller's runner holds. GitHub refusing the requester is an answer: it is not retried as the App.
+fn pull_request_client(app: &App, caller: &AuthUser, run_id: Option<Id>, issue_id: Id, repo: &crate::model::GithubRepo) -> ApiResult<GithubClient> {
+    if let Some(run_id) = run_id {
+        if let Some(requester) = app.run_requester(caller, run_id, issue_id)? {
+            if let Some(token) = app.user_token(requester)? {
+                return GithubClient::for_user(app, requester, token.token);
+            }
+        }
+    }
+
+    GithubClient::for_repo(app, repo)
 }
 
 #[derive(Serialize)]
@@ -734,10 +753,12 @@ struct OpenedPullRequest {
     panel: Option<GithubIssuePanel>,
 }
 
-/// Opens a pull request for the issue with the instance's GitHub token: for whoever has
-/// pushed a branch and has no GitHub client of their own at hand (the desktop app, an
-/// agent's runner). What GitHub answers is taken in like a delivery, so the pull request is
-/// on the issue, and the project's rules have run, before the webhook says the same.
+/// Opens a pull request for the issue: for whoever has pushed a branch and has no GitHub client
+/// of their own at hand (the desktop app, an agent's runner). For an agent run (`runId`) that the
+/// caller requested and their own runner holds, it is opened as them, with the GitHub account
+/// they linked (`pull_request_client`); otherwise with the GitHub App. What GitHub
+/// answers is taken in like a delivery, so the pull request is on the issue, and the project's
+/// rules have run, before the webhook says the same.
 async fn create_pull_request(
     State(app): State<App>,
     user: AuthUser,
@@ -745,6 +766,7 @@ async fn create_pull_request(
     Json(input): Json<PullRequestInput>,
 ) -> Reply<OpenedPullRequest> {
     let reader = user.clone();
+    let input_run_id = input.run_id;
     let (issue, repo, new) = app
         .run(move |app| {
             app.read(|connection| {
@@ -783,9 +805,13 @@ async fn create_pull_request(
 
     let worker = app.clone();
     let target = repo.clone();
-    let opened = tokio::task::spawn_blocking(move || GithubClient::for_repo(&worker, &target)?.create_pull_request(&target.full_name, &new))
-        .await
-        .map_err(|_| ApiError::internal("opening the pull request was interrupted"))??;
+    let opener = user.clone();
+    let (run_id, issue_id) = (input_run_id, issue.id);
+    let opened = tokio::task::spawn_blocking(move || {
+        pull_request_client(&worker, &opener, run_id, issue_id, &target)?.create_pull_request(&target.full_name, &new)
+    })
+    .await
+    .map_err(|_| ApiError::internal("opening the pull request was interrupted"))??;
     let number = opened["number"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not say which pull request it opened"))?;
     let url = opened["html_url"].as_str().map(String::from).unwrap_or_else(|| format!("https://github.com/{}/pull/{number}", repo.full_name));
     let title = opened["title"].as_str().unwrap_or_default().to_string();

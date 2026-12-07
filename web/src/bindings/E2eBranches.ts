@@ -6,7 +6,7 @@ import type { E2eBranch } from "./E2eBranch";
  */
 export type E2eBranches = { 
 /**
- * False when they cannot be listed (no repository, no GitHub token): the ref is typed.
+ * False when they cannot be listed (no repository, or none the GitHub App reaches): the ref is typed.
  */
 available: boolean, reason: string | null, defaultBranch: string | null, 
 /**
