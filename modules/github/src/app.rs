@@ -298,36 +298,40 @@ pub fn add_installation_repo(connection: &Connection, installation: i64, repo: &
 /// neither uninstalled nor suspended.
 const ACTIVE: &str = "i.claimed_by IS NOT NULL AND i.removed_at IS NULL AND i.suspended_at IS NULL";
 
-/// `owner/name` of every repository an active installation reaches, in alphabetical order.
-pub fn reachable_repos(connection: &Connection) -> ApiResult<Vec<String>> {
+/// `owner/name` of every repository an active installation of `org_id` reaches, in alphabetical
+/// order.
+pub fn reachable_repos(connection: &Connection, org_id: Id) -> ApiResult<Vec<String>> {
     query_all(
         connection,
         &format!(
             "SELECT DISTINCT r.owner || '/' || r.name AS full_name FROM gh_installation_repo r
              JOIN gh_installation i ON i.id = r.installation_id
-             WHERE {ACTIVE} ORDER BY full_name COLLATE NOCASE"
+             WHERE {ACTIVE} AND i.org_id = ?1 ORDER BY full_name COLLATE NOCASE"
         ),
-        [],
+        [org_id],
         |row| row.get(0),
     )
 }
 
 pub fn installation_active(connection: &Connection, installation: i64) -> ApiResult<bool> {
-    let found: Option<i64> =
-        query_one(connection, &format!("SELECT i.id FROM gh_installation i WHERE i.id = ?1 AND {ACTIVE}"), [installation], |row| row.get(0))?;
-
-    Ok(found.is_some())
+    Ok(installation_org(connection, installation)?.is_some())
 }
 
-/// The active installation that reaches a repository, if any.
-pub fn installation_for(connection: &Connection, owner: &str, name: &str) -> ApiResult<Option<i64>> {
+/// The organization an active installation belongs to; none for one that is not active.
+pub fn installation_org(connection: &Connection, installation: i64) -> ApiResult<Option<Id>> {
+    query_one(connection, &format!("SELECT i.org_id FROM gh_installation i WHERE i.id = ?1 AND {ACTIVE}"), [installation], |row| row.get(0))
+}
+
+/// The active installation of `org_id` that reaches a repository, if any. Another organization's
+/// installation is never used for it, even when it reaches the same repository.
+pub fn installation_for(connection: &Connection, org_id: Id, owner: &str, name: &str) -> ApiResult<Option<i64>> {
     query_one(
         connection,
         &format!(
             "SELECT r.installation_id FROM gh_installation_repo r JOIN gh_installation i ON i.id = r.installation_id
-             WHERE r.owner = ?1 AND r.name = ?2 AND {ACTIVE} ORDER BY i.claimed_at LIMIT 1"
+             WHERE r.owner = ?1 AND r.name = ?2 AND i.org_id = ?3 AND {ACTIVE} ORDER BY i.claimed_at LIMIT 1"
         ),
-        (owner, name),
+        (owner, name, org_id),
         |row| row.get(0),
     )
 }
@@ -384,15 +388,17 @@ pub fn take_state(connection: &Connection, state: &str, user_id: Id, kind: &str)
     Ok(fresh.then_some(installation))
 }
 
-/// The installations team-hub knows about, newest first.
-pub fn installations(connection: &Connection) -> ApiResult<Vec<crate::model::GithubInstallation>> {
+/// The installations of `org_id`, newest first. One nobody has claimed yet belongs to no
+/// organization and is listed to none: claiming it goes through the person's GitHub authorization.
+pub fn installations(connection: &Connection, org_id: Id) -> ApiResult<Vec<crate::model::GithubInstallation>> {
     query_all(
         connection,
         "SELECT i.id, i.account_login, i.account_type, i.repository_selection, u.name, i.claimed_at, i.suspended_at, i.removed_at,
                 (SELECT count(*) FROM gh_installation_repo r WHERE r.installation_id = i.id)
          FROM gh_installation i LEFT JOIN user u ON u.id = i.claimed_by
+         WHERE i.org_id = ?1
          ORDER BY i.removed_at IS NOT NULL, i.created_at DESC",
-        [],
+        [org_id],
         |row| {
             let claimed_by: Option<String> = row.get(4)?;
             let suspended: Option<String> = row.get(6)?;

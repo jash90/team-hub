@@ -14,13 +14,14 @@ use hub_app::auth::MaybeUser;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
+use hub_core::Id;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::actions::run_actions;
 use crate::app::{
-    add_installation_repo, exchange_code, fetch_installation, fetch_installation_repos, forget_installation_token, installation_active,
+    add_installation_repo, exchange_code, fetch_installation, fetch_installation_repos, forget_installation_token, installation_active, installation_org,
     installation_reaches, installations, manifest, new_state, registration, store_installation_repos, take_state, upsert_installation,
     user_installation_ids, web_url, AppRegistration, InstallationInfo, InstallationRepo, APP_CLIENT_SECRET, APP_KEY_SECRET, APP_SETTING,
     APP_WEBHOOK_SECRET,
@@ -28,7 +29,7 @@ use crate::app::{
 use crate::client::api_url;
 use crate::ingest::{ingest, Ingested};
 use crate::model::GithubAppState;
-use crate::routes::signature_matches;
+use crate::routes::{require_operator, signature_matches};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -75,21 +76,21 @@ fn admin(user: MaybeUser) -> ApiResult<AuthUser> {
     Ok(user)
 }
 
-pub fn state(app: &App, connection: &Connection) -> ApiResult<GithubAppState> {
+pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<GithubAppState> {
     let registration = registration(connection)?;
     let web =
         hub_app::app::get_setting::<String>(connection, crate::app::WEB_URL_SETTING)?.unwrap_or_else(|| crate::app::DEFAULT_WEB_URL.to_string());
-    // A repository reached by an active installation whose manual webhook still delivered in the
-    // last week: the manual webhook can go.
+    // A repository reached by an active installation of this organization whose manual webhook
+    // still delivered in the last week: the manual webhook can go.
     let manual_webhooks = query_all(
         connection,
         "SELECT DISTINCT d.repo FROM gh_delivery d
          JOIN gh_installation_repo r ON d.repo = r.owner || '/' || r.name COLLATE NOCASE
          JOIN gh_installation i ON i.id = r.installation_id
          WHERE d.installation_id IS NULL AND d.received_at > ?1
-           AND i.claimed_by IS NOT NULL AND i.removed_at IS NULL AND i.suspended_at IS NULL
+           AND i.claimed_by IS NOT NULL AND i.removed_at IS NULL AND i.suspended_at IS NULL AND i.org_id = ?2
          ORDER BY d.repo",
-        [(chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)],
+        ((chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true), org_id),
         |row| row.get::<_, String>(0),
     )?;
 
@@ -104,14 +105,14 @@ pub fn state(app: &App, connection: &Connection) -> ApiResult<GithubAppState> {
         web_url: web,
         base_url_usable: base_url_usable(app),
         base_url: base(app),
-        installations: installations(connection)?,
+        installations: installations(connection, org_id)?,
         manual_webhooks,
     })
 }
 
 pub async fn get_app(State(app): State<App>, user: AuthUser) -> Reply<GithubAppState> {
     user.require_admin()?;
-    app.run(|app| app.read(|connection| state(app, connection))).await.map(Json)
+    app.run(move |app| app.read(|connection| state(app, connection, user.org))).await.map(Json)
 }
 
 #[derive(Deserialize, Default)]
@@ -126,7 +127,7 @@ pub struct ManifestInput {
 
 /// What the browser posts to GitHub to register the app: GitHub's form address and the manifest.
 pub async fn create_manifest(State(app): State<App>, user: AuthUser, Json(input): Json<ManifestInput>) -> Reply<Value> {
-    user.require_admin()?;
+    require_operator(&user)?;
 
     app.run(move |app| {
         if !base_url_usable(app) {
@@ -180,9 +181,9 @@ pub async fn create_manifest(State(app): State<App>, user: AuthUser, Json(input)
 
 /// Forgets the registered app: its key and secrets go, and its installations stop being used.
 pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubAppState> {
-    user.require_admin()?;
+    require_operator(&user)?;
 
-    app.run(|app| {
+    app.run(move |app| {
         let ids: Vec<i64> =
             app.read(|connection| query_all(connection, "SELECT id FROM gh_installation WHERE removed_at IS NULL", [], |row| row.get(0)))?;
 
@@ -199,7 +200,7 @@ pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubA
             tx.execute("UPDATE gh_installation SET removed_at = ?1, updated_at = ?1 WHERE removed_at IS NULL", [&now_iso()])?;
             tx.execute("DELETE FROM gh_installation_repo", [])?;
 
-            state(app, tx)
+            state(app, tx, user.org)
         })
     })
     .await
@@ -210,7 +211,8 @@ pub async fn refresh_installation(State(app): State<App>, user: AuthUser, Path(i
     user.require_admin()?;
 
     app.run(move |app| {
-        if !app.read(|connection| installation_active(connection, id))? {
+        // Another organization's installation is as missing as one that does not exist.
+        if app.read(|connection| installation_org(connection, id))? != Some(user.org) {
             return Err(ApiError::not_found("Installation"));
         }
 
@@ -221,7 +223,7 @@ pub async fn refresh_installation(State(app): State<App>, user: AuthUser, Path(i
             upsert_installation(tx, &info, None, &now_iso())?;
             store_installation_repos(tx, id, &repos)?;
 
-            state(app, tx)
+            state(app, tx, user.org)
         })
     })
     .await
@@ -234,18 +236,23 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
     user.require_admin()?;
 
     app.run(move |app| {
-        forget_installation_token(app, id);
-
-        app.db.write(|tx| {
-            let changed =
-                tx.execute("UPDATE gh_installation SET claimed_by = NULL, claimed_at = NULL, org_id = NULL, updated_at = ?2 WHERE id = ?1", (id, now_iso()))?;
+        let state = app.db.write(|tx| {
+            // The installation stays listed to its organization, as not connected, until another
+            // one claims it.
+            let changed = tx.execute(
+                "UPDATE gh_installation SET claimed_by = NULL, claimed_at = NULL, updated_at = ?2 WHERE id = ?1 AND org_id = ?3",
+                (id, now_iso(), user.org),
+            )?;
 
             if changed == 0 {
                 return Err(ApiError::not_found("Installation"));
             }
 
-            state(app, tx)
-        })
+            state(app, tx, user.org)
+        })?;
+        forget_installation_token(app, id);
+
+        Ok(state)
     })
     .await
     .map(Json)
@@ -256,6 +263,7 @@ pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): 
     finish(
         app.run(move |app| {
             let user = admin(user)?;
+            require_operator(&user)?;
             let (Some(code), Some(given)) = (query.get("code"), query.get("state")) else {
                 return Err(ApiError::bad_request("GitHub did not send the app back"));
             };
@@ -359,6 +367,16 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
             let repos = fetch_installation_repos(app, installation)?;
 
             app.db.write(|tx| {
+                // One installation serves one organization: another one keeps what it claimed, also
+                // while GitHub has it suspended, until it disconnects it. Whoever reaches the
+                // installation on GitHub knows it exists.
+                let claimed_by: Option<Id> =
+                    query_one(tx, "SELECT org_id FROM gh_installation WHERE id = ?1 AND claimed_by IS NOT NULL", [installation], |row| row.get(0))?;
+
+                if claimed_by.is_some_and(|org| org != user.org) {
+                    return Err(ApiError::conflict("Another organization on this instance uses this installation; it has to disconnect it first"));
+                }
+
                 upsert_installation(tx, &info, Some(&user), &now_iso())?;
                 store_installation_repos(tx, installation, &repos)
             })?;
@@ -384,7 +402,8 @@ fn installation_event(app: &App, event: &str, payload: &Value) -> ApiResult<Inge
         forget_installation_token(app, info.id);
 
         return app.db.write(|tx| {
-            tx.execute("UPDATE gh_installation SET removed_at = ?2, claimed_by = NULL, org_id = NULL, updated_at = ?2 WHERE id = ?1", (info.id, &now))?;
+            // Its organization still sees it, as uninstalled.
+            tx.execute("UPDATE gh_installation SET removed_at = ?2, claimed_by = NULL, updated_at = ?2 WHERE id = ?1", (info.id, &now))?;
             tx.execute("DELETE FROM gh_installation_repo WHERE installation_id = ?1", [info.id])?;
 
             Ok(Ingested::noted("installation removed"))
@@ -499,21 +518,26 @@ pub async fn app_events(State(app): State<App>, headers: HeaderMap, body: Bytes)
             ("ping", _) => Ingested::noted("pong"),
             ("installation" | "installation_repositories", _) => installation_event(app, &event, &payload)?,
             (_, None) => Ingested::ignored("no installation in the payload"),
-            (_, Some(id)) if !app.read(|connection| installation_active(connection, id))? => Ingested::ignored("unknown installation"),
-            ("repository", Some(id)) => repository_event(app, id, &payload)?,
-            (_, Some(id)) => match &repo {
-                Some(name) if !app.read(|connection| installation_reaches(connection, id, name))? => {
-                    Ingested::ignored("the installation does not reach this repository")
-                }
-                _ => app.write(Actor::system("GitHub"), |tx| ingest(tx, &event, &payload))?,
+            (_, Some(id)) => match app.read(|connection| installation_org(connection, id))? {
+                None => Ingested::ignored("unknown installation"),
+                Some(_) if event == "repository" => repository_event(app, id, &payload)?,
+                Some(org_id) => match &repo {
+                    Some(name) if !app.read(|connection| installation_reaches(connection, id, name))? => {
+                        Ingested::ignored("the installation does not reach this repository")
+                    }
+                    // Read only for a repository its own organization connected.
+                    _ => app.write(Actor::system("GitHub"), |tx| ingest(tx, org_id, &event, &payload))?,
+                },
             },
         };
         let outcome = ingested.outcome;
         let notes = run_actions(app, ingested.actions);
 
+        // Logged for the installation's organization; a delivery of one nobody claimed is nobody's.
         app.db.write(|tx| {
             Ok(tx.execute(
-                "INSERT OR IGNORE INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail, installation_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR IGNORE INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail, installation_id, org_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT org_id FROM gh_installation WHERE id = ?7))",
                 (&delivery, &event, &repo, now_iso(), &outcome, notes.join("; "), installation),
             )?)
         })?;

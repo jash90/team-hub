@@ -10,6 +10,7 @@ use hub_app::auth::random_token;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::services::issues::{issue_access, rows_by_ids};
+use hub_app::services::orgs::FIRST_ORG;
 use hub_app::services::projects::branch_pattern;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::dev::PrState;
@@ -22,7 +23,9 @@ use sha2::Sha256;
 
 use crate::actions::run_actions;
 use crate::app_routes;
-use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING, TOKEN_SECRET, WEBHOOK_SECRET};
+use crate::client::{
+    api_url, can_call, clean_api_url, instance_token_serves, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING, TOKEN_SECRET, WEBHOOK_SECRET,
+};
 use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::model::{
@@ -78,9 +81,34 @@ fn settings(app: &App, connection: &Connection) -> ApiResult<GithubSettings> {
     })
 }
 
+/// The GitHub App's registration, the instance's token and the manual webhook are the instance's,
+/// not an organization's: the administrators of organization 1, which runs the instance, change
+/// them, until the instance has an operator of its own (TEAM-62).
+pub fn require_operator(user: &AuthUser) -> ApiResult<()> {
+    user.require_admin()?;
+
+    if user.org != FIRST_ORG {
+        return Err(ApiError::forbidden("Only the organization that runs this instance changes its GitHub connection"));
+    }
+
+    Ok(())
+}
+
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<GithubSettings> {
     user.require_admin()?;
-    app.run(|app| app.read(|connection| settings(app, connection))).await.map(Json)
+    app.run(move |app| {
+        let mut settings = app.read(|connection| settings(app, connection))?;
+
+        // The instance's token and manual webhook serve organization 1 alone (`instance_token_serves`).
+        if !instance_token_serves(user.org) {
+            settings.token_hint = None;
+            settings.webhook_secret_hint = None;
+        }
+
+        Ok(settings)
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize, Default)]
@@ -94,7 +122,7 @@ struct SettingsInput {
 }
 
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<SettingsInput>) -> Reply<GithubSettings> {
-    user.require_admin()?;
+    require_operator(&user)?;
 
     app.run(move |app| {
         app.db.write(|tx| {
@@ -121,7 +149,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
 
 /// Makes a new webhook secret and shows it once, to be pasted into GitHub.
 async fn generate_webhook_secret(State(app): State<App>, user: AuthUser) -> Reply<Value> {
-    user.require_admin()?;
+    require_operator(&user)?;
 
     let secret = app
         .run(|app| {
@@ -135,12 +163,17 @@ async fn generate_webhook_secret(State(app): State<App>, user: AuthUser) -> Repl
     Ok(Json(json!({ "secret": secret, "webhookUrl": webhook_url(&app) })))
 }
 
+/// The deliveries read for the organization. Those that belong to none (a ping, an installation
+/// nobody has claimed yet) are the instance's, shown to organization 1, which registered the app.
 async fn deliveries(State(app): State<App>, user: AuthUser) -> Reply<Vec<GithubDelivery>> {
     user.require_admin()?;
 
-    app.run(|app| {
+    app.run(move |app| {
         app.read(|connection| {
-            query_all(connection, "SELECT id, event, repo, received_at, outcome, detail FROM gh_delivery ORDER BY id DESC LIMIT 50", [], |row| {
+            let sql = "SELECT id, event, repo, received_at, outcome, detail FROM gh_delivery
+                       WHERE org_id = ?1 OR (org_id IS NULL AND ?1 = ?2) ORDER BY id DESC LIMIT 50";
+
+            query_all(connection, sql, (user.org, FIRST_ORG), |row| {
                 Ok(GithubDelivery {
                     id: row.get(0)?,
                     event: row.get(1)?,
@@ -180,7 +213,7 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
     let rows: Vec<IssueRow> = rows_by_ids(app, connection, &drifting)?;
 
     let repos = project_repos(connection, project_id)?;
-    let can_sync = repos.iter().map(|repo| can_call(connection, &repo.full_name)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
+    let can_sync = repos.iter().map(|repo| can_call(connection, repo)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
 
     Ok(GithubProjectCode {
         repos,
@@ -219,7 +252,7 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
                     })?;
                 let (repo_id, body, head_sha) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
                 let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
-                let can_edit = project_access_by_id(connection, &user, repo.project_id)?.require_edit().is_ok();
+                let can_edit = project_access_by_id(connection, &user, repo.project_id).map_err(|_| ApiError::not_found("Pull request"))?.require_edit().is_ok();
                 let pr = pulls_where(connection, &format!("p.id = {id}"), 1)?.pop().ok_or_else(|| ApiError::not_found("Pull request"))?;
                 let detail = GithubPrDetail {
                     pr,
@@ -283,7 +316,7 @@ async fn pull_files(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
                     query_one(connection, "SELECT repo_id, number FROM gh_pr WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?;
                 let (repo_id, number) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
                 let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
-                project_access_by_id(connection, &user, repo.project_id)?;
+                project_access_by_id(connection, &user, repo.project_id).map_err(|_| ApiError::not_found("Pull request"))?;
 
                 Ok((repo, number))
             })
@@ -328,7 +361,7 @@ fn pull_for_action(connection: &Connection, user: &AuthUser, id: Id) -> ApiResul
         })?;
     let (repo_id, number, title, body, state, author, head_ref, base_ref, url) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
     let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
-    project_access_by_id(connection, user, repo.project_id)?.require_edit()?;
+    project_access_by_id(connection, user, repo.project_id).map_err(|_| ApiError::not_found("Pull request"))?.require_edit()?;
 
     Ok(StoredPull { repo, number, title, body, state, author, head_ref, base_ref, url })
 }
@@ -337,7 +370,7 @@ fn pull_for_action(connection: &Connection, user: &AuthUser, id: Id) -> ApiResul
 /// so the page and the issue follow at once; the webhook that comes after changes nothing more.
 fn record_pull(app: &App, user: &AuthUser, repo: &GithubRepo, action: &str, pull: Value) -> ApiResult<()> {
     let delivery = json!({ "action": action, "repository": { "full_name": repo.full_name }, "pull_request": pull });
-    let ingested = app.write(user.actor(), |tx| ingest(tx, "pull_request", &delivery))?;
+    let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request", &delivery))?;
 
     run_actions(app, ingested.actions);
 
@@ -432,7 +465,7 @@ async fn repo_suggestions(State(app): State<App>, user: AuthUser, Path(key): Pat
                 |row| row.get(0),
             )?;
 
-            for name in crate::app::reachable_repos(connection)? {
+            for name in crate::app::reachable_repos(connection, user.org)? {
                 if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
                     names.push(name);
                 }
@@ -528,7 +561,7 @@ async fn add_repo(State(app): State<App>, user: AuthUser, Path(key): Path<String
                     tx.emit("github.synced", Some(access.id), None, json!({ "repo": input.full_name }))?;
                     tx.emit("project.repositories", Some(access.id), None, json!({ "key": access.key }))?;
                     let repo = repo_by_id(tx, id)?.ok_or_else(|| ApiError::not_found("Repository"))?;
-                    let reachable = can_call(tx, &repo.full_name)?;
+                    let reachable = can_call(tx, &repo)?;
 
                     Ok((repo, reachable, access.key))
                 })
@@ -550,7 +583,7 @@ async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
     app.run(move |app| {
         app.write(user.actor(), |tx| {
             let repo = repo_by_id(tx, id)?.ok_or_else(|| ApiError::not_found("Repository"))?;
-            project_access_by_id(tx, &user, repo.project_id)?.require_admin()?;
+            project_access_by_id(tx, &user, repo.project_id).map_err(|_| ApiError::not_found("Repository"))?.require_admin()?;
 
             let issues: Vec<Id> = query_all(
                 tx,
@@ -613,7 +646,7 @@ async fn sync_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -
         .run(move |app| {
             app.read(|connection| {
                 let repo = repo_by_id(connection, id)?.ok_or_else(|| ApiError::not_found("Repository"))?;
-                project_access_by_id(connection, &user, repo.project_id)?.require_edit()?;
+                project_access_by_id(connection, &user, repo.project_id).map_err(|_| ApiError::not_found("Repository"))?.require_edit()?;
 
                 Ok(repo)
             })
@@ -635,7 +668,7 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
     }
 
     let type_name: String = connection.query_row("SELECT name FROM issue_type WHERE id = ?1", [issue.type_id], |row| row.get(0))?;
-    let can_create_branch = repos.iter().map(|repo| can_call(connection, &repo.full_name)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
+    let can_create_branch = repos.iter().map(|repo| can_call(connection, repo)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
     let _ = app;
 
     Ok(Some(GithubIssuePanel {
@@ -711,7 +744,7 @@ async fn create_branch(
 
     app.run(move |app| {
         let created = app.write(user.actor(), |tx| {
-            let projects = project_keys(tx)?;
+            let projects = project_keys(tx, crate::ingest::repo_org(tx, repo.id)?)?;
             let (issues, is_new) = upsert_branch(tx, repo.id, &repo.full_name, &name, Some(&sha), &tx.now, &projects)?;
 
             // A name without the key still belongs to the issue it was created from.
@@ -816,7 +849,7 @@ async fn create_pull_request(
 
     app.run(move |app| {
         let delivery = json!({ "action": "opened", "repository": { "full_name": repo.full_name }, "pull_request": opened });
-        let ingested = app.write(user.actor(), |tx| ingest(tx, "pull_request", &delivery))?;
+        let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request", &delivery))?;
 
         run_actions(app, ingested.actions);
 
@@ -867,20 +900,22 @@ async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Rep
         // A repository the GitHub App reaches gets its events from the app; the same event
         // through a manual webhook would be handled twice.
         let through_app = match repo.as_deref().and_then(|name| name.split_once('/')) {
-            Some((owner, name)) => app.read(|connection| crate::app::installation_for(connection, owner, name))?.is_some(),
+            Some((owner, name)) => app.read(|connection| crate::app::installation_for(connection, FIRST_ORG, owner, name))?.is_some(),
             None => false,
         };
         let ingested = if through_app {
             crate::ingest::Ingested::ignored("this repository sends events through the GitHub App")
         } else {
-            app.write(Actor::system("GitHub"), |tx| ingest(tx, &event, &payload))?
+            // The manual webhook was set up before there were organizations; like the instance's
+            // token it serves organization 1 alone, until TEAM-68 removes it.
+            app.write(Actor::system("GitHub"), |tx| ingest(tx, FIRST_ORG, &event, &payload))?
         };
         let notes = run_actions(app, ingested.actions);
 
         app.db.write(|tx| {
             Ok(tx.execute(
-                "INSERT OR IGNORE INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                (&delivery, &event, &repo, now_iso(), &ingested.outcome, notes.join("; ")),
+                "INSERT OR IGNORE INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (&delivery, &event, &repo, now_iso(), &ingested.outcome, notes.join("; "), FIRST_ORG),
             )?)
         })?;
 

@@ -216,9 +216,15 @@ impl Module for GithubModule {
 
     /// My open pull requests, and my issues whose status disagrees with their code.
     fn dashboard(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Option<Value>> {
-        // Archived projects, and those that have this module switched off, stay out of the section.
+        // Archived projects, those that have this module switched off, and those of another of the
+        // person's organizations stay out of the section.
+        let org = viewer.org;
         let on = |column: &str| {
-            format!("{} AND {}", hub_app::services::project_modules::on_in_project("github", column), hub_app::access::not_archived(column))
+            format!(
+                "{} AND {} AND {column} IN (SELECT id FROM project WHERE org_id = {org})",
+                hub_app::services::project_modules::on_in_project("github", column),
+                hub_app::access::not_archived(column)
+            )
         };
         let login: Option<String> = connection.query_row("SELECT github_login FROM user WHERE id = ?1", [viewer.id], |row| row.get(0))?;
         let pulls = match login.filter(|login| login.chars().all(|character| character.is_ascii_alphanumeric() || character == '-')) {
@@ -306,13 +312,9 @@ impl Module for GithubModule {
                         continue;
                     }
 
-                    // Without the instance's token only a repository the app reaches can be read.
-                    let reached = || {
-                        let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
-                        app.read(|connection| app::installation_for(connection, owner, name)).ok().flatten().is_some()
-                    };
-
-                    if !has_token && !reached() {
+                    // Only a repository its own organization's installation or the instance's token
+                    // (where that serves) reaches can be read.
+                    if !app.read(|connection| client::can_call(connection, &repo)).unwrap_or(false) {
                         continue;
                     }
 
