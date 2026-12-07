@@ -16,8 +16,8 @@ use rusqlite::Connection;
 
 use crate::links::{self, Resolver};
 use crate::pages::{self, Source};
-pub use crate::spaces::{access_to, space_access, space_by_key, spaces_by_source, SpaceAccess, SpaceRecord};
 use crate::spaces::{clean_key, create_space, NewSpace};
+pub use crate::spaces::{access_to, space_access, space_by_key, spaces_by_source, SpaceAccess, SpaceRecord};
 
 const MAX_TITLE: usize = 255;
 
