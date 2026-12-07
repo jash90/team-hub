@@ -515,7 +515,7 @@ impl Compiler<'_> {
                         parse_issue_key(&text).ok_or_else(|| QueryError::new(format!("\"{text}\" is not an issue key"), clause.position))?;
 
                     ids.extend(self.lookup(
-                        "SELECT id FROM issue WHERE key = ?1 AND project_id IN (SELECT id FROM project WHERE org_id = ?2)",
+                        "SELECT id FROM issue WHERE key = ?1 COLLATE NOCASE AND project_id IN (SELECT id FROM project WHERE org_id = ?2)",
                         &format!("{project}-{number}"),
                         clause,
                     )?);
@@ -625,7 +625,7 @@ pub fn compile(app: &App, connection: &Connection, user: &AuthUser, query: &str)
 
         if let Some((project, number)) = parse_issue_key(query) {
             params.push(Value::Text(format!("{project}-{number}")));
-            filter = format!("({filter} OR i.key = ?)");
+            filter = format!("({filter} OR i.key = ? COLLATE NOCASE)");
         }
 
         return Ok(Compiled { filter, params, order: order_sql(&[])? });

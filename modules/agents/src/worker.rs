@@ -242,7 +242,7 @@ fn report_duplicates(app: &App, row: &RunRow, requester: &AuthUser, input: &Valu
             .map(|item| {
                 let key = proposals::project_issue_key(connection, requester, row.project_id, item["key"].as_str().unwrap_or_default())?;
                 let (key, summary, status): (String, String, String) = connection.query_row(
-                    "SELECT i.key, i.summary, s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.key = ?1 AND i.project_id = ?2",
+                    "SELECT i.key, i.summary, s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.key = ?1 COLLATE NOCASE AND i.project_id = ?2",
                     (&key, row.project_id),
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;

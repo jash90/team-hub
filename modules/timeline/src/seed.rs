@@ -36,7 +36,7 @@ pub fn seed_demo(app: &App) -> ApiResult<()> {
         let found: Option<(Id, Option<Id>)> = app.read(|connection| {
             query_one(
                 connection,
-                "SELECT i.id, i.reporter_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+                "SELECT i.id, i.reporter_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
                 (plan.key, hub_app::services::orgs::FIRST_ORG),
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

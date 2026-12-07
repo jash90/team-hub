@@ -191,7 +191,7 @@ fn has_unfinished(tx: &Tx, org_id: Id, key: &str, kind: AgentRunKind) -> ApiResu
     let states: Vec<String> = query_all(
         tx,
         "SELECT r.state FROM agent_run r JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = i.project_id
-         WHERE i.key = ?1 AND p.org_id = ?3 AND r.kind = ?2",
+         WHERE i.key = ?1 COLLATE NOCASE AND p.org_id = ?3 AND r.kind = ?2",
         (key, kind.as_str(), org_id),
         |row| row.get(0),
     )?;

@@ -96,6 +96,11 @@ pub fn row_by_id(app: &App, connection: &Connection, id: Id) -> ApiResult<IssueR
     load_rows(app, connection, "WHERE i.id = ?", vec![Value::Integer(id)])?.pop().ok_or_else(|| ApiError::not_found("Issue"))
 }
 
+/// The lookup of `issue_id_by_key`: ?1 the key, ?2 the organization. It compares with COLLATE
+/// NOCASE, so that it uses the index `issue_by_key`.
+pub const ISSUE_ID_BY_KEY: &str =
+    "SELECT i.id, i.project_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 COLLATE NOCASE AND p.org_id = ?2";
+
 /// The id and project of the issue `key` in organization `org_id`: the same key may belong to
 /// an issue of another organization, which is never the one meant.
 pub fn issue_id_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<(Id, Id)>> {
@@ -103,7 +108,7 @@ pub fn issue_id_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiRes
 
     query_one(
         connection,
-        "SELECT i.id, i.project_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+        ISSUE_ID_BY_KEY,
         (format!("{project}-{number}"), org_id),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )

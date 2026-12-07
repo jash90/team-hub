@@ -294,16 +294,24 @@ async fn a_mention_of_somebody_in_the_other_company_reaches_nobody() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_key_taken_in_the_other_company_is_not_said_to_be_taken() {
+async fn a_key_taken_in_the_other_company_is_free_in_this_one() {
     let mut scene = scene().await;
 
     // Organization 1 is told that its own key is taken.
     let (status, body) = scene.first.send(Method::POST, "/api/projects", Some(json!({ "key": "WEB", "name": "Again" }))).await;
     assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::CONFLICT, Some("The key WEB is already taken")));
 
-    // Organization 2 is not told whose WEB it is. Until keys are unique per organization the
-    // database still refuses a second WEB.
-    let (status, body) = scene.second.send(Method::POST, "/api/projects", Some(json!({ "key": "WEB", "name": "Ours" }))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(!body["error"]["message"].as_str().unwrap_or_default().contains("WEB"), "{body}");
+    // Organization 2 gets a WEB of its own, which starts at WEB-1 and has nothing of the first one's.
+    let (status, body) = scene.second.send(Method::POST, "/api/projects", Some(json!({ "key": "web", "name": "Ours" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let issue = scene.second.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Our own first issue" })).await;
+    assert_eq!(issue["key"], "WEB-1");
+
+    assert_eq!(scene.second.get("/api/issues/WEB-1").await["summary"], "Our own first issue");
+    assert_eq!(scene.first.get("/api/issues/WEB-1").await["summary"], "Checkout fails");
+    assert_eq!(scene.first.get("/api/projects/WEB").await["name"], "Web shop");
+    assert_eq!(scene.second.get("/api/projects/WEB").await["name"], "Ours");
+
+    let (status, body) = scene.second.send(Method::POST, "/api/projects", Some(json!({ "key": "WEB", "name": "Twice" }))).await;
+    assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::CONFLICT, Some("The key WEB is already taken")));
 }

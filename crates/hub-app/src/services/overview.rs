@@ -185,7 +185,7 @@ pub fn quick_search(app: &App, connection: &Connection, user: &AuthUser, text: &
         params.push(Value::Text(format!("{project}-{number}")));
         hits.extend(query_all(
             connection,
-            &format!("SELECT i.key, i.summary FROM issue i WHERE {visible} AND i.key = ?"),
+            &format!("SELECT i.key, i.summary FROM issue i WHERE {visible} AND i.key = ? COLLATE NOCASE"),
             rusqlite::params_from_iter(params),
             hit,
         )?);

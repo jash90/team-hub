@@ -98,6 +98,31 @@ CREATE TRIGGER wiki_space_needs_org BEFORE INSERT ON wiki_space WHEN NEW.org_id 
 BEGIN SELECT RAISE(ABORT, 'wiki_space needs an organization'); END;
 CREATE TRIGGER wiki_space_keeps_org BEFORE UPDATE OF org_id ON wiki_space WHEN NEW.org_id IS NULL
 BEGIN SELECT RAISE(ABORT, 'wiki_space needs an organization'); END;
+"#,
+    r#"
+-- foreign_keys: off
+-- Space keys are unique within an organization (TEAM-61): two companies can each have space WEB.
+-- The table is made again and its rows copied with their ids, so pages stay in their spaces; its
+-- triggers come back by themselves (`Db::migrate`). The organization becomes NOT NULL, in place of
+-- the trigger `wiki_space_needs_org`.
+CREATE TABLE wiki_space_next (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    project_id INTEGER REFERENCES project (id) ON DELETE SET NULL,
+    source TEXT NOT NULL DEFAULT 'local',
+    source_ref TEXT,
+    created_at TEXT NOT NULL,
+    org_id INTEGER NOT NULL REFERENCES organization (id),
+    UNIQUE (org_id, key)
+);
+INSERT INTO wiki_space_next (id, key, name, description, project_id, source, source_ref, created_at, org_id)
+SELECT id, key, name, description, project_id, source, source_ref, created_at, org_id FROM wiki_space;
+DROP TABLE wiki_space;
+ALTER TABLE wiki_space_next RENAME TO wiki_space;
+-- indexes and triggers come back here
+DROP TRIGGER wiki_space_needs_org;
 "#];
 
 impl Module for WikiModule {

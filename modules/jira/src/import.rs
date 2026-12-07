@@ -3159,7 +3159,7 @@ impl Importer {
             let id_of = |key: &str| -> ApiResult<Option<Id>> {
                 query_one(
                     tx,
-                    "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+                    "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
                     (key, org),
                     |row| row.get(0),
                 )

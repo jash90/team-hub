@@ -1357,6 +1357,7 @@ dependencies = [
  "hub-mod-wiki",
  "rayon",
  "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
