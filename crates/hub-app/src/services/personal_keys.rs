@@ -1,5 +1,5 @@
-//! Keys people store for themselves (`docs/runners.md` → Shared runners): their own model
-//! key, their own GitHub token. Modules say which exist; the values are kept here, encrypted
+//! Keys people store for themselves (`docs/runners.md` → Shared runners), such as their own
+//! model key. Modules say which exist; the values are kept here, encrypted
 //! with the instance key like every other secret, and no route gives one back.
 
 use hub_core::runners::{PersonalKey, PersonalKeyState};

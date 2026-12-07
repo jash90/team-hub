@@ -1,6 +1,7 @@
 //! The module's tables. Migrations only ever get appended to.
 
-pub const MIGRATIONS: &[&str] = &[r#"
+pub const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE agent_run (
     id INTEGER PRIMARY KEY,
     issue_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE,
@@ -71,7 +72,8 @@ CREATE TABLE agent_runner (
     version TEXT NOT NULL DEFAULT '',
     last_seen_at TEXT NOT NULL
 );
-"#, r#"
+"#,
+    r#"
 -- A runner with nobody at it (a container) is not interactive: what its threads want to
 -- push is then decided on the web, from the changes it uploads.
 ALTER TABLE agent_runner ADD COLUMN interactive INTEGER NOT NULL DEFAULT 1;
@@ -82,7 +84,8 @@ CREATE TABLE agent_run_changes (
     body TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
-"#, r#"
+"#,
+    r#"
 -- A run sent to one runner by name waits for it and is offered to nobody else
 -- (docs/runners.md). The name is the one the runner had then, for pages to show.
 ALTER TABLE agent_run ADD COLUMN on_runner TEXT;
@@ -93,7 +96,8 @@ ALTER TABLE agent_runner ADD COLUMN pinned_only INTEGER NOT NULL DEFAULT 0;
 
 -- A service that works for everyone, on each person's run with that person's own keys.
 ALTER TABLE agent_runner ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
-"#, r#"
+"#,
+    r#"
 -- A run may belong to a project without an issue yet: one that turns a description into
 -- issues. SQLite cannot drop NOT NULL in place, and dropping the table deletes its children
 -- through ON DELETE CASCADE, so they are set aside and put back. parent_key is the epic a
@@ -148,7 +152,7 @@ DROP TABLE agent_run_event_kept;
 DROP TABLE agent_proposal_kept;
 DROP TABLE agent_run_changes_kept;
 "#,
-r#"
+    r#"
 -- Organizations (TEAM-54): what was here belongs to organization 1. No default, so that a write
 -- which forgets the organization cannot land in the first one.
 ALTER TABLE agent_runner ADD COLUMN org_id INTEGER REFERENCES organization (id);
@@ -163,4 +167,10 @@ CREATE TRIGGER agent_runner_needs_org BEFORE INSERT ON agent_runner WHEN NEW.org
 BEGIN SELECT RAISE(ABORT, 'agent_runner needs an organization'); END;
 CREATE TRIGGER agent_runner_keeps_org BEFORE UPDATE OF org_id ON agent_runner WHEN NEW.org_id IS NULL
 BEGIN SELECT RAISE(ABORT, 'agent_runner needs an organization'); END;
-"#];
+"#,
+    r#"
+-- TEAM-68: runners get git access from the server (a person's linked GitHub account or the
+-- GitHub App), so the personal GitHub key is gone; the tokens people stored go with it.
+DELETE FROM secret WHERE name LIKE 'user:%:github_token';
+"#,
+];

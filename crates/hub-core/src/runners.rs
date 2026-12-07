@@ -58,7 +58,7 @@ pub struct Runner {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PersonalKey {
-    /// Lower-case letters and underscores, e.g. "github_token".
+    /// Lower-case letters and underscores, e.g. "anthropic_api_key".
     pub name: String,
     pub label: String,
     pub hint: String,
@@ -121,7 +121,15 @@ mod tests {
             online,
             last_seen_at: seen.into(),
             version: None,
-            work: vec![RunnerWork { module: module.into(), what: vec![], projects: None, pinned_only: false, online, last_seen_at: seen.into(), active: vec![] }],
+            work: vec![RunnerWork {
+                module: module.into(),
+                what: vec![],
+                projects: None,
+                pinned_only: false,
+                online,
+                last_seen_at: seen.into(),
+                active: vec![],
+            }],
         }
     }
 
@@ -134,7 +142,11 @@ mod tests {
         ]);
 
         assert_eq!(merged.len(), 2);
-        assert_eq!((merged[0].id.as_str(), merged[0].name.as_str(), merged[0].online), ("laptop", "MacBook", true), "connected first, the later name wins");
+        assert_eq!(
+            (merged[0].id.as_str(), merged[0].name.as_str(), merged[0].online),
+            ("laptop", "MacBook", true),
+            "connected first, the later name wins"
+        );
         assert_eq!(merged[0].work.iter().map(|work| work.module.as_str()).collect::<Vec<_>>(), ["agents", "e2e"]);
         assert_eq!((merged[0].work[0].online, merged[0].work[1].online), (false, true), "each module keeps what it knows");
         assert_eq!(merged[1].id, "cloud");

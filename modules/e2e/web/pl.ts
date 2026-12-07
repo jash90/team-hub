@@ -155,8 +155,6 @@ export const polish: Record<string, string> = {
   computer: 'komputer',
   service: 'usługa',
   'shared service': 'wspólna usługa',
-  'A shared runner checks the repository out with your own GitHub token; store it under Settings → My keys.':
-    'Wspólny runner pobiera repozytorium Twoim własnym tokenem GitHuba; zapisz go w Ustawienia → Moje klucze.',
   'only what is sent to it': 'tylko to, co do niego wysłano',
   'last seen {when}': 'ostatnio widziany {when}',
   'No repository is set for this project’s tests.': 'Testy tego projektu nie mają ustawionego repozytorium.',

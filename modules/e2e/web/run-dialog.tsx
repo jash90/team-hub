@@ -515,7 +515,6 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
             {t('No runner that takes jobs from the queue is connected right now. The job waits until one connects.')}
           </p>
         )}
-        {pinned?.shared && <p className="muted e2e-where-note">{t('A shared runner checks the repository out with your own GitHub token; store it under Settings → My keys.')}</p>}
         {pinned && !pinned.online && (
           <p className="e2e-hold">
             <Icon name="alert" size={14} />

@@ -4,7 +4,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::github::{parameter, public_app, Hub, APP_EVENTS, WEBHOOK_SECRET};
+use common::github::{branch, parameter, public_app, Hub, APP_EVENTS, WEBHOOK_SECRET};
 use common::{test_app, Client};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
@@ -499,7 +499,6 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     hub.github.state().user_installations = vec![5];
     assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
     hub.event("installation", installation(5, "created")).await;
-    hub.admin.put("/api/me/keys/github_token", json!({ "value": "ghp_admin_0001" })).await;
     hub.admin.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-admin-0001" })).await;
     hub.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Card form" })).await;
     hub.admin.post("/api/projects", json!({ "key": "OTH", "name": "Other" })).await;
@@ -524,19 +523,22 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     assert_eq!(anna.refused(Method::POST, &format!("/api/m/agents/runs/{run}/git-token"), Some(json!({}))).await, StatusCode::FORBIDDEN);
 
     // A repository the app does not reach, one not connected to the project, and one connected
-    // to another project: the requester's own key, and nothing is asked of the app.
+    // to another project: nothing to give the runner for git, and nobody's own key either. The
+    // run ends saying why, and nothing is asked of the app.
     let before = hub.github.state().tokens_minted;
     for (issue, repo) in [("WEB-1", "acme/api"), ("WEB-1", "evil/elsewhere"), ("OTH-1", "acme/web")] {
-        let (_, credentials) = claimed_run(&mut hub.admin, &mut cloud, "cloud-1", issue, repo).await;
-        assert_eq!(
-            credentials,
-            json!({ "anthropicApiKey": "sk-ant-admin-0001", "githubToken": "ghp_admin_0001", "gitBase": git_base }),
-            "{issue} in {repo}"
-        );
+        let run =
+            hub.admin.post(&format!("/api/m/agents/issues/{issue}/runs"), json!({ "kind": "implement", "repo": repo, "onRunner": "cloud-1" })).await;
+        let claim = json!({ "runnerId": "cloud-1", "kinds": ["implement"] });
+        assert_eq!(cloud.refused(Method::POST, "/api/m/agents/runs/claim", Some(claim)).await, StatusCode::CONFLICT, "{issue} in {repo}");
+        let ended = hub.admin.get(&format!("/api/m/agents/runs/{}", run["id"])).await;
+        assert_eq!(ended["run"]["state"], "failed", "{issue} in {repo}");
+        assert!(ended["run"]["summary"].as_str().unwrap().contains("No GitHub App installation reaches"), "{ended}");
     }
     assert_eq!(hub.github.state().tokens_minted, before);
 
-    // A runner of one's own uses its own keys: it is given none, and cannot renew any.
+    // The desktop app (somebody at their computer) uses that person's own git sign-in: it is
+    // given nothing, and cannot renew anything.
     let mut laptop = with_token(&mut hub.admin).await;
     laptop
         .post("/api/m/agents/runners/heartbeat", json!({ "runnerId": "laptop", "name": "Laptop", "kinds": ["implement"], "version": "0.1.0" }))
@@ -557,4 +559,89 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
         "{job}"
     );
     assert_eq!(job["credentials"]["gitBase"], git_base);
+}
+
+/// Opens a pull request of WEB-1 in acme/web from a new branch `head` as `client`, for agent
+/// run `run` when given; answers the Authorization header GitHub was called with to open it.
+async fn pull_request_by(hub: &mut Hub, client: &mut Client, head: &str, run: Option<i64>) -> String {
+    hub.github.state().repository.branches.push(branch(head, &format!("sha-{head}")));
+    let repo = hub.repo("acme/web").await["id"].clone();
+    let mut body = json!({ "repoId": repo, "head": head });
+    if let Some(run) = run {
+        body["runId"] = json!(run);
+    }
+    hub.github.forget_calls();
+    client.post("/api/m/github/issues/WEB-1/pull-request", body).await;
+    let opened = hub.github.calls().into_iter().find(|call| call.method == "POST" && call.path == "/repos/acme/web/pulls");
+
+    opened.expect("a pull request was opened").authorization
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_runner_of_ones_own_the_work_and_its_pull_request_are_the_requesters() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.claim(5).await;
+    hub.event("installation", installation(5, "created")).await;
+    hub.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Card form" })).await;
+    let (mut anna, _) = hub.admin.member("Anna Nowak", "anna@example.com").await;
+    let mut own = with_token(&mut hub.admin).await;
+    let beat = json!({ "runnerId": "box", "name": "Build box", "kinds": ["implement"], "version": "0.1.0", "interactive": false });
+    own.post("/api/m/agents/runners/heartbeat", beat).await;
+    let claim = json!({ "runnerId": "box", "kinds": ["implement"] });
+    let git_base = json!(hub.github.url.trim_end_matches('/'));
+
+    // The owner's run before they linked GitHub: the runner would work as them, and cannot.
+    let unlinked = hub.admin.post("/api/m/agents/issues/WEB-1/runs", json!({ "kind": "implement", "repo": "acme/web", "onRunner": "box" })).await;
+    assert_eq!(own.refused(Method::POST, "/api/m/agents/runs/claim", Some(claim.clone())).await, StatusCode::CONFLICT);
+    let ended = hub.admin.get(&format!("/api/m/agents/runs/{}", unlinked["id"])).await;
+    assert!(ended["run"]["summary"].as_str().unwrap().contains("Settings → Profile"), "{ended}");
+
+    // Linked: the owner's own token, from their link; renewed from it too.
+    assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
+    let (run, credentials) = claimed_run(&mut hub.admin, &mut own, "box", "WEB-1", "acme/web").await;
+    assert_eq!(credentials, json!({ "githubToken": "ghu_user", "gitBase": git_base }));
+    assert_eq!(own.post(&format!("/api/m/agents/runs/{run}/git-token"), json!({})).await["githubToken"], "ghu_user");
+
+    // The pull request the runner opens for that run is the owner's: GitHub is called with their
+    // token. Without the run, or from somebody who does not hold it, the app opens it.
+    assert_eq!(pull_request_by(&mut hub, &mut own, "agent/web-1-a", Some(run)).await, "Bearer ghu_user");
+    assert!(pull_request_by(&mut hub, &mut own, "agent/web-1-b", None).await.starts_with("Bearer ghs_"));
+    assert!(pull_request_by(&mut hub, &mut anna, "agent/web-1-c", Some(run)).await.starts_with("Bearer ghs_"));
+
+    // Anna's run on the owner's machine: no person's token goes there, a token of the app for the
+    // repository does; her pull request is the app's, for she linked no account.
+    let (theirs, credentials) = claimed_run(&mut anna, &mut own, "box", "WEB-1", "acme/web").await;
+    assert!(credentials["githubToken"].as_str().unwrap().starts_with("ghs_"), "{credentials}");
+    assert!(pull_request_by(&mut hub, &mut own, "agent/web-1-d", Some(theirs)).await.starts_with("Bearer ghs_"));
+
+    // In a repository the app does not reach, Anna's run gets nothing there: it ends.
+    anna.post("/api/m/agents/issues/WEB-1/runs", json!({ "kind": "implement", "repo": "acme/api", "onRunner": "box" })).await;
+    assert_eq!(own.refused(Method::POST, "/api/m/agents/runs/claim", Some(claim)).await, StatusCode::CONFLICT);
+
+    // Unlinked, the owner's token is taken back on GitHub and no longer renewed.
+    hub.admin.delete("/api/m/github/me/link").await;
+    assert_eq!(hub.github.state().revoked_grants, ["ghu_user"]);
+    assert_eq!(own.refused(Method::POST, &format!("/api/m/agents/runs/{run}/git-token"), Some(json!({}))).await, StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_branches_to_test_are_listed_through_the_app_for_anybody_who_sees_the_project() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+    let (mut anna, _) = hub.admin.member("Anna Nowak", "anna@example.com").await;
+
+    // No installation yet: the branch is typed.
+    let before = anna.get("/api/m/e2e/projects/WEB/branches").await;
+    assert_eq!(before["available"], false, "{before}");
+
+    hub.claim(5).await;
+    hub.github.forget_calls();
+    let listed = anna.get("/api/m/e2e/projects/WEB/branches").await;
+    let names: Vec<&str> = listed["branches"].as_array().unwrap().iter().map(|branch| branch["name"].as_str().unwrap()).collect();
+    assert_eq!((&listed["available"], &listed["defaultBranch"]), (&json!(true), &json!("trunk")), "{listed}");
+    assert_eq!(names, ["trunk", "feature/WEB-1-sync"]);
+    let tokens: Vec<String> = hub.github.calls().into_iter().map(|call| call.authorization).collect();
+    assert!(!tokens.is_empty() && tokens.iter().all(|token| token.starts_with("Bearer ghs_")), "{tokens:?}");
 }

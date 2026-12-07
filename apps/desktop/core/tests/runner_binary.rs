@@ -9,10 +9,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use support::cloud::{github, runner_variables};
 // What only the Linux-only check of the process's memory looks for.
 #[cfg(target_os = "linux")]
-use support::cloud::{GITHUB_TOKEN, MODEL_KEY};
+use support::cloud::MODEL_KEY;
+use support::cloud::{github, runner_variables, GITHUB_TOKEN};
 #[cfg(target_os = "linux")]
 use support::TOKEN;
 use support::{group_alive, FakeHub, TempDir};
@@ -105,6 +105,8 @@ async fn the_runner_leaves_within_seconds_of_sigterm_keeps_its_run_and_continues
     let mut variables = runner_variables(&hub, &host, data.path());
 
     variables.push(("TEAM_HUB_SIDECAR".to_string(), env!("CARGO_BIN_EXE_hub-fake-agent").to_string()));
+    // Left over from before runners took git access from TeamHub: read by nothing, still taken out.
+    variables.push(("GITHUB_TOKEN".to_string(), GITHUB_TOKEN.to_string()));
     variables.push(("RUNNER_NAME".to_string(), "Test container".to_string()));
 
     let runner = start(&variables);

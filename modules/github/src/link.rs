@@ -18,7 +18,7 @@ use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::app::{exchange_code, fetch_user, new_state, refresh_user_token, registration, take_state, UserGrant};
+use crate::app::{exchange_code, fetch_user, new_state, refresh_user_token, registration, revoke_grant, take_state, UserGrant};
 use crate::app_routes::{authorize_url, encode, redirect};
 use crate::model::GithubLink;
 
@@ -237,15 +237,47 @@ pub async fn start_link(State(app): State<App>, user: AuthUser) -> ApiResult<Jso
 pub async fn remove_link(State(app): State<App>, user: AuthUser) -> ApiResult<Json<GithubLink>> {
     in_person(&user)?;
 
-    app.run(move |app| {
-        app.db.write(|tx| {
+    app.run_blocking(move |app| {
+        // Read before the link goes: GitHub is asked only once nothing is held.
+        let token = stored(app, user.id)?.map(|found| found.token);
+        let state = app.db.write(|tx| {
             unlink(tx, user.id)?;
 
             link_state(tx, user.id)
-        })
+        })?;
+
+        if let Some(token) = token {
+            if let Err(error) = revoke_grant(app, &token) {
+                tracing::warn!("the GitHub grant of user {} was not revoked: {}", user.id, error.message);
+            }
+        }
+
+        Ok(state)
     })
     .await
     .map(Json)
+}
+
+/// Ends the link of whoever linked GitHub account `github_user_id`, when they revoked the app's
+/// grant on GitHub (`github_app_authorization`): the tokens no longer work. True when somebody had.
+pub fn unlink_github_user(connection: &Connection, github_user_id: i64) -> ApiResult<bool> {
+    let linked: Option<Id> = query_one(connection, "SELECT user_id FROM gh_user_link WHERE github_user_id = ?1", [github_user_id], |row| row.get(0))?;
+    let Some(user_id) = linked else { return Ok(false) };
+
+    unlink(connection, user_id)?;
+
+    Ok(true)
+}
+
+/// Ends every link, when the app is removed: their tokens were the app's.
+pub fn unlink_everyone(connection: &Connection) -> ApiResult<()> {
+    let linked: Vec<Id> = hub_app::db::query_all(connection, "SELECT user_id FROM gh_user_link", [], |row| row.get(0))?;
+
+    for user_id in linked {
+        unlink(connection, user_id)?;
+    }
+
+    Ok(())
 }
 
 /// GitHub sends the person back here, through the app's one callback address, once they have

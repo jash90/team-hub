@@ -24,10 +24,12 @@ use tokio::sync::{broadcast, watch};
 
 use super::{error, fake_agent, git, write, Bench, FakeHub, HubState, Shared, TempDir, NOW, TOKEN};
 
-pub const GITHUB_TOKEN: &str = "ghp_test0123456789abcdefghijklmnopqrstuv";
+/// The token TeamHub hands a runner of somebody's own with each piece of work.
+pub const GITHUB_TOKEN: &str = "ghu_test0123456789abcdefghijklmnopqrstuv";
 pub const MODEL_KEY: &str = "sk-ant-test-0123456789-not-a-real-key";
-/// The keys one person stored for themselves, as a shared runner is given them.
-pub const PERSON_GITHUB_TOKEN: &str = "ghp_person0123456789abcdefghijklmnopqrs";
+/// What a shared runner is given with one person's work: a token for its repository, and
+/// the model key that person stored.
+pub const PERSON_GITHUB_TOKEN: &str = "ghs_person0123456789abcdefghijklmnopqrs";
 pub const PERSON_MODEL_KEY: &str = "sk-ant-person-0123456789-not-a-real-key";
 
 // ---------- headless runners: what the web decides ----------
@@ -188,6 +190,8 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
     if body["shared"] == true {
         answer["credentials"] = json!({ "githubToken": state.person_keys["githubToken"], "gitBase": state.git_base });
+    } else if body["interactive"] == false && !state.owner_token.is_null() {
+        answer["credentials"] = json!({ "githubToken": state.owner_token, "gitBase": state.git_base });
     }
 
     Json(answer).into_response()
@@ -709,13 +713,10 @@ impl GitHost {
 
 // ---------- the headless core, wired for tests ----------
 
-/// The environment of a shared runner: an address, a token, no keys of its own, and no
+/// The environment of a shared runner: an address, a token, no model key of its own, and no
 /// address for git, which comes with each piece of work.
 pub fn shared_variables(hub: &FakeHub, git_host: &GitHost, data: &Path) -> Vec<(String, String)> {
-    runner_variables(hub, git_host, data)
-        .into_iter()
-        .filter(|(name, _)| name != "GITHUB_TOKEN" && name != "ANTHROPIC_API_KEY" && name != "RUNNER_GIT_BASE")
-        .collect()
+    runner_variables(hub, git_host, data).into_iter().filter(|(name, _)| name != "ANTHROPIC_API_KEY" && name != "RUNNER_GIT_BASE").collect()
 }
 
 /// The environment a cloud runner would be given, as name and value pairs.
@@ -723,7 +724,6 @@ pub fn runner_variables(hub: &FakeHub, git_host: &GitHost, data: &Path) -> Vec<(
     [
         ("TEAM_HUB_URL", hub.url.clone()),
         ("TEAM_HUB_TOKEN", TOKEN.to_string()),
-        ("GITHUB_TOKEN", GITHUB_TOKEN.to_string()),
         ("ANTHROPIC_API_KEY", MODEL_KEY.to_string()),
         ("RUNNER_DATA_DIR", data.to_string_lossy().into_owned()),
         ("RUNNER_GIT_BASE", git_host.url.clone()),

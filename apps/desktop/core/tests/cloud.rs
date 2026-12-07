@@ -113,7 +113,8 @@ async fn the_runner_announces_itself_headless_with_what_the_environment_says() {
 async fn without_a_model_key_no_agent_run_is_claimed() {
     let hub = FakeHub::start().await;
     let host = github("no-key").await;
-    let bench = open_headless("no-key", &hub, &host, &[("ANTHROPIC_API_KEY", "")], |_| {}).await;
+    // Somebody's own runner without a model key (one without is the team's, see `shared`).
+    let bench = open_headless("no-key", &hub, &host, &[("ANTHROPIC_API_KEY", ""), ("RUNNER_SHARED", "0")], |_| {}).await;
     let run_id = hub.delegate_in("WEB-1", "implement", "", Some("acme/web"));
 
     for _ in 0..5 {
@@ -182,9 +183,40 @@ async fn a_run_that_names_no_repository_or_one_that_cannot_be_cloned_fails_with_
     until(&bench, &hub, "three failed runs", |hub| [nameless, unknown, odd].iter().all(|id| hub.run(*id)["run"]["state"] == "failed")).await;
 
     assert!(hub.run(nameless)["run"]["summary"].as_str().unwrap().contains("names no repository"));
-    assert!(hub.run(unknown)["run"]["summary"].as_str().unwrap().starts_with("The runner could not start this run: git clone"));
+    assert!(hub.run(unknown)["run"]["summary"].as_str().unwrap().contains("The GitHub access TeamHub gave cannot read acme/missing (git clone"));
     assert!(hub.run(odd)["run"]["summary"].as_str().unwrap().contains("is not a repository name"));
     assert!(!bench.data.path().join("repos/acme/missing").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_has_no_github_token_of_its_own_and_works_with_the_one_teamhub_gives_with_the_run() {
+    let hub = FakeHub::start().await;
+    let host = github("own-token").await;
+    // A token left in the environment from before would be taken by the stand-in for GitHub,
+    // but the runner reads it no more.
+    let bench = open_headless("own-token", &hub, &host, &[("GITHUB_TOKEN", GITHUB_TOKEN)], |_| {}).await;
+
+    // TeamHub gives nothing with the run (no GitHub App, the owner's account not linked):
+    // the run fails saying what gives access, and git was not even asked.
+    hub.state().owner_token = Value::Null;
+
+    let bare = hub.delegate_in("WEB-1", "implement", "", Some("acme/web"));
+
+    until(&bench, &hub, "the run failed", |hub| hub.run(bare)["run"]["state"] == "failed").await;
+
+    let summary = hub.run(bare)["run"]["summary"].as_str().unwrap().to_string();
+
+    assert!(summary.contains("no GitHub access") && summary.contains("Settings → Profile"), "{summary}");
+    assert_eq!(host.authorised_requests(), 0);
+    assert!(!bench.data.path().join("repos/acme/web").exists());
+
+    // With the token TeamHub gives, the run is cloned, worked on and done.
+    hub.state().owner_token = json!(GITHUB_TOKEN);
+
+    let (run_id, _) = carried_out(&bench, &hub, "[fake:environment]").await;
+
+    assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
+    assert!(host.authorised_requests() >= 1);
 }
 
 // ---------- what a person looks at, and decides, on the web ----------
@@ -323,7 +355,11 @@ async fn a_pull_request_approved_on_the_web_is_opened_through_the_server_once_th
 
     let asked = hub.state().writes.iter().find(|(_, path, _)| path.ends_with("/pull-request")).map(|(_, _, body)| body.clone()).unwrap();
 
-    assert_eq!(asked, json!({ "repoId": 3, "head": BRANCH, "base": "main", "title": "WEB-1 Login form validation", "body": "Implements WEB-1." }));
+    // The run is named, so that the server opens it in the name of whoever asked for it.
+    assert_eq!(
+        asked,
+        json!({ "repoId": 3, "head": BRANCH, "base": "main", "title": "WEB-1 Login form validation", "body": "Implements WEB-1.", "runId": run_id })
+    );
 
     // Everything is decided: the run ends with the branch and the pull request.
     until(&bench, &hub, "the run ended", |hub| hub.run(run_id)["run"]["state"] == "succeeded").await;
@@ -496,9 +532,9 @@ mod shared {
     use super::support::{Bench, FakeHub, TempDir};
     use super::{carried_out, said, thread_of, until, BRANCH};
 
-    /// No key of its own in the environment: that is what makes a runner shared. An address
-    /// for git that leads nowhere: a shared runner clones from where the hub says.
-    const NO_KEYS: [(&str, &str); 3] = [("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", ""), ("RUNNER_GIT_BASE", "http://127.0.0.1:9")];
+    /// No model key of its own in the environment: that is what makes a runner shared. An
+    /// address for git that leads nowhere: a shared runner clones from where the hub says.
+    const NO_KEYS: [(&str, &str); 2] = [("ANTHROPIC_API_KEY", ""), ("RUNNER_GIT_BASE", "http://127.0.0.1:9")];
 
     fn person_keys() -> serde_json::Value {
         json!({ "anthropicApiKey": PERSON_MODEL_KEY, "githubToken": PERSON_GITHUB_TOKEN })
@@ -508,7 +544,7 @@ mod shared {
     async fn a_hub_that_says_no_address_for_git_leaves_the_runner_at_its_own() {
         let hub = FakeHub::start().await;
         let host = github("shared-own-address").await;
-        let bench = open_headless("shared-own-address", &hub, &host, &[("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", "")], |_| {}).await;
+        let bench = open_headless("shared-own-address", &hub, &host, &[("ANTHROPIC_API_KEY", "")], |_| {}).await;
 
         hub.state().person_keys = person_keys();
         hub.state().git_base = serde_json::Value::Null;
@@ -612,7 +648,7 @@ mod shared {
 
         let summary = hub.run(denied)["run"]["summary"].as_str().unwrap().to_string();
 
-        assert!(summary.contains("Your GitHub token cannot read acme/web") && summary.contains("Settings → My keys"), "{summary}");
+        assert!(summary.contains("The GitHub access TeamHub gave cannot read acme/web") && summary.contains("GitHub App"), "{summary}");
         assert!(!summary.contains("ghp_cannot_read"));
         assert_eq!(bench.desktop.run(|core| core.threads()).await.unwrap().len(), 1, "no thread was made for it");
 

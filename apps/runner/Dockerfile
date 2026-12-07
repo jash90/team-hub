@@ -3,7 +3,11 @@
 #
 #   docker build -f apps/runner/Dockerfile -t team-hub-runner .      # from the repository root
 #   docker run -v team-hub-runner-data:/data \
-#     -e TEAM_HUB_URL=… -e TEAM_HUB_TOKEN=… -e GITHUB_TOKEN=… -e ANTHROPIC_API_KEY=… team-hub-runner
+#     -e TEAM_HUB_URL=… -e TEAM_HUB_TOKEN=… team-hub-runner
+#
+# Git access comes from team-hub with each piece of work, through its GitHub App: the
+# runner has no GitHub token of its own. Add -e ANTHROPIC_API_KEY=… for a runner that is
+# yours rather than the team's.
 #
 # Clones, working trees, the browsers test suites install and the runner's state are in
 # /data: mount a volume there, or every restart clones and downloads again and the runner

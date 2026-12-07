@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::github::{parameter, Hub, CLIENT_ID};
+use common::github::{parameter, Hub};
 use common::Client;
 use hub_app::services::users::{create_user, NewUser};
 use hub_app::{App, Config, Module, ModuleMeta, UserToken};
@@ -20,17 +20,6 @@ async fn registered() -> Hub {
     hub.register().await;
 
     hub
-}
-
-/// Starts linking `client`'s GitHub account and follows GitHub back to the instance, as the
-/// account GitHub knows now; answers where the person lands.
-async fn link(hub: &Hub, client: &mut Client) -> String {
-    let url = client.post("/api/m/github/me/link", json!({})).await["url"].as_str().unwrap().to_string();
-    assert!(url.starts_with(&format!("{}/login/oauth/authorize?client_id={CLIENT_ID}&state=", hub.github.url)), "{url}");
-    assert!(url.ends_with("redirect_uri=https%3A%2F%2Fhub.example%2Fhooks%2Fgithub%2Fapp%2Fauthorized"), "{url}");
-    let state = parameter(&url, "state").unwrap();
-
-    client.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await.1.unwrap()
 }
 
 /// Where the person lands when GitHub sends them back with `state`.
@@ -73,7 +62,7 @@ async fn a_member_links_their_github_account_and_github_confirms_the_login() {
 
     hub.register().await;
     assert_eq!(mia.get("/api/m/github/me/link").await["appReady"], true);
-    assert_eq!(link(&hub, &mut mia).await, "/settings/profile?github=linked");
+    assert_eq!(hub.link(&mut mia).await, "/settings/profile?github=linked");
 
     assert_eq!(mia.get("/api/m/github/me/link").await, json!({ "linked": true, "login": "octocat", "appReady": true }));
     assert_eq!(login_of(&mut hub.admin, mia_id).await, "octocat");
@@ -95,7 +84,7 @@ async fn linking_never_makes_or_claims_an_installation() {
     // The administrator's GitHub account reaches an installation; linking still claims nothing.
     hub.github.state().user_installations.push(5);
 
-    assert_eq!(link(&hub, &mut hub.admin.clone()).await, "/settings/profile?github=linked");
+    assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
     assert!(hub.installations().await.is_empty());
     assert_eq!(count(&hub.app, "SELECT count(*) FROM gh_installation"), 0);
     assert_eq!(count(&hub.app, "SELECT count(*) FROM gh_unfinished_installation"), 0);
@@ -149,19 +138,19 @@ async fn a_github_account_is_linked_to_one_person_on_the_instance() {
     let mut hub = registered().await;
     let (mut mia, mia_id) = hub.admin.member("Mia Member", "mia@example.com").await;
     let (mut anna, anna_id) = hub.admin.member("Anna Nowak", "anna@example.com").await;
-    assert_eq!(link(&hub, &mut mia).await, "/settings/profile?github=linked");
+    assert_eq!(hub.link(&mut mia).await, "/settings/profile?github=linked");
 
-    let refused = link(&hub, &mut anna).await;
+    let refused = hub.link(&mut anna).await;
     assert!(refused.starts_with("/settings/profile?error=Another%20person%20on%20this%20instance%20has%20linked"), "{refused}");
     // Another account under the same login, as GitHub gives a login free again after a rename.
     hub.github.state().account = json!({ "id": 99, "login": "OctoCat" });
-    assert!(link(&hub, &mut anna).await.starts_with("/settings/profile?error=Another%20person"));
+    assert!(hub.link(&mut anna).await.starts_with("/settings/profile?error=Another%20person"));
     assert_eq!(login_of(&mut hub.admin, anna_id).await, Value::Null);
     assert_eq!(token(&hub.app, anna_id).await, None);
 
     // Once Mia unlinks, the account is free.
     mia.delete("/api/m/github/me/link").await;
-    assert_eq!(link(&hub, &mut anna).await, "/settings/profile?github=linked");
+    assert_eq!(hub.link(&mut anna).await, "/settings/profile?github=linked");
     assert_eq!(login_of(&mut hub.admin, anna_id).await, "OctoCat");
     assert_eq!(login_of(&mut hub.admin, mia_id).await, Value::Null);
 }
@@ -171,7 +160,7 @@ async fn unlinking_forgets_the_login_and_the_token() {
     let mut hub = registered().await;
     hub.github.state().user_token_seconds = Some(28800);
     let (mut mia, mia_id) = hub.admin.member("Mia Member", "mia@example.com").await;
-    link(&hub, &mut mia).await;
+    hub.link(&mut mia).await;
     assert_eq!(count(&hub.app, "SELECT count(*) FROM secret WHERE name LIKE 'user:%:github.%'"), 2, "the token and the refresh token");
 
     assert_eq!(mia.delete("/api/m/github/me/link").await, json!({ "linked": false, "login": null, "appReady": true }));
@@ -179,6 +168,29 @@ async fn unlinking_forgets_the_login_and_the_token() {
     assert_eq!(token(&hub.app, mia_id).await, None);
     assert_eq!(count(&hub.app, "SELECT count(*) FROM secret WHERE name LIKE 'user:%:github.%'"), 0);
     assert_eq!(count(&hub.app, "SELECT count(*) FROM gh_user_link"), 0);
+    assert_eq!(hub.github.state().revoked_grants, ["ghu_user"], "and the grant is taken back on GitHub");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_ends_when_its_grant_is_revoked_on_github_or_the_app_is_removed() {
+    let mut hub = registered().await;
+    let (mut mia, mia_id) = hub.admin.member("Mia Member", "mia@example.com").await;
+    hub.link(&mut mia).await;
+
+    // GitHub says a person took back what they granted the app: whoever linked that account.
+    let revoked = |id: i64| json!({ "action": "revoked", "sender": { "id": id, "login": "someone" } });
+    assert_eq!(hub.event("github_app_authorization", revoked(1)).await, "ignored: nobody linked this GitHub account");
+    assert!(token(&hub.app, mia_id).await.is_some());
+    assert!(hub.event("github_app_authorization", revoked(583231)).await.contains("the GitHub account was unlinked"));
+    assert_eq!(token(&hub.app, mia_id).await, None);
+    assert_eq!(count(&hub.app, "SELECT count(*) FROM gh_user_link"), 0);
+
+    // Linked again, then the app goes: its tokens were the app's, so every link goes with it.
+    assert_eq!(hub.link(&mut mia).await, "/settings/profile?github=linked");
+    hub.admin.delete("/api/m/github/app").await;
+    assert_eq!(token(&hub.app, mia_id).await, None);
+    assert_eq!(count(&hub.app, "SELECT count(*) FROM gh_user_link"), 0);
+    assert_eq!(count(&hub.app, "SELECT count(*) FROM secret WHERE name LIKE 'user:%:github.%'"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -186,7 +198,7 @@ async fn a_token_near_its_end_is_renewed_before_it_is_handed_out() {
     let mut hub = registered().await;
     hub.github.state().user_token_seconds = Some(5 * 60);
     let (mut mia, mia_id) = hub.admin.member("Mia Member", "mia@example.com").await;
-    link(&hub, &mut mia).await;
+    hub.link(&mut mia).await;
 
     // Five minutes left: renewed first, and good for eight hours after that.
     hub.github.state().user_token_seconds = Some(28800);
@@ -218,7 +230,7 @@ async fn a_refresh_token_github_refuses_ends_the_link() {
     let mut hub = registered().await;
     hub.github.state().user_token_seconds = Some(28800);
     let (mut mia, mia_id) = hub.admin.member("Mia Member", "mia@example.com").await;
-    link(&hub, &mut mia).await;
+    hub.link(&mut mia).await;
 
     // Revoked on GitHub.
     hub.github.state().refresh_token = None;

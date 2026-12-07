@@ -19,8 +19,7 @@ the model provider.
 |---|---|
 | `TEAM_HUB_URL` | The server, e.g. `http://team-hub.railway.internal:8080` or the public address |
 | `TEAM_HUB_TOKEN` | An API token the runner signs in with (Settings → API tokens). For a shared runner: an administrator's, made for the runner alone. The runner works for the token's organization only: one runner per organization (`apps/runner/README.md`) |
-| `RUNNER_SHARED` | `1` (the default when no key below is set): the runner is the team's and works with each person's own keys (`docs/runners.md` → Shared runners). `0`: it is its owner's and uses the two keys below |
-| `GITHUB_TOKEN` | Only for a runner that is not shared: clones, fetches and pushes over HTTPS. Never given to an agent or to a test job |
+| `RUNNER_SHARED` | `1` (the default when `ANTHROPIC_API_KEY` is not set): the runner is the team's and works with each person's own model key (`docs/runners.md` → Shared runners). `0`: it is its owner's and uses the key below |
 | `ANTHROPIC_API_KEY` | Only for a runner that is not shared: the model key for agent runs; without it such a runner takes test jobs only |
 | `RUNNER_NAME` | Shown on runs and jobs; default `Cloud runner` |
 | `RUNNER_KINDS` | Agent run kinds it takes, comma-separated; default `implement,review,custom` |
@@ -30,10 +29,13 @@ the model provider.
 | `RUNNER_ALLOW_SHELL` | `1` lets agent threads use a shell where no OS sandbox is available. Off by default: see Safety |
 | `RUNNER_DATA_DIR` | Clones, working trees, state; default `/data` (mount a volume) |
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job` (the image has it). Root without such a user runs no jobs |
-| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from; default `https://github.com`. A runner's own `GITHUB_TOKEN` goes to this address alone. A shared runner is told the address with each piece of work when the instance has a GitHub App, and uses this one otherwise |
+| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` |
 
-A shared runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume: the keys, and where
-the work's repository is cloned from, come from the server with each run and job.
+A runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume. It has no GitHub token of
+its own: git access, and where the work's repository is cloned from, come from the server
+with each run and job, through the instance's GitHub App (`docs/runners.md` → Git access per
+runner kind). `GITHUB_TOKEN` is not read any more; one left in the environment is removed
+from it all the same, and the log says to remove it.
 
 Missing `TEAM_HUB_URL` or `TEAM_HUB_TOKEN`: the runner says so once a minute and does nothing
 else, so a half-configured service stays up and readable instead of crash-looping. A value
@@ -49,18 +51,21 @@ one after a restart on the same volume, and two runners with a volume each are t
 A run or a job names its repository as `owner/name`. The runner keeps one clone per
 repository under `RUNNER_DATA_DIR/repos/<owner>/<name>` (cloned on first use, fetched before
 each use) and maps it to the project by itself. It clones `<address>/owner/name.git`: on a
-shared runner the address that came with the work (`gitBase`), and otherwise `RUNNER_GIT_BASE`. The token is the one that came with the
-claimed work or `GITHUB_TOKEN` (a runner that is not shared). On a shared runner that is a
-token the server makes for that one repository when the GitHub App reaches it, renewed
-before it runs out, and otherwise the requester's own. It is passed to git for that one command and is in no git config, no remote
-address, no file and no child process's environment. When the fetch fails with the
-requester's token the work fails with the reason: an older clone is not used instead.
+the address that came with the work (`gitBase`), and without one `RUNNER_GIT_BASE`. The token is
+the one that came with the claimed work: on a shared runner, and for anybody else's work on a
+runner of somebody's own, a token the server makes for that one repository through the GitHub
+App; for the owner's own work on their runner, the owner's own token from their linked GitHub
+account. It is renewed before it runs out, passed to git for that one command, and is in no
+git config, no remote address, no file and no child process's environment. Work that came
+with no token fails with the reason before git is asked; when the fetch fails with the token
+the work fails with the reason: an older clone is not used instead.
 
-A shared runner keeps the keys that came with a run in memory, for as long as the run has
-something left to do here, and writes them nowhere. When the runner restarts they are gone:
-a run it was working on fails with "the runner restarted and no longer holds your keys",
-and is started again by its requester. A runner with keys of its own instead continues its
-threads after a restart, in the same session.
+A runner keeps what came with a run in memory, for as long as the run has something left to
+do here, and writes it nowhere. When the runner restarts it is gone. On a shared runner a run
+it was working on then fails with "the runner restarted and no longer holds your keys", and
+is started again by its requester: the requester's model key cannot be asked for again. A
+runner of somebody's own continues its threads after a restart, in the same session, and
+asks the server for a new git token for each run it still holds.
 
 ## What leaves the machine
 

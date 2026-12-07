@@ -1566,7 +1566,8 @@ impl Core {
 
     /// Opens the pull request after the person's click: with `gh` when it is installed (the
     /// pull request is then the person's own), else through the server when it has the
-    /// repository connected (with the server's GitHub token), else by handing back the page
+    /// repository connected (the person's own too when the thread's run is named and their
+    /// GitHub account is linked, else the GitHub App's), else by handing back the page
     /// where the person finishes it. The page is also what is left when the server cannot.
     pub fn open_pull_request(&self, thread_id: i64, title: &str, body: &str) -> CoreResult<PullRequestResult> {
         let preview = self.pull_request_preview(thread_id)?;
@@ -1605,7 +1606,8 @@ impl Core {
 
             PullRequestResult { url, browser_url: None }
         } else if let Some(repo_id) = preview.server_repo {
-            let new = json!({ "repoId": repo_id, "head": preview.head, "base": preview.base, "title": title.trim(), "body": body });
+            let new =
+                json!({ "repoId": repo_id, "head": preview.head, "base": preview.base, "title": title.trim(), "body": body, "runId": thread.run_id });
 
             match self.client().and_then(|client| self.seen(client.open_pull_request(&thread.issue_key, &new))) {
                 Ok(opened) => PullRequestResult { url: opened["url"].as_str().map(String::from), browser_url: None },
@@ -1714,7 +1716,7 @@ impl Core {
             // Only an administrator's token may run the team's runner. Asked again with the next heartbeat.
             Err(CoreError::Api { status: 403, message, .. }) if self.headless.as_ref().is_some_and(|headless| headless.shared) => {
                 runner.error = Some(format!(
-                    "The server does not take this runner as a shared one: {message}. Give it an administrator's API token (TEAM_HUB_TOKEN), or set RUNNER_SHARED=0 and keys of its own. Trying again."
+                    "The server does not take this runner as a shared one: {message}. Give it an administrator's API token (TEAM_HUB_TOKEN), or set RUNNER_SHARED=0 and a model key of its own (ANTHROPIC_API_KEY). Trying again."
                 ));
             }
             Err(error) => runner.error = Some(error.to_string()),
@@ -1756,8 +1758,10 @@ impl Core {
 
                     let detail = claimed.detail;
 
-                    if let (Some(headless), Some(keys)) = (&self.headless, claimed.credentials) {
-                        lock(&headless.keys).insert(detail.run.id, keys);
+                    // What came with the run, nothing included: no keys held for a run means
+                    // that a restart lost them (`work_git_of`).
+                    if let Some(headless) = &self.headless {
+                        lock(&headless.keys).insert(detail.run.id, claimed.credentials.unwrap_or_default());
                     }
 
                     if let Err(error) = self.adopt(&client, &detail) {
@@ -2334,28 +2338,41 @@ impl Core {
         })
     }
 
-    /// What a run's git commands are given: on a shared runner the address and the token the
-    /// run came with (no token: the person stored none, and only what is public can be read),
-    /// the token renewed when it is about to run out; else nothing, and `Repos` uses the
-    /// runner's own token.
+    /// What a run's git commands are given on a headless runner: the address and the token
+    /// the run came with, the token renewed when it is about to run out. A runner has no
+    /// GitHub token of its own. One of somebody's own that restarted asks the server for a
+    /// new token for a run it still holds; a shared runner lost the requester's model key
+    /// with the restart anyway, so its run fails (`LOST_KEYS`). The desktop app is given
+    /// nothing: git uses the person's own sign-in.
     fn work_git_of(&self, run_id: i64) -> CoreResult<Option<WorkGit>> {
-        let Some(headless) = self.headless.as_ref().filter(|headless| headless.shared) else { return Ok(None) };
-        let mut keys = lock(&headless.keys).get(&run_id).cloned().ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
+        let Some(headless) = self.headless.as_ref() else { return Ok(None) };
+        let held = lock(&headless.keys).get(&run_id).cloned();
+        let mut keys = match held {
+            Some(keys) => keys,
+            None if headless.shared => return Err(CoreError::not_possible(LOST_KEYS)),
+            None => {
+                let renewed = self.seen(self.client()?.renew_git_token(run_id))?;
+
+                lock(&headless.keys).insert(run_id, renewed.clone());
+
+                return Ok(Some(renewed.git()));
+            }
+        };
         let now = chrono::Utc::now();
 
-        if keys.github_token_expiring(now, chrono::Duration::minutes(TOKEN_RENEWAL_MINUTES)) {
+        if keys.git_token_expiring(now, chrono::Duration::minutes(TOKEN_RENEWAL_MINUTES)) {
             match self.client().and_then(|client| self.seen(client.renew_git_token(run_id))) {
                 Ok(renewed) => {
-                    keys.github_token = renewed.github_token;
-                    keys.github_token_expires_at = renewed.github_token_expires_at;
+                    keys.git_token = renewed.git_token;
+                    keys.git_token_expires_at = renewed.git_token_expires_at;
 
                     if let Some(held) = lock(&headless.keys).get_mut(&run_id) {
-                        held.github_token = keys.github_token.clone();
-                        held.github_token_expires_at = keys.github_token_expires_at.clone();
+                        held.git_token = keys.git_token.clone();
+                        held.git_token_expires_at = keys.git_token_expires_at.clone();
                     }
                 }
                 // The one held still works for a while: git is given that rather than nothing.
-                Err(_) if !keys.github_token_expiring(now, chrono::Duration::zero()) => {}
+                Err(_) if !keys.git_token_expiring(now, chrono::Duration::zero()) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -2512,8 +2529,10 @@ impl Core {
         Ok(json!({ "commit": read.commit }))
     }
 
-    /// Opens the pull request a person approved on the web, through the server and with the
-    /// server's GitHub token: a headless runner has no `gh` and no browser to fall back on.
+    /// Opens the pull request a person approved on the web, through the server: in the name
+    /// of whoever asked for the run when their GitHub account is linked (the run is named for
+    /// that), else with the GitHub App's token. A headless runner has no `gh` and no browser
+    /// to fall back on.
     fn pull_request_approved(&self, thread: &Thread, remote: &RunProposal) -> CoreResult<Value> {
         let branch = thread.branch.clone().ok_or_else(|| CoreError::not_possible("The thread has no branch yet"))?;
         let repo_path = Path::new(&thread.repo_path);
@@ -2541,7 +2560,9 @@ impl Core {
         let text = |field: &str| remote.payload[field].as_str().map(str::trim).filter(|text| !text.is_empty());
         let title = text("title").map(String::from).unwrap_or_else(|| format!("{} {}", thread.issue_key, thread.issue_summary));
         let base = text("base").map(String::from).unwrap_or_else(|| Self::base_branch_name(&thread));
-        let new = json!({ "repoId": repo_id, "head": branch, "base": base, "title": title, "body": text("body").unwrap_or_default() });
+        let new = json!({
+            "repoId": repo_id, "head": branch, "base": base, "title": title, "body": text("body").unwrap_or_default(), "runId": thread.run_id,
+        });
         let opened = self.seen(self.client()?.open_pull_request(&thread.issue_key, &new))?;
         let url = opened["url"].as_str().ok_or_else(|| CoreError::not_possible("The server opened the pull request but did not say where it is."))?;
 
@@ -2707,7 +2728,7 @@ impl Desktop {
             keys: Mutex::new(HashMap::new()),
             kinds: headless.kinds,
             projects: headless.projects,
-            repos: Repos::new(headless.folders.repos, &headless.git_base, headless.github_token, headless.shared),
+            repos: Repos::new(headless.folders.repos, &headless.git_base),
             preparing: Mutex::new(HashSet::new()),
             changes_sent: Mutex::new(HashMap::new()),
             unreported: Mutex::new(Vec::new()),

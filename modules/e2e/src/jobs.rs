@@ -10,7 +10,6 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::access::{project_access, project_access_by_id};
 use hub_app::db::{query_all, query_one};
-use hub_app::services::personal_keys;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
 use rusqlite::{Connection, Row};
@@ -412,52 +411,56 @@ struct RunnerSettings {
     install_auto: bool,
 }
 
-/// The person's key a job on a shared runner is cloned with (`docs/runners.md`).
-pub const GITHUB_TOKEN_KEY: &str = "github_token";
-
-/// What the shared runner that claimed a job clones with, for that job only: a token for the
-/// job's repository alone that expires within the hour (`githubTokenExpiresAt`), when the
-/// project's code host can give one, otherwise the requester's own key. Made when the claim is
-/// answered and kept nowhere else.
+/// What the runner that claimed a job clones with, for that job only (`docs/runners.md`): the
+/// requester's own GitHub token on their own runner that is not shared, otherwise a token for
+/// the job's repository alone. Either may expire (`githubTokenExpiresAt`). Made when the
+/// claim is answered and kept nowhere else.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Credentials {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    github_token: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    github_token_expires_at: Option<String>,
+    #[serde(rename = "githubToken")]
+    token: String,
+    #[serde(rename = "githubTokenExpiresAt", skip_serializing_if = "Option::is_none")]
+    token_expires_at: Option<String>,
     /// Where the job's repository is cloned from: the runner is not set up with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     git_base: Option<String>,
 }
 
-/// It may ask GitHub, so it is never called inside a write.
-fn credentials(app: &App, project_id: Id, job: &E2eJob) -> ApiResult<Credentials> {
-    let repository = app.repository_token(project_id, &job.repo).unwrap_or_else(|error| {
-        tracing::warn!("no token for the repository of test job {}: {}", job.id, error.message);
-        None
-    });
+const NOT_LINKED: &str = "This test job is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then run the tests again";
+
+/// It may ask GitHub, so it is never called inside a write. The requester's token goes only to
+/// a runner of theirs that is not shared: never to somebody else's machine. An error means the
+/// runner can get nothing to clone with: the caller ends the job.
+fn credentials(app: &App, project_id: Id, job: &E2eJob, runner: &Presence, owner: Id) -> ApiResult<Credentials> {
+    let (token, token_expires_at) = if !runner.shared && owner == job.requested_by {
+        let token = app.user_token(job.requested_by)?.ok_or_else(|| ApiError::conflict(NOT_LINKED))?;
+
+        (token.token, token.expires_at)
+    } else {
+        let token = app.repository_token(project_id, &job.repo)?.ok_or_else(|| {
+            ApiError::conflict(format!(
+                "No GitHub App installation reaches {} in this project, so the runner gets nothing to clone it with; connect the repository through the GitHub App, then run the tests again",
+                job.repo
+            ))
+        })?;
+
+        (token.token, Some(token.expires_at))
+    };
 
     let git_base = app.git_base(project_id).unwrap_or_else(|error| {
         tracing::warn!("no git address for test job {}: {}", job.id, error.message);
         None
     });
 
-    Ok(match repository {
-        Some(token) => Credentials { github_token: Some(token.token), github_token_expires_at: Some(token.expires_at), git_base },
-        None => Credentials {
-            github_token: app.read(|connection| personal_keys::reveal(app, connection, job.requested_by, GITHUB_TOKEN_KEY))?,
-            github_token_expires_at: None,
-            git_base,
-        },
-    })
+    Ok(Credentials { token, token_expires_at, git_base })
 }
 
 #[derive(Serialize)]
 struct Claimed {
     job: E2eJob,
     settings: RunnerSettings,
-    /// Only for a shared runner: a runner of one's own works with what it has.
+    /// Only for a runner nobody sits at: somebody's computer works with their own git sign-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     credentials: Option<Credentials>,
 }
@@ -527,8 +530,16 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
         })?;
         let Some((project_id, mut claimed)) = claimed else { return Ok(None) };
 
-        if runner.shared {
-            claimed.credentials = Some(credentials(app, project_id, &claimed.job)?);
+        if !runner.interactive {
+            match credentials(app, project_id, &claimed.job, &runner, user.id) {
+                Ok(credentials) => claimed.credentials = Some(credentials),
+                // Left claimed it would come back to this runner on every claim.
+                Err(error) => {
+                    app.write(user.actor(), |tx| end(tx, &held(tx, claimed.job.id)?, E2eJobState::Failed, Some(&error.message)))?;
+
+                    return Err(error);
+                }
+            }
         }
 
         Ok(Some(claimed))

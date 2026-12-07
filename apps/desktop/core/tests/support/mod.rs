@@ -112,8 +112,8 @@ pub struct HubState {
     pub runs_api: bool,
     /// An older server: runners cannot record what the person said.
     pub refuses_runner_answers: bool,
-    /// The server's code module has no GitHub token to open pull requests with.
-    pub github_token_missing: bool,
+    /// No GitHub App of the server reaches the repository: it cannot open pull requests.
+    pub no_github_app: bool,
     /// An older server: a run cannot show a push or a pull request that waits in the app.
     pub shows_no_pushes: bool,
     pub issues: BTreeMap<String, Issue>,
@@ -135,14 +135,20 @@ pub struct HubState {
     pub requests: usize,
     /// The token is not an administrator's: a runner that says it is shared is refused.
     pub refuses_shared: bool,
-    /// The keys the requester stored (Settings → My keys), handed to a shared runner with a
-    /// claim: `{ anthropicApiKey?, githubToken? }`, or null.
+    /// What a shared runner is handed with a claim: the model key the requester stored
+    /// (Settings → My keys) and a GitHub token for the work, `{ anthropicApiKey?, githubToken? }`,
+    /// or null.
     pub person_keys: Value,
-    /// What a shared runner is given when it asks for a new GitHub token for a run it holds
-    /// (`POST /runs/{id}/git-token`); null: it is refused, as for a runner with keys of its own.
+    /// The GitHub token a runner of somebody's own is handed with a claim, as the server
+    /// gives the owner's own for their runs and one for the repository for anybody else's;
+    /// null: none, as from a server without a GitHub App.
+    pub owner_token: Value,
+    /// What a runner is given when it asks for a new GitHub token for a run it holds
+    /// (`POST /runs/{id}/git-token`); null: `owner_token` on a runner of somebody's own, and
+    /// a refusal on a shared one.
     pub renewed_keys: Value,
-    /// Where the hub says repositories are cloned from (`gitBase`), given with a shared
-    /// runner's keys; null: it says nothing, as a hub older than the runner.
+    /// Where the hub says repositories are cloned from (`gitBase`), given with a headless
+    /// runner's credentials; null: it says nothing, as a hub older than the runner.
     pub git_base: Value,
     /// What headless runners uploaded as their runs' changes: run id → the body.
     pub changes: BTreeMap<i64, Value>,
@@ -707,8 +713,8 @@ async fn open_pull_request(State(state): Shared, headers: HeaderMap, UrlPath(key
 
     state.writes.push(("POST".into(), format!("/api/m/github/issues/{key}/pull-request"), body.clone()));
 
-    if state.github_token_missing {
-        return error(StatusCode::CONFLICT, "No GitHub token is configured (Settings → GitHub)");
+    if state.no_github_app {
+        return error(StatusCode::CONFLICT, "No GitHub App installation reaches acme/web");
     }
 
     Json(json!({ "number": 12, "url": "https://github.com/acme/web/pull/12", "title": body["title"], "panel": null })).into_response()
@@ -840,27 +846,48 @@ async fn claim(State(state): Shared, headers: HeaderMap, Json(body): Json<Value>
     let id = state.runs[index]["id"].as_i64().unwrap();
     let mut answer = state.detail(id);
 
-    // A shared runner gets the requester's own keys with the run, and only it does.
-    if state.runners.iter().any(|runner| runner["runnerId"] == body["runnerId"] && runner["shared"] == true) && !state.person_keys.is_null() {
-        answer["credentials"] = state.person_keys.clone();
-
-        if !state.git_base.is_null() {
-            answer["credentials"]["gitBase"] = state.git_base.clone();
-        }
+    // A shared runner gets the requester's model key and a token for the work; one of
+    // somebody's own a token alone; the desktop app nothing, it has the person's own git.
+    if let Some(credentials) = state.credentials_for(&body["runnerId"]) {
+        answer["credentials"] = credentials;
     }
 
     Json(answer).into_response()
+}
+
+impl HubState {
+    /// What a runner is handed with the work it claims, as the server decides it.
+    fn credentials_for(&self, runner_id: &Value) -> Option<Value> {
+        let runner = self.runners.iter().find(|runner| &runner["runnerId"] == runner_id)?;
+        let mut credentials = match (runner["shared"] == true, runner["interactive"] == false) {
+            (true, _) if !self.person_keys.is_null() => self.person_keys.clone(),
+            (false, true) if !self.owner_token.is_null() => json!({ "githubToken": self.owner_token }),
+            _ => return None,
+        };
+
+        if !self.git_base.is_null() {
+            credentials["gitBase"] = self.git_base.clone();
+        }
+
+        Some(credentials)
+    }
 }
 
 async fn renew_git_token(State(state): Shared, UrlPath(id): UrlPath<i64>) -> Response {
     let mut state = state.lock().unwrap();
     state.writes.push(("POST".to_string(), format!("/api/m/agents/runs/{id}/git-token"), json!({})));
 
-    if state.renewed_keys.is_null() {
-        return error(StatusCode::CONFLICT, "No GitHub token can be given for this run: its runner uses keys of its own");
+    if !state.renewed_keys.is_null() {
+        return Json(state.renewed_keys.clone()).into_response();
     }
 
-    Json(state.renewed_keys.clone()).into_response()
+    let holder = state.run_index(id).map(|index| state.runs[index]["runnerId"].clone()).unwrap_or(Value::Null);
+    let own = state.runners.iter().any(|runner| runner["runnerId"] == holder && runner["shared"] != true);
+
+    match state.credentials_for(&holder) {
+        Some(credentials) if own => Json(credentials).into_response(),
+        _ => error(StatusCode::CONFLICT, "No GitHub token can be given for this run"),
+    }
 }
 
 async fn list_runs(State(state): Shared, headers: HeaderMap) -> Response {
@@ -1112,7 +1139,7 @@ impl FakeHub {
             token: TOKEN.to_string(),
             runs_api: true,
             refuses_runner_answers: false,
-            github_token_missing: false,
+            no_github_app: false,
             repositories: None,
             shows_no_pushes: false,
             issues: issues.into_iter().map(|issue| (issue.row.key.clone(), issue)).collect(),
@@ -1128,6 +1155,7 @@ impl FakeHub {
             requests: 0,
             refuses_shared: false,
             person_keys: Value::Null,
+            owner_token: json!(cloud::GITHUB_TOKEN),
             renewed_keys: Value::Null,
             git_base: Value::Null,
             changes: BTreeMap::new(),

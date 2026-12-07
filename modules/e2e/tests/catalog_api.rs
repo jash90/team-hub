@@ -1,19 +1,13 @@
 //! The tests of a branch before they run (`docs/e2e-jobs.md` → "Listing a branch's tests"):
-//! the branches GitHub lists for the person, a list job only a runner that can list is handed,
+//! the branches the module connecting the repository lists, a list job only a runner that can list is handed,
 //! and the catalog it leaves behind, kept per commit.
 
 mod common;
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
-
 use axum::http::{Method, StatusCode};
-use common::{person, project, test_app, Client};
-use hub_app::app::set_setting;
-use hub_app::services::personal_keys;
+use common::{bare_app, person, project, test_app, Client};
 use hub_app::{Actor, App, Module};
 use hub_core::Role;
-use hub_mod_e2e::branches::API_URL_SETTING;
 use hub_mod_e2e::E2eModule;
 use serde_json::{json, Value};
 
@@ -29,7 +23,10 @@ struct Hub {
 }
 
 async fn hub() -> Hub {
-    let app = test_app();
+    hub_on(test_app()).await
+}
+
+async fn hub_on(app: App) -> Hub {
     let admin = person(&app, "Ada Admin", Role::Admin);
     let dev = person(&app, "Daria Dev", Role::Member);
     let runner = person(&app, "Robert Runner", Role::Member);
@@ -201,75 +198,24 @@ async fn what_e2e_list_really_prints_is_taken_as_it_is() {
     assert_eq!(agent["line"], 9);
 }
 
-/// A stand-in for GitHub's API: answers each request with what `answer` returns for its path.
-fn github(answer: impl Fn(&str) -> (u16, String) + Send + 'static) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
-
-            let mut authorized = false;
-            loop {
-                let mut header = String::new();
-                if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
-                    break;
-                }
-                authorized |= header.eq_ignore_ascii_case("authorization: Bearer ghp_daria\r\n");
-            }
-
-            let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
-            let (status, body) = match authorized {
-                true => answer(&path),
-                false => (401, "{}".to_string()),
-            };
-            let mut stream = stream;
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-        }
-    });
-
-    address
-}
-
-fn branch_page(names: impl Iterator<Item = String>) -> String {
-    serde_json::to_string(&names.map(|name| json!({ "name": name, "commit": { "sha": format!("sha-of-{name}") } })).collect::<Vec<_>>()).unwrap()
-}
-
 #[tokio::test]
-async fn branches_are_listed_with_the_persons_own_key_the_default_first() {
+async fn branches_are_listed_by_the_module_that_connects_the_repository_the_default_first() {
+    let alone = hub_on(bare_app()).await;
+    let without = alone.dev.get("/projects/WEB/branches").await;
+    assert_eq!(without["available"], false, "nobody lists them: the ref is typed");
+    assert!(without["reason"].as_str().unwrap().contains("not connected"), "{without}");
+
+    // Anybody who can see the project gets the same list: no key of their own is involved.
     let hub = hub().await;
-
-    let without = hub.dev.get("/projects/WEB/branches").await;
-    assert_eq!(without["available"], false, "no key, no list: the ref is typed");
-
-    let api = github(|path| match path {
-        "/repos/acme/shop" => (200, json!({ "default_branch": "main" }).to_string()),
-        "/repos/acme/shop/branches?per_page=100&page=1" => (200, branch_page((0..100).map(|n| format!("feature/{n:03}")))),
-        "/repos/acme/shop/branches?per_page=100&page=2" => (200, branch_page(["main".to_string(), "fix/a".to_string()].into_iter())),
-        _ => (404, "{}".to_string()),
-    });
-    hub.app.write(Actor::system("test"), |tx| set_setting(tx, API_URL_SETTING, &api)).unwrap();
-    // Keys are stored by a person signed in, not through an API token.
-    let signed_in = hub_app::AuthUser { via_token: false, ..hub.dev.user.clone() };
-    hub.app.write(Actor::system("test"), |tx| personal_keys::set(&hub.app, tx, &signed_in, "github_token", "ghp_daria")).unwrap();
-
-    let listed = hub.dev.get("/projects/WEB/branches").await;
-    let names: Vec<&str> = listed["branches"].as_array().unwrap().iter().map(|branch| branch["name"].as_str().unwrap()).collect();
-    assert_eq!(listed["available"], true);
-    assert_eq!(listed["defaultBranch"], "main");
-    assert_eq!(names.len(), 102, "every page is read");
-    assert_eq!(names[..3], ["main", "feature/000", "feature/001"]);
-    assert_eq!(listed["branches"][0]["sha"], "sha-of-main");
-
-    // Somebody else's key is theirs: the runner's person has none.
-    assert_eq!(hub.runner.get("/projects/WEB/branches").await["available"], false);
+    for person in [&hub.dev, &hub.runner] {
+        let listed = person.get("/projects/WEB/branches").await;
+        let names: Vec<&str> = listed["branches"].as_array().unwrap().iter().map(|branch| branch["name"].as_str().unwrap()).collect();
+        assert_eq!(listed["available"], true);
+        assert_eq!(listed["defaultBranch"], "main");
+        assert_eq!(names.len(), 102);
+        assert_eq!(names[..3], ["main", "feature/000", "feature/001"]);
+        assert_eq!(listed["branches"][0]["sha"], "sha-of-main");
+    }
 }
 
 #[tokio::test]

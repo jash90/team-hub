@@ -450,8 +450,8 @@ impl HubClient {
         self.patch(&format!("{AGENTS}/runs/{id}"), &serde_json::to_value(patch)?)
     }
 
-    /// A new GitHub token for a run this shared runner holds, before the one it claimed with
-    /// runs out (`githubToken`, `githubTokenExpiresAt`).
+    /// A new GitHub token for a run this headless runner holds, before the one it claimed
+    /// with runs out or after a restart lost it (`githubToken`, `githubTokenExpiresAt`, `gitBase`).
     pub fn renew_git_token(&self, id: i64) -> CoreResult<crate::runs::WorkKeys> {
         self.post(&format!("{AGENTS}/runs/{id}/git-token"), &json!({}))
     }
@@ -462,7 +462,9 @@ impl HubClient {
         Ok(answer["id"].as_i64().unwrap_or_default())
     }
 
-    /// Asks the server to open a pull request for the issue with its GitHub App's installation token.
+    /// Asks the server to open a pull request for the issue. With `runId` it is opened in the
+    /// name of whoever asked for that run, when their GitHub account is linked and the run is
+    /// held by a runner of the caller's; otherwise with the GitHub App's installation token.
     pub fn open_pull_request(&self, issue_key: &str, new: &Value) -> CoreResult<Value> {
         self.post(&format!("/api/m/github/issues/{}/pull-request", encode(issue_key)), new)
     }

@@ -114,6 +114,22 @@ pub struct UserToken {
     pub login: String,
 }
 
+/// One branch of a repository and the commit it points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryBranch {
+    pub name: String,
+    pub sha: String,
+}
+
+/// The branches of a repository as its code host lists them, `truncated` when there were more
+/// than were read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryBranches {
+    pub default_branch: Option<String>,
+    pub branches: Vec<RepositoryBranch>,
+    pub truncated: bool,
+}
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -167,6 +183,22 @@ pub trait Module: Send + Sync + 'static {
     /// modules ask through `App::user_token`. It may ask the code host, so it is never called
     /// inside a write.
     fn user_token(&self, _app: &App, _user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
+        None
+    }
+
+    /// The person who requested run `run_id` of this module, when `caller` is the owner of the
+    /// runner holding it and the run is for issue `issue_id` and not over yet; `Some(Ok(None))`
+    /// for one of the module's runs that does not qualify. Work done for the run in the
+    /// requester's name (a pull request) goes through here. Other modules ask through
+    /// `App::run_requester`.
+    fn run_requester(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id) -> Option<ApiResult<Option<Id>>> {
+        None
+    }
+
+    /// The branches of `repo` (`owner/name`), when it is one of the repositories this module
+    /// connects to the project and the module can read them; other modules ask through
+    /// `App::repository_branches`. It asks the code host, so it is never called inside a write.
+    fn repository_branches(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryBranches>> {
         None
     }
 

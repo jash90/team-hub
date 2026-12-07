@@ -516,7 +516,7 @@ async fn a_shared_runner_checks_a_job_out_with_the_requesters_token_or_fails_wit
     hub.state().person_keys = json!({ "githubToken": PERSON_GITHUB_TOKEN });
 
     // Its own address for git leads nowhere: the job is cloned from where the hub says.
-    let variables = [("GITHUB_TOKEN", ""), ("ANTHROPIC_API_KEY", ""), ("RUNNER_GIT_BASE", "http://127.0.0.1:9")];
+    let variables = [("ANTHROPIC_API_KEY", ""), ("RUNNER_GIT_BASE", "http://127.0.0.1:9")];
     let bench = open_headless("shared-job", &hub, &host, &variables, |_| {}).await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
     let job = hub.queue_job(None, None, "off", None);
@@ -539,7 +539,7 @@ async fn a_shared_runner_checks_a_job_out_with_the_requesters_token_or_fails_wit
     let error = hub.job(denied)["error"].as_str().unwrap().to_string();
 
     assert_eq!(hub.job(denied)["state"], "failed");
-    assert!(error.contains("Your GitHub token cannot read acme/web") && error.contains("Settings → My keys"), "{error}");
+    assert!(error.contains("The GitHub access TeamHub gave cannot read acme/web") && error.contains("GitHub App"), "{error}");
 
     // A token that is not an administrator's: the claim is refused, and that is an answer, not a crash.
     hub.state().refuses_shared = true;

@@ -21,10 +21,10 @@ use serde_json::{json, Value};
 
 use crate::actions::run_actions;
 use crate::app::{
-    add_installation_repo, exchange_code, fetch_installation, fetch_installation_repos, forget_installation_token, installation_active, installation_org,
-    installation_reaches, installations, manifest, new_state, registration, store_installation_repos, take_state, upsert_installation,
-    user_installation_ids, web_url, AppRegistration, InstallationInfo, InstallationRepo, APP_CLIENT_SECRET, APP_KEY_SECRET, APP_SETTING,
-    APP_WEBHOOK_SECRET,
+    add_installation_repo, exchange_code, fetch_installation, fetch_installation_repos, forget_installation_token, installation_active,
+    installation_org, installation_reaches, installations, manifest, new_state, registration, store_installation_repos, take_state,
+    upsert_installation, user_installation_ids, web_url, AppRegistration, InstallationInfo, InstallationRepo, APP_CLIENT_SECRET, APP_KEY_SECRET,
+    APP_SETTING, APP_WEBHOOK_SECRET,
 };
 use crate::client::api_url;
 use crate::ingest::{ingest, Ingested};
@@ -215,6 +215,7 @@ pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubA
             tx.execute("UPDATE gh_installation SET removed_at = ?1, updated_at = ?1 WHERE removed_at IS NULL", [&now_iso()])?;
             tx.execute("DELETE FROM gh_installation_repo", [])?;
             tx.execute("DELETE FROM gh_unfinished_installation", [])?;
+            crate::link::unlink_everyone(tx)?;
 
             state(app, tx, user.org)
         })
@@ -511,6 +512,18 @@ fn repository_event(app: &App, installation: i64, payload: &Value) -> ApiResult<
 
 /// The app's one webhook. Every delivery carries the installation it came from: events of an
 /// installation nobody claimed, or for a repository it does not reach, are logged and ignored.
+/// A person revoked the app's grant on GitHub: their link ends, since its tokens no longer work.
+fn authorization_event(app: &App, payload: &Value) -> ApiResult<Ingested> {
+    let Some(github_user_id) = payload["sender"]["id"].as_i64().filter(|_| payload["action"].as_str() == Some("revoked")) else {
+        return Ok(Ingested::ignored("not a revoked authorization"));
+    };
+
+    Ok(match app.db.write(|tx| crate::link::unlink_github_user(tx, github_user_id))? {
+        true => Ingested::noted("the GitHub account was unlinked"),
+        false => Ingested::ignored("nobody linked this GitHub account"),
+    })
+}
+
 pub async fn app_events(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply<Value> {
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(String::from);
     let event = header("x-github-event").ok_or_else(|| ApiError::bad_request("Missing X-GitHub-Event"))?;
@@ -546,6 +559,8 @@ pub async fn app_events(State(app): State<App>, headers: HeaderMap, body: Bytes)
         let ingested = match (event.as_str(), installation) {
             ("ping", _) => Ingested::noted("pong"),
             ("installation" | "installation_repositories", _) => installation_event(app, &event, &payload)?,
+            // Not about an installation: a person took back what they granted the app.
+            ("github_app_authorization", _) => authorization_event(app, &payload)?,
             (_, None) => Ingested::ignored("no installation in the payload"),
             (_, Some(id)) => match app.read(|connection| installation_org(connection, id))? {
                 None => Ingested::ignored("unknown installation"),

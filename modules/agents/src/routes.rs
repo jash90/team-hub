@@ -139,8 +139,9 @@ async fn heartbeat(State(app): State<App>, user: AuthUser, Json(beat): Json<Hear
     Ok(Json(json!({ "ok": true })))
 }
 
-/// The claimed run as `AgentRunDetail`, and for a shared runner `credentials`: the
-/// requester's own keys (`docs/runners.md`). `null` when nothing is queued for the caller.
+/// The claimed run as `AgentRunDetail`, and for a runner nobody sits at `credentials`: what
+/// it works on the run with (`docs/runners.md`). `null` when nothing is queued for the caller.
+/// A run the runner can be given nothing for ends with the reason, which the runner is told.
 async fn claim(State(app): State<App>, user: AuthUser, Json(wanted): Json<Claim>) -> Reply<Value> {
     app.run_blocking(move |app| {
         let claimed = app.write(agent(), |tx| {
@@ -150,8 +151,14 @@ async fn claim(State(app): State<App>, user: AuthUser, Json(wanted): Json<Claim>
         })?;
         let Some((id, mut claimed)) = claimed else { return Ok(Value::Null) };
 
-        if let Some(credentials) = runs::credentials(app, id)? {
-            claimed["credentials"] = credentials;
+        match runs::credentials(app, id) {
+            Ok(Some(credentials)) => claimed["credentials"] = credentials,
+            Ok(None) => {}
+            Err(error) => {
+                app.write(agent(), |tx| runs::refuse(tx, id, &error.message))?;
+
+                return Err(error);
+            }
         }
 
         Ok(claimed)
@@ -160,8 +167,8 @@ async fn claim(State(app): State<App>, user: AuthUser, Json(wanted): Json<Claim>
     .map(Json)
 }
 
-/// A new `githubToken` for the shared runner holding the run, before the one it claimed with
-/// expires (`docs/runners.md`).
+/// A new `githubToken` for the runner holding the run, before the one it claimed with expires
+/// or after it restarted (`docs/runners.md`).
 async fn git_token(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
     app.run_blocking(move |app| {
         app.write(agent(), |tx| runs::held(tx, &user, id).map(|_| ()))?;
