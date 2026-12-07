@@ -32,7 +32,8 @@ pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     Ok(on.unwrap_or(false))
 }
 
-/// Refuses to let a project be deleted that an import or the worker is busy with, or will be.
+/// Refuses to let a project be deleted that an import of its organization or the worker is busy
+/// with, or will be.
 pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
     if is_on(tx, project_id)? {
         return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
@@ -40,7 +41,7 @@ pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
 
     let importing: Option<i64> = query_one(
         tx,
-        "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running')
+        "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running') AND org_id = (SELECT org_id FROM project WHERE id = ?1)
             AND (project_key = (SELECT key FROM project WHERE id = ?1) COLLATE NOCASE
                 OR project_key = (SELECT remote_key FROM jira_project WHERE project_id = ?1) COLLATE NOCASE)",
         [project_id],
@@ -385,11 +386,15 @@ pub fn decide(tx: &Tx, issue_id: Id, field: &str, keep_here: bool) -> ApiResult<
     Ok(())
 }
 
-/// Lets what Jira would not take be sent once more.
-pub fn try_again(tx: &Tx, problem_id: Id) -> ApiResult<()> {
-    let (issue_id, subject): (Option<Id>, String) =
-        query_one(tx, "SELECT issue_id, subject FROM jira_problem WHERE id = ?1", [problem_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .ok_or_else(|| ApiError::not_found("Problem"))?;
+/// Lets what Jira would not take, in a project of organization `org_id`, be sent once more.
+pub fn try_again(tx: &Tx, org_id: Id, problem_id: Id) -> ApiResult<()> {
+    let (issue_id, subject): (Option<Id>, String) = query_one(
+        tx,
+        "SELECT b.issue_id, b.subject FROM jira_problem b JOIN project p ON p.id = b.project_id WHERE b.id = ?1 AND p.org_id = ?2",
+        [problem_id, org_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?
+    .ok_or_else(|| ApiError::not_found("Problem"))?;
 
     tx.execute("DELETE FROM jira_problem WHERE id = ?1", [problem_id])?;
 

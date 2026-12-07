@@ -398,6 +398,22 @@ BEGIN SELECT RAISE(ABORT, 'jira_user needs an organization'); END;
 CREATE TRIGGER jira_user_keeps_org BEFORE UPDATE OF org_id ON jira_user WHEN NEW.org_id IS NULL
 BEGIN SELECT RAISE(ABORT, 'jira_user needs an organization'); END;
 "#,
+    r#"
+-- Organizations (TEAM-60): a person of Jira is somebody in each organization that imported them,
+-- not the same person everywhere. Nothing refers to this table, so it is simply rebuilt; its
+-- triggers go with it, and the organization is now required by the column itself.
+CREATE TABLE jira_user_by_org (
+    org_id INTEGER NOT NULL REFERENCES organization (id),
+    account TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (org_id, account)
+);
+INSERT INTO jira_user_by_org (org_id, account, user_id, name) SELECT org_id, account, user_id, name FROM jira_user;
+DROP TABLE jira_user;
+ALTER TABLE jira_user_by_org RENAME TO jira_user;
+CREATE INDEX jira_user_by_user ON jira_user (user_id);
+"#,
 ];
 
 impl Module for JiraModule {

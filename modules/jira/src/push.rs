@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::orgs::project_org;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::mentioned_handles;
 use hub_core::{Id, LinkType, Role};
@@ -82,12 +83,13 @@ impl Session {
 
         let structure = mapping::fetch(&client, remote_key)?;
         let fields = client.fields()?;
-        let known = app.read(|connection| stored(connection, &structure.key))?.unwrap_or_default();
+        let known = app.read(|connection| stored(connection, request.admin.org, &structure.key))?.unwrap_or_default();
         let mut importer = Importer::prepare(app, &request, &structure, known.mapping.as_ref(), fields.clone(), client.base(), true)?;
 
         importer.account = client.account.clone();
 
-        let mapping = app.read(|connection| stored(connection, &structure.key))?.and_then(|stored| stored.mapping).unwrap_or_default();
+        let mapping =
+            app.read(|connection| stored(connection, request.admin.org, &structure.key))?.and_then(|stored| stored.mapping).unwrap_or_default();
 
         Ok(Self { project_id, client, fields, structure, mapping, importer, link_types: None })
     }
@@ -110,7 +112,7 @@ impl Session {
     }
 
     fn account_of(&self, app: &App, user_id: Id) -> ApiResult<Option<String>> {
-        let known: Option<String> = app.read(|connection| account(connection, user_id))?;
+        let known: Option<String> = app.read(|connection| account(connection, project_org(connection, self.project_id)?, user_id))?;
 
         if known.is_some() {
             return Ok(known);
@@ -137,19 +139,26 @@ impl Session {
         Ok(found)
     }
 
-    /// Whether the account that writes to Jira is this person's own.
+    /// Whether the account that writes to Jira is this person's own, as the project's organization
+    /// knows them.
     fn is_own(&self, app: &App, user_id: Option<Id>) -> ApiResult<bool> {
         let (Some(user_id), Some(own)) = (user_id, &self.client.account) else { return Ok(false) };
 
         app.read(|connection| {
-            Ok(query_one(connection, "SELECT 1 FROM jira_user WHERE account = ?1 AND user_id = ?2", (own, user_id), |row| row.get::<_, i64>(0))?
-                .is_some())
+            Ok(query_one(
+                connection,
+                "SELECT 1 FROM jira_user WHERE account = ?1 AND user_id = ?2 AND org_id = (SELECT org_id FROM project WHERE id = ?3)",
+                (own, user_id, self.project_id),
+                |row| row.get::<_, i64>(0),
+            )?
+            .is_some())
         })
     }
 }
 
-pub fn account(connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
-    query_one(connection, "SELECT account FROM jira_user WHERE user_id = ?1 ORDER BY account", [user_id], |row| row.get(0))
+/// The person's account in Jira, as organization `org_id` knows them.
+pub fn account(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<Option<String>> {
+    query_one(connection, "SELECT account FROM jira_user WHERE org_id = ?1 AND user_id = ?2 ORDER BY account", [org_id, user_id], |row| row.get(0))
 }
 
 /// A text of a project as Jira takes it, with the people of the project's organization it mentions.
@@ -161,7 +170,7 @@ pub fn document(connection: &Connection, project_id: Id, text: &str) -> ApiResul
         let Some(user_id) = hub_app::services::users::resolve_user(connection, org_id, &handle)? else { continue };
         let name: String = connection.query_row("SELECT name FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
 
-        if let Some(account) = account(connection, user_id)? {
+        if let Some(account) = account(connection, org_id, user_id)? {
             people.insert(handle, (account, name));
         }
     }
@@ -1332,24 +1341,39 @@ pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
 /// `pulling`, what changed there comes here. What stands in the way is written down.
 pub fn round(app: &App, sessions: &mut HashMap<Id, Option<Session>>, pulling: &dyn Fn(Id) -> bool) -> ApiResult<()> {
     for (project_id, _, remote_key) in app.read(|connection| write_back::projects(app, connection))? {
-        let pulls = pulling(project_id);
-        let outcome = (if pulls { pull(app, project_id, &remote_key) } else { Ok(()) })
-            .and_then(|()| sync_project(app, project_id, &remote_key, sessions.entry(project_id).or_default()));
-        let error = outcome.err().map(|error| error.message);
-
-        // All is well again only once Jira was read.
-        if error.is_none() && !pulls {
-            continue;
-        }
-
-        app.db.write(|tx| {
-            tx.execute("UPDATE jira_project SET write_back_error = ?1 WHERE project_id = ?2 AND write_back_error IS NOT ?1", (&error, project_id))?;
-
-            Ok(())
-        })?;
+        step(app, sessions, project_id, &remote_key, pulling(project_id))?;
     }
 
     Ok(())
+}
+
+/// The same round for these projects only, reading Jira: one organization's own, when it asks
+/// for one now. The changes of every other project wait for the worker.
+pub fn round_of(app: &App, sessions: &mut HashMap<Id, Option<Session>>, project_ids: &[Id]) -> ApiResult<()> {
+    for (project_id, _, remote_key) in app.read(|connection| write_back::projects(app, connection))? {
+        if project_ids.contains(&project_id) {
+            step(app, sessions, project_id, &remote_key, true)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn step(app: &App, sessions: &mut HashMap<Id, Option<Session>>, project_id: Id, remote_key: &str, pulls: bool) -> ApiResult<()> {
+    let outcome = (if pulls { pull(app, project_id, remote_key) } else { Ok(()) })
+        .and_then(|()| sync_project(app, project_id, remote_key, sessions.entry(project_id).or_default()));
+    let error = outcome.err().map(|error| error.message);
+
+    // All is well again only once Jira was read.
+    if error.is_none() && !pulls {
+        return Ok(());
+    }
+
+    app.db.write(|tx| {
+        tx.execute("UPDATE jira_project SET write_back_error = ?1 WHERE project_id = ?2 AND write_back_error IS NOT ?1", (&error, project_id))?;
+
+        Ok(())
+    })
 }
 
 /// The state both sides agree on of an issue just created in Jira from here: what it was created

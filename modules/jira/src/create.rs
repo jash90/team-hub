@@ -77,7 +77,8 @@ impl KeySource for JiraKeys {
             },
         )?;
         let (key, remote_key) = project(connection, row.project_id)?;
-        let mapping = stored(connection, &key)?.and_then(|stored| stored.mapping).unwrap_or_default();
+        let org_id = project_org(connection, row.project_id)?;
+        let mapping = stored(connection, org_id, &key)?.and_then(|stored| stored.mapping).unwrap_or_default();
         let jira_type = mapping
             .types
             .iter()
@@ -106,7 +107,7 @@ impl KeySource for JiraKeys {
             named.push("priority");
         }
 
-        if let Some(account) = row.assignee.map(|user_id| push::account(connection, user_id)).transpose()?.flatten() {
+        if let Some(account) = row.assignee.map(|user_id| push::account(connection, org_id, user_id)).transpose()?.flatten() {
             fields.insert("assignee".to_string(), json!({ "accountId": account }));
             named.push("assignee");
         }

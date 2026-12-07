@@ -40,12 +40,29 @@ pub struct Client {
 }
 
 pub fn person(app: &App, name: &str, role: Role) -> Client {
+    person_in(app, hub_app::services::orgs::FIRST_ORG, name, role)
+}
+
+/// Somebody of organization `org`, signed in with a token of that organization.
+pub fn person_in(app: &App, org: i64, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
-    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
-    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")).expect("a token");
+    let user = app.db.write(|tx| create_user(tx, org, &new)).expect("a user");
+    let token = app.db.write(|tx| create_token(tx, user.id, org, "tests")).expect("a token");
 
-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() } }
+    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org, via_token: true, through: Vec::new() } }
+}
+
+/// The administrator of organization 2, another company.
+pub fn other_company(app: &App, name: &str) -> Client {
+    app.db
+        .write(|tx| {
+            tx.execute("INSERT OR IGNORE INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')", [])?;
+            Ok(())
+        })
+        .expect("organization 2");
+
+    person_in(app, 2, name, Role::Admin)
 }
 
 impl Client {
