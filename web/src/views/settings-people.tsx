@@ -275,24 +275,20 @@ function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; 
       const user = await api.post<User>('/api/users', { ...form, password: form.password || null });
       // Somebody who left the organization, or was removed from it, is taken back with the
       // account they have: their name and password stay theirs, so one who can sign in already
-      // gets no invitation (the server would refuse it).
+      // gets no invitation (the server would refuse it). Whether they can is the server's to say,
+      // since they may have left after this page loaded.
       const returning = boot.formerUsers.some((former) => former.id === user.id);
 
       // The account is there from here on, whatever becomes of the message.
       try {
-        if (returning) {
-          const access = await api.get<PersonAccess[]>('/api/admin/access');
-          const signsIn = user.active && (access.find((one) => one.userId === user.id)?.hasPassword ?? false);
+        const access = invites ? await api.get<PersonAccess[]>('/api/admin/access') : [];
+        const signsIn = user.active && (access.find((one) => one.userId === user.id)?.hasPassword ?? false);
 
-          if (invites && !signsIn) {
-            await api.post(`/api/users/${user.id}/invitation`, { email: form.email, language: currentLanguage() });
-            toast(t('Invitation sent to {email}', { email: form.email }));
-          } else {
-            toast(t('{name} is back in this organization', { name: user.name }));
-          }
-        } else if (invites) {
+        if (invites && !signsIn) {
           await api.post(`/api/users/${user.id}/invitation`, { email: form.email, language: currentLanguage() });
           toast(t('Invitation sent to {email}', { email: form.email }));
+        } else if (invites || returning) {
+          toast(t('{name} is back in this organization', { name: user.name }));
         } else {
           toast(t('Account created'));
         }
