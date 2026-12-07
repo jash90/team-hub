@@ -29,7 +29,8 @@ type PanelProps = {
   editable: boolean;
   /** An epic's key, NO_EPIC, or null for every issue. */
   choice: string | null;
-  onChoose: (choice: string | null) => void;
+  /** The choice, with the epic's summary when it is an epic. */
+  onChoose: (choice: string | null, summary?: string) => void;
   drag: Drag;
   onHide: () => void;
 };
@@ -62,7 +63,7 @@ export function EpicsPanel({ project, editable, choice, onChoose, drag, onHide }
       {!epics.data && !epics.error && <Spinner />}
       {epics.data?.map((epic) => (
         <div key={epic.id} className={`epics-panel-epic${choice === epic.key ? ' is-on' : ''}${target(EPIC_ZONE + epic.key)}`} {...dropProps(EPIC_ZONE + epic.key)}>
-          <PanelEpic project={project} epic={epic} chosen={choice === epic.key} onChoose={() => onChoose(choice === epic.key ? null : epic.key)} />
+          <PanelEpic project={project} epic={epic} chosen={choice === epic.key} onChoose={() => (choice === epic.key ? onChoose(null) : onChoose(epic.key, epic.summary))} />
           {isTarget(EPIC_ZONE + epic.key) && <p className="epics-panel-drop-label">{t('Drop to put it in this epic')}</p>}
         </div>
       ))}

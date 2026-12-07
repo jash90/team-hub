@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 import { api, errorMessage } from '../api.ts';
 import type { Backlog } from '../bindings/Backlog.ts';
@@ -97,14 +97,19 @@ export function BacklogView() {
   const hasEpics = project.types.some((type) => type.level === 'epic');
   const [showEpics, setShowEpics] = useStored(`backlog-epics:${project.key}`, true);
   const [epicChoice, setEpicChoice] = useState<string | null>(null);
+  const [epicName, setEpicName] = useState<string | null>(null);
+  const chooseEpic = useCallback((choice: string | null, summary?: string) => {
+    setEpicChoice(choice);
+    setEpicName(summary ?? null);
+  }, []);
   const panelOn = hasEpics && showEpics;
   // An issue moved elsewhere or deleted meanwhile is no longer selected.
   const chosen = useMemo(() => selected.filter((key) => all.some((issue) => issue.key === key)), [selected, all]);
 
   useEffect(() => {
     setSelected([]);
-    setEpicChoice(null);
-  }, [project.key]);
+    chooseEpic(null);
+  }, [project.key, chooseEpic]);
 
   /** Puts an issue in an epic (or in none), with a way back. */
   async function setEpic(key: string, epic: string | null): Promise<void> {
@@ -204,7 +209,6 @@ export function BacklogView() {
   const shows = (issue: IssueRow) => matchesFilter(issue, filter) && inEpic(issue);
   const visibleKeys = (issues: IssueRow[]) => issues.filter(shows).map((issue) => issue.key);
   const addInto = panelOn && epicChoice ? epicChoice : undefined;
-  const chosenEpicName = epicChoice ? (all.map((issue) => epicOf(issue, all)).find(([key]) => key === epicChoice)?.[1] ?? epicChoice) : null;
   const toggle = (key: string) => setSelected(chosen.includes(key) ? chosen.filter((other) => other !== key) : [...chosen, key]);
   const sectionCheck = (issues: IssueRow[], name: string) =>
     editable && <SectionCheck keys={visibleKeys(issues)} selected={chosen} label={t('Select every issue in {name}', { name })} onChange={setSelected} />;
@@ -273,15 +277,15 @@ export function BacklogView() {
       )}
 
       <div className={panelOn ? 'backlog-layout' : undefined}>
-        {panelOn && <EpicsPanel project={project} editable={editable} choice={epicChoice} onChoose={setEpicChoice} drag={drag} onHide={() => setShowEpics(false)} />}
+        {panelOn && <EpicsPanel project={project} editable={editable} choice={epicChoice} onChoose={chooseEpic} drag={drag} onHide={() => setShowEpics(false)} />}
         <div className="backlog-main">
           {panelOn && epicChoice !== null && (
             <div className="epic-filter-note" role="status">
               <Icon name="flag" />
-              <span>{epicChoice === NO_EPIC ? t('Showing issues without epic') : t('Showing issues in {epic}', { epic: chosenEpicName ?? epicChoice })}</span>
+              <span>{epicChoice === NO_EPIC ? t('Showing issues without epic') : t('Showing issues in {epic}', { epic: epicName ?? epicChoice })}</span>
               <span className="muted">{countOf(all.filter(shows).length, 'issue', 'issues')}</span>
               <span className="filter-spacer" />
-              <Button size="sm" variant="ghost" icon="x" onClick={() => setEpicChoice(null)}>
+              <Button size="sm" variant="ghost" icon="x" onClick={() => chooseEpic(null)}>
                 {t('Show all issues')}
               </Button>
             </div>
