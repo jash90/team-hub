@@ -181,4 +181,17 @@ ALTER TABLE gh_delivery ADD COLUMN org_id INTEGER REFERENCES organization (id);
 UPDATE gh_delivery SET org_id = 1;
 CREATE INDEX gh_delivery_by_org ON gh_delivery (org_id, id);
 "#,
+    r#"
+-- An installation an administrator started on GitHub for their organization but has not claimed
+-- here yet (TEAM-60): that organization is told to finish it. The number comes from the address
+-- GitHub sent the person back to and can be forged, so only the number is shown, never what it
+-- names.
+CREATE TABLE gh_unfinished_installation (
+    installation_id INTEGER NOT NULL,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    started_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    started_at TEXT NOT NULL,
+    PRIMARY KEY (installation_id, org_id)
+);
+"#,
 ];

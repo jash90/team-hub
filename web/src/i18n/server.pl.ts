@@ -20,6 +20,16 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  // ---- Organizations ----
+  'This person belongs to another organization too, so they cannot be invited from here':
+    'Ta osoba należy też do innej organizacji, więc nie można jej zaprosić stąd',
+  'This person belongs to another organization too, so their account cannot be changed here':
+    'Ta osoba należy też do innej organizacji, więc jej konta nie można zmienić stąd',
+  'Another organization on this instance uses this installation; it has to disconnect it first':
+    'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',
+  'Only the organization that runs this instance changes its GitHub connection':
+    'Połączenie z GitHubem zmienia tylko organizacja, która prowadzi tę instancję',
+
   // ---- acting on a pull request from team-hub ----
   'The pull request got new commits since the page was loaded; look at them first':
     'Pull request dostał nowe commity, odkąd strona została wczytana; najpierw je obejrzyj',
@@ -725,9 +735,8 @@ export const patterns: Record<string, string> = {
     '„{spaceKey}” nie może być tutaj kluczem przestrzeni (od 2 do 10 liter i cyfr, zaczyna się od litery); wybierz klucz przestrzeni docelowej',
   'The space {space} already exists and is not a Confluence import; choose another target space key':
     'Przestrzeń {space} już istnieje i nie jest importem z Confluence; wybierz inny klucz przestrzeni docelowej',
-  'The space {space} belongs to another organization; choose another target space key':
-    'Przestrzeń {space} należy do innej organizacji; wybierz inny klucz przestrzeni docelowej',
   'Connected to {address}': 'Połączono z {address}',
+  'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
 
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',

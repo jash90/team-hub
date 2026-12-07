@@ -164,16 +164,17 @@ async fn generate_webhook_secret(State(app): State<App>, user: AuthUser) -> Repl
 }
 
 /// The deliveries read for the organization. Those that belong to none (a ping, an installation
-/// nobody has claimed yet) are the instance's, shown to organization 1, which registered the app.
+/// nobody has claimed yet) are shown to nobody; an installation's become the organization's that
+/// claims it.
 async fn deliveries(State(app): State<App>, user: AuthUser) -> Reply<Vec<GithubDelivery>> {
     user.require_admin()?;
 
     app.run(move |app| {
         app.read(|connection| {
             let sql = "SELECT id, event, repo, received_at, outcome, detail FROM gh_delivery
-                       WHERE org_id = ?1 OR (org_id IS NULL AND ?1 = ?2) ORDER BY id DESC LIMIT 50";
+                       WHERE org_id = ?1 ORDER BY id DESC LIMIT 50";
 
-            query_all(connection, sql, (user.org, FIRST_ORG), |row| {
+            query_all(connection, sql, [user.org], |row| {
                 Ok(GithubDelivery {
                     id: row.get(0)?,
                     event: row.get(1)?,
