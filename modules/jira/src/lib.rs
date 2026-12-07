@@ -414,6 +414,18 @@ DROP TABLE jira_user;
 ALTER TABLE jira_user_by_org RENAME TO jira_user;
 CREATE INDEX jira_user_by_user ON jira_user (user_id);
 "#,
+    r#"
+-- Organizations (TEAM-61): a job knows the project here it imports into by its id. `project_key` is
+-- Jira's key, which another organization's project here may share. Empty until the import has found
+-- or created the project. A past job gets the project of its own organization with that key, or else
+-- the one imported from Jira's project with that key.
+ALTER TABLE jira_job ADD COLUMN project_id INTEGER REFERENCES project (id) ON DELETE SET NULL;
+UPDATE jira_job SET project_id = coalesce(
+    (SELECT p.id FROM project p WHERE p.org_id = jira_job.org_id AND p.key = jira_job.project_key COLLATE NOCASE ORDER BY p.id LIMIT 1),
+    (SELECT p.id FROM jira_project j JOIN project p ON p.id = j.project_id
+     WHERE p.org_id = jira_job.org_id AND j.remote_key = jira_job.project_key COLLATE NOCASE ORDER BY p.id LIMIT 1)
+);
+"#,
 ];
 
 impl Module for JiraModule {

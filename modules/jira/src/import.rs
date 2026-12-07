@@ -1188,6 +1188,7 @@ impl Importer {
             }
         };
 
+        jobs::attach(tx, self.job_id, self.project_id)?;
         self.merging = write_back::is_on(tx, self.project_id)?;
 
         if self.merging && !self.has_history {
@@ -2034,9 +2035,8 @@ impl Importer {
     fn during_import(&self, tx: &Tx, at: &str) -> ApiResult<bool> {
         let running: Option<Id> = query_one(
             tx,
-            "SELECT id FROM jira_job WHERE ?1 BETWEEN created_at AND coalesce(finished_at, created_at) AND project_key = ?2 COLLATE NOCASE
-               AND org_id = ?3 LIMIT 1",
-            (at, &self.project_key, self.admin.org),
+            "SELECT id FROM jira_job WHERE ?1 BETWEEN created_at AND coalesce(finished_at, created_at) AND project_id = ?2 AND org_id = ?3 LIMIT 1",
+            (at, self.project_id, self.admin.org),
             |row| row.get(0),
         )?;
 
