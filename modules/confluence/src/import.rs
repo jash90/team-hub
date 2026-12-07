@@ -93,9 +93,10 @@ fn convert(page: &RemotePage) -> Result<String, String> {
     std::panic::catch_unwind(|| storage_to_markdown(storage)).map_err(|_| "The page could not be converted to Markdown".to_string())
 }
 
-/// The space the import writes into, when it exists; a space that is not a Confluence mirror
-/// is refused before anything is fetched.
-fn target_space(connection: &Connection, key: &str) -> ApiResult<Option<SpaceRecord>> {
+/// The space an import of `org_id` writes into, when it exists; a space of another organization,
+/// or one that is not a Confluence mirror, is refused before anything is fetched and again in the
+/// transaction that writes.
+fn target_space(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<SpaceRecord>> {
     if !store::is_space_key(key) {
         return Err(ApiError::bad_request(format!(
             "\"{key}\" cannot be a space key here (2 to 10 letters and digits, starting with a letter); choose a target space key"
@@ -103,6 +104,12 @@ fn target_space(connection: &Connection, key: &str) -> ApiResult<Option<SpaceRec
     }
 
     let space = store::space_by_key(connection, key)?;
+
+    // Keys are still the instance's (TEAM-61), so a taken one is said to be taken, as when a
+    // space is created; nothing more of it is told or touched.
+    if space.as_ref().is_some_and(|space| space.org_id != org_id) {
+        return Err(ApiError::conflict(format!("The space key {key} is already taken")));
+    }
 
     if let Some(other) = space.as_ref().filter(|space| space.source != SOURCE) {
         return Err(ApiError::conflict(format!(
@@ -137,12 +144,12 @@ fn store_pages(
     remote: Vec<RemotePage>,
 ) -> ApiResult<ConfluenceImportReport> {
     let plan = plan(config, remote)?;
-    let before = app.read(|connection| known(connection, target_space(connection, target_key)?.as_ref()))?;
+    let before = app.read(|connection| known(connection, target_space(connection, org_id, target_key)?.as_ref()))?;
     let mut converted: Vec<Option<Result<String, String>>> =
         plan.pages.par_iter().map(|planned| needs_body(&before, &planned.page).then(|| convert(&planned.page))).collect();
 
     app.write(Actor::system(LABEL), |tx| {
-        target_space(tx, target_key)?;
+        target_space(tx, org_id, target_key)?;
 
         let space = store::upsert_space(
             tx,
@@ -249,21 +256,7 @@ pub async fn run(app: &App, org_id: Id, mut config: ImportConfig, target_key: St
     let (client, exists) = app
         .run(move |app| {
             app.read(|connection| {
-                let space = target_space(connection, &key)?;
-
-                if let Some(space) = &space {
-                    let owner: Id = connection.query_row("SELECT org_id FROM wiki_space WHERE id = ?1", [space.id], |row| row.get(0))?;
-
-                    // Another organization's space is refreshed only from its own Confluence.
-                    if owner != org_id {
-                        return Err(ApiError::conflict(format!(
-                            "The space {} belongs to another organization; choose another target space key",
-                            space.key
-                        )));
-                    }
-                }
-
-                let exists = space.is_some();
+                let exists = target_space(connection, org_id, &key)?.is_some();
 
                 Ok((Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?, exists))
             })
@@ -316,10 +309,12 @@ pub fn list(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<Confluenc
     Ok(imports)
 }
 
-/// The stored configuration of the import behind a knowledge base space.
-pub fn stored_config(connection: &Connection, wiki_space_key: &str) -> ApiResult<(String, ImportConfig)> {
-    let space =
-        store::space_by_key(connection, wiki_space_key)?.filter(|space| space.source == SOURCE).ok_or_else(|| ApiError::not_found("Import"))?;
+/// The stored configuration of the import behind a knowledge base space of `org_id`; one of
+/// another organization is as missing as none.
+pub fn stored_config(connection: &Connection, org_id: Id, wiki_space_key: &str) -> ApiResult<(String, ImportConfig)> {
+    let space = store::space_by_key(connection, wiki_space_key)?
+        .filter(|space| space.source == SOURCE && space.org_id == org_id)
+        .ok_or_else(|| ApiError::not_found("Import"))?;
     let config = ImportConfig::of(&space).filter(|config| !config.space_key.is_empty()).ok_or_else(|| ApiError::not_found("Import"))?;
 
     Ok((space.key, config))
