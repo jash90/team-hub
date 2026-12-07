@@ -115,6 +115,10 @@ pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     tx.execute("DELETE FROM api_token WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+    tx.execute(
+        "INSERT INTO org_former_member (org_id, user_id, left_at) VALUES (?1, ?2, ?3) ON CONFLICT (org_id, user_id) DO UPDATE SET left_at = ?3",
+        (org_id, user_id, &tx.now),
+    )?;
     move_sessions(tx, org_id, user_id)?;
     invitations::forget_on_departure(tx, user_id)?;
 

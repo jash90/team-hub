@@ -46,17 +46,15 @@ pub fn list_users(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
     query_all(connection, &sql, [org_id], map_member)
 }
 
-/// The people the issues of `org_id` name, as assignee, reporter or author of a comment, who are no
-/// longer its members: what an issue shows of them, their name and colour, and nothing the
-/// organization no longer has a reason to know (their address).
+/// The people who have left `org_id` or were removed from it, and whom its work still names (as
+/// assignee, reporter, author of a comment, a change, a work log or a file): what the pages show of
+/// them, their name and colour, and nothing the organization no longer has a reason to know (their
+/// address). Somebody who has come back is a member again, not a former one.
 pub fn former_members(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
     query_all(
         connection,
-        "SELECT u.id, u.name, u.color FROM user u
-         WHERE u.id IN (SELECT i.assignee_id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = ?1
-                        UNION SELECT i.reporter_id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = ?1
-                        UNION SELECT c.author_id FROM comment c JOIN issue i ON i.id = c.issue_id JOIN project p ON p.id = i.project_id WHERE p.org_id = ?1)
-           AND u.id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
+        "SELECT u.id, u.name, u.color FROM org_former_member f JOIN user u ON u.id = f.user_id
+         WHERE f.org_id = ?1 AND u.id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
          ORDER BY u.name COLLATE NOCASE",
         [org_id],
         |row| {

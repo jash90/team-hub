@@ -89,7 +89,9 @@ async fn removal_from_one_organization_leaves_everything_of_the_other_as_it_was(
             tx.execute_batch(&format!(
                 "INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, created_at, expires_at, org_id) VALUES
                     ('p1', 'AAAA2222', 'x', 'Desktop', {bart_id}, '2026-01-01', '2999-01-01', 1),
-                    ('p2', 'BBBB3333', 'y', 'Desktop', {bart_id}, '2026-01-01', '2999-01-01', 2);"
+                    ('p2', 'BBBB3333', 'y', 'Desktop', {bart_id}, '2026-01-01', '2999-01-01', 2);
+                 INSERT INTO invitation (user_id, token_hash, email, sent_at, expires_at, kind)
+                    VALUES ({bart_id}, 'digest', 'bart@example.com', '2026-12-01', '2999-01-01', 'invite');"
             ))?;
             Ok(())
         })
@@ -106,6 +108,7 @@ async fn removal_from_one_organization_leaves_everything_of_the_other_as_it_was(
     assert_eq!(count(&app, "SELECT count(*) FROM project_member m JOIN project p ON p.id = m.project_id WHERE p.key = 'OTH' AND m.user_id = ?1", bart_id), 0);
     assert_eq!(count(&app, "SELECT count(*) FROM api_token WHERE org_id = 2 AND user_id = ?1", bart_id), 0);
     assert_eq!(count(&app, "SELECT count(*) FROM desktop_pairing WHERE org_id = 2 AND user_id = ?1", bart_id), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE user_id = ?1", bart_id), 0, "an invitation to come in");
 
     // Organization 1 as it was: the membership, WEB, the token, the runner, the pairing, the session.
     assert_eq!(project_keys(&bart.get("/api/projects").await), ["WEB"]);
@@ -207,7 +210,21 @@ async fn a_former_member_stays_on_the_issues_and_is_shown_as_one_but_offered_for
     bart_in_second.put("/api/issues/OTH-1/watch", json!({ "watching": true })).await;
     assert_eq!(count(&app, "SELECT count(*) FROM watcher WHERE user_id = ?1", bart_id), 1);
 
+    // He also reported OTH-2 and only logged work on OTH-3, so the pages name him there too.
+    bart_in_second.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Reported by Bart" })).await;
+    olga.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Worked on by Bart" })).await;
+    bart_in_second.post("/api/issues/OTH-3/worklogs", json!({ "minutes": 30, "startedAt": "2026-12-01T09:00:00Z" })).await;
+
     olga.delete(&format!("/api/users/{bart_id}/membership")).await;
+
+    // Still assignee of OTH-1 and reporter of OTH-2, he is told of nothing that happens there now.
+    olga.post("/api/issues/OTH-1/comments", json!({ "body": "Taking over, @bart.both" })).await;
+    olga.post("/api/issues/OTH-2/comments", json!({ "body": "Seen" })).await;
+    let done = olga.get("/api/projects/OTH").await["statuses"].as_array().unwrap().iter().find(|status| status["category"] == "done").unwrap()["id"].clone();
+    olga.patch("/api/issues/OTH-1", json!({ "statusId": done })).await;
+    olga.patch("/api/issues/OTH-2", json!({ "statusId": done })).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM notification WHERE user_id = ?1", bart_id), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM mail_outbox WHERE user_id = ?1", bart_id), 0);
 
     let boot = olga.get("/api/bootstrap").await;
     assert!(!ids(&boot["users"]).contains(&bart_id));

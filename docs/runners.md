@@ -169,8 +169,9 @@ For such a runner:
 
 `Runner.shared` says so in the list, and the pages show it.
 
-Not built: a runner identity of its own. A shared runner signs in with an administrator's
-API token, so that token should be one made for it and for nothing else.
+Not built: a runner identity of its own. A shared runner signs in with a person's API token
+(an owner's for test jobs only, the instance administrator's for agent runs too), so that token
+should be one made for it and for nothing else.
 
 ## What the desktop app does with this
 
