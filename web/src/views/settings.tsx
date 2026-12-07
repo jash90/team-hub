@@ -21,7 +21,7 @@ export function SettingsView({ tab }: { tab?: string }) {
   // organization's at once (TEAM-62).
   const owner = user.orgRole === 'owner';
   const operator = user.role === 'admin';
-  const moduleTabs = modules.flatMap((module) => module.settings ?? []).filter((entry) => owner || !entry.adminOnly);
+  const moduleTabs = modules.flatMap((module) => module.settings ?? []).filter((entry) => owner || !entry.adminOnly || (operator && entry.operator));
   const tabs = [
     { id: 'profile', label: t('Profile') },
     { id: 'notifications', label: t('Notifications') },

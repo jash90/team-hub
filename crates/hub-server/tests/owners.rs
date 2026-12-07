@@ -18,10 +18,15 @@ fn owner_only() -> Vec<(Method, &'static str, Option<Value>)> {
         (Method::PUT, "/api/admin/schedule", Some(json!({ "morning": "09:00", "afternoon": "14:00", "timezone": "UTC", "weekdaysOnly": true }))),
         (Method::GET, "/api/m/jira/settings", None),
         (Method::GET, "/api/m/confluence/settings", None),
-        (Method::GET, "/api/m/github/app", None),
         (Method::GET, "/api/m/github/deliveries", None),
         (Method::PUT, "/api/m/agents/settings", Some(json!({}))),
     ]
+}
+
+/// What an owner of the organization the request acts in may see, and so may the instance's
+/// administrator, who registers the GitHub App whichever organization they act in.
+fn owner_or_operator() -> Vec<(Method, &'static str, Option<Value>)> {
+    vec![(Method::GET, "/api/m/github/app", None), (Method::GET, "/api/m/github/settings", None)]
 }
 
 /// What only the instance's administrator may do.
@@ -53,8 +58,8 @@ async fn an_owner_who_is_not_the_instances_administrator_runs_their_organization
     let boot = olga.get("/api/bootstrap").await;
     assert_eq!((boot["user"]["role"].as_str(), boot["user"]["orgRole"].as_str()), (Some("member"), Some("owner")), "{}", boot["user"]);
 
-    for call in owner_only() {
-        assert_eq!(status(&mut olga, &call).await, StatusCode::OK, "{} {}", call.0, call.1);
+    for call in owner_only().iter().chain(&owner_or_operator()) {
+        assert_eq!(status(&mut olga, call).await, StatusCode::OK, "{} {}", call.0, call.1);
     }
 
     for call in operator_only() {
@@ -90,8 +95,8 @@ async fn an_owner_who_is_not_the_instances_administrator_runs_their_organization
     in_first.post("/api/login", json!({ "email": "olga@other.example", "password": "long enough" })).await;
     assert_eq!(in_first.get("/api/bootstrap").await["user"]["orgRole"], "member", "a new session starts in organization 1");
 
-    for call in owner_only() {
-        assert_eq!(status(&mut in_first, &call).await, StatusCode::FORBIDDEN, "{} {} in organization 1", call.0, call.1);
+    for call in owner_only().iter().chain(&owner_or_operator()) {
+        assert_eq!(status(&mut in_first, call).await, StatusCode::FORBIDDEN, "{} {} in organization 1", call.0, call.1);
     }
 
     let new = json!({ "name": "Nobody", "email": "nobody@example.com", "password": "long enough" });
@@ -133,9 +138,23 @@ async fn the_instances_administrator_who_is_only_a_member_of_an_organization_doe
         assert_eq!(status(&mut igor, &call).await, StatusCode::FORBIDDEN, "{} {}", call.0, call.1);
     }
 
-    for call in operator_only() {
-        assert_eq!(status(&mut igor, &call).await, StatusCode::OK, "{} {}", call.0, call.1);
+    for call in operator_only().iter().chain(&owner_or_operator()) {
+        assert_eq!(status(&mut igor, call).await, StatusCode::OK, "{} {}", call.0, call.1);
     }
+
+    // He sees the GitHub App, which is the instance's, but not the installations of organization 2,
+    // which are its owners'.
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO gh_installation (id, account_login, account_type, org_id, created_at, updated_at) VALUES (77, 'other-co', 'Organization', 2, '2026-01-01', '2026-01-01')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(olga.get("/api/m/github/app").await["installations"][0]["id"], 77);
+    assert_eq!(igor.get("/api/m/github/app").await["installations"], json!([]));
 
     let new = json!({ "name": "Nobody", "email": "nobody@example.com", "password": "long enough" });
     assert_eq!(igor.refused(Method::POST, "/api/users", Some(new)).await, StatusCode::FORBIDDEN);
@@ -154,8 +173,8 @@ async fn an_owner_of_the_first_organization_who_is_not_the_instances_administrat
     admin.setup(false).await;
     let (mut anna, anna_id) = admin.member("Anna Owner", "anna@example.com").await;
 
-    for call in owner_only() {
-        assert_eq!(status(&mut anna, &call).await, StatusCode::FORBIDDEN, "{} {} as a member", call.0, call.1);
+    for call in owner_only().iter().chain(&owner_or_operator()) {
+        assert_eq!(status(&mut anna, call).await, StatusCode::FORBIDDEN, "{} {} as a member", call.0, call.1);
     }
 
     let anna_now = admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
@@ -211,9 +230,69 @@ async fn an_organization_keeps_an_active_owner_and_the_instance_its_administrato
     let boot = admin.get("/api/bootstrap").await;
     let admin_path = format!("/api/users/{}", boot["user"]["id"]);
     last_owner(admin.send(Method::PATCH, &admin_path, Some(json!({ "orgRole": "member" }))).await);
-    let answer = admin.send(Method::PATCH, &admin_path, Some(json!({ "role": "member" }))).await;
-    assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
-    assert_eq!(answer.1["error"]["message"], "This is the last administrator of this instance");
+    let last_operator = |answer: (StatusCode, Value)| {
+        assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+        assert_eq!(answer.1["error"]["message"], "This is the last administrator of this instance");
+    };
+    last_operator(admin.send(Method::PATCH, &admin_path, Some(json!({ "role": "member" }))).await);
+
+    // The instance's administrators are counted across organizations: with Igor running it from
+    // organization 2 alone, the first may step down, and then Igor is the last.
+    let igor = admin.post("/api/users", json!({ "name": "Igor Operator", "email": "igor@example.com", "password": "long enough" })).await;
+    let igor_id = igor["id"].as_i64().unwrap();
+    app.db
+        .write(|tx| {
+            tx.execute("UPDATE org_member SET org_id = 2, role = 'member' WHERE user_id = ?1", [igor_id])?;
+            tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [igor_id])?;
+            Ok(())
+        })
+        .unwrap();
+    admin.patch(&admin_path, json!({ "role": "member" })).await;
+    let mut igor = Client::new(admin.router.clone());
+    igor.post("/api/login", json!({ "email": "igor@example.com", "password": "long enough" })).await;
+    last_operator(igor.send(Method::PATCH, &format!("/api/users/{igor_id}"), Some(json!({ "role": "member" }))).await);
+}
+
+/// An owner who has not set a password yet may never come, so they do not keep an organization
+/// owned; they can still be demoted by the owner who does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_who_cannot_sign_in_yet_does_not_keep_the_organization_owned() {
+    let app = test_app(modules());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (mut olga, olga_id) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let piotr = olga.post("/api/users", json!({ "name": "Piotr Other", "email": "piotr@other.example", "orgRole": "owner" })).await;
+    let piotr_path = format!("/api/users/{}", piotr["id"]);
+
+    for patch in [json!({ "orgRole": "member" }), json!({ "active": false })] {
+        let answer = olga.send(Method::PATCH, &format!("/api/users/{olga_id}"), Some(patch)).await;
+        assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
+        assert_eq!(answer.1["error"]["message"], "This is the last owner of the organization");
+    }
+
+    let demoted = olga.patch(&piotr_path, json!({ "orgRole": "member" })).await;
+    assert_eq!(demoted["orgRole"], "member");
+}
+
+/// Switching an administrator's account off or on takes the instance's administration away or
+/// gives it back: an owner who does not administer the instance does neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_who_does_not_run_the_instance_does_not_switch_its_administrators_off_or_on() {
+    let app = test_app(modules());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (mut anna, anna_id) = admin.member("Anna Owner", "anna@example.com").await;
+    admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
+    // A second administrator, so that the last one's guard is not what refuses.
+    let (_, igor_id) = admin.member("Igor Operator", "igor@example.com").await;
+    let igor_path = format!("/api/users/{igor_id}");
+    admin.patch(&igor_path, json!({ "role": "admin" })).await;
+
+    assert_eq!(anna.refused(Method::PATCH, &igor_path, Some(json!({ "active": false }))).await, StatusCode::FORBIDDEN);
+    admin.patch(&igor_path, json!({ "active": false })).await;
+    assert_eq!(anna.refused(Method::PATCH, &igor_path, Some(json!({ "active": true }))).await, StatusCode::FORBIDDEN);
+    let back = admin.patch(&igor_path, json!({ "active": true })).await;
+    assert_eq!((back["active"].as_bool(), back["role"].as_str()), (Some(true), Some("admin")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

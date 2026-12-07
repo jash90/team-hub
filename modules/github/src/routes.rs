@@ -75,7 +75,10 @@ pub fn require_operator(user: &AuthUser) -> ApiResult<()> {
 }
 
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<GithubSettings> {
-    user.require_owner()?;
+    if !user.is_owner() {
+        require_operator(&user)?;
+    }
+
     app.run(|app| app.read(settings)).await.map(Json)
 }
 

@@ -1721,14 +1721,32 @@ async fn proposals_are_applied_with_the_role_the_requester_has_in_the_organizati
         .write(|tx| Ok(tx.execute("DELETE FROM project_member WHERE user_id = ?1 AND project_id = (SELECT id FROM project WHERE key = 'SEC')", [world.admin.id])?))
         .unwrap();
     issue(&world, "SEC", "Hidden bug", "");
+    let roles = |role: &str, org_role: &str| {
+        world
+            .app
+            .db
+            .write(|tx| {
+                tx.execute("UPDATE user SET role = ?1 WHERE id = ?2", (role, world.admin.id))?;
+                Ok(tx.execute("UPDATE org_member SET role = ?1 WHERE user_id = ?2", (org_role, world.admin.id))?)
+            })
+            .unwrap();
+    };
+    // The requester owns the organization without administering the instance.
+    roles("member", "owner");
     let id = held_run(&world, "SEC-1").await;
-    let proposal =
-        world.post(&format!("/runs/{id}/proposals"), json!({ "kind": "create_issue", "payload": { "projectKey": "SEC", "summary": "Found it" } })).await;
+    let path = format!("/runs/{id}/proposals");
+    let proposal = world.post(&path, json!({ "kind": "create_issue", "payload": { "projectKey": "SEC", "summary": "Found it" } })).await;
 
     let decided = world.decide(&proposal, json!({ "approve": true })).await;
 
     assert_eq!(decided["proposals"][0]["state"], json!(AgentProposalState::Approved), "{decided}");
     assert_eq!(world.text("SELECT summary FROM issue WHERE key = 'SEC-2'").as_deref(), Some("Found it"));
+
+    // Administering the instance without owning the organization lets nobody into the project.
+    roles("admin", "member");
+    let (status, refused) =
+        world.send(&world.token, Method::POST, &path, Some(json!({ "kind": "create_issue", "payload": { "projectKey": "SEC", "summary": "Again" } }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

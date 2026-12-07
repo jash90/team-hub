@@ -89,10 +89,14 @@ fn owner(user: MaybeUser) -> ApiResult<AuthUser> {
     Ok(user)
 }
 
-pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<GithubAppState> {
+/// The app and, for an owner, the installations of the organization they act in. The instance's
+/// administrator who owns no organization there sees the app alone.
+pub fn state(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<GithubAppState> {
+    let org_id = user.is_owner().then_some(user.org);
     let registration = registration(connection)?;
     let web =
         hub_app::app::get_setting::<String>(connection, crate::app::WEB_URL_SETTING)?.unwrap_or_else(|| crate::app::DEFAULT_WEB_URL.to_string());
+    // `org_id` is NULL for whoever owns no organization here, and matches no row.
     let unfinished = query_all(
         connection,
         "SELECT u.installation_id, p.name, u.started_at FROM gh_unfinished_installation u
@@ -125,14 +129,22 @@ pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Github
         web_url: web,
         base_url_usable: base_url_usable(app),
         base_url: base(app),
-        installations: installations(connection, org_id)?,
+        installations: match org_id {
+            Some(org_id) => installations(connection, org_id)?,
+            None => Vec::new(),
+        },
         unfinished,
     })
 }
 
+/// For the organization's owners, who connect its installations, and for the instance's
+/// administrator, who registers and removes the app whichever organization they act in.
 pub async fn get_app(State(app): State<App>, user: AuthUser) -> Reply<GithubAppState> {
-    user.require_owner()?;
-    app.run(move |app| app.read(|connection| state(app, connection, user.org))).await.map(Json)
+    if !user.is_owner() {
+        require_operator(&user)?;
+    }
+
+    app.run(move |app| app.read(|connection| state(app, connection, &user))).await.map(Json)
 }
 
 #[derive(Deserialize, Default)]
@@ -222,7 +234,7 @@ pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubA
             tx.execute("DELETE FROM gh_unfinished_installation", [])?;
             crate::link::unlink_everyone(tx)?;
 
-            state(app, tx, user.org)
+            state(app, tx, &user)
         })
     })
     .await
@@ -245,7 +257,7 @@ pub async fn refresh_installation(State(app): State<App>, user: AuthUser, Path(i
             upsert_installation(tx, &info, None, &now_iso())?;
             store_installation_repos(tx, id, &repos)?;
 
-            state(app, tx, user.org)
+            state(app, tx, &user)
         })
     })
     .await
@@ -270,7 +282,7 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
                 return Err(ApiError::not_found("Installation"));
             }
 
-            state(app, tx, user.org)
+            state(app, tx, &user)
         })?;
         forget_installation_token(app, id);
 

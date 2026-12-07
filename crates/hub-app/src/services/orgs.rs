@@ -46,11 +46,13 @@ pub fn is_member(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<
     Ok(found.is_some())
 }
 
-/// How many active owners `org_id` has who can sign in: an organization keeps at least one.
-pub fn active_owners(connection: &Connection, org_id: Id) -> ApiResult<i64> {
+/// How many active owners `org_id` has, besides `user_id`, who can sign in: an organization
+/// keeps at least one. An owner who has not set a password yet may never come.
+pub fn other_owners(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<i64> {
     Ok(connection.query_row(
-        "SELECT count(*) FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = ?1 AND m.role = 'owner' AND m.active = 1 AND u.active = 1",
-        [org_id],
+        "SELECT count(*) FROM org_member m JOIN user u ON u.id = m.user_id
+         WHERE m.org_id = ?1 AND m.user_id != ?2 AND m.role = 'owner' AND m.active = 1 AND u.active = 1 AND u.password_hash IS NOT NULL",
+        (org_id, user_id),
         |row| row.get(0),
     )?)
 }

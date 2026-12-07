@@ -3,7 +3,7 @@
 //! stays the one it was, so what it wrote and did stays theirs.
 
 use chrono::{Duration, SecondsFormat, Utc};
-use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, PersonAccess};
+use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, PersonAccess, Role};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -208,6 +208,12 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
         // the person to itself invites them.
         if orgs::belongs_elsewhere(connection, caller.org, user_id)? {
             return Err(ApiError::conflict("This person belongs to another organization too, so they cannot be invited from here"));
+        }
+
+        // Whoever reads the mailbox the link goes to signs in as the account: one that
+        // administers the instance is the instance administrator's to hand out.
+        if get_user(connection, user_id)?.role == Role::Admin && !caller.is_operator() {
+            return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
         }
 
         Ok(())

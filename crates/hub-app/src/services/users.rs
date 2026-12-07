@@ -143,7 +143,8 @@ pub struct UserPatch {
 
 /// Changes a user. People may change their own name, e-mail and password; the role in the
 /// organization and activity are for its owners, who cannot leave it without an active owner.
-/// The role on the instance is for its administrator, who cannot leave it without one.
+/// The role on the instance, and whether an account that has it is active, are for its
+/// administrator, who cannot leave it without one.
 /// The e-mail address and the password belong to the account's owner alone: whoever could change
 /// them for somebody else could sign in as that person. An owner sends a link instead.
 /// The GitHub login is not changed here: it is the account a person linked through the GitHub
@@ -174,8 +175,11 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     }
 
     let changes_role = patch.role.is_some_and(|role| role != current.role);
+    // Switching an administrator's account off or back on takes the instance's administration
+    // away or gives it back, as a change of role would.
+    let switches_operator = current.role == Role::Admin && patch.active.is_some_and(|active| active != current.active);
 
-    if changes_role && !caller.is_operator() {
+    if (changes_role || switches_operator) && !caller.is_operator() {
         return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
     }
 
@@ -192,7 +196,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
     let stops_owning = patch.org_role.is_some_and(|role| role != OrgRole::Owner) || patch.active == Some(false);
 
-    if stops_owning && current.org_role == Some(OrgRole::Owner) && current.active && orgs::active_owners(tx, caller.org)? <= 1 {
+    if stops_owning && current.org_role == Some(OrgRole::Owner) && current.active && orgs::other_owners(tx, caller.org, id)? == 0 {
         return Err(ApiError::conflict("This is the last owner of the organization"));
     }
 
@@ -236,6 +240,11 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
     if let Some(role) = patch.role {
         tx.execute("UPDATE user SET role = ?1 WHERE id = ?2", (role.as_str(), id))?;
+
+        // A link an owner sent before would hand whoever reads it an account it was not sent for.
+        if changes_role {
+            invitations::forget(tx, id)?;
+        }
     }
 
     if let Some(role) = patch.org_role {
