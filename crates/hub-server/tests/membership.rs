@@ -326,6 +326,31 @@ async fn an_owner_takes_a_former_member_back_by_the_address_of_their_account() {
     assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE user_id = ?1", igor_id), 0);
 }
 
+/// Somebody whose account has no password (never accepted an invitation, or made by an import)
+/// comes back with that account: a password the owner types would not be set, so it is refused
+/// rather than dropped, and leaving it blank takes them back for an invitation to follow.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_former_member_without_a_password_is_not_taken_back_with_a_typed_one() {
+    let app = test_app(modules());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let paula_id = admin.post("/api/users", json!({ "name": "Paula Paperless", "email": "paula@example.com" })).await["id"].as_i64().unwrap();
+    admin.delete(&format!("/api/users/{paula_id}/membership")).await;
+
+    let refused = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Paula", "email": "paula@example.com", "password": "chosen by the owner" }))).await;
+    assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
+    assert_eq!(
+        refused.1["error"]["message"],
+        "This person comes back with their own account, which has no password yet; leave the password blank and they set one through an invitation"
+    );
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE user_id = ?1", paula_id), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND password_hash IS NULL", paula_id), 1);
+
+    let back = admin.post("/api/users", json!({ "name": "Paula", "email": "paula@example.com", "password": null })).await;
+    assert_eq!(back["id"].as_i64(), Some(paula_id), "{back}");
+    assert!(ids(&admin.get("/api/users").await).contains(&paula_id));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_is_not_removed_by_another_member_nor_found_in_another_organization() {
     let Scene { mut admin, mut olga, mut bart, bart_id, .. } = scene().await;

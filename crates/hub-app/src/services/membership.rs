@@ -140,19 +140,28 @@ pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
 /// stay the person's, and what went with the membership (projects, tokens, runners) does not come
 /// back. An administrator of the instance is the instance administrator's to take back, as
 /// switching one on is.
-pub fn take_back(connection: &Connection, caller: &AuthUser, email: &str, role: orgs::OrgRole) -> ApiResult<Option<Id>> {
+///
+/// A `password` the owner typed is refused for an account that has none: it would not be set (the
+/// account may be another organization's too, which is why such a person is not invited from here
+/// either), so the person would be back without being able to sign in while the owner believes
+/// otherwise. For an account with a password it is left unused, since that one is the person's.
+pub fn take_back(connection: &Connection, caller: &AuthUser, email: &str, password: Option<&str>, role: orgs::OrgRole) -> ApiResult<Option<Id>> {
     let email = users::clean_email(email)?;
-    let found: Option<(Id, bool)> = query_one(
+    let found: Option<(Id, bool, bool)> = query_one(
         connection,
-        "SELECT u.id, u.role = 'admin' FROM user u JOIN org_former_member f ON f.user_id = u.id AND f.org_id = ?1
+        "SELECT u.id, u.role = 'admin', u.password_hash IS NOT NULL FROM user u JOIN org_former_member f ON f.user_id = u.id AND f.org_id = ?1
          WHERE u.email = ?2 AND u.id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)",
         (caller.org, &email),
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    let Some((user_id, operator)) = found else { return Ok(None) };
+    let Some((user_id, operator, has_password)) = found else { return Ok(None) };
 
     if operator && !caller.is_operator() {
         return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
+    }
+
+    if !has_password && password.is_some_and(|typed| !typed.is_empty()) {
+        return Err(ApiError::conflict("This person comes back with their own account, which has no password yet; leave the password blank and they set one through an invitation"));
     }
 
     orgs::add_member(connection, caller.org, user_id, role)?;

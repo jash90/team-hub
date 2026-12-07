@@ -23,6 +23,8 @@ export const exact: Record<string, string> = {
   // ---- Organizations ----
   'This person belongs to another organization too, so they cannot be invited from here':
     'Ta osoba należy też do innej organizacji, więc nie można jej zaprosić stąd',
+  'This person comes back with their own account, which has no password yet; leave the password blank and they set one through an invitation':
+    'Ta osoba wraca z własnym kontem, które nie ma jeszcze hasła; zostaw hasło puste, a ustawi je przez zaproszenie',
   'Only the person changes their own name': 'Imię i nazwisko zmienia tylko ta osoba',
   'Another organization on this instance uses this installation; it has to disconnect it first':
     'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',

@@ -496,8 +496,9 @@ async fn a_second_import_updates_what_changed_and_duplicates_nothing_server() {
 }
 
 /// Somebody who left the organization, or was removed from it, is still who Jira's account was
-/// (TEAM-62): an import afterwards names them as before, found by the account it met or by their
-/// address, and makes no new account for them nor takes them back in.
+/// (TEAM-62): an import afterwards names them as before, found by the account it met or, for
+/// one whose Jira account no import met, by their address, and makes no new account for them nor
+/// takes them back in.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_import_after_somebody_left_names_the_former_member_and_makes_nobody_new() {
     let Setup { app, admin, member, fake, .. } = connected(small(true)).await;
@@ -513,6 +514,9 @@ async fn an_import_after_somebody_left_names_the_former_member_and_makes_nobody_
     for user_id in [marek, zofia] {
         app.write(admin.user.actor(), |tx| membership::remove(tx, 1, user_id)).expect("taken out");
     }
+    // Marek as if he had left before any import met his Jira account: only his address finds him,
+    // also where the changelog names him by account alone.
+    app.db.write(|tx| Ok(tx.execute("DELETE FROM jira_user WHERE account = 'acc-marek'", [])?)).unwrap();
     let people = (count(&app, "SELECT count(*) FROM user"), count(&app, "SELECT count(*) FROM org_member"));
 
     // Jira moves on, so the issues that name them are read again.

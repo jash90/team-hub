@@ -49,7 +49,7 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
 
     let org_role = person.org_role.unwrap_or(OrgRole::Member);
     app.run(move |app| {
-        app.db.write(|tx| match membership::take_back(tx, &user, &person.new.email, org_role)? {
+        app.db.write(|tx| match membership::take_back(tx, &user, &person.new.email, person.new.password.as_deref(), org_role)? {
             Some(id) => users::get_member(tx, user.org, id),
             None => users::create_user(tx, user.org, org_role, &person.new),
         })

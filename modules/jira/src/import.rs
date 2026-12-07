@@ -789,6 +789,9 @@ pub(crate) struct Importer {
     status_ids: HashMap<String, String>,
     priorities: HashMap<String, i64>,
     user_choices: HashMap<String, Id>,
+    /// Jira's people's addresses by account, as its list of people has them: the changelog names
+    /// a person by account alone, and the address still finds who they are here.
+    user_emails: HashMap<String, String>,
     sprint_info: HashMap<String, RemoteSprint>,
     off_board: Option<HashSet<String>>,
     cache: Cache,
@@ -896,6 +899,7 @@ impl Importer {
                 .collect(),
             priorities: mapping.priorities.iter().map(|entry| (fold(&entry.jira_name), entry.priority.clamp(1, 5))).collect(),
             user_choices: mapping.users.iter().filter_map(|entry| Some((entry.account.clone(), entry.user_id?))).collect(),
+            user_emails: mapping.users.iter().filter_map(|entry| Some((entry.account.clone(), entry.email.clone()?))).collect(),
             sprint_info: structure.sprints.iter().map(|sprint| (sprint.id.clone(), sprint.clone())).collect(),
             off_board: structure.off_board.clone(),
             cache: Cache::default(),
@@ -1355,8 +1359,12 @@ impl Importer {
             found = known_person(tx, org, &person.account)?;
         }
 
+        // Where Jira names the person without an address (the changelog does), the one its list of
+        // people gives them.
+        let email = person.email.as_deref().or_else(|| self.user_emails.get(&person.account).map(String::as_str));
+
         if found.is_none() {
-            if let Some(email) = person.email.as_deref().map(str::trim).filter(|email| !email.is_empty()) {
+            if let Some(email) = email.map(str::trim).filter(|email| !email.is_empty()) {
                 found = query_one(tx, &format!("SELECT id FROM user WHERE email = ? AND {}", members_of("id")), (email, org), |row| row.get(0))?;
             }
         }
@@ -1365,7 +1373,7 @@ impl Importer {
         // work names: found by the account an import met or by their address, neither taken back
         // in nor made again as a new account.
         if found.is_none() {
-            found = former_person(tx, org, &person.account, person.email.as_deref())?;
+            found = former_person(tx, org, &person.account, email)?;
         }
 
         if found.is_some() && self.matched.insert(person.account.clone()) {
