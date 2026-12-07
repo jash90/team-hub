@@ -225,6 +225,20 @@ pub struct WorkKeys {
     pub anthropic_api_key: Option<Secret>,
     #[serde(default)]
     pub github_token: Option<Secret>,
+    /// When `github_token` stops working (RFC 3339): set for a token the server made for the
+    /// work's repository alone, which lasts about an hour; none for a person's own key.
+    #[serde(default)]
+    pub github_token_expires_at: Option<String>,
+}
+
+impl WorkKeys {
+    /// Whether the GitHub token runs out within `margin` of `now`, so that a new one is asked
+    /// for before git uses it. An expiry that cannot be read counts as running out.
+    pub fn github_token_expiring(&self, now: chrono::DateTime<chrono::Utc>, margin: chrono::Duration) -> bool {
+        self.github_token_expires_at
+            .as_deref()
+            .is_some_and(|at| chrono::DateTime::parse_from_rfc3339(at).map_or(true, |at| at.with_timezone(&chrono::Utc) - now <= margin))
+    }
 }
 
 /// The answer to a claim: the run, and for a shared runner its requester's keys.

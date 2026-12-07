@@ -852,14 +852,11 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     Ok(Some(row.run.id))
 }
 
-/// The requester's own keys, for the shared runner that has just claimed their run: none
-/// for any other runner. This is the one place they leave the server.
-pub fn credentials(app: &App, tx: &Tx, id: Id) -> ApiResult<Option<Value>> {
-    let row = load(tx, id)?;
-    let shared: bool = match row.run.runner_id.as_deref() {
-        Some(runner) => query_one(tx, "SELECT shared FROM agent_runner WHERE id = ?1", [runner], |row| row.get(0))?.unwrap_or(false),
-        None => false,
-    };
+/// What the shared runner holding a run gets for it: the requester's model key, and for git a
+/// token for the run's repository alone (`git_token`). None for any other runner. This is the
+/// one place keys leave the server. It may ask GitHub, so it is never called inside a write.
+pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
+    let (row, shared) = app.read(|connection| Ok((load(connection, id)?, held_by_shared(connection, id)?)))?;
 
     if !shared {
         return Ok(None);
@@ -867,13 +864,61 @@ pub fn credentials(app: &App, tx: &Tx, id: Id) -> ApiResult<Option<Value>> {
 
     let mut keys = serde_json::Map::new();
 
-    for (field, name) in [("anthropicApiKey", MODEL_KEY), ("githubToken", GITHUB_KEY)] {
-        if let Some(value) = personal_keys::reveal(app, tx, row.run.requested_by, name)? {
-            keys.insert(field.to_string(), Value::String(value));
+    if let Some(value) = app.read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, MODEL_KEY))? {
+        keys.insert("anthropicApiKey".to_string(), Value::String(value));
+    }
+
+    keys.extend(git_token(app, &row)?);
+
+    Ok(Some(Value::Object(keys)))
+}
+
+/// A fresh git token for the shared runner holding a run, for a run that outlasts the one it
+/// claimed with (`githubToken` and `githubTokenExpiresAt`).
+pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
+    let (row, shared) = app.read(|connection| Ok((load(connection, id)?, held_by_shared(connection, id)?)))?;
+    let token = match shared {
+        true => git_token(app, &row)?,
+        false => serde_json::Map::new(),
+    };
+
+    if token.is_empty() {
+        return Err(ApiError::conflict("No GitHub token can be given for this run: its runner uses keys of its own"));
+    }
+
+    Ok(Value::Object(token))
+}
+
+fn held_by_shared(connection: &Connection, id: Id) -> ApiResult<bool> {
+    Ok(query_one(connection, "SELECT n.shared FROM agent_run r JOIN agent_runner n ON n.id = r.runner_id WHERE r.id = ?1", [id], |row| row.get(0))?.unwrap_or(false))
+}
+
+/// `githubToken` for a run: a token that reaches only the run's repository and expires within
+/// the hour (`githubTokenExpiresAt`), when the project's code host can give one; otherwise the
+/// requester's own GitHub key, which does not expire.
+fn git_token(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value>> {
+    let mut keys = serde_json::Map::new();
+    let repository = match row.run.repo.as_deref() {
+        Some(repo) => app.repository_token(row.project_id, repo).unwrap_or_else(|error| {
+            tracing::warn!("no token for the repository of run {}: {}", row.run.id, error.message);
+            None
+        }),
+        None => None,
+    };
+
+    match repository {
+        Some(token) => {
+            keys.insert("githubToken".to_string(), Value::String(token.token));
+            keys.insert("githubTokenExpiresAt".to_string(), Value::String(token.expires_at));
+        }
+        None => {
+            if let Some(value) = app.read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, GITHUB_KEY))? {
+                keys.insert("githubToken".to_string(), Value::String(value));
+            }
         }
     }
 
-    Ok(Some(Value::Object(keys)))
+    Ok(keys)
 }
 
 /// Marks a queued run as taken by a runner.

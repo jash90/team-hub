@@ -138,6 +138,9 @@ pub struct HubState {
     /// The keys the requester stored (Settings → My keys), handed to a shared runner with a
     /// claim: `{ anthropicApiKey?, githubToken? }`, or null.
     pub person_keys: Value,
+    /// What a shared runner is given when it asks for a new GitHub token for a run it holds
+    /// (`POST /runs/{id}/git-token`); null: it is refused, as for a runner with keys of its own.
+    pub renewed_keys: Value,
     /// What headless runners uploaded as their runs' changes: run id → the body.
     pub changes: BTreeMap<i64, Value>,
     /// Test jobs and what runners sent for them (docs/e2e-jobs.md).
@@ -842,6 +845,17 @@ async fn claim(State(state): Shared, headers: HeaderMap, Json(body): Json<Value>
     Json(answer).into_response()
 }
 
+async fn renew_git_token(State(state): Shared, UrlPath(id): UrlPath<i64>) -> Response {
+    let mut state = state.lock().unwrap();
+    state.writes.push(("POST".to_string(), format!("/api/m/agents/runs/{id}/git-token"), json!({})));
+
+    if state.renewed_keys.is_null() {
+        return error(StatusCode::CONFLICT, "No GitHub token can be given for this run: its runner uses keys of its own");
+    }
+
+    Json(state.renewed_keys.clone()).into_response()
+}
+
 async fn list_runs(State(state): Shared, headers: HeaderMap) -> Response {
     let state = guard!(runs state, headers);
 
@@ -1107,6 +1121,7 @@ impl FakeHub {
             requests: 0,
             refuses_shared: false,
             person_keys: Value::Null,
+            renewed_keys: Value::Null,
             changes: BTreeMap::new(),
             e2e: cloud::E2eState::default(),
             pairings: BTreeMap::new(),
@@ -1127,6 +1142,7 @@ impl FakeHub {
             .route("/runs/{id}/events", post(add_run_event))
             .route("/runs/{id}/proposals", post(add_proposal))
             .route("/runs/{id}/cancel", post(cancel_run))
+            .route("/runs/{id}/git-token", post(renew_git_token))
             .route("/runs/{id}/answer", post(answer_run))
             .route("/proposals/{id}/decide", post(decide))
             .route("/proposals/{id}/settle", post(settle))

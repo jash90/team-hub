@@ -415,13 +415,33 @@ struct RunnerSettings {
 /// The person's key a job on a shared runner is cloned with (`docs/runners.md`).
 pub const GITHUB_TOKEN_KEY: &str = "github_token";
 
-/// The keys of the person who asked for the job, for the shared runner that claimed it and
-/// for that job only. They are read when the claim is answered and kept nowhere else.
+/// What the shared runner that claimed a job clones with, for that job only: a token for the
+/// job's repository alone that expires within the hour (`githubTokenExpiresAt`), when the
+/// project's code host can give one, otherwise the requester's own key. Made when the claim is
+/// answered and kept nowhere else.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Credentials {
     #[serde(skip_serializing_if = "Option::is_none")]
     github_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    github_token_expires_at: Option<String>,
+}
+
+/// It may ask GitHub, so it is never called inside a write.
+fn credentials(app: &App, project_id: Id, job: &E2eJob) -> ApiResult<Credentials> {
+    let repository = app.repository_token(project_id, &job.repo).unwrap_or_else(|error| {
+        tracing::warn!("no token for the repository of test job {}: {}", job.id, error.message);
+        None
+    });
+
+    Ok(match repository {
+        Some(token) => Credentials { github_token: Some(token.token), github_token_expires_at: Some(token.expires_at) },
+        None => Credentials {
+            github_token: app.read(|connection| personal_keys::reveal(app, connection, job.requested_by, GITHUB_TOKEN_KEY))?,
+            github_token_expires_at: None,
+        },
+    })
 }
 
 #[derive(Serialize)]
@@ -459,7 +479,7 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
 }
 
 async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Claim>) -> Reply<Option<Claimed>> {
-    app.run(move |app| {
+    app.run_blocking(move |app| {
         let id = tidy(Some(&claim.runner_id), 200).ok_or_else(|| ApiError::bad_request("\"runnerId\" is required: a name that stays the same for this runner"))?;
         let runner = Presence {
             name: tidy(claim.runner_name.as_deref(), 200).unwrap_or_else(|| id.clone()),
@@ -472,7 +492,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             kinds: runners::kinds_or_run(claim.kinds.clone()),
         };
 
-        app.write(user.actor(), |tx| {
+        let claimed = app.write(user.actor(), |tx| {
             runners::seen(tx, &user, &runner)?;
 
             let Some((id, project_id)) = next_for(tx, &user, &runner)? else { return Ok(None) };
@@ -488,19 +508,21 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             settings.secret_names = secrets.keys().cloned().collect();
 
             let job = job_by_id(tx, id)?;
-            let credentials = match runner.shared {
-                true => Some(Credentials { github_token: personal_keys::reveal(app, tx, job.requested_by, GITHUB_TOKEN_KEY)? }),
-                false => None,
-            };
-
             let install_auto = settings.install_command.is_empty();
 
             if install_auto {
                 settings.install_command = settings::DEFAULT_INSTALL.to_string();
             }
 
-            Ok(Some(Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials }))
-        })
+            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None })))
+        })?;
+        let Some((project_id, mut claimed)) = claimed else { return Ok(None) };
+
+        if runner.shared {
+            claimed.credentials = Some(credentials(app, project_id, &claimed.job)?);
+        }
+
+        Ok(Some(claimed))
     })
     .await
     .map(Json)

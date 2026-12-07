@@ -549,6 +549,34 @@ mod shared {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_token_about_to_run_out_is_renewed_before_git_uses_it_and_the_new_one_is_kept() {
+        let hub = FakeHub::start().await;
+        let host = github("shared-renewed").await;
+        let bench = open_headless("shared-renewed", &hub, &host, &NO_KEYS, |_| {}).await;
+        let in_minutes = |minutes: i64| (chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339();
+
+        // The run comes with a token for its repository that runs out in two minutes and that
+        // GitHub no longer takes; the server gives a fresh one for the hour.
+        hub.state().person_keys = json!({ "anthropicApiKey": PERSON_MODEL_KEY, "githubToken": "ghs_running_out_0000000000000000000000", "githubTokenExpiresAt": in_minutes(2) });
+        hub.state().renewed_keys = json!({ "githubToken": PERSON_GITHUB_TOKEN, "githubTokenExpiresAt": in_minutes(60) });
+
+        let (run_id, _) = carried_out(&bench, &hub, "").await;
+        let renewals = |hub: &FakeHub| hub.written().iter().filter(|line| line.ends_with("/git-token")).count();
+
+        assert!(bench.data.path().join("repos/acme/web/.git").exists(), "cloned with the renewed token");
+        assert_eq!(renewals(&hub), 1);
+
+        // The push goes out with the token kept from the renewal: no second one is asked for.
+        let push = hub.proposal_on_run(run_id, "push");
+
+        hub.decide_like_the_web(push["id"].as_i64().unwrap(), true).await.unwrap();
+        until(&bench, &hub, "the push reported", |hub| !hub.proposal_on_run(run_id, "push")["result"].is_null()).await;
+        assert_eq!(host.tip(BRANCH), push["payload"]["commit"].as_str().unwrap());
+        assert_eq!(renewals(&hub), 1);
+        assert_eq!(holds(bench.data.path(), PERSON_GITHUB_TOKEN), Vec::<PathBuf>::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_token_that_cannot_read_the_repository_fails_the_run_even_when_the_clone_is_already_there() {
         let hub = FakeHub::start().await;
         let host = github("shared-denied").await;
