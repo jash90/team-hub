@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 use hub_app::access::{project_access, project_access_by_id};
+use hub_app::auth::acting_in;
 use hub_app::app::{get_setting, set_setting};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::history::clean_date;
 use hub_app::services::orgs;
 use hub_app::services::issues;
 use hub_app::services::projects::{load_transitions, strict_workflow};
-use hub_app::services::users::{get_user, user_name};
+use hub_app::services::users::user_name;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::diff::diff_lines;
 use hub_core::text::{format_duration, parse_duration};
@@ -263,21 +264,12 @@ fn new_item(connection: &Connection, project_id: Id, mut item: NewItem, epic: bo
 /// The person a run was requested by, as a caller in the organization of the run's project:
 /// proposals are checked against what they may do.
 pub fn person(connection: &Connection, id: Id, project_id: Id) -> ApiResult<AuthUser> {
-    let user = get_user(connection, id)?;
+    // With their role in the project's organization; somebody no longer in it is no longer active
+    // there.
+    let user = acting_in(connection, id, orgs::project_org(connection, project_id)?)?
+        .ok_or_else(|| ApiError::forbidden("The person who asked for this run is no longer active"))?;
 
-    if !user.active {
-        return Err(ApiError::forbidden("The person who asked for this run is no longer active"));
-    }
-
-    Ok(AuthUser {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role,
-        org: orgs::project_org(connection, project_id)?,
-        via_token: false,
-        through: vec![crate::catalog::OWN_MODULE],
-    })
+    Ok(user.through(crate::catalog::OWN_MODULE))
 }
 
 fn issue_level(connection: &Connection, issue_id: Id) -> ApiResult<String> {

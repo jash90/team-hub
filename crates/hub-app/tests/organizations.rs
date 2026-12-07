@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use hub_app::auth;
 use hub_app::db::{query_all, Db};
 use hub_app::schema::MIGRATIONS;
-use hub_app::services::orgs::FIRST_ORG;
+use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::users::{create_user, NewUser};
 use hub_app::{App, Config};
 use hub_core::Role;
@@ -86,8 +86,8 @@ fn a_database_from_before_organizations_moves_into_the_first_one() {
             })?;
         assert_eq!(
             members,
-            [(1, 1, "owner".to_string(), true), (1, 2, "member".to_string(), true), (1, 3, "member".to_string(), true)],
-            "everybody is a member, the administrator its owner; a switched-off account stays switched off on the account"
+            [(1, 1, "owner".to_string(), true), (1, 2, "member".to_string(), true), (1, 3, "member".to_string(), false)],
+            "everybody is a member, the administrator its owner; a switched-off account is an inactive member (TEAM-62)"
         );
 
         let code: String = connection.query_row("SELECT join_code FROM organization WHERE id = 1", [], |row| row.get(0))?;
@@ -101,6 +101,80 @@ fn a_database_from_before_organizations_moves_into_the_first_one() {
     assert_eq!((caller.id, caller.org), (2, FIRST_ORG));
 }
 
+/// How many core migrations there were before owners ran organizations (TEAM-62).
+fn before_owners() -> usize {
+    MIGRATIONS.iter().position(|sql| sql.contains("Owners run an organization, not the instance's administrators")).expect("the owners migration")
+}
+
+/// Since TEAM-54 nothing kept `org_member` in step with the account: people promoted, demoted,
+/// deactivated or reactivated since then have a membership that says otherwise. The migration
+/// sets organization 1's from the account once more, and leaves other organizations alone.
+#[test]
+fn memberships_that_drifted_from_their_accounts_are_set_from_them_again() {
+    let config = Config::for_tests(directory());
+    let old = Db::open(&config.database_path()).unwrap();
+
+    old.migrate("core", &MIGRATIONS[..before_owners()]).unwrap();
+    old.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO user (id, email, name, role, active, color, created_at) VALUES
+                 (1, 'promoted@example.com', 'Promoted', 'admin', 1, '#fff', '2026-01-01'),
+                 (2, 'demoted@example.com', 'Demoted', 'member', 1, '#fff', '2026-01-01'),
+                 (3, 'gone@example.com', 'Gone', 'member', 0, '#fff', '2026-01-01'),
+                 (4, 'gone-admin@example.com', 'Gone admin', 'admin', 0, '#fff', '2026-01-01'),
+                 (5, 'back@example.com', 'Back', 'member', 1, '#fff', '2026-01-01');
+             INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01');
+             INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES
+                 (1, 1, 'member', 1, '2026-01-01'),
+                 (1, 2, 'owner', 1, '2026-01-01'),
+                 (1, 3, 'member', 1, '2026-01-01'),
+                 (1, 4, 'owner', 1, '2026-01-01'),
+                 (1, 5, 'member', 0, '2026-01-01'),
+                 (2, 2, 'owner', 1, '2026-01-01'),
+                 (2, 3, 'member', 1, '2026-01-01');
+             INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id) VALUES
+                 (1, 'ci', '{promoted}', '…one', '2026-01-01', 1),
+                 (2, 'ci', '{demoted}', '…two', '2026-01-01', 1);",
+            promoted = auth::digest("th_promoted"),
+            demoted = auth::digest("th_demoted"),
+        ))?;
+
+        Ok(())
+    })
+    .unwrap();
+    drop(old);
+
+    let app = App::new(config, Vec::new()).expect("the new version starts on the old database");
+
+    let members: Vec<(i64, i64, String, bool)> = app
+        .read(|connection| {
+            query_all(connection, "SELECT org_id, user_id, role, active FROM org_member ORDER BY org_id, user_id", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+        })
+        .unwrap();
+    let member = |org: i64, user: i64, role: &str, active: bool| (org, user, role.to_string(), active);
+    assert_eq!(
+        members,
+        [
+            member(1, 1, "owner", true),
+            member(1, 2, "member", true),
+            member(1, 3, "member", false),
+            member(1, 4, "owner", false),
+            member(1, 5, "member", true),
+            member(2, 2, "owner", true),
+            member(2, 3, "member", true),
+        ],
+        "organization 1 follows the accounts; organization 2 keeps what it says"
+    );
+
+    let promoted = auth::user_for_token(&app, "th_promoted").unwrap().expect("a token from before still signs in");
+    assert_eq!(promoted.org_role, OrgRole::Owner, "an administrator promoted since TEAM-54 owns organization 1");
+
+    let demoted = auth::user_for_token(&app, "th_demoted").unwrap().expect("a token from before still signs in");
+    assert_eq!(demoted.org_role, OrgRole::Member, "somebody demoted since TEAM-54 no longer owns organization 1");
+}
+
 #[test]
 fn a_new_account_belongs_to_the_organization_it_was_made_in_and_signs_in_there() {
     let app = App::new(Config::for_tests(directory()), Vec::new()).unwrap();
@@ -109,8 +183,8 @@ fn a_new_account_belongs_to_the_organization_it_was_made_in_and_signs_in_there()
 
     app.db
         .write(|tx| {
-            let admin = create_user(tx, FIRST_ORG, &new("anna@example.com", Role::Admin))?;
-            let member = create_user(tx, FIRST_ORG, &new("marek@example.com", Role::Member))?;
+            let admin = create_user(tx, FIRST_ORG, OrgRole::Owner, &new("anna@example.com", Role::Admin))?;
+            let member = create_user(tx, FIRST_ORG, OrgRole::Member, &new("marek@example.com", Role::Member))?;
             let roles: Vec<(i64, String)> =
                 query_all(tx, "SELECT user_id, role FROM org_member WHERE org_id = ?1 ORDER BY user_id", [FIRST_ORG], |row| {
                     Ok((row.get(0)?, row.get(1)?))

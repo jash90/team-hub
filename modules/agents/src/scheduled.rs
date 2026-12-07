@@ -7,7 +7,7 @@ use hub_app::access::{project_access, visible_projects};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::schedule::{self, NewTask, Outcome};
 use hub_app::services::search;
-use hub_app::services::users::get_user;
+use hub_app::auth::acting_in;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::demo::{DemoLanguage, DemoText};
 use hub_core::schedule::{ScheduledTask, TaskField, TaskFieldType, TaskKind, TaskOption, TaskSlot, TaskStarted};
@@ -291,14 +291,14 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
     let found: Option<(String, Id, Id)> = app.read(|connection| {
         query_one(
             connection,
-            "SELECT p.key, u.id, p.org_id FROM project p, user u WHERE p.key = 'WEB' AND p.org_id = ?1 AND u.role = 'admin' AND u.active = 1 ORDER BY u.id LIMIT 1",
+            "SELECT p.key, u.id, p.org_id FROM project p JOIN org_member m ON m.org_id = p.org_id AND m.role = 'owner' AND m.active = 1 JOIN user u ON u.id = m.user_id
+             WHERE p.key = 'WEB' AND p.org_id = ?1 AND u.active = 1 ORDER BY u.id LIMIT 1",
             [hub_app::services::orgs::FIRST_ORG],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
     })?;
     let Some((key, admin_id, org)) = found else { return Ok(()) };
-    let person = app.read(|connection| get_user(connection, admin_id))?;
-    let admin = AuthUser { id: person.id, name: person.name, email: person.email, role: person.role, org, via_token: false, through: Vec::new() };
+    let Some(admin) = app.read(|connection| acting_in(connection, admin_id, org))? else { return Ok(()) };
 
     for demo in DEMO {
         let config = json!({ "query": demo.query, "kind": demo.kind.as_str(), "instructions": demo.instructions.pick(language), "limit": 3 });

@@ -121,5 +121,5 @@ is from and why the newer attempt failed.
 time, after work with its time, on demand), each task a card with its kind, what it does,
 its last result with a link, how long ago, the stale note when the last attempt failed, a
 switch, **Run now**, and edit / delete for administrators; a **Run this group now** button
-per group; "New task" opens the kind's form. Administrators of the instance set the two
+per group; "New task" opens the kind's form. Owners of the organization set the two
 times, the time zone and weekdays-only from the same page.

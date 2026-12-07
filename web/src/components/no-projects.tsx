@@ -12,7 +12,7 @@ export function useCurrentProjects() {
 /** Stands in for what needs a project while there is none, with the ways to get one. */
 export function NoProjects({ onLeave }: { onLeave?: () => void }) {
   const { boot, user } = useSession();
-  const sources = useModules().flatMap((module) => (module.projectSource && (!module.projectSource.adminOnly || user.role === 'admin') ? [module.projectSource] : []));
+  const sources = useModules().flatMap((module) => (module.projectSource && (!module.projectSource.adminOnly || user.orgRole === 'owner') ? [module.projectSource] : []));
   const archived = boot.projects.filter((project) => project.archived).length;
 
   function go(path: string): void {

@@ -178,9 +178,9 @@ pub fn keys(value: &Value) -> Vec<String> {
     value.as_array().expect("an array").iter().map(|item| item["key"].as_str().unwrap_or("").to_string()).collect()
 }
 
-/// Organization 2, another company, with `name` as an administrator who belongs to it alone.
-/// `admin` is organization 1's administrator, signed in. Answers a client signed in to
-/// organization 2 and the new person's id.
+/// Organization 2, another company, with `name` as its owner, who belongs to it alone and is not
+/// the instance's administrator. `admin` is organization 1's owner and the instance's
+/// administrator, signed in. Answers a client signed in to organization 2 and the new person's id.
 pub async fn other_org(app: &App, admin: &mut Client, name: &str, email: &str) -> (Client, i64) {
     let user = admin.post("/api/users", json!({ "name": name, "email": email, "password": "long enough" })).await;
     let user_id = user["id"].as_i64().expect("a user id");
@@ -191,7 +191,6 @@ pub async fn other_org(app: &App, admin: &mut Client, name: &str, email: &str) -
                 [],
             )?;
             tx.execute("UPDATE org_member SET org_id = 2, role = 'owner' WHERE user_id = ?1", [user_id])?;
-            tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [user_id])?;
             Ok(())
         })
         .expect("organization 2");

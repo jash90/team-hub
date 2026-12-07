@@ -528,6 +528,20 @@ async fn a_job_can_be_sent_to_one_runner_and_is_offered_to_no_other() {
     assert_eq!((by_task.on_runner.as_deref(), by_task.on_runner_name.as_deref()), (Some("cloud-1"), Some("Cloud runner")));
 }
 
+/// Owning the organization does not make a runner the team's: a shared one is handed other
+/// people's keys, so only the instance's administrator runs it (TEAM-62).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_who_does_not_run_the_instance_runs_no_shared_runner() {
+    let Hub { app, runner, .. } = hub().await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'owner' WHERE user_id = ?1", [runner.user.id])?)).unwrap();
+
+    let shared = json!({ "runnerId": "cloud-shared", "runnerName": "Team runner", "interactive": false, "shared": true });
+    assert_eq!(
+        runner.refused(Method::POST, "/jobs/claim", Some(shared)).await,
+        (StatusCode::FORBIDDEN, "Only an administrator's runner can be shared".to_string())
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_runner_clones_anyones_job_with_a_token_for_its_repository_alone() {
     let Hub { app, admin, dev, runner, .. } = hub().await;

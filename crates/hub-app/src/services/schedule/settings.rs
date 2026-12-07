@@ -22,9 +22,9 @@ fn time(text: &str, which: &str) -> ApiResult<String> {
         .ok_or_else(|| ApiError::bad_request(format!("The {which} time has to be written as hours and minutes, like 10:00")))
 }
 
-/// Saves the settings of the administrator's organization, and tells open pages. Times come back as "HH:MM".
+/// Saves the settings of the owner's organization, and tells open pages. Times come back as "HH:MM".
 pub fn save_settings(tx: &Tx, user: &AuthUser, wanted: &ScheduleSettings) -> ApiResult<ScheduleSettings> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let timezone = wanted.timezone.trim();
 

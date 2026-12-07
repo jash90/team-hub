@@ -3,7 +3,7 @@
 //! stays the one it was, so what it wrote and did stays theirs.
 
 use chrono::{Duration, SecondsFormat, Utc};
-use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, PersonAccess};
+use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, PersonAccess, Role};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -45,7 +45,7 @@ fn may_be_invited(connection: &Connection, user_id: Id) -> ApiResult<()> {
     }
 }
 
-/// Who of the people of `org_id` can sign in and who has an invitation, for its administrators.
+/// Who of the people of `org_id` can sign in and who has an invitation, for its owners.
 pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonAccess>> {
     query_all(
         connection,
@@ -200,6 +200,7 @@ fn letter(email: &str, subject: String, hello: String, lines: Vec<String>, butto
 /// Sends somebody an invitation. One sent before stops working once this one has gone out.
 pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput) -> ApiResult<Invitation> {
     app.read(|connection| {
+        // A deactivated person is invited too, to come back.
         orgs::require_member(connection, caller.org, user_id)?;
 
         // Accepting sets the account's address, password and activity, which are every
@@ -207,6 +208,12 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
         // the person to itself invites them.
         if orgs::belongs_elsewhere(connection, caller.org, user_id)? {
             return Err(ApiError::conflict("This person belongs to another organization too, so they cannot be invited from here"));
+        }
+
+        // Whoever reads the mailbox the link goes to signs in as the account: one that
+        // administers the instance is the instance administrator's to hand out.
+        if get_user(connection, user_id)?.role == Role::Admin && !caller.is_operator() {
+            return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
         }
 
         Ok(())
@@ -349,7 +356,15 @@ pub fn accept(tx: &Connection, token: &str, password: &str) -> ApiResult<(Id, Se
     // was on its way, and a link made before the rule existed must not get round it.
     keeps_address(tx, user_id, &email).map_err(|_| no_invitation())?;
 
+    let was_active: bool = tx.query_row("SELECT active = 1 FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
     tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1 WHERE id = ?3", (&email, auth::hash_password(password)?, user_id))?;
+
+    // A deactivated account comes back as an active member: the account and the membership stay
+    // in step. Only an organization that has the person to itself invites them (`invite`), so
+    // that is every membership they have.
+    if !was_active {
+        tx.execute("UPDATE org_member SET active = 1 WHERE user_id = ?1", [user_id])?;
+    }
     // What an account had before it was switched off does not come back with it, nor does what
     // a session somebody else held could still collect: an app it said yes to.
     tx.execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;

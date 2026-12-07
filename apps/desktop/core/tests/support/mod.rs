@@ -198,6 +198,7 @@ fn user() -> User {
         active: true,
         color: "#4f46e5".into(),
         github_login: None,
+        org_role: None,
     }
 }
 

@@ -516,7 +516,9 @@ function ProjectSettings({ project }: { project: Project }) {
 
 function AdminSettings() {
   const settings = useRemote(() => api.get<GithubSettings>('/api/m/github/settings'), []);
-  const deliveries = useRemote(() => api.get<GithubDelivery[]>('/api/m/github/deliveries'), []);
+  // What GitHub sent is the organization's, for its owners; the instance's administrator who is
+  // not one sees the app alone (TEAM-62).
+  const owner = useSession().user.orgRole === 'owner';
 
   if (!settings.data) {
     return settings.error ? <ErrorNote message={settings.error} /> : <Spinner />;
@@ -525,35 +527,42 @@ function AdminSettings() {
   return (
     <>
       <AppCard />
-
-      <SettingsCard
-        title={t('Recent deliveries')}
-        action={
-          <Button size="sm" icon="refresh" onClick={() => void deliveries.reload()}>
-            {t('Refresh')}
-          </Button>
-        }
-      >
-        {deliveries.data?.length === 0 && <p className="muted">{t('Nothing has arrived yet.')}</p>}
-        <table className="table table-plain">
-          <tbody>
-            {deliveries.data?.map((delivery) => (
-              <tr key={delivery.id}>
-                <td className="muted cell-date">{formatDateTime(delivery.receivedAt)}</td>
-                <td>
-                  <code>{delivery.event}</code>
-                </td>
-                <td className="muted">{delivery.repo}</td>
-                <td>
-                  {translateServer(delivery.outcome)}
-                  {delivery.detail && <span className="muted"> · {delivery.detail.split('; ').map(translateServer).join('; ')}</span>}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </SettingsCard>
+      {owner && <Deliveries />}
     </>
+  );
+}
+
+function Deliveries() {
+  const deliveries = useRemote(() => api.get<GithubDelivery[]>('/api/m/github/deliveries'), []);
+
+  return (
+    <SettingsCard
+      title={t('Recent deliveries')}
+      action={
+        <Button size="sm" icon="refresh" onClick={() => void deliveries.reload()}>
+          {t('Refresh')}
+        </Button>
+      }
+    >
+      {deliveries.data?.length === 0 && <p className="muted">{t('Nothing has arrived yet.')}</p>}
+      <table className="table table-plain">
+        <tbody>
+          {deliveries.data?.map((delivery) => (
+            <tr key={delivery.id}>
+              <td className="muted cell-date">{formatDateTime(delivery.receivedAt)}</td>
+              <td>
+                <code>{delivery.event}</code>
+              </td>
+              <td className="muted">{delivery.repo}</td>
+              <td>
+                {translateServer(delivery.outcome)}
+                {delivery.detail && <span className="muted"> · {delivery.detail.split('; ').map(translateServer).join('; ')}</span>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </SettingsCard>
   );
 }
 
@@ -706,6 +715,11 @@ function GithubAccountCard() {
 /** The instance's GitHub App: registered once by the operator, installed by each company. */
 function AppCard() {
   const app = useRemote(() => api.get<GithubAppState>('/api/m/github/app'), []);
+  // The app is the instance's: its administrator registers and removes it; owners connect
+  // their organization's installations (TEAM-62).
+  const { user } = useSession();
+  const operator = user.role === 'admin';
+  const owner = user.orgRole === 'owner';
   const [organization, setOrganization] = useState('');
   const [webUrl, setWebUrl] = useState('');
   const [removing, setRemoving] = useState(false);
@@ -738,10 +752,12 @@ function AppCard() {
     >
       <div className="form">
         <ReturnNote returned={returned} />
-        {!data.registered && !data.baseUrlUsable && (
+        {!data.registered && !operator && <p className="muted">{t('The administrator of this instance registers the GitHub App; then you can connect your organization’s installations here.')}</p>}
+        {!data.registered && operator && !data.baseUrlUsable && (
           <ErrorNote message={t('GitHub can reach this instance only at a public https address. Set TEAM_HUB_BASE_URL (now {url}).', { url: data.baseUrl })} />
         )}
         {!data.registered ? (
+          operator && (
           <form
             className="form"
             onSubmit={(event: FormEvent) => {
@@ -765,6 +781,7 @@ function AppCard() {
               </Button>
             </div>
           </form>
+          )
         ) : (
           <>
             <p>
@@ -801,14 +818,16 @@ function AppCard() {
               </div>
             ))}
             <div className="inline-form">
-              {data.installUrl && (
+              {owner && data.installUrl && (
                 <a className="button button-primary button-md" href={data.installUrl}>
                   {t('Connect with GitHub')}
                 </a>
               )}
-              <Button variant="danger" disabled={busy} onClick={() => setRemoving(true)}>
-                {t('Remove the app')}
-              </Button>
+              {operator && (
+                <Button variant="danger" disabled={busy} onClick={() => setRemoving(true)}>
+                  {t('Remove the app')}
+                </Button>
+              )}
             </div>
           </>
         )}
@@ -897,7 +916,7 @@ const githubModule: WebModule = {
   dashboard: DashboardPart,
   projectSettings: [{ id: 'github', label: () => 'GitHub', render: (project) => <ProjectSettings project={project} /> }],
   profile: () => <GithubAccountCard />,
-  settings: [{ id: 'github', label: () => 'GitHub', adminOnly: true, render: () => <AdminSettings /> }],
+  settings: [{ id: 'github', label: () => 'GitHub', adminOnly: true, operator: true, render: () => <AdminSettings /> }],
   polish,
 };
 

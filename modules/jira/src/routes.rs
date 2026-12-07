@@ -79,13 +79,13 @@ fn read_settings(app: &App, org_id: Id) -> ApiResult<JiraSettings> {
 }
 
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<JiraSettings> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| read_settings(app, user.org)).await.map(Json)
 }
 
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json<JiraSettingsUpdate>) -> Reply<JiraSettings> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         let base_url = if update.base_url.trim().is_empty() { String::new() } else { clean_base_url(&update.base_url)? };
@@ -144,7 +144,7 @@ fn remote_key(key: &str) -> ApiResult<String> {
 
 /// Tries the stored address and token. A refusal by Jira is an answer, not an error.
 async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<JiraTestResult> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let mut client = client(&app, user.org).await?;
     let base = client.base().to_string();
@@ -173,7 +173,7 @@ fn local_project(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Op
 }
 
 async fn remote_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraRemoteProject>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let mut client = client(&app, user.org).await?;
     let remote = blocking(move || {
@@ -237,7 +237,7 @@ fn describe(
 }
 
 async fn preview(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<JiraPreview> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let key = remote_key(&key)?;
     let mut client = client(&app, user.org).await?;
@@ -275,7 +275,7 @@ async fn preview(State(app): State<App>, user: AuthUser, Path(key): Path<String>
 }
 
 async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Json<JiraImportRequest>) -> Reply<JiraJob> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let key = remote_key(&request.project_key)?;
     let project_key = key.clone();
@@ -299,19 +299,19 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
 }
 
 async fn list_jobs(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraJob>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| app.read(|connection| jobs::list(connection, user.org, KEPT_JOBS))).await.map(Json)
 }
 
 async fn get_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<JiraJob> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| app.read(|connection| jobs::get_in(connection, user.org, id))).await.map(Json)
 }
 
 async fn cancel_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<JiraJob> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         app.db.write(|tx| {
@@ -395,7 +395,7 @@ fn read_upload(app: &App, uploader: &AuthUser, upload_id: Id, request: &JiraCsvR
 
 /// The file is the request body; its name travels percent-encoded in `x-filename`.
 async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, body: Bytes) -> Reply<JiraCsvPreview> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let filename = headers.get("x-filename").and_then(|value| value.to_str().ok()).map(percent_decode).unwrap_or_default();
 
@@ -436,13 +436,13 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
 }
 
 async fn preview_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<JiraCsvRequest>) -> Reply<JiraCsvPreview> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| read_upload(app, &user, id, &request).map(|(preview, _)| preview)).await.map(Json)
 }
 
 async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<JiraCsvRequest>) -> Reply<JiraJob> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let admin = user.clone();
     let options =
@@ -564,7 +564,7 @@ fn describe_write_back(connection: &Connection, org_id: Id) -> ApiResult<Vec<Jir
 }
 
 async fn list_write_back(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraWriteBack>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| app.read(|connection| describe_write_back(connection, user.org))).await.map(Json)
 }
@@ -577,7 +577,7 @@ async fn switch_write_back(
     Path(key): Path<String>,
     Json(update): Json<JiraWriteBackUpdate>,
 ) -> Reply<Vec<JiraWriteBack>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run_blocking(move |app| {
         let (project_id, remote_key): (Id, String) = app
@@ -626,7 +626,7 @@ async fn switch_write_back(
 
 /// Does not wait for the worker to get there by itself.
 async fn sync_now(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<JiraWriteBack>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run_blocking(move |app| {
         let mut sessions = std::collections::HashMap::new();
@@ -654,7 +654,7 @@ async fn sync_now(State(app): State<App>, user: AuthUser, Path(key): Path<String
 }
 
 async fn decide_conflict(State(app): State<App>, user: AuthUser, Json(decision): Json<JiraDecision>) -> Reply<Vec<JiraWriteBack>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         app.write(user.actor(), |tx| {
@@ -676,7 +676,7 @@ async fn decide_conflict(State(app): State<App>, user: AuthUser, Json(decision):
 }
 
 async fn retry_problem(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Vec<JiraWriteBack>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         app.write(user.actor(), |tx| write_back::try_again(tx, user.org, id))?;

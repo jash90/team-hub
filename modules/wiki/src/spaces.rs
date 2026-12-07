@@ -72,7 +72,8 @@ pub fn spaces_by_source(connection: &Connection, source: &str) -> ApiResult<Vec<
 pub struct SpaceAccess {
     pub space: SpaceRecord,
     pub project: Option<ProjectAccess>,
-    instance_admin: bool,
+    /// The caller owns the organization: a space of no project is theirs to change.
+    org_owner: bool,
 }
 
 impl SpaceAccess {
@@ -83,7 +84,7 @@ impl SpaceAccess {
     pub fn can_admin(&self) -> bool {
         match &self.project {
             Some(project) => project.role == ProjectRole::Admin,
-            None => self.instance_admin,
+            None => self.org_owner,
         }
     }
 
@@ -97,8 +98,8 @@ impl SpaceAccess {
     pub fn require_admin(&self) -> ApiResult<()> {
         match &self.project {
             Some(project) => project.require_admin(),
-            None if self.instance_admin => Ok(()),
-            None => Err(ApiError::forbidden("Only an administrator can do that")),
+            None if self.org_owner => Ok(()),
+            None => Err(ApiError::forbidden("Only an owner of the organization can do that")),
         }
     }
 }
@@ -121,7 +122,7 @@ pub fn access_to(connection: &Connection, user: &AuthUser, space: SpaceRecord) -
         None => None,
     };
 
-    Ok(SpaceAccess { space, project, instance_admin: user.is_admin() })
+    Ok(SpaceAccess { space, project, org_owner: user.is_owner() })
 }
 
 pub fn space_access(connection: &Connection, user: &AuthUser, key: &str) -> ApiResult<SpaceAccess> {
@@ -264,7 +265,7 @@ pub fn update_space(tx: &Tx, user: &AuthUser, access: &SpaceAccess, patch: &Wiki
 
             match &project_id {
                 Some(project) => project.require_admin()?,
-                None => user.require_admin()?,
+                None => user.require_owner()?,
             }
 
             tx.execute("UPDATE wiki_space SET project_id = ?1 WHERE id = ?2", (project_id.map(|project| project.id), space.id))?;

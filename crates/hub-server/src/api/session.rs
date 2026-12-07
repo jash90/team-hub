@@ -8,7 +8,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hub_app::auth::{self, MaybeUser};
 use hub_app::client::ClientIp;
-use hub_app::services::orgs::FIRST_ORG;
+use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::users::NewUser;
 use hub_app::services::{notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
@@ -32,7 +32,8 @@ pub fn routes() -> Router<App> {
 async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap> {
     app.run(move |app| {
         app.read(|connection| {
-            let user = caller.user.as_ref().map(|user| users::get_user(connection, user.id)).transpose()?;
+            // With their role in the organization the session acts in.
+            let user = caller.user.as_ref().map(|user| users::get_member(connection, user.org, user.id)).transpose()?;
             let signed_in = caller.user.as_ref();
 
             let setup_required = users::setup_required(connection)?;
@@ -84,7 +85,8 @@ fn demo_language(code: Option<&str>) -> ApiResult<DemoLanguage> {
     }
 }
 
-/// Creates the first account, an administrator. Works exactly once.
+/// Creates the first account: the administrator of the instance, and the owner of its first
+/// organization. Works exactly once.
 async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> ApiResult<Response> {
     let language = demo_language(request.demo_language.as_deref())?;
     let (user, session) = app
@@ -106,7 +108,7 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
                     role: Some(Role::Admin),
                 };
 
-                users::create_user(tx, FIRST_ORG, &new)
+                users::create_user(tx, FIRST_ORG, OrgRole::Owner, &new)
             })?;
 
             if request.demo {
@@ -159,7 +161,7 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
                     role: Some(Role::Member),
                 };
                 // Into the first organization until registration founds or joins one (TEAM-64).
-                let user = users::create_user(tx, FIRST_ORG, &new)?;
+                let user = users::create_user(tx, FIRST_ORG, OrgRole::Member, &new)?;
                 let session = auth::create_session(tx, user.id)?;
 
                 Ok((user, session))

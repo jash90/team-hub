@@ -77,17 +77,26 @@ fn finish(outcome: ApiResult<Response>) -> Response {
     outcome.unwrap_or_else(|error| back("error", &error.message))
 }
 
-fn admin(user: MaybeUser) -> ApiResult<AuthUser> {
-    let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub as an administrator, then try again"))?;
-    user.require_admin()?;
+fn signed_in(user: MaybeUser) -> ApiResult<AuthUser> {
+    user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub as an administrator, then try again"))
+}
+
+/// An owner of the organization the browser acts in: who connects its installations.
+fn owner(user: MaybeUser) -> ApiResult<AuthUser> {
+    let user = signed_in(user)?;
+    user.require_owner()?;
 
     Ok(user)
 }
 
-pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<GithubAppState> {
+/// The app and, for an owner, the installations of the organization they act in. The instance's
+/// administrator who owns no organization there sees the app alone.
+pub fn state(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<GithubAppState> {
+    let org_id = user.is_owner().then_some(user.org);
     let registration = registration(connection)?;
     let web =
         hub_app::app::get_setting::<String>(connection, crate::app::WEB_URL_SETTING)?.unwrap_or_else(|| crate::app::DEFAULT_WEB_URL.to_string());
+    // `org_id` is NULL for whoever owns no organization here, and matches no row.
     let unfinished = query_all(
         connection,
         "SELECT u.installation_id, p.name, u.started_at FROM gh_unfinished_installation u
@@ -120,14 +129,22 @@ pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Github
         web_url: web,
         base_url_usable: base_url_usable(app),
         base_url: base(app),
-        installations: installations(connection, org_id)?,
+        installations: match org_id {
+            Some(org_id) => installations(connection, org_id)?,
+            None => Vec::new(),
+        },
         unfinished,
     })
 }
 
+/// For the organization's owners, who connect its installations, and for the instance's
+/// administrator, who registers and removes the app whichever organization they act in.
 pub async fn get_app(State(app): State<App>, user: AuthUser) -> Reply<GithubAppState> {
-    user.require_admin()?;
-    app.run(move |app| app.read(|connection| state(app, connection, user.org))).await.map(Json)
+    if !user.is_owner() {
+        require_operator(&user)?;
+    }
+
+    app.run(move |app| app.read(|connection| state(app, connection, &user))).await.map(Json)
 }
 
 #[derive(Deserialize, Default)]
@@ -217,7 +234,7 @@ pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubA
             tx.execute("DELETE FROM gh_unfinished_installation", [])?;
             crate::link::unlink_everyone(tx)?;
 
-            state(app, tx, user.org)
+            state(app, tx, &user)
         })
     })
     .await
@@ -225,7 +242,7 @@ pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubA
 }
 
 pub async fn refresh_installation(State(app): State<App>, user: AuthUser, Path(id): Path<i64>) -> Reply<GithubAppState> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         // Another organization's installation is as missing as one that does not exist.
@@ -240,7 +257,7 @@ pub async fn refresh_installation(State(app): State<App>, user: AuthUser, Path(i
             upsert_installation(tx, &info, None, &now_iso())?;
             store_installation_repos(tx, id, &repos)?;
 
-            state(app, tx, user.org)
+            state(app, tx, &user)
         })
     })
     .await
@@ -250,7 +267,7 @@ pub async fn refresh_installation(State(app): State<App>, user: AuthUser, Path(i
 /// Stops using an installation in team-hub. It stays installed on GitHub until someone removes
 /// it there; connecting it again needs a new check of who owns it.
 pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Path(id): Path<i64>) -> Reply<GithubAppState> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         let state = app.db.write(|tx| {
@@ -265,7 +282,7 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
                 return Err(ApiError::not_found("Installation"));
             }
 
-            state(app, tx, user.org)
+            state(app, tx, &user)
         })?;
         forget_installation_token(app, id);
 
@@ -279,7 +296,7 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
 pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
     finish(
         app.run(move |app| {
-            let user = admin(user)?;
+            let user = signed_in(user)?;
             require_operator(&user)?;
             let (Some(code), Some(given)) = (query.get("code"), query.get("state")) else {
                 return Err(ApiError::bad_request("GitHub did not send the app back"));
@@ -331,7 +348,7 @@ pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): 
 pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
     finish(
         app.run(move |app| {
-            let user = admin(user)?;
+            let user = owner(user)?;
 
             if query.get("setup_action").map(String::as_str) == Some("request") {
                 return Ok(back("installed", "requested"));
@@ -370,7 +387,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
 
     finish(
         app.run(move |app| {
-            let user = admin(user)?;
+            let user = owner(user)?;
             let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
             let installation = app
                 .db

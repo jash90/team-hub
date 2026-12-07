@@ -1,5 +1,7 @@
 /** Polish for the GitHub module's phrases. */
 export const polish: Record<string, string> = {
+  'The administrator of this instance registers the GitHub App; then you can connect your organization’s installations here.':
+    'Aplikację GitHub rejestruje administrator tej instancji; potem tutaj podłączysz instalacje swojej organizacji.',
   'checks pass': 'testy przechodzą',
   'checks fail': 'testy nie przechodzą',
   'checks running': 'testy trwają',

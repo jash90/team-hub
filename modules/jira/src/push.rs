@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use hub_app::db::{query_all, query_one};
 use hub_app::services::orgs::project_org;
+use hub_app::auth::acting_in;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::mentioned_handles;
-use hub_core::{Id, LinkType, Role};
+use hub_core::{Id, LinkType};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
@@ -36,28 +37,21 @@ pub struct Session {
     link_types: Option<Vec<String>>,
 }
 
-/// The administrator who switched a project's sending on: what it brings here is brought in
-/// their name.
+/// The owner who switched a project's sending on: what it brings here is brought in their name.
 fn admin(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
-    query_one(
+    let found: Option<(Id, Id)> = query_one(
         connection,
-        "SELECT u.id, u.name, u.email, p.org_id FROM jira_project j JOIN user u ON u.id = j.write_back_by JOIN project p ON p.id = j.project_id
-         WHERE j.project_id = ?1 AND u.active = 1 AND u.role = 'admin'",
+        "SELECT j.write_back_by, p.org_id FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.project_id = ?1 AND j.write_back_by IS NOT NULL",
         [project_id],
-        |row| {
-            // In the project's organization, as all work in the background is.
-            Ok(AuthUser {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                email: row.get(2)?,
-                role: Role::Admin,
-                org: row.get(3)?,
-                via_token: false,
-                through: Vec::new(),
-            })
-        },
-    )?
-    .ok_or_else(|| ApiError::conflict("Whoever switched on sending changes to Jira is no longer an administrator; switch it on again"))
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // In the project's organization, as all work in the background is, and only while they own it.
+    let owner = match found {
+        Some((user_id, org_id)) => acting_in(connection, user_id, org_id)?.filter(AuthUser::is_owner),
+        None => None,
+    };
+
+    owner.ok_or_else(|| ApiError::conflict("Whoever switched on sending changes to Jira no longer owns the organization; switch it on again"))
 }
 
 pub fn request(app: &App, project_id: Id, remote_key: &str) -> ApiResult<Request> {

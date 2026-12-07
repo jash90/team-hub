@@ -892,6 +892,28 @@ async fn a_task_never_runs_as_somebody_who_is_gone() {
     assert_eq!(task(&mut scene.admin, "SEC", id).await["result"]["summary"], "mine now");
 }
 
+/// A task acts with the role its person has in the project's organization (TEAM-62): an owner
+/// administers every project of it, private ones too, and somebody who stops being one does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_runs_with_the_role_its_person_has_in_the_organization() {
+    let mut scene = scene().await;
+    utc_schedule(&mut scene.admin).await;
+    scene.admin.post("/api/projects", json!({ "key": "SEC", "name": "Secret", "isPrivate": true })).await;
+    let (mut ola, ola_id) = scene.admin.member("Ola Lis", "ola@example.com").await;
+    scene.admin.patch(&format!("/api/users/{ola_id}"), json!({ "orgRole": "owner" })).await;
+
+    let id = make(&mut ola, "SEC", now_task("Ola's", "morning")).await;
+    assert_eq!(run(&mut scene, id).await, "ok", "an owner who is not in the private project runs a task there");
+    assert_eq!(scene.probe.started.lock().unwrap()[0].actor, ola_id);
+
+    scene.admin.patch(&format!("/api/users/{ola_id}"), json!({ "orgRole": "member" })).await;
+    assert_eq!(run(&mut scene, id).await, "failed");
+    assert_eq!(
+        task(&mut scene.admin, "SEC", id).await["lastError"],
+        "Ola Lis can no longer see this project, and the task runs with their permissions; save the task again to run it as yourself"
+    );
+}
+
 // ---------- settings, and who hears what ----------
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,7 +2,6 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { Invitation } from '../bindings/Invitation.ts';
-import type { MailSettings } from '../bindings/MailSettings.ts';
 import type { PersonAccess } from '../bindings/PersonAccess.ts';
 import type { User } from '../bindings/User.ts';
 import { Avatar, Button, Dialog, Field, Picker, SettingsCard, Tag, attempt, useBusy } from '../components/ui.tsx';
@@ -19,8 +18,10 @@ export function People() {
   const [inviting, setInviting] = useState<User | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
   const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), []);
-  const mail = useRemote(() => api.get<MailSettings>('/api/admin/mail'), []);
+  // Whether invitations can go out; the mail settings themselves are the instance's administrator's.
+  const mail = useRemote(() => api.get<{ ready: boolean }>('/api/invitations/ready'), []);
   const ready = mail.data?.ready ?? false;
+  const operator = me.role === 'admin';
 
   async function change(user: User, patch: Record<string, unknown>): Promise<void> {
     await attempt(() => api.patch(`/api/users/${user.id}`, patch));
@@ -36,7 +37,7 @@ export function People() {
   return (
     <SettingsCard
       title={t('People')}
-      lead={t('Everyone with an account on this instance. Somebody an import brought gets in through an invitation: they set a password and find their issues and comments on the account.')}
+      lead={t('Everyone in this organization. Owners run it: its people, settings and every project. Somebody an import brought gets in through an invitation: they set a password and find their issues and comments on the account.')}
       action={
         <Button icon="plus" onClick={() => setAdding(true)}>
           {t('Add person')}
@@ -45,8 +46,8 @@ export function People() {
     >
       {mail.data && !ready && (
         <div className="note people-note" role="status">
-          <span>{t('To invite people, first set up sending e-mail.')}</span>
-          <Link href="/settings/mail">{t('Set up e-mail')}</Link>
+          <span>{operator ? t('To invite people, first set up sending e-mail.') : t('To invite people, the administrator of this instance first sets up sending e-mail.')}</span>
+          {operator && <Link href="/settings/mail">{t('Set up e-mail')}</Link>}
         </div>
       )}
       <table className="table table-plain people-table">
@@ -54,7 +55,10 @@ export function People() {
           {boot.users.map((user) => {
             const own = access.data?.find((one) => one.userId === user.id);
             const invitation = own?.invitation ?? null;
-            const invitable = own !== undefined && user.id !== me.id && !(user.active && own.hasPassword);
+            // An account that administers the instance is invited, switched off and on by its
+            // administrator alone.
+            const instances = user.role === 'admin' && !operator;
+            const invitable = own !== undefined && user.id !== me.id && !instances && !(user.active && own.hasPassword);
             // Somebody who signs in now gets a link to set a new password, in their own mailbox.
             const resettable = own !== undefined && user.id !== me.id && user.active && own.hasPassword;
             const pending = invitation?.kind === 'password' ? null : invitation;
@@ -73,14 +77,20 @@ export function People() {
                 </td>
                 <td>
                   <Picker
-                    value={user.role}
+                    value={user.orgRole ?? 'member'}
                     disabled={user.id === me.id}
                     options={[
-                      { value: 'admin', label: t('Administrator') },
+                      { value: 'owner', label: t('Owner') },
                       { value: 'member', label: t('Member') },
                     ]}
-                    onChange={(role) => void change(user, { role })}
+                    onChange={(orgRole) => void change(user, { orgRole })}
                   />
+                  {user.role === 'admin' && (
+                    <>
+                      {' '}
+                      <Tag>{t('instance administrator')}</Tag>
+                    </>
+                  )}
                 </td>
                 <td>
                   {user.active ? <Tag tone="green">{t('active')}</Tag> : !invitation && <Tag>{t('deactivated')}</Tag>}
@@ -102,9 +112,14 @@ export function People() {
                       {t('Withdraw')}
                     </Button>
                   )}
-                  {user.id !== me.id && !pending && (
+                  {user.id !== me.id && !pending && !instances && (
                     <Button size="sm" onClick={() => void change(user, { active: !user.active })}>
                       {user.active ? t('Deactivate') : t('Reactivate')}
+                    </Button>
+                  )}
+                  {operator && user.id !== me.id && (
+                    <Button size="sm" onClick={() => void change(user, { role: user.role === 'admin' ? 'member' : 'admin' })}>
+                      {user.role === 'admin' ? t('Remove instance administrator') : t('Make instance administrator')}
                     </Button>
                   )}
                 </td>
@@ -234,7 +249,7 @@ function PasswordLinkDialog({ user, onClose, onSent }: { user: User; onClose: ()
 
 function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; onClose: () => void; onAdded: () => void }) {
   const { refresh } = useSession();
-  const [form, setForm] = useState({ name: '', email: '', password: '', role: 'member' });
+  const [form, setForm] = useState({ name: '', email: '', password: '', orgRole: 'member' });
   const [busy, run] = useBusy();
   const invites = mailReady && form.password === '';
 
@@ -284,12 +299,12 @@ function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; 
         </Field>
         <Field label={t('Role')}>
           <Picker
-            value={form.role}
+            value={form.orgRole}
             options={[
               { value: 'member', label: t('Member') },
-              { value: 'admin', label: t('Administrator') },
+              { value: 'owner', label: t('Owner') },
             ]}
-            onChange={(role) => setForm({ ...form, role })}
+            onChange={(orgRole) => setForm({ ...form, orgRole })}
           />
         </Field>
       </form>

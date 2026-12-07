@@ -197,7 +197,13 @@ interface then asks for the list of projects again.
   them with `tokio::task::spawn_blocking` or on a thread.
 - **Access**: `hub_app::access::project_access(connection, &user, key)` returns the caller's
   role or "not found"; call `.require_edit()` / `.require_admin()` before changing things.
-  Instance-wide settings need `user.require_admin()`.
+  An organization's settings and connections need `user.require_owner()`: its owners
+  (`org_member.role`) run it, and own every project in it. What is every organization's at
+  once (switching modules, sending mail, the GitHub App's registration) needs
+  `user.require_operator()`: the instance's administrator (`user.role`), who owns nothing in an
+  organization for being it (TEAM-62). Work in the background acts as a person through
+  `hub_app::auth::acting_in(connection, user_id, org_id)`, with their role in the project's
+  organization.
 - **Secrets** go through `hub_app::secrets` (encrypted at rest) and are never returned by a
   route; show `secret_hint` instead. A blank field in a settings form means "keep what is stored".
 - **Changing issues** goes through `hub_app::services::issues` (`create_issue`, `update_issue`,

@@ -174,14 +174,14 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
     let (user, token) = app
         .db
         .write(|tx| {
-            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
+            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)?;
             let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "agent")?;
 
             Ok((user, token))
         })
         .expect("a user with a token");
 
-    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() }, token)
+    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, through: Vec::new() }, token)
 }
 
 fn project(world: &World, key: &str, is_private: bool) {
@@ -581,7 +581,7 @@ async fn an_agent_knows_only_the_people_of_its_own_organization() {
         .write(|tx| {
             tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')", [])?;
             let new = NewUser { name: "Olga Other".to_string(), email: "olga@other.example".to_string(), password: None, role: None };
-            create_user(tx, 2, &new)?;
+            create_user(tx, 2, hub_app::services::orgs::OrgRole::Member, &new)?;
 
             Ok(())
         })

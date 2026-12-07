@@ -144,7 +144,7 @@ nothing and records a `tool` event "Found existing issues" with
 | `POST /runs/{id}/answer` `{ text }` | `AgentRunDetail` (adds an `answer` event; `waiting` → `running`) |
 | `POST /proposals/{id}/decide` `{ approve, note? }` | `AgentRunDetail` (applies the proposal when approved) |
 | `GET /runners` | `AgentRunner[]` the caller may see (their own, and shared ones) |
-| `GET /settings`, `PUT /settings` (admin) | model provider key (hint only), default model, which run kinds the server carries out |
+| `GET /settings`, `PUT /settings` (owners of the organization) | model provider key (hint only), default model, which run kinds the server carries out |
 
 ## For runners
 

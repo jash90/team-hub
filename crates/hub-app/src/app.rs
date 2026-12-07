@@ -52,10 +52,10 @@ pub struct Event {
     pub project_id: Option<Id>,
     pub issue_id: Option<Id>,
     pub payload: serde_json::Value,
-    /// True for an event only administrators may hear on the live stream. An event about a
-    /// project needs no such mark: it reaches whoever can see the project.
+    /// True for an event only the organization's owners may hear on the live stream. An event
+    /// about a project needs no such mark: it reaches whoever can see the project.
     #[serde(skip)]
-    pub admins_only: bool,
+    pub owners_only: bool,
     /// The organization the event happened in; only that organization hears it.
     #[serde(skip)]
     pub org_id: Id,
@@ -144,8 +144,8 @@ impl Tx<'_> {
     }
 
     /// An event about the administration of `org_id` (an import under way, say), which is
-    /// about no project and is nobody else's business.
-    pub fn emit_to_admins(&self, org_id: Id, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
+    /// about no project and is no business of anybody but its owners.
+    pub fn emit_to_owners(&self, org_id: Id, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
         self.announce(Some(org_id), kind, None, None, payload, true)
     }
 
@@ -156,7 +156,7 @@ impl Tx<'_> {
         project_id: Option<Id>,
         issue_id: Option<Id>,
         payload: serde_json::Value,
-        admins_only: bool,
+        owners_only: bool,
     ) -> ApiResult<()> {
         let org_id: Option<Id> = match org_id {
             Some(org_id) => Some(org_id),
@@ -177,7 +177,7 @@ impl Tx<'_> {
             project_id,
             issue_id,
             payload,
-            admins_only,
+            owners_only,
             org_id,
         });
 

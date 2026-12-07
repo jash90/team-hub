@@ -18,7 +18,7 @@ use crate::app::{Actor, App};
 use crate::client::{self, ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
-use crate::services::orgs;
+use crate::services::orgs::{self, OrgRole};
 
 pub const SESSION_COOKIE: &str = "th_session";
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -30,10 +30,14 @@ pub struct AuthUser {
     pub id: Id,
     pub name: String,
     pub email: String,
+    /// The role on the instance: [`Role::Admin`] is its operator, which gives no power in any
+    /// organization.
     pub role: Role,
     /// The organization the request acts in: the session's, or the token's. The caller is an
     /// active member of it, checked on every request.
     pub org: Id,
+    /// What the caller is in `org`, read with it on every request: an owner runs it.
+    pub org_role: OrgRole,
     /// Signed in with an API token rather than a browser session.
     pub via_token: bool,
     /// The modules this request passes through. A project that has switched one of them off
@@ -59,20 +63,37 @@ impl AuthUser {
         user
     }
 
-    pub fn is_admin(&self) -> bool {
+    /// Whether the caller owns the organization the request acts in: its people, its settings and
+    /// connections, and every project in it are theirs to change. The instance's operator owns
+    /// nothing for being it.
+    pub fn is_owner(&self) -> bool {
+        self.org_role == OrgRole::Owner
+    }
+
+    pub fn require_owner(&self) -> ApiResult<()> {
+        if self.is_owner() {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden("Only an owner of the organization can do that"))
+        }
+    }
+
+    /// Whether the caller runs the instance: what is every organization's at once (the modules,
+    /// sending mail, the GitHub App). It says nothing about any organization.
+    pub fn is_operator(&self) -> bool {
         self.role == Role::Admin
+    }
+
+    pub fn require_operator(&self) -> ApiResult<()> {
+        if self.is_operator() {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden("Only the administrator of this instance can do that"))
+        }
     }
 
     pub fn actor(&self) -> Actor {
         Actor::user(self.id)
-    }
-
-    pub fn require_admin(&self) -> ApiResult<()> {
-        if self.is_admin() {
-            Ok(())
-        } else {
-            Err(ApiError::forbidden("Only an administrator can do that"))
-        }
     }
 }
 
@@ -236,10 +257,35 @@ fn bearer_token(parts: &Parts) -> Option<String> {
     value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")).map(|token| token.trim().to_string())
 }
 
+/// Id, name, e-mail, role, organization and role in it, in this order.
 fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::Result<AuthUser> {
     let role: String = row.get(3)?;
+    let org_role: String = row.get(5)?;
 
-    Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::parse(&role).unwrap_or(Role::Member), org: row.get(4)?, via_token, through: Vec::new() })
+    Ok(AuthUser {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        email: row.get(2)?,
+        role: Role::parse(&role).unwrap_or(Role::Member),
+        org: row.get(4)?,
+        org_role: OrgRole::parse(&org_role).unwrap_or(OrgRole::Member),
+        via_token,
+        through: Vec::new(),
+    })
+}
+
+/// `user_id` acting in `org_id` with nobody asking: what work in the background (a task of the
+/// schedule, a run's proposals, sending changes to Jira, the demo) acts as. It has the person's
+/// role in that organization, the project's and never the person's own; `None` when they are not
+/// an active member of it, or their account is deactivated.
+pub fn acting_in(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<Option<AuthUser>> {
+    query_one(
+        connection,
+        "SELECT u.id, u.name, u.email, u.role, m.org_id, m.role FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?2 AND m.active = 1
+         WHERE u.id = ?1 AND u.active = 1",
+        (user_id, org_id),
+        |row| user_from_row(row, false),
+    )
 }
 
 /// The user an API token belongs to. Also used by modules that accept tokens on their own routes.
@@ -248,11 +294,11 @@ pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
     let found = app.read(|connection| {
         query_one(
             connection,
-            "SELECT u.id, u.name, u.email, u.role, t.org_id, t.id, t.last_used_at FROM api_token t JOIN user u ON u.id = t.user_id
+            "SELECT u.id, u.name, u.email, u.role, t.org_id, m.role, t.id, t.last_used_at FROM api_token t JOIN user u ON u.id = t.user_id
              JOIN org_member m ON m.org_id = t.org_id AND m.user_id = u.id AND m.active = 1
              WHERE t.token_hash = ?1 AND u.active = 1",
             [&hash],
-            |row| Ok((user_from_row(row, true)?, row.get::<_, Id>(5)?, row.get::<_, Option<String>>(6)?)),
+            |row| Ok((user_from_row(row, true)?, row.get::<_, Id>(6)?, row.get::<_, Option<String>>(7)?)),
         )
     })?;
     let Some((user, token_id, last_used)) = found else { return Ok(None) };
@@ -276,11 +322,11 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
     let found = app.read(|connection| {
         query_one(
             connection,
-            "SELECT u.id, u.name, u.email, u.role, s.org_id, s.csrf FROM session s JOIN user u ON u.id = s.user_id
+            "SELECT u.id, u.name, u.email, u.role, s.org_id, m.role, s.csrf FROM session s JOIN user u ON u.id = s.user_id
              JOIN org_member m ON m.org_id = s.org_id AND m.user_id = u.id AND m.active = 1
              WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1",
             (digest(&token), now_iso()),
-            |row| Ok((user_from_row(row, false)?, row.get::<_, String>(5)?)),
+            |row| Ok((user_from_row(row, false)?, row.get::<_, String>(6)?)),
         )
     })?;
     let Some((user, csrf)) = found else { return Ok(MaybeUser { user: None, csrf: None }) };

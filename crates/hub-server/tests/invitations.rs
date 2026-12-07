@@ -355,3 +355,49 @@ async fn a_new_password_ends_what_an_old_session_left_behind_and_a_link_to_an_ol
         Client::new(router).refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": stale, "password": "taken over" }))).await;
     assert_eq!(refused, StatusCode::NOT_FOUND);
 }
+
+/// Whoever reads the mailbox an invitation goes to signs in as its account: an owner who does not
+/// administer the instance hands out no account that does (TEAM-62).
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_instances_administrator_invites_into_an_administrators_account() {
+    let (app, mut admin, resend) = start().await;
+    connect(&mut admin).await;
+    let (mut anna, anna_id) = admin.member("Anna Owner", "anna@hub.dev").await;
+    admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
+    let igor = admin.post("/api/users", json!({ "name": "Igor Operator", "email": "igor@hub.dev", "role": "admin" })).await;
+    let invite = format!("/api/users/{}/invitation", igor["id"]);
+
+    assert_eq!(anna.refused(Method::POST, &invite, Some(json!({ "email": "anna-alt@hub.dev" }))).await, StatusCode::FORBIDDEN);
+    assert_eq!(resend.count(), 0);
+    admin.post(&invite, json!({ "email": "igor@hub.dev" })).await;
+    assert_eq!(resend.last()["to"], json!(["igor@hub.dev"]));
+
+    // Nor does a link an owner sent before the person was made an administrator still work.
+    let (_, piotr_id) = admin.member("Piotr Nowak", "piotr@hub.dev").await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET password_hash = NULL WHERE id = ?1", [piotr_id])?)).unwrap();
+    anna.post(&format!("/api/users/{piotr_id}/invitation"), json!({ "email": "anna-alt@hub.dev" })).await;
+    let token = link_token(&resend);
+    admin.patch(&format!("/api/users/{piotr_id}"), json!({ "role": "admin" })).await;
+    let mut guest = Client::new(build_router(app.clone()));
+    let (status, _) = guest.send(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "a new password" }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// An owner who does not administer the instance sends their people links and withdraws them;
+/// setting up mail stays with the instance's administrator (TEAM-62).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_who_does_not_run_the_instance_sends_links_but_does_not_set_up_mail() {
+    let (_, mut admin, resend) = start().await;
+    connect(&mut admin).await;
+    let (mut anna, anna_id) = admin.member("Anna Owner", "anna@hub.dev").await;
+    admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
+    let (_, piotr_id) = admin.member("Piotr Nowak", "piotr@hub.dev").await;
+
+    let sent = anna.post(&format!("/api/users/{piotr_id}/password-link"), json!({ "language": "en" })).await;
+    assert_eq!((&sent["kind"], &resend.last()["to"]), (&json!("password"), &json!(["piotr@hub.dev"])));
+    anna.delete(&format!("/api/users/{piotr_id}/invitation")).await;
+    assert_eq!(access(&mut anna, piotr_id).await["invitation"], Value::Null);
+
+    assert_eq!(anna.refused(Method::POST, "/api/admin/mail/test", Some(json!({ "to": "anna@hub.dev" }))).await, StatusCode::FORBIDDEN);
+    assert_eq!(anna.refused(Method::DELETE, "/api/admin/mail/suppressed/piotr@hub.dev", None).await, StatusCode::FORBIDDEN);
+}

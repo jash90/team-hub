@@ -106,9 +106,9 @@ struct Tracker {
 
 fn person(app: &App, name: &str, email: &str, role: Role) -> AuthUser {
     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
-    let user = app.write(Actor::default(), |tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
+    let user = app.write(Actor::default(), |tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
 
-    AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: false, through: Vec::new() }
+    AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: false, through: Vec::new() }
 }
 
 fn new(project: &str, summary: &str, description: &str) -> NewIssue {

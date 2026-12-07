@@ -315,7 +315,10 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
 
     let connection = Connection::open(config.database_path()).unwrap();
     let run: Vec<String> = migrations(&connection).into_iter().filter(|migration| !migrations_before.contains(migration)).collect();
-    assert_eq!(run, [format!("core {}", core_rebuild() + 1), "wiki 4".to_string()], "the two rebuilds, and nothing else, ran");
+    // The core migrations after the rebuild run too; none of them touches what the filler wrote
+    // (TEAM-62's sets the memberships of organization 1, and no integer of the filler is 1).
+    let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string()]).collect();
+    assert_eq!(run, expected, "the two rebuilds, the core migrations after them, and nothing else, ran");
 
     let after = dump(&connection);
     let changed: Vec<(&String, Option<&Vec<Vec<String>>>, Option<&Vec<Vec<String>>>)> = before
