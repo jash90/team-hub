@@ -12,4 +12,10 @@ setupTokenRequired: boolean,
 /**
  * Anybody may create an account (`/register`). Absent from the answer of an older server.
  */
-registrationOpen: boolean, user: User | null, csrf: string | null, users: Array<User>, projects: Array<ProjectSummary>, modules: Array<ModuleInfo>, version: string, unreadNotifications: number, };
+registrationOpen: boolean, user: User | null, csrf: string | null, users: Array<User>, 
+/**
+ * People the organization's issues name who are no longer its members (TEAM-62), with their
+ * name and colour alone: what an issue shows of them, marked as former members. Nobody picks
+ * them for anything. Absent from the answer of an older server.
+ */
+formerUsers: Array<User>, projects: Array<ProjectSummary>, modules: Array<ModuleInfo>, version: string, unreadNotifications: number, };

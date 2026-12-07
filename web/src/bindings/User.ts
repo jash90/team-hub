@@ -6,4 +6,9 @@ export type User = { id: number, name: string, email: string, role: Role, active
 /**
  * Their role in the organization the list was read for; absent where none was.
  */
-orgRole?: OrgRole, };
+orgRole?: OrgRole, 
+/**
+ * No longer one of the organization's people, but named by its issues still (as assignee,
+ * reporter or author), and shown as a former member there; absent for everybody else.
+ */
+former?: boolean, };

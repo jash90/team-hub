@@ -103,8 +103,8 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 Every claim also says "this runner is here" (`docs/runners.md`): `interactive` (default
 true), `version` (default `""`) and `pinnedOnly` (default false) are kept with the runner's
-id, name and `projects`, and shown in `GET /api/runners`. A runner id belongs to the person
-whose token used it first: 409 for anybody else. A runner is offered the jobs sent to it by
+id, name and `projects`, and shown in `GET /api/runners`. A runner id belongs to its organization,
+and in it to the person whose token used it first: 409 for anybody else there (TEAM-62). A runner is offered the jobs sent to it by
 name before older ones from the queue, never a job sent to another runner, and with
 `pinnedOnly` nothing from the queue at all.
 

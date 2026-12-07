@@ -54,7 +54,7 @@ app need.
 - **Once.** Collecting deletes the request; two collections at the same moment get one token
   between them. Somebody else cannot approve or decline a request that has an approver.
 - **Nothing lingers.** A request nobody collects leaves no token behind; a request whose
-  approver was deactivated in the meantime is refused. Expired rows are deleted when the next
+  approver was deactivated in, or removed from, the organization in the meantime is refused. Expired rows are deleted when the next
   request is made.
 - **Bounded.** At most 3 requests wait at once from one address that is the caller's own
   (`ClientIp`: told by the proxy named in `TEAM_HUB_CLIENT_IP_HEADER`, or a public peer; IPv6
