@@ -4,8 +4,10 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use axum::http::{Method, StatusCode};
-use common::github::{branch, signature, Hub, APP_EVENTS, WEBHOOK_SECRET};
+use common::github::{branch, signature, Hub, Throttle, APP_EVENTS, WEBHOOK_SECRET};
 use common::{keys, test_app, Client};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
@@ -1029,4 +1031,117 @@ async fn a_commit_names_only_issues_and_people_of_its_own_organization() {
     let numbers: Vec<Value> =
         hub.admin.get("/api/dashboard").await["ext"]["github"]["pulls"].as_array().unwrap().iter().map(|pull| pull["number"].clone()).collect();
     assert_eq!(numbers, vec![json!(7)]);
+}
+
+/// Each call of the last sync as "METHOD path status", with "?" after the path when it was
+/// conditional.
+fn answered(hub: &Hub) -> Vec<String> {
+    hub.github
+        .calls()
+        .iter()
+        .map(|call| format!("{} {}{} {}", call.method, call.path, if call.if_none_match.is_empty() { "" } else { "?" }, call.status))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_after_the_first_asks_github_only_for_what_changed() {
+    let mut hub = Hub::new().await;
+    hub.issue("Sync me").await;
+    let repo = hub.web_repo().await;
+    let sync = format!("/api/m/github/repos/{repo}/sync");
+
+    hub.github.forget_calls();
+    let first = hub.admin.post(&sync, json!({})).await;
+    assert_eq!(
+        answered(&hub),
+        [
+            "GET /repos/acme/web 200",
+            "GET /repos/acme/web/pulls 200",
+            "GET /repos/acme/web/commits/s5/check-runs 200",
+            "GET /repos/acme/web/pulls/5/reviews 200",
+            "GET /repos/acme/web/branches 200",
+            "GET /repos/acme/web/commits 200",
+        ],
+        "nothing is held before the first sync"
+    );
+    let code = hub.admin.get("/api/issues/WEB-1").await["ext"]["github"].clone();
+
+    hub.github.forget_calls();
+    let second = hub.admin.post(&sync, json!({})).await;
+    assert_eq!(
+        answered(&hub),
+        [
+            "GET /repos/acme/web? 304",
+            "GET /repos/acme/web/pulls? 304",
+            "GET /repos/acme/web/commits/s5/check-runs? 304",
+            "GET /repos/acme/web/pulls/5/reviews? 304",
+            "GET /repos/acme/web/branches? 304",
+            "GET /repos/acme/web/commits 200",
+        ],
+        "commits are read since the last sync, an address no answer is held for"
+    );
+    assert_eq!((&second["pulls"], &second["branches"]), (&first["pulls"], &first["branches"]), "the held answers are read again");
+    assert_eq!(hub.admin.get("/api/issues/WEB-1").await["ext"]["github"], code, "and nothing changes");
+    assert_eq!(hub.admin.get("/api/m/github/projects/WEB").await["repos"][0]["defaultBranch"], "trunk");
+
+    // A new review changes that answer alone; it is read in full and taken in.
+    hub.github.state().repository.reviews = json!([{ "user": { "login": "b" }, "state": "CHANGES_REQUESTED" }]);
+    hub.github.forget_calls();
+    hub.admin.post(&sync, json!({})).await;
+    assert!(answered(&hub).contains(&"GET /repos/acme/web/pulls/5/reviews? 200".to_string()), "{:?}", answered(&hub));
+    assert_eq!(answered(&hub).iter().filter(|call| call.ends_with(" 304")).count(), 4);
+    assert_eq!(hub.admin.get("/api/issues/WEB-1").await["ext"]["github"]["prs"][0]["review"], "changes_requested");
+
+    // A pull request updated on GitHub changes the first page of the list.
+    hub.github.state().repository.pulls[0]["title"] = json!("WEB-1 Sync me again");
+    hub.github.state().repository.pulls[0]["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    hub.github.forget_calls();
+    hub.admin.post(&sync, json!({})).await;
+    assert!(answered(&hub).contains(&"GET /repos/acme/web/pulls? 200".to_string()), "{:?}", answered(&hub));
+    assert_eq!(hub.admin.get("/api/issues/WEB-1").await["ext"]["github"]["prs"][0]["title"], "WEB-1 Sync me again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_used_up_rate_limit_stops_the_sync_and_nothing_is_called_until_it_fills_up() {
+    let mut hub = Hub::new().await;
+    let repo = hub.web_repo().await;
+    let sync = format!("/api/m/github/repos/{repo}/sync");
+    hub.github.state().throttled = vec![("GET /repos/acme/web/pulls".to_string(), Throttle::Exhausted)];
+
+    hub.github.forget_calls();
+    assert_eq!(hub.admin.refused(Method::POST, &sync, Some(json!({}))).await, StatusCode::BAD_GATEWAY);
+    assert_eq!(answered(&hub), ["GET /repos/acme/web 200", "GET /repos/acme/web/pulls 403"], "nothing after the refusal");
+    let error = hub.admin.get("/api/m/github/projects/WEB").await["repos"][0]["syncError"].as_str().unwrap().to_string();
+    assert!(error.starts_with("GitHub's rate limit is used up until "), "said as a rate limit, not a permission: {error}");
+
+    // GitHub would answer now, but its limit has not filled up yet.
+    hub.github.state().throttled.clear();
+    hub.github.forget_calls();
+    assert_eq!(hub.admin.refused(Method::POST, &sync, Some(json!({}))).await, StatusCode::BAD_GATEWAY);
+    assert!(hub.github.calls().is_empty(), "{:?}", answered(&hub));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_short_secondary_rate_limit_is_waited_out_and_a_long_one_given_up_on() {
+    let mut hub = Hub::new().await;
+    let repo = hub.web_repo().await;
+    let sync = format!("/api/m/github/repos/{repo}/sync");
+    hub.github.state().throttled = vec![("GET /repos/acme/web/branches".to_string(), Throttle::RetryAfter(1))];
+
+    hub.github.forget_calls();
+    let started = Instant::now();
+    let report = hub.admin.post(&sync, json!({})).await;
+    assert!(started.elapsed() >= Duration::from_secs(1), "waited as long as GitHub asked");
+    assert_eq!(report["branches"], 2);
+    let branches: Vec<String> = answered(&hub).into_iter().filter(|call| call.contains("/branches")).collect();
+    assert_eq!(branches, ["GET /repos/acme/web/branches 429", "GET /repos/acme/web/branches 200"]);
+
+    hub.github.state().throttled = vec![("GET /repos/acme/web/branches".to_string(), Throttle::RetryAfter(3600))];
+    hub.github.forget_calls();
+    let started = Instant::now();
+    assert_eq!(hub.admin.refused(Method::POST, &sync, Some(json!({}))).await, StatusCode::BAD_GATEWAY);
+    assert!(started.elapsed() < Duration::from_secs(10), "an hour is not waited out");
+    assert_eq!(answered(&hub).iter().filter(|call| call.contains("/branches")).count(), 1, "nor asked again");
+    let error = hub.admin.get("/api/m/github/projects/WEB").await["repos"][0]["syncError"].as_str().unwrap().to_string();
+    assert!(error.starts_with("GitHub's rate limit is used up until "), "{error}");
 }

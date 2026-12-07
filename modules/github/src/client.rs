@@ -1,9 +1,12 @@
 //! The GitHub REST client: backfilling a repository through the API and creating branches.
 //! Everything here blocks on the network, so it runs on a plain thread, never on the worker pool.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::now_iso;
 use hub_app::services::orgs::project_org;
@@ -22,10 +25,15 @@ pub const API_URL_SETTING: &str = "github:api_url";
 /// Whether team-hub can call GitHub for this repository: through an installation of its
 /// organization that reaches it.
 pub fn can_call(connection: &rusqlite::Connection, repo: &GithubRepo) -> ApiResult<bool> {
+    Ok(installation_of(connection, repo)?.is_some())
+}
+
+/// The installation of the repository's organization that reaches it, if one does.
+pub fn installation_of(connection: &rusqlite::Connection, repo: &GithubRepo) -> ApiResult<Option<i64>> {
     let org_id = project_org(connection, repo.project_id)?;
     let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
 
-    Ok(crate::app::installation_for(connection, org_id, owner, name)?.is_some())
+    crate::app::installation_for(connection, org_id, owner, name)
 }
 
 const ATTEMPTS: u32 = 3;
@@ -40,12 +48,152 @@ const MAX_BRANCH_PAGES: usize = 10;
 const PULL_OVERLAP_HOURS: i64 = 24;
 /// How far back the first sync reads commits. Pull requests have no such window.
 const BACKFILL_DAYS: i64 = 30;
+/// The longest `Retry-After` a call waits out before trying again; past it the call gives up
+/// and says until when GitHub holds it back.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// A `Retry-After` longer than a day is not believed past the day.
+const MAX_HOLD_BACK_SECONDS: i64 = 24 * 60 * 60;
+/// Answers kept for conditional requests at most, and their bodies' size together: a page of
+/// 100 pull requests can weigh a few hundred kilobytes.
+const MAX_CACHED_ANSWERS: usize = 2_000;
+const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Whose token a call carries: GitHub counts its rate limit per token holder, and an answer
+/// one holder may read is kept for that holder alone. An installation's tokens are renewed
+/// every hour; they stay the same holder.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TokenIdentity {
+    Installation(i64),
+}
+
+/// A token holder of one instance. The database is part of it so that two applications in one
+/// process (tests) never share a kept answer or a rate limit.
+type Holder = (PathBuf, TokenIdentity);
+
+/// What GitHub last said is left of a holder's rate limit, and when it fills up again.
+#[derive(Clone, Copy, Debug)]
+struct RateLimit {
+    remaining: u64,
+    reset: DateTime<Utc>,
+}
+
+static RATE_LIMITS: LazyLock<Mutex<HashMap<Holder, RateLimit>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct KeptAnswer {
+    etag: String,
+    body: Value,
+    bytes: usize,
+    /// When it was kept, counted in answers: the lowest goes first when the cache is full.
+    kept: u64,
+}
+
+#[derive(Default)]
+struct AnswerCache {
+    answers: HashMap<(Holder, String), KeptAnswer>,
+    bytes: usize,
+    kept: u64,
+}
+
+impl AnswerCache {
+    fn put(&mut self, key: (Holder, String), etag: String, body: Value, bytes: usize) {
+        if bytes > MAX_CACHED_BYTES / 4 {
+            return;
+        }
+
+        self.kept += 1;
+
+        if let Some(old) = self.answers.insert(key, KeptAnswer { etag, body, bytes, kept: self.kept }) {
+            self.bytes -= old.bytes;
+        }
+
+        self.bytes += bytes;
+
+        while self.answers.len() > MAX_CACHED_ANSWERS || self.bytes > MAX_CACHED_BYTES {
+            let Some(oldest) = self.answers.iter().min_by_key(|(_, answer)| answer.kept).map(|(key, _)| key.clone()) else { break };
+
+            if let Some(gone) = self.answers.remove(&oldest) {
+                self.bytes -= gone.bytes;
+            }
+        }
+    }
+}
+
+/// GitHub's answers with their ETags, kept only in memory, for `If-None-Match`: an answer GitHub
+/// says has not changed (304) costs nothing of the rate limit.
+static ANSWERS: LazyLock<Mutex<AnswerCache>> = LazyLock::new(|| Mutex::new(AnswerCache::default()));
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The headers of GitHub's answer that team-hub reads.
+#[derive(Clone, Debug, Default)]
+pub struct AnswerHeaders {
+    pub etag: Option<String>,
+    /// `x-ratelimit-remaining`: calls left until the reset.
+    pub remaining: Option<u64>,
+    /// `x-ratelimit-reset`: when the rate limit fills up again.
+    pub reset: Option<DateTime<Utc>>,
+    /// `retry-after`, in seconds.
+    pub retry_after: Option<u64>,
+}
+
+impl AnswerHeaders {
+    fn read(headers: &ureq::http::HeaderMap) -> Self {
+        let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(|value| value.trim().to_string());
+
+        Self {
+            etag: text("etag").filter(|etag| !etag.is_empty()),
+            remaining: text("x-ratelimit-remaining").and_then(|value| value.parse().ok()),
+            reset: text("x-ratelimit-reset").and_then(|value| value.parse().ok()).and_then(|at| Utc.timestamp_opt(at, 0).single()),
+            retry_after: text("retry-after").and_then(|value| value.parse().ok()),
+        }
+    }
+}
+
+/// One answer of GitHub, whatever its status.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    pub status: u16,
+    pub headers: AnswerHeaders,
+    /// The JSON body, `Value::Null` when there is none.
+    pub body: Value,
+}
+
+fn rate_limited(until: DateTime<Utc>) -> ApiError {
+    ApiError::upstream(format!("GitHub's rate limit is used up until {} UTC; team-hub waits for it", until.format("%Y-%m-%d %H:%M:%S")))
+}
+
+/// When this holder's rate limit fills up again, if the last thing GitHub said is that it is
+/// used up: in the future while calls are held back, in the past once they may go again and
+/// until one does.
+pub fn rate_limit_hold(app: &App, identity: &TokenIdentity) -> Option<DateTime<Utc>> {
+    let limit = *locked(&RATE_LIMITS).get(&(app.config.database_path(), identity.clone()))?;
+
+    (limit.remaining == 0).then_some(limit.reset)
+}
+
+fn held_back_until(holder: &Holder) -> Option<DateTime<Utc>> {
+    let limit = *locked(&RATE_LIMITS).get(holder)?;
+
+    (limit.remaining == 0 && limit.reset > Utc::now()).then_some(limit.reset)
+}
+
+fn hold_back(holder: Option<&Holder>, until: DateTime<Utc>) -> ApiError {
+    if let Some(holder) = holder {
+        locked(&RATE_LIMITS).insert(holder.clone(), RateLimit { remaining: 0, reset: until });
+    }
+
+    rate_limited(until)
+}
 
 pub struct GithubClient {
     agent: ureq::Agent,
     api_url: String,
     /// Sent as a bearer token; none for the few calls GitHub takes without one.
     token: Option<String>,
+    /// Whose token it is, when its answers are kept and its rate limit followed.
+    holder: Option<Holder>,
 }
 
 /// The token is sent to this address, so it must be HTTPS (or this machine, for tests and
@@ -97,59 +245,52 @@ impl GithubClient {
     pub fn new(api_url: String, token: Option<String>) -> Self {
         let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
 
-        Self { agent: ureq::Agent::new_with_config(config), api_url, token }
+        Self { agent: ureq::Agent::new_with_config(config), api_url, token, holder: None }
+    }
+
+    /// The same client, its answers kept for `identity` and its calls held back while that
+    /// holder's rate limit is used up.
+    pub fn held_by(mut self, app: &App, identity: TokenIdentity) -> Self {
+        self.holder = Some((app.config.database_path(), identity));
+        self
     }
 
     /// For a repository: the token of an installation of the repository's organization that
     /// reaches it.
     pub fn for_repo(app: &App, repo: &GithubRepo) -> ApiResult<Self> {
-        let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
-        let installation = app.read(|connection| {
-            let org_id = project_org(connection, repo.project_id)?;
-
-            crate::app::installation_for(connection, org_id, owner, name)
-        })?;
-
-        match installation {
-            Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?))),
+        match app.read(|connection| installation_of(connection, repo))? {
+            Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?))
+                .held_by(app, TokenIdentity::Installation(installation))),
             None => Err(ApiError::conflict(format!("No GitHub App installation of this organization reaches {}", repo.full_name))),
         }
     }
 
     pub(crate) fn request(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<Value> {
-        let (status, value) = self.send(method, path, body)?;
+        let answer = self.send(method, path, body, &[])?;
 
-        if !(200..300).contains(&status) {
-            let message = value.get("message").and_then(Value::as_str).unwrap_or("no details");
+        refused(method, path, &answer)?;
 
-            return Err(ApiError::upstream(format!("GitHub answered {status} to {method} {path}: {message}")));
-        }
-
-        Ok(value)
+        Ok(answer.body)
     }
 
-    /// Sends one call and returns GitHub's status and answer, whatever the status; only an
-    /// unreachable GitHub, a rejected token or GitHub failing on every attempt is an error.
-    pub(crate) fn send(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<(u16, Value)> {
+    /// Sends one call and returns GitHub's answer, whatever the status; only an unreachable
+    /// GitHub, a rejected token, a used-up rate limit or GitHub failing on every attempt is an
+    /// error. `extra` headers go along with the usual ones.
+    pub(crate) fn send(&self, method: &str, path: &str, body: Option<&Value>, extra: &[(&str, &str)]) -> ApiResult<Answer> {
+        if let Some(until) = self.holder.as_ref().and_then(held_back_until) {
+            return Err(rate_limited(until));
+        }
+
         let url = format!("{}{path}", self.api_url);
         let authorization = self.token.as_ref().map(|token| format!("Bearer {token}"));
+        let mut headers = vec![("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28"), ("User-Agent", "team-hub")];
+        headers.extend(authorization.as_deref().map(|authorization| ("Authorization", authorization)));
+        headers.extend_from_slice(extra);
         let headed = |request: ureq::RequestBuilder<ureq::typestate::WithBody>| {
-            let request =
-                request.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "team-hub");
-
-            match &authorization {
-                Some(authorization) => request.header("Authorization", authorization),
-                None => request,
-            }
+            headers.iter().fold(request, |request, (name, value)| request.header(*name, *value))
         };
         let headed_bare = |request: ureq::RequestBuilder<ureq::typestate::WithoutBody>| {
-            let request =
-                request.header("Accept", "application/vnd.github+json").header("X-GitHub-Api-Version", "2022-11-28").header("User-Agent", "team-hub");
-
-            match &authorization {
-                Some(authorization) => request.header("Authorization", authorization),
-                None => request,
-            }
+            headers.iter().fold(request, |request, (name, value)| request.header(*name, *value))
         };
 
         for attempt in 1..=ATTEMPTS {
@@ -170,9 +311,33 @@ impl GithubClient {
                 Err(error) => return Err(ApiError::upstream(format!("GitHub is unreachable: {error}"))),
             };
             let status = response.status().as_u16();
+            let answered = AnswerHeaders::read(response.headers());
+
+            if let (Some(holder), Some(remaining), Some(reset)) = (&self.holder, answered.remaining, answered.reset) {
+                locked(&RATE_LIMITS).insert(holder.clone(), RateLimit { remaining, reset });
+            }
 
             if status == 401 {
                 return Err(ApiError::upstream("GitHub rejected the token"));
+            }
+
+            // The primary rate limit used up: nothing goes through until it fills up again.
+            if (status == 403 || status == 429) && answered.remaining == Some(0) {
+                return Err(hold_back(self.holder.as_ref(), answered.reset.unwrap_or_else(|| Utc::now() + ChronoDuration::minutes(1))));
+            }
+
+            // A secondary rate limit: wait as long as GitHub asks, unless that is too long.
+            if let Some(seconds) = answered.retry_after.filter(|_| status == 403 || status == 429) {
+                let wait = Duration::from_secs(seconds);
+
+                if wait > MAX_RETRY_AFTER || attempt == ATTEMPTS {
+                    let seconds = i64::try_from(seconds).unwrap_or(i64::MAX).min(MAX_HOLD_BACK_SECONDS);
+
+                    return Err(hold_back(self.holder.as_ref(), Utc::now() + ChronoDuration::seconds(seconds)));
+                }
+
+                std::thread::sleep(wait);
+                continue;
             }
 
             if (status == 429 || status >= 500) && attempt < ATTEMPTS {
@@ -182,7 +347,7 @@ impl GithubClient {
 
             let text = response.body_mut().read_to_string().unwrap_or_default();
 
-            return Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)));
+            return Ok(Answer { status, headers: answered, body: serde_json::from_str(&text).unwrap_or(Value::Null) });
         }
 
         Err(ApiError::upstream("GitHub kept failing"))
@@ -190,6 +355,32 @@ impl GithubClient {
 
     pub(crate) fn get(&self, path: &str) -> ApiResult<Value> {
         self.request("GET", path, None)
+    }
+
+    /// A GET that asks GitHub only for what changed since the answer kept for this holder: a
+    /// 304, which costs nothing of the rate limit, hands back the kept answer. A client without
+    /// a holder keeps nothing and asks plainly.
+    pub(crate) fn get_conditional(&self, path: &str) -> ApiResult<Value> {
+        let Some(holder) = &self.holder else { return self.get(path) };
+        let key = (holder.clone(), format!("{}{path}", self.api_url));
+        // Taken before the call, so the answer cannot be evicted between the 304 and reading it.
+        let kept = locked(&ANSWERS).answers.get(&key).map(|answer| (answer.etag.clone(), answer.body.clone()));
+        let condition: Vec<(&str, &str)> = kept.iter().map(|(etag, _)| ("If-None-Match", etag.as_str())).collect();
+        let answer = self.send("GET", path, None, &condition)?;
+
+        if let (304, Some((_, body))) = (answer.status, kept) {
+            return Ok(body);
+        }
+
+        refused("GET", path, &answer)?;
+
+        if let (200, Some(etag)) = (answer.status, &answer.headers.etag) {
+            let bytes = answer.body.to_string().len();
+
+            locked(&ANSWERS).put(key, etag.clone(), answer.body.clone(), bytes);
+        }
+
+        Ok(answer.body)
     }
 
     /// Creates `branch` from the tip of the default branch and returns the commit it points at.
@@ -213,7 +404,7 @@ impl GithubClient {
     }
 
     fn review_state(&self, full_name: &str, number: i64) -> ApiResult<&'static str> {
-        let reviews = self.get(&format!("/repos/{full_name}/pulls/{number}/reviews?per_page=100"))?;
+        let reviews = self.get_conditional(&format!("/repos/{full_name}/pulls/{number}/reviews?per_page=100"))?;
         let mut latest: Vec<(String, String)> = Vec::new();
 
         for review in reviews.as_array().into_iter().flatten() {
@@ -237,7 +428,7 @@ impl GithubClient {
     }
 
     fn check_state(&self, full_name: &str, sha: &str) -> ApiResult<Option<&'static str>> {
-        let runs = self.get(&format!("/repos/{full_name}/commits/{sha}/check-runs?per_page=100"))?;
+        let runs = self.get_conditional(&format!("/repos/{full_name}/commits/{sha}/check-runs?per_page=100"))?;
         let runs = runs["check_runs"].as_array().cloned().unwrap_or_default();
 
         if runs.is_empty() {
@@ -329,7 +520,7 @@ impl GithubClient {
             body["sha"] = json!(sha);
         }
 
-        let (status, answer) = self.send("PUT", &format!("/repos/{full_name}/pulls/{number}/merge"), Some(&body))?;
+        let Answer { status, body: answer, .. } = self.send("PUT", &format!("/repos/{full_name}/pulls/{number}/merge"), Some(&body), &[])?;
         let said = answer["message"].as_str().unwrap_or("no details").to_string();
 
         match status {
@@ -355,7 +546,7 @@ impl GithubClient {
     /// also a 422) does not.
     pub fn delete_branch(&self, full_name: &str, branch: &str) -> ApiResult<()> {
         let (method, path) = ("DELETE", format!("/repos/{full_name}/git/refs/heads/{branch}"));
-        let (status, answer) = self.send(method, &path, None)?;
+        let Answer { status, body: answer, .. } = self.send(method, &path, None, &[])?;
         let message = answer["message"].as_str().unwrap_or("no details");
 
         match status {
@@ -391,7 +582,7 @@ impl GithubClient {
     /// issues. What webhooks deliver as it happens, this catches up on.
     pub fn sync_repo(&self, app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncReport> {
         let full_name = &repo.full_name;
-        let details = self.get(&format!("/repos/{full_name}"))?;
+        let details = self.get_conditional(&format!("/repos/{full_name}"))?;
         let default_branch = details["default_branch"].as_str().unwrap_or("main").to_string();
         let backfilled = app.read(|connection| {
             Ok(connection.query_row("SELECT pulls_backfilled FROM gh_repo WHERE id = ?1", [repo.id], |row| row.get::<_, bool>(0))?)
@@ -401,8 +592,10 @@ impl GithubClient {
 
         // Newest update first: a sync reads until the pull requests are older than what the
         // previous one saw, or, until the repository's history has been read once, to the end.
+        // A page GitHub says has not changed is the kept one, and where to stop is judged on it
+        // just as on a fresh one.
         for page in 1..=MAX_PULL_PAGES {
-            let batch = self.get(&format!("/repos/{full_name}/pulls?state=all&sort=updated&direction=desc&per_page=100&page={page}"))?;
+            let batch = self.get_conditional(&format!("/repos/{full_name}/pulls?state=all&sort=updated&direction=desc&per_page=100&page={page}"))?;
             let batch = batch.as_array().cloned().unwrap_or_default();
             let last = batch.len() < 100 || stop_before.is_some_and(|stop| page_reaches(&batch, stop));
             pulls.extend(batch);
@@ -427,7 +620,8 @@ impl GithubClient {
         let mut branches: Vec<Value> = Vec::new();
 
         for page in 1..=MAX_BRANCH_PAGES {
-            let batch = self.get(&format!("/repos/{full_name}/branches?per_page=100&page={page}"))?.as_array().cloned().unwrap_or_default();
+            let batch =
+                self.get_conditional(&format!("/repos/{full_name}/branches?per_page=100&page={page}"))?.as_array().cloned().unwrap_or_default();
             let last = batch.len() < 100;
             branches.extend(batch);
 
@@ -441,6 +635,7 @@ impl GithubClient {
             .clone()
             .unwrap_or_else(|| (Utc::now() - ChronoDuration::days(BACKFILL_DAYS)).to_rfc3339_opts(SecondsFormat::Secs, true));
         let since = format!("{}Z", &since[..since.len().min(19)]).replace(':', "%3A");
+        // Asked plainly: `since` moves with every sync, so no kept answer would ever match.
         let commits = self.get(&format!("/repos/{full_name}/commits?per_page=100&since={since}"))?;
         let commits = commits.as_array().cloned().unwrap_or_default();
 
@@ -511,6 +706,17 @@ impl GithubClient {
             Ok(report)
         })
     }
+}
+
+/// GitHub's refusal of a call as an error; nothing for a 2xx answer.
+fn refused(method: &str, path: &str, answer: &Answer) -> ApiResult<()> {
+    if (200..300).contains(&answer.status) {
+        return Ok(());
+    }
+
+    let message = answer.body.get("message").and_then(Value::as_str).unwrap_or("no details");
+
+    Err(ApiError::upstream(format!("GitHub answered {} to {method} {path}: {message}", answer.status)))
 }
 
 /// Where a sync may stop reading pull requests: nowhere until the repository's history has been
@@ -625,6 +831,29 @@ mod tests {
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_oldest_kept_answers_go_first_when_the_cache_is_full() {
+        let mut cache = AnswerCache::default();
+        let key = |n: usize| ((PathBuf::from("db"), TokenIdentity::Installation(1)), format!("/page/{n}"));
+
+        for n in 0..=MAX_CACHED_ANSWERS {
+            cache.put(key(n), format!("e{n}"), json!(n), 10);
+        }
+
+        assert_eq!(cache.answers.len(), MAX_CACHED_ANSWERS);
+        assert!(!cache.answers.contains_key(&key(0)) && cache.answers.contains_key(&key(1)));
+        assert_eq!(cache.bytes, MAX_CACHED_ANSWERS * 10);
+
+        cache.put(key(1), "again".to_string(), json!(1), MAX_CACHED_BYTES / 4);
+        cache.put(key(2), "again".to_string(), json!(2), MAX_CACHED_BYTES / 4);
+        cache.put(key(3), "again".to_string(), json!(3), MAX_CACHED_BYTES / 4);
+        cache.put(key(4), "again".to_string(), json!(4), MAX_CACHED_BYTES / 4);
+        assert!(cache.bytes <= MAX_CACHED_BYTES, "the bodies' size is kept down too");
+        assert!(cache.answers.contains_key(&key(4)) && !cache.answers.contains_key(&key(5)), "the oldest made room");
+        cache.put(key(9_999), "huge".to_string(), json!(0), MAX_CACHED_BYTES);
+        assert!(!cache.answers.contains_key(&key(9_999)), "an answer too large to keep is not kept");
     }
 
     #[test]
