@@ -281,7 +281,7 @@ fn the_migration_forgets_the_logins_people_typed() {
             let new = NewUser { name: "Somebody".to_string(), email: email.to_string(), password: None, role: Some(Role::Member) };
             app.db
                 .write(|tx| {
-                    let id = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?.id;
+                    let id = create_user(tx, hub_app::services::orgs::FIRST_ORG, hub_app::services::orgs::OrgRole::Member, &new)?.id;
                     Ok(tx.execute("UPDATE user SET github_login = ?1 WHERE id = ?2", (login, id))?)
                 })
                 .unwrap();

@@ -164,6 +164,28 @@ async fn nothing_goes_to_jira_unless_it_is_switched_on() {
     assert_eq!(writes(&setup), Vec::<String>::new());
 }
 
+/// Changes go to Jira in the name of the owner who switched sending on, while they own the
+/// organization (TEAM-62); being the instance's administrator is not enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_go_to_jira_only_while_whoever_switched_it_on_owns_the_organization() {
+    let setup = on().await;
+    let ada = setup.admin.user.id;
+
+    setup.app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'member' WHERE user_id = ?1", [ada])?)).unwrap();
+    edit(&setup, "WEB-2", &titled("Edited here"));
+    assert_eq!(
+        round(&setup.app, false).await.as_deref(),
+        Some("Whoever switched on sending changes to Jira no longer owns the organization; switch it on again"),
+        "the instance's administrator who no longer owns the organization sends nothing"
+    );
+    assert_eq!(writes(&setup), Vec::<String>::new());
+
+    // An owner again, who switches it on again, as the message says.
+    setup.app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'owner' WHERE user_id = ?1", [ada])?)).unwrap();
+    switch_on(&setup).await;
+    sent(&setup.app).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_import_of_a_project_whose_changes_go_to_jira_sends_nothing() {
     let setup = on().await;

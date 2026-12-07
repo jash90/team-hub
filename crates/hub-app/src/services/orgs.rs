@@ -1,7 +1,7 @@
 //! Organizations: a company and the people in it (TEAM-54). For now there is one, number 1,
 //! and everybody belongs to it; the plan in TEAM-52 cuts them off from each other step by step.
 
-use hub_core::{Id, Role};
+use hub_core::Id;
 use rusqlite::Connection;
 
 use crate::db::{now_iso, query_one};
@@ -11,30 +11,9 @@ use crate::error::{ApiError, ApiResult};
 /// know a better one yet names it, so that the later steps of TEAM-52 can find every such place.
 pub const FIRST_ORG: Id = 1;
 
-/// What somebody is in an organization; an administrator of the instance is something else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OrgRole {
-    Owner,
-    Member,
-}
-
-impl OrgRole {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            OrgRole::Owner => "owner",
-            OrgRole::Member => "member",
-        }
-    }
-
-    /// Until owners can be named (TEAM-62), the instance's administrators own organization 1.
-    pub fn for_role(role: Role) -> Self {
-        if role == Role::Admin {
-            OrgRole::Owner
-        } else {
-            OrgRole::Member
-        }
-    }
-}
+// What somebody is in an organization; the instance's administrator (the operator) is
+// something else, and owns no organization for being it.
+pub use hub_core::OrgRole;
 
 /// Makes `user_id` a member of `org_id`; one who already is keeps their role.
 pub fn add_member(connection: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
@@ -56,16 +35,27 @@ pub fn project_org(connection: &Connection, project_id: Id) -> ApiResult<Id> {
     query_one(connection, "SELECT org_id FROM project WHERE id = ?1", [project_id], |row| row.get(0))?.ok_or_else(|| ApiError::not_found("Project"))
 }
 
-/// Whether `user_id` is an active member of `org_id`: whether, for that organization, the person
-/// exists at all.
+/// Whether `user_id` is one of the people of `org_id`, active in it or not: whether, for that
+/// organization, the person exists at all. A deactivated member (`org_member.active = 0`) is
+/// still the organization's person, to be found, named and reactivated; only somebody without a
+/// membership is a stranger. What a person may do now asks for an active membership instead
+/// (`auth`).
 pub fn is_member(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<bool> {
-    let found: Option<i64> =
-        query_one(connection, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND active = 1", (org_id, user_id), |row| row.get(0))?;
+    let found: Option<i64> = query_one(connection, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| row.get(0))?;
 
     Ok(found.is_some())
 }
 
-/// Refuses somebody who is not an active member of `org_id` the way a missing person is refused,
+/// How many active owners `org_id` has who can sign in: an organization keeps at least one.
+pub fn active_owners(connection: &Connection, org_id: Id) -> ApiResult<i64> {
+    Ok(connection.query_row(
+        "SELECT count(*) FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = ?1 AND m.role = 'owner' AND m.active = 1 AND u.active = 1",
+        [org_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Refuses somebody who is not one of the people of `org_id` the way a missing person is refused,
 /// so that an organization learns nothing about the people of another.
 pub fn require_member(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
     if is_member(connection, org_id, user_id)? {
@@ -90,8 +80,8 @@ pub fn issue_org(connection: &Connection, issue_id: Id) -> ApiResult<Id> {
         .ok_or_else(|| ApiError::not_found("Issue"))
 }
 
-/// A condition limiting `column` (a user id) to the active members of the organization bound
-/// to the `?` it contains.
+/// A condition limiting `column` (a user id) to the people of the organization bound to the `?`
+/// it contains, deactivated ones among them (see `is_member`).
 pub fn members_of(column: &str) -> String {
-    format!("{column} IN (SELECT user_id FROM org_member WHERE org_id = ? AND active = 1)")
+    format!("{column} IN (SELECT user_id FROM org_member WHERE org_id = ?)")
 }

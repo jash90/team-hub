@@ -90,7 +90,7 @@ pub fn attach(tx: &Tx, id: Id, project_id: Id) -> ApiResult<()> {
 fn announce(tx: &Tx, job: &JiraJob) -> ApiResult<()> {
     let org_id: Id = tx.query_row("SELECT org_id FROM jira_job WHERE id = ?1", [job.id], |row| row.get(0))?;
 
-    tx.emit_to_admins(
+    tx.emit_to_owners(
         org_id,
         EVENT,
         json!({

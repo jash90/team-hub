@@ -97,6 +97,7 @@ fn hub() -> Hub {
             let user = users::create_user(
                 tx,
                 hub_app::services::orgs::FIRST_ORG,
+                hub_app::services::orgs::OrgRole::Owner,
                 &users::NewUser {
                     name: "Anna".into(),
                     email: "anna@example.com".into(),
@@ -112,6 +113,7 @@ fn hub() -> Hub {
                     email: user.email.clone(),
                     role: Role::Admin,
                     org: hub_app::services::orgs::FIRST_ORG,
+                    org_role: hub_app::services::orgs::OrgRole::Owner,
                     via_token: false,
                     through: Vec::new(),
                 };

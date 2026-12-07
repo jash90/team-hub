@@ -48,6 +48,12 @@ async fn a_company_sees_and_sends_work_only_to_its_own_runners() {
     let mut laptop = with_token(&mut first).await;
     let mut cloud = with_token(&mut second).await;
 
+    // A shared runner is handed other people's keys: an owner of organization 2 does not run one,
+    // the instance's administrator does, until runners belong to an organization (TEAM-62).
+    let beat = json!({ "runnerId": "oth-cloud", "name": "Other cloud", "kinds": ["implement"], "version": "0.1.0", "interactive": false, "shared": true });
+    assert_eq!(cloud.refused(Method::POST, "/api/m/agents/runners/heartbeat", Some(beat)).await, axum::http::StatusCode::FORBIDDEN);
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET role = 'admin' WHERE email = 'olga@other.example'", [])?)).unwrap();
+
     // Organization 2's runner works for anyone there, and lists tests; organization 1 has a laptop.
     cloud
         .post("/api/m/agents/runners/heartbeat", json!({ "runnerId": "oth-cloud", "name": "Other cloud", "kinds": ["implement"], "version": "0.1.0", "interactive": false, "shared": true }))

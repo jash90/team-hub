@@ -174,17 +174,17 @@ async fn an_installation_is_claimed_only_by_someone_whose_github_account_reaches
 
     let (mut member, _) = hub.admin.member("Mia Member", "mia@example.com").await;
     let github = hub.github.clone();
-    assert!(Hub::install_as(&github, &mut member, 5).await.starts_with("/settings/github?error="), "only an administrator claims");
+    assert!(Hub::install_as(&github, &mut member, 5).await.starts_with("/settings/github?error="), "only an owner claims");
 
-    // A state another administrator was handed does not work for, nor is spent by, someone else.
-    let (mut other, other_id) = hub.admin.member("Olga Admin", "olga@example.com").await;
-    hub.admin.patch(&format!("/api/users/{other_id}"), json!({ "role": "admin" })).await;
+    // A state another owner was handed does not work for, nor is spent by, someone else.
+    let (mut other, other_id) = hub.admin.member("Olga Owner", "olga@example.com").await;
+    hub.admin.patch(&format!("/api/users/{other_id}"), json!({ "orgRole": "owner" })).await;
     let (_, location) = hub.admin.visit("/hooks/github/app/setup?installation_id=5&setup_action=install").await;
     let state = parameter(&location.unwrap(), "state").unwrap();
     let (_, location) = other.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await;
     assert!(
         location.unwrap().starts_with("/settings/github?error=This%20connection%20did%20not%20start"),
-        "another administrator's state is refused"
+        "another owner's state is refused"
     );
     let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=wrong&state={state}")).await;
     assert!(location.unwrap().starts_with("/settings/github?error=GitHub%20did%20not%20accept"), "a bad code is GitHub's refusal");

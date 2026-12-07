@@ -96,11 +96,11 @@ async fn runners(State(app): State<App>, user: AuthUser) -> Reply<Vec<AgentRunne
 }
 
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<AgentSettings> {
-    app.run(move |app| app.read(|connection| settings::load(connection, user.org, user.is_admin(), Utc::now()))).await.map(Json)
+    app.run(move |app| app.read(|connection| settings::load(connection, user.org, user.is_owner(), Utc::now()))).await.map(Json)
 }
 
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<SettingsInput>) -> Reply<AgentSettings> {
-    user.require_admin()?;
+    user.require_owner()?;
     app.run(move |app| {
         app.db.write(|tx| {
             settings::save(app, tx, user.org, &input)?;

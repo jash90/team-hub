@@ -653,4 +653,17 @@ DROP TRIGGER project_needs_org;
 -- Lookups by key compare with COLLATE NOCASE, so that they use this index.
 CREATE INDEX issue_by_key ON issue (key COLLATE NOCASE);
 "#,
+    r#"
+-- Owners run an organization, not the instance's administrators (TEAM-62). Until now every
+-- check read `user.role` and `user.active`; from now on an organization's powers read
+-- `org_member.role` and `org_member.active`. TEAM-54 copied the roles into `org_member` once,
+-- and nothing has kept them in step since: whoever was promoted, demoted, deactivated or
+-- reactivated afterwards would silently gain or lose powers with this version. So the
+-- memberships of organization 1, the only one there was, are set from the account once more:
+-- its owners are the instance's administrators, and a deactivated account is an inactive member.
+UPDATE org_member
+SET role = CASE WHEN (SELECT u.role FROM user u WHERE u.id = org_member.user_id) = 'admin' THEN 'owner' ELSE 'member' END,
+    active = (SELECT u.active FROM user u WHERE u.id = org_member.user_id)
+WHERE org_id = 1;
+"#,
 ];

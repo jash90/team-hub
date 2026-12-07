@@ -41,7 +41,7 @@ impl Listener {
 
             for line in String::from_utf8_lossy(data).lines() {
                 if let Some(event) = line.strip_prefix("data:").and_then(|json| serde_json::from_str::<Value>(json.trim()).ok()) {
-                    assert!(event.get("adminsOnly").is_none(), "the mark is the server's own business");
+                    assert!(event.get("ownersOnly").is_none(), "the mark is the server's own business");
                     kinds.push(event["kind"].as_str().unwrap_or_default().to_string());
                 }
             }
@@ -70,7 +70,7 @@ async fn an_event_reaches_only_those_who_may_see_what_it_is_about() {
     admin.post("/api/issues", json!({ "projectKey": "SEC", "summary": "Hidden plan" })).await;
     admin.post("/api/issues", json!({ "projectKey": "PUB", "summary": "Open plan" })).await;
     app.write(Actor::system("test"), |tx| {
-        tx.emit_to_admins(1, "import.progress", json!({ "projectKey": "SEC" }))?;
+        tx.emit_to_owners(1, "import.progress", json!({ "projectKey": "SEC" }))?;
         tx.emit_in(1, "instance.note", None, json!({}))
     })
     .expect("the events are recorded");
@@ -102,7 +102,7 @@ async fn a_company_hears_nothing_of_another() {
 
     admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Ours" })).await;
     app.write(Actor::system("test"), |tx| {
-        tx.emit_to_admins(1, "import.progress", json!({}))?;
+        tx.emit_to_owners(1, "import.progress", json!({}))?;
         tx.emit_in(1, "instance.note", None, json!({}))
     })
     .expect("the events are recorded");
@@ -110,6 +110,38 @@ async fn a_company_hears_nothing_of_another() {
 
     assert_eq!(first.heard().await, ["issue.created", "import.progress", "instance.note"]);
     assert_eq!(second.heard().await, ["issue.created"], "the second company hears only its own issue");
+}
+
+/// What is for an organization's owners reaches its owners, whether or not they run the instance,
+/// and not the instance's administrator when only a member there (TEAM-62).
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_for_owners_reaches_the_owners_and_not_the_instances_administrator() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let igor = admin.post("/api/users", json!({ "name": "Igor Operator", "email": "igor@example.com", "password": "long enough" })).await;
+    let igor_id = igor["id"].as_i64().unwrap();
+    app.db
+        .write(|tx| {
+            tx.execute("UPDATE org_member SET org_id = 2, role = 'member' WHERE user_id = ?1", [igor_id])?;
+            tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [igor_id])?;
+            Ok(())
+        })
+        .unwrap();
+    let mut igor = Client::new(admin.router.clone());
+    igor.post("/api/login", json!({ "email": "igor@example.com", "password": "long enough" })).await;
+
+    let mut owner = Listener::open(&olga).await;
+    let mut operator = Listener::open(&igor).await;
+    app.write(Actor::system("test"), |tx| {
+        tx.emit_to_owners(2, "import.progress", json!({}))?;
+        tx.emit_in(2, "instance.note", None, json!({}))
+    })
+    .expect("the events are recorded");
+
+    assert_eq!(owner.heard().await, ["import.progress", "instance.note"]);
+    assert_eq!(operator.heard().await, ["instance.note"]);
 }
 
 /// A module that does nothing but can be switched on and off.

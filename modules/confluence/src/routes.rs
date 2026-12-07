@@ -42,13 +42,13 @@ fn read_settings(app: &App, org_id: Id) -> ApiResult<ConfluenceSettings> {
 }
 
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<ConfluenceSettings> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| read_settings(app, user.org)).await.map(Json)
 }
 
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json<ConfluenceSettingsUpdate>) -> Reply<ConfluenceSettings> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         let base_url = if update.base_url.trim().is_empty() { String::new() } else { clean_base_url(&update.base_url)? };
@@ -93,7 +93,7 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send 
 
 /// Tries the stored address and token. A refusal by Confluence is an answer, not an error.
 async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<ConfluenceTestResult> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let client = client(&app, user.org).await?;
     let base = client.base().to_string();
@@ -106,7 +106,7 @@ async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<Conflu
 }
 
 async fn remote_spaces(State(app): State<App>, user: AuthUser) -> Reply<Vec<ConfluenceRemoteSpace>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let client = client(&app, user.org).await?;
     let spaces = blocking(move || client.spaces()).await?;
@@ -115,7 +115,7 @@ async fn remote_spaces(State(app): State<App>, user: AuthUser) -> Reply<Vec<Conf
 }
 
 async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Json<ConfluenceImportRequest>) -> Reply<ConfluenceImportReport> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let target = request.target_space_key.as_deref().map(str::trim).filter(|key| !key.is_empty()).unwrap_or(&request.space_key).to_string();
     let config = ImportConfig {
@@ -133,7 +133,7 @@ async fn list_imports(State(app): State<App>, user: AuthUser) -> Reply<Vec<Confl
 }
 
 async fn sync_import(State(app): State<App>, user: AuthUser, Path(wiki_space_key): Path<String>) -> Reply<ConfluenceImportReport> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     let (target, config) = app.run(move |app| app.read(|connection| import::stored_config(connection, user.org, &wiki_space_key))).await?;
 

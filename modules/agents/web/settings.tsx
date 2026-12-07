@@ -191,7 +191,7 @@ function dollars(amount: number): string {
 function ServerSettings() {
   const settings = useAgentSettings();
   const { user } = useSession();
-  const admin = user.role === 'admin';
+  const admin = user.orgRole === 'owner';
   const [apiKey, setApiKey] = useState('');
   const [apiUrl, setApiUrl] = useState<string | null>(null);
   const [cap, setCap] = useState<string | null>(null);

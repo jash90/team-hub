@@ -706,6 +706,9 @@ function GithubAccountCard() {
 /** The instance's GitHub App: registered once by the operator, installed by each company. */
 function AppCard() {
   const app = useRemote(() => api.get<GithubAppState>('/api/m/github/app'), []);
+  // The app is the instance's: its administrator registers and removes it; owners connect
+  // their organization's installations (TEAM-62).
+  const operator = useSession().user.role === 'admin';
   const [organization, setOrganization] = useState('');
   const [webUrl, setWebUrl] = useState('');
   const [removing, setRemoving] = useState(false);
@@ -738,10 +741,12 @@ function AppCard() {
     >
       <div className="form">
         <ReturnNote returned={returned} />
-        {!data.registered && !data.baseUrlUsable && (
+        {!data.registered && !operator && <p className="muted">{t('The administrator of this instance registers the GitHub App; then you can connect your organization’s installations here.')}</p>}
+        {!data.registered && operator && !data.baseUrlUsable && (
           <ErrorNote message={t('GitHub can reach this instance only at a public https address. Set TEAM_HUB_BASE_URL (now {url}).', { url: data.baseUrl })} />
         )}
         {!data.registered ? (
+          operator && (
           <form
             className="form"
             onSubmit={(event: FormEvent) => {
@@ -765,6 +770,7 @@ function AppCard() {
               </Button>
             </div>
           </form>
+          )
         ) : (
           <>
             <p>
@@ -806,9 +812,11 @@ function AppCard() {
                   {t('Connect with GitHub')}
                 </a>
               )}
-              <Button variant="danger" disabled={busy} onClick={() => setRemoving(true)}>
-                {t('Remove the app')}
-              </Button>
+              {operator && (
+                <Button variant="danger" disabled={busy} onClick={() => setRemoving(true)}>
+                  {t('Remove the app')}
+                </Button>
+              )}
             </div>
           </>
         )}

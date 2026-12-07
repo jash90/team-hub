@@ -27,8 +27,11 @@ export const exact: Record<string, string> = {
     'Ta osoba należy też do innej organizacji, więc jej konta nie można zmienić stąd',
   'Another organization on this instance uses this installation; it has to disconnect it first':
     'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',
-  'Only the organization that runs this instance changes its GitHub connection':
-    'Połączenie z GitHubem zmienia tylko organizacja, która prowadzi tę instancję',
+  'Only an owner of the organization can do that': 'To może zrobić tylko właściciel organizacji',
+  'Only the administrator of this instance can do that': 'To może zrobić tylko administrator tej instancji',
+  'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',
+  'This is the last owner of the organization': 'To ostatni właściciel organizacji',
+  'This is the last administrator of this instance': 'To ostatni administrator tej instancji',
 
   // ---- acting on a pull request from team-hub ----
   'The pull request got new commits since the page was loaded; look at them first':
@@ -152,10 +155,7 @@ export const exact: Record<string, string> = {
   'The board shows no status like the one this issue is in': 'Tablica nie pokazuje żadnego statusu podobnego do statusu tego zadania',
   'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
-  'Only an administrator can do that': 'To może zrobić tylko administrator',
   'You are not a member of any organization': 'Nie należysz do żadnej organizacji',
-  'Only an administrator can change roles': 'Role może zmieniać tylko administrator',
-  'This is the last administrator': 'To ostatni administrator',
   'You can only change your own account': 'Możesz zmieniać tylko własne konto',
   "Only its owner can change an account's e-mail address or password; send a link to set a password instead":
     'Adres e-mail i hasło konta zmienia tylko jego właściciel; zamiast tego wyślij link do ustawienia hasła',
@@ -387,7 +387,8 @@ export const exact: Record<string, string> = {
   'Changes in this project go to Jira; switch that off first': 'Zmiany z tego projektu trafiają do Jiry; najpierw wyłącz ich wysyłanie',
   'This project is being imported from Jira; wait until that is done or cancel it':
     'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
-  'Whoever switched on sending changes to Jira is no longer an administrator; switch it on again': 'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już administratorem; włącz je ponownie',
+  'Whoever switched on sending changes to Jira no longer owns the organization; switch it on again':
+    'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już właścicielem organizacji; włącz je ponownie',
   'Changes can be sent to Jira Cloud only': 'Zmiany można wysyłać tylko do Jira Cloud',
   'Jira sent the issue without a creation date': 'Jira przysłała zadanie bez daty utworzenia',
   'The description in Jira holds pictures, macros or formatting that would be lost; change the text in Jira':

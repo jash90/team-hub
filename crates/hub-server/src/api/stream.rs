@@ -24,7 +24,7 @@ async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item 
         async move {
             let event = event.ok()?;
 
-            if event.org_id != user.org || (event.admins_only && !user.is_admin()) {
+            if event.org_id != user.org || (event.owners_only && !user.is_owner()) {
                 return None;
             }
 

@@ -137,7 +137,8 @@ App's installation token opens it.
 
 **A shared runner** is one that says `shared: true` when it announces itself (heartbeat,
 and the test-job claim) and is not `interactive`. The server accepts that only from an
-instance administrator's token: whoever operates the instance operates its runners.
+instance administrator's token (`user.role`), not from an organization owner's: whoever
+operates the instance operates its runners, until runners belong to an organization (TEAM-62).
 For such a runner:
 
 - It is offered anyone's queued runs and jobs in the projects it works for, not only its

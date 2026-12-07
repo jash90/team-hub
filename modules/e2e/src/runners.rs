@@ -89,10 +89,10 @@ fn works_for(projects: Option<&[String]>, key: &str) -> bool {
 }
 
 /// Notes that a runner is there, with what it now says about itself. An id belongs to the
-/// person whose token first used it. Only a service an instance administrator runs can be
+/// person whose token first used it. Only a service the instance's administrator runs can be
 /// the team's shared runner: it is handed other people's keys.
 pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
-    if presence.shared && (presence.interactive || !user.is_admin()) {
+    if presence.shared && (presence.interactive || !user.is_operator()) {
         return Err(ApiError::forbidden("Only an administrator's runner can be shared"));
     }
 

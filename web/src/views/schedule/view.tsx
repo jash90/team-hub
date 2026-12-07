@@ -115,7 +115,7 @@ export function ScheduleView() {
           </p>
         </div>
         <div className="view-head-side">
-          {user.role === 'admin' && settings.data && (
+          {user.orgRole === 'owner' && settings.data && (
             <Button icon="settings" onClick={() => setDialog({ kind: 'settings' })}>
               {t('Schedule settings')}
             </Button>

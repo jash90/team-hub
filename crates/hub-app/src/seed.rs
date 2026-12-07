@@ -11,14 +11,14 @@ use hub_core::{BoardMode, Id, IssuePatch, LinkType, NewIssue, Role};
 
 use crate::access::project_access;
 use crate::app::{Actor, App};
-use crate::auth::AuthUser;
+use crate::auth::{acting_in, AuthUser};
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::issues::{add_comment, add_link, add_worklog, create_issue, issue_id_by_key, update_issue};
 use crate::services::projects::{add_component, create_project, ComponentInput, NewProject};
 use crate::services::schedule::Ticker;
 use crate::services::sprints::{complete_sprint, create_sprint, start_sprint, SprintInput};
-use crate::services::orgs::{home_org, project_org};
+use crate::services::orgs::{home_org, project_org, OrgRole};
 use crate::services::users::{create_user, get_user, NewUser};
 use crate::services::versions::{create_version, set_released, VersionInput};
 
@@ -667,7 +667,7 @@ fn seed_people(app: &App, language: DemoLanguage, owner_id: Id, org_id: Id) -> A
         // unless somebody on the instance has that login already.
         let login = person.github_login.pick(language);
         people.push(app.db.write(|tx| {
-            let id = create_user(tx, org_id, &new)?.id;
+            let id = create_user(tx, org_id, OrgRole::Member, &new)?.id;
             tx.execute("UPDATE user SET github_login = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM user WHERE github_login = ?1)", (login, id))?;
 
             Ok(id)
@@ -802,15 +802,8 @@ fn seed_api(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id]) 
 pub fn seed_demo(app: &App, owner_id: Id, language: DemoLanguage) -> ApiResult<()> {
     let owner = app.read(|connection| get_user(connection, owner_id))?;
     let org = app.read(|connection| home_org(connection, owner_id))?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
-    let admin = AuthUser {
-        id: owner.id,
-        name: owner.name.clone(),
-        email: owner.email.clone(),
-        role: Role::Admin,
-        org,
-        via_token: false,
-        through: Vec::new(),
-    };
+    // As the owner of the organization they have just set up.
+    let admin = app.read(|connection| acting_in(connection, owner.id, org))?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
     let people = seed_people(app, language, owner.id, org)?;
 
     seed_web(app, language, &admin, &people)?;

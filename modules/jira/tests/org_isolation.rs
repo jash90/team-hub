@@ -29,7 +29,7 @@ async fn imported_by_the_other_company() -> (Setup, Client, fake::Fake) {
         .app
         .db
         .write(|tx| {
-            let zofia = create_user(tx, 1, &zofia)?;
+            let zofia = create_user(tx, 1, hub_app::services::orgs::OrgRole::Member, &zofia)?;
             tx.execute("INSERT INTO jira_user (account, user_id, name, org_id) VALUES ('acc-zofia', ?1, 'Zofia Zewnętrzna', 1)", [zofia.id])?;
             tx.execute(
                 "INSERT INTO jira_job (kind, project_key, state, step, started_by, created_at, org_id) VALUES ('api', 'SECRET', 'running', 'issues', ?1, '2026-01-01', 1)",

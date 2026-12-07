@@ -38,7 +38,17 @@ macro_rules! string_enum {
 
 pub(crate) use string_enum;
 
-string_enum!(Role { Admin => "admin", Member => "member" });
+string_enum!(
+    /// What somebody is on the instance: its administrator (the operator, who runs the instance:
+    /// its modules, its mail, its GitHub App) or anybody else. What they may do in an
+    /// organization is their [`OrgRole`] there.
+    Role { Admin => "admin", Member => "member" }
+);
+string_enum!(
+    /// What somebody is in an organization: an owner runs it (its people, settings and
+    /// connections, and every project in it), a member works in it (TEAM-62).
+    OrgRole { Owner => "owner", Member => "member" }
+);
 string_enum!(ProjectRole { Admin => "admin", Member => "member", Viewer => "viewer" });
 string_enum!(StatusCategory { Todo => "todo", InProgress => "in_progress", Done => "done" });
 string_enum!(TypeLevel { Epic => "epic", Standard => "standard", Subtask => "subtask" });
@@ -72,6 +82,10 @@ pub struct User {
     pub active: bool,
     pub color: String,
     pub github_login: Option<String>,
+    /// Their role in the organization the list was read for; absent where none was.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_role: Option<OrgRole>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

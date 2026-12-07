@@ -17,16 +17,19 @@ import { People } from './settings-people.tsx';
 export function SettingsView({ tab }: { tab?: string }) {
   const { user } = useSession();
   const modules = useModules();
-  const admin = user.role === 'admin';
-  const moduleTabs = modules.flatMap((module) => module.settings ?? []).filter((entry) => admin || !entry.adminOnly);
+  // The organization's owners run it; the instance's administrator runs what is every
+  // organization's at once (TEAM-62).
+  const owner = user.orgRole === 'owner';
+  const operator = user.role === 'admin';
+  const moduleTabs = modules.flatMap((module) => module.settings ?? []).filter((entry) => owner || !entry.adminOnly);
   const tabs = [
     { id: 'profile', label: t('Profile') },
     { id: 'notifications', label: t('Notifications') },
     { id: 'tokens', label: t('API tokens') },
     { id: 'keys', label: t('My keys') },
-    ...(admin
+    ...(owner ? [{ id: 'users', label: t('People') }] : []),
+    ...(operator
       ? [
-          { id: 'users', label: t('People') },
           { id: 'mail', label: t('E-mail') },
           { id: 'modules', label: t('Modules') },
         ]
@@ -48,9 +51,9 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'notifications' && <NotificationsCard />}
         {active === 'tokens' && <Tokens />}
         {active === 'keys' && <Keys />}
-        {active === 'users' && admin && <People />}
-        {active === 'mail' && admin && <MailCard />}
-        {active === 'modules' && admin && <Modules />}
+        {active === 'users' && owner && <People />}
+        {active === 'mail' && operator && <MailCard />}
+        {active === 'modules' && operator && <Modules />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>
     </div>

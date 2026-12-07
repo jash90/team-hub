@@ -40,9 +40,9 @@ export type WebModule = {
   projectSettings?: { id: string; label: () => string; render: (project: Project) => ReactNode }[];
   /** A card on everybody's own profile, under their account. */
   profile?: () => ReactNode;
-  /** Tabs in the instance settings. */
+  /** Tabs in the settings; `adminOnly` ones are shown to the organization's owners alone. */
   settings?: { id: string; label: () => string; adminOnly?: boolean; render: () => ReactNode }[];
-  /** Where projects can be brought from, offered while there is none. */
+  /** Where projects can be brought from, offered while there is none (an `adminOnly` one to owners). */
   projectSource?: { label: () => string; path: string; adminOnly?: boolean };
   /** What a runner does for this module, in a few words, for the list of runners. */
   runnerWork?: (work: RunnerWork) => string;

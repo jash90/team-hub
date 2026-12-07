@@ -716,7 +716,9 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
         return Err(ApiError::conflict("That runner id belongs to somebody else's runner"));
     }
 
-    if beat.shared && (beat.interactive || !user.is_admin()) {
+    // A shared runner is handed other people's keys: only the instance's administrator runs one,
+    // until runners belong to an organization (TEAM-62, later).
+    if beat.shared && (beat.interactive || !user.is_operator()) {
         return Err(ApiError::forbidden("Only an administrator's runner with nobody at it can be shared"));
     }
 

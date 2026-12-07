@@ -134,7 +134,13 @@ async fn a_company_does_not_change_the_account_of_somebody_who_is_in_another_too
     join_org(&scene.app, 2, both_id);
 
     let (status, _) = scene.second.send(Method::PATCH, &format!("/api/users/{both_id}"), Some(json!({ "role": "admin" }))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "the role is the account's, so it would change in the first company too");
+    assert_eq!(status, StatusCode::FORBIDDEN, "the role on the instance is not a company's to give");
+    // The role in the company is the company's own (TEAM-62): it changes there and nowhere else.
+    let owner = scene.second.patch(&format!("/api/users/{both_id}"), json!({ "orgRole": "owner" })).await;
+    assert_eq!(owner["orgRole"], "owner");
+    let first = scene.first.get("/api/users").await;
+    let in_first = first.as_array().unwrap().iter().find(|person| person["id"] == both_id).unwrap().clone();
+    assert_eq!((in_first["orgRole"].as_str(), in_first["role"].as_str()), (Some("member"), Some("member")), "{in_first}");
     let (status, _) = scene.second.send(Method::PATCH, &format!("/api/users/{both_id}"), Some(json!({ "active": false }))).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let elsewhere = |answer: (StatusCode, Value)| {

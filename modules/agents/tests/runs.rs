@@ -394,7 +394,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
     let (user, token) = app
         .db
         .write(|tx| {
-            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
+            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)?;
             let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "agent")?;
 
             Ok((user, token))
@@ -408,6 +408,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
             email: user.email,
             role,
             org: hub_app::services::orgs::FIRST_ORG,
+            org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member },
             via_token: true,
             through: Vec::new(),
         },
@@ -883,13 +884,13 @@ fn other_organization(world: &World) -> String {
         .app
         .db
         .write(|tx| {
-            let user = create_user(tx, 2, &new)?;
+            let user = create_user(tx, 2, hub_app::services::orgs::OrgRole::Owner, &new)?;
             let token = create_token(tx, user.id, 2, "agent")?;
 
             Ok((user, token))
         })
         .unwrap();
-    let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, via_token: true, through: Vec::new() };
+    let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: true, through: Vec::new() };
     let other = NewProject {
         key: "OPS".to_string(),
         name: "Ops".to_string(),
@@ -1696,6 +1697,38 @@ async fn held_run(world: &World, key: &str) -> i64 {
     claim(world, &world.token, "desk-1", json!(["custom"])).await;
 
     id
+}
+
+/// A run's proposals are checked against what its requester may do in the project's
+/// organization (TEAM-62): an owner administers a private project they are not in.
+#[tokio::test(flavor = "multi_thread")]
+async fn proposals_are_applied_with_the_role_the_requester_has_in_the_organization() {
+    let world = world();
+    let (piotr, _) = person(&world.app, "Piotr Lead", "piotr@example.com", Role::Member);
+    let new = NewProject {
+        key: "SEC".to_string(),
+        name: "Secret".to_string(),
+        description: String::new(),
+        board_mode: None,
+        is_private: true,
+        lead_id: Some(piotr.id),
+    };
+    world.app.write(world.admin.actor(), |tx| create_project(tx, &world.admin, &new)).expect("a project led by somebody else");
+    // The owner is not one of its people: only owning the organization lets them in.
+    world
+        .app
+        .db
+        .write(|tx| Ok(tx.execute("DELETE FROM project_member WHERE user_id = ?1 AND project_id = (SELECT id FROM project WHERE key = 'SEC')", [world.admin.id])?))
+        .unwrap();
+    issue(&world, "SEC", "Hidden bug", "");
+    let id = held_run(&world, "SEC-1").await;
+    let proposal =
+        world.post(&format!("/runs/{id}/proposals"), json!({ "kind": "create_issue", "payload": { "projectKey": "SEC", "summary": "Found it" } })).await;
+
+    let decided = world.decide(&proposal, json!({ "approve": true })).await;
+
+    assert_eq!(decided["proposals"][0]["state"], json!(AgentProposalState::Approved), "{decided}");
+    assert_eq!(world.text("SELECT summary FROM issue WHERE key = 'SEC-2'").as_deref(), Some("Found it"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

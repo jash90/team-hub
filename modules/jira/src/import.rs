@@ -13,7 +13,7 @@ use chrono_tz::Tz;
 use hub_app::access::ProjectAccess;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::history::FieldChange;
-use hub_app::services::orgs::members_of;
+use hub_app::services::orgs::{members_of, OrgRole};
 use hub_app::services::issues::{import_change, import_comment, import_issue, import_worklog, reindex_issue, ImportedIssue};
 use hub_app::services::projects::{
     add_component, add_status, add_type, create_project, delete_status, delete_type, update_status, ComponentInput, NewProject, StatusInput,
@@ -105,12 +105,12 @@ pub fn stored(connection: &Connection, org_id: Id, project_key: &str) -> ApiResu
     )
 }
 
-/// The active members of an organization with their e-mail addresses: the people Jira's people
-/// may be matched to.
+/// The people of an organization, deactivated ones among them, with their e-mail addresses: the
+/// people Jira's people may be matched to.
 pub fn members(connection: &Connection, org_id: Id) -> ApiResult<Vec<(Id, String)>> {
     query_all(
         connection,
-        "SELECT u.id, u.email FROM user u JOIN org_member m ON m.user_id = u.id WHERE m.org_id = ?1 AND m.active = 1 ORDER BY u.id",
+        "SELECT u.id, u.email FROM user u JOIN org_member m ON m.user_id = u.id WHERE m.org_id = ?1 ORDER BY u.id",
         [org_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
@@ -1385,7 +1385,7 @@ impl Importer {
         let mut created = Err(ApiError::internal("no address for a new account"));
 
         for email in addresses {
-            created = create_user(tx, self.admin.org, &new(email));
+            created = create_user(tx, self.admin.org, OrgRole::Member, &new(email));
 
             if created.is_ok() {
                 break;

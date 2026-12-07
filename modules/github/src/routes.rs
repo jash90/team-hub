@@ -6,7 +6,6 @@ use hub_app::access::{project_access, project_access_by_id};
 use hub_app::app::set_setting;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::issues::{issue_access, rows_by_ids};
-use hub_app::services::orgs::FIRST_ORG;
 use hub_app::services::projects::branch_pattern;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::dev::PrState;
@@ -68,20 +67,15 @@ fn settings(connection: &Connection) -> ApiResult<GithubSettings> {
     })
 }
 
-/// The GitHub App's registration and the address of GitHub are the instance's, not an organization's: the administrators of organization 1, which runs the instance, change
-/// them, until the instance has an operator of its own (TEAM-62).
+/// The GitHub App's registration and the address of GitHub are the instance's, not an
+/// organization's: only the instance's administrator changes them (TEAM-62), whichever
+/// organization they act in.
 pub fn require_operator(user: &AuthUser) -> ApiResult<()> {
-    user.require_admin()?;
-
-    if user.org != FIRST_ORG {
-        return Err(ApiError::forbidden("Only the organization that runs this instance changes its GitHub connection"));
-    }
-
-    Ok(())
+    user.require_operator()
 }
 
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<GithubSettings> {
-    user.require_admin()?;
+    user.require_owner()?;
     app.run(|app| app.read(settings)).await.map(Json)
 }
 
@@ -111,7 +105,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
 /// nobody has claimed yet) are shown to nobody; an installation's become the organization's that
 /// claims it.
 async fn deliveries(State(app): State<App>, user: AuthUser) -> Reply<Vec<GithubDelivery>> {
-    user.require_admin()?;
+    user.require_owner()?;
 
     app.run(move |app| {
         app.read(|connection| {
