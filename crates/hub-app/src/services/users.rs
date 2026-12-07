@@ -144,8 +144,8 @@ pub struct UserPatch {
 /// Changes a user. People may change their own name, e-mail and password; the role in the
 /// organization and activity are for its owners, who cannot leave it without an active owner.
 /// The role on the instance, and whether an account that has it is active, are for its
-/// administrator, who cannot leave it without one, and who changes them in an organization they
-/// do not own as well: an owner may make them a member of it.
+/// administrator, who cannot leave it without one. The role on the instance they give and take
+/// in an organization they do not own as well, since an owner may make them a member of it.
 /// The e-mail address and the password belong to the account's owner alone: whoever could change
 /// them for somebody else could sign in as that person. An owner sends a link instead.
 /// The GitHub login is not changed here: it is the account a person linked through the GitHub
@@ -164,13 +164,10 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     // Switching an administrator's account off or back on takes the instance's administration
     // away or gives it back, as a change of role would.
     let switches_operator = current.role == Role::Admin && patch.active.is_some_and(|active| active != current.active);
-    // The instance's administrator gives and takes its role, and switches the accounts that have
-    // it, in an organization they act in without owning it.
-    let operates = !own
-        && caller.is_operator()
-        && patch.name.is_none()
-        && patch.org_role.is_none()
-        && (patch.active.is_none() || current.role == Role::Admin);
+    // The instance's administrator gives and takes its role in an organization they act in
+    // without owning it. Switching an account off or on stays the owners' there too: otherwise
+    // making somebody an administrator first would let one switch anybody.
+    let operates = !own && caller.is_operator() && patch.name.is_none() && patch.org_role.is_none() && patch.active.is_none();
 
     if !own && !caller.is_owner() && !operates {
         return Err(ApiError::forbidden("You can only change your own account"));
@@ -183,7 +180,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         return Err(ApiError::forbidden("Only its owner can change an account's e-mail address or password; send a link to set a password instead"));
     }
 
-    if (patch.org_role.is_some() || patch.active.is_some()) && !caller.is_owner() && !operates {
+    if (patch.org_role.is_some() || patch.active.is_some()) && !caller.is_owner() {
         return Err(ApiError::forbidden("Only an owner of the organization can change roles"));
     }
 
