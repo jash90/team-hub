@@ -626,6 +626,33 @@ async fn on_a_runner_of_ones_own_the_work_and_its_pull_request_are_the_requester
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn whoever_holds_somebody_elses_run_never_opens_its_pull_request_in_their_name() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.claim(5).await;
+    hub.event("installation", installation(5, "created")).await;
+    hub.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Card form" })).await;
+    assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
+    let (mut anna, _) = hub.admin.member("Anna Nowak", "anna@example.com").await;
+    let mut annas = with_token(&mut anna).await;
+    let beat = json!({ "runnerId": "annas-box", "name": "Anna's box", "kinds": ["implement"], "version": "0.1.0", "interactive": false });
+    annas.post("/api/m/agents/runners/heartbeat", beat).await;
+
+    // The administrator's run, shared with anybody's runner: Anna's takes it, with a token of
+    // the app for the repository and never the administrator's own.
+    let run = hub.admin.post("/api/m/agents/issues/WEB-1/runs", json!({ "kind": "implement", "repo": "acme/web", "shared": true })).await;
+    let claimed = annas.post("/api/m/agents/runs/claim", json!({ "runnerId": "annas-box", "kinds": ["implement"] })).await;
+    assert_eq!(claimed["run"]["id"], run["id"], "{claimed}");
+    assert!(claimed["credentials"]["githubToken"].as_str().unwrap().starts_with("ghs_"), "{claimed}");
+    assert!(!claimed.to_string().contains("ghu_"), "{claimed}");
+
+    // Its pull request, opened by Anna's runner for that run, is the app's: the administrator
+    // linked an account, and it is still not used for somebody else's machine.
+    let opened = pull_request_by(&mut hub, &mut annas, "agent/web-1-shared", run["id"].as_i64()).await;
+    assert!(opened.starts_with("Bearer ghs_"), "{opened}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_branches_to_test_are_listed_through_the_app_for_anybody_who_sees_the_project() {
     let mut hub = web().await;
     hub.register().await;

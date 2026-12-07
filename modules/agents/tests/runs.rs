@@ -1599,7 +1599,10 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
     assert_eq!(taken["credentials"]["githubToken"], "ghs_acme/shop");
     assert!(!taken.to_string().contains(&format!("ghu_{}", piotr.id)), "{taken}");
     assert_eq!(renew(&world.token, theirs_id).await.1["githubToken"], "ghs_acme/shop");
-    assert_eq!(world.app.run_requester(&world.admin, theirs_id, web2).unwrap(), Some(piotr.id));
+    // Nor does the administrator act as Piotr for it: his run held on somebody else's runner
+    // is opened by the app, not in his name.
+    assert_eq!(world.app.run_requester(&world.admin, theirs_id, web2).unwrap(), None, "somebody else's run");
+    assert_eq!(world.app.run_requester(&piotr, theirs_id, web2).unwrap(), None, "not the holder");
 
     // Piotr's run with no repository: nothing for git on somebody else's runner. It ends.
     let (_, bare) = world.send(&piotr_token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "implement", "onRunner": "box" }))).await;

@@ -729,9 +729,9 @@ struct PullRequestInput {
     run_id: Option<Id>,
 }
 
-/// Who opens a pull request: the requester of agent run `run_id`, when `caller` owns the runner
-/// holding it for this issue and the requester linked their GitHub account; the GitHub App
-/// otherwise. GitHub refusing the requester is an answer: it is not retried as the App.
+/// Who opens a pull request: the requester of agent run `run_id`, when the caller is that
+/// requester, owns the runner holding it for this issue, and linked their GitHub account; the
+/// GitHub App otherwise, also for a run of somebody else's that the caller's runner holds. GitHub refusing the requester is an answer: it is not retried as the App.
 fn pull_request_client(app: &App, caller: &AuthUser, run_id: Option<Id>, issue_id: Id, repo: &crate::model::GithubRepo) -> ApiResult<GithubClient> {
     if let Some(run_id) = run_id {
         if let Some(requester) = app.run_requester(caller, run_id, issue_id)? {
@@ -754,9 +754,9 @@ struct OpenedPullRequest {
 }
 
 /// Opens a pull request for the issue: for whoever has pushed a branch and has no GitHub client
-/// of their own at hand (the desktop app, an agent's runner). For an agent run (`runId`) whose
-/// runner the caller owns, it is opened as the person who requested the run, with the GitHub
-/// account they linked (`pull_request_client`); otherwise with the GitHub App. What GitHub
+/// of their own at hand (the desktop app, an agent's runner). For an agent run (`runId`) that the
+/// caller requested and their own runner holds, it is opened as them, with the GitHub account
+/// they linked (`pull_request_client`); otherwise with the GitHub App. What GitHub
 /// answers is taken in like a delivery, so the pull request is on the issue, and the project's
 /// rules have run, before the webhook says the same.
 async fn create_pull_request(

@@ -186,9 +186,10 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
-    /// The person who requested run `run_id` of this module, when `caller` is the owner of the
-    /// runner holding it and the run is for issue `issue_id` and not over yet; `Some(Ok(None))`
-    /// for one of the module's runs that does not qualify. Work done for the run in the
+    /// The person who requested run `run_id` of this module, when that is `caller`, `caller` is
+    /// also the owner of the runner holding it, and the run is for issue `issue_id` and not over
+    /// yet; `Some(Ok(None))` for one of the module's runs that does not qualify. Whoever holds
+    /// somebody else's run never acts as its requester. Work done for the run in the
     /// requester's name (a pull request) goes through here. Other modules ask through
     /// `App::run_requester`.
     fn run_requester(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id) -> Option<ApiResult<Option<Id>>> {

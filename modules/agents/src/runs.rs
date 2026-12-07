@@ -974,20 +974,23 @@ pub fn refuse(tx: &Tx, id: Id, why: &str) -> ApiResult<()> {
     announce(tx, id)
 }
 
-/// The person who requested a run, for the person whose runner holds it while it is for issue
-/// `issue_id` and not over (`Module::run_requester`): what is done for the run in their name,
-/// such as opening its pull request, is done with their own GitHub account.
+/// The person who requested a run, when that is the caller and a runner of their own holds it
+/// while it is for issue `issue_id` and not over (`Module::run_requester`): what is done for the
+/// run in their name, such as opening its pull request, is done with their own GitHub account.
+/// The same rule as `git_access`: whoever holds somebody else's run (a shared run, or one sent to
+/// their runner) never acts as its requester, and gets `None`.
 pub fn requester(connection: &Connection, caller: &AuthUser, id: Id, issue_id: Id) -> ApiResult<Option<Id>> {
     let held_for_caller =
         query_one(connection, "SELECT requested_by, runner_user_id, issue_id, state, runner_id FROM agent_run WHERE id = ?1", [id], |row| {
-            let (runner_user, issue, state, runner): (Option<Id>, Option<Id>, String, Option<String>) =
-                (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
-            let held = runner_user == Some(caller.id)
+            let (requested_by, runner_user, issue, state, runner): (Id, Option<Id>, Option<Id>, String, Option<String>) =
+                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
+            let held = requested_by == caller.id
+                && runner_user == Some(caller.id)
                 && issue == Some(issue_id)
                 && runner.as_deref().is_some_and(|runner| runner != SERVER_RUNNER)
                 && AgentRunState::parse(&state).is_some_and(|state| state != AgentRunState::Queued && !state.is_finished());
 
-            Ok(held.then_some(row.get::<_, Id>(0)?))
+            Ok(held.then_some(requested_by))
         })?;
 
     Ok(held_for_caller.flatten())
