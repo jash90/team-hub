@@ -28,7 +28,7 @@ use crate::app::{
 };
 use crate::client::api_url;
 use crate::ingest::{ingest, Ingested};
-use crate::model::GithubAppState;
+use crate::model::{GithubAppState, GithubUnfinishedInstallation};
 use crate::routes::{require_operator, signature_matches};
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -93,6 +93,26 @@ pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Github
         ((chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true), org_id),
         |row| row.get::<_, String>(0),
     )?;
+    let unfinished = query_all(
+        connection,
+        "SELECT u.installation_id, p.name, u.started_at FROM gh_unfinished_installation u
+         LEFT JOIN user p ON p.id = u.started_by
+         WHERE u.org_id = ?1
+           -- Only its own claim settles it: another organization's installation is one like any other.
+           AND NOT EXISTS (SELECT 1 FROM gh_installation i WHERE i.id = u.installation_id AND i.org_id = u.org_id AND i.claimed_by IS NOT NULL)
+         ORDER BY u.started_at DESC, u.installation_id",
+        [org_id],
+        |row| {
+            let installation_id: i64 = row.get(0)?;
+
+            Ok(GithubUnfinishedInstallation {
+                installation_id,
+                started_by: row.get(1)?,
+                started_at: row.get(2)?,
+                finish_url: format!("/hooks/github/app/setup?installation_id={installation_id}&setup_action=install"),
+            })
+        },
+    )?;
 
     Ok(GithubAppState {
         registered: registration.is_some(),
@@ -107,6 +127,7 @@ pub fn state(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Github
         base_url: base(app),
         installations: installations(connection, org_id)?,
         manual_webhooks,
+        unfinished,
     })
 }
 
@@ -199,6 +220,7 @@ pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubA
             tx.execute("DELETE FROM setting WHERE key = ?1", [APP_SETTING])?;
             tx.execute("UPDATE gh_installation SET removed_at = ?1, updated_at = ?1 WHERE removed_at IS NULL", [&now_iso()])?;
             tx.execute("DELETE FROM gh_installation_repo", [])?;
+            tx.execute("DELETE FROM gh_unfinished_installation", [])?;
 
             state(app, tx, user.org)
         })
@@ -325,7 +347,15 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Qu
                 .and_then(|id| id.parse::<i64>().ok())
                 .ok_or_else(|| ApiError::bad_request("GitHub did not say which installation was made"))?;
             let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
-            let state = app.db.write(|tx| new_state(tx, user.id, "install", Some(installation), &now_iso()))?;
+            let state = app.db.write(|tx| {
+                // Noted for the organization until it is claimed, so that it can be finished later.
+                tx.execute(
+                    "INSERT INTO gh_unfinished_installation (installation_id, org_id, started_by, started_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (installation_id, org_id) DO UPDATE SET started_by = excluded.started_by, started_at = excluded.started_at",
+                    (installation, user.org, user.id, now_iso()),
+                )?;
+                new_state(tx, user.id, "install", Some(installation), &now_iso())
+            })?;
             let callback = format!("{}/hooks/github/app/authorized", base(app));
 
             Ok(redirect(format!(
@@ -378,6 +408,9 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
                 }
 
                 upsert_installation(tx, &info, Some(&user), &now_iso())?;
+                // What GitHub sent from it while nobody had claimed it is now this organization's.
+                tx.execute("UPDATE gh_delivery SET org_id = ?2 WHERE installation_id = ?1 AND org_id IS NULL", (installation, user.org))?;
+                tx.execute("DELETE FROM gh_unfinished_installation WHERE installation_id = ?1 AND org_id = ?2", (installation, user.org))?;
                 store_installation_repos(tx, installation, &repos)
             })?;
 
@@ -404,6 +437,7 @@ fn installation_event(app: &App, event: &str, payload: &Value) -> ApiResult<Inge
         return app.db.write(|tx| {
             // Its organization still sees it, as uninstalled.
             tx.execute("UPDATE gh_installation SET removed_at = ?2, claimed_by = NULL, updated_at = ?2 WHERE id = ?1", (info.id, &now))?;
+            tx.execute("DELETE FROM gh_unfinished_installation WHERE installation_id = ?1", [info.id])?;
             tx.execute("DELETE FROM gh_installation_repo WHERE installation_id = ?1", [info.id])?;
 
             Ok(Ingested::noted("installation removed"))
@@ -533,11 +567,12 @@ pub async fn app_events(State(app): State<App>, headers: HeaderMap, body: Bytes)
         let outcome = ingested.outcome;
         let notes = run_actions(app, ingested.actions);
 
-        // Logged for the installation's organization; a delivery of one nobody claimed is nobody's.
+        // Logged for the organization that has the installation claimed; a delivery of one nobody
+        // has claimed (also one disconnected since) is nobody's until somebody claims it.
         app.db.write(|tx| {
             Ok(tx.execute(
                 "INSERT OR IGNORE INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail, installation_id, org_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT org_id FROM gh_installation WHERE id = ?7))",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT org_id FROM gh_installation WHERE id = ?7 AND claimed_by IS NOT NULL))",
                 (&delivery, &event, &repo, now_iso(), &outcome, notes.join("; "), installation),
             )?)
         })?;

@@ -811,6 +811,19 @@ function AppCard() {
                 </tbody>
               </table>
             )}
+            {data.unfinished.map((unfinished) => (
+              <div key={unfinished.installationId} className="note" role="status">
+                <Icon name="info" />
+                <span>
+                  {t('The GitHub App installation {number}, started {date}{by}, is not connected yet. Until it is, nothing GitHub sends from it is shown.', {
+                    number: unfinished.installationId,
+                    date: formatDateTime(unfinished.startedAt),
+                    by: unfinished.startedBy ? t(' by {name}', { name: unfinished.startedBy }) : '',
+                  })}{' '}
+                  <a href={unfinished.finishUrl}>{t('Finish connecting')}</a>
+                </span>
+              </div>
+            ))}
             {data.manualWebhooks.length > 0 && (
               <div className="note" role="status">
                 <Icon name="info" />

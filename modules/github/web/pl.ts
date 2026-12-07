@@ -170,6 +170,10 @@ export const polish: Record<string, string> = {
   'These repositories get their events through the app; delete their manual webhook on GitHub: {repos}':
     'Te repozytoria dostają zdarzenia przez aplikację; usuń ich ręczny webhook na GitHubie: {repos}',
   'Connect with GitHub': 'Połącz z GitHubem',
+  'The GitHub App installation {number}, started {date}{by}, is not connected yet. Until it is, nothing GitHub sends from it is shown.':
+    'Instalacja aplikacji GitHub nr {number}, rozpoczęta {date}{by}, nie jest jeszcze połączona. Dopóki tego nie dokończysz, nic z tego, co z niej przysyła GitHub, nie jest pokazywane.',
+  ' by {name}': ' przez {name}',
+  'Finish connecting': 'Dokończ połączenie',
   'Remove the app': 'Usuń aplikację',
   'Remove the GitHub App?': 'Usunąć aplikację GitHub?',
   'The GitHub App is removed': 'Aplikacja GitHub została usunięta',

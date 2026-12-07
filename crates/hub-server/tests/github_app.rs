@@ -678,3 +678,61 @@ async fn an_installation_serves_only_the_organization_that_claimed_it() {
     hub.admin.delete("/api/m/github/app/installations/5").await;
     assert_eq!(hub.sync("acme/web").await, INSTANCE_TOKEN, "organization 2's installation does not call GitHub for organization 1");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_an_unfinished_installation_sends_is_shown_to_nobody_until_its_organization_finishes() {
+    let mut hub = Hub::new().await;
+    hub.register().await;
+    let app = hub.app.clone();
+    let github = hub.github.clone();
+    let (mut second, _) = common::other_org(&app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+
+    // Organization 2's administrator installs the app on GitHub and leaves at the sign-in.
+    let (_, location) = second.visit("/hooks/github/app/setup?installation_id=7&setup_action=install").await;
+    assert!(location.unwrap().starts_with(&format!("{github}/login/oauth/authorize")));
+    assert_eq!(hub.event("ping", json!({ "zen": "Keep it simple" })).await, "pong");
+    assert_eq!(hub.event("installation", installation(7, "created")).await, "installation created");
+    assert_eq!(hub.event("push", push("acme/web", Some(7), "feature/theirs")).await, "ignored: unknown installation");
+
+    let outcomes = |deliveries: Value| -> Vec<String> {
+        deliveries.as_array().unwrap().iter().map(|delivery| delivery["outcome"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(outcomes(hub.admin.get("/api/m/github/deliveries").await), Vec::<String>::new(), "not even the instance's organization sees them");
+    assert_eq!(outcomes(second.get("/api/m/github/deliveries").await), Vec::<String>::new());
+
+    // It is told to finish, and nobody else is.
+    let unfinished = second.get("/api/m/github/app").await["unfinished"].clone();
+    assert_eq!(unfinished.as_array().map(Vec::len), Some(1), "{unfinished}");
+    assert_eq!(
+        (&unfinished[0]["installationId"], &unfinished[0]["startedBy"], &unfinished[0]["finishUrl"]),
+        (&json!(7), &json!("Olga Other"), &json!("/hooks/github/app/setup?installation_id=7&setup_action=install"))
+    );
+    assert_eq!(hub.admin.get("/api/m/github/app").await["unfinished"], json!([]));
+
+    // Once finished, what the installation sent is its log; the ping stays nobody's.
+    hub.seen.lock().unwrap().user_installations = vec![7];
+    assert_eq!(Hub::install_as(&mut second, &github, 7).await, "/settings/github?installed=acme");
+    assert_eq!(second.get("/api/m/github/app").await["unfinished"], json!([]));
+    second.visit("/hooks/github/app/setup?installation_id=7&setup_action=install").await;
+    assert_eq!(second.get("/api/m/github/app").await["unfinished"], json!([]), "a connected installation started again is not unfinished");
+    assert_eq!(outcomes(second.get("/api/m/github/deliveries").await), ["ignored: unknown installation", "installation created"]);
+    assert_eq!(outcomes(hub.admin.get("/api/m/github/deliveries").await), Vec::<String>::new());
+
+    // A number another organization has connected is unfinished like any other.
+    let unfinished_ids = |state: Value| -> Vec<i64> { state["unfinished"].as_array().unwrap().iter().map(|row| row["installationId"].as_i64().unwrap()).collect() };
+    hub.seen.lock().unwrap().user_installations = vec![5, 7];
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
+    second.visit("/hooks/github/app/setup?installation_id=5&setup_action=install").await;
+    second.visit("/hooks/github/app/setup?installation_id=9999&setup_action=install").await;
+    let mut started = unfinished_ids(second.get("/api/m/github/app").await);
+    started.sort();
+    assert_eq!(started, [5, 9999]);
+
+    // What it sends once disconnected waits for whoever claims it next.
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    assert_eq!(hub.event("push", push("acme/web", Some(5), "feature/gap")).await, "ignored: unknown installation");
+    assert_eq!(outcomes(hub.admin.get("/api/m/github/deliveries").await), Vec::<String>::new(), "not the organization that let it go");
+    assert_eq!(Hub::install_as(&mut second, &github, 5).await, "/settings/github?installed=acme");
+    assert_eq!(outcomes(second.get("/api/m/github/deliveries").await).first().map(String::as_str), Some("ignored: unknown installation"));
+    assert_eq!(unfinished_ids(second.get("/api/m/github/app").await), [9999]);
+}

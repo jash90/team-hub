@@ -400,6 +400,20 @@ pub struct GithubAppState {
     /// Connected repositories that now get events through the app but still send them through
     /// a manual webhook too, which can be deleted on GitHub.
     pub manual_webhooks: Vec<String>,
+    /// Installations an administrator of this organization started on GitHub and did not finish
+    /// connecting here: until they do, nothing GitHub sends from them is shown.
+    pub unfinished: Vec<GithubUnfinishedInstallation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubUnfinishedInstallation {
+    pub installation_id: i64,
+    pub started_by: Option<String>,
+    pub started_at: String,
+    /// Where the connection is taken up again: GitHub's sign-in for that installation.
+    pub finish_url: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
