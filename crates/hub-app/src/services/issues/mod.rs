@@ -32,7 +32,7 @@ pub use import::{import_change, import_comment, import_issue, import_worklog, Im
 pub use index::reindex_issue;
 pub use links::{add_link, delete_link, load_links};
 pub use moving::{move_issue, MoveRequest};
-pub use rows::{decorate, issue_access, issue_id_by_key, load_rows, row_by_id, rows_by_ids, ISSUE_SELECT};
+pub use rows::{decorate, issue_access, issue_id_by_key, load_rows, row_by_id, rows_by_ids, ISSUE_ID_BY_KEY, ISSUE_SELECT};
 pub use update::update_issue;
 pub use watchers::set_watching;
 pub use worklogs::{add_worklog, delete_worklog, load_worklogs};

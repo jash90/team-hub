@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use hub_app::db::{Db, FOREIGN_KEYS_OFF};
 use hub_app::schema::MIGRATIONS;
+use hub_app::services::issues::ISSUE_ID_BY_KEY;
 use hub_app::{App, Config, Module, ModuleMeta};
 use hub_server::modules;
 use rusqlite::types::Value;
@@ -84,63 +85,122 @@ fn tables(connection: &Connection) -> Vec<String> {
 struct Column {
     name: String,
     kind: String,
+    /// The column's place in the primary key, 0 outside it.
+    pk: i64,
 }
 
 fn columns(connection: &Connection, table: &str) -> Vec<Column> {
-    let mut statement = connection.prepare("SELECT name, upper(type) FROM pragma_table_xinfo(?1) WHERE hidden = 0 ORDER BY cid").unwrap();
+    let mut statement = connection.prepare("SELECT name, upper(type), pk FROM pragma_table_xinfo(?1) WHERE hidden = 0 ORDER BY cid").unwrap();
 
     statement
-        .query_map([table], |row| Ok(Column { name: row.get(0)?, kind: row.get(1)? }))
+        .query_map([table], |row| Ok(Column { name: row.get(0)?, kind: row.get(1)?, pk: row.get(2)? }))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap()
 }
 
-/// The one value the filler puts in a column: the same for a column and every column that
-/// points to it, so that one row in every table points to the row of the table it names.
-fn filler(table: &str, column: &Column) -> Value {
-    if column.kind.contains("INT") {
-        Value::Integer(1)
-    } else if column.kind.contains("REAL") || column.kind.contains("FLOA") || column.kind.contains("DOUB") {
-        Value::Real(1.5)
-    } else if column.kind.contains("BLOB") {
-        Value::Blob(vec![1, 2, 3])
-    } else {
-        Value::Text(format!("{table}.{}", column.name))
+/// A table as the filler sees it: its columns and, for each foreign key, the column, the table
+/// pointed to and the column pointed to there.
+struct Shape {
+    columns: Vec<Column>,
+    references: Vec<(String, String, String)>,
+}
+
+/// The rows the filler puts in every table, every column filled, so that a column a copy leaves
+/// out, swaps with another or fills from another shows:
+/// - the row `row` of the table at place `index` has the id `1000 + 100 * index + 7 * row`:
+///   never 1, never the id of another row, never one more than another;
+/// - any other integer is `1_000_000 + 10_000 * index + 100 * column + 3 * row`, its own for every
+///   column of every row; a text is `table.column.row`. No column of the schema has a CHECK
+///   constraint, so none of them is held to 0 and 1;
+/// - a foreign key holds the id of a row of the table it names that exists: the k-th foreign key
+///   of a table to one table points from row `row` to row `(row + k + 1) % rows`, so two keys to
+///   the same table, such as `issue.assignee_id` and `issue.reporter_id`, point to two rows, and
+///   a key to its own table, such as `issue.parent_id`, to another row.
+struct Filler {
+    shapes: BTreeMap<String, Shape>,
+    places: BTreeMap<String, usize>,
+    /// Rows per table: one more than the most foreign keys from one table to one table.
+    rows: usize,
+}
+
+impl Filler {
+    fn new(connection: &Connection) -> Filler {
+        let shapes: BTreeMap<String, Shape> = tables(connection)
+            .into_iter()
+            .map(|table| {
+                let mut statement = connection.prepare("SELECT \"from\", \"table\", coalesce(\"to\", 'id') FROM pragma_foreign_key_list(?1) ORDER BY id").unwrap();
+                let references =
+                    statement.query_map([&table], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+                let shape = Shape { columns: columns(connection, &table), references };
+
+                (table, shape)
+            })
+            .collect();
+        let places = shapes.keys().enumerate().map(|(index, table)| (table.clone(), index)).collect();
+        let most = shapes
+            .values()
+            .flat_map(|shape| shape.references.iter().map(|(_, parent, _)| shape.references.iter().filter(|(_, other, _)| other == parent).count()))
+            .max()
+            .unwrap_or(0);
+
+        Filler { shapes, places, rows: most + 1 }
+    }
+
+    fn value(&self, table: &str, column: &str, row: usize) -> Value {
+        let shape = &self.shapes[table];
+        let index = self.places[table];
+        let (cid, definition) = shape.columns.iter().enumerate().find(|(_, candidate)| candidate.name == column).expect("the column");
+
+        if let Some(position) = shape.references.iter().position(|(from, _, _)| from == column) {
+            let (_, parent, to) = &shape.references[position];
+            let k = shape.references[..position].iter().filter(|(_, other, _)| other == parent).count();
+
+            return self.value(parent, to, (row + k + 1) % self.rows);
+        }
+
+        let single_key = shape.columns.iter().filter(|candidate| candidate.pk > 0).count() == 1;
+        if definition.kind.contains("INT") && definition.pk > 0 && single_key {
+            Value::Integer(1000 + 100 * index as i64 + 7 * row as i64)
+        } else if definition.kind.contains("INT") {
+            Value::Integer(1_000_000 + 10_000 * index as i64 + 100 * cid as i64 + 3 * row as i64)
+        } else if definition.kind.contains("REAL") || definition.kind.contains("FLOA") || definition.kind.contains("DOUB") {
+            Value::Real(index as f64 + cid as f64 / 100.0 + row as f64 / 10_000.0)
+        } else if definition.kind.contains("BLOB") {
+            Value::Blob(vec![index as u8, cid as u8, row as u8])
+        } else {
+            Value::Text(format!("{table}.{column}.{row}"))
+        }
     }
 }
 
-/// One more row in every table, every column filled, so that a column a copy leaves out shows; a
-/// column that points to a row of its own table, such as `issue.parent_id`, points to the row
-/// itself. A table the migrations already put a row 1 in, such as `organization`, keeps that row.
+/// The filler's rows in every table, next to those the migrations put there, such as
+/// organization 1.
 fn fill(path: &Path) {
     let connection = Connection::open(path).unwrap();
     connection.pragma_update(None, "foreign_keys", false).unwrap();
+    let filler = Filler::new(&connection);
 
-    for table in tables(&connection) {
-        let mut statement = connection.prepare("SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list(?1)").unwrap();
-        let references: Vec<(String, String, Option<String>)> =
-            statement.query_map([&table], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
-        let columns = columns(&connection, &table);
-        let values: Vec<Value> = columns
-            .iter()
-            .map(|column| match references.iter().find(|(from, _, _)| *from == column.name) {
-                Some((_, parent, to)) => {
-                    let to = to.clone().unwrap_or_else(|| "id".to_string());
-                    let target = self::columns(&connection, parent).into_iter().find(|candidate| candidate.name == to).expect("the column pointed to");
+    for (table, shape) in &filler.shapes {
+        let names: Vec<String> = shape.columns.iter().map(|column| format!("\"{}\"", column.name)).collect();
+        let marks: Vec<String> = (1..=shape.columns.len()).map(|index| format!("?{index}")).collect();
+        let sql = format!("INSERT INTO \"{table}\" ({}) VALUES ({})", names.join(", "), marks.join(", "));
 
-                    filler(parent, &target)
-                }
-                None => filler(&table, column),
-            })
-            .collect();
-        let names: Vec<String> = columns.iter().map(|column| format!("\"{}\"", column.name)).collect();
-        let marks: Vec<String> = (1..=columns.len()).map(|index| format!("?{index}")).collect();
+        for row in 0..filler.rows {
+            let values: Vec<Value> = shape.columns.iter().map(|column| filler.value(table, &column.name, row)).collect();
 
-        connection
-            .execute(&format!("INSERT OR IGNORE INTO \"{table}\" ({}) VALUES ({})", names.join(", "), marks.join(", ")), rusqlite::params_from_iter(values))
-            .unwrap_or_else(|error| panic!("a row in {table}: {error}"));
+            connection.execute(&sql, rusqlite::params_from_iter(values)).unwrap_or_else(|error| panic!("row {row} in {table}: {error}"));
+        }
     }
+}
+
+/// The integer columns of the rows of `table`, by row, a NULL as 0.
+fn integers(connection: &Connection, table: &str) -> Vec<Vec<i64>> {
+    let names: Vec<String> = columns(connection, table).iter().filter(|column| column.kind.contains("INT")).map(|column| format!("\"{}\"", column.name)).collect();
+    let mut statement = connection.prepare(&format!("SELECT {} FROM \"{table}\"", names.join(", "))).unwrap();
+    let width = statement.column_count();
+
+    statement.query_map([], |row| (0..width).map(|index| row.get::<_, Option<i64>>(index).map(|value| value.unwrap_or(0))).collect()).unwrap().collect::<rusqlite::Result<_>>().unwrap()
 }
 
 /// Every row of every table, each value as SQL quotes it.
@@ -234,6 +294,18 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         let empty: Vec<&String> = before.iter().filter(|(_, rows)| rows.is_empty()).map(|(table, _)| table).collect();
         assert!(empty.is_empty(), "every table has a row before the migration: {empty:?}");
         assert!(violations(&connection).is_empty(), "the filler points every row to a row that exists: {:?}", violations(&connection));
+        for table in ["project", "issue", "wiki_space"] {
+            let rows = integers(&connection, table);
+            assert!(rows.len() > 1, "{table} has more than one row: {rows:?}");
+            assert!(rows.iter().flatten().all(|value| *value != 1), "no integer of {table} is 1: {rows:?}");
+            for row in &rows {
+                assert_eq!(row.iter().collect::<BTreeSet<_>>().len(), row.len(), "no two integer columns of a row of {table} agree: {rows:?}");
+            }
+            for column in 0..rows[0].len() {
+                let values: BTreeSet<i64> = rows.iter().map(|row| row[column]).collect();
+                assert_eq!(values.len(), rows.len(), "no two rows of {table} agree in an integer column: {rows:?}");
+            }
+        }
         assert_eq!(unique(&connection, "project"), BTreeSet::from(["key".to_string()]), "a project key was unique in the instance");
 
         (before, attached(&connection), migrations(&connection), definitions(&connection))
@@ -294,15 +366,10 @@ fn a_key_is_found_through_its_index() {
     App::new(config.clone(), modules()).unwrap();
     let connection = Connection::open(config.database_path()).unwrap();
 
-    let mut statement = connection
-        .prepare(
-            "EXPLAIN QUERY PLAN SELECT i.id, i.project_id FROM issue i JOIN project p ON p.id = i.project_id
-             WHERE i.key = 'web-1' COLLATE NOCASE AND p.org_id = 1",
-        )
-        .unwrap();
-    let plan: Vec<String> = statement.query_map([], |row| row.get(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let mut statement = connection.prepare(&format!("EXPLAIN QUERY PLAN {ISSUE_ID_BY_KEY}")).unwrap();
+    let plan: Vec<String> = statement.query_map(("WEB-1", 1), |row| row.get(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
 
-    assert!(plan.iter().any(|step| step.contains("issue_by_key")), "{plan:?}");
+    assert!(plan.iter().any(|step| step.contains("issue_by_key")), "the lookup of issue_id_by_key uses the index issue_by_key: {plan:?}");
 }
 
 /// The migration on a copy of a real database: `TEAM_HUB_MIGRATE_COPY` names the copy, which is
