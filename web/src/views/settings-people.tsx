@@ -55,7 +55,10 @@ export function People() {
           {boot.users.map((user) => {
             const own = access.data?.find((one) => one.userId === user.id);
             const invitation = own?.invitation ?? null;
-            const invitable = own !== undefined && user.id !== me.id && !(user.active && own.hasPassword);
+            // An account that administers the instance is invited, switched off and on by its
+            // administrator alone.
+            const instances = user.role === 'admin' && !operator;
+            const invitable = own !== undefined && user.id !== me.id && !instances && !(user.active && own.hasPassword);
             // Somebody who signs in now gets a link to set a new password, in their own mailbox.
             const resettable = own !== undefined && user.id !== me.id && user.active && own.hasPassword;
             const pending = invitation?.kind === 'password' ? null : invitation;
@@ -109,7 +112,7 @@ export function People() {
                       {t('Withdraw')}
                     </Button>
                   )}
-                  {user.id !== me.id && !pending && (
+                  {user.id !== me.id && !pending && !instances && (
                     <Button size="sm" onClick={() => void change(user, { active: !user.active })}>
                       {user.active ? t('Deactivate') : t('Reactivate')}
                     </Button>
