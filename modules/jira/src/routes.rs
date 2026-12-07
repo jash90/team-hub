@@ -161,12 +161,13 @@ async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<JiraTe
     Ok(Json(result))
 }
 
-fn local_project(connection: &Connection, key: &str) -> ApiResult<Option<JiraLocalProject>> {
+/// The organization's project with this key, if it has one.
+fn local_project(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<JiraLocalProject>> {
     query_one(
         connection,
         "SELECT p.name, (SELECT count(*) FROM issue WHERE project_id = p.id), j.last_import_at
-         FROM project p LEFT JOIN jira_project j ON j.project_id = p.id WHERE p.key = ?1 COLLATE NOCASE",
-        [key],
+         FROM project p LEFT JOIN jira_project j ON j.project_id = p.id WHERE p.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
+        (key, org_id),
         |row| Ok(JiraLocalProject { name: row.get(0)?, issue_count: row.get(1)?, imported_at: row.get(2)? }),
     )
 }
@@ -197,7 +198,7 @@ async fn remote_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<Ji
             remote
                 .into_iter()
                 .map(|(project, issue_count)| {
-                    let local = local_project(connection, &project.key)?;
+                    let local = local_project(connection, user.org, &project.key)?;
 
                     Ok(JiraRemoteProject {
                         key: project.key,
@@ -214,19 +215,25 @@ async fn remote_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<Ji
     .map(Json)
 }
 
-/// The mapping an import of this structure would use, and the project it would write into.
-fn describe(connection: &Connection, structure: &Structure, chosen: Option<&JiraMapping>) -> ApiResult<(JiraMapping, Option<JiraLocalProject>)> {
-    let users: Vec<(Id, String)> = query_all(connection, "SELECT id, email FROM user", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    let stored = import::stored(connection, &structure.key)?.and_then(|stored| stored.mapping);
+/// The mapping an import of this structure into `org_id` would use, and the project it would
+/// write into. Jira's people are matched among the organization's members only.
+fn describe(
+    connection: &Connection,
+    org_id: Id,
+    structure: &Structure,
+    chosen: Option<&JiraMapping>,
+) -> ApiResult<(JiraMapping, Option<JiraLocalProject>)> {
+    let users = import::members(connection, org_id)?;
+    let stored = import::stored(connection, org_id, &structure.key)?.and_then(|stored| stored.mapping);
 
     let mut mapping = mapping::resolve(structure, &users, stored.as_ref(), chosen);
 
     // Whoever an earlier import matched or created an account for is that person again.
     for entry in mapping.users.iter_mut().filter(|entry| entry.user_id.is_none()) {
-        entry.user_id = query_one(connection, "SELECT user_id FROM jira_user WHERE account = ?1", [&entry.account], |row| row.get(0))?;
+        entry.user_id = import::known_person(connection, org_id, &entry.account)?;
     }
 
-    Ok((mapping, local_project(connection, &structure.key)?))
+    Ok((mapping, local_project(connection, org_id, &structure.key)?))
 }
 
 async fn preview(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<JiraPreview> {
@@ -246,7 +253,7 @@ async fn preview(State(app): State<App>, user: AuthUser, Path(key): Path<String>
 
     app.run(move |app| {
         app.read(|connection| {
-            let (mapping, local) = describe(connection, &structure, None)?;
+            let (mapping, local) = describe(connection, user.org, &structure, None)?;
 
             Ok(JiraPreview {
                 project_key: structure.key.clone(),
@@ -294,13 +301,13 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
 async fn list_jobs(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraJob>> {
     user.require_admin()?;
 
-    app.run(|app| app.read(|connection| jobs::list(connection, KEPT_JOBS))).await.map(Json)
+    app.run(move |app| app.read(|connection| jobs::list(connection, user.org, KEPT_JOBS))).await.map(Json)
 }
 
 async fn get_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<JiraJob> {
     user.require_admin()?;
 
-    app.run(move |app| app.read(|connection| jobs::get(connection, id))).await.map(Json)
+    app.run(move |app| app.read(|connection| jobs::get_in(connection, user.org, id))).await.map(Json)
 }
 
 async fn cancel_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<JiraJob> {
@@ -308,7 +315,7 @@ async fn cancel_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
 
     app.run(move |app| {
         app.db.write(|tx| {
-            jobs::request_cancel(tx, id)?;
+            jobs::request_cancel(tx, user.org, id)?;
             jobs::get(tx, id)
         })
     })
@@ -335,12 +342,16 @@ fn percent_decode(text: &str) -> String {
 /// the issues an import of it would write.
 /// An uploaded file is its uploader's alone: another administrator who guesses its number gets
 /// the same answer as for a number nobody has.
-fn read_upload(app: &App, uploader: Id, upload_id: Id, request: &JiraCsvRequest) -> ApiResult<(JiraCsvPreview, Parsed)> {
+/// A file `uploader` sent in the organization the request acts in.
+fn read_upload(app: &App, uploader: &AuthUser, upload_id: Id, request: &JiraCsvRequest) -> ApiResult<(JiraCsvPreview, Parsed)> {
     let (filename, content): (String, String) = app
         .read(|connection| {
-            query_one(connection, "SELECT filename, content FROM jira_upload WHERE id = ?1 AND uploaded_by = ?2", [upload_id, uploader], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            query_one(
+                connection,
+                "SELECT filename, content FROM jira_upload WHERE id = ?1 AND uploaded_by = ?2 AND org_id = ?3",
+                [upload_id, uploader.id, uploader.org],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
         })?
         .ok_or_else(|| ApiError::not_found("Upload"))?;
     let table = csv::parse(&content);
@@ -360,7 +371,7 @@ fn read_upload(app: &App, uploader: Id, upload_id: Id, request: &JiraCsvRequest)
         }
     };
     let parsed = csv::read(&table, &columns, &project_key, request.project_name.as_deref(), &now_iso());
-    let (mapping, local) = app.read(|connection| describe(connection, &parsed.structure, request.mapping.as_ref()))?;
+    let (mapping, local) = app.read(|connection| describe(connection, uploader.org, &parsed.structure, request.mapping.as_ref()))?;
     let preview = JiraCsvPreview {
         upload_id,
         filename,
@@ -410,7 +421,7 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
             Ok(tx.last_insert_rowid())
         })?;
 
-        match read_upload(app, user.id, upload_id, &JiraCsvRequest::default()) {
+        match read_upload(app, &user, upload_id, &JiraCsvRequest::default()) {
             Ok((preview, _)) => Ok(preview),
             Err(error) => {
                 // A file that cannot be read at all is not worth keeping.
@@ -427,7 +438,7 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
 async fn preview_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<JiraCsvRequest>) -> Reply<JiraCsvPreview> {
     user.require_admin()?;
 
-    app.run(move |app| read_upload(app, user.id, id, &request).map(|(preview, _)| preview)).await.map(Json)
+    app.run(move |app| read_upload(app, &user, id, &request).map(|(preview, _)| preview)).await.map(Json)
 }
 
 async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<JiraCsvRequest>) -> Reply<JiraJob> {
@@ -438,7 +449,7 @@ async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
         Options { into_existing: request.into_existing.unwrap_or(false), overwrite_local: request.overwrite_local.unwrap_or(false), full: true };
     let (job, parsed, mapping) = app
         .run(move |app| {
-            let (preview, parsed) = read_upload(app, admin.id, id, &request)?;
+            let (preview, parsed) = read_upload(app, &user, id, &request)?;
 
             if parsed.issues.is_empty() {
                 return Err(ApiError::bad_request(format!("The file has no issues of {}", preview.project_key)));
@@ -490,13 +501,15 @@ fn shown(connection: &Connection, field: &str, value: &str) -> ApiResult<String>
     })
 }
 
-fn describe_write_back(connection: &Connection) -> ApiResult<Vec<JiraWriteBack>> {
+/// The organization's projects imported from Jira, and what sending their changes there is at.
+fn describe_write_back(connection: &Connection, org_id: Id) -> ApiResult<Vec<JiraWriteBack>> {
     let mut projects: Vec<(Id, JiraWriteBack)> = query_all(
         connection,
         "SELECT p.id, p.key, p.name, j.remote_key, j.write_back, u.name, j.write_back_error, j.last_import_at,
                 (SELECT count(*) FROM jira_dirty d JOIN issue i ON i.id = d.issue_id WHERE i.project_id = p.id)
-         FROM jira_project j JOIN project p ON p.id = j.project_id LEFT JOIN user u ON u.id = j.write_back_by ORDER BY p.key",
-        [],
+         FROM jira_project j JOIN project p ON p.id = j.project_id LEFT JOIN user u ON u.id = j.write_back_by
+         WHERE p.org_id = ?1 ORDER BY p.key",
+        [org_id],
         |row| {
             Ok((
                 row.get(0)?,
@@ -553,7 +566,7 @@ fn describe_write_back(connection: &Connection) -> ApiResult<Vec<JiraWriteBack>>
 async fn list_write_back(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraWriteBack>> {
     user.require_admin()?;
 
-    app.run(|app| app.read(describe_write_back)).await.map(Json)
+    app.run(move |app| app.read(|connection| describe_write_back(connection, user.org))).await.map(Json)
 }
 
 /// Switches sending a project's changes to Jira on or off. Switched on, the whole project is
@@ -571,17 +584,16 @@ async fn switch_write_back(
             .read(|connection| {
                 query_one(
                     connection,
-                    "SELECT p.id, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE p.key = ?1 COLLATE NOCASE",
-                    [&key],
+                    "SELECT p.id, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id
+                     WHERE p.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
+                    (&key, user.org),
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
             })?
             .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
 
         if update.on {
-            // The project's organization: its Jira, and where the import puts the people it meets.
-            let org = app.read(|connection| project_org(connection, project_id))?;
-            let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, org)?))?;
+            let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, user.org)?))?;
             client.detect()?;
 
             if !client.cloud {
@@ -594,7 +606,7 @@ async fn switch_write_back(
                 jobs::create(tx, "api", &remote_key, &user)
             })?;
             let options = Options { into_existing: true, overwrite_local: false, full: true };
-            let request = Request { job_id: job.id, admin: AuthUser { org, ..user.clone() }, project_key: remote_key, options, mapping: None };
+            let request = Request { job_id: job.id, admin: user.clone(), project_key: remote_key, options, mapping: None };
 
             import::spawn(app, request, Source::Api)?;
         } else {
@@ -603,7 +615,7 @@ async fn switch_write_back(
             app.write(user.actor(), |tx| write_back::switch_off(tx, project_id))?;
         }
 
-        app.read(describe_write_back)
+        app.read(|connection| describe_write_back(connection, user.org))
     })
     .await
     .map(Json)
@@ -615,19 +627,24 @@ async fn sync_now(State(app): State<App>, user: AuthUser, Path(key): Path<String
 
     app.run_blocking(move |app| {
         let mut sessions = std::collections::HashMap::new();
-        let wanted: Vec<Id> = app
-            .read(|connection| write_back::projects(app, connection))?
-            .into_iter()
-            .filter(|(_, known, _)| known.eq_ignore_ascii_case(&key))
-            .map(|(id, _, _)| id)
-            .collect();
+        let wanted: Vec<Id> = app.read(|connection| {
+            let mut wanted = Vec::new();
+
+            for (id, known, _) in write_back::projects(app, connection)? {
+                if known.eq_ignore_ascii_case(&key) && project_org(connection, id)? == user.org {
+                    wanted.push(id);
+                }
+            }
+
+            Ok(wanted)
+        })?;
 
         if wanted.is_empty() {
             return Err(ApiError::conflict("Changes of this project do not go to Jira"));
         }
 
-        push::round(app, &mut sessions, &|id| wanted.contains(&id))?;
-        app.read(describe_write_back)
+        push::round_of(app, &mut sessions, &wanted)?;
+        app.read(|connection| describe_write_back(connection, user.org))
     })
     .await
     .map(Json)
@@ -638,13 +655,18 @@ async fn decide_conflict(State(app): State<App>, user: AuthUser, Json(decision):
 
     app.run(move |app| {
         app.write(user.actor(), |tx| {
-            let issue_id: Id = query_one(tx, "SELECT id FROM issue WHERE key = ?1 COLLATE NOCASE", [&decision.issue_key], |row| row.get(0))?
-                .ok_or_else(|| ApiError::not_found("Issue"))?;
+            let issue_id: Id = query_one(
+                tx,
+                "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
+                (&decision.issue_key, user.org),
+                |row| row.get(0),
+            )?
+            .ok_or_else(|| ApiError::not_found("Issue"))?;
 
             write_back::decide(tx, issue_id, &decision.field, decision.keep_here)
         })?;
         write_back::wake();
-        app.read(describe_write_back)
+        app.read(|connection| describe_write_back(connection, user.org))
     })
     .await
     .map(Json)
@@ -654,9 +676,9 @@ async fn retry_problem(State(app): State<App>, user: AuthUser, Path(id): Path<Id
     user.require_admin()?;
 
     app.run(move |app| {
-        app.write(user.actor(), |tx| write_back::try_again(tx, id))?;
+        app.write(user.actor(), |tx| write_back::try_again(tx, user.org, id))?;
         write_back::wake();
-        app.read(describe_write_back)
+        app.read(|connection| describe_write_back(connection, user.org))
     })
     .await
     .map(Json)

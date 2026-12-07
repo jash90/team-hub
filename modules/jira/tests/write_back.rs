@@ -2563,7 +2563,7 @@ async fn a_word_about_a_move_is_kept_with_the_move() {
     let problem = count(app, "SELECT id FROM jira_problem WHERE subject = 'board'");
 
     // Whatever becomes of the event: this one is not listened to.
-    app.write(Actor::system("Jira"), |tx| hub_mod_jira::write_back::try_again(tx, problem)).unwrap();
+    app.write(Actor::system("Jira"), |tx| hub_mod_jira::write_back::try_again(tx, hub_app::services::orgs::FIRST_ORG, problem)).unwrap();
     assert_eq!(count(app, "SELECT count(*) FROM jira_dirty WHERE placed = 1"), 1);
 }
 

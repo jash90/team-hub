@@ -13,6 +13,7 @@ use chrono_tz::Tz;
 use hub_app::access::ProjectAccess;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::history::FieldChange;
+use hub_app::services::orgs::members_of;
 use hub_app::services::issues::{import_change, import_comment, import_issue, import_worklog, reindex_issue, ImportedIssue};
 use hub_app::services::projects::{
     add_component, add_status, add_type, create_project, delete_status, delete_type, update_status, ComponentInput, NewProject, StatusInput,
@@ -90,16 +91,40 @@ pub struct Stored {
     pub mapping: Option<JiraMapping>,
 }
 
-pub fn stored(connection: &Connection, project_key: &str) -> ApiResult<Option<Stored>> {
+/// What is remembered about the organization's project with this key.
+pub fn stored(connection: &Connection, org_id: Id, project_key: &str) -> ApiResult<Option<Stored>> {
     query_one(
         connection,
-        "SELECT j.cursor, j.mapping FROM jira_project j JOIN project p ON p.id = j.project_id WHERE p.key = ?1 COLLATE NOCASE",
-        [project_key],
+        "SELECT j.cursor, j.mapping FROM jira_project j JOIN project p ON p.id = j.project_id WHERE p.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
+        (project_key, org_id),
         |row| {
             let mapping: String = row.get(1)?;
 
             Ok(Stored { cursor: row.get(0)?, mapping: serde_json::from_str(&mapping).ok() })
         },
+    )
+}
+
+/// The active members of an organization with their e-mail addresses: the people Jira's people
+/// may be matched to.
+pub fn members(connection: &Connection, org_id: Id) -> ApiResult<Vec<(Id, String)>> {
+    query_all(
+        connection,
+        "SELECT u.id, u.email FROM user u JOIN org_member m ON m.user_id = u.id WHERE m.org_id = ?1 AND m.active = 1 ORDER BY u.id",
+        [org_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
+/// Who a person of Jira was matched to, or created as, by an earlier import of the organization,
+/// if they are still one of its members. Before organizations had their own Jira people, an
+/// import could link an account to somebody of another organization; such a link is not trusted.
+pub fn known_person(connection: &Connection, org_id: Id, account: &str) -> ApiResult<Option<Id>> {
+    query_one(
+        connection,
+        &format!("SELECT user_id FROM jira_user WHERE org_id = ? AND account = ? AND {}", members_of("user_id")),
+        (org_id, account, org_id),
+        |row| row.get(0),
     )
 }
 
@@ -267,8 +292,9 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
     let sending = app.read(|connection| {
         query_one(
             connection,
-            "SELECT write_back FROM jira_project WHERE remote_key = ?1 COLLATE NOCASE AND write_back = 1",
-            [&request.project_key],
+            "SELECT j.write_back FROM jira_project j JOIN project p ON p.id = j.project_id
+             WHERE j.remote_key = ?1 COLLATE NOCASE AND j.write_back = 1 AND p.org_id = ?2",
+            (&request.project_key, request.admin.org),
             |row| row.get::<_, bool>(0),
         )
     })?;
@@ -287,7 +313,7 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
 
     let structure = mapping::fetch(&client, &request.project_key)?;
     let fields = client.fields()?;
-    let known = app.read(|connection| stored(connection, &structure.key))?.unwrap_or_default();
+    let known = app.read(|connection| stored(connection, request.admin.org, &structure.key))?.unwrap_or_default();
     let mut importer = Importer::prepare(app, request, &structure, known.mapping.as_ref(), fields.clone(), client.base(), true)?;
 
     importer.started = client.server_time;
@@ -347,7 +373,7 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
 fn run_csv(app: &App, request: &Request, parsed: Parsed) -> ApiResult<End> {
     announce(app, request, JiraJobStep::Structure)?;
 
-    let known = app.read(|connection| stored(connection, &parsed.structure.key))?.unwrap_or_default();
+    let known = app.read(|connection| stored(connection, request.admin.org, &parsed.structure.key))?.unwrap_or_default();
     // With an address configured the issues link back to Jira; without one they still import.
     let base_url = app.read(|connection| load_settings(connection, &app.config.secret_key, request.admin.org))?.base_url;
     let mut importer = Importer::prepare(app, request, &parsed.structure, known.mapping.as_ref(), Fields::default(), &base_url, false)?;
@@ -832,8 +858,7 @@ impl Importer {
             )));
         }
 
-        let local_users: Vec<(Id, String)> =
-            app.read(|connection| query_all(connection, "SELECT id, email FROM user", [], |row| Ok((row.get(0)?, row.get(1)?))))?;
+        let local_users = app.read(|connection| members(connection, request.admin.org))?;
         let mapping = mapping::resolve(structure, &local_users, stored, request.mapping.as_ref());
         let mut importer = Self {
             job_id: request.job_id,
@@ -1122,7 +1147,8 @@ impl Importer {
 
     fn structure(&mut self, tx: &Tx, request: &Request, structure: &Structure, mapping: &JiraMapping) -> ApiResult<()> {
         let key = self.project_key.clone();
-        let existing: Option<Id> = query_one(tx, "SELECT id FROM project WHERE key = ?1", [&key], |row| row.get(0))?;
+        let existing: Option<Id> =
+            query_one(tx, "SELECT id FROM project WHERE key = ?1 AND org_id = ?2", (&key, self.admin.org), |row| row.get(0))?;
 
         self.project_id = match existing {
             Some(id) => {
@@ -1140,7 +1166,12 @@ impl Importer {
             None if self.job_id == jobs::NO_JOB => return Err(ApiError::not_found("Project")),
             None => {
                 let lead_email = structure.lead.as_ref().and_then(|lead| lead.email.clone()).unwrap_or_default();
-                let lead: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND active = 1", [lead_email.trim()], |row| row.get(0))?;
+                let lead: Option<Id> = query_one(
+                    tx,
+                    &format!("SELECT id FROM user WHERE email = ? AND active = 1 AND {}", members_of("id")),
+                    (lead_email.trim(), self.admin.org),
+                    |row| row.get(0),
+                )?;
                 let name = clean_name(&structure.name);
                 let new = NewProject {
                     key: key.clone(),
@@ -1285,27 +1316,31 @@ impl Importer {
         Ok(())
     }
 
-    /// The person here behind a person of Jira: the administrator's choice, whoever they
-    /// were matched to before, the account with their e-mail address, or (when the import may
-    /// create accounts) a new inactive one. None means only the name can be kept.
+    /// The person here behind a person of Jira, among the members of the organization the import
+    /// is for: the administrator's choice, whoever they were matched to before, the member with
+    /// their e-mail address, or (when the import may create accounts) a new inactive one. None
+    /// means only the name can be kept.
     fn user(&mut self, tx: &Tx, person: &RemoteUser) -> ApiResult<Option<Id>> {
         if let Some(known) = self.cache.users.get(&person.account) {
             return Ok(*known);
         }
 
-        let exists = |id: Id| -> ApiResult<Option<Id>> { query_one(tx, "SELECT id FROM user WHERE id = ?1", [id], |row| row.get(0)) };
+        let org = self.admin.org;
+        let exists = |id: Id| -> ApiResult<Option<Id>> {
+            query_one(tx, &format!("SELECT id FROM user WHERE id = ? AND {}", members_of("id")), (id, org), |row| row.get(0))
+        };
         let mut found = match self.user_choices.get(&person.account) {
             Some(id) => exists(*id)?,
             None => None,
         };
 
         if found.is_none() {
-            found = query_one(tx, "SELECT user_id FROM jira_user WHERE account = ?1", [&person.account], |row| row.get(0))?;
+            found = known_person(tx, org, &person.account)?;
         }
 
         if found.is_none() {
             if let Some(email) = person.email.as_deref().map(str::trim).filter(|email| !email.is_empty()) {
-                found = query_one(tx, "SELECT id FROM user WHERE email = ?1", [email], |row| row.get(0))?;
+                found = query_one(tx, &format!("SELECT id FROM user WHERE email = ? AND {}", members_of("id")), (email, org), |row| row.get(0))?;
             }
         }
 
@@ -1320,8 +1355,9 @@ impl Importer {
 
         if let Some(id) = found {
             tx.execute(
-                "INSERT INTO jira_user (account, user_id, name, org_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (account) DO UPDATE SET user_id = ?2, name = ?3",
-                (&person.account, id, &person.name, self.admin.org),
+                "INSERT INTO jira_user (account, user_id, name, org_id) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (org_id, account) DO UPDATE SET user_id = ?2, name = ?3",
+                (&person.account, id, &person.name, org),
             )?;
         }
 
@@ -1337,13 +1373,25 @@ impl Importer {
         let name = if name.is_empty() { person.account.chars().take(80).collect() } else { name };
         let new = |email: String| NewUser { name: name.clone(), email, password: None, role: Some(Role::Member), github_login: None };
         let slug = slugify(&person.account, 48);
-        // Jira Cloud rarely tells e-mail addresses; an address that cannot exist stands in.
-        let placeholder =
-            format!("jira-{}@imported.invalid", if slug.is_empty() { hex::encode(&Sha256::digest(person.account.as_bytes())[..8]) } else { slug });
-        let user = match person.email.as_deref() {
-            Some(email) => create_user(tx, self.admin.org, &new(email.to_string())).or_else(|_| create_user(tx, self.admin.org, &new(placeholder)))?,
-            None => create_user(tx, self.admin.org, &new(placeholder))?,
-        };
+        let slug = if slug.is_empty() { hex::encode(&Sha256::digest(person.account.as_bytes())[..8]) } else { slug };
+        // Jira Cloud rarely tells e-mail addresses; an address that cannot exist stands in. The
+        // address and the stand-in may be taken by the account another organization has for the
+        // same person: then a stand-in of this organization's own.
+        let addresses = person.email.iter().cloned().chain([
+            format!("jira-{slug}@imported.invalid"),
+            format!("jira-{slug}.org{}@imported.invalid", self.admin.org),
+        ]);
+        let mut created = Err(ApiError::internal("no address for a new account"));
+
+        for email in addresses {
+            created = create_user(tx, self.admin.org, &new(email));
+
+            if created.is_ok() {
+                break;
+            }
+        }
+
+        let user = created?;
 
         update_user(tx, &self.admin, user.id, &UserPatch { active: Some(false), ..Default::default() })?;
         self.report.users_created.push(user.name);
@@ -1986,8 +2034,9 @@ impl Importer {
     fn during_import(&self, tx: &Tx, at: &str) -> ApiResult<bool> {
         let running: Option<Id> = query_one(
             tx,
-            "SELECT id FROM jira_job WHERE ?1 BETWEEN created_at AND coalesce(finished_at, created_at) AND project_key = ?2 COLLATE NOCASE LIMIT 1",
-            (at, &self.project_key),
+            "SELECT id FROM jira_job WHERE ?1 BETWEEN created_at AND coalesce(finished_at, created_at) AND project_key = ?2 COLLATE NOCASE
+               AND org_id = ?3 LIMIT 1",
+            (at, &self.project_key, self.admin.org),
             |row| row.get(0),
         )?;
 
@@ -2925,7 +2974,12 @@ impl Importer {
 
         let failed = self.report.failed.len();
         let stored = app.write(Actor::system(LABEL), |tx| {
-            let local: Option<Id> = query_one(tx, "SELECT issue_id FROM jira_issue WHERE remote_key = ?1", [&issue.key], |row| row.get(0))?;
+            let local: Option<Id> = query_one(
+                tx,
+                "SELECT issue_id FROM jira_issue WHERE remote_key = ?1 AND issue_id IN (SELECT id FROM issue WHERE project_id = ?2)",
+                (&issue.key, self.project_id),
+                |row| row.get(0),
+            )?;
 
             for (id, change) in local.iter().flat_map(|id| own.iter().map(move |change| (id, change))) {
                 tx.execute("INSERT OR IGNORE INTO jira_pushed_change (issue_id, history_id) VALUES (?1, ?2)", (id, change))?;
@@ -3098,9 +3152,18 @@ impl Importer {
     /// Writes the links both ends of which are here by now; returns the others.
     fn write_links(&mut self, tx: &Tx) -> ApiResult<Vec<(String, String, LinkType)>> {
         let mut elsewhere = Vec::new();
+        let org = self.admin.org;
 
         for (source, target, kind) in std::mem::take(&mut self.links) {
-            let id_of = |key: &str| -> ApiResult<Option<Id>> { query_one(tx, "SELECT id FROM issue WHERE key = ?1", [key], |row| row.get(0)) };
+            // Both ends in the organization: a key of another organization's issue is no issue here.
+            let id_of = |key: &str| -> ApiResult<Option<Id>> {
+                query_one(
+                    tx,
+                    "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.key = ?1 AND p.org_id = ?2",
+                    (key, org),
+                    |row| row.get(0),
+                )
+            };
 
             match (id_of(&source)?, id_of(&target)?) {
                 (Some(source_id), Some(target_id)) if source_id != target_id => {

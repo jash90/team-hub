@@ -40,14 +40,26 @@ pub fn get(connection: &Connection, id: Id) -> ApiResult<JiraJob> {
     query_one(connection, &format!("SELECT {COLUMNS} FROM jira_job WHERE id = ?1"), [id], map_job)?.ok_or_else(|| ApiError::not_found("Import"))
 }
 
-pub fn list(connection: &Connection, limit: i64) -> ApiResult<Vec<JiraJob>> {
-    query_all(connection, &format!("SELECT {COLUMNS} FROM jira_job ORDER BY id DESC LIMIT ?1"), [limit], map_job)
+/// A job of organization `org_id`; one of another organization is no job at all.
+pub fn get_in(connection: &Connection, org_id: Id, id: Id) -> ApiResult<JiraJob> {
+    query_one(connection, &format!("SELECT {COLUMNS} FROM jira_job WHERE id = ?1 AND org_id = ?2"), [id, org_id], map_job)?
+        .ok_or_else(|| ApiError::not_found("Import"))
 }
 
-/// Queues a job. One import runs at a time: two would wait for the same writer anyway, and
-/// two of the same project would trip over each other.
+pub fn list(connection: &Connection, org_id: Id, limit: i64) -> ApiResult<Vec<JiraJob>> {
+    query_all(connection, &format!("SELECT {COLUMNS} FROM jira_job WHERE org_id = ?1 ORDER BY id DESC LIMIT ?2"), [org_id, limit], map_job)
+}
+
+/// Queues a job. One import of an organization runs at a time: two would wait for the same
+/// writer anyway, and two of the same project would trip over each other. Another
+/// organization's import neither holds it up nor is named to it.
 pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: &AuthUser) -> ApiResult<JiraJob> {
-    let busy: Option<String> = query_one(tx, "SELECT project_key FROM jira_job WHERE state IN ('queued', 'running') LIMIT 1", [], |row| row.get(0))?;
+    let busy: Option<String> = query_one(
+        tx,
+        "SELECT project_key FROM jira_job WHERE state IN ('queued', 'running') AND org_id = ?1 LIMIT 1",
+        [started_by.org],
+        |row| row.get(0),
+    )?;
 
     if let Some(key) = busy {
         return Err(ApiError::conflict(format!("An import of {key} is still running; wait for it or cancel it")));
@@ -134,12 +146,14 @@ pub fn cancel_requested(connection: &Connection, id: Id) -> ApiResult<bool> {
     Ok(query_one(connection, "SELECT cancel FROM jira_job WHERE id = ?1", [id], |row| row.get::<_, bool>(0))?.unwrap_or(true))
 }
 
-/// Asks a job to stop after the page of issues it is on. What it has imported stays.
-pub fn request_cancel(connection: &Connection, id: Id) -> ApiResult<()> {
-    let changed = connection.execute("UPDATE jira_job SET cancel = 1 WHERE id = ?1 AND state IN ('queued', 'running')", [id])?;
+/// Asks a job of organization `org_id` to stop after the page of issues it is on. What it has
+/// imported stays.
+pub fn request_cancel(connection: &Connection, org_id: Id, id: Id) -> ApiResult<()> {
+    let changed =
+        connection.execute("UPDATE jira_job SET cancel = 1 WHERE id = ?1 AND org_id = ?2 AND state IN ('queued', 'running')", [id, org_id])?;
 
     if changed == 0 {
-        get(connection, id)?;
+        get_in(connection, org_id, id)?;
 
         return Err(ApiError::conflict("That import has already finished"));
     }
