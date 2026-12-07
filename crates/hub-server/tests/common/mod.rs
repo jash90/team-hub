@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod github;
 pub mod resend;
 
 use std::sync::atomic::{AtomicU32, Ordering};
