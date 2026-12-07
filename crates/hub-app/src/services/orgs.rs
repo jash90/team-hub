@@ -55,3 +55,43 @@ pub fn home_org(connection: &Connection, user_id: Id) -> ApiResult<Option<Id>> {
 pub fn project_org(connection: &Connection, project_id: Id) -> ApiResult<Id> {
     query_one(connection, "SELECT org_id FROM project WHERE id = ?1", [project_id], |row| row.get(0))?.ok_or_else(|| ApiError::not_found("Project"))
 }
+
+/// Whether `user_id` is an active member of `org_id`: whether, for that organization, the person
+/// exists at all.
+pub fn is_member(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<bool> {
+    let found: Option<i64> =
+        query_one(connection, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND active = 1", (org_id, user_id), |row| row.get(0))?;
+
+    Ok(found.is_some())
+}
+
+/// Refuses somebody who is not an active member of `org_id` the way a missing person is refused,
+/// so that an organization learns nothing about the people of another.
+pub fn require_member(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    if is_member(connection, org_id, user_id)? {
+        Ok(())
+    } else {
+        Err(ApiError::not_found("User"))
+    }
+}
+
+/// Whether `user_id` belongs to an organization other than `org_id` too. What is stored on the
+/// account itself (its role, whether it is active) is then not one organization's to change.
+pub fn belongs_elsewhere(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<bool> {
+    let found: Option<i64> =
+        query_one(connection, "SELECT 1 FROM org_member WHERE user_id = ?1 AND org_id != ?2 LIMIT 1", (user_id, org_id), |row| row.get(0))?;
+
+    Ok(found.is_some())
+}
+
+/// The organization of the project an issue is in.
+pub fn issue_org(connection: &Connection, issue_id: Id) -> ApiResult<Id> {
+    query_one(connection, "SELECT p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?1", [issue_id], |row| row.get(0))?
+        .ok_or_else(|| ApiError::not_found("Issue"))
+}
+
+/// A condition limiting `column` (a user id) to the active members of the organization bound
+/// to the `?` it contains.
+pub fn members_of(column: &str) -> String {
+    format!("{column} IN (SELECT user_id FROM org_member WHERE org_id = ? AND active = 1)")
+}

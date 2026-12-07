@@ -8,6 +8,7 @@ use crate::app::Tx;
 use crate::auth::AuthUser;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::ApiResult;
+use crate::services::orgs;
 use crate::services::outbox::{self, News};
 use crate::services::users::resolve_user;
 
@@ -21,7 +22,9 @@ pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> Api
     }
 
     let project: Option<(Id, Id)> =
-        query_one(tx, "SELECT p.id, p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?1", [issue_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        query_one(tx, "SELECT p.id, p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?1", [issue_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
     let Some((project_id, org_id)) = project else { return Ok(()) };
 
     if !access::user_sees_project(tx, user_id, project_id)? {
@@ -61,9 +64,10 @@ pub fn notify_watchers(tx: &Tx, kind: &str, issue_id: Id, text: &str, except: &[
 /// Those `before` already mentioned (the text as it was before an edit) were told then.
 pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, before: &str, notice: &str, news: News) -> ApiResult<Vec<Id>> {
     let mut told = Vec::new();
+    let org_id = orgs::issue_org(tx, issue_id)?;
 
     for handle in mentioned_handles(before) {
-        if let Some(user_id) = resolve_user(tx, &handle)? {
+        if let Some(user_id) = resolve_user(tx, org_id, &handle)? {
             told.push(user_id);
         }
     }
@@ -71,7 +75,7 @@ pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, before: &str, notice: 
     let mut mentioned = Vec::new();
 
     for handle in mentioned_handles(text) {
-        if let Some(user_id) = resolve_user(tx, &handle)? {
+        if let Some(user_id) = resolve_user(tx, org_id, &handle)? {
             if !mentioned.contains(&user_id) && !told.contains(&user_id) {
                 notify_and_mail(tx, user_id, "mention", issue_id, notice, news)?;
                 mentioned.push(user_id);
@@ -85,9 +89,11 @@ pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, before: &str, notice: 
 /// What `user` may still read of what they were told: one about an issue in a project they can
 /// no longer see is kept back, together with its text.
 fn still_visible(user: &AuthUser) -> (String, Vec<Value>) {
-    let (visible, params) = access::visible_projects(user, "i.project_id");
+    let (visible, project_params) = access::visible_projects(user, "i.project_id");
+    let mut params = vec![Value::Integer(user.org)];
+    params.extend(project_params);
 
-    (format!("(n.issue_id IS NULL OR {visible})"), params)
+    (format!("(n.org_id = ? AND (n.issue_id IS NULL OR {visible}))"), params)
 }
 
 pub fn list_notifications(connection: &Connection, user: &AuthUser, limit: i64) -> ApiResult<Vec<Notification>> {
@@ -130,13 +136,18 @@ pub fn unread_count(connection: &Connection, user: &AuthUser) -> ApiResult<i64> 
     )?)
 }
 
-/// Marks one notification read, or all of the user's when no id is given.
-pub fn mark_read(connection: &Connection, user_id: Id, id: Option<Id>) -> ApiResult<()> {
+/// Marks one notification read, or all of the user's in the organization `org_id` when no id
+/// is given: what is news in another organization stays news there.
+pub fn mark_read(connection: &Connection, user_id: Id, org_id: Id, id: Option<Id>) -> ApiResult<()> {
     match id {
-        Some(id) => {
-            connection.execute("UPDATE notification SET read_at = ?1 WHERE user_id = ?2 AND id = ?3 AND read_at IS NULL", (now_iso(), user_id, id))?
-        }
-        None => connection.execute("UPDATE notification SET read_at = ?1 WHERE user_id = ?2 AND read_at IS NULL", (now_iso(), user_id))?,
+        Some(id) => connection.execute(
+            "UPDATE notification SET read_at = ?1 WHERE user_id = ?2 AND org_id = ?3 AND id = ?4 AND read_at IS NULL",
+            (now_iso(), user_id, org_id, id),
+        )?,
+        None => connection.execute(
+            "UPDATE notification SET read_at = ?1 WHERE user_id = ?2 AND org_id = ?3 AND read_at IS NULL",
+            (now_iso(), user_id, org_id),
+        )?,
     };
 
     Ok(())

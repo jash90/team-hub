@@ -9,7 +9,7 @@ use crate::auth::AuthUser;
 use crate::error::ApiResult;
 use crate::services::issues::load_rows;
 use crate::services::projects::load_statuses;
-use crate::services::sprints::{active_sprint, get_sprint, load_sprints};
+use crate::services::sprints::{active_sprint, load_sprints, sprint_of};
 
 /// Finished work leaves a kanban board after this many days.
 const KANBAN_DONE_DAYS: i64 = 14;
@@ -57,7 +57,7 @@ pub fn board(app: &App, user: &AuthUser, project_key: &str, sprint_id: Option<Id
                 }
 
                 let sprint = match sprint_id {
-                    Some(id) => Some(get_sprint(connection, id)?).filter(|sprint| sprint.project_id == access.id),
+                    Some(id) => sprint_of(connection, access.id, id)?,
                     None => active_sprint(connection, access.id)?,
                 };
                 let issues = match &sprint {

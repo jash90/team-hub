@@ -1,7 +1,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{id_of, issue, member, person, project, test_app, titles, Client};
+use common::{id_of, issue, member, person, person_in, project, test_app, titles, Client};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::issues;
 use hub_app::{Actor, App, Module};
@@ -41,7 +41,14 @@ fn import_page(app: &App, space_key: &str, source_id: &str, version: i64, title:
     app.write(Actor::system("Confluence"), |tx| {
         let space = store::upsert_space(
             tx,
-            &ImportedSpace { org_id: hub_app::services::orgs::FIRST_ORG, key: space_key, name: "Imported", description: "", source: "confluence", source_ref: &json!({ "spaceKey": "DOC" }) },
+            &ImportedSpace {
+                org_id: hub_app::services::orgs::FIRST_ORG,
+                key: space_key,
+                name: "Imported",
+                description: "",
+                source: "confluence",
+                source_ref: &json!({ "spaceKey": "DOC" }),
+            },
         )?;
         let imported = store::upsert_imported_page(
             tx,
@@ -370,7 +377,17 @@ async fn a_mirrored_page_is_read_only_until_it_is_detached() {
     // A local space is never turned into a mirror.
     space(&admin, "LOCAL", None).await;
     let refused = app.write(Actor::system("Confluence"), |tx| {
-        store::upsert_space(tx, &ImportedSpace { org_id: hub_app::services::orgs::FIRST_ORG, key: "LOCAL", name: "x", description: "", source: "confluence", source_ref: &json!({}) })
+        store::upsert_space(
+            tx,
+            &ImportedSpace {
+                org_id: hub_app::services::orgs::FIRST_ORG,
+                key: "LOCAL",
+                name: "x",
+                description: "",
+                source: "confluence",
+                source_ref: &json!({}),
+            },
+        )
     });
     assert_eq!(refused.unwrap_err().status, StatusCode::CONFLICT);
 }
@@ -836,4 +853,31 @@ async fn the_demo_has_a_knowledge_base_tied_to_its_issues() {
     // Seeding twice adds nothing.
     WikiModule.seed_demo(&app, hub_core::DemoLanguage::Pl).unwrap();
     assert_eq!(admin.get("/spaces").await.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_of_another_organization_looks_like_one_that_does_not_exist() {
+    let app = test_app();
+    let ada = person(&app, "Ada Admin", Role::Admin);
+    app.db
+        .write(|tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let olga = person_in(&app, 2, "Olga Other", Role::Admin);
+    space(&ada, "DOCS", None).await;
+    page(&ada, "DOCS", "Secret plan", "Only for us.", None).await;
+    space(&olga, "OWN", None).await;
+
+    let listed = olga.get("/spaces").await;
+    let keys: Vec<&str> = listed.as_array().unwrap().iter().map(|space| space["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, ["OWN"]);
+    assert_eq!(olga.refused(Method::GET, "/spaces/DOCS", None).await, olga.refused(Method::GET, "/spaces/NONE", None).await);
+    assert_eq!(
+        olga.refused(Method::POST, "/spaces/DOCS/pages", Some(json!({ "title": "Sneaked in", "body": "" }))).await,
+        olga.refused(Method::POST, "/spaces/NONE/pages", Some(json!({ "title": "Sneaked in", "body": "" }))).await
+    );
+    let ada_keys: Vec<String> = ada.get("/spaces").await.as_array().unwrap().iter().map(|space| space["key"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ada_keys, ["DOCS"]);
 }

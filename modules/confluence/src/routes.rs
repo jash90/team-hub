@@ -135,7 +135,7 @@ async fn list_imports(State(app): State<App>, user: AuthUser) -> Reply<Vec<Confl
 async fn sync_import(State(app): State<App>, user: AuthUser, Path(wiki_space_key): Path<String>) -> Reply<ConfluenceImportReport> {
     user.require_admin()?;
 
-    let (target, config) = app.run(move |app| app.read(|connection| import::stored_config(connection, &wiki_space_key))).await?;
+    let (target, config) = app.run(move |app| app.read(|connection| import::stored_config(connection, user.org, &wiki_space_key))).await?;
 
     import::run(&app, user.org, config, target).await.map(Json)
 }

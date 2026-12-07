@@ -234,8 +234,8 @@ fn map_filter(row: &rusqlite::Row) -> rusqlite::Result<SavedFilter> {
 pub fn list_filters(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<SavedFilter>> {
     query_all(
         connection,
-        "SELECT id, owner_id, name, query, shared FROM filter WHERE owner_id = ?1 OR shared = 1 ORDER BY name COLLATE NOCASE",
-        [user.id],
+        "SELECT id, owner_id, name, query, shared FROM filter WHERE org_id = ?2 AND (owner_id = ?1 OR shared = 1) ORDER BY name COLLATE NOCASE",
+        (user.id, user.org),
         map_filter,
     )
 }
@@ -251,7 +251,8 @@ pub struct FilterInput {
 pub fn save_filter(connection: &Connection, user: &AuthUser, id: Option<Id>, input: &FilterInput) -> ApiResult<SavedFilter> {
     let id = match id {
         Some(id) => {
-            let owner: Option<Id> = query_one(connection, "SELECT owner_id FROM filter WHERE id = ?1", [id], |row| row.get(0))?;
+            let owner: Option<Id> =
+                query_one(connection, "SELECT owner_id FROM filter WHERE id = ?1 AND org_id = ?2", (id, user.org), |row| row.get(0))?;
 
             if owner != Some(user.id) {
                 return Err(ApiError::not_found("Filter"));
@@ -292,7 +293,7 @@ pub fn save_filter(connection: &Connection, user: &AuthUser, id: Option<Id>, inp
 }
 
 pub fn delete_filter(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<()> {
-    let deleted = connection.execute("DELETE FROM filter WHERE id = ?1 AND owner_id = ?2", (id, user.id))?;
+    let deleted = connection.execute("DELETE FROM filter WHERE id = ?1 AND owner_id = ?2 AND org_id = ?3", (id, user.id, user.org))?;
 
     if deleted == 0 {
         return Err(ApiError::not_found("Filter"));

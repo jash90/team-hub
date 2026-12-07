@@ -95,7 +95,7 @@ impl KeySource for JiraKeys {
         let mut description = String::new();
 
         if !text.trim().is_empty() {
-            let document = push::document(connection, text)?;
+            let document = push::document(connection, row.project_id, text)?;
 
             description = adf_to_markdown(&document);
             fields.insert("description".to_string(), document);

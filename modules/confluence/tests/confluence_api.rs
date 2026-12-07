@@ -395,11 +395,14 @@ async fn another_organization_cannot_import_into_or_sync_a_space_that_is_not_its
     other.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
     fake.edit("1", "<p>Written by somebody else.</p>");
 
-    assert_eq!(other.send(Method::POST, "/confluence/imports/doc/sync", Some(json!({}))).await.0, StatusCode::CONFLICT);
-    assert_eq!(
-        other.send(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }))).await.0,
-        StatusCode::CONFLICT
-    );
+    // Its import is as missing as one that never was.
+    let theirs = other.send(Method::POST, "/confluence/imports/doc/sync", Some(json!({}))).await;
+    let nowhere = other.send(Method::POST, "/confluence/imports/none/sync", Some(json!({}))).await;
+    assert_eq!(theirs.0, StatusCode::NOT_FOUND, "{}", theirs.1);
+    assert_eq!(theirs, nowhere);
+    // Keys are still the instance's, so the key is only said to be taken.
+    let (status, body) = other.send(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }))).await;
+    assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::CONFLICT, Some("The space key DOC is already taken")));
     assert_eq!(page(&admin, "DOC", "Home").await, home, "the first organization's space is untouched");
 }
 

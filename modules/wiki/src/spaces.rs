@@ -31,9 +31,11 @@ pub struct SpaceRecord {
     /// What the importing module needs to run the import again.
     pub source_ref: Option<serde_json::Value>,
     pub created_at: String,
+    pub org_id: Id,
 }
 
-const SPACE_SELECT: &str = "SELECT s.id, s.key, s.name, s.description, s.project_id, s.source, s.source_ref, s.created_at FROM wiki_space s";
+const SPACE_SELECT: &str =
+    "SELECT s.id, s.key, s.name, s.description, s.project_id, s.source, s.source_ref, s.created_at, s.org_id FROM wiki_space s";
 
 fn map_space(row: &rusqlite::Row) -> rusqlite::Result<SpaceRecord> {
     let source_ref: Option<String> = row.get(6)?;
@@ -47,6 +49,7 @@ fn map_space(row: &rusqlite::Row) -> rusqlite::Result<SpaceRecord> {
         source: row.get(5)?,
         source_ref: source_ref.and_then(|text| serde_json::from_str(&text).ok()),
         created_at: row.get(7)?,
+        org_id: row.get(8)?,
     })
 }
 
@@ -98,8 +101,13 @@ impl SpaceAccess {
     }
 }
 
-/// The caller's access to `space`; a space of a project they cannot see is reported as missing.
+/// The caller's access to `space`; a space of another organization, or of a project they cannot
+/// see, is reported as missing.
 pub fn access_to(connection: &Connection, user: &AuthUser, space: SpaceRecord) -> ApiResult<SpaceAccess> {
+    if space.org_id != user.org {
+        return Err(ApiError::not_found("Space"));
+    }
+
     let project = match space.project_id {
         Some(project_id) => Some(project_access_by_id(connection, user, project_id).map_err(|error| {
             if error.status == StatusCode::NOT_FOUND {
@@ -120,11 +128,14 @@ pub fn space_access(connection: &Connection, user: &AuthUser, key: &str) -> ApiR
     access_to(connection, user, space)
 }
 
-/// A condition limiting the space aliased `alias` to the ones `user` may see.
+/// A condition limiting the space aliased `alias` to the ones `user` may see: those of the
+/// organization the request acts in, of no project or of a project they see.
 pub fn visible_spaces(user: &AuthUser, alias: &str) -> (String, Vec<Value>) {
-    let (visible, params) = visible_projects(user, &format!("{alias}.project_id"));
+    let (visible, project_params) = visible_projects(user, &format!("{alias}.project_id"));
+    let mut params = vec![Value::Integer(user.org)];
+    params.extend(project_params);
 
-    (format!("({alias}.project_id IS NULL OR {visible})"), params)
+    (format!("({alias}.org_id = ? AND ({alias}.project_id IS NULL OR {visible}))"), params)
 }
 
 pub fn describe(connection: &Connection, access: &SpaceAccess) -> ApiResult<WikiSpace> {

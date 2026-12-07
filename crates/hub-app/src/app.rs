@@ -18,7 +18,6 @@ use crate::db::{now_iso, query_one, Db};
 use crate::error::{ApiError, ApiResult};
 use crate::module::{IssueDraft, IssueTicket, KeySource, Module};
 use crate::schema;
-use crate::services::orgs::FIRST_ORG;
 
 /// Who is doing something: a signed-in person, or a system acting under a label.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -57,6 +56,9 @@ pub struct Event {
     /// project needs no such mark: it reaches whoever can see the project.
     #[serde(skip)]
     pub admins_only: bool,
+    /// The organization the event happened in; only that organization hears it.
+    #[serde(skip)]
+    pub org_id: Id,
 }
 
 /// A transaction in progress. Dereferences to the connection, and collects the events to
@@ -129,23 +131,42 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// An event in the organization of the project it is about. One about no project names its
+    /// organization with `emit_in`.
     pub fn emit(&self, kind: &str, project_id: Option<Id>, issue_id: Option<Id>, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(kind, project_id, issue_id, payload, false)
+        self.announce(None, kind, project_id, issue_id, payload, false)
     }
 
-    /// An event about the instance's administration (an import under way, say), which is
+    /// An event in `org_id`, about a project of it or about none (a space of no project, a
+    /// project being deleted, the organization's settings).
+    pub fn emit_in(&self, org_id: Id, kind: &str, project_id: Option<Id>, payload: serde_json::Value) -> ApiResult<()> {
+        self.announce(Some(org_id), kind, project_id, None, payload, false)
+    }
+
+    /// An event about the administration of `org_id` (an import under way, say), which is
     /// about no project and is nobody else's business.
-    pub fn emit_to_admins(&self, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(kind, None, None, payload, true)
+    pub fn emit_to_admins(&self, org_id: Id, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
+        self.announce(Some(org_id), kind, None, None, payload, true)
     }
 
-    fn announce(&self, kind: &str, project_id: Option<Id>, issue_id: Option<Id>, payload: serde_json::Value, admins_only: bool) -> ApiResult<()> {
-        // The project's organization; an event about no project, or about one already deleted,
-        // stays in the first one until the stream is cut by organization (TEAM-59).
+    fn announce(
+        &self,
+        org_id: Option<Id>,
+        kind: &str,
+        project_id: Option<Id>,
+        issue_id: Option<Id>,
+        payload: serde_json::Value,
+        admins_only: bool,
+    ) -> ApiResult<()> {
+        let org_id: Option<Id> = match org_id {
+            Some(org_id) => Some(org_id),
+            None => query_one(self.connection, "SELECT org_id FROM project WHERE id = ?1", [project_id], |row| row.get(0))?,
+        };
+        let org_id = org_id.ok_or_else(|| ApiError::internal(format!("the event {kind} belongs to no organization")))?;
+
         self.connection.execute(
-            "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload, org_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce((SELECT org_id FROM project WHERE id = ?5), ?8))",
-            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string(), FIRST_ORG),
+            "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string(), org_id),
         )?;
         self.events.borrow_mut().push(Event {
             id: self.connection.last_insert_rowid(),
@@ -157,6 +178,7 @@ impl Tx<'_> {
             issue_id,
             payload,
             admins_only,
+            org_id,
         });
 
         Ok(())

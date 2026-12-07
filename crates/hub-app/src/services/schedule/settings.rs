@@ -44,7 +44,7 @@ pub fn save_settings(tx: &Tx, user: &AuthUser, wanted: &ScheduleSettings) -> Api
     }
 
     set_org_setting(tx, user.org, SETTING, &saved)?;
-    tx.emit("schedule.settings", None, None, json!({ "timezone": saved.timezone }))?;
+    tx.emit_in(user.org, "schedule.settings", None, json!({ "timezone": saved.timezone }))?;
 
     Ok(saved)
 }

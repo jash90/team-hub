@@ -42,7 +42,14 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
         if *description != current.description {
             tx.execute("UPDATE issue SET description = ?1 WHERE id = ?2", (description, id))?;
             record_change(tx, id, &FieldChange::text("description", Some(truncate(&current.description, 200)), Some(truncate(description, 200))))?;
-            notify_mentions(tx, id, description, &current.description, &format!("You were mentioned in {}: {}", current.key, current.summary), News { topic: "description", excerpt: "" })?;
+            notify_mentions(
+                tx,
+                id,
+                description,
+                &current.description,
+                &format!("You were mentioned in {}: {}", current.key, current.summary),
+                News { topic: "description", excerpt: "" },
+            )?;
             changed.push("description");
         }
     }
@@ -126,7 +133,8 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
 
         // Whoever reported the issue hears where it went, even after they stopped watching it.
         if let Some(reporter_id) = current.reporter_id {
-            let watching: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM watcher WHERE issue_id = ?1 AND user_id = ?2)", (id, reporter_id), |row| row.get(0))?;
+            let watching: bool =
+                tx.query_row("SELECT EXISTS (SELECT 1 FROM watcher WHERE issue_id = ?1 AND user_id = ?2)", (id, reporter_id), |row| row.get(0))?;
 
             if !watching {
                 notify(tx, reporter_id, "status", id, &moved)?;
@@ -153,7 +161,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
 
     if let Some(assignee_id) = patch.assignee_id.filter(|assignee_id| *assignee_id != current.assignee_id) {
         if let Some(assignee_id) = assignee_id {
-            require_user(tx, assignee_id)?;
+            require_user(tx, assignee_id, current.project_id)?;
             notify_and_mail(tx, assignee_id, "assigned", id, &format!("{} was assigned to you: {}", current.key, current.summary), News::default())?;
         }
 
@@ -164,6 +172,10 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
     }
 
     if let Some(reporter_id) = patch.reporter_id.filter(|reporter_id| *reporter_id != current.reporter_id) {
+        if let Some(reporter_id) = reporter_id {
+            require_user(tx, reporter_id, current.project_id)?;
+        }
+
         tx.execute("UPDATE issue SET reporter_id = ?1 WHERE id = ?2", (reporter_id, id))?;
         record_change(tx, id, &FieldChange::reference("reporter", name_in(tx, "user", current.reporter_id)?, name_in(tx, "user", reporter_id)?))?;
         changed.push("reporter");

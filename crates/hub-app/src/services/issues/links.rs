@@ -81,7 +81,7 @@ pub fn delete_link(tx: &Tx, user: &AuthUser, link_id: Id) -> ApiResult<()> {
         .ok_or_else(|| ApiError::not_found("Link"))?;
     let source = load_current(tx, source_id)?;
     let target = load_current(tx, target_id)?;
-    access::project_access_by_id(tx, user, source.project_id)?.require_edit()?;
+    access::project_access_by_id(tx, user, source.project_id).map_err(|_| ApiError::not_found("Link"))?.require_edit()?;
 
     tx.execute("DELETE FROM issue_link WHERE id = ?1", [link_id])?;
     record_change(tx, source_id, &FieldChange::text("link", Some(format!("{link_type} {}", target.key)), None))?;

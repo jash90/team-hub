@@ -45,7 +45,15 @@ fn admin(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
         [project_id],
         |row| {
             // In the project's organization, as all work in the background is.
-            Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::Admin, org: row.get(3)?, via_token: false, through: Vec::new() })
+            Ok(AuthUser {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                email: row.get(2)?,
+                role: Role::Admin,
+                org: row.get(3)?,
+                via_token: false,
+                through: Vec::new(),
+            })
         },
     )?
     .ok_or_else(|| ApiError::conflict("Whoever switched on sending changes to Jira is no longer an administrator; switch it on again"))
@@ -144,12 +152,13 @@ pub fn account(connection: &Connection, user_id: Id) -> ApiResult<Option<String>
     query_one(connection, "SELECT account FROM jira_user WHERE user_id = ?1 ORDER BY account", [user_id], |row| row.get(0))
 }
 
-/// A text as Jira takes it, with the people it mentions.
-pub fn document(connection: &Connection, text: &str) -> ApiResult<Value> {
+/// A text of a project as Jira takes it, with the people of the project's organization it mentions.
+pub fn document(connection: &Connection, project_id: Id, text: &str) -> ApiResult<Value> {
     let mut people: HashMap<String, (String, String)> = HashMap::new();
+    let org_id = hub_app::services::orgs::project_org(connection, project_id)?;
 
     for handle in mentioned_handles(text) {
-        let Some(user_id) = hub_app::services::users::resolve_user(connection, &handle)? else { continue };
+        let Some(user_id) = hub_app::services::users::resolve_user(connection, org_id, &handle)? else { continue };
         let name: String = connection.query_row("SELECT name FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
 
         if let Some(account) = account(connection, user_id)? {
@@ -215,7 +224,7 @@ impl Session {
                 let written = if text.trim().is_empty() {
                     Some(Value::Null)
                 } else {
-                    over(&theirs.description, app.read(|connection| document(connection, text))?)
+                    over(&theirs.description, app.read(|connection| document(connection, self.project_id, text))?)
                 };
 
                 match written {
@@ -515,7 +524,7 @@ impl Session {
         let body_of = |author_id: Option<Id>, author: &str, text: &str, own: bool| -> ApiResult<Value> {
             let text = if own || self.is_own(app, author_id)? { text.to_string() } else { signed(author, text) };
 
-            app.read(|connection| document(connection, &text))
+            app.read(|connection| document(connection, self.project_id, &text))
         };
 
         for comment in app.read(|connection| unsent_comments(connection, issue.id))? {
@@ -590,7 +599,7 @@ impl Session {
             let mut body = json!({ "timeSpentSeconds": worklog.minutes * 60, "started": started });
 
             if !text.trim().is_empty() {
-                body["comment"] = app.read(|connection| document(connection, &text))?;
+                body["comment"] = app.read(|connection| document(connection, self.project_id, &text))?;
             }
 
             let sent_as = work_fingerprint(worklog.minutes * 60, &worklog.started, body.get("comment"));
