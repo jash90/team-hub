@@ -33,8 +33,8 @@ export const exact: Record<string, string> = {
   // ---- acting on a pull request from team-hub ----
   'The pull request got new commits since the page was loaded; look at them first':
     'Pull request dostał nowe commity, odkąd strona została wczytana; najpierw je obejrzyj',
-  'GitHub does not let team-hub merge in this repository; the GitHub App or token needs write access':
-    'GitHub nie pozwala team-hub scalać w tym repozytorium; aplikacja GitHub albo token potrzebują prawa zapisu',
+  'GitHub does not let team-hub merge in this repository; the GitHub App needs write access':
+    'GitHub nie pozwala team-hub scalać w tym repozytorium; aplikacja GitHub potrzebuje prawa zapisu',
   'Only an open pull request can be merged': 'Scalić można tylko otwarty pull request',
   // why a merged pull request's branch was kept (GithubMerged.branchError)
   'The branch is in a fork, which team-hub does not touch': 'Gałąź jest w forku, którego team-hub nie rusza',
@@ -435,7 +435,6 @@ export const exact: Record<string, string> = {
   Repository: 'repozytorium',
   'Pull request': 'pull request',
   'The GitHub API address must start with https://': 'Adres API GitHuba musi zaczynać się od https://',
-  'No GitHub token is configured (Settings → GitHub)': 'Nie ustawiono tokenu GitHuba (Ustawienia → GitHub)',
   'GitHub rejected the token': 'GitHub odrzucił token',
   'GitHub kept failing': 'GitHub wciąż zwracał błędy',
   'GitHub did not say where the default branch is': 'GitHub nie podał, gdzie jest gałąź domyślna',
@@ -447,7 +446,6 @@ export const exact: Record<string, string> = {
   'A pull request needs a branch other than the one it merges into': 'Pull request wymaga innej gałęzi niż ta, do której ma zostać zmergowany',
   'The title or the description is too long': 'Tytuł albo opis jest za długi',
   'Missing X-GitHub-Event': 'Brak nagłówka X-GitHub-Event',
-  'No webhook secret is configured': 'Nie ustawiono sekretu webhooka',
   'The signature does not match': 'Podpis się nie zgadza',
   'The payload is not JSON': 'Treść nie jest poprawnym JSON-em',
 
@@ -484,7 +482,6 @@ export const exact: Record<string, string> = {
   'no commit in the payload': 'brak commita w treści zdarzenia',
   'check state not understood': 'nierozpoznany stan testów',
   'event not handled': 'zdarzenie nieobsługiwane',
-  'this repository sends events through the GitHub App': 'to repozytorium wysyła zdarzenia przez aplikację GitHub',
   'no installation in the payload': 'brak instalacji w treści zdarzenia',
   'unknown installation': 'nieznana instalacja',
   'the installation does not reach this repository': 'instalacja nie ma dostępu do tego repozytorium',

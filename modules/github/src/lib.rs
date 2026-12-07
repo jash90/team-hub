@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use axum::Router;
 use hub_app::db::query_all;
-use hub_app::secrets::secret_hint;
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
 use hub_core::dev::DriftKind;
@@ -299,8 +298,8 @@ impl Module for GithubModule {
         }))
     }
 
-    /// Every ten minutes: catch up through the API when a token or a GitHub App installation is
-    /// there (webhooks can be missed), and re-judge drift, some of which appears just by time passing.
+    /// Every ten minutes: catch up through the API when a GitHub App installation is there
+    /// (webhooks can be missed), and re-judge drift, some of which appears just by time passing.
     fn start(&self, app: &App) {
         let app = app.clone();
 
@@ -311,10 +310,7 @@ impl Module for GithubModule {
                 continue;
             }
 
-            let has_token = app.read(|connection| secret_hint(connection, client::TOKEN_SECRET)).ok().flatten().is_some();
-            let has_installation = app.read(app::any_active_installation).unwrap_or(false);
-
-            if has_token || has_installation {
+            if app.read(app::any_active_installation).unwrap_or(false) {
                 for repo in app.read(model::all_repos).unwrap_or_default() {
                     let off = app.read(|connection| hub_app::services::project_modules::disabled_modules(connection, repo.project_id)).unwrap_or_default();
 
@@ -322,8 +318,7 @@ impl Module for GithubModule {
                         continue;
                     }
 
-                    // Only a repository its own organization's installation or the instance's token
-                    // (where that serves) reaches can be read.
+                    // Only a repository its own organization's installation reaches can be read.
                     if !app.read(|connection| client::can_call(connection, &repo)).unwrap_or(false) {
                         continue;
                     }

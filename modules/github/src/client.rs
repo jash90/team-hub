@@ -6,11 +6,9 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::now_iso;
-use hub_app::secrets::{get_secret, secret_hint};
-use hub_app::services::orgs::{project_org, FIRST_ORG};
+use hub_app::services::orgs::project_org;
 use hub_app::{Actor, ApiError, ApiResult, App};
 use hub_core::dev::CheckState;
-use hub_core::Id;
 use serde_json::{json, Value};
 
 use crate::drift::recompute_all;
@@ -21,25 +19,14 @@ use crate::model::{
 
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
 pub const API_URL_SETTING: &str = "github:api_url";
-pub const TOKEN_SECRET: &str = "github.token";
-
-/// Whether the instance's own token may call GitHub for a repository of `org_id`. It was pasted
-/// before there were organizations and reaches whatever its owner can, so it serves organization
-/// 1 alone until TEAM-68 replaces it with installation tokens.
-pub fn instance_token_serves(org_id: Id) -> bool {
-    org_id == FIRST_ORG
-}
-
 /// Whether team-hub can call GitHub for this repository: through an installation of its
-/// organization that reaches it, or with the instance's token where that serves.
+/// organization that reaches it.
 pub fn can_call(connection: &rusqlite::Connection, repo: &GithubRepo) -> ApiResult<bool> {
     let org_id = project_org(connection, repo.project_id)?;
     let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
 
-    Ok(crate::app::installation_for(connection, org_id, owner, name)?.is_some()
-        || (instance_token_serves(org_id) && secret_hint(connection, TOKEN_SECRET)?.is_some()))
+    Ok(crate::app::installation_for(connection, org_id, owner, name)?.is_some())
 }
-pub const WEBHOOK_SECRET: &str = "github.webhook_secret";
 
 const ATTEMPTS: u32 = 3;
 /// Pages of 100 pull requests read in one sync at most: 10 000, enough for a repository's
@@ -113,28 +100,18 @@ impl GithubClient {
         Self { agent: ureq::Agent::new_with_config(config), api_url, token }
     }
 
-    /// The instance's own token, pasted by an administrator.
-    pub fn from_app(app: &App) -> ApiResult<Self> {
-        let token = app
-            .read(|connection| get_secret(connection, &app.config.secret_key, TOKEN_SECRET))?
-            .ok_or_else(|| ApiError::conflict("No GitHub token is configured (Settings → GitHub)"))?;
-
-        Ok(Self::new(api_url(app)?, Some(token)))
-    }
-
     /// For a repository: the token of an installation of the repository's organization that
-    /// reaches it, otherwise the instance's token where that serves (`instance_token_serves`).
+    /// reaches it.
     pub fn for_repo(app: &App, repo: &GithubRepo) -> ApiResult<Self> {
         let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
-        let (org_id, installation) = app.read(|connection| {
+        let installation = app.read(|connection| {
             let org_id = project_org(connection, repo.project_id)?;
 
-            Ok((org_id, crate::app::installation_for(connection, org_id, owner, name)?))
+            crate::app::installation_for(connection, org_id, owner, name)
         })?;
 
         match installation {
             Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?))),
-            None if instance_token_serves(org_id) => Self::from_app(app),
             None => Err(ApiError::conflict(format!("No GitHub App installation of this organization reaches {}", repo.full_name))),
         }
     }
@@ -359,7 +336,7 @@ impl GithubClient {
             200..=299 => Ok(answer["sha"].as_str().unwrap_or_default().to_string()),
             409 => Err(ApiError::conflict("The pull request got new commits since the page was loaded; look at them first")),
             405 | 422 => Err(ApiError::bad_request(format!("GitHub will not merge it: {said}"))),
-            403 => Err(ApiError::upstream("GitHub does not let team-hub merge in this repository; the GitHub App or token needs write access")),
+            403 => Err(ApiError::upstream("GitHub does not let team-hub merge in this repository; the GitHub App needs write access")),
             _ => Err(ApiError::upstream(format!("GitHub answered {status} to the merge: {said}"))),
         }
     }

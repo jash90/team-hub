@@ -15,11 +15,6 @@ installUrl: string | null,
  */
 baseUrlUsable: boolean, baseUrl: string, installations: Array<GithubInstallation>, 
 /**
- * Connected repositories that now get events through the app but still send them through
- * a manual webhook too, which can be deleted on GitHub.
- */
-manualWebhooks: Array<string>, 
-/**
  * Installations an administrator of this organization started on GitHub and did not finish
  * connecting here: until they do, nothing GitHub sends from them is shown.
  */

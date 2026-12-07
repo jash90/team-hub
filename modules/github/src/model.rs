@@ -335,8 +335,6 @@ pub struct GithubProjectCode {
     pub can_admin: bool,
     /// Whether team-hub can read some of these repositories from GitHub on demand.
     pub can_sync: bool,
-    pub webhook_configured: bool,
-    pub webhook_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -344,9 +342,6 @@ pub struct GithubProjectCode {
 #[ts(export)]
 pub struct GithubSettings {
     pub api_url: String,
-    pub token_hint: Option<String>,
-    pub webhook_secret_hint: Option<String>,
-    pub webhook_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -397,9 +392,6 @@ pub struct GithubAppState {
     pub base_url_usable: bool,
     pub base_url: String,
     pub installations: Vec<GithubInstallation>,
-    /// Connected repositories that now get events through the app but still send them through
-    /// a manual webhook too, which can be deleted on GitHub.
-    pub manual_webhooks: Vec<String>,
     /// Installations an administrator of this organization started on GitHub and did not finish
     /// connecting here: until they do, nothing GitHub sends from them is shown.
     pub unfinished: Vec<GithubUnfinishedInstallation>,

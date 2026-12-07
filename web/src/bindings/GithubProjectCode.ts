@@ -11,4 +11,4 @@ export type GithubProjectCode = { repos: Array<GithubRepo>, rules: Array<GithubR
 /**
  * Whether team-hub can read some of these repositories from GitHub on demand.
  */
-canSync: boolean, webhookConfigured: boolean, webhookUrl: string, };
+canSync: boolean, };
