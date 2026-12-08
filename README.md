@@ -301,6 +301,11 @@ instance's OAuth 2.0 (3LO) app. Whoever runs the instance makes that app in Atla
 console, with sharing turned on under Distribution, the scopes listed under Settings → Atlassian →
 Atlassian app granted under Permissions, and the callback URL shown there
 (`<TEAM_HUB_BASE_URL>/api/atlassian/callback`), then enters its client ID and secret on that page.
+Every scope on that list must be granted before an instance with this version is connected: a consent
+that asks for a scope the app does not have fails for Jira and Confluence alike. Confluence needs
+`read:confluence-space.summary`, `read:confluence-content.summary`, `read:confluence-content.all`,
+`read:confluence-user`, `search:confluence` and `write:confluence-content` (two-way spaces write
+pages back), and goes through the connection only when the grant has all of them.
 An owner of an organization then clicks Connect to Atlassian under Settings → Atlassian, gives
 consent on Atlassian in the browser (an API token cannot), and picks the site when the access reaches
 several. The trip counts once, for that owner, from the same browser session, while it still acts
