@@ -144,13 +144,19 @@ fn writable(page: &RemotePage) -> Result<(), &'static str> {
 /// would overwrite. Checked before anything is fetched, since an import records the server it
 /// fetched from. A space whose server was never recorded is let through.
 pub(crate) fn require_same_server(connection: &Connection, space: &SpaceRecord, client: &Client) -> ApiResult<()> {
-    let recorded = ImportConfig::of(space).map(|config| config.base_url).unwrap_or_default();
-
-    if !recorded.is_empty() && origin(&recorded) != origin(client.base()) && push::is_two_way(connection, space.id)? {
+    if moved(space, client.base()) && push::is_two_way(connection, space.id)? {
         return Err(ApiError::conflict(MOVED));
     }
 
     Ok(())
+}
+
+/// Whether `base_url` is another server than the one the space was last synced with, when that
+/// one was recorded.
+fn moved(space: &SpaceRecord, base_url: &str) -> bool {
+    let recorded = ImportConfig::of(space).map(|config| config.base_url).unwrap_or_default();
+
+    !recorded.is_empty() && origin(&recorded) != origin(base_url)
 }
 
 fn two_way_of(connection: &Connection, space: Option<&SpaceRecord>) -> ApiResult<bool> {
@@ -186,7 +192,11 @@ fn store_pages(
         plan.pages.par_iter().map(|planned| two_way_before.then(|| writable(&planned.page))).collect();
 
     app.write(Actor::system(LABEL), |tx| {
-        target_space(tx, org_id, target_key)?;
+        // Synced one way with another server: the versions stored are the first server's, and no
+        // page may be taken as unchanged, or be written to later, because its number matches.
+        if let Some(space) = target_space(tx, org_id, target_key)?.filter(|space| moved(space, &config.base_url)) {
+            store::forget_source_versions(tx, space.id)?;
+        }
 
         let space = store::upsert_space(
             tx,

@@ -387,6 +387,35 @@ async fn edits_to_a_mirrored_page_that_were_not_sent_are_never_overwritten_by_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_version_the_importer_stored_is_never_taken_for_an_edit_made_here() {
+    let app = test_app();
+    let (id, _) = import_page(&app, "MIR", "c-9", 1, "Page", "First", None);
+    let space_id: Id = app.read(|connection| Ok(connection.query_row("SELECT space_id FROM wiki_page WHERE id = ?1", [id], |row| row.get(0))?)).unwrap();
+    let versions = || -> (i64, Option<i64>) {
+        app.read(|connection| Ok(connection.query_row("SELECT version, synced_version FROM wiki_page WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?))
+            .unwrap()
+    };
+    let unsent = || app.read(|connection| store::unsent_pages(connection, space_id)).unwrap();
+
+    // A version stored from the source is the source's: nothing to send, and the next one replaces it.
+    assert_eq!(import_page(&app, "MIR", "c-9", 2, "Page", "Second", None), (id, ImportOutcome::Updated));
+    assert_eq!(versions(), (2, Some(2)));
+    assert!(unsent().is_empty());
+    assert_eq!(import_page(&app, "MIR", "c-9", 3, "Page", "Third", None), (id, ImportOutcome::Updated));
+
+    // A binary from before two-way sync (run again after a rollback) stores a version without
+    // moving `synced_version`; that version is still the source's, not an edit made here.
+    app.write(Actor::system("Confluence"), |tx| {
+        tx.execute("UPDATE wiki_page SET synced_version = synced_version - 1 WHERE id = ?1", [id])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(unsent().is_empty());
+    assert_eq!(import_page(&app, "MIR", "c-9", 3, "Page", "Third", None), (id, ImportOutcome::Unchanged));
+    assert_eq!(import_page(&app, "MIR", "c-9", 4, "Page", "Fourth", None), (id, ImportOutcome::Updated));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restored_mirrored_page_keeps_the_title_its_source_gives_it() {
     let app = test_app();
     let admin = person(&app, "Ada Admin", Role::Admin);

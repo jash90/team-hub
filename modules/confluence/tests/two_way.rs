@@ -375,6 +375,15 @@ async fn an_edit_confluence_took_without_answering_counts_as_sent_and_is_not_wri
     fake.edit("1", "<p>Changed in Confluence.</p>");
     sync(&owner).await;
     assert_eq!(page(&member, "Home").await["body"], "Changed in Confluence.");
+
+    // What came from Confluence is not sent back to it, and the change after that comes through too.
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["unchanged"].as_i64()), (Some(0), Some(1)), "{report}");
+    assert!(fake.take_writes().is_empty());
+    fake.edit("1", "<p>Changed in Confluence again.</p>");
+    let report = sync(&owner).await;
+    assert_eq!((report["updated"].as_i64(), report["conflicts"].clone()), (Some(1), json!([])), "{report}");
+    assert_eq!(page(&member, "Home").await["body"], "Changed in Confluence again.");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -430,4 +439,40 @@ async fn a_two_way_space_is_never_synced_with_another_server_than_the_one_it_cam
     owner.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
     assert_eq!(sync(&owner).await["pushed"], 1);
     assert_eq!(fake.take_writes().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_one_way_sync_with_another_server_leaves_no_page_to_be_written_over_there() {
+    let (_app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>"), ("2", "Guide", "<p>Read me.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    edit(&member, "Home", "Edited here.").await;
+
+    // Another server, whose pages of the same ids and versions are other pages.
+    let other = Fake::start(BASIC).await;
+    other.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
+    other.add("1", "Unrelated", None, "<p>Someone else's page.</p>");
+    other.add("2", "Elsewhere", None, "<p>Another page of theirs.</p>");
+    owner.put("/confluence/settings", json!({ "baseUrl": other.base_url, "email": EMAIL, "token": TOKEN })).await;
+
+    // With two-way sync switched off, the space syncs one way with it. Its pages are that server's
+    // now, whatever version numbers they share with the first one's; the edit not sent is kept,
+    // and held, since it was made on top of another page.
+    two_way(&owner, false).await;
+    let report = sync(&owner).await;
+    assert_eq!(titles(&report["conflicts"]), [("Home".to_string(), CONFLICT.to_string())], "{report}");
+    assert_eq!(page(&member, "Elsewhere").await["body"], "Another page of theirs.");
+    assert_eq!(page(&member, "Home").await["body"], "Edited here.");
+
+    // Switched on again, the edit made on top of the first server's page goes nowhere; a page
+    // that follows this server is edited on top of its own version there.
+    two_way(&owner, true).await;
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), titles(&report["conflicts"])), (Some(0), vec![("Home".to_string(), CONFLICT.to_string())]), "{report}");
+    edit(&member, "Elsewhere", "Edited on top of theirs.").await;
+    assert_eq!(sync(&owner).await["pushed"], 1);
+    let writes = other.take_writes();
+    assert_eq!(writes.iter().map(|(id, body)| (id.as_str(), body["version"]["number"].as_i64())).collect::<Vec<_>>(), [("2", Some(2))]);
+    assert_eq!(other.page("1"), (1, "<p>Someone else's page.</p>".to_string()));
+    assert!(fake.take_writes().is_empty());
 }

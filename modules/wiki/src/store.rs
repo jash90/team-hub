@@ -142,6 +142,13 @@ fn imported_title(title: &str) -> String {
     }
 }
 
+/// Whether a mirrored page (`wiki_page`) holds edits not sent to its source: a person saved a
+/// version of it after the one that matches the source. A version the importer stored is the
+/// source's even when `synced_version` was not moved, as a binary from before two-way sync does
+/// when it runs on this database again (a rollback).
+const UNSENT: &str = "EXISTS (SELECT 1 FROM wiki_revision r WHERE r.page_id = wiki_page.id
+    AND r.version > coalesce(wiki_page.synced_version, wiki_page.version) AND r.author_id IS NOT NULL)";
+
 /// Stores one page of a mirrored space, matched by its id in the source, and says what
 /// happened. The revision is signed with the transaction's actor (`Actor::system("Confluence")`).
 /// The returned id is the local page, so the importer can hang children under it.
@@ -157,7 +164,7 @@ pub fn upsert_imported_page(tx: &Tx, space: &SpaceRecord, page: &ImportedPage) -
 
     let existing: Option<(Id, Option<i64>, bool)> = hub_app::db::query_one(
         tx,
-        "SELECT id, source_version, version > coalesce(synced_version, version) FROM wiki_page WHERE space_id = ?1 AND source_id = ?2",
+        &format!("SELECT id, source_version, {UNSENT} FROM wiki_page WHERE space_id = ?1 AND source_id = ?2"),
         (space.id, page.source_id),
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
@@ -232,6 +239,15 @@ pub fn lock_all(tx: &Tx, space_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
+/// Forgets which version in the source each mirrored page of a space is, when the space is synced
+/// with another server whose pages of the same ids are other pages: each is stored again, and one
+/// with edits not sent is held, since its edits started from none of that server's versions.
+pub fn forget_source_versions(tx: &Tx, space_id: Id) -> ApiResult<()> {
+    tx.execute("UPDATE wiki_page SET source_version = NULL WHERE space_id = ?1 AND source_id IS NOT NULL", [space_id])?;
+
+    Ok(())
+}
+
 /// A mirrored page edited here since the version it was last stored or sent as.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnsentPage {
@@ -255,8 +271,10 @@ pub struct UnsentPage {
 pub fn unsent_pages(connection: &Connection, space_id: Id) -> ApiResult<Vec<UnsentPage>> {
     let mut pages = query_all(
         connection,
-        "SELECT id, source_id, coalesce(source_version, 0), version, title, body, coalesce(synced_version, version) FROM wiki_page
-         WHERE space_id = ?1 AND source_id IS NOT NULL AND version > coalesce(synced_version, version) ORDER BY id",
+        &format!(
+            "SELECT id, source_id, coalesce(source_version, 0), version, title, body, coalesce(synced_version, version) FROM wiki_page
+             WHERE space_id = ?1 AND source_id IS NOT NULL AND {UNSENT} ORDER BY id"
+        ),
         [space_id],
         |row| {
             Ok((
