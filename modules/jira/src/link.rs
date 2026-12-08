@@ -7,7 +7,7 @@
 //! tied, and nothing here lets go of them by itself.
 
 use hub_app::db::query_one;
-use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
+use hub_app::{auth, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
 
 use crate::import::{self, Options, Request, Source};
@@ -62,10 +62,21 @@ pub fn release(tx: &Tx, project_id: Id) -> ApiResult<()> {
 /// the job done sees the tie let go of, or sending switched on. Kept in sync, the whole project is
 /// then read once more, as when sending is switched on by hand: that read says what both sides
 /// agree on. An error leaves the job to be ended as failed, with the tie as the import left it.
+/// A cancel asked for while the import ended the job as cancelled, with neither.
 pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode) -> ApiResult<()> {
     // Sending is not switched on halfway through what the worker is sending.
     let exclusive = (mode == JiraImportMode::Sync).then(write_back::exclusive);
     let next = app.write(requester.actor(), |tx| {
+        if jobs::cancel_requested(tx, job_id)? {
+            jobs::finish_in(tx, job_id, JiraJobState::Cancelled, None)?;
+
+            return Ok(None);
+        }
+
+        // The import may have run for hours: whoever asked for it must still own the organization.
+        let requester = auth::refreshed(tx, requester)?
+            .filter(AuthUser::is_owner)
+            .ok_or_else(|| ApiError::conflict("Whoever started the import no longer owns the organization"))?;
         let project_id: Id = query_one(tx, "SELECT project_id FROM jira_job WHERE id = ?1", [job_id], |row| row.get::<_, Option<Id>>(0))?
             .flatten()
             .ok_or_else(|| ApiError::internal("the import did not say which project it wrote"))?;
@@ -92,14 +103,14 @@ pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode)
                 let remote_key: String = query_one(tx, "SELECT remote_key FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?
                     .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
 
-                write_back::switch_on(tx, project_id, requester)?;
+                write_back::switch_on(tx, project_id, &requester)?;
 
-                let job = jobs::create(tx, "api", &remote_key, requester)?;
+                let job = jobs::create(tx, "api", &remote_key, &requester)?;
                 jobs::attach(tx, job.id, project_id)?;
 
                 let options = Options { into_existing: true, overwrite_local: false, full: true };
 
-                Ok(Some(Request { job_id: job.id, admin: requester.clone(), project_key: remote_key, options, mapping: None }))
+                Ok(Some(Request { job_id: job.id, admin: requester, project_key: remote_key, options, mapping: None }))
             }
         }
     })?;

@@ -9,27 +9,33 @@ use common::{connected, small, Setup};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::{create_issue, update_issue};
 use hub_app::{ApiResult, App};
-use hub_core::{Id, IssuePatch, NewIssue};
-use hub_mod_jira::push;
+use hub_core::{Id, IssuePatch, NewIssue, Role};
+use hub_mod_jira::types::JiraImportMode;
+use hub_mod_jira::{link, push};
 use serde_json::{json, Value};
 
-/// Every table that ties a project or its issues to Jira, with the rows of project `WEB` in it.
+/// Every table that ties a project or its issues to Jira, with the rows of one project in it:
+/// `PROJECT` stands for the project, `ISSUES` for its issues.
 const TIES: &[(&str, &str)] = &[
-    ("jira_project", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_issue", "issue_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%')"),
-    ("jira_item", "issue_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%')"),
-    ("jira_dirty", "issue_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%')"),
-    ("jira_conflict", "issue_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%')"),
-    ("jira_pushed_change", "issue_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%')"),
-    ("jira_link", "source_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%') OR target_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%')"),
-    ("jira_sprint", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_version", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_component", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_pending", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_problem", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_creation", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_deleted", "project_id IN (SELECT id FROM project WHERE key = 'WEB')"),
-    ("jira_local", "kind = 'issue' AND local_id IN (SELECT id FROM issue WHERE key LIKE 'WEB-%')"),
+    ("jira_project", "project_id IN PROJECT"),
+    ("jira_issue", "issue_id IN ISSUES"),
+    ("jira_item", "issue_id IN ISSUES"),
+    ("jira_dirty", "issue_id IN ISSUES"),
+    ("jira_conflict", "issue_id IN ISSUES"),
+    ("jira_pushed_change", "issue_id IN ISSUES"),
+    ("jira_link", "source_id IN ISSUES OR target_id IN ISSUES"),
+    ("jira_sprint", "project_id IN PROJECT"),
+    ("jira_version", "project_id IN PROJECT"),
+    ("jira_component", "project_id IN PROJECT"),
+    ("jira_pending", "project_id IN PROJECT"),
+    ("jira_problem", "project_id IN PROJECT"),
+    ("jira_creation", "project_id IN PROJECT"),
+    ("jira_deleted", "project_id IN PROJECT"),
+    ("jira_local", "kind = 'issue' AND local_id IN ISSUES"),
+    ("jira_local", "kind = 'comment' AND local_id IN (SELECT id FROM comment WHERE issue_id IN ISSUES)"),
+    ("jira_local", "kind = 'sprint' AND local_id IN (SELECT id FROM sprint WHERE project_id IN PROJECT)"),
+    ("jira_local", "kind = 'version' AND local_id IN (SELECT id FROM version WHERE project_id IN PROJECT)"),
+    ("jira_local", "kind = 'component' AND local_id IN (SELECT id FROM component WHERE project_id IN PROJECT)"),
 ];
 
 fn count(app: &App, sql: &str) -> i64 {
@@ -40,15 +46,106 @@ fn text(app: &App, sql: &str) -> Option<String> {
     app.read(|connection| query_one(connection, sql, [], |row| row.get(0))).unwrap().flatten()
 }
 
-/// The tables that still tie project `WEB` to Jira, with how many rows each.
-fn ties(app: &App) -> Vec<String> {
+/// The tables that still tie project `key` of the first organization to Jira, with how many rows each.
+fn ties_of(app: &App, key: &str) -> Vec<String> {
+    let project = format!("(SELECT id FROM project WHERE key = '{key}' AND org_id = 1)");
+    let issues = format!("(SELECT id FROM issue WHERE project_id IN {project})");
+
     TIES.iter()
         .filter_map(|(table, filter)| {
+            let filter = filter.replace("ISSUES", &issues).replace("PROJECT", &project);
             let rows = count(app, &format!("SELECT count(*) FROM {table} WHERE {filter}"));
 
-            (rows > 0).then(|| format!("{table}: {rows}"))
+            (rows > 0).then(|| format!("{table} {filter}: {rows}"))
         })
         .collect()
+}
+
+fn ties(app: &App) -> Vec<String> {
+    ties_of(app, "WEB")
+}
+
+/// Runs `statement` with `id` as its one parameter.
+fn sql(setup: &Setup, statement: &str, id: Id) {
+    setup.app.db.write(|tx| Ok(tx.execute(statement, [id])?)).unwrap();
+}
+
+/// Adds a row to every table of `TIES` for project `key` and its first issue, as if all that ties
+/// a project to Jira had happened to it, and checks that none is left empty.
+fn tie_everything(setup: &Setup, key: &str) {
+    setup
+        .app
+        .db
+        .write(|tx| {
+            let (project, issue): (Id, Id) = tx.query_row(
+                "SELECT p.id, min(i.id) FROM project p JOIN issue i ON i.project_id = p.id WHERE p.key = ?1 AND p.org_id = 1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let at = "2026-01-01T00:00:00.000Z";
+            let remote = format!("{key}-99999");
+            // Says which statement failed, which the error of the application would not.
+            let run = |statement: &str, params: &[&dyn rusqlite::ToSql]| {
+                tx.execute(statement, params).unwrap_or_else(|error| panic!("{statement}: {error}"));
+                tx.last_insert_rowid()
+            };
+
+            let comment = run("INSERT INTO comment (issue_id, body, created_at, updated_at) VALUES (?1, 'Tied', ?2, ?2)", &[&issue, &at]);
+            let sprint = run("INSERT INTO sprint (project_id, name) VALUES (?1, 'Tied')", &[&project]);
+            let version = run("INSERT INTO version (project_id, name) VALUES (?1, 'Tied')", &[&project]);
+            let component = run("INSERT INTO component (project_id, name) VALUES (?1, 'Tied')", &[&project]);
+
+            run("INSERT OR IGNORE INTO jira_project (project_id, remote_key) VALUES (?1, ?2)", &[&project, &key]);
+            run("INSERT OR IGNORE INTO jira_issue (issue_id, remote_id, remote_key, imported_at) VALUES (?1, ?2, ?2, ?3)", &[&issue, &remote, &at]);
+            run("INSERT INTO jira_item (issue_id, kind, remote_id, local_id) VALUES (?1, 'comment', 'tied', ?2)", &[&issue, &comment]);
+            run("INSERT OR IGNORE INTO jira_dirty (issue_id, since) VALUES (?1, ?2)", &[&issue, &at]);
+            run("INSERT INTO jira_conflict (issue_id, field, local, remote, since) VALUES (?1, 'tied', '', '', ?2)", &[&issue, &at]);
+            run("INSERT INTO jira_pushed_change (issue_id, history_id) VALUES (?1, 999999)", &[&issue]);
+            run("INSERT INTO jira_link (source_id, target_id, type) VALUES (?1, ?1, 'tied')", &[&issue]);
+            run("INSERT INTO jira_sprint (project_id, remote_id, sprint_id) VALUES (?1, 'tied', ?2)", &[&project, &sprint]);
+            run("INSERT INTO jira_version (project_id, remote_id, version_id, snapshot) VALUES (?1, 'tied', ?2, '')", &[&project, &version]);
+            run("INSERT INTO jira_component (project_id, remote_id, component_id, snapshot) VALUES (?1, 'tied', ?2, '')", &[&project, &component]);
+            run("INSERT INTO jira_pending (project_id, remote_key, reason, since) VALUES (?1, ?2, 'tied', ?3)", &[&project, &remote, &at]);
+            run("INSERT INTO jira_problem (project_id, issue_id, subject, reason, since) VALUES (?1, ?2, 'tied', 'tied', ?3)", &[&project, &issue, &at]);
+            run("INSERT INTO jira_creation (reference, project_id, created_at) VALUES (?1, ?2, ?3)", &[&remote, &project, &at]);
+            run("INSERT INTO jira_deleted (project_id, remote_key) VALUES (?1, ?2)", &[&project, &remote]);
+            for (kind, id) in [("issue", issue), ("comment", comment), ("sprint", sprint), ("version", version), ("component", component)] {
+                run("INSERT OR IGNORE INTO jira_local (kind, local_id) VALUES (?1, ?2)", &[&kind, &id]);
+            }
+
+            Ok(())
+        })
+        .unwrap();
+
+    let tied = ties_of(&setup.app, key);
+    assert_eq!(tied.len(), TIES.len(), "{tied:#?}");
+}
+
+/// An import job of project `WEB` whose reading is done, about to be ended with `link::finish`.
+fn read_through(setup: &Setup) -> Id {
+    setup
+        .app
+        .db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO jira_job (kind, project_key, state, step, started_by, created_at, org_id, project_id)
+                 VALUES ('api', 'WEB', 'running', 'issues', ?1, '2026-01-01T00:00:00.000Z', 1, (SELECT id FROM project WHERE key = 'WEB'))",
+                [setup.admin.user.id],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .unwrap()
+}
+
+/// Ends job `job` the way `mode` asks, as the import asked for by the administrator does.
+async fn finish(setup: &Setup, job: Id, mode: JiraImportMode) -> Result<(), String> {
+    let (app, requester) = (setup.app.clone(), setup.admin.user.clone());
+
+    tokio::task::spawn_blocking(move || link::finish(&app, job, &requester, mode).map_err(|error| error.message)).await.unwrap()
+}
+
+fn state(app: &App, job: Id) -> String {
+    text(app, &format!("SELECT state FROM jira_job WHERE id = {job}")).unwrap_or_default()
 }
 
 fn id_of(app: &App, key: &str) -> Id {
@@ -114,7 +211,7 @@ async fn imported() -> Setup {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copy_leaves_nothing_tied_to_jira_and_sends_nothing_after_a_local_edit() {
+async fn a_copy_leaves_nothing_tied_to_jira_and_cannot_be_sent_to_it() {
     let setup = connected(small(true)).await;
     let app = &setup.app;
 
@@ -130,13 +227,10 @@ async fn a_copy_leaves_nothing_tied_to_jira_and_sends_nothing_after_a_local_edit
     let web = listed.as_array().unwrap().iter().find(|project| project["key"] == "WEB").unwrap();
     assert_eq!((web["exists"].clone(), web["importedAt"].clone()), (json!(true), Value::Null));
 
-    // A local edit goes nowhere, a change in Jira comes from nowhere, and a new issue needs no key from Jira.
+    // Sending cannot be switched on, as for a project never imported, and a new issue needs no key from Jira.
+    let (status, message) = setup.admin.refused(Method::PUT, "/jira/write-back/WEB", Some(json!({ "on": true }))).await;
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "Import the project from Jira first"));
     writes(&setup);
-    edit(&setup, "WEB-2", &titled("Edited here"));
-    setup.fake.with(|upstream| upstream.retitle("WEB-7", "acc-zofia", "From Jira"));
-    assert_eq!(round(app, true).await, None);
-    assert_eq!(writes(&setup), Vec::<String>::new());
-    assert_eq!(summary(app, "WEB-7"), "Refunds");
     let (app_for_create, actor) = (app.clone(), setup.admin.user.actor());
     tokio::task::spawn_blocking(move || {
         app_for_create.write_creating(actor, |tx| {
@@ -307,12 +401,10 @@ async fn another_organization_cannot_let_go_of_a_project() {
     assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_project"), 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn letting_go_of_one_project_leaves_the_others_tied() {
-    let setup = imported().await;
-    // A second project, tied to Jira as if imported: one row of each kind is enough.
-    let other: Id = change(&setup, |tx| {
-        let project = hub_app::services::projects::create_project(
+/// Project `OPS` of the first organization, with two issues, nothing tied to Jira yet.
+fn operations(setup: &Setup) {
+    change(setup, |tx| {
+        hub_app::services::projects::create_project(
             tx,
             &setup.admin.user,
             &hub_app::services::projects::NewProject {
@@ -326,15 +418,47 @@ async fn letting_go_of_one_project_leaves_the_others_tied() {
                 language: None,
             },
         )?;
-        tx.execute("INSERT INTO jira_project (project_id, remote_key) VALUES (?1, 'OPS')", [project.summary.id])?;
+        for title in ["Backups", "Monitoring"] {
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "OPS".to_string(), fields: titled(title) })?;
+        }
 
-        Ok(project.summary.id)
+        Ok(())
     });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letting_go_of_one_project_leaves_the_others_tied() {
+    let setup = imported().await;
+    let app = &setup.app;
+    // A second project with a row in every table that ties a project to Jira.
+    operations(&setup);
+    tie_everything(&setup, "OPS");
+    let others = ties_of(app, "OPS");
+    // A link within OPS and one between the two projects are tied to Jira too.
+    let (web, ops, ops_too) = (id_of(app, "WEB-2"), id_of(app, "OPS-1"), id_of(app, "OPS-2"));
+    let within: Id = setup
+        .app
+        .db
+        .write(|tx| {
+            tx.execute("INSERT INTO issue_link (source_id, target_id, type, created_at) VALUES (?1, ?2, 'blocks', '2026-01-01')", [ops, ops_too])?;
+            let within = tx.last_insert_rowid();
+            tx.execute("INSERT INTO jira_local (kind, local_id) VALUES ('link', ?1)", [within])?;
+            tx.execute("INSERT INTO issue_link (source_id, target_id, type, created_at) VALUES (?1, ?2, 'blocks', '2026-01-01')", [web, ops])?;
+            tx.execute("INSERT INTO jira_local (kind, local_id) VALUES ('link', ?1)", [tx.last_insert_rowid()])?;
+            tx.execute("INSERT INTO jira_link (source_id, target_id, type) VALUES (?1, ?2, 'Blocks')", [web, ops])?;
+            Ok(within)
+        })
+        .unwrap();
 
     setup.admin.post("/jira/projects/WEB/release", json!({})).await;
 
-    let left: Vec<Id> = setup.app.read(|connection| query_all(connection, "SELECT project_id FROM jira_project", [], |row| row.get(0))).unwrap();
-    assert_eq!(left, vec![other]);
+    assert_eq!(ties(app), Vec::<String>::new());
+    assert_eq!(ties_of(app, "OPS"), others);
+    // The link goes with the project let go of: one of its ends is no longer Jira's.
+    assert_eq!(count(app, &format!("SELECT count(*) FROM jira_link WHERE source_id = {web}")), 0);
+    let links: Vec<Id> = app.read(|connection| query_all(connection, "SELECT local_id FROM jira_local WHERE kind = 'link'", [], |row| row.get(0))).unwrap();
+    assert_eq!(links, vec![within], "the link within OPS stays tied");
+    assert_eq!(count(app, &format!("SELECT count(*) FROM issue_link WHERE source_id = {web} AND target_id = {ops}")), 1, "the link itself stays");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -348,13 +472,144 @@ async fn letting_go_after_sending_was_switched_off_leaves_nothing_of_it() {
     assert!(count(app, "SELECT count(*) FROM jira_local") > 0);
     edit(&setup, "WEB-7", &titled("Edited here"));
     setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+    // Switching off clears much of it; whatever is still there goes with the tie.
+    tie_everything(&setup, "WEB");
 
     setup.admin.post("/jira/projects/WEB/release", json!({})).await;
 
     assert_eq!(ties(app), Vec::<String>::new());
     assert_eq!(count(app, "SELECT count(*) FROM jira_local"), 0);
     assert_eq!(summary(app, "WEB-7"), "Edited here");
-    writes(&setup);
-    assert_eq!(round(app, true).await, None);
-    assert_eq!(writes(&setup), Vec::<String>::new());
+    let (status, message) = setup.admin.refused(Method::PUT, "/jira/write-back/WEB", Some(json!({ "on": true }))).await;
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "Import the project from Jira first"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_refused_for_the_project_tied_to_that_jira_key_under_another_key() {
+    let setup = imported().await;
+
+    // Project WEB here sends its changes to Jira's project OLD.
+    sql(&setup, "UPDATE jira_project SET remote_key = 'OLD', write_back = 1, write_back_by = ?1", setup.admin.user.id);
+
+    for key in ["OLD", "WEB"] {
+        let (status, message) = setup.admin.refused(Method::POST, "/jira/import", Some(json!({ "projectKey": key, "mode": "copy" }))).await;
+
+        assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "Changes in this project go to Jira; switch that off first"), "{key}");
+    }
+
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_job"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_is_not_refused_for_a_project_of_that_key_sending_in_another_organization() {
+    let setup = connected(small(true)).await;
+    let other = common::other_company(&setup.app, "Olga Other");
+    let tied_in = |org: Id| count(&setup.app, &format!("SELECT count(*) FROM jira_project j JOIN project p ON p.id = j.project_id WHERE p.org_id = {org} AND j.write_back = 1"));
+
+    // The other company has its own WEB, whose changes go to its own Jira.
+    setup
+        .app
+        .write(other.user.actor(), |tx| {
+            let project = hub_app::services::projects::create_project(
+                tx,
+                &other.user,
+                &hub_app::services::projects::NewProject {
+                    key: "WEB".to_string(),
+                    name: "Their web".to_string(),
+                    description: String::new(),
+                    board_mode: Some(hub_core::BoardMode::Kanban),
+                    is_private: false,
+                    lead_id: None,
+                    template: None,
+                    language: None,
+                },
+            )?;
+            tx.execute("INSERT INTO jira_project (project_id, remote_key, write_back, write_back_by) VALUES (?1, 'WEB', 1, ?2)", [project.summary.id, other.user.id])?;
+
+            Ok(())
+        })
+        .unwrap();
+
+    setup.admin.import(json!({ "projectKey": "WEB", "mode": "copy" })).await;
+
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 1 AND p.key = 'WEB'"), 7);
+    assert_eq!(ties(&setup.app), Vec::<String>::new());
+    assert_eq!((tied_in(1), tied_in(2)), (0, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_import_of_a_project_already_sending_keeps_who_answers_for_it_and_reads_nothing_more() {
+    let setup = imported().await;
+    let app = &setup.app;
+
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": true })).await;
+    settled(&setup).await;
+    let jobs = count(app, "SELECT count(*) FROM jira_job");
+
+    let owner = common::person(app, "Olivia Owner", Role::Admin);
+    owner.import(json!({ "projectKey": "WEB", "mode": "sync" })).await;
+
+    assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs + 1, "the import, and no full read after it");
+    assert_eq!(count(app, "SELECT write_back FROM jira_project"), 1);
+    assert_eq!(count(app, "SELECT write_back_by FROM jira_project"), setup.admin.user.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_an_import_with_a_mode_is_refused_once_its_requester_no_longer_owns_the_organization() {
+    let setup = imported().await;
+    let (app, admin) = (&setup.app, setup.admin.user.id);
+    let before = ties(app);
+
+    for (lost, given_back) in [
+        ("UPDATE org_member SET role = 'member' WHERE user_id = ?1", "UPDATE org_member SET role = 'owner' WHERE user_id = ?1"),
+        ("UPDATE org_member SET active = 0 WHERE user_id = ?1", "UPDATE org_member SET active = 1 WHERE user_id = ?1"),
+        ("UPDATE user SET active = 0 WHERE id = ?1", "UPDATE user SET active = 1 WHERE id = ?1"),
+    ] {
+        sql(&setup, lost, admin);
+
+        for mode in [JiraImportMode::Copy, JiraImportMode::Sync] {
+            let job = read_through(&setup);
+            let jobs = count(app, "SELECT count(*) FROM jira_job");
+
+            assert_eq!(finish(&setup, job, mode).await, Err("Whoever started the import no longer owns the organization".to_string()), "{lost} {mode:?}");
+            assert_eq!(ties(app), before, "{lost} {mode:?}");
+            assert_eq!(count(app, "SELECT write_back FROM jira_project"), 0, "{lost} {mode:?}");
+            assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs, "{lost} {mode:?}");
+            sql(&setup, "UPDATE jira_job SET state = 'failed' WHERE id = ?1", job);
+        }
+
+        sql(&setup, given_back, admin);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_cancelled_as_its_reading_ends_neither_lets_go_nor_switches_sending_on() {
+    let setup = imported().await;
+    let app = &setup.app;
+    let before = ties(app);
+
+    for mode in [JiraImportMode::Copy, JiraImportMode::Sync] {
+        let job = read_through(&setup);
+        let jobs = count(app, "SELECT count(*) FROM jira_job");
+        sql(&setup, "UPDATE jira_job SET cancel = 1 WHERE id = ?1", job);
+
+        assert_eq!(finish(&setup, job, mode).await, Ok(()), "{mode:?}");
+        assert_eq!(state(app, job), "cancelled", "{mode:?}");
+        assert_eq!(ties(app), before, "{mode:?}");
+        assert_eq!(count(app, "SELECT write_back FROM jira_project"), 0, "{mode:?}");
+        assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs, "{mode:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_does_not_let_go_of_a_project_whose_sending_was_switched_on_while_it_ran() {
+    let setup = imported().await;
+    let app = &setup.app;
+    let job = read_through(&setup);
+    sql(&setup, "UPDATE jira_project SET write_back = 1, write_back_by = ?1", setup.admin.user.id);
+    let before = ties(app);
+
+    assert_eq!(finish(&setup, job, JiraImportMode::Copy).await, Err("Changes in this project go to Jira; switch that off first".to_string()));
+    assert_eq!(ties(app), before);
+    assert_eq!(count(app, "SELECT write_back FROM jira_project"), 1);
 }

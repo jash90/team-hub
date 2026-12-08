@@ -435,6 +435,7 @@ export const exact: Record<string, string> = {
     'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
   'Whoever switched on sending changes to Jira no longer owns the organization; switch it on again':
     'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już właścicielem organizacji; włącz je ponownie',
+  'Whoever started the import no longer owns the organization': 'Osoba, która rozpoczęła import, nie jest już właścicielem organizacji',
   'Changes can be sent to Jira Cloud only': 'Zmiany można wysyłać tylko do Jira Cloud',
   'Jira sent the issue without a creation date': 'Jira przysłała zadanie bez daty utworzenia',
   'The description in Jira holds pictures, macros or formatting that would be lost; change the text in Jira':
