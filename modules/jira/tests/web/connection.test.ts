@@ -20,7 +20,6 @@ const base: Settings = {
   webhook: {
     state: 'registered',
     error: null,
-    retrying: null,
     projects: 2,
     leftOut: 0,
     expiresAt: '2027-01-07T12:00:00.000Z',
@@ -108,6 +107,17 @@ test('a refresh that failed for a moment is a warning beside the registered webh
   assert.match(note?.retrying?.phrase ?? '', /\{reason\}.*until they run out on \{expires\}.*tried again/);
   assert.match(note?.retrying?.phrase ?? '', /^Refreshing them failed just now/);
   assert.doesNotMatch(note?.retrying?.phrase ?? '', /not working/);
+});
+
+test('registered webhooks without a failed refresh show no warning, whether the server leaves `retrying` out or sends null', () => {
+  // Left out by this server when no refresh failed, and by one older than the field.
+  assert.equal('retrying' in base.webhook, false);
+  assert.equal(webhookNote(base)?.retrying, null);
+  assert.equal(webhookNote({ ...base, webhook: { ...base.webhook, retrying: undefined } })?.retrying, null);
+  // Null, as a server between the two sent it.
+  const sentNull = { ...base, webhook: { ...base.webhook, retrying: null as unknown as undefined } };
+  assert.equal(webhookNote(sentNull)?.retrying, null);
+  assert.equal(webhookNote(sentNull)?.ok, true);
 });
 
 test('failed webhooks are a problem that carries the server\'s reason, and the timer goes on', () => {

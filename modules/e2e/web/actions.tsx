@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 
-import { api } from '@/api.ts';
+import { api, errorMessage } from '@/api.ts';
 import type { E2eIssueRef } from '@/bindings/E2eIssueRef.ts';
 import type { E2eRun } from '@/bindings/E2eRun.ts';
 import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
@@ -12,6 +12,7 @@ import type { IconName } from '@/components/icon.tsx';
 import { openIssue } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, Dialog, Field, type MenuItem, attempt, toast, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
+import { translateServer } from '@/i18n/server.ts';
 
 import { BASE, runPath, shortCommit } from './shared.tsx';
 
@@ -26,6 +27,8 @@ export type Failure = {
   branch: string | null;
   commit: string | null;
   issues: E2eIssueRef[];
+  /** The result of an exploration, which is never linked to an issue (`E2eRunResult.exploration`). */
+  exploration: boolean;
 };
 
 export function bugDescription(project: Project, failure: Failure): string {
@@ -49,6 +52,31 @@ export function bugDescription(project: Project, failure: Failure): string {
   return lines.join('\n');
 }
 
+/** What filing a bug came to: the issue made and, when the test could not be linked to it, why. */
+export type Filed = { key: string; unlinked: string | null };
+
+/**
+ * Makes the issue, then links the failing test to it. The result of an exploration is never linked
+ * (the server refuses it), so no issue is made for one. An issue made is never left unsaid: when the
+ * link fails, what was made is answered with the reason, for the dialog to close rather than make
+ * another one when tried again.
+ */
+export async function fileBug(failure: Failure, create: () => Promise<{ key: string }>, link: (key: string) => Promise<unknown>): Promise<Filed> {
+  if (failure.exploration) {
+    throw new Error(translateServer('The result of an exploration is no test and verifies no issue'));
+  }
+
+  const created = await create();
+
+  try {
+    await link(created.key);
+
+    return { key: created.key, unlinked: null };
+  } catch (error) {
+    return { key: created.key, unlinked: errorMessage(error) };
+  }
+}
+
 export function BugDialog({ project, failure, bugTypeId, onClose, onDone }: { project: Project; failure: Failure; bugTypeId: number | null; onClose: () => void; onDone: () => void }) {
   const [summary, setSummary] = useState(() => t('Failing test: {title}', { title: failure.title.split(' > ').pop() ?? failure.title }).slice(0, 200));
   const [description, setDescription] = useState(() => bugDescription(project, failure));
@@ -58,12 +86,21 @@ export function BugDialog({ project, failure, bugTypeId, onClose, onDone }: { pr
     event.preventDefault();
 
     void run(async () => {
-      const created = await api.post<IssueRow>('/api/issues', { projectKey: project.key, summary, description, ...(bugTypeId ? { typeId: bugTypeId } : {}) });
-      await api.put(`${BASE}/tests/${failure.testId}/issues/${created.key}`, {});
-      toast(t('Created {key} and linked the test to it', { key: created.key }));
+      const filed = await fileBug(
+        failure,
+        () => api.post<IssueRow>('/api/issues', { projectKey: project.key, summary, description, ...(bugTypeId ? { typeId: bugTypeId } : {}) }),
+        (key) => api.put(`${BASE}/tests/${failure.testId}/issues/${key}`, {}),
+      );
+
+      if (filed.unlinked === null) {
+        toast(t('Created {key} and linked the test to it', { key: filed.key }));
+      } else {
+        toast(t('Created {key}, but the test could not be linked to it: {reason}', { key: filed.key, reason: filed.unlinked }), 'error');
+      }
+
       onDone();
       onClose();
-      openIssue(created.key);
+      openIssue(filed.key);
     });
   }
 
@@ -133,11 +170,23 @@ export function LinkDialog({ project, failure, onClose, onDone }: { project: Pro
 export type Acting = { kind: 'bug' | 'link' | 'forget'; failure: Failure };
 
 export function failureOfTest(test: E2eTest): Failure {
-  return { testId: test.id, title: test.title, file: test.file, line: test.line, message: test.message, runId: test.lastRunId, branch: test.branch, commit: test.commit, issues: test.issues };
+  // The project's tests leave the results of explorations out.
+  return { testId: test.id, title: test.title, file: test.file, line: test.line, message: test.message, runId: test.lastRunId, branch: test.branch, commit: test.commit, issues: test.issues, exploration: false };
 }
 
 export function failureOfResult(result: E2eRunResult, run: E2eRun): Failure {
-  return { testId: result.testId, title: result.title, file: result.file, line: result.line, message: result.message, runId: run.id, branch: run.branch, commit: run.commit, issues: result.issues };
+  return {
+    testId: result.testId,
+    title: result.title,
+    file: result.file,
+    line: result.line,
+    message: result.message,
+    runId: run.id,
+    branch: run.branch,
+    commit: run.commit,
+    issues: result.issues,
+    exploration: Boolean(result.exploration),
+  };
 }
 
 export function testMenu(failure: Failure, failed: boolean, bugTypeId: number | null, act: (acting: Acting) => void): MenuItem[] {

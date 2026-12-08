@@ -159,9 +159,13 @@ pub fn spawn_then(app: &App, request: Request, source: Source, then: Option<Jira
     std::thread::Builder::new()
         .name("jira-import".to_string())
         .spawn(move || {
-            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| match source {
-                Source::Api => run_api(&app, &request, None),
-                Source::Csv(parsed) => run_csv(&app, &request, *parsed),
+            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                after_reads(&app, job_id)?;
+
+                match source {
+                    Source::Api => run_api(&app, &request, None),
+                    Source::Csv(parsed) => run_csv(&app, &request, *parsed),
+                }
             }));
             let (state, error) = match outcome {
                 Ok(Ok(End::Done)) => (JiraJobState::Done, None),
@@ -183,6 +187,30 @@ pub fn spawn_then(app: &App, request: Request, source: Source, then: Option<Jira
         })
         .map(|_| ())
         .map_err(|error| ApiError::internal(format!("could not start the import: {error}")))
+}
+
+/// Waits until the worker reads none of the projects that job `job_id` writes, the way it reads a
+/// project whose changes do not go to Jira (`push::pull_only`, TEAM-57): two importers would write
+/// the same project at once. The job is queued already, so no read of them starts after this.
+/// Not in `run_api`, which that read goes through itself.
+fn after_reads(app: &App, job_id: Id) -> ApiResult<()> {
+    // The projects a read of which the job keeps from starting, as `pull_only` asks.
+    let projects: Vec<Id> = app.read(|connection| {
+        query_all(
+            connection,
+            "SELECT j.project_id FROM jira_job job JOIN jira_project j JOIN project p ON p.id = j.project_id
+             WHERE job.id = ?1 AND p.org_id = job.org_id
+               AND (j.project_id = job.project_id OR job.project_id IS NULL AND j.remote_key = job.project_key COLLATE NOCASE)",
+            [job_id],
+            |row| row.get(0),
+        )
+    })?;
+
+    for project_id in projects {
+        write_back::read_done(project_id);
+    }
+
+    Ok(())
 }
 
 fn announce(app: &App, request: &Request, step: JiraJobStep) -> ApiResult<()> {

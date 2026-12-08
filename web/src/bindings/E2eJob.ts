@@ -39,6 +39,6 @@ onRunner: string | null, onRunnerName: string | null, runnerName: string | null,
  */
 runId: number | null, error: string | null, cancelRequested: boolean, 
 /**
- * What the runner is doing: "cloning", "installing", "running" or "listing", "uploading".
+ * What the runner is doing: "cloning", "installing", "running" (or "listing", or "exploring"), "uploading".
  */
 step: string | null, createdAt: string, startedAt: string | null, finishedAt: string | null, };

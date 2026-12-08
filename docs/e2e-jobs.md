@@ -358,7 +358,10 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   and `GET /runs/{id}` returns it as `explore` (`null` for a run that explored nothing). Any report
   that carries `run.explore` keeps it, posted by a runner or by CI. An issue key in the goal does not
   link the exploration's result to that issue: the goal names what was explored, not what a test
-  verifies; nor can it be linked by hand (400), so it never counts among an issue's tests.
+  verifies; nor can it be linked by hand (400), so it never counts among an issue's tests. Each
+  result of `GET /runs/{id}` and of `GET /results/{id}` says so as `exploration: true` (the same
+  test the link is refused by, in a run that explored only or in a run of the suite that also
+  explored), and "Create bug", which links the issue it makes, is not offered for it.
 - **Among the runs**: a run is an exploration when its report carries `run.explore` and none of its
   results is outside the virtual file `explore`; a run of the suite whose report also carries
   `run.explore` (the framework explored what a change affects beside the tests) stays a run of the

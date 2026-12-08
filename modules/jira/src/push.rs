@@ -1363,30 +1363,35 @@ pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
 /// Whether it was read: not while an import of it waits or runs, nor once it was let go of.
 pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<bool> {
     // An import of it that waits or runs reads it anyway, and the two would write over each other.
-    // It may have read past what a delivery spoke of: the round after asks again.
-    let importing: Option<i64> = app.read(|connection| {
-        query_one(
-            connection,
-            "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running') AND org_id = (SELECT org_id FROM project WHERE id = ?1)
-                AND (project_id = ?1 OR project_id IS NULL AND project_key = ?2 COLLATE NOCASE) LIMIT 1",
-            (project_id, remote_key),
-            |row| row.get(0),
-        )
-    })?;
+    // Asked while nothing can start reading it: an import that starts once this read is under way
+    // waits for it (`import::spawn_then`), and one queued before it was asked keeps it from starting.
+    let mut importing = false;
+    // Let go of meanwhile: not tied to Jira again by this read.
+    let still_tied = || {
+        app.read(|connection| {
+            importing = query_one(
+                connection,
+                "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running') AND org_id = (SELECT org_id FROM project WHERE id = ?1)
+                    AND (project_id = ?1 OR project_id IS NULL AND project_key = ?2 COLLATE NOCASE) LIMIT 1",
+                (project_id, remote_key),
+                |row| row.get::<_, i64>(0),
+            )?
+            .is_some();
 
-    if importing.is_some() {
+            Ok(!importing
+                && query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1 AND write_back = 0", [project_id], |row| row.get::<_, i64>(0))?.is_some())
+        })
+    };
+    let reading = write_back::start_reading(project_id, still_tied)?;
+
+    // It may have read past what a delivery spoke of: the round after asks again.
+    if importing {
         app.db.write(|tx| Ok(tx.execute("UPDATE jira_project SET pull_wanted = 1 WHERE project_id = ?1", [project_id])?))?;
 
         return Ok(false);
     }
 
-    // Let go of meanwhile: not tied to Jira again by this read.
-    let still_tied = || {
-        app.read(|connection| {
-            Ok(query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1 AND write_back = 0", [project_id], |row| row.get::<_, i64>(0))?.is_some())
-        })
-    };
-    let Some(_reading) = write_back::start_reading(project_id, still_tied)? else { return Ok(false) };
+    let Some(_reading) = reading else { return Ok(false) };
     let (admin, came_from) = app.read(|connection| Ok((reader(connection, project_id)?, write_back::came_from(connection, project_id)?)))?;
     let mut client = client::connect(app, admin.org)?;
 

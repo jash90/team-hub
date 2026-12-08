@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ingest::{delete_run, delete_test, project_keys, set_manual_link, store_run, RunMeta};
-use crate::model::{bug_type_id, count_tests, latest_suite_run, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION};
+use crate::model::{bug_type_id, count_tests, latest_suite_run, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION, IS_EXPLORATION_TEST};
 use crate::types::{E2eDashboard, E2eDashboardIssue, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
 use crate::{artifacts, branches, catalog, jobs, report, session, settings};
 
@@ -225,15 +225,10 @@ async fn remove_test(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
 }
 
 /// Whether the test is the result of an exploration (`project_tests` leaves it out): it verifies
-/// no issue, so linking it would count an exploration among an issue's tests.
+/// no issue, so linking it would count an exploration among an issue's tests. Each of its results
+/// says so (`E2eRunResult.exploration`), for "Create bug" not to make an issue it cannot link.
 fn is_exploration_result(connection: &Connection, test_id: Id) -> ApiResult<bool> {
-    Ok(query_one(
-        connection,
-        "SELECT 1 FROM e2e_test t JOIN e2e_run r ON r.id = t.last_run_id WHERE t.id = ?1 AND t.file = ?2 AND r.explore IS NOT NULL",
-        (test_id, report::EXPLORE_FILE),
-        |row| row.get::<_, i64>(0),
-    )?
-    .is_some())
+    Ok(query_one(connection, &format!("SELECT 1 FROM e2e_test t WHERE t.id = ?1 AND {IS_EXPLORATION_TEST}"), [test_id], |row| row.get::<_, i64>(0))?.is_some())
 }
 
 async fn set_link(app: App, user: AuthUser, test_id: Id, issue_key: String, linked: bool) -> Reply<Value> {

@@ -8,9 +8,10 @@ export type JiraWebhookStatus = { state: JiraWebhookState,
 error: string | null, 
 /**
  * While registered: why the last refresh failed, in the server's words. They still send until
- * they run out, and the refresh is tried again within the hour.
+ * they run out, and the refresh is tried again within the hour. Absent otherwise, and from an
+ * older server.
  */
-retrying: string | null, 
+retrying?: string, 
 /**
  * How many of the projects tied to Jira the webhooks cover, and how many are left out
  * because Jira takes no more webhooks of one person.

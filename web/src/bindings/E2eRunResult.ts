@@ -21,4 +21,10 @@ videos: number, screenshots: number,
 /**
  * The report told the steps of this result, so it has a session to open.
  */
-hasSession: boolean, issues: Array<E2eIssueRef>, };
+hasSession: boolean, 
+/**
+ * The result of an exploration (the virtual file `explore` of a run that carries a record of
+ * one, which may also have run the suite): it is no test and verifies no issue, so it is never
+ * linked to one and no bug is filed from it.
+ */
+exploration: boolean, issues: Array<E2eIssueRef>, };

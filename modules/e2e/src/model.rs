@@ -58,6 +58,19 @@ macro_rules! is_exploration {
 /// `is_exploration!` for queries: the run aliased `r` was an exploration of the app.
 pub const IS_EXPLORATION: &str = is_exploration!();
 
+/// Whether the test aliased `t` is the result of an exploration, as SQL: its virtual file is
+/// `explore` and the run it was last seen in carries a record of one, whether that run explored
+/// only or also ran the suite. It verifies no issue, so it is never linked to one: a result says
+/// so (`E2eRunResult.exploration`) and linking refuses it (`routes::set_link`) by this one test.
+macro_rules! is_exploration_test {
+    () => {
+        "(t.file = 'explore' AND EXISTS (SELECT 1 FROM e2e_run lr WHERE lr.id = t.last_run_id AND lr.explore IS NOT NULL))"
+    };
+}
+
+/// `is_exploration_test!` for queries: the test aliased `t` is the result of an exploration.
+pub const IS_EXPLORATION_TEST: &str = is_exploration_test!();
+
 const RUN_COLUMNS: &str = concat!(
     "r.id, p.key, r.name, r.format, r.status, r.branch, r.commit_sha, r.pr_number, r.ci_url, r.runner, r.error, r.started_at,
     r.duration_ms, r.total, r.passed, r.failed, r.flaky, r.skipped, r.agent_steps, r.model_calls, r.model_tokens, r.cost_usd, r.created_by, r.created_at, ",
@@ -350,9 +363,11 @@ pub fn count_tests(tests: &[E2eTest]) -> E2eCounts {
     }
 }
 
-const RESULT_COLUMNS: &str =
+const RESULT_COLUMNS: &str = concat!(
     "e.id, e.test_id, t.title, t.file, coalesce(e.line, t.line), e.variant, e.status, e.duration_ms, e.attempts, e.message, e.error_code,
-    e.agent_steps, e.model_calls, e.model_tokens, e.cost_usd, e.videos, e.screenshots, e.session IS NOT NULL";
+    e.agent_steps, e.model_calls, e.model_tokens, e.cost_usd, e.videos, e.screenshots, e.session IS NOT NULL, ",
+    is_exploration_test!()
+);
 
 fn map_result(row: &Row) -> rusqlite::Result<E2eRunResult> {
     let status: String = row.get(6)?;
@@ -376,6 +391,7 @@ fn map_result(row: &Row) -> rusqlite::Result<E2eRunResult> {
         videos: row.get(15)?,
         screenshots: row.get(16)?,
         has_session: row.get(17)?,
+        exploration: row.get(18)?,
         issues: Vec::new(),
     })
 }
@@ -527,6 +543,8 @@ mod tests {
     fn an_exploration_is_told_by_the_virtual_file_of_its_results() {
         assert!(IS_EXPLORATION.contains(&format!("xt.file != '{}'", crate::report::EXPLORE_FILE)));
         assert!(RUN_COLUMNS.ends_with(IS_EXPLORATION));
+        assert!(IS_EXPLORATION_TEST.contains(&format!("t.file = '{}'", crate::report::EXPLORE_FILE)));
+        assert!(RESULT_COLUMNS.ends_with(IS_EXPLORATION_TEST));
     }
 
     #[test]

@@ -611,3 +611,53 @@ async fn a_project_that_only_reads_jira_is_read_in_the_name_of_whoever_of_its_pe
         text(&setup.app, "SELECT write_back_error FROM jira_project")
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_started_while_the_worker_reads_a_project_that_only_reads_jira_waits_for_that_read() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+
+    // The worker is reading WEB, which only reads Jira; an owner starts an import of it meanwhile.
+    let reading = write_back::start_reading(web, || Ok(true)).unwrap().expect("a read");
+    let job = setup.admin.post("/jira/import", json!({ "projectKey": "WEB" })).await;
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let requests = setup.fake.take_requests();
+    assert!(!searched_for(&requests, "WEB"), "WEB was imported while the worker read it: {requests:?}");
+    assert_eq!(setup.admin.get(&format!("/jira/jobs/{}", job["id"])).await["state"], "queued");
+
+    // And the read that comes while the import waits or runs does not start: the round after reads it.
+    drop(reading);
+    let finished = setup.admin.finished(&job).await;
+    assert_eq!(finished["state"], "done", "{finished}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_waits_to_start_while_an_import_of_the_project_is_queued_does_not_start() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+
+    // Nothing can start reading while this is held; the read is asked for meanwhile.
+    let held = write_back::letting_go(web);
+    let app = setup.app.clone();
+    setup.fake.take_requests();
+    let pulling = tokio::task::spawn_blocking(move || push::pull_only(&app, web, "WEB").unwrap());
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // An import is queued before the read starts: it sees the job, which an import that waited
+    // for nobody reading would not stop once it runs.
+    execute(
+        &setup.app,
+        &format!(
+            "INSERT INTO jira_job (kind, project_key, state, org_id, project_id, started_by, created_at)
+             VALUES ('api', 'WEB', 'queued', {FIRST_ORG}, NULL, {}, '2026-01-01T00:00:00.000Z')",
+            setup.admin.user.id
+        ),
+    );
+    drop(held);
+
+    assert!(!pulling.await.unwrap());
+    let requests = setup.fake.take_requests();
+    assert!(!searched_for(&requests, "WEB"), "WEB was read with an import of it queued: {requests:?}");
+    assert_eq!(marked(&setup.app), vec!["WEB".to_string()]);
+}

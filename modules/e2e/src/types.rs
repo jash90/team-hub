@@ -262,6 +262,10 @@ pub struct E2eRunResult {
     pub screenshots: i64,
     /// The report told the steps of this result, so it has a session to open.
     pub has_session: bool,
+    /// The result of an exploration (the virtual file `explore` of a run that carries a record of
+    /// one, which may also have run the suite): it is no test and verifies no issue, so it is never
+    /// linked to one and no bug is filed from it.
+    pub exploration: bool,
     pub issues: Vec<E2eIssueRef>,
 }
 
