@@ -31,7 +31,8 @@ appUrl: string | null,
 model: string | null, 
 /**
  * The provider whose key, the organization's, went to the runner with the job; none while
- * it has not (no key was set, or no runner has claimed the job yet).
+ * it has not (no key was set, or no runner has claimed the job yet), and none once its runner
+ * said the suite's own model ran instead.
  */
 modelProvider: string | null, 
 /**

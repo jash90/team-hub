@@ -557,7 +557,8 @@ pub struct E2eJob {
     /// handed. None: the job leaves the model to the suite's own config.
     pub model: Option<String>,
     /// The provider whose key, the organization's, went to the runner with the job; none while
-    /// it has not (no key was set, or no runner has claimed the job yet).
+    /// it has not (no key was set, or no runner has claimed the job yet), and none once its runner
+    /// said the suite's own model ran instead.
     pub model_provider: Option<String>,
     /// The session an exploration starts signed in as (`e2e explore --session`): one the suite's
     /// setup tests save.

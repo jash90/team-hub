@@ -345,8 +345,9 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     only a runner whose person can edit the project, in its organization, gets it; it is in no other
     answer (the job, the list, events, the log) and stored nowhere but as the organization's sealed
     secret. The job then shows the model it went with (`model`) and whose key (`modelProvider`, the
-    provider's id; `null` while no key went with it). A model named before an owner chose another
-    provider is that provider's default by then.
+    provider's id; `null` while no key went with it, and once the runner said the suite's own model
+    ran instead). A model named before an owner chose another provider is that provider's default
+    by then.
   - Each handover is in the organization's audit log: `secret.handed` on the job, in its project,
     naming the provider, the model, the job and the runner, never the key.
   - What the model cost counts toward the organization's monthly cap, with the server's own runs:
