@@ -1,14 +1,14 @@
 //! Marketing campaigns: each campaign holds the content and the work that goes into it, from an
 //! idea through approval to publication, on a board with no sprints.
 
-use super::{ProjectTemplate, SampleIssue, TemplateStatus, TemplateType, SAMPLE};
+use super::{ProjectTemplate, SampleIssue, TemplateStatus, TemplateType, SAMPLE, TASK_TYPE};
 use crate::demo::DemoText as Text;
 use crate::types::{BoardMode, StatusCategory, TypeLevel};
 
 const TYPES: &[TemplateType] = &[
     TemplateType { name: Text::new("Campaign", "Kampania"), level: TypeLevel::Epic, icon: "epic" },
     TemplateType { name: Text::new("Content", "Treść"), level: TypeLevel::Standard, icon: "story" },
-    TemplateType { name: Text::new("Task", "Zadanie"), level: TypeLevel::Standard, icon: "task" },
+    TemplateType { name: TASK_TYPE, level: TypeLevel::Standard, icon: "task" },
     TemplateType { name: Text::new("Subtask", "Podzadanie"), level: TypeLevel::Subtask, icon: "subtask" },
 ];
 

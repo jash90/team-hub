@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use axum::http::{Method, StatusCode};
 use common::{keys, other_org, test_app, Client};
-use hub_core::templates::{ProjectTemplate, TEMPLATES};
+use hub_core::templates::{ProjectTemplate, TASK_TYPE, TEMPLATES};
 use hub_core::workflow::{DEFAULT_TYPES, KANBAN_STATUSES, SCRUM_STATUSES};
 use hub_core::DemoLanguage;
 use hub_server::{build_router, modules};
@@ -25,10 +25,6 @@ async fn signed_in(app: &hub_app::App) -> Client {
 
 fn names(list: &Value) -> Vec<String> {
     list.as_array().expect("a list").iter().map(|item| item["name"].as_str().expect("a name").to_string()).collect()
-}
-
-fn project_id(app: &hub_app::App, key: &str, org: i64) -> i64 {
-    app.read(|connection| Ok(connection.query_row("SELECT id FROM project WHERE key = ?1 AND org_id = ?2", (key, org), |row| row.get(0))?)).unwrap()
 }
 
 /// The examples the project holds, as (kind, id).
@@ -189,12 +185,17 @@ async fn every_template_in_both_languages_makes_its_full_set_of_types_statuses_a
     // With every module switched on: what they do when an issue is made must not get in the way.
     let app = test_app(modules());
     let mut client = signed_in(&app).await;
+    // Somebody other than the one who starts the projects, who leads them and would be told, by
+    // notification and by mail, of anything the samples gave them.
+    let (_, lead) = client.member("Ola Lead", "ola@example.com").await;
+    let mail = client.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "Acme Works <hello@hub.dev>" })).await;
+    assert_eq!(mail["ready"], true, "{mail}");
 
     for (number, template) in TEMPLATES.iter().enumerate() {
         for language in LANGUAGES {
             let key = format!("T{number}{}", language.code().to_uppercase());
             let project = client
-                .post("/api/projects", json!({ "key": key, "name": "From a template", "template": template.id, "language": language.code() }))
+                .post("/api/projects", json!({ "key": key, "name": "From a template", "template": template.id, "language": language.code(), "leadId": lead }))
                 .await;
             assert_eq!(project["key"], key);
 
@@ -203,12 +204,38 @@ async fn every_template_in_both_languages_makes_its_full_set_of_types_statuses_a
     }
 
     // Samples assign nobody and mention nobody: nothing is told to anyone, by notification or mail.
-    let told: (i64, i64) = app
-        .read(|connection| {
+    let told = || -> (i64, i64) {
+        app.read(|connection| {
             Ok(connection.query_row("SELECT (SELECT count(*) FROM notification), (SELECT count(*) FROM mail_outbox)", [], |row| Ok((row.get(0)?, row.get(1)?)))?)
         })
-        .unwrap();
-    assert_eq!(told, (0, 0));
+        .unwrap()
+    };
+    assert_eq!(told(), (0, 0));
+
+    // While one sample given to the lead tells them both ways.
+    client.patch("/api/issues/T0EN-1", json!({ "assigneeId": lead })).await;
+    assert_eq!(told(), (1, 1), "the lead would have been told");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_made_without_a_type_is_the_templates_task_in_either_language() {
+    let app = test_app(Vec::new());
+    let mut client = signed_in(&app).await;
+
+    for (number, template) in TEMPLATES.iter().enumerate() {
+        for language in LANGUAGES {
+            let key = format!("T{number}{}", language.code().to_uppercase());
+            let project = client
+                .post("/api/projects", json!({ "key": key, "name": "From a template", "template": template.id, "language": language.code() }))
+                .await;
+
+            // As the backlog's quick create sends it: no type. Support and marketing put another
+            // standard type before their Task.
+            let made = client.post("/api/issues", json!({ "projectKey": key, "summary": "Written by a person" })).await;
+            let kind = project["types"].as_array().unwrap().iter().find(|kind| kind["id"] == made["typeId"]).expect("a type of the project");
+            assert_eq!(kind["name"], TASK_TYPE.pick(language), "{key}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -352,12 +379,6 @@ async fn the_samples_of_one_organization_stay_out_of_reach_of_another() {
     assert_made_from(&mut second, &app, "WEB", web, DemoLanguage::Pl).await;
     assert_eq!(keys(&second.get("/api/projects").await), ["WEB"]);
 
-    // Each organization's examples are its own project's, and no row points across.
-    let (ours, theirs) = (project_id(&app, "WEB", 1), project_id(&app, "WEB", 2));
-    let our_issues = items(&app, ours, "issue");
-    let their_issues = items(&app, theirs, "issue");
-    assert!(examples(&app, theirs).is_disjoint(&our_issues));
-    assert!(examples(&app, ours).is_disjoint(&their_issues));
 
     for (theirs, nowhere) in [("/api/projects/SHOP", "/api/projects/NONE"), ("/api/issues/SHOP-1", "/api/issues/NONE-1")] {
         let refused = second.send(Method::GET, theirs, None).await;

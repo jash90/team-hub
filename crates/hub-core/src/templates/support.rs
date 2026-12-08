@@ -1,16 +1,16 @@
 //! Support and maintenance of a running service: a continuous flow of requests, incidents and
 //! upkeep, with no sprints.
 
-use super::{ProjectTemplate, SampleIssue, TemplateStatus, TemplateType, SAMPLE};
+use super::{ProjectTemplate, SampleIssue, TemplateStatus, TemplateType, BUG_TYPE, EPIC_TYPE, SAMPLE, TASK_TYPE};
 use crate::demo::DemoText as Text;
 use crate::types::{BoardMode, StatusCategory, TypeLevel};
 
 const TYPES: &[TemplateType] = &[
-    TemplateType { name: Text::new("Epic", "Epik"), level: TypeLevel::Epic, icon: "epic" },
+    TemplateType { name: EPIC_TYPE, level: TypeLevel::Epic, icon: "epic" },
     TemplateType { name: Text::new("Request", "Zgłoszenie"), level: TypeLevel::Standard, icon: "story" },
     TemplateType { name: Text::new("Incident", "Incydent"), level: TypeLevel::Standard, icon: "bug" },
-    TemplateType { name: Text::new("Bug", "Błąd"), level: TypeLevel::Standard, icon: "bug" },
-    TemplateType { name: Text::new("Task", "Zadanie"), level: TypeLevel::Standard, icon: "task" },
+    TemplateType { name: BUG_TYPE, level: TypeLevel::Standard, icon: "bug" },
+    TemplateType { name: TASK_TYPE, level: TypeLevel::Standard, icon: "task" },
     TemplateType { name: Text::new("Subtask", "Podzadanie"), level: TypeLevel::Subtask, icon: "subtask" },
 ];
 

@@ -21,7 +21,7 @@ use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::diff::diff_lines;
 use hub_core::text::{format_duration, parse_duration};
 use hub_core::workflow::can_transition;
-use hub_core::{double_option, priority_name, Id, IssuePatch, LinkType, NewIssue};
+use hub_core::{double_option, priority_name, Id, IssuePatch, LinkType, NewIssue, TypeLevel};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -277,13 +277,8 @@ fn issue_level(connection: &Connection, issue_id: Id) -> ApiResult<String> {
 }
 
 /// The type a new issue gets when none is named: the one `create_issue` would choose.
-fn default_type(connection: &Connection, project_id: Id, level: &str) -> ApiResult<Option<String>> {
-    query_one(
-        connection,
-        "SELECT name FROM issue_type WHERE project_id = ?1 AND level = ?2 ORDER BY name = 'Task' DESC, position LIMIT 1",
-        (project_id, level),
-        |row| row.get(0),
-    )
+fn default_type(connection: &Connection, project_id: Id, level: TypeLevel) -> ApiResult<Option<String>> {
+    Ok(issues::default_type(connection, project_id, level)?.map(|(_, name)| name))
 }
 
 /// Checks a payload against the issue's project and returns it tidied: names as the tracker
@@ -522,7 +517,7 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
             }
         }
         AgentProposalKind::CreateSubtasks => {
-            let level = if issue_level(connection, row.issue()?)? == "epic" { "standard" } else { "subtask" };
+            let level = if issue_level(connection, row.issue()?)? == "epic" { TypeLevel::Standard } else { TypeLevel::Subtask };
             preview.issue_type = default_type(connection, row.project_id, level)?;
         }
         AgentProposalKind::CreateIssue => {
@@ -536,7 +531,7 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
 
             preview.issue_type = match (issue.issue_type, project_id) {
                 (Some(name), _) => Some(name),
-                (None, Some(project_id)) => default_type(connection, project_id, "standard")?,
+                (None, Some(project_id)) => default_type(connection, project_id, TypeLevel::Standard)?,
                 (None, None) => None,
             };
         }
@@ -547,11 +542,11 @@ fn preview(connection: &Connection, row: &RunRow, kind: AgentProposalKind, paylo
                 Some(epic) => {
                     preview.issue_type = match epic.issue_type {
                         Some(name) => Some(name),
-                        None => default_type(connection, row.project_id, "epic")?,
+                        None => default_type(connection, row.project_id, TypeLevel::Epic)?,
                     };
-                    preview.child_type = default_type(connection, row.project_id, "standard")?;
+                    preview.child_type = default_type(connection, row.project_id, TypeLevel::Standard)?;
                 }
-                None => preview.issue_type = default_type(connection, row.project_id, "standard")?,
+                None => preview.issue_type = default_type(connection, row.project_id, TypeLevel::Standard)?,
             }
         }
         AgentProposalKind::Comment | AgentProposalKind::LogWork | AgentProposalKind::Push | AgentProposalKind::PullRequest => {}

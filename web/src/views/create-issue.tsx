@@ -11,6 +11,7 @@ import { epicTypesKey, loadEpics } from '../epics.ts';
 import { t } from '../i18n/index.ts';
 import { useModules } from '../modules.ts';
 import { useRemote, useSession } from '../session.tsx';
+import { defaultTypeId } from './default-type.ts';
 
 type Draft = {
   summary: string;
@@ -55,9 +56,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
       ...current,
       typeId: loaded.types.some((candidate) => candidate.id === current.typeId)
         ? current.typeId
-        : (loaded.types.find((candidate) => candidate.level === (defaults?.parentKey ? 'subtask' : 'standard') && (defaults?.parentKey || candidate.name === 'Task'))?.id ??
-          loaded.types.find((candidate) => candidate.level === 'standard')?.id ??
-          null),
+        : defaultTypeId(loaded.types, Boolean(defaults?.parentKey)),
       sprintId: loaded.sprints.some((sprint) => sprint.id === current.sprintId) ? current.sprintId : null,
       parentKey: current.parentKey?.startsWith(`${loaded.key}-`) ? current.parentKey : null,
     }));

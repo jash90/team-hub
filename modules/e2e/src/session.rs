@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{run_by_id, run_result};
+use crate::model::{bug_type_id, run_by_id, run_result};
 use crate::report::{clean, cut, whole, AttemptView, DocArtifact, DocError, DocFailure, DocLogLine, DocStep};
 use crate::types::{
     E2eSession, E2eSessionArtifact, E2eSessionAttempt, E2eSessionError, E2eSessionEvent, E2eSessionFailure, E2eSessionLogLine, E2eSessionStep,
@@ -321,10 +321,7 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
         query_one(connection, "SELECT id, state FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
-    let bug_type_id =
-        query_one(connection, "SELECT id FROM issue_type WHERE project_id = ?1 AND name = 'Bug' AND level = 'standard'", [project_id], |row| {
-            row.get(0)
-        })?;
+    let bug_type_id = bug_type_id(connection, project_id)?;
 
     Ok(E2eSession {
         run,

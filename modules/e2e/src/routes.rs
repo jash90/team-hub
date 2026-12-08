@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ingest::{delete_run, delete_test, project_keys, set_manual_link, store_run, RunMeta};
-use crate::model::{count_tests, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues};
+use crate::model::{bug_type_id, count_tests, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues};
 use crate::types::{E2eDashboard, E2eDashboardIssue, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
 use crate::{artifacts, branches, catalog, jobs, report, session, settings};
 
@@ -62,11 +62,7 @@ fn load_project(app: &App, user: &AuthUser, key: &str) -> ApiResult<E2eProjectTe
         || app.read(|connection| project_tests(connection, user, access.id)),
     );
     let (runs, tests) = (runs?, tests?);
-    let bug_type_id = app.read(|connection| {
-        query_one(connection, "SELECT id FROM issue_type WHERE project_id = ?1 AND name = 'Bug' AND level = 'standard'", [access.id], |row| {
-            row.get(0)
-        })
-    })?;
+    let bug_type_id = app.read(|connection| bug_type_id(connection, access.id))?;
 
     Ok(E2eProjectTests {
         latest_run: runs.first().cloned(),

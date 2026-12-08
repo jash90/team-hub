@@ -80,12 +80,19 @@ pub(crate) const SAMPLE: SampleIssue = SampleIssue {
     labels: &[],
 };
 
+/// The names of the types other code picks by name: the type an issue gets when none is named,
+/// the type a failed test is filed as, the type a branch is named after. A project started from a
+/// template in Polish has the Polish ones, so whatever looks them up matches either name.
+pub const TASK_TYPE: DemoText = DemoText::new("Task", "Zadanie");
+pub const BUG_TYPE: DemoText = DemoText::new("Bug", "Błąd");
+pub const EPIC_TYPE: DemoText = DemoText::new("Epic", "Epik");
+
 /// The issue types of a team that builds software in sprints.
 pub(crate) const SOFTWARE_TYPES: &[TemplateType] = &[
-    TemplateType { name: DemoText::new("Epic", "Epik"), level: TypeLevel::Epic, icon: "epic" },
+    TemplateType { name: EPIC_TYPE, level: TypeLevel::Epic, icon: "epic" },
     TemplateType { name: DemoText::new("Story", "Historyjka"), level: TypeLevel::Standard, icon: "story" },
-    TemplateType { name: DemoText::new("Task", "Zadanie"), level: TypeLevel::Standard, icon: "task" },
-    TemplateType { name: DemoText::new("Bug", "Błąd"), level: TypeLevel::Standard, icon: "bug" },
+    TemplateType { name: TASK_TYPE, level: TypeLevel::Standard, icon: "task" },
+    TemplateType { name: BUG_TYPE, level: TypeLevel::Standard, icon: "bug" },
     TemplateType { name: DemoText::new("Subtask", "Podzadanie"), level: TypeLevel::Subtask, icon: "subtask" },
 ];
 
