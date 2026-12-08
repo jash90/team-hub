@@ -5,8 +5,6 @@ import type { IconName } from '@/components/icon.tsx';
 import { Tag } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 
-export { pullPath } from './pr-links.ts';
-
 export const STATE_ICON: Record<PrState, IconName> = { open: 'pullRequest', merged: 'merge', closed: 'pullRequest' };
 
 export function checkMark(checks: CheckState | null): string {
