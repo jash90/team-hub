@@ -96,7 +96,9 @@ pub fn body(dialect: &ChatDialect, model: &Model, system: &str, tools: &[Value],
 /// whole answer (https://openrouter.ai/docs/api_reference/overview, "Usage Object Fields"; the
 /// `usage: { include: true }` flag is deprecated and has no effect). With the organization's own
 /// key at the upstream provider (BYOK, `is_byok`), `cost` is only OpenRouter's fee and the
-/// provider's own charge is `cost_details.upstream_inference_cost`, so the two are added up;
+/// provider's own charge is `cost_details.upstream_inference_cost`, so the two are added up, and
+/// without that estimate the cost is unknown, so the catalog's prices are used instead
+/// (https://openrouter.ai/docs/cookbook/evaluate-and-optimize/replay-production-prompts);
 /// without BYOK that field repeats what `cost` already holds
 /// (https://openrouter.ai/docs/guides/features/broadcast/otel-collector,
 /// https://openrouter.ai/docs/cookbook/administration/usage-accounting). Anything that is not a
@@ -104,9 +106,12 @@ pub fn body(dialect: &ChatDialect, model: &Model, system: &str, tools: &[Value],
 fn reported_cost(usage: &Value) -> Option<f64> {
     let amount = |value: &Value| value.as_f64().filter(|amount| amount.is_finite() && *amount >= 0.0);
     let cost = amount(&usage["cost"])?;
-    let upstream = if usage["is_byok"].as_bool() == Some(true) { amount(&usage["cost_details"]["upstream_inference_cost"]).unwrap_or(0.0) } else { 0.0 };
 
-    Some(cost + upstream)
+    if usage["is_byok"].as_bool() == Some(true) {
+        return Some(cost + amount(&usage["cost_details"]["upstream_inference_cost"])?);
+    }
+
+    Some(cost)
 }
 
 /// The answer in the provider-neutral shape. It goes back as an assistant message with its text
@@ -316,7 +321,12 @@ mod openrouter_tests {
         // With BYOK, `cost` is OpenRouter's fee and the provider charges the rest.
         let byok = json!({ "cost": 0.00001, "is_byok": true, "cost_details": { "upstream_inference_cost": 0.0002 } });
         assert_eq!(cost_of(byok), Some(0.00021));
-        assert_eq!(cost_of(json!({ "cost": 0, "is_byok": true, "cost_details": { "upstream_inference_cost": null } })), Some(0.0));
+        assert_eq!(cost_of(json!({ "cost": 0.00001, "is_byok": true, "cost_details": { "upstream_inference_cost": 0 } })), Some(0.00001));
+        // Without the provider's charge, OpenRouter's fee alone is not the cost: it is unknown.
+        for unknown in [json!(null), json!("0.0002"), json!(-1)] {
+            assert_eq!(cost_of(json!({ "cost": 0.00001, "is_byok": true, "cost_details": { "upstream_inference_cost": unknown } })), None, "{unknown}");
+        }
+        assert_eq!(cost_of(json!({ "cost": 0.00001, "is_byok": true })), None);
         assert_eq!(cost_of(json!({ "cost": 0.5 })), Some(0.5));
 
         for nothing in [json!({}), json!({ "cost": -1 }), json!({ "cost": "0.1" }), json!({ "cost": null })] {

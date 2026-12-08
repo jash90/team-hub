@@ -1049,8 +1049,12 @@ async fn a_run_on_openrouter_calls_its_tools_and_is_charged_what_openrouter_repo
 
     // The catalog was asked for models that call tools, without any key.
     let asked = fake.catalog_requests();
-    assert_eq!(asked.len(), 1, "fetched once, then kept: {asked:?}");
     assert_eq!((&asked[0]["query"], &asked[0]["authorization"]), (&json!("supported_parameters=tools"), &Value::Null));
+
+    // With OpenRouter chosen, the settings' own list is the catalog kept, for the pickers to fall
+    // back on.
+    let settings = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!(settings["models"].as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"]);
 
     // An answer that says nothing of its cost is charged at the catalog's prices: 400 prompt
     // tokens at $0.05, 600 written to the cache at $0.05 (no price of its own), 200 out at $0.25.
@@ -1060,6 +1064,7 @@ async fn a_run_on_openrouter_calls_its_tools_and_is_charged_what_openrouter_repo
     let luna = world.run(&world.token, luna["id"].as_i64().unwrap()).await;
     assert_eq!(luna["run"]["model"], "openai/gpt-6-luna");
     assert!(close_to(&luna["run"]["costUsd"], 0.0001), "{}", luna["run"]["costUsd"]);
+    assert_eq!(fake.catalog_requests().len(), 1, "two runs, one fetch: the catalog was kept");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1117,6 +1122,9 @@ async fn a_stale_catalog_is_served_while_openrouter_is_down_and_two_instances_do
     openrouter::expire(&first.app);
     assert_eq!(first.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
     assert_eq!(fake.catalog_requests().len(), 2, "it was asked again");
+    // Once that failed, the old one is served for a while without asking OpenRouter again.
+    assert_eq!(first.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
+    assert_eq!(fake.catalog_requests().len(), 2, "not asked again right away");
 
     // The other instance, at the same address, has none of its own to fall back on.
     let (status, error) = second.send(&second.token, Method::GET, "/providers/openrouter/models", None).await;
@@ -1155,6 +1163,23 @@ async fn saving_an_openrouter_model_checks_it_against_the_catalog_and_refuses_wh
     assert_eq!(kept["providers"][2]["defaultModel"], "openai/gpt-6-luna");
     // A model of the catalog is no model of OpenAI's.
     assert_eq!(world.send(&world.token, Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "defaultModel": "openai/gpt-6-luna" }] }))).await.0, StatusCode::BAD_REQUEST);
+
+    // A run that names no model is carried out with the default saved, not OpenRouter's own.
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+    assert_eq!((&detail["run"]["state"], &detail["run"]["model"]), (&json!("succeeded"), &json!("openai/gpt-6-luna")), "{:?}", texts(&detail));
+    assert_eq!(fake.requests().last().unwrap()["body"]["model"], "openai/gpt-6-luna");
+
+    // So it is at an address with no catalog kept, while OpenRouter's list is down.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": url.replace("127.0.0.1", "localhost") }] }))).await;
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+    assert_eq!((&detail["run"]["state"], &detail["run"]["model"]), (&json!("succeeded"), &json!("openai/gpt-6-luna")), "{:?}", texts(&detail));
+    assert_eq!(fake.requests().last().unwrap()["body"]["model"], "openai/gpt-6-luna");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1186,6 +1211,14 @@ async fn a_run_naming_a_model_openrouter_lacks_fails_one_of_another_provider_get
     let detail = other.run(&other.token, id).await;
     assert_eq!((&detail["run"]["state"], &detail["run"]["model"]), (&json!("succeeded"), &json!("anthropic/claude-sonnet-5.5")), "{:?}", texts(&detail));
     assert!(close_to(&detail["run"]["costUsd"], OPENROUTER_COST), "{}", detail["run"]["costUsd"]);
+
+    // A model the person named goes ahead too, by its id, and is not swapped for the default.
+    let (_, named) = other.send(&other.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "openai/gpt-6-luna" }))).await;
+    assert!(other.work().await);
+    let named = other.run(&other.token, named["id"].as_i64().unwrap()).await;
+    assert_eq!((&named["run"]["state"], &named["run"]["model"]), (&json!("succeeded"), &json!("openai/gpt-6-luna")), "{:?}", texts(&named));
+    assert_eq!(fake.requests().last().unwrap()["body"]["model"], "openai/gpt-6-luna");
+    assert!(close_to(&named["run"]["costUsd"], OPENROUTER_COST), "{}", named["run"]["costUsd"]);
 }
 
 /// A runner's engine is Claude's: an OpenRouter model, whose id always has a slash, is not one it

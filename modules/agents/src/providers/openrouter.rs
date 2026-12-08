@@ -12,8 +12,9 @@
 //!   routers such as `openrouter/auto`, whose price depends on the model they pick) is left out,
 //!   so the monthly cap never meets a model it cannot price. Free models (`0`) stay.
 //! - The catalog is kept in memory for six hours, for each instance and address. When it cannot
-//!   be fetched again, the one kept is served, however old. It is fetched on the worker's thread
-//!   or a request's blocking task, never inside a write transaction.
+//!   be fetched again, the one kept is served, however old, and asked for again only five
+//!   minutes later, so no caller waits on an OpenRouter that is down. It is fetched on the
+//!   worker's thread or a request's blocking task, never inside a write transaction.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,6 +29,8 @@ use super::{Model, Prices};
 /// How long a fetched catalog is used before it is fetched again.
 const FRESH_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an old catalog is served without asking again, once fetching it again failed.
+const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// What a person is told when there is no catalog to show: OpenRouter's own words go to the log.
 pub const UNREACHABLE: &str = "OpenRouter could not be reached, so its models cannot be listed; try again later";
 
@@ -127,7 +130,8 @@ pub fn cached(app: &App, api_url: &str) -> Option<Catalog> {
 }
 
 /// The catalog: the one kept while it is fresh, else fetched again; when that fails, the one
-/// kept, however old. Fails only when OpenRouter cannot be reached and nothing is kept.
+/// kept, however old, for [`RETRY_AFTER`] more. Fails only when OpenRouter cannot be reached and
+/// nothing is kept.
 pub fn catalog(app: &App, api_url: &str) -> ApiResult<Catalog> {
     let key = key(app, api_url);
 
@@ -146,7 +150,12 @@ pub fn catalog(app: &App, api_url: &str) -> ApiResult<Catalog> {
         Err(failure) => {
             tracing::warn!("OpenRouter's model list at {api_url}: {failure}");
 
-            lock()?.get(&key).map(|kept| kept.models.clone()).ok_or_else(|| ApiError::upstream(UNREACHABLE))
+            let mut catalogs = lock()?;
+            let kept = catalogs.get_mut(&key).ok_or_else(|| ApiError::upstream(UNREACHABLE))?;
+            // Another caller may have fetched it meanwhile: its freshness stands.
+            kept.fresh_until = kept.fresh_until.max(Instant::now() + RETRY_AFTER);
+
+            Ok(kept.models.clone())
         }
     }
 }
