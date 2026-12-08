@@ -142,8 +142,14 @@ export function RefineTable({ project, issues, epics, hasEpics, editable, name, 
     rows[next]?.focus();
   }, [issues]);
 
-  async function change(key: string, patch: Record<string, unknown>): Promise<void> {
-    await attempt(() => api.patch(`/api/issues/${key}`, patch));
+  /** Saves a change and reloads; says whether it was saved (a failure has shown its error). */
+  async function change(key: string, patch: Record<string, unknown>): Promise<boolean> {
+    const saved = await attempt(async () => {
+      await api.patch(`/api/issues/${key}`, patch);
+
+      return true;
+    });
+
     await onChanged();
     // The reloaded rows are on the screen by the next frame.
     await new Promise((resolve) => requestAnimationFrame(resolve));
@@ -152,13 +158,18 @@ export function RefineTable({ project, issues, epics, hasEpics, editable, name, 
     if (refocus.current?.key === key && issuesRef.current.some((issue) => issue.key === key)) {
       refocus.current = null;
     }
+
+    return saved === true;
   }
 
   /** A digit key sets the estimate at once, so it says so, with a way back. */
   async function estimate(issue: IssueRow, points: number): Promise<void> {
     const before = issue.points;
 
-    await change(issue.key, { points });
+    if (!(await change(issue.key, { points }))) {
+      return;
+    }
+
     toast(t('{key}: estimate {points}', { key: issue.key, points }), 'info', {
       label: t('Undo'),
       run: () => void change(issue.key, { points: before }),
