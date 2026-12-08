@@ -247,6 +247,7 @@ fn project() -> Project {
         sprints: Vec::new(),
         members: Vec::new(),
         labels: Vec::new(),
+        example_count: 0,
     }
 }
 

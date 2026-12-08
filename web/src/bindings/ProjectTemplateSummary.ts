@@ -8,4 +8,8 @@ export type ProjectTemplateSummary = { id: string, name: string, description: st
 /**
  * How many different labels the sample issues carry.
  */
-labelCount: number, sampleIssueCount: number, sampleSprintCount: number, sampleVersionCount: number, };
+labelCount: number, sampleIssueCount: number, sampleSprintCount: number, sampleVersionCount: number, 
+/**
+ * Made only where the wiki is on for the project.
+ */
+samplePageCount: number, };

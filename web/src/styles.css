@@ -423,6 +423,23 @@ textarea.input {
   color: var(--muted);
 }
 
+/* A project started from a template, while any of its examples is left (TEAM-65). */
+.examples-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+
+.examples-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
 .check input,
 td input[type='checkbox'],
 th input[type='checkbox'] {

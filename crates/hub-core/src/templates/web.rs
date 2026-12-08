@@ -133,4 +133,5 @@ pub(super) const WEB: ProjectTemplate = ProjectTemplate {
     sprints: &[Text::new("Visitors can create an account and sign in", "Odwiedzający mogą założyć konto i się zalogować")],
     versions: &[TemplateVersion { name: "1.0", description: Text::new("The first public release", "Pierwsze publiczne wydanie") }],
     samples: SAMPLES,
+    pages: super::pages::WEB_PAGES,
 };

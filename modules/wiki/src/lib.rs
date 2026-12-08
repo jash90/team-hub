@@ -1,6 +1,7 @@
 //! The knowledge base: spaces of Markdown pages in a tree, with history, search, and links
 //! to the issues the pages talk about. `README.md` lists the routes.
 
+mod examples;
 mod links;
 mod pages;
 mod routes;
@@ -14,7 +15,9 @@ pub mod types;
 
 use axum::Router;
 use hub_app::db::query_all;
+use hub_app::access::ProjectAccess;
 use hub_app::{ApiResult, App, AuthUser, Event, Module, ModuleMeta, ToolSpec, Tx};
+use hub_core::templates::ProjectTemplate;
 use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
 use rusqlite::types::Value;
 use rusqlite::Connection;
@@ -123,6 +126,15 @@ DROP TABLE wiki_space;
 ALTER TABLE wiki_space_next RENAME TO wiki_space;
 -- indexes and triggers come back here
 DROP TRIGGER wiki_space_needs_org;
+"#,
+    r#"
+-- The sample pages of a project started from a template (TEAM-65) are written down in the core's
+-- `project_example`. A row goes with its page, also when the page goes with its space: SQLite gives
+-- the id of a deleted row to the next one, and a page somebody writes later must never count as an
+-- example. Page ids are unique across projects, so the page alone names the row.
+CREATE TRIGGER project_example_page_gone AFTER DELETE ON wiki_page BEGIN
+    DELETE FROM project_example WHERE kind = 'page' AND item_id = OLD.id;
+END;
 "#];
 
 impl Module for WikiModule {
@@ -152,6 +164,15 @@ impl Module for WikiModule {
         }
 
         Ok(())
+    }
+
+    /// A project started from a template gets a space of its own with the template's pages.
+    fn template_applied(&self, tx: &Tx, project: &ProjectAccess, template: &ProjectTemplate, language: DemoLanguage) -> ApiResult<()> {
+        examples::add_pages(tx, project, template, language)
+    }
+
+    fn examples_removing(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
+        examples::remove_pages(tx, project_id)
     }
 
     fn on_event(&self, app: &App, event: &Event) {

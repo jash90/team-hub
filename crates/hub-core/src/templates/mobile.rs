@@ -134,4 +134,5 @@ pub(super) const MOBILE: ProjectTemplate = ProjectTemplate {
     sprints: &[Text::new("A first build for testers on both platforms", "Pierwsza wersja dla testerów na obu platformach")],
     versions: &[TemplateVersion { name: "1.0.0", description: Text::new("The first release in the stores", "Pierwsze wydanie w sklepach") }],
     samples: SAMPLES,
+    pages: super::pages::MOBILE_PAGES,
 };
