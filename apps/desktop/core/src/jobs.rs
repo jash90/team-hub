@@ -44,6 +44,9 @@ const MAX_TIMEOUT_MINUTES: u64 = 240;
 const DEFAULT_OUTPUT: &str = ".e2e";
 const REPORT_FILE: &str = "report.json";
 const TRACE_PAGE: &str = "trace.md";
+/// The config an exploration runs with, written beside the suite's own (docs/e2e-jobs.md →
+/// "Exploring the app").
+pub const EXPLORE_CONFIG: &str = "e2e.team-hub-explore.config.ts";
 /// Set by a suite that brings its own browser: nothing is downloaded then.
 const OWN_BROWSER_VARIABLE: &str = "CHROMIUM_EXECUTABLE";
 const BROWSERS_VARIABLE: &str = "PLAYWRIGHT_BROWSERS_PATH";
@@ -61,11 +64,18 @@ pub struct TestJob {
     pub repo: String,
     #[serde(rename = "ref")]
     pub reference: String,
-    /// "run" runs the suite; "list" only lists its tests. A server from before kinds sends none.
+    /// "run" runs the suite; "list" only lists its tests; "explore" explores the app toward a
+    /// goal (`e2e explore`). A server from before kinds sends none.
     #[serde(default = "default_kind")]
     pub kind: String,
     #[serde(default)]
     pub filter: Option<String>,
+    /// What an exploration is to find out, as the person typed it.
+    #[serde(default)]
+    pub goal: Option<String>,
+    /// The address an exploration opens.
+    #[serde(default)]
+    pub app_url: Option<String>,
     /// The suite's folder for a run of tests picked from a listing (docs/e2e-jobs.md →
     /// "Finding the suites"); none: the suite is found on the commit.
     #[serde(default)]
@@ -85,6 +95,10 @@ fn default_kind() -> String {
 impl TestJob {
     pub fn lists_tests(&self) -> bool {
         self.kind == "list"
+    }
+
+    pub fn explores(&self) -> bool {
+        self.kind == "explore"
     }
 }
 
@@ -751,25 +765,42 @@ impl JobRunner {
             }
         }
 
-        // 3. The suite, recording as the job asks.
-        self.step(session, "running", false).await?;
+        // 3. The suite, recording as the job asks; or the exploration, with a config of its own
+        // that opens the address it was asked for.
+        let (command, output, arguments) = if job.explores() {
+            self.step(session, "exploring", false).await?;
 
-        let run_arguments = words(&settings.run_args);
-        let output = output_folder(&run_arguments);
+            let app_url = job.app_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| Failure::because("The job names no address of an app to explore."))?;
+            let config = suite.join(EXPLORE_CONFIG);
 
-        if !is_inside_path(&output) {
-            return Err(Failure::because(format!("The run arguments send the output to \"{output}\", which is not a folder inside the suite.")));
-        }
+            std::fs::write(&config, explore_config(&picked.config, app_url, job.id))
+                .and_then(|()| self.hand_over_file(&config))
+                .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
+            session.push(&format!("[runner] Exploring {app_url} with {} (the suite's {} pointed at it)", EXPLORE_CONFIG, picked.config));
+
+            ("e2e explore", DEFAULT_OUTPUT.to_string(), explore_arguments(job).map_err(Failure::Because)?)
+        } else {
+            self.step(session, "running", false).await?;
+
+            let run_arguments = words(&settings.run_args);
+            let output = output_folder(&run_arguments);
+
+            if !is_inside_path(&output) {
+                return Err(Failure::because(format!("The run arguments send the output to \"{output}\", which is not a folder inside the suite.")));
+            }
+
+            let mut arguments = owned(&["--no", "--", "e2e", "run"]);
+
+            arguments.extend(words(job.filter.as_deref().unwrap_or_default()));
+            arguments.extend([format!("--video={}", mode(&job.video, "on")), format!("--trace={}", mode(&job.trace, "on"))]);
+            arguments.extend(run_arguments);
+
+            ("e2e run", output, arguments)
+        };
 
         // A report that came with the repository must not pass for this run's.
         let report = suite.join(&output).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);
-        let mut arguments = owned(&["--no", "--", "e2e", "run"]);
-
-        arguments.extend(words(job.filter.as_deref().unwrap_or_default()));
-        arguments.extend([format!("--video={}", mode(&job.video, "on")), format!("--trace={}", mode(&job.trace, "on"))]);
-        arguments.extend(run_arguments);
-
         let ended = self.exec(session, stop, "npx", &arguments, &suite).await?;
 
         // 4. The report, then the files it names.
@@ -777,7 +808,7 @@ impl JobRunner {
 
         let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
         let shown = Path::new(&picked.dir).join(&output).join(REPORT_FILE).display().to_string();
-        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, ended)).await;
+        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended)).await;
 
         match sent {
             Ok(Ok(lines)) => lines.iter().for_each(|line| session.push(line)),
@@ -891,6 +922,21 @@ impl JobRunner {
 
     #[cfg(not(unix))]
     fn hand_over(&self, _folder: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// Gives a file the runner wrote into the job's folder to the job's user.
+    #[cfg(unix)]
+    fn hand_over_file(&self, file: &Path) -> std::io::Result<()> {
+        if let JobUser::Other { uid, gid, .. } = &self.options.user {
+            give_to(file, *uid, *gid)?;
+        }
+
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn hand_over_file(&self, _file: &Path) -> std::io::Result<()> {
         Ok(())
     }
 
@@ -1095,6 +1141,55 @@ fn confined(job_folder: &Path, browsers: &Path, hidden: &[PathBuf], program: &st
     wrapped
 }
 
+/// What `npx` runs for an exploration (docs/e2e-jobs.md → "Exploring the app"): `e2e explore`
+/// with the goal as one argument (never split as run arguments are), before the options, then
+/// the config that opens the job's address, the output folder, and the job's recording modes. No
+/// run arguments: they are `e2e run`'s. The options are those of `e2e explore` in the e2e
+/// package's `docs/reference/cli.mdx`.
+pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
+    let goal = job.goal.as_deref().map(str::trim).filter(|goal| !goal.is_empty()).ok_or("The job names no goal to explore toward.")?;
+
+    if goal.starts_with('-') {
+        return Err("The goal of the exploration starts with -, which e2e would take for an option.".to_string());
+    }
+
+    let mut arguments = owned(&["--no", "--", "e2e", "explore"]);
+
+    arguments.push(goal.to_string());
+    arguments.extend(owned(&["--config", EXPLORE_CONFIG, "--output", DEFAULT_OUTPUT]));
+    // An exploration is one attempt: a retry mode would record nothing.
+    arguments.push(format!("--video={}", match mode(&job.video, "on") {
+        "on-first-retry" => "on",
+        asked => asked,
+    }));
+    arguments.push(format!("--trace={}", mode(&job.trace, "on")));
+
+    Ok(arguments)
+}
+
+/// The config an exploration runs with: the suite's own (`suite_config`, the file beside it),
+/// with its first target, the one `e2e explore` opens, pointed at `app_url` and starting no app
+/// command of its own. So the exploration opens the address the job was asked for, whatever the
+/// suite's config says, and the suite keeps its agents, models, secrets and sessions.
+pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64) -> String {
+    let url = serde_json::to_string(app_url).unwrap_or_else(|_| "\"\"".to_string());
+    let base = serde_json::to_string(&format!("./{suite_config}")).unwrap_or_else(|_| "\"./e2e.config.ts\"".to_string());
+
+    format!(
+        "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
+         // target opening the address the exploration was asked for instead of starting the app itself.\n\
+         import config from {base};\n\
+         \n\
+         const url = {url};\n\
+         const [first, ...others] = config.targets;\n\
+         \n\
+         export default {{\n\
+         \x20 ...config,\n\
+         \x20 targets: [{{ ...first, app: {{ ...first.app, url, command: undefined, readyUrl: undefined }} }}, ...others],\n\
+         }};\n"
+    )
+}
+
 fn owned(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_string()).collect()
 }
@@ -1167,8 +1262,14 @@ fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, comm
 
 /// Sends the report and every file it names that is on disk, then the trace pages. Returns
 /// lines for the job's log; an error when there is no report to send.
-fn send_results(core: &Core, job: &TestJob, report: &Path, results: &Path, shown: &str, ended: Option<i32>) -> Result<Vec<String>, String> {
-    let no_report = || format!("The suite left no report at {shown} (e2e run ended with {}). Its output is in the log.", exit_text(ended));
+fn send_results(core: &Core, job: &TestJob, report: &Path, results: &Path, shown: &str, command: &str, ended: Option<i32>) -> Result<Vec<String>, String> {
+    let no_report = || match job.explores() {
+        true => format!(
+            "The exploration left no report at {shown} ({command} ended with {}). Its output is in the log; exploring needs an e2e in the suite that has the explore command.",
+            exit_text(ended)
+        ),
+        false => format!("The suite left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
+    };
     let meta = std::fs::symlink_metadata(report).map_err(|_| no_report())?;
 
     if !meta.is_file() || meta.len() > MAX_REPORT_BYTES {
@@ -1182,7 +1283,7 @@ fn send_results(core: &Core, job: &TestJob, report: &Path, results: &Path, shown
     let client = core.client().map_err(|error| error.to_string())?;
     let run_id = client.send_report(&job.project_key, job.id, bytes).map_err(|error| format!("The server did not take the report: {error}"))?;
     let traces = trace_pages(results).into_iter().map(|path| (path, "text/markdown".to_string()));
-    let mut lines = vec![format!("[runner] The report is sent (e2e run ended with {}).", exit_text(ended))];
+    let mut lines = vec![format!("[runner] The report is sent ({command} ended with {}).", exit_text(ended))];
     let (mut sent, mut total) = (0, 0u64);
 
     for (path, media_type) in named.into_iter().chain(traces) {
@@ -1223,6 +1324,40 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn exploration(goal: Option<&str>, video: &str) -> TestJob {
+        serde_json::from_value(json!({
+            "id": 7, "projectKey": "WEB", "repo": "acme/web", "ref": "main", "kind": "explore", "goal": goal,
+            "appUrl": "http://127.0.0.1:4173", "video": video, "trace": "",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_exploration_takes_its_goal_whole_and_records_as_one_attempt() {
+        let goal = "Try the \"Pay\" button; don't --submit twice\nthen check $HOME";
+        let arguments = explore_arguments(&exploration(Some(goal), "on-first-retry")).unwrap();
+
+        assert_eq!(
+            arguments,
+            owned(&["--no", "--", "e2e", "explore", goal, "--config", EXPLORE_CONFIG, "--output", ".e2e", "--video=on", "--trace=on"])
+        );
+        assert_eq!(explore_arguments(&exploration(Some("g"), "retain-on-failure")).unwrap()[9], "--video=retain-on-failure");
+        assert!(explore_arguments(&exploration(None, "on")).is_err());
+        assert!(explore_arguments(&exploration(Some("  "), "on")).is_err());
+        assert!(explore_arguments(&exploration(Some("--max-steps 100"), "on")).unwrap_err().contains("starts with -"));
+    }
+
+    #[test]
+    fn the_config_of_an_exploration_points_the_suites_first_target_at_the_address() {
+        let config = explore_config("e2e.config.mjs", "https://staging.example.com/a?b=\"c\"", 7);
+
+        assert!(config.starts_with("// Written by the team-hub runner for exploration job 7"), "{config}");
+        assert!(config.contains("import config from \"./e2e.config.mjs\";\n"), "{config}");
+        // The address is a string of JavaScript, whatever it holds.
+        assert!(config.contains(r#"const url = "https://staging.example.com/a?b=\"c\"";"#), "{config}");
+        assert!(config.contains("\n  ...config,\n  targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n};\n"), "{config}");
+    }
 
     #[test]
     fn arguments_are_split_like_a_shell_would_and_nothing_is_run() {

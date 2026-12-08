@@ -19,7 +19,7 @@ const TRACE_MODES: [string, string][] = [
 ];
 
 type Variable = { name: string; value: string };
-type Plain = { repo: string; ref: string; directory: string; installCommand: string; runArgs: string; video: string; trace: string; timeoutMinutes: string };
+type Plain = { repo: string; ref: string; directory: string; installCommand: string; runArgs: string; video: string; trace: string; timeoutMinutes: string; appUrl: string };
 
 function plainOf(settings: E2eSettings): Plain {
   return {
@@ -31,6 +31,7 @@ function plainOf(settings: E2eSettings): Plain {
     video: settings.video,
     trace: settings.trace,
     timeoutMinutes: String(settings.timeoutMinutes),
+    appUrl: settings.appUrl ?? '',
   };
 }
 
@@ -174,6 +175,7 @@ export function TestSettings({ project }: { project: Project }) {
       const saved = await api.put<E2eSettings>(`${BASE}/projects/${project.key}/settings`, {
         ...plain,
         repo: plain.repo.trim() || null,
+        appUrl: plain.appUrl.trim() || null,
         timeoutMinutes: Number(plain.timeoutMinutes) || 0,
         env: Object.fromEntries(env.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value])),
         secrets,
@@ -243,6 +245,14 @@ export function TestSettings({ project }: { project: Project }) {
                 </option>
               ))}
             </select>
+          </Field>
+        </div>
+        <div className="form-row e2e-settings-row">
+          <Field
+            label={t('App to explore')}
+            hint={t('The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.')}
+          >
+            <input className="input input-mono" type="url" value={plain.appUrl} placeholder="https://staging.example.com" disabled={!admin} onChange={(event) => set({ appUrl: event.target.value })} />
           </Field>
         </div>
         <div className="e2e-settings-group">

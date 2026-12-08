@@ -22,6 +22,7 @@ type E2eSettings = {
   env: Record<string, string>;  // plain variables for the suite, e.g. the address of the app under test
   secretNames: string[];        // names of stored secrets; values are write-only
   timeoutMinutes: number;       // a job is stopped after this long; default 30, at most 240
+  appUrl: string | null;        // the app an exploration opens (see "Exploring the app"); null: no explorations
 };
 // PUT takes the same, with `secrets?: Record<string, string | null>` (null removes one) instead of secretNames.
 ```
@@ -52,10 +53,12 @@ type E2eJobState = 'queued' | 'claimed' | 'running' | 'succeeded' | 'failed' | '
 // failed: the suite could not be run (clone, install, no report, timeout).
 type E2eJob = {
   id: number; projectKey: string; state: E2eJobState;
-  kind: 'run' | 'list';         // run the suite, or only list its tests (see "Listing a branch's tests")
+  kind: 'run' | 'list' | 'explore';   // run the suite, only list its tests (see "Listing a branch's tests"), or explore the app (see "Exploring the app")
   repo: string; ref: string; commit: string | null;
   branch: string | null;        // the branch asked for, when `ref` is the commit it pointed at
   filter: string | null;        // test files or a --grep pattern, as typed
+  goal: string | null;          // an exploration's goal, as typed; null for the other kinds
+  appUrl: string | null;        // the address an exploration opens, as the settings had it when it was asked for
   suite: string | null;         // the folder of the suite a run is for ("" for the root); null: the runner finds it
   video: string; trace: string;
   requestedBy: number;
@@ -64,7 +67,7 @@ type E2eJob = {
   runnerName: string | null;
   runId: number | null;         // the stored run, once the report has arrived
   error: string | null; cancelRequested: boolean;
-  step: string | null;          // what the runner is doing: "cloning", "installing", "running" (or "listing"), "uploading"
+  step: string | null;          // what the runner is doing: "cloning", "installing", "running" (or "listing", or "exploring"), "uploading"
   createdAt: string; startedAt: string | null; finishedAt: string | null;
 };
 type E2eJobDetail = { job: E2eJob; log: { seq: number; text: string }[]; logTruncated: boolean };
@@ -109,8 +112,10 @@ name before older ones from the queue, never a job sent to another runner, and w
 `pinnedOnly` nothing from the queue at all.
 
 `kinds` (default `["run"]`) says what the runner can do: `"run"` runs the suite, `"list"`
-lists a branch's tests, and `"suites"` says it finds the suites on the commit itself and runs
-the one a job names ("Finding the suites"). A `list` job is handed only to a runner that names
+lists a branch's tests, `"suites"` says it finds the suites on the commit itself and runs
+the one a job names ("Finding the suites"), and `"explore"` explores an app ("Exploring the
+app"). An `explore` job is handed only to a runner that names `"explore"`: an older one would
+take it for a run of the whole suite. A `list` job is handed only to a runner that names
 `"list"` and `"suites"`, and a `run` job with a `suite` only to one that names `"suites"`: a
 runner from before list jobs would take a list job for a run of the whole suite, and one from
 before suites were found would list or run the folder of `directory` instead. A run without a
@@ -297,6 +302,60 @@ finds the suites on the commit it checked out, by their files.
   with several (a scheduled task, a typed filter, the tests the reports know) fails and names
   them, since a job sends one report; set `directory` to the one meant, or pick the tests in
   "Run tests", which starts a job per suite.
+
+## Exploring the app
+
+An exploration (TEAM-25) asks a runner to explore the project's app toward a goal a person types,
+with the suite's own [`e2e explore`](https://e2e.com/docs/explore): an AI agent plans a step, does
+it, reports findings, and ends with an assessment. It is a job of kind `explore`; everything else
+about jobs (claiming, the log, cancelling, the report and its files, a runner going quiet) is as
+for a run. Any project with a repository and an app to explore has it; nothing names a site.
+
+- **The app to explore** is `appUrl` in the project's settings, which project administrators set
+  (`PUT /projects/{key}/settings` `{ appUrl }`; `null` or blank takes it away). An `http://` or
+  `https://` address, one line, at most 2000 characters, never with a user name or password in it
+  (400): it is shown with the settings, kept with each job and written to the audit log, where a
+  change is `settings.changed` on `e2e` like every other test setting. Sign-in data belongs in the
+  project's secrets, which the suite reads as for a run. The agent clicks freely and can change data,
+  and the video is not masked: point it at a test or staging copy, not production.
+- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, video?, trace?, onRunner? }`
+  by a member who can edit the project (403 for a viewer). The goal is some text (400 when blank),
+  at most 2000 characters as `e2e explore` takes it (400), and cannot start with `-`, which `e2e`
+  would read as an option (400); lines are kept, other control characters dropped. 409 "This project
+  has no app to explore…" without `appUrl`, and 409 as for a run without a repository. The job keeps
+  the goal and the address as they were then (`goal`, `appUrl`); `filter` and `suite` are null. An
+  exploration is one attempt, so a `video` of `on-first-retry` records it (`on`). Sent to a runner by
+  name, that runner has to have said it explores (400 otherwise).
+- **The runner** (steps `cloning`, `installing`, `exploring`, `uploading`) checks out and installs
+  as for a run and finds the suite the same way, writes `e2e.team-hub-explore.config.ts` beside the
+  suite's config, and runs, in the suite's folder:
+
+  ```
+  npx --no -- e2e explore <goal> --config e2e.team-hub-explore.config.ts --output .e2e --video=<video> --trace=<trace>
+  ```
+
+  The goal is one argument, before the options. `runArgs` are `e2e run`'s and are not passed. That
+  config imports the suite's own and points its first target, the one `e2e explore` opens, at the
+  job's `appUrl`, with no `app.command` or `app.readyUrl` of its own: so the exploration opens the
+  address it was asked for whatever the suite's config says, and keeps the suite's agents, models
+  and secrets. (`e2e explore` has no option for the address: it opens the first target's `app.url`,
+  `docs/reference/cli.mdx` → `e2e explore` in the `e2e` package.) Its budgets are `e2e explore`'s
+  defaults: 8 steps, 10 minutes. It exits 1 when it found an issue; the report is sent all the same,
+  and the job succeeds when it arrived. No report: the job fails, and the log says that exploring
+  needs an `e2e` with the `explore` command.
+- **The report** is `.e2e/report.json`, sent with `POST /projects/{key}/runs?job={id}` as for a run.
+  Its one result is under the virtual file `explore`, titled by the goal, and its files (the
+  recording, a finding's screenshot) are uploaded as for a run, so the session view shows it. The
+  report's `run.explore` (goal, budgets, why it ended, the agent's summary, steps and findings, each
+  finding with its severity, expected and actual behaviour and the steps to reproduce it) is kept with
+  the run as it came, at most 2 MB (past that the steps go first, then the least severe findings),
+  and `GET /runs/{id}` returns it as `explore` (`null` for a run that explored nothing). Any report
+  that carries `run.explore` keeps it, posted by a runner or by CI. An issue key in the goal does not
+  link the exploration's result to that issue: the goal names what was explored, not what a test
+  verifies.
+- **Organizations**: an exploration is a job of its project; another organization neither sees nor
+  claims it, and posts no report to it (404). While an organization is to be deleted, starting one,
+  claiming one, changing the app and posting a report are refused (423), as every write is.
 
 ## What the runner does with a job
 

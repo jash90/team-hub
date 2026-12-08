@@ -17,6 +17,12 @@ use crate::types::{E2eRunStatus, E2eStatus};
 const MAX_MESSAGE_CHARS: usize = 4000;
 const MAX_TITLE_CHARS: usize = 500;
 const MAX_FILE_CHARS: usize = 300;
+/// What a run keeps of its report's `run.explore`; past that, its steps go first, then its least
+/// severe findings (the report lists the most severe first).
+pub const MAX_EXPLORE_BYTES: usize = 2 * 1024 * 1024;
+/// The virtual file the one result of an exploration is under (`docs/reference/cli.mdx`,
+/// `e2e explore` → "Report"); it is titled by the goal.
+pub const EXPLORE_FILE: &str = "explore";
 /// Between the describe titles and the test's own, as the framework's JUnit names join them.
 pub const TITLE_SEPARATOR: &str = " > ";
 
@@ -62,13 +68,25 @@ pub struct ParsedRun {
     pub model_tokens: Option<i64>,
     pub cost_usd: Option<f64>,
     pub results: Vec<ParsedResult>,
+    /// The report's `run.explore` as JSON, for a run of `e2e explore`; cut to `MAX_EXPLORE_BYTES`.
+    pub explore: Option<String>,
 }
 
 impl ParsedRun {
     /// Finds the issue keys each test names: in its title (describe titles included) and
     /// annotations as written (`WEB-12`), in its tags in any case (`@web-12`).
     pub fn find_issue_keys(&mut self, projects: &HashSet<String>) {
+        let explored = self.explore.is_some();
+
         self.results.par_iter_mut().for_each(|result| {
+            // An exploration's result is titled by its goal: a key the goal names is what it
+            // explored, not an issue it verifies.
+            if explored && result.file == EXPLORE_FILE {
+                result.issue_keys = Vec::new();
+
+                return;
+            }
+
             let mut keys = extract_issue_keys(&result.title, projects, KeyCase::Exact);
             let more = result
                 .tags
@@ -152,6 +170,7 @@ struct DocRun {
     serial_groups: Vec<DocGroup>,
     errors: Vec<DocError>,
     usage: Option<DocUsage>,
+    explore: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -642,7 +661,38 @@ pub fn parse_json(bytes: &[u8]) -> ApiResult<ParsedRun> {
         model_tokens: run.usage.as_ref().and_then(|usage| usage.model_tokens).map(|tokens| whole(Some(tokens))),
         cost_usd: run.usage.as_ref().and_then(|usage| usage.estimated_cost_usd).filter(|cost| cost.is_finite() && *cost >= 0.0),
         results,
+        explore: run.explore.as_ref().and_then(kept_explore),
     })
+}
+
+/// The report's `run.explore` as a run keeps it: as it came, unless it is larger than
+/// `MAX_EXPLORE_BYTES`; then without its steps, and without as many of its last (least severe)
+/// findings as it takes. None for anything but an object.
+fn kept_explore(explore: &Value) -> Option<String> {
+    let Value::Object(fields) = explore else { return None };
+    let whole = serde_json::to_string(explore).ok()?;
+
+    if whole.len() <= MAX_EXPLORE_BYTES {
+        return Some(whole);
+    }
+
+    let mut fields = fields.clone();
+    fields.insert("steps".to_string(), Value::Array(Vec::new()));
+
+    loop {
+        let text = serde_json::to_string(&fields).ok()?;
+
+        if text.len() <= MAX_EXPLORE_BYTES {
+            return Some(text);
+        }
+
+        match fields.get_mut("findings") {
+            Some(Value::Array(findings)) if !findings.is_empty() => {
+                findings.pop();
+            }
+            _ => return None,
+        }
+    }
 }
 
 // ---------- JUnit XML ----------
@@ -859,6 +909,7 @@ pub fn parse_junit(bytes: &[u8]) -> ApiResult<ParsedRun> {
         model_tokens: None,
         cost_usd: None,
         results,
+        explore: None,
     })
 }
 
@@ -1095,5 +1146,54 @@ mod tests {
         let run = parse_junit(xml.as_bytes()).unwrap();
 
         assert_eq!(run.results.iter().map(|result| result.variant.as_str()).collect::<Vec<_>>(), vec!["", "#2"]);
+    }
+
+    #[test]
+    fn an_exploration_keeps_its_record_and_names_no_issue_with_its_goal() {
+        let explore = serde_json::json!({
+            "goal": "Explore WEB-1 checkout like a first-time buyer",
+            "budgets": { "maxSteps": 8, "timeoutMs": 600000 },
+            "ended": "finished",
+            "summary": "The cart total lags behind its quantities.",
+            "steps": [{ "index": 1, "title": "Cart", "instruction": "Change quantities", "status": "passed", "startedAt": "2026-11-12T09:00:00Z", "durationMs": 1000 }],
+            "findings": [{ "id": "f1", "index": 0, "kind": "issue", "severity": 4, "title": "Total does not update", "expected": "a new total", "actual": "the old total",
+                           "reproduction": ["Open /cart", "Raise the quantity"], "reportedAt": "2026-11-12T09:00:01Z" }],
+        });
+        let mut document: Value = serde_json::from_slice(&report(serde_json::json!([
+            { "id": "e", "titlePath": ["Explore WEB-1 checkout like a first-time buyer"], "file": "explore", "status": "failed", "attempts": [] },
+            { "id": "t", "titlePath": ["WEB-1 opens the cart"], "file": "tests/cart.e2e.ts", "status": "passed", "attempts": [] },
+        ])))
+        .unwrap();
+        document["run"]["explore"] = explore.clone();
+        let mut run = parse_json(document.to_string().as_bytes()).unwrap();
+        run.find_issue_keys(&HashSet::from(["WEB".to_string()]));
+
+        assert_eq!(serde_json::from_str::<Value>(run.explore.as_deref().unwrap()).unwrap(), explore);
+        assert_eq!(find(&run, "Explore WEB-1 checkout like a first-time buyer").issue_keys, Vec::<String>::new());
+        assert_eq!(find(&run, "WEB-1 opens the cart").issue_keys, vec!["WEB-1"]);
+
+        // A run that explored nothing keeps nothing, and its tests name their issues as always.
+        let mut plain = parse_json(&report(serde_json::json!([{ "id": "e", "titlePath": ["WEB-1 checks"], "file": "explore", "status": "passed", "attempts": [] }]))).unwrap();
+        plain.find_issue_keys(&HashSet::from(["WEB".to_string()]));
+        assert_eq!((plain.explore.as_deref(), plain.results[0].issue_keys.clone()), (None, vec!["WEB-1".to_string()]));
+    }
+
+    #[test]
+    fn a_record_of_an_exploration_too_large_to_keep_loses_its_steps_then_its_least_severe_findings() {
+        let finding = |index: usize| serde_json::json!({ "index": index, "title": format!("finding {index}"), "actual": "y".repeat(400_000) });
+        let small = serde_json::json!({ "goal": "g", "steps": [], "findings": [finding(0)] });
+        assert_eq!(kept_explore(&small).map(|kept| kept.len()), Some(serde_json::to_string(&small).unwrap().len()));
+
+        let long_steps = serde_json::json!({ "goal": "g", "steps": ["s".repeat(MAX_EXPLORE_BYTES)], "findings": [finding(0)] });
+        let kept: Value = serde_json::from_str(&kept_explore(&long_steps).unwrap()).unwrap();
+        assert_eq!((kept["steps"].clone(), kept["findings"].as_array().map(Vec::len)), (serde_json::json!([]), Some(1)));
+
+        let many = serde_json::json!({ "goal": "g", "steps": [], "findings": (0..8).map(finding).collect::<Vec<_>>() });
+        let kept = kept_explore(&many).unwrap();
+        let findings: Vec<i64> = serde_json::from_str::<Value>(&kept).unwrap()["findings"].as_array().unwrap().iter().map(|f| f["index"].as_i64().unwrap()).collect();
+        assert!(kept.len() <= MAX_EXPLORE_BYTES);
+        assert_eq!(findings, vec![0, 1, 2, 3, 4]);
+
+        assert_eq!(kept_explore(&serde_json::json!("not a record")), None);
     }
 }

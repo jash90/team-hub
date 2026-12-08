@@ -38,4 +38,9 @@ env: { [key in string]: string },
 /**
  * Names of the stored secrets; their values leave the server only for a runner that claims a job.
  */
-secretNames: Array<string>, timeoutMinutes: number, };
+secretNames: Array<string>, timeoutMinutes: number, 
+/**
+ * The address of the app an exploration opens (`docs/e2e-jobs.md` → "Exploring the app");
+ * none: the project has no explorations.
+ */
+appUrl: string | null, };

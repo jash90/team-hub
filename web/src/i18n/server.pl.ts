@@ -368,6 +368,8 @@ export const exact: Record<string, string> = {
   'That runner does not work for this project': 'Ten runner nie pracuje dla tego projektu',
   "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits":
     'Ten runner to starsza aplikacja desktopowa albo runner: nie umie znaleźć zestawów testów na gałęzi. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  'That runner is from an older desktop app or runner: it cannot explore an app. Update it, or leave the job to any runner that fits':
+    'Ten runner to starsza aplikacja desktopowa albo runner: nie umie eksplorować aplikacji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   "Only an administrator's runner with nobody at it can be shared": 'Wspólny może być tylko runner administratora, przy którym nikt nie siedzi',
   'A shared runner works with your own model key; add your Anthropic API key in Settings → My keys first': 'Wspólny runner pracuje na Twoim własnym kluczu modelu; najpierw dodaj swój klucz API Anthropic w Ustawienia → Moje klucze',
   'Your keys are changed in the browser, signed in, not with an API token': 'Klucze zmienia się w przeglądarce po zalogowaniu, nie tokenem API',
@@ -705,6 +707,16 @@ export const exact: Record<string, string> = {
     'Zanim wyślesz testy, podaj, który commit został pobrany (PATCH zadania z polem "commit")',
   'That job runs the suite: its runner sends a report, not a list of tests': 'To zadanie uruchamia testy: jego runner wysyła raport, a nie listę testów',
   'This project has no repository to test': 'Ten projekt nie ma repozytorium do testowania',
+  'This project has no app to explore: a project administrator sets its address in Project settings → Tests (App to explore)':
+    'Ten projekt nie ma aplikacji do eksplorowania: administrator projektu ustawia jej adres w Ustawienia projektu → Testy (Aplikacja do eksplorowania)',
+  'the runner finished without sending the report of the exploration': 'runner zakończył pracę, nie przysyłając raportu z eksploracji',
+  'Say what the exploration is to find out: a goal in a sentence or a few': 'Napisz, czego eksploracja ma szukać: cel w jednym albo kilku zdaniach',
+  'The goal of an exploration cannot start with -': 'Cel eksploracji nie może zaczynać się od -',
+  'The address of the app': 'adres aplikacji',
+  'The address of the app starts with http:// or https://, for example https://staging.example.com':
+    'Adres aplikacji zaczyna się od http:// albo https://, na przykład https://staging.example.com',
+  "The address of the app cannot hold a user name or password: keep those in the project's secrets":
+    'Adres aplikacji nie może zawierać nazwy użytkownika ani hasła: trzymaj je w sekretach projektu',
   'the runner could not run the suite': 'runnerowi nie udało się uruchomić testów',
   'An artifact can be at most 200 MB': 'Jeden plik może mieć najwyżej 200 MB',
   'The artifacts of one run can take at most 2 GB together': 'Pliki jednego przebiegu mogą zajmować razem najwyżej 2 GB',
@@ -1110,6 +1122,7 @@ export const patterns: Record<string, string> = {
     '„{name}” nie może być nazwą zmiennej: użyj liter, cyfr i znaku _, nie zaczynając od cyfry',
   'The value of {name} can be at most {max} characters': 'Wartość {name} może mieć najwyżej {max} znaków',
   'The timeout is between 1 and {max} minutes': 'Limit czasu to od 1 do {max} minut',
+  'The goal of an exploration can be at most {max} characters': 'Cel eksploracji może mieć najwyżej {max} znaków',
   'The secret {name} has no value; leave it out to keep the stored one': 'Sekret {name} nie ma wartości; pomiń go, aby zachować zapisaną',
   '{name} is both a variable and a secret; keep one of them': '{name} jest jednocześnie zmienną i sekretem; zostaw jedno z nich',
   'A project can have at most {max} variables and {same} secrets': 'Projekt może mieć najwyżej {max} zmiennych i {same} sekretów',

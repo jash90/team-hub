@@ -880,6 +880,10 @@
   white-space: nowrap;
 }
 
+.e2e-job-goal {
+  white-space: pre-wrap;
+}
+
 .e2e-job-note {
   display: flex;
   align-items: center;
@@ -2709,4 +2713,14 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.e2e-exploration-body {
+  display: grid;
+  gap: 6px;
+  padding: 0 16px 14px;
+}
+
+.e2e-exploration-body p {
+  margin: 0;
 }

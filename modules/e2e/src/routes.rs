@@ -167,7 +167,10 @@ async fn run_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
             let (run, project_id) = run_by_id(connection, id)?.ok_or_else(|| ApiError::not_found("Run"))?;
             project_access_by_id(connection, &user, project_id).map_err(|_| ApiError::not_found("Run"))?;
 
-            Ok(E2eRunDetail { results: run_results(connection, &user, id)?, job_id: jobs::job_of_run(connection, id)?, run })
+            let explore: Option<String> = connection.query_row("SELECT explore FROM e2e_run WHERE id = ?1", [id], |row| row.get(0))?;
+            let explore = explore.and_then(|text| serde_json::from_str(&text).ok());
+
+            Ok(E2eRunDetail { results: run_results(connection, &user, id)?, job_id: jobs::job_of_run(connection, id)?, run, explore })
         })
     })
     .await

@@ -102,8 +102,10 @@ impl RunnerIdentity {
             // It also lists a branch's tests (`e2e list`), and finds the suites on the commit
             // itself ("suites", docs/e2e-jobs.md → "Finding the suites"). A server hands list jobs
             // and runs of one suite only to a runner that says so: an older one would take a list
-            // job for a run of the whole suite, or run the suite of the project's settings.
-            "kinds": ["run", "list", "suites"],
+            // job for a run of the whole suite, or run the suite of the project's settings. It
+            // explores an app toward a goal too (`e2e explore`, docs/e2e-jobs.md → "Exploring the
+            // app"), which an older runner would take for a run of the suite.
+            "kinds": ["run", "list", "suites", "explore"],
         });
 
         if let Some(projects) = &self.projects {

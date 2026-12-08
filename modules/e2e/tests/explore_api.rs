@@ -1,0 +1,309 @@
+//! Explorations (TEAM-25, `docs/e2e-jobs.md` → "Exploring the app"): a member asks for the app at
+//! the project's address to be explored toward a goal, a runner that explores claims the job, runs
+//! `e2e explore` and posts the report, and the report's record of the exploration is kept with the
+//! run. No real app is reached: the address is a local one nothing listens on, and the "runner" is
+//! this test posting what `e2e explore` would write.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{issue, member, person, person_in, project, test_app, Client};
+use hub_app::App;
+use hub_core::{ProjectRole, Role};
+use serde_json::{json, Value};
+
+/// Where the app explorations open lives in these tests: a local address of a fake app.
+const APP_URL: &str = "http://127.0.0.1:4173/shop";
+const GOAL: &str = "Explore the cart like a first-time buyer and stop before paying";
+
+struct Hub {
+    app: App,
+    admin: Client,
+    /// A member of every open project: asks for explorations.
+    dev: Client,
+    /// Another member, whose token a runner uses.
+    runner: Client,
+    viewer: Client,
+}
+
+/// Project WEB with a repository and an app to explore, an administrator, two members and a viewer.
+async fn hub() -> Hub {
+    let app = test_app();
+    let admin = person(&app, "Ada Admin", Role::Admin);
+    let dev = person(&app, "Daria Dev", Role::Member);
+    let runner = person(&app, "Robert Runner", Role::Member);
+    let viewer = person(&app, "Wanda Viewer", Role::Member);
+    project(&app, &admin, "WEB", false);
+    member(&app, &admin, "WEB", &viewer, ProjectRole::Viewer);
+    admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "appUrl": APP_URL })).await;
+
+    Hub { app, admin, dev, runner, viewer }
+}
+
+/// A claim from a runner that can do `kinds`.
+fn claim(runner_id: &str, kinds: &[&str]) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Cloud runner", "kinds": kinds })
+}
+
+/// The report `e2e explore` writes (`schema/report-v1.schema.json` of the e2e package): one result
+/// under the virtual file `explore`, titled by the goal, and the record of the exploration.
+fn explore_report(goal: &str) -> String {
+    json!({
+        "schemaVersion": "report-1",
+        "run": {
+            "id": "explore-run-1",
+            "status": "failed",
+            "startedAt": "2026-12-08T10:00:00.000Z",
+            "finishedAt": "2026-12-08T10:04:00.000Z",
+            "runner": { "name": "e2e", "version": "0.26.1" },
+            "serialGroups": [],
+            "errors": [],
+            "results": [{ "id": "0123456789abcdef0123456789abcdef", "titlePath": [goal], "file": "explore", "targetId": "web", "status": "failed", "attempts": [] }],
+            "explore": {
+                "goal": goal,
+                "budgets": { "maxSteps": 8, "timeoutMs": 600000 },
+                "ended": "finished",
+                "summary": "Checkout works, but the cart total lags behind its quantities.",
+                "steps": [{ "index": 1, "title": "Cart quantities", "instruction": "Change the quantities in the cart", "status": "passed",
+                            "startedAt": "2026-12-08T10:00:10.000Z", "durationMs": 19470 }],
+                "findings": [{ "id": "finding-1", "index": 0, "step": 1, "kind": "issue", "severity": 4, "title": "Cart total does not update",
+                               "expected": "The total follows the quantity", "actual": "The total stays as it was",
+                               "reproduction": ["Open /cart", "Raise the quantity of the first line"], "path": "/cart",
+                               "reportedAt": "2026-12-08T10:00:20.000Z" }]
+            }
+        }
+    })
+    .to_string()
+}
+
+async fn post_report(who: &Client, path: &str, report: &str) -> (StatusCode, Value) {
+    who.send_raw(Method::POST, path, Some("application/json"), report.as_bytes().to_vec()).await
+}
+
+fn audited(app: &App) -> Vec<(String, String, Option<String>, Value)> {
+    app.read(|connection| {
+        hub_app::db::query_all(connection, "SELECT kind, target_label, project, detail FROM org_audit WHERE org_id = 1 ORDER BY id", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, serde_json::from_str(&row.get::<_, String>(3)?).unwrap_or(Value::Null)))
+        })
+    })
+    .expect("the audit log")
+}
+
+/// Marks organization 1 as one that is to be deleted (TEAM-63), or takes that back.
+fn freeze(app: &App, frozen: bool) {
+    let sql = if frozen {
+        "UPDATE organization SET deletion_requested_at = '2026-01-01T00:00:00.000Z', delete_after = '2026-01-08T00:00:00.000Z' WHERE id = 1"
+    } else {
+        "UPDATE organization SET deletion_requested_at = NULL, delete_after = NULL WHERE id = 1"
+    };
+
+    app.db.write(|tx| Ok(tx.execute(sql, [])?)).unwrap();
+}
+
+fn assert_frozen((status, answer): (StatusCode, Value), what: &str) {
+    assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::LOCKED, Some("org_frozen")), "{what}: {answer}");
+}
+
+// ---------- the app to explore ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_app_to_explore_is_set_by_a_project_administrator_and_written_to_the_audit_log() {
+    let Hub { app, admin, dev, viewer, .. } = hub().await;
+
+    // Anyone who sees the project reads it; the hub set it as the administrator.
+    assert_eq!(viewer.get("/projects/WEB/settings").await["appUrl"], APP_URL);
+    let entry = audited(&app).into_iter().rfind(|(kind, ..)| kind == "settings.changed").expect("the save is in the audit log");
+    assert_eq!((entry.1.as_str(), entry.2.as_deref()), ("e2e", Some("WEB")));
+    assert!(entry.3["changes"]["appUrl"].to_string().contains(APP_URL), "{}", entry.3);
+
+    // A member who is not the project's administrator cannot change it.
+    assert_eq!(dev.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": "https://other.example.com" }))).await.0, StatusCode::FORBIDDEN);
+
+    // An address of the web only, and never with a password in it.
+    for wrong in ["staging.example.com", "ftp://example.com", "https://", "javascript:alert(1)"] {
+        let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": wrong }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+        assert!(message.contains("http:// or https://"), "{wrong}: {message}");
+    }
+    let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": "https://ada:pw@staging.example.com" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("user name or password"), "{message}");
+    assert!(!audited(&app).iter().any(|entry| entry.3.to_string().contains("ada:pw")), "a refused address is written nowhere");
+
+    // A save that leaves it out keeps it; null takes it away, and that is written down too.
+    assert_eq!(admin.put_json("/projects/WEB/settings", json!({ "ref": "develop" })).await["appUrl"], APP_URL);
+    let before = audited(&app).len();
+    assert_eq!(admin.put_json("/projects/WEB/settings", json!({ "appUrl": null })).await["appUrl"], Value::Null);
+    let after = audited(&app);
+    assert_eq!(after.len(), before + 1);
+    assert!(after.last().unwrap().3["changes"]["appUrl"].to_string().contains(APP_URL));
+}
+
+// ---------- an exploration from start to report ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_starts_an_exploration_a_runner_that_explores_carries_it_out_and_the_report_stays_with_the_project() {
+    let Hub { app, admin, dev, runner, viewer } = hub().await;
+    let key = issue(&app, &dev, "WEB", "Cart totals");
+    let goal = format!("{GOAL}, see {key}");
+
+    // A viewer cannot start one.
+    assert_eq!(viewer.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": goal }))).await.0, StatusCode::FORBIDDEN);
+
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": format!("  {goal}\n"), "filter": "tests/ignored.e2e.ts" })).await;
+    assert_eq!(
+        (job["kind"].as_str(), job["state"].as_str(), job["goal"].as_str(), job["appUrl"].as_str(), job["repo"].as_str()),
+        (Some("explore"), Some("queued"), Some(goal.as_str()), Some(APP_URL), Some("acme/shop"))
+    );
+    assert_eq!((job["filter"].clone(), job["suite"].clone(), job["requestedBy"].clone()), (Value::Null, Value::Null, json!(dev.user.id)));
+    let id = job["id"].as_i64().expect("a job id");
+    let path = format!("/jobs/{id}");
+
+    // The job keeps the address it was asked for, whatever the settings say later.
+    admin.put_json("/projects/WEB/settings", json!({ "appUrl": "https://elsewhere.example.com" })).await;
+    assert_eq!(viewer.get(&path).await["job"]["appUrl"], APP_URL);
+
+    // A runner that does not say it explores is never handed one: an older runner would run the
+    // whole suite instead.
+    assert_eq!(runner.post("/jobs/claim", json!({ "runnerId": "old-runner" })).await, Value::Null);
+    assert_eq!(runner.post("/jobs/claim", claim("lister", &["run", "list", "suites"])).await, Value::Null);
+    assert_eq!(viewer.get(&path).await["job"]["state"], "queued");
+
+    let claimed = runner.post("/jobs/claim", claim("explorer", &["run", "list", "suites", "explore"])).await;
+    assert_eq!(claimed["job"]["id"], json!(id));
+    assert_eq!((claimed["job"]["goal"].as_str(), claimed["job"]["appUrl"].as_str()), (Some(goal.as_str()), Some(APP_URL)));
+
+    runner.patch(&path, json!({ "state": "running", "step": "exploring" })).await;
+    let (status, posted) = post_report(&runner, &format!("/projects/WEB/runs?job={id}"), &explore_report(&goal)).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    let run_id = posted["run"]["id"].clone();
+    let done = runner.post(&format!("{path}/finish"), json!({})).await;
+    assert_eq!((done["state"].as_str(), done["runId"].clone()), (Some("succeeded"), run_id.clone()));
+
+    // The record of the exploration is kept with the run, for anyone who sees the project.
+    let detail = viewer.get(&format!("/runs/{run_id}")).await;
+    assert_eq!(detail["jobId"], json!(id));
+    assert_eq!((detail["explore"]["goal"].as_str(), detail["explore"]["ended"].as_str()), (Some(goal.as_str()), Some("finished")));
+    assert_eq!(detail["explore"]["findings"][0]["title"], "Cart total does not update");
+    assert_eq!(detail["explore"]["findings"][0]["reproduction"], json!(["Open /cart", "Raise the quantity of the first line"]));
+    assert_eq!(detail["explore"]["steps"].as_array().map(Vec::len), Some(1));
+
+    // The issue the goal names is what was explored, not an issue the exploration verifies.
+    let links: i64 = app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM link WHERE to_kind = 'issue'", [], |row| row.get(0))?)).unwrap();
+    assert_eq!(links, 0);
+
+    // A run of the suite keeps no such record.
+    let plain = dev.post("/projects/WEB/jobs", json!({})).await;
+    assert_eq!((plain["kind"].as_str(), plain["goal"].clone(), plain["appUrl"].clone()), (Some("run"), Value::Null, Value::Null));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_without_a_report_fails_and_says_so() {
+    let Hub { dev, runner, .. } = hub().await;
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    runner.post("/jobs/claim", claim("explorer", &["run", "explore"])).await;
+
+    let done = runner.post(&format!("/jobs/{}/finish", job["id"]), json!({})).await;
+    assert_eq!(
+        (done["state"].as_str(), done["error"].as_str()),
+        (Some("failed"), Some("the runner finished without sending the report of the exploration"))
+    );
+}
+
+// ---------- what an exploration needs ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
+    let Hub { app, admin, dev, runner, .. } = hub().await;
+
+    // No address of an app: the answer says who sets it, and where.
+    admin.put_json("/projects/WEB/settings", json!({ "appUrl": null })).await;
+    let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(message, "This project has no app to explore: a project administrator sets its address in Project settings → Tests (App to explore)");
+    admin.put_json("/projects/WEB/settings", json!({ "appUrl": APP_URL })).await;
+
+    // No repository, no exploration either: it runs with the suite's config.
+    project(&app, &admin, "BARE", false);
+    admin.put_json("/projects/BARE/settings", json!({ "appUrl": APP_URL })).await;
+    let (status, message) = dev.refused(Method::POST, "/projects/BARE/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(message.contains("no repository"), "{message}");
+
+    // A goal, that e2e cannot take for an option, and not too long.
+    for (goal, said) in [(json!(null), "Say what the exploration"), (json!(" \n "), "Say what the exploration"), (json!("--max-steps 100"), "cannot start with -")] {
+        let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": goal }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{goal}");
+        assert!(message.contains(said), "{goal}: {message}");
+    }
+    let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": "x".repeat(2001) }))).await;
+    assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "The goal of an exploration can be at most 2000 characters"));
+
+    // A retry mode would record nothing in one attempt: it records the attempt.
+    let recorded = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "video": "on-first-retry" })).await;
+    assert_eq!(recorded["video"], "on");
+    dev.post(&format!("/jobs/{}/cancel", recorded["id"]), json!({})).await;
+
+    // Sent to a runner by name, that runner has to explore.
+    assert_eq!(runner.post("/jobs/claim", json!({ "runnerId": "robs-laptop", "kinds": ["run", "list", "suites"] })).await, Value::Null);
+    let (status, message) =
+        runner.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL, "onRunner": "robs-laptop" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("cannot explore an app"), "{message}");
+
+    assert_eq!(runner.post("/jobs/claim", json!({ "runnerId": "robs-laptop", "kinds": ["run", "list", "suites", "explore"] })).await, Value::Null);
+    let pinned = runner.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "onRunner": "robs-laptop" })).await;
+    assert_eq!(runner.post("/jobs/claim", claim("another", &["run", "explore"])).await, Value::Null, "offered to no other runner");
+    assert_eq!(runner.post("/jobs/claim", json!({ "runnerId": "robs-laptop", "kinds": ["run", "explore"] })).await["job"]["id"], pinned["id"]);
+}
+
+// ---------- organizations ----------
+
+/// Organization 2 with its owner Olga, who has a project of her own and a runner that explores.
+fn other_organization(app: &App) -> Client {
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+
+    person_in(app, 2, "Olga Other", Role::Admin)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_organization_neither_sees_starts_nor_claims_an_exploration() {
+    let Hub { app, dev, runner, viewer, .. } = hub().await;
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    let path = format!("/jobs/{}", job["id"]);
+    let olga = other_organization(&app);
+
+    assert_eq!(olga.refused(Method::GET, &path, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(olga.refused(Method::GET, "/projects/WEB/settings", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(olga.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(olga.post("/jobs/claim", claim("explorer", &["run", "explore"])).await, Value::Null);
+    assert_eq!(viewer.get(&path).await["job"]["state"], "queued");
+
+    // Her runner of the same name is another runner; this organization's takes the job.
+    let claimed = runner.post("/jobs/claim", claim("explorer", &["run", "explore"])).await;
+    assert_eq!(claimed["job"]["id"], job["id"]);
+    assert_eq!(olga.refused(Method::POST, &format!("{path}/finish"), Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+    let (status, _) = post_report(&olga, &format!("/projects/WEB/runs?job={}", job["id"]), &explore_report(GOAL)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_that_is_to_be_deleted_starts_no_exploration_and_its_runners_take_none() {
+    let Hub { app, admin, dev, runner, viewer } = hub().await;
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    freeze(&app, true);
+
+    assert_frozen(dev.send(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await, "starting one");
+    assert_frozen(runner.send(Method::POST, "/jobs/claim", Some(claim("explorer", &["run", "explore"]))).await, "claiming one");
+    assert_frozen(admin.send(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": "https://other.example.com" }))).await, "changing the app");
+    assert_frozen(post_report(&runner, "/projects/WEB/runs", &explore_report(GOAL)).await, "posting a report");
+
+    // Its people still read it, and nothing changed.
+    assert_eq!(viewer.get(&format!("/jobs/{}", job["id"])).await["job"]["state"], "queued");
+    assert_eq!(viewer.get("/projects/WEB/settings").await["appUrl"], APP_URL);
+
+    freeze(&app, false);
+    assert_eq!(runner.post("/jobs/claim", claim("explorer", &["run", "explore"])).await["job"]["id"], job["id"]);
+}

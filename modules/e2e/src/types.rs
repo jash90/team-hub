@@ -270,6 +270,10 @@ pub struct E2eRunDetail {
     pub job_id: Option<Id>,
     /// Failures first, then flaky, passed and skipped tests.
     pub results: Vec<E2eRunResult>,
+    /// The report's `run.explore` as it came, for a run of `e2e explore` (`docs/e2e-jobs.md` →
+    /// "Exploring the app"): the goal, budgets, why it ended, the summary, steps and findings.
+    #[ts(type = "Record<string, unknown> | null")]
+    pub explore: Option<serde_json::Value>,
 }
 
 /// A test as an issue sees it: its last result, and where that result came from.
@@ -435,6 +439,9 @@ pub struct E2eSettings {
     /// Names of the stored secrets; their values leave the server only for a runner that claims a job.
     pub secret_names: Vec<String>,
     pub timeout_minutes: i64,
+    /// The address of the app an exploration opens (`docs/e2e-jobs.md` → "Exploring the app");
+    /// none: the project has no explorations.
+    pub app_url: Option<String>,
 }
 
 impl E2eSettings {
@@ -499,6 +506,10 @@ pub struct E2eJob {
     pub commit: Option<String>,
     /// Test files or a `--grep` pattern, as typed.
     pub filter: Option<String>,
+    /// What an exploration is to find out, as the person typed it; only for `explore`.
+    pub goal: Option<String>,
+    /// The address an exploration opens, as the settings had it when it was asked for; only for `explore`.
+    pub app_url: Option<String>,
     /// The folder of the suite the run is for, relative to the repository's root ("" for the
     /// root); none: the runner finds the suite on the commit (`docs/e2e-jobs.md` → "Finding the
     /// suites").
@@ -515,14 +526,15 @@ pub struct E2eJob {
     pub run_id: Option<Id>,
     pub error: Option<String>,
     pub cancel_requested: bool,
-    /// What the runner is doing: "cloning", "installing", "running" or "listing", "uploading".
+    /// What the runner is doing: "cloning", "installing", "running" (or "listing", or "exploring"), "uploading".
     pub step: Option<String>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
 }
 
-/// What a job does: run the suite, or only list its tests (`docs/e2e-jobs.md`).
+/// What a job does: run the suite, only list its tests, or explore the app toward a goal with
+/// `e2e explore` (`docs/e2e-jobs.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -530,6 +542,7 @@ pub enum E2eJobKind {
     #[default]
     Run,
     List,
+    Explore,
 }
 
 impl E2eJobKind {
@@ -537,6 +550,7 @@ impl E2eJobKind {
         match self {
             Self::Run => "run",
             Self::List => "list",
+            Self::Explore => "explore",
         }
     }
 
@@ -544,6 +558,7 @@ impl E2eJobKind {
         match text {
             "run" => Some(Self::Run),
             "list" => Some(Self::List),
+            "explore" => Some(Self::Explore),
             _ => None,
         }
     }

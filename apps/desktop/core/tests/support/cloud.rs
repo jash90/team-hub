@@ -527,6 +527,19 @@ impl FakeHub {
         id
     }
 
+    /// An exploration of the app at `app_url` toward `goal`, as "Explore the app" asks for it.
+    pub fn queue_explore_job(&self, goal: &str, app_url: &str, video: &str) -> i64 {
+        let id = self.queue_job(None, None, video, None);
+        let mut state = self.state();
+        let index = job_index(&state, id).unwrap();
+
+        state.e2e.jobs[index]["kind"] = json!("explore");
+        state.e2e.jobs[index]["goal"] = json!(goal);
+        state.e2e.jobs[index]["appUrl"] = json!(app_url);
+
+        id
+    }
+
     /// A run of one suite, as "Run tests" asks for the tests ticked in it.
     pub fn queue_suite_job(&self, reference: &str, suite: &str) -> i64 {
         let id = self.queue_job(Some(reference), None, "off", None);

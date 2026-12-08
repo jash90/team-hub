@@ -399,4 +399,41 @@ export const polish: Record<string, string> = {
   '{shown} of {count} branches shown. Type to find the others.': 'Widoczne branche: {shown} z {count}. Wpisz nazwę, aby znaleźć pozostałe.',
   '{name} cannot list tests: it is from an older desktop app or runner. Run the whole suite, tick from the tests the reports know, or update it.': '{name} nie umie wyszukiwać testów: to starsza aplikacja desktopowa albo runner. Uruchom cały zestaw, zaznacz spośród testów znanych z raportów albo zaktualizuj runner.',
   'No runner that takes jobs from the queue can list tests: they are from an older desktop app or runner. Run the whole suite, or tick from the tests the reports know.': 'Żaden runner biorący zadania z kolejki nie umie wyszukiwać testów: to starsze aplikacje desktopowe albo runnery. Uruchom cały zestaw albo zaznacz spośród testów znanych z raportów.',
+  // ---- explorations (TEAM-25) ----
+  'Explore the app': 'Eksploruj aplikację',
+  'Start exploring': 'Rozpocznij eksplorację',
+  'Exploring the app': 'Eksploracja aplikacji',
+  'Sending the report and recording': 'Wysyłanie raportu i nagrania',
+  'Exploration #{id}': 'Eksploracja nr {id}',
+  exploration: 'eksploracja',
+  Exploration: 'Eksploracja',
+  Goal: 'Cel',
+  App: 'Aplikacja',
+  'App to explore': 'Aplikacja do eksplorowania',
+  'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.':
+    'Adres, który otwiera eksploracja (Testy → Eksploruj aplikację): konfiguracja zestawu testów jest na niego kierowana. Agent klika swobodnie i może zmieniać dane, więc podaj kopię testową albo stagingową, nie produkcję. Puste: bez eksploracji.',
+  'No app to explore is set for this project.': 'Ten projekt nie ma ustawionej aplikacji do eksplorowania.',
+  'Set the app to explore': 'Ustaw aplikację do eksplorowania',
+  'A project administrator sets the app to explore in the project’s settings.': 'Aplikację do eksplorowania ustawia administrator projektu w jego ustawieniach.',
+  'Say what the exploration is to find out.': 'Napisz, czego eksploracja ma szukać.',
+  'At most {count} characters.': 'Najwyżej {count} znaków.',
+  'The goal cannot start with -.': 'Cel nie może zaczynać się od -.',
+  'A runner opens {url} and an AI agent explores it toward your goal, then reports what it found, with the steps to reproduce each finding.':
+    'Runner otwiera {url}, a agent AI eksploruje aplikację pod kątem Twojego celu i zgłasza, co znalazł, z krokami do odtworzenia każdego znaleziska.',
+  'What to explore and how, in a sentence or a few: a page, a flow, or the whole app. Add limits right here, such as “stop before paying”.':
+    'Co i jak eksplorować, w jednym albo kilku zdaniach: strona, ścieżka albo cała aplikacja. Ograniczenia dopisz tutaj, na przykład „zatrzymaj się przed płatnością”.',
+  'Explore the checkout like a first-time buyer and report anything off; stop before paying':
+    'Przejdź przez zamówienie jak nowy klient i zgłoś wszystko, co nie gra; zatrzymaj się przed płatnością',
+  'The agent clicks freely and can change data: explore a test or staging copy, not production. The video is not masked.':
+    'Agent klika swobodnie i może zmieniać dane: eksploruj kopię testową albo stagingową, nie produkcję. Nagranie wideo nie jest maskowane.',
+  '{count} issues': 'błędy: {count}',
+  '{count} warnings': 'uwagi: {count}',
+  'nothing found': 'nic nie znaleziono',
+  '{count} steps': 'kroki: {count}',
+  'The agent covered the goal.': 'Agent zrealizował cel.',
+  'The agent found nothing a user could see to explore.': 'Agent nie znalazł niczego widocznego dla użytkownika do eksplorowania.',
+  'The agent used all its steps.': 'Agent wykorzystał wszystkie kroki.',
+  'The time for the exploration ran out.': 'Skończył się czas na eksplorację.',
+  'The agent got stuck.': 'Agent utknął.',
+  'The exploration was stopped.': 'Eksploracja została zatrzymana.',
 };

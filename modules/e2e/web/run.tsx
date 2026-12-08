@@ -14,6 +14,7 @@ import { Link, setParam, useSearchParams } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
 import { failureOfResult, type Acting } from './actions.tsx';
+import { ENDED_TEXT, explorationOf, type Exploration } from './exploration.ts';
 import { CameraIcon, VideoIcon } from './icons.tsx';
 import { FlowParts } from './flow.tsx';
 import { flowsOf, partsOf, sameTarget, type Flow } from './flows.ts';
@@ -116,6 +117,26 @@ function ResultRow({ flow, run, project, data, act }: { flow: Flow<E2eRunResult>
 }
 
 /** One run: its summary, then its tests (each after its setups) by module and file, filtered by result and by a search. */
+/** What the exploration behind a run found, in short: its goal, why it ended, the agent's summary. */
+function ExplorationPanel({ exploration }: { exploration: Exploration }) {
+  return (
+    <section className="panel e2e-exploration" aria-label={t('Exploration')}>
+      <header className="panel-head">
+        <h2>{t('Exploration')}</h2>
+        {exploration.issues > 0 && <Tag tone="red">{t('{count} issues', { count: exploration.issues })}</Tag>}
+        {exploration.warnings > 0 && <Tag tone="amber">{t('{count} warnings', { count: exploration.warnings })}</Tag>}
+        {exploration.issues + exploration.warnings === 0 && <Tag tone="green">{t('nothing found')}</Tag>}
+      </header>
+      <div className="e2e-exploration-body">
+        <p className="e2e-job-goal">{exploration.goal}</p>
+        {exploration.ended && <p className="muted">{ENDED_TEXT[exploration.ended] ? t(ENDED_TEXT[exploration.ended]) : exploration.ended}</p>}
+        {exploration.summary && <p>{exploration.summary}</p>}
+        <p className="muted">{t('{count} steps', { count: exploration.steps })}</p>
+      </div>
+    </section>
+  );
+}
+
 export function RunView({ runId, project, data, act }: { runId: number; project: Project; data: E2eProjectTests | undefined; act: (acting: Acting) => void }) {
   const detail = useRemote(() => api.get<E2eRunDetail>(`${BASE}/runs/${runId}`), [runId], isOurs(project));
   const params = useSearchParams();
@@ -162,6 +183,7 @@ export function RunView({ runId, project, data, act }: { runId: number; project:
   }
 
   const { run, jobId } = detail.data;
+  const exploration = explorationOf(detail.data.explore);
   const count = (id: Filter) => (id === 'all' ? flows.length : flows.filter((flow) => flow.status === id).length);
 
   return (
@@ -181,6 +203,7 @@ export function RunView({ runId, project, data, act }: { runId: number; project:
           </span>
         }
       />
+      {exploration && <ExplorationPanel exploration={exploration} />}
       <section className="panel">
         <div className="e2e-toolbar">
           <Tabs tabs={FILTERS.filter(([id]) => id === 'all' || count(id) > 0 || id === filter).map(([id, label]) => ({ id, label: t(label), count: count(id) }))} active={filter} onChange={(id) => setParam('status', id === 'all' ? null : id, { replace: true })} />
