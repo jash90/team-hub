@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use base64::Engine;
 use chrono::{Duration, Utc};
 use common::{other_org, Client};
@@ -66,7 +66,10 @@ async fn hub() -> Hub {
     admin.post("/api/m/wiki/spaces", json!({ "key": "ENG", "name": "Engineering" })).await;
     admin.post("/api/m/wiki/spaces/ENG/pages", json!({ "title": "Release plan", "body": "Ships WEB-1 on Friday." })).await;
 
-    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let (mut olga, olga_id) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    // Organization 2 is made by moving a person organization 1's owner added: that addition is no
+    // part of organization 1's history, though its audit log recorded it.
+    exec(&app, &format!("DELETE FROM org_audit WHERE org_id = 1 AND target_type = 'user' AND target_id = {olga_id}"));
     olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
     olga.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Confidential merger plan" })).await;
     attach(&olga, "OTH-1", OTHER_FILE).await;
@@ -83,7 +86,19 @@ async fn attach(client: &Client, key: &str, bytes: &[u8]) {
 
 /// A request as the browser sends it, answered with its status and raw body.
 async fn raw(client: &Client, method: Method, path: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
+    let (status, _, body) = raw_with(client, method, path, body, &[]).await;
+
+    (status, body)
+}
+
+/// A request as the browser sends it, with `headers` besides, answered with its status, headers
+/// and raw body.
+async fn raw_with(client: &Client, method: Method, path: &str, body: Vec<u8>, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut request = Request::builder().method(method).uri(path).header("content-type", "text/plain").header("x-filename", "notes.txt");
+
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
 
     if let Some(cookie) = &client.cookie {
         request = request.header(header::COOKIE, cookie);
@@ -95,8 +110,9 @@ async fn raw(client: &Client, method: Method, path: &str, body: Vec<u8>) -> (Sta
 
     let response = client.router.clone().oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
     let status = response.status();
+    let headers = response.headers().clone();
 
-    (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
+    (status, headers, response.into_body().collect().await.unwrap().to_bytes().to_vec())
 }
 
 /// Waits until the organization's newest archive is no longer being made, and answers it.
@@ -372,6 +388,9 @@ async fn a_second_archive_is_refused_while_one_is_being_made() {
 
     // One being made, as though its thread were still at work.
     exec(&app, "INSERT INTO org_export (org_id, state, requested_by, created_at, file) VALUES (1, 'running', 1, '2026-01-01T00:00:00.000Z', '1/unfinished.zip')");
+    let part = app.config.data_dir.join("exports/1/unfinished.zip.part");
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, b"half an archive").unwrap();
     let (status, answer) = admin.send(Method::POST, "/api/org/export", Some(json!({}))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     assert_eq!(answer["error"]["message"], exports::already_running().message);
@@ -383,6 +402,7 @@ async fn a_second_archive_is_refused_while_one_is_being_made() {
     // When the server starts again, the one it was making has failed, and a new one may start.
     exports::recover(&app).unwrap();
     assert_eq!(admin.get("/api/org/export").await["state"], "failed");
+    assert!(!part.exists(), "what it had written is gone");
     export(&mut admin).await;
 }
 
@@ -527,7 +547,8 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT OR IGNORE INTO watcher (issue_id, user_id) VALUES ({issue}, {user});
              INSERT INTO change (issue_id, actor_id, field, created_at) VALUES ({issue}, {user}, 'summary', {at});
              INSERT INTO worklog (issue_id, user_id, minutes, started_at) VALUES ({issue}, {user}, 5, {at});
-             INSERT INTO filter (owner_id, name, query, created_at, org_id) VALUES ({user}, 'f', 'q', {at}, {org});
+             INSERT INTO filter (owner_id, name, query, created_at, org_id, shared) VALUES ({user}, 'f', 'q', {at}, {org}, 1);
+             INSERT INTO org_audit (org_id, at, kind) VALUES ({org}, {at}, 'test');
              INSERT INTO notification (user_id, kind, issue_id, text, created_at, org_id) VALUES ({user}, 'k', {issue}, 't', {at}, {org});
              INSERT INTO link (from_kind, from_id, to_kind, to_id, relation, created_at) VALUES ('thing', '{tag}', 'issue', '{issue}', 'r', {at});
              INSERT INTO link (from_kind, from_id, to_kind, to_id, relation, created_at) VALUES ('page', '{page}', 'page', '{page}', 'r', {at});
@@ -600,7 +621,15 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
 #[tokio::test]
 async fn every_query_selects_all_of_its_organizations_rows_and_none_of_another() {
     // Both organizations have a row in every table that holds an organization's rows.
-    let Hub { app, .. } = hub().await;
+    let Hub { app, mut admin, mut olga, .. } = hub().await;
+    // An issue of organization 1 and a page of organization 2 with the same id: a link to that
+    // page is organization 2's alone, which only the kind of its end tells.
+    admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Second issue" })).await;
+    olga.post("/api/m/wiki/spaces/SEC/pages", json!({ "title": "Second page", "body": "b" })).await;
+    let issue = id(&app, "SELECT id FROM issue WHERE summary = 'Second issue'");
+    let page = id(&app, "SELECT id FROM wiki_page WHERE title = 'Second page'");
+    assert_eq!(issue, page, "the ids collide across the organizations");
+    exec(&app, &format!("INSERT INTO link (from_kind, from_id, to_kind, to_id, relation, created_at) VALUES ('page', '{page}', 'page', '{page}', 'r', '2026-01-01T00:00:00.000Z')"));
     let olga = id(&app, "SELECT id FROM user WHERE email = 'olga@other.example'");
     fill(&app, 1, 1, "one", 9001);
     fill(&app, 2, olga, "two", 9002);
@@ -667,6 +696,173 @@ async fn an_archive_that_cannot_be_made_fails_and_the_next_one_is_made() {
     assert_eq!(strings(&app, "SELECT state FROM org_export"), ["failed"]);
 
     std::fs::remove_file(&exports_dir).unwrap();
+
+    // It fails again after it has begun to write: an attachment cannot be read.
+    let stored = strings(&app, "SELECT path FROM attachment WHERE issue_id = (SELECT id FROM issue WHERE key = 'WEB-1')")[0].clone();
+    let attachment = app.config.attachments_dir().join(&stored);
+    let kept = std::fs::read(&attachment).unwrap();
+    std::fs::remove_file(&attachment).unwrap();
+    std::fs::create_dir(&attachment).unwrap();
+    admin.post("/api/org/export", json!({})).await;
+    assert_eq!(finished(&mut admin).await["state"], "failed");
+    assert_eq!(export_files(&app), 0, "nothing unfinished is left behind");
+
+    std::fs::remove_dir(&attachment).unwrap();
+    std::fs::write(&attachment, kept).unwrap();
     export(&mut admin).await;
     assert_eq!(export_files(&app), 1, "nothing unfinished is left beside the archive");
+}
+
+#[tokio::test]
+async fn an_archive_whose_making_fails_after_it_was_written_is_failed_and_leaves_no_file() {
+    let Hub { app, mut admin, .. } = hub().await;
+    // Recording it as ready fails, as a write to a full disk would; recording that it failed works.
+    exec(&app, "CREATE TRIGGER refuse_ready BEFORE UPDATE ON org_export WHEN NEW.state = 'ready' BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+
+    admin.post("/api/org/export", json!({})).await;
+    let failed = finished(&mut admin).await;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(export_files(&app), 0, "neither the archive nor its unfinished file is left");
+
+    // Another may be asked for at once.
+    exec(&app, "DROP TRIGGER refuse_ready");
+    export(&mut admin).await;
+}
+
+#[tokio::test]
+async fn the_cleanup_gives_up_an_archive_still_being_made_after_a_day() {
+    let Hub { app, mut admin, .. } = hub().await;
+    let day_ago = (Utc::now() - Duration::hours(25)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    exec(&app, &format!("INSERT INTO org_export (org_id, state, requested_by, created_at, file) VALUES (1, 'running', 1, '{day_ago}', '1/stuck.zip')"));
+    assert_eq!(admin.send(Method::POST, "/api/org/export", Some(json!({}))).await.0, StatusCode::CONFLICT);
+
+    retention::clean(&app, Utc::now()).unwrap();
+
+    assert_eq!(admin.get("/api/org/export").await["state"], "failed");
+    export(&mut admin).await;
+}
+
+#[tokio::test]
+async fn the_cleanup_removes_stray_files_and_old_failed_archives_but_not_one_being_made() {
+    let Hub { app, mut admin, .. } = hub().await;
+    let ago = |days: i64| (Utc::now() - Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let folder = app.config.data_dir.join("exports/1");
+    std::fs::create_dir_all(&folder).unwrap();
+    exec(
+        &app,
+        &format!(
+            "INSERT INTO org_export (org_id, state, created_at, file) VALUES (1, 'failed', '{}', '1/old-failed.zip');
+             INSERT INTO org_export (org_id, state, created_at, file) VALUES (1, 'failed', '{}', '1/young-failed.zip');
+             INSERT INTO org_export (org_id, state, created_at, file) VALUES (1, 'running', '{}', '1/making.zip');",
+            ago(8),
+            ago(6),
+            ago(0),
+        ),
+    );
+    std::fs::write(folder.join("making.zip.part"), b"being written").unwrap();
+    std::fs::write(folder.join("orphan.zip"), b"what a crash left").unwrap();
+
+    let report = retention::clean(&app, Utc::now()).unwrap();
+
+    let removed = report.iter().find(|(org, _)| *org == Some(1)).map(|(_, removed)| removed.clone()).unwrap_or_default();
+    assert!(removed.iter().any(|entry| entry.what == "exports" && entry.rows == 1 && entry.files == 1), "{removed:?}");
+    assert!(!folder.join("orphan.zip").exists(), "a file no archive names goes");
+    assert!(folder.join("making.zip.part").exists(), "the one being made keeps what it is writing");
+    assert_eq!(strings(&app, "SELECT file FROM org_export ORDER BY id"), ["1/young-failed.zip", "1/making.zip"], "a failed archive goes after seven days");
+    assert_eq!(admin.get("/api/org/export").await["state"], "running");
+}
+
+#[tokio::test]
+async fn the_download_is_not_compressed_again_and_can_be_resumed() {
+    let Hub { mut admin, .. } = hub().await;
+    let export = export(&mut admin).await;
+    let url = export["downloadUrl"].as_str().unwrap();
+    let size = export["sizeBytes"].as_i64().unwrap();
+
+    let (status, headers, body) = raw_with(&admin, Method::GET, url, Vec::new(), &[("accept-encoding", "gzip")]).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let header = |name: &str| headers.get(name).map(|value| value.to_str().unwrap().to_string());
+    assert_eq!(header("content-encoding"), None);
+    assert_eq!(header("content-length"), Some(size.to_string()));
+    assert_eq!(header("accept-ranges").as_deref(), Some("bytes"));
+    assert_eq!(header("content-type").as_deref(), Some("application/zip"));
+    assert_eq!(header("cache-control").as_deref(), Some("private, no-store"));
+    assert_eq!(header("x-content-type-options").as_deref(), Some("nosniff"));
+    assert!(header("content-disposition").unwrap().starts_with("attachment; filename=\"team-hub-organization-1-"), "{headers:?}");
+    assert_eq!(body.len() as i64, size);
+
+    // A broken download goes on from where it stopped.
+    let (status, headers, rest) = raw_with(&admin, Method::GET, url, Vec::new(), &[("accept-encoding", "gzip"), ("range", "bytes=10-")]).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT, "{headers:?}");
+    assert_eq!(rest, body[10..]);
+}
+
+#[tokio::test]
+async fn an_earlier_archive_stays_downloadable_while_a_newer_one_is_made_and_after_it_failed() {
+    let Hub { app, mut admin, .. } = hub().await;
+    let first = export(&mut admin).await;
+    assert_eq!(first["earlier"], Value::Null);
+
+    // Asking for a newer one answers it with the earlier one beside it.
+    let started = admin.post("/api/org/export", json!({})).await;
+    assert_eq!(started["state"], "running", "{started}");
+    assert_eq!(started["earlier"]["id"], first["id"], "{started}");
+    let second = finished(&mut admin).await;
+    assert_eq!(second["state"], "ready");
+    assert_eq!(second["earlier"], Value::Null, "a newer ready archive replaces it");
+    let first = second;
+
+    // A newer one being made, as though its thread were at work.
+    exec(&app, "INSERT INTO org_export (org_id, state, requested_by, created_at, file) VALUES (1, 'running', 1, '2026-01-01T00:00:00.000Z', '1/newer.zip')");
+    let latest = admin.get("/api/org/export").await;
+    assert_eq!(latest["state"], "running");
+    assert_eq!(latest["earlier"]["id"], first["id"], "{latest}");
+    assert_eq!(latest["earlier"]["downloadUrl"], first["downloadUrl"]);
+
+    exports::recover(&app).unwrap();
+    let latest = admin.get("/api/org/export").await;
+    assert_eq!(latest["state"], "failed");
+    assert_eq!(latest["earlier"]["id"], first["id"], "{latest}");
+    download(&admin, &latest["earlier"]).await;
+
+    // Once it has expired it is offered no more.
+    exec(&app, &format!("UPDATE org_export SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = {}", first["id"]));
+    assert_eq!(admin.get("/api/org/export").await["earlier"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_former_members_address_a_private_filter_and_anybodys_notifications_stay_out_of_the_archive() {
+    let Hub { app, mut admin, mut olga, .. } = hub().await;
+    // Fred works in both organizations, then is removed from organization 1.
+    let (_, fred) = admin.member("Fred Former", "fred@former.example").await;
+    common::join_org(&app, 2, fred);
+    admin.delete(&format!("/api/users/{fred}/membership")).await;
+    assert_eq!(strings(&app, &format!("SELECT CAST(org_id AS TEXT) FROM org_former_member WHERE user_id = {fred}")), ["1"]);
+    // A filter only its owner sees, one everybody sees, and a notification.
+    exec(
+        &app,
+        "INSERT INTO filter (owner_id, name, query, created_at, org_id, shared) VALUES (1, 'my private filter', 'q', '2026-01-01T00:00:00.000Z', 1, 0);
+         INSERT INTO filter (owner_id, name, query, created_at, org_id, shared) VALUES (1, 'our shared filter', 'q', '2026-01-01T00:00:00.000Z', 1, 1);
+         INSERT INTO notification (user_id, kind, issue_id, text, created_at, org_id) SELECT 1, 'k', id, 'a note for one person', '2026-01-01T00:00:00.000Z', 1 FROM issue WHERE key = 'WEB-1';",
+    );
+
+    let first = export(&mut admin).await;
+    let ones = download(&admin, &first).await;
+
+    let people = table(&ones, "user");
+    let former = people.iter().find(|person| person["id"] == fred).unwrap_or_else(|| panic!("the former member is in the archive: {people:?}"));
+    assert_eq!(former["name"], "Fred Former");
+    assert_eq!(former["email"], Value::Null);
+    assert_eq!(holding(&ones, b"fred@former.example"), Vec::<String>::new(), "a former member's address is nowhere in it");
+    assert_eq!(table(&ones, "filter").iter().map(|filter| filter["name"].as_str().unwrap()).collect::<Vec<_>>(), ["our shared filter"]);
+    assert_eq!(holding(&ones, b"my private filter"), Vec::<String>::new());
+    assert!(!ones.contains_key("data/notification.json"));
+    assert_eq!(holding(&ones, b"a note for one person"), Vec::<String>::new());
+
+    // Organization 2, which he still works in, has him with his address.
+    let second = export(&mut olga).await;
+    let twos = download(&olga, &second).await;
+    let member = table(&twos, "user").into_iter().find(|person| person["id"] == fred).expect("a member of organization 2");
+    assert_eq!(member["email"], "fred@former.example");
 }

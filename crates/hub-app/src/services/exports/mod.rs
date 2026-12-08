@@ -13,8 +13,10 @@
 //!
 //! Never in it: the rows of another organization, sign-in sessions, API tokens, the digests of
 //! links and tokens, password hashes, sealed secrets (`org_secret`, `secret`), and the files of
-//! test runs (screenshots, recordings, traces: their rows are in it, their bytes are not). A
-//! column whose name looks like a secret's (`secret_looking`) fails the export rather than go in.
+//! test runs (screenshots, recordings, traces: their rows are in it, their bytes are not). Nor
+//! what is a person's own, which no page shows an owner: filters nobody shared, notifications,
+//! and the address and language of a former member. A column whose name looks like a secret's
+//! (`secret_looking`) fails the export rather than go in.
 //!
 //! Its owners download it for seven days after it is ready (`KEPT_DAYS`); then the cleanup of old
 //! data (`services::retention`) deletes it. Once a new archive is ready the organization's older
@@ -48,6 +50,10 @@ use tables::entry_name;
 
 /// A ready archive can be downloaded for this many days; then it is deleted.
 pub const KEPT_DAYS: i64 = 7;
+
+/// An archive still being made after this many hours has been given up on: the thread that made
+/// it could not even record that it failed. The cleanup marks it failed so that a new one may start.
+pub const GIVEN_UP_HOURS: i64 = 24;
 
 fn exports_dir(config: &Config) -> PathBuf {
     config.data_dir.join("exports")
@@ -104,6 +110,7 @@ impl Row {
             expires_at: self.expires_at.clone(),
             size_bytes: self.size_bytes,
             download_url: self.downloadable(now).then(|| format!("/api/org/export/{}/download", self.id)),
+            earlier: None,
         }
     }
 }
@@ -112,11 +119,27 @@ fn load(connection: &Connection, id: Id) -> ApiResult<Option<Row>> {
     Ok(connection.query_row(&format!("SELECT {COLUMNS} FROM org_export WHERE id = ?1"), [id], map_row).optional()?)
 }
 
-/// The organization's newest archive, being made, ready or failed; for its owners.
+/// The organization's newest archive, being made, ready or failed; for its owners. While it is
+/// being made, or once it failed, it carries the earlier archive that can still be downloaded, if
+/// any (`OrgExport::earlier`): only a newer one that is ready replaces it.
 pub fn latest(connection: &Connection, org_id: Id, now: DateTime<Utc>) -> ApiResult<Option<OrgExport>> {
-    let row = connection.query_row(&format!("SELECT {COLUMNS} FROM org_export WHERE org_id = ?1 ORDER BY id DESC LIMIT 1"), [org_id], map_row).optional()?;
+    let Some(row) = connection.query_row(&format!("SELECT {COLUMNS} FROM org_export WHERE org_id = ?1 ORDER BY id DESC LIMIT 1"), [org_id], map_row).optional()? else {
+        return Ok(None);
+    };
+    let mut view = row.view(now);
 
-    Ok(row.map(|row| row.view(now)))
+    if row.state() != OrgExportState::Ready {
+        let earlier = connection
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM org_export WHERE org_id = ?1 AND id < ?2 AND state = 'ready' AND expires_at > ?3 ORDER BY id DESC LIMIT 1"),
+                (org_id, row.id, iso(now)),
+                map_row,
+            )
+            .optional()?;
+        view.earlier = earlier.map(|earlier| Box::new(earlier.view(now)));
+    }
+
+    Ok(Some(view))
 }
 
 /// An archive of the organization is being made already.
@@ -156,15 +179,25 @@ pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
         Ok(id)
     })?;
 
-    app.read(|connection| load(connection, id))?.map(|row| row.view(Utc::now())).ok_or_else(|| ApiError::not_found("Export"))
+    // As `latest` shows it, with the earlier archive that can still be downloaded.
+    app.read(|connection| latest(connection, user.org, Utc::now()))?.filter(|export| export.id == id).ok_or_else(|| ApiError::not_found("Export"))
 }
 
-/// Makes archive `id` on a thread of its own.
+/// Makes archive `id` on a thread of its own. Whatever stops it, an error or a panic, it is then
+/// no longer being made: it failed, and a new one may be asked for.
 pub fn spawn(app: &App, id: Id) {
     let worker = app.clone();
     let spawned = std::thread::Builder::new().name("org-export".to_string()).spawn(move || {
-        if let Err(error) = build(&worker, id) {
-            tracing::warn!("export {id}: {}", error.message);
+        let error = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(&worker, id))) {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => error.message,
+            Err(_) => "the thread making it panicked".to_string(),
+        };
+
+        // Should even this fail, the cleanup gives it up later (`GIVEN_UP_HOURS`), and its
+        // files go with it (`sweep`).
+        if let Err(again) = fail(&worker, id, &error) {
+            tracing::error!("export {id} failed ({error}) and could not be marked so: {}", again.message);
         }
     });
 
@@ -174,9 +207,9 @@ pub fn spawn(app: &App, id: Id) {
     }
 }
 
-/// Makes archive `id`, which is being made, and says whether it is ready or failed. Once it is
-/// ready the organization's older archives go.
-pub fn build(app: &App, id: Id) -> ApiResult<()> {
+/// Makes archive `id`, which is being made, and marks it ready; the organization's older archives
+/// then go. On an error what it wrote goes, and the caller marks it failed (`spawn`).
+fn build(app: &App, id: Id) -> ApiResult<()> {
     let row = app.read(|connection| load(connection, id))?.ok_or_else(|| ApiError::not_found("Export"))?;
 
     if row.state() != OrgExportState::Running {
@@ -186,17 +219,18 @@ pub fn build(app: &App, id: Id) -> ApiResult<()> {
     let path = exports_dir(&app.config).join(&row.file);
     let part = path.with_extension("zip.part");
 
-    match write_archive(app, &row, &part).and_then(|size| {
+    let made = write_archive(app, &row, &part).and_then(|size| {
         std::fs::rename(&part, &path)?;
-        Ok(size)
-    }) {
-        Ok(size) => finish(app, &row, size),
-        Err(error) => {
-            let _ = std::fs::remove_file(&part);
-            fail(app, id, &error.message)?;
-            Err(error)
-        }
+        finish(app, &row, size)
+    });
+
+    // `finish` records the archive in one transaction: when it fails nothing names the file.
+    if made.is_err() {
+        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&path);
     }
+
+    made
 }
 
 fn finish(app: &App, row: &Row, size: u64) -> ApiResult<()> {
@@ -303,11 +337,17 @@ fn remove(config: &Config, file: &str) {
 
 /// For the cleanup of old data: the organization's archives past their seven days, and failed
 /// ones as old, rows first and then their files; then whatever lies in its folder that no archive
-/// names (what a crash left).
+/// names (what a crash left). One still being made after `GIVEN_UP_HOURS` is marked failed first.
 pub fn clean_up(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Vec<Removed>> {
     let now_text = iso(now);
     let failed_before = retention::cutoff(now, KEPT_DAYS);
+    let given_up_before = iso(now - chrono::Duration::hours(GIVEN_UP_HOURS));
     let gone: Vec<String> = app.db.write(|tx| {
+        tx.execute(
+            "UPDATE org_export SET state = 'failed', finished_at = ?2, error = 'it was still being made after a day' WHERE org_id = ?1 AND state = 'running' AND created_at < ?3",
+            (org_id, &now_text, &given_up_before),
+        )?;
+
         let files = query_all(
             tx,
             "DELETE FROM org_export WHERE org_id = ?1 AND ((state = 'ready' AND expires_at <= ?2) OR (state = 'failed' AND created_at < ?3)) RETURNING file",

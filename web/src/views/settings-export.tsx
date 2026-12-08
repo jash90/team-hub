@@ -11,7 +11,8 @@ const POLL_MS = 5000;
 
 /**
  * The archive of the organization's data and files (TEAM-63), for its owners: they ask for one,
- * it is made in the background, and they download it for seven days. Only the newest is kept.
+ * it is made in the background, and they download it for seven days. Only the newest ready one is
+ * kept; it stays downloadable while a newer one is being made or after that one failed.
  */
 export function OrgExportCard() {
   const remote = useRemote(() => api.get<OrgExport | null>('/api/org/export'), [], (event) => event.kind === 'org.export');
@@ -46,6 +47,7 @@ export function OrgExportCard() {
       {exported !== undefined && (
         <div className="form">
           {exported && <ExportStatus exported={exported} />}
+          {exported?.earlier && <ExportLink exported={exported.earlier} />}
           <div>
             <Button variant={exported?.downloadUrl ? 'default' : 'primary'} onClick={start} disabled={busy || running}>
               {exported ? t('Make a new archive') : t('Make an archive')}
@@ -70,9 +72,14 @@ function ExportStatus({ exported }: { exported: OrgExport }) {
     return <p className="muted">{t('The last archive has expired.')}</p>;
   }
 
+  return <ExportLink exported={exported} />;
+}
+
+/** The link to a ready archive, with its size and until when it can be downloaded. */
+function ExportLink({ exported }: { exported: OrgExport }) {
   return (
     <p>
-      <a className="button button-primary button-md" href={exported.downloadUrl} download>
+      <a className="button button-primary button-md" href={exported.downloadUrl ?? undefined} download>
         {t('Download the archive')}
       </a>{' '}
       <span className="muted">

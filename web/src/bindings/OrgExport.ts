@@ -4,7 +4,7 @@ import type { OrgExportState } from "./OrgExportState";
 /**
  * An archive of an organization's data and files that one of its owners asked for (TEAM-63). It
  * is made in the background; once ready its owners download it from `download_url` until
- * `expires_at`, seven days later, when it is deleted. Only the newest one is kept.
+ * `expires_at`, seven days later, when it is deleted. Only the newest ready one is kept.
  */
 export type OrgExport = { id: number, state: OrgExportState, 
 /**
@@ -22,4 +22,9 @@ sizeBytes: number | null,
 /**
  * Where an owner downloads a ready archive that has not expired.
  */
-downloadUrl: string | null, };
+downloadUrl: string | null, 
+/**
+ * While this archive is being made, or once it failed: the earlier one that can still be
+ * downloaded, if any. Only a newer archive that is ready replaces it.
+ */
+earlier: OrgExport | null, };

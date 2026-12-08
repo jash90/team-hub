@@ -89,8 +89,11 @@ pub fn build_router(app: App) -> Router {
 
     router
         .fallback_service(web)
-        // A recording is compressed already, and a player or a download wants its length.
-        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("video/"))))
+        // A recording or an organization's archive is compressed already, and a player or a
+        // download wants its length and to resume with `Range`, which compressing would remove.
+        .layer(CompressionLayer::new().compress_when(
+            DefaultPredicate::new().and(NotForContentType::const_new("video/")).and(NotForContentType::const_new("application/zip")),
+        ))
         .layer(fixed_header("x-content-type-options", "nosniff"))
         .layer(fixed_header("x-frame-options", "DENY"))
         .layer(fixed_header("referrer-policy", "same-origin"))

@@ -717,7 +717,7 @@ string_enum!(
 
 /// An archive of an organization's data and files that one of its owners asked for (TEAM-63). It
 /// is made in the background; once ready its owners download it from `download_url` until
-/// `expires_at`, seven days later, when it is deleted. Only the newest one is kept.
+/// `expires_at`, seven days later, when it is deleted. Only the newest ready one is kept.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -734,6 +734,9 @@ pub struct OrgExport {
     pub size_bytes: Option<i64>,
     /// Where an owner downloads a ready archive that has not expired.
     pub download_url: Option<String>,
+    /// While this archive is being made, or once it failed: the earlier one that can still be
+    /// downloaded, if any. Only a newer archive that is ready replaces it.
+    pub earlier: Option<Box<OrgExport>>,
 }
 
 /// A desktop app that asks to be connected to the account of whoever reads this.

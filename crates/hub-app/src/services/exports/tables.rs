@@ -16,8 +16,9 @@ pub enum Export {
     /// and only its rows may come out. Select the columns by name when the table has any that is
     /// a secret, or names one (`secret_looking`).
     Rows(String),
-    /// Nothing, for the reason given: the table holds nothing of an organization's, or only what
-    /// may never leave the server (credentials, digests of links, sealed secrets).
+    /// Nothing, for the reason given: the table holds nothing of an organization's, only what
+    /// may never leave the server (credentials, digests of links, sealed secrets), or only what is
+    /// each person's own (their mail settings, their notifications).
     Left(&'static str),
 }
 
@@ -75,17 +76,21 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
     vec![
         OrgTable::rows("organization", "SELECT id, name, created_at, founded_by FROM organization WHERE id = ?1"),
         // Its members and former members, whom its issues, comments and changes name; never a
-        // password hash, nor what belongs to the account alone.
+        // password hash, nor what belongs to the account alone. Of a former member only what the
+        // pages still show (`users::former_members`): their name and colour, not their address.
         OrgTable::rows(
             "user",
-            "SELECT id, email, name, color, language, created_at FROM user
-             WHERE id IN (SELECT user_id FROM org_member WHERE org_id = ?1 UNION SELECT user_id FROM org_former_member WHERE org_id = ?1)",
+            "SELECT id, email, name, color, language, created_at FROM user WHERE id IN (SELECT user_id FROM org_member WHERE org_id = ?1)
+             UNION ALL
+             SELECT id, NULL, name, color, NULL, NULL FROM user
+             WHERE id IN (SELECT user_id FROM org_former_member WHERE org_id = ?1) AND id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)",
         ),
         OrgTable::of_org("org_member"),
         OrgTable::of_org("org_former_member"),
         OrgTable::of_org("org_join_request"),
         OrgTable::of_org("org_setting"),
         OrgTable::of_org("org_storage"),
+        OrgTable::of_org("org_audit"),
         OrgTable::rows(
             "invitation",
             "SELECT org_id, user_id, email, name, role, invited_by, sent_at, expires_at, mailed FROM invitation WHERE org_id = ?1",
@@ -119,14 +124,15 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::of_issues("watcher"),
         OrgTable::of_issues("change"),
         OrgTable::of_issues("worklog"),
-        OrgTable::of_org("filter"),
-        OrgTable::of_org("notification"),
+        // A filter nobody shared is its owner's alone, as it is on every page.
+        OrgTable::rows("filter", "SELECT * FROM filter WHERE org_id = ?1 AND shared = 1"),
         OrgTable::of_org("event"),
         link_table(link_ends),
         OrgTable::left("mail_outbox", "mail waiting to be sent, or sent: the news itself is in the issues and notifications"),
         OrgTable::left("mail_preference", "how each person wants their mail: their account's, not the organization's"),
         OrgTable::left("mail_suppression", "addresses mail does not go to, for the whole instance"),
         OrgTable::left("mail_digest", "when each person last got their daily summary"),
+        OrgTable::left("notification", "each person's own inbox, which only they read: the news itself is in the issues and their history"),
         OrgTable::left("session", "sign-in sessions are credentials"),
         OrgTable::left("api_token", "API tokens are credentials"),
         OrgTable::left("desktop_pairing", "desktop apps asking to sign in: credentials, and gone within minutes"),

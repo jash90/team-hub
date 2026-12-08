@@ -156,18 +156,24 @@ administrator changes.
 
 An owner downloads an archive of everything the organization keeps (Settings → Organization →
 Export, `POST /api/org/export`, `GET /api/org/export`, `GET /api/org/export/{id}/download`;
-`crates/hub-app/src/services/exports.rs`). It is made on a thread of its own, never in the
+`crates/hub-app/src/services/exports/`: `mod.rs`, `tables.rs`). It is made on a thread of its own, never in the
 request, and at most one of an organization is being made at a time (409 otherwise). It is a zip
 with `data/<table>.json` for every table that holds the organization's rows, the core's and every
 module's (`Module::org_tables`), read in one snapshot of the database; the files attached to its
 issues under `files/attachments/`; and `manifest.json`, which lists the tables left out and why.
-Sign-in sessions, API tokens, digests of links, password hashes and sealed secrets never go in, nor
-any other organization's rows; the files of test runs neither (their rows do). The archive lies in
+Its audit log goes in. Sign-in sessions, API tokens, digests of links, password hashes and sealed
+secrets never go in, nor any other organization's rows; the files of test runs neither (their rows
+do). Nor does what is a person's own, which no page shows an owner either: filters nobody shared,
+each person's notifications, and the address and language of a former member (only their name
+and colour, as the pages show them). The archive lies in
 `exports/<org>/` under the data directory, counts against no quota, and is not started while the
 disk would keep less than the room for the database once the attachments are copied (507). It can
 be downloaded for 7 days after it is ready; then the cleanup above deletes it, and a newer archive
-of the organization replaces it at once. Only members who are owners ask for, see and download it.
-An archive that was being made when the server stopped is marked failed when it starts again.
+of the organization replaces it once that one is ready (until then, and if it fails, the earlier
+one stays downloadable). The download is not compressed again on the way, so that it has its length
+and can resume. Only members who are owners ask for, see and download it. An archive whose making
+stops on an error, or a panic, is marked failed; one that was being made when the server stopped is
+marked failed when it starts again, and one still being made after a day by the cleanup.
 
 ## Sign-in and safety
 
