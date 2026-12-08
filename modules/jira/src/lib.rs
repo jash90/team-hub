@@ -8,6 +8,7 @@ mod create;
 pub mod csv;
 mod import;
 mod jobs;
+pub mod link;
 mod mapping;
 mod md;
 mod order;

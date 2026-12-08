@@ -431,10 +431,13 @@ export const exact: Record<string, string> = {
   'An issue is being created in Jira from here right now; this one comes with the next import': 'Właśnie trwa tworzenie stąd zadania w Jirze; to zadanie pojawi się przy następnym imporcie',
   'Type the project\'s key to delete it': 'Aby usunąć projekt, wpisz jego klucz',
   'Changes in this project go to Jira; switch that off first': 'Zmiany z tego projektu trafiają do Jiry; najpierw wyłącz ich wysyłanie',
+  'Not every issue came through whole, so the project stays tied to Jira: import it again to bring the rest, or let go of Jira in the Jira settings':
+    'Nie wszystkie zadania przeszły w całości, więc projekt pozostaje powiązany z Jirą: zaimportuj go ponownie, aby pobrać resztę, albo odłącz go od Jiry w ustawieniach Jiry',
   'This project is being imported from Jira; wait until that is done or cancel it':
     'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
   'Whoever switched on sending changes to Jira no longer owns the organization; switch it on again':
     'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już właścicielem organizacji; włącz je ponownie',
+  'Whoever started the import no longer owns the organization': 'Osoba, która rozpoczęła import, nie jest już właścicielem organizacji',
   'Changes can be sent to Jira Cloud only': 'Zmiany można wysyłać tylko do Jira Cloud',
   'Jira sent the issue without a creation date': 'Jira przysłała zadanie bez daty utworzenia',
   'The description in Jira holds pictures, macros or formatting that would be lost; change the text in Jira':
@@ -450,6 +453,7 @@ export const exact: Record<string, string> = {
   'Jira no longer has the issue under this key, or does not show it to the account': 'W Jirze nie ma już zadania o tym kluczu albo konto go nie widzi',
   'Import the project from Jira first': 'Najpierw zaimportuj projekt z Jiry',
   'Changes of this project do not go to Jira': 'Zmiany tego projektu nie trafiają do Jiry',
+  'This project is not tied to Jira': 'Ten projekt nie jest powiązany z Jirą',
   'Jira did not say what it made': 'Jira nie podała, co utworzyła',
   Conflict: 'konflikt',
   Problem: 'problem',

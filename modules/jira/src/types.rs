@@ -167,6 +167,22 @@ pub struct JiraImportRequest {
     /// Reads every issue again instead of only those changed in Jira since the last import.
     pub full: Option<bool>,
     pub mapping: Option<JiraMapping>,
+    /// What becomes of the tie to Jira once the import is done. Without one the project stays tied
+    /// to Jira as before: it can be brought up to date again, and nothing is sent there.
+    pub mode: Option<JiraImportMode>,
+}
+
+/// What an import leaves of the tie between the project here and its project in Jira.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum JiraImportMode {
+    /// Copied once: when the import is done, nothing ties the project to Jira any more, and nothing
+    /// is ever read from there or sent there again.
+    Copy,
+    /// Kept in sync: when the import is done, changes made here are sent to Jira (Jira Cloud only),
+    /// in the name of whoever asked for it, and changes made in Jira are read every few minutes.
+    Sync,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

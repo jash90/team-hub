@@ -45,6 +45,10 @@ export type WebModule = {
   settings?: { id: string; label: () => string; adminOnly?: boolean; operator?: boolean; render: () => ReactNode }[];
   /** Where projects can be brought from, offered while there is none (an `adminOnly` one to owners). */
   projectSource?: { label: () => string; path: string; adminOnly?: boolean };
+  /** Another way to start a project, offered in the New project dialog beside an empty project and
+   *  the templates (an `adminOnly` one to owners). Chosen, it takes the dialog's body; `onClose`
+   *  closes the dialog. */
+  newProject?: { label: () => string; description: () => string; adminOnly?: boolean; render: (props: { onClose: () => void }) => ReactNode };
   /** What a runner does for this module, in a few words, for the list of runners. */
   runnerWork?: (work: RunnerWork) => string;
   /** Polish for the module's phrases. */

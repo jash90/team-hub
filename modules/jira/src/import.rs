@@ -35,11 +35,12 @@ use sha2::{Digest, Sha256};
 use crate::client::{self, file_name, Client, SearchCursor, NOT_ANSWERED, PAGE_SIZE};
 use crate::csv::Parsed;
 use crate::jobs;
+use crate::link;
 use crate::mapping::{self, clean_name, default_priority, default_type, fold, guess_category, type_icon, Structure};
 use crate::remote::{self, Fields, Missing, RemoteAttachment, RemoteHistory, RemoteIssue, RemoteSprint, RemoteType, RemoteUser, RemoteVersion};
 use crate::structure::{self, Kind, Remote};
 use crate::synced::{merge, note_conflict, note_conflicts, same_text, snapshot, split_files, Snapshot, Synced};
-use crate::types::{JiraJobState, JiraJobStep, JiraMapping, JiraNote, JiraReport};
+use crate::types::{JiraImportMode, JiraJobState, JiraJobStep, JiraMapping, JiraNote, JiraReport};
 use crate::write_back;
 
 pub(crate) const LABEL: &str = "Jira";
@@ -146,6 +147,12 @@ fn former_person(connection: &Connection, org_id: Id, account: &str, email: Opti
 
 /// Runs the job on a thread of its own: it blocks on the network and may take long.
 pub fn spawn(app: &App, request: Request, source: Source) -> ApiResult<()> {
+    spawn_then(app, request, source, None)
+}
+
+/// Like `spawn`; an import that is done then lets go of the project's tie to Jira, or switches
+/// sending changes there on, as `then` says (`link.rs`), in the transaction that ends the job.
+pub fn spawn_then(app: &App, request: Request, source: Source, then: Option<JiraImportMode>) -> ApiResult<()> {
     let app = app.clone();
     let job_id = request.job_id;
 
@@ -161,6 +168,13 @@ pub fn spawn(app: &App, request: Request, source: Source) -> ApiResult<()> {
                 Ok(Ok(End::Cancelled)) => (JiraJobState::Cancelled, None),
                 Ok(Err(error)) => (JiraJobState::Failed, Some(error.message)),
                 Err(_) => (JiraJobState::Failed, Some("The import stopped unexpectedly; what it had imported is kept".to_string())),
+            };
+            let (state, error) = match then.filter(|_| state == JiraJobState::Done) {
+                Some(mode) => match link::finish(&app, job_id, &request.admin, mode) {
+                    Ok(()) => return,
+                    Err(error) => (JiraJobState::Failed, Some(error.message)),
+                },
+                None => (state, error),
             };
 
             if let Err(error) = jobs::finish(&app, job_id, state, error.as_deref()) {

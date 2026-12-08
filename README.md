@@ -101,6 +101,18 @@ built on (an issue or page of theirs under it, an issue of theirs in its sprint 
 sprint they completed) is kept as theirs. A sample issue that goes takes its comments, logged time,
 attachments and links with it, whoever wrote them.
 
+An owner of the organization can also start a project **from Jira**, in the same dialog: it lists
+Jira's projects, shows the preview with the mapping, and asks what happens afterwards. **Copy once**
+(`POST /api/m/jira/import` with `"mode": "copy"`) lets go of the tie when the import is done: the
+project keeps its issues, history and sprints as its own, and nothing is read from Jira or sent there
+again. While an issue has not come through whole, the copy ends failed and the project stays
+tied, since only an import from Jira can bring the rest: import it again, or let go of Jira by hand. **Keep in sync** (`"mode": "sync"`, Jira Cloud only) switches sending changes to Jira on when
+the import is done, in the name of whoever asked, and the project is then read once more, as when
+sending is switched on by hand. An import without a mode (the Jira settings page) leaves the
+project tied to Jira as before, so it can be brought up to date again; projects imported earlier
+stay tied. An owner lets go of such a tie with `POST /api/m/jira/projects/{key}/release` (**Let go
+of Jira** in the Jira settings), refused while changes go to Jira or an import of the project runs.
+
 Every module is in that build. To leave some out, name the ones to keep (`confluence` needs
 `wiki`); the interface is built the same way either way and fetches only the screens of the
 modules the server has:

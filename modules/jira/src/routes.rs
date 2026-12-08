@@ -7,7 +7,8 @@
 //! | `POST /test` | tries the stored connection and says which Jira answered |
 //! | `GET /projects` | Jira's projects with their issue counts |
 //! | `GET /projects/{key}/preview` | what the project consists of, and the proposed mapping |
-//! | `POST /import` | starts an import job |
+//! | `POST /import` | starts an import job; `mode` `copy` lets go of the tie to Jira when it is done and every issue came through whole, `sync` switches sending changes on |
+//! | `POST /projects/{key}/release` | lets go of the tie of the project here with this key: nothing is read from Jira or sent there again |
 //! | `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel` | progress and reports |
 //! | `POST /csv` | uploads a CSV export (the file is the body, its name in `x-filename`) |
 //! | `POST /csv/{id}/preview` | the same preview for a file, with the chosen columns |
@@ -21,21 +22,22 @@ use axum::{Json, Router};
 use hub_app::app::set_org_setting;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
-use hub_app::services::audit::{self, Target};
+use hub_app::services::audit;
 use hub_app::services::orgs::project_org;
 use hub_app::services::storage;
-use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
-use hub_core::{AuditKind, Id};
+use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_core::Id;
 use rusqlite::Connection;
 
 use crate::client::{self, clean_base_url, load_settings, origin, Client, Reach, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
 use crate::csv::{self, Parsed};
 use crate::import::{self, Options, Request, Source};
 use crate::jobs;
+use crate::link;
 use crate::mapping::{self, Structure};
 use crate::push;
 use crate::types::{
-    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping,
+    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraImportMode, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping,
     JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack, JiraWriteBackUpdate,
 };
 use crate::write_back;
@@ -53,6 +55,7 @@ pub fn router() -> Router<App> {
         .route("/test", post(test_connection))
         .route("/projects", get(remote_projects))
         .route("/projects/{key}/preview", get(preview))
+        .route("/projects/{key}/release", post(release_project))
         .route("/import", post(start_import))
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}", get(get_job))
@@ -293,11 +296,29 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
     let key = remote_key(&request.project_key)?;
     let project_key = key.clone();
     let admin = user.clone();
+    let mode = request.mode;
+
+    // Kept in sync means sending changes, which only Jira Cloud takes: said before anything is read.
+    if mode == Some(JiraImportMode::Sync) {
+        let mut client = client(&app, user.org).await?;
+
+        if !blocking(move || Ok(client.detect()?.cloud)).await? {
+            return Err(ApiError::conflict("Changes can be sent to Jira Cloud only"));
+        }
+    }
+
     let job = app
         .run(move |app| {
             // Fails here, with a message for the form, when nothing is configured yet.
             client::connect(app, user.org)?;
-            app.write(user.actor(), |tx| jobs::create(tx, "api", &key, &user))
+            app.write(user.actor(), |tx| {
+                // A copy lets go of the tie when it is done, which a project whose changes go to Jira must not do unasked.
+                if mode == Some(JiraImportMode::Copy) && sending_to(tx, user.org, &key)? {
+                    return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
+                }
+
+                jobs::create(tx, "api", &key, &user)
+            })
         })
         .await?;
     let options = Options {
@@ -306,9 +327,55 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
         full: request.full.unwrap_or(false),
     };
 
-    import::spawn(&app, Request { job_id: job.id, admin, project_key, options, mapping: request.mapping }, Source::Api)?;
+    import::spawn_then(&app, Request { job_id: job.id, admin, project_key, options, mapping: request.mapping }, Source::Api, mode)?;
 
     Ok(Json(job))
+}
+
+/// Whether an import of Jira's project `key` into `org_id` would write into a project whose changes
+/// go to Jira: the project with that key here, or the one imported from that key.
+fn sending_to(connection: &Connection, org_id: Id, key: &str) -> ApiResult<bool> {
+    let sending: Option<i64> = query_one(
+        connection,
+        "SELECT 1 FROM jira_project j JOIN project p ON p.id = j.project_id
+         WHERE j.write_back = 1 AND p.org_id = ?2 AND (p.key = ?1 COLLATE NOCASE OR j.remote_key = ?1 COLLATE NOCASE) LIMIT 1",
+        (key, org_id),
+        |row| row.get(0),
+    )?;
+
+    Ok(sending.is_some())
+}
+
+/// Lets go of the tie between the organization's project with this key and Jira: the issues and
+/// everything else stay as the project's own, and nothing is read from Jira or sent there again.
+/// Refused while changes go to Jira or an import of the project runs. The audit log says who let
+/// go, and of which project in Jira (`link::release`).
+async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<JiraWriteBack>> {
+    user.require_owner()?;
+
+    // No need to wait for the worker: `let_go` refuses while it may be busy with this project.
+    app.run(move |app| {
+        app.write(user.actor(), |tx| {
+            let (project_id, tied): (Id, bool) = query_one(
+                tx,
+                "SELECT p.id, EXISTS (SELECT 1 FROM jira_project WHERE project_id = p.id) FROM project p WHERE p.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
+                (&key, user.org),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .ok_or_else(|| ApiError::not_found("Project"))?;
+
+            if !tied {
+                return Err(ApiError::conflict("This project is not tied to Jira"));
+            }
+
+            write_back::let_go(tx, project_id)?;
+            link::release(tx, project_id)
+        })?;
+
+        app.read(|connection| describe_write_back(connection, user.org))
+    })
+    .await
+    .map(Json)
 }
 
 async fn list_jobs(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraJob>> {
@@ -597,14 +664,14 @@ async fn switch_write_back(
     user.require_owner()?;
 
     app.run_blocking(move |app| {
-        let (project_id, remote_key, key): (Id, String, String) = app
+        let (project_id, remote_key): (Id, String) = app
             .read(|connection| {
                 query_one(
                     connection,
-                    "SELECT p.id, j.remote_key, p.key FROM jira_project j JOIN project p ON p.id = j.project_id
+                    "SELECT p.id, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id
                      WHERE p.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
                     (&key, user.org),
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
             })?
             .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
@@ -623,9 +690,9 @@ async fn switch_write_back(
 
             let _exclusive = write_back::exclusive();
             let job = app.write(user.actor(), |tx| {
-                let before = write_back_state(tx, project_id)?;
+                let before = write_back::audited_state(tx, project_id)?;
                 write_back::switch_on(tx, project_id, &user)?;
-                audit_write_back(tx, user.org, project_id, &key, &before)?;
+                write_back::audit_switch(tx, project_id, &before)?;
                 let job = jobs::create(tx, "api", &remote_key, &user)?;
                 jobs::attach(tx, job.id, project_id)?;
 
@@ -639,9 +706,9 @@ async fn switch_write_back(
             let _exclusive = write_back::exclusive();
 
             app.write(user.actor(), |tx| {
-                let before = write_back_state(tx, project_id)?;
+                let before = write_back::audited_state(tx, project_id)?;
                 write_back::switch_off(tx, project_id)?;
-                audit_write_back(tx, user.org, project_id, &key, &before)
+                write_back::audit_switch(tx, project_id, &before)
             })?;
         }
 
@@ -649,30 +716,6 @@ async fn switch_write_back(
     })
     .await
     .map(Json)
-}
-
-/// Whether a project's changes go to Jira, and who they are sent for, as the audit log names it.
-fn write_back_state(connection: &Connection, project_id: Id) -> ApiResult<serde_json::Value> {
-    audit::row(
-        connection,
-        "SELECT json_object('writeBack', json(CASE WHEN j.write_back THEN 'true' ELSE 'false' END), 'writeBackBy', u.name)
-         FROM jira_project j LEFT JOIN user u ON u.id = j.write_back_by WHERE j.project_id = ?1",
-        project_id,
-    )
-}
-
-/// Writes an owner's switch of a project's write-back to the audit log of its organization
-/// (TEAM-63), when it changed whether changes go to Jira or who they are sent for.
-fn audit_write_back(tx: &Tx, org_id: Id, project_id: Id, key: &str, before: &serde_json::Value) -> ApiResult<()> {
-    let changes = audit::differences(before, &write_back_state(tx, project_id)?);
-
-    if changes.is_empty() {
-        return Ok(());
-    }
-
-    let target = Target { project: Some(key.to_string()), ..Target::new("settings", None, "jira") };
-
-    tx.audit(org_id, AuditKind::SettingsChanged, target, serde_json::json!({ "changes": changes }))
 }
 
 /// Does not wait for the worker to get there by itself.

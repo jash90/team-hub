@@ -242,4 +242,30 @@ export const polish: Record<string, string> = {
   'Board or backlog': 'Tablica albo backlog',
   'The issue': 'Zadanie',
   'Changed at the same time': 'Zmienione w tym samym czasie',
+
+  // A new project from Jira, copied once or kept in sync, and letting go of Jira (TEAM-65).
+  'From Jira': 'Z Jiry',
+  'A project of Jira’s with its issue keys, history, comments and sprints, copied once or kept in sync.':
+    'Projekt z Jiry z kluczami zadań, historią, komentarzami i sprintami, skopiowany raz albo synchronizowany.',
+  'Jira is not connected yet: its address and a token go in the settings first.': 'Jira nie jest jeszcze połączona: najpierw wpisz jej adres i token w ustawieniach.',
+  'Connect Jira': 'Połącz z Jirą',
+  Afterwards: 'Potem',
+  'Copy once': 'Skopiuj raz',
+  'When the import is done, the project has no tie to Jira: nothing is read from there or sent there again.':
+    'Po imporcie projekt nie jest już powiązany z Jirą: nic nie jest stamtąd odczytywane ani tam wysyłane.',
+  'Keep in sync': 'Synchronizuj',
+  'Changes made here are sent to Jira with the account of the token, and changes made in Jira come here every few minutes.':
+    'Zmiany wprowadzone tutaj trafiają do Jiry z konta tokenu, a zmiany z Jiry pojawiają się tu co kilka minut.',
+  'Only Jira Cloud takes changes; this is Jira Server or Data Center.': 'Zmiany przyjmuje tylko Jira Cloud; to jest Jira Server lub Data Center.',
+  'Copy {key} from Jira': 'Skopiuj {key} z Jiry',
+  'Import {key} and keep it in sync': 'Importuj {key} i synchronizuj',
+  'The import goes on if you close this window; its report is in the Jira settings.': 'Import trwa dalej, nawet jeśli zamkniesz to okno; jego raport jest w ustawieniach Jiry.',
+  Back: 'Wstecz',
+  'Let go of Jira': 'Odłącz od Jiry',
+  'Let go of Jira?': 'Odłączyć od Jiry?',
+  '{key} keeps its issues, comments, history and sprints as its own, and nothing ties it to Jira any more: it is not brought up to date from there, and nothing is sent there. This cannot be undone.':
+    '{key} zachowa zadania, komentarze, historię i sprinty jako własne i nie będzie już powiązany z Jirą: nie będzie stamtąd aktualizowany i nic nie będzie tam wysyłane. Tego nie można cofnąć.',
+  'Some issues did not come through; they are listed below and in the report in the Jira settings.':
+    'Niektóre zadania nie zostały zaimportowane; są wymienione poniżej i w raporcie w ustawieniach Jiry.',
+  'Open the project': 'Otwórz projekt',
 };
