@@ -105,12 +105,13 @@ export function BacklogView() {
     setEpicChoice(choice);
     setEpicName(summary ?? null);
   }, []);
-  // The list is for ordering and planning; the table, for filling in what issues lack.
-  const [layout, setLayout] = useStored<'list' | 'table'>(`backlog-layout:${project.key}`, 'list');
+  // The table, for filling in what issues lack, is where the backlog opens; the list is for
+  // ordering and planning by dragging. A choice once made is kept per project.
+  const [layout, setLayout] = useStored<'list' | 'table'>(`backlog-layout:${project.key}`, 'table');
   const table = layout === 'table';
   const [gap, setGap] = useState<Gap | null>(null);
   const epics = useRemote(() => (table && hasEpics ? loadEpics(project, { open: true }) : Promise.resolve([])), [project.key, epicTypesKey(project), table, hasEpics]);
-  const panelOn = hasEpics && showEpics && !table;
+  const panelOn = hasEpics && showEpics;
   // An issue moved elsewhere or deleted meanwhile is no longer selected.
   const chosen = useMemo(() => selected.filter((key) => all.some((issue) => issue.key === key)), [selected, all]);
 
@@ -228,7 +229,7 @@ export function BacklogView() {
 
     if (table) {
       return visible.length > 0 ? (
-        <RefineTable project={project} issues={visible} epics={epics.data ?? []} hasEpics={hasEpics} editable={editable} name={name} selected={chosen} onToggle={toggle} onChanged={backlog.reload} />
+        <RefineTable project={project} issues={visible} epics={epics.data ?? []} hasEpics={hasEpics} narrow={panelOn} editable={editable} name={name} selected={chosen} onToggle={toggle} onChanged={backlog.reload} />
       ) : (
         <div className="backlog-empty muted">{issues.length === 0 ? t('Nothing here yet.') : gap ? t('Nothing is missing here.') : t('Nothing matches the filter.')}</div>
       );
@@ -265,16 +266,16 @@ export function BacklogView() {
         </div>
         <div className="view-head-side">
           <div className="segmented" role="group" aria-label={t('Layout')}>
-            <button type="button" className={table ? '' : 'is-on'} aria-pressed={!table} onClick={() => setLayout('list')}>
-              <Icon name="list" size={14} />
-              {t('List')}
-            </button>
             <button type="button" className={table ? 'is-on' : ''} aria-pressed={table} onClick={() => setLayout('table')}>
               <Icon name="layers" size={14} />
               {t('Table')}
             </button>
+            <button type="button" className={table ? '' : 'is-on'} aria-pressed={!table} onClick={() => setLayout('list')}>
+              <Icon name="list" size={14} />
+              {t('List')}
+            </button>
           </div>
-          {hasEpics && !table && (
+          {hasEpics && (
             <Button icon="flag" className={showEpics ? 'is-on' : ''} aria-pressed={showEpics} onClick={() => setShowEpics(!showEpics)}>
               {t('Epics')}
             </Button>

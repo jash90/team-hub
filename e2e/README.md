@@ -9,7 +9,7 @@ into that instance, where the *Tests* page of the WEB project shows it.
 | `tests/auth.setup.e2e.ts` | signs in once; the other tests start from that session |
 | `tests/sign-in.e2e.ts` | signing in, and a wrong password |
 | `tests/board.e2e.ts` | the board shows the active sprint; a card opens its issue (`WEB-9`) |
-| `tests/backlog-table.e2e.ts` | the backlog as a table: how many issues are ready to start, a filter for those without an estimate, and an estimate set in the cell, after which the issue leaves the filter (`WEB-22`) |
+| `tests/backlog-table.e2e.ts` | the backlog opens as a table with the Epics panel beside it: how many issues are ready to start, a filter for those without an estimate, and an estimate set in the cell, after which the issue leaves the filter (`WEB-22`) |
 | `tests/epics.e2e.ts` | the Epics page: an epic's progress, its issues when opened, and the epic itself beside the list (`WEB-1`); the backlog's Epics panel narrows the backlog to one epic and shows everything again in one click (`WEB-2`) |
 | `tests/issues.e2e.ts` | creating an issue (and deleting it again); moving an issue's status (`WEB-16`) |
 | `tests/search.e2e.ts` | a query finds the finished bugs (`WEB-11`); a broken query explains itself |
