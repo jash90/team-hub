@@ -1,12 +1,15 @@
-// The Polish of the model providers (TEAM-9): what the server says when OpenAI refuses a run, and
-// the words of the settings card where an owner chooses the provider.
+// The Polish of the model providers (TEAM-9, OpenRouter TEAM-8): what the server says when a
+// provider refuses a run, and the words of the settings card where an owner chooses the provider;
+// and how OpenRouter's catalog is offered and searched in the pickers.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import { matching } from '../../../../web/src/components/ui/picker-filter.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
 import { pl } from '../../../../web/src/i18n/pl.ts';
+import { contextText, hasCatalog, modelOptions } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 import { serverSave } from '../../web/server-save.ts';
 
@@ -52,4 +55,45 @@ test('Save names the provider only when one is picked, and never one left withou
     monthlyCapUsd: undefined,
   });
   assert.equal(serverSave({ ...openai, keyConfigured: true })?.provider, 'openai', 'its stored key is enough');
+});
+
+test('what goes wrong with OpenRouter comes out in Polish', () => {
+  assert.equal(server.translate('The model vendor/missing is not available on OpenRouter'), 'Model vendor/missing nie jest dostępny w OpenRouter');
+  assert.equal(
+    server.translate('OpenRouter could not be reached, so its models cannot be listed; try again later'),
+    'Nie udało się połączyć z OpenRouter, więc nie można pokazać jego modeli; spróbuj ponownie później',
+  );
+  assert.equal(
+    server.translate('OpenRouter could not be reached, so the model cannot be checked; try again later'),
+    'Nie udało się połączyć z OpenRouter, więc nie można sprawdzić modelu; spróbuj ponownie później',
+  );
+  assert.equal(server.translate('Provider not found'), 'Nie znaleziono: dostawca modelu');
+  assert.equal(polish['No key is stored. Create one in the OpenRouter settings.'], 'Nie zapisano klucza. Utwórz go w ustawieniach OpenRouter.');
+});
+
+const catalog = [
+  { id: 'anthropic/claude-sonnet-5.5', name: 'Anthropic: Claude Sonnet 5.5', inputPrice: 2, outputPrice: 10, contextLength: 1_000_000, supportsTools: true },
+  { id: 'openai/gpt-6-luna', name: 'OpenAI: GPT-6 Luna', inputPrice: 0.05, outputPrice: 0.25, contextLength: 1_050_000, supportsTools: true },
+  { id: 'z-ai/glm-6', name: 'Z.AI: GLM 6', inputPrice: 0, outputPrice: 0, contextLength: 202_752, supportsTools: true },
+  { id: 'anthropic/claude-fable-5.2', name: 'Anthropic: Claude Fable 5.2', inputPrice: null, outputPrice: null, contextLength: null, supportsTools: true },
+];
+
+test('OpenRouter models are offered with their prices and context, and found by name or id', () => {
+  const detailed = modelOptions(catalog, true);
+
+  assert.deepEqual(
+    detailed.map((option) => option.label),
+    ['Anthropic: Claude Sonnet 5.5 · $2 / $10 · 1M', 'OpenAI: GPT-6 Luna · $0.05 / $0.25 · 1.05M', 'Z.AI: GLM 6 · $0 / $0 · 202.75K', 'Anthropic: Claude Fable 5.2 · ? / ?'],
+  );
+  assert.deepEqual(modelOptions(catalog, false)[0], { value: 'anthropic/claude-sonnet-5.5', label: 'Anthropic: Claude Sonnet 5.5', keywords: 'anthropic/claude-sonnet-5.5' });
+
+  const found = (filter: string) => matching(modelOptions(catalog, false), filter).map((option) => option.value);
+  assert.deepEqual(found('sonnet'), ['anthropic/claude-sonnet-5.5']);
+  assert.deepEqual(found('GPT-6-LUNA'), ['openai/gpt-6-luna'], 'by the id, which the label does not show');
+  assert.deepEqual(found('anthropic/'), ['anthropic/claude-sonnet-5.5', 'anthropic/claude-fable-5.2']);
+  assert.deepEqual(found('mistral'), []);
+  assert.equal(found('').length, 4, 'nothing typed keeps every model');
+
+  assert.deepEqual([contextText(8192), contextText(200_000), contextText(1_000_000)], ['8192', '200K', '1M']);
+  assert.deepEqual([hasCatalog('openrouter'), hasCatalog('openai'), hasCatalog('anthropic')], [true, false, false]);
 });

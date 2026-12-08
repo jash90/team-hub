@@ -207,6 +207,9 @@ export const polish: Record<string, string> = {
   '{provider} (no key yet)': '{provider} (jeszcze bez klucza)',
   '{provider} API key': 'Klucz API: {provider}',
   'No key is stored. Create one in the OpenAI dashboard.': 'Nie zapisano klucza. Utwórz go w panelu OpenAI.',
+  'No key is stored. Create one in the OpenRouter settings.': 'Nie zapisano klucza. Utwórz go w ustawieniach OpenRouter.',
+  'Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; type to find one by name or id. Prices are per million tokens, input / output, then how many tokens the model reads at once.':
+    'Każde zlecenie może wybrać inny. Lista pochodzi z OpenRouter i obejmuje jego modele, które potrafią wywoływać narzędzia; wpisz nazwę albo identyfikator, by znaleźć model. Ceny są za milion tokenów, wejście / wyjście, a dalej liczba tokenów, które model czyta naraz.',
   'A key ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest zaszyfrowany klucz kończący się na {hint}. Zostaw puste, żeby go zachować.',
   'No key is stored. Create one in the Claude Console.': 'Nie zapisano klucza. Utwórz go w Claude Console.',
   'Default model': 'Model domyślny',

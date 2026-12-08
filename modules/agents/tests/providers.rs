@@ -1,15 +1,16 @@
-//! The model providers the server's own runs can use (TEAM-9). Anthropic stays the default and
-//! its requests stay exactly what they were: the golden files under `tests/golden/` were written
-//! by the code from before the provider layer existed.
+//! The model providers the server's own runs can use (TEAM-9, OpenRouter TEAM-8). Anthropic stays
+//! the default and its requests stay exactly what they were: the golden files under
+//! `tests/golden/` were written by the code from before the provider layer existed.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use hub_app::services::issues::create_issue;
@@ -19,6 +20,7 @@ use hub_app::services::users::{create_token, create_user, NewUser};
 use hub_app::{Actor, App, AuthUser, Config, Module};
 use hub_core::{Id, IssuePatch, NewIssue, Role};
 use hub_mod_agents::model::RETRY_BASE_MS;
+use hub_mod_agents::providers::openrouter;
 use hub_mod_agents::{runs, worker, AgentsModule};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -134,6 +136,19 @@ struct Fake {
     requests: Mutex<Vec<Value>>,
     /// The status (and error body) the next answers have, while any are left.
     failures: Mutex<Vec<(u16, Value)>>,
+    /// Every request for OpenRouter's catalog: its query and whether it carried a key.
+    catalog_requests: Mutex<Vec<Value>>,
+    /// While set, the catalog answers 503.
+    catalog_down: AtomicBool,
+    /// While set, the catalog answers with an empty list.
+    catalog_empty: AtomicBool,
+    /// How long the catalog takes to answer, in milliseconds.
+    catalog_delay_ms: AtomicU64,
+    /// While set, OpenRouter's answers say nothing of what they cost.
+    no_cost: AtomicBool,
+    /// While set, OpenRouter's answers are for a request made with the organization's own key at
+    /// the provider (BYOK), and lack that provider's charge.
+    byok: AtomicBool,
 }
 
 impl Fake {
@@ -162,6 +177,10 @@ impl Fake {
 
     fn requests(&self) -> Vec<Value> {
         self.requests.lock().unwrap().clone()
+    }
+
+    fn catalog_requests(&self) -> Vec<Value> {
+        self.catalog_requests.lock().unwrap().clone()
     }
 }
 
@@ -251,13 +270,79 @@ fn as_anthropic(body: &Value) -> Vec<Value> {
 async fn completions(State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     fake.record("/v1/chat/completions", &headers, &body);
 
+    chat_answer(&fake, &body).await
+}
+
+/// What the cost of one OpenRouter answer is said to be: far from what the catalog's prices make
+/// of its tokens, so that a test sees which of the two the run was charged.
+const OPENROUTER_COST: f64 = 0.0125;
+
+/// OpenRouter's Chat Completions: OpenAI's answer, with what it cost (and, without a BYOK key,
+/// the upstream cost repeating it, which is not to be added).
+async fn openrouter_completions(State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    fake.record("/api/v1/chat/completions", &headers, &body);
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(String::from);
+
+    if let Some(last) = fake.requests.lock().unwrap().last_mut() {
+        last["referer"] = json!(header("http-referer"));
+        last["title"] = json!(header("x-title"));
+    }
+
+    let answer = chat_answer(&fake, &body).await;
+
+    if answer.status() != StatusCode::OK || fake.no_cost.load(Ordering::SeqCst) {
+        return answer;
+    }
+
+    let bytes = answer.into_body().collect().await.expect("the answer").to_bytes();
+    let mut value: Value = serde_json::from_slice(&bytes).expect("JSON");
+    let byok = fake.byok.load(Ordering::SeqCst);
+    value["usage"]["cost"] = json!(OPENROUTER_COST);
+    value["usage"]["is_byok"] = json!(byok);
+    value["usage"]["cost_details"] = json!({ "upstream_inference_cost": if byok { Value::Null } else { json!(OPENROUTER_COST) } });
+
+    Json(value).into_response()
+}
+
+/// OpenRouter's catalog, whatever was asked: a model without tools and a router priced `-1` come
+/// back too, and are for the server to leave out.
+async fn catalog(State(fake): State<Arc<Fake>>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
+    fake.catalog_requests.lock().unwrap().push(json!({ "query": query, "authorization": headers.get("authorization").and_then(|value| value.to_str().ok()) }));
+    tokio::time::sleep(Duration::from_millis(fake.catalog_delay_ms.load(Ordering::SeqCst))).await;
+
+    if fake.catalog_down.load(Ordering::SeqCst) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": { "code": 503, "message": "down" } }))).into_response();
+    }
+
+    if fake.catalog_empty.load(Ordering::SeqCst) {
+        return Json(json!({ "data": [] })).into_response();
+    }
+
+    Json(json!({ "data": [
+        {
+            "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "context_length": 1_000_000,
+            "pricing": { "prompt": "0.000002", "completion": "0.00001", "input_cache_read": "0.0000001", "input_cache_write": "0.0000025" },
+            "supported_parameters": ["max_tokens", "tool_choice", "tools"],
+        },
+        {
+            "id": "openai/gpt-6-luna", "name": "OpenAI: GPT-6 Luna", "context_length": 1_050_000,
+            "pricing": { "prompt": "0.00000005", "completion": "0.00000025" },
+            "supported_parameters": ["max_tokens", "tools"],
+        },
+        { "id": "meta/talker", "name": "Talker", "context_length": 8192, "pricing": { "prompt": "0.000001", "completion": "0.000001" }, "supported_parameters": ["max_tokens"] },
+        { "id": "openrouter/auto", "name": "Auto Router", "context_length": 2_000_000, "pricing": { "prompt": "-1", "completion": "-1" }, "supported_parameters": ["tools"] },
+    ] }))
+    .into_response()
+}
+
+async fn chat_answer(fake: &Fake, body: &Value) -> Response {
     if let Some(failure) = fake.failure() {
         return failure;
     }
 
     let offered: Vec<String> =
         body["tools"].as_array().map(|tools| tools.iter().filter_map(|tool| tool["function"]["name"].as_str().map(String::from)).collect()).unwrap_or_default();
-    let (blocks, stop_reason) = script(&as_anthropic(&body), &offered);
+    let (blocks, stop_reason) = script(&as_anthropic(body), &offered);
     let words: Vec<&str> = blocks.iter().filter_map(|block| block["text"].as_str()).collect();
     let calls: Vec<Value> = blocks
         .iter()
@@ -312,12 +397,17 @@ async fn completions(State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(bod
 }
 
 /// The fake and its address. Anthropic's base address is the address itself, OpenAI's is
-/// `{address}/v1`, as with the real ones.
+/// `{address}/v1`, OpenRouter's `{address}/api/v1`, as with the real ones.
 async fn fake_model() -> (Arc<Fake>, String) {
     let fake = Arc::new(Fake::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let address = format!("http://{}", listener.local_addr().expect("an address"));
-    let router = Router::new().route("/v1/messages", post(messages)).route("/v1/chat/completions", post(completions)).with_state(fake.clone());
+    let router = Router::new()
+        .route("/v1/messages", post(messages))
+        .route("/v1/chat/completions", post(completions))
+        .route("/api/v1/chat/completions", post(openrouter_completions))
+        .route("/api/v1/models", get(catalog))
+        .with_state(fake.clone());
 
     tokio::spawn(async move { axum::serve(listener, router).await.expect("the fake model serves") });
 
@@ -362,9 +452,15 @@ fn project(app: &App, owner: &AuthUser, key: &str, issues: &[(&str, &str)]) {
 
 /// An instance with an owner and a project WEB holding WEB-1 and WEB-2.
 fn world() -> World {
+    world_at("http://localhost")
+}
+
+/// The same, reached by people at `base_url`.
+fn world_at(base_url: &str) -> World {
     let directory = std::env::temp_dir().join(format!("team-hub-providers-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
-    let app = App::new(Config::for_tests(directory), vec![Arc::new(AgentsModule) as Arc<dyn Module>]).expect("the test application starts");
+    let config = Config { base_url: base_url.to_string(), ..Config::for_tests(directory) };
+    let app = App::new(config, vec![Arc::new(AgentsModule) as Arc<dyn Module>]).expect("the test application starts");
     let token = user(&app, FIRST_ORG, "Bartek Admin", "admin@example.com", OrgRole::Owner);
     let router = Router::new().nest("/api/m/agents", AgentsModule.routes().unwrap()).with_state(app.clone());
     let admin = owner_of(&app, FIRST_ORG, "admin@example.com");
@@ -639,7 +735,7 @@ async fn anthropic_stays_the_default_and_an_openai_key_alone_does_not_make_the_s
     let fresh = world.ok(Method::GET, "/settings", None).await;
 
     assert_eq!((&fresh["provider"], &fresh["serverStatus"], &fresh["defaultModel"]), (&json!("anthropic"), &json!("no_key"), &json!("claude-sonnet-5-5")));
-    assert_eq!(fresh["providers"].as_array().unwrap().iter().map(|provider| provider["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic", "openai"]);
+    assert_eq!(fresh["providers"].as_array().unwrap().iter().map(|provider| provider["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic", "openai", "openrouter"]);
     assert_eq!(fresh["providers"][1]["apiUrl"], "https://api.openai.com/v1");
     assert_eq!(fresh["providers"][1]["models"].as_array().unwrap().len(), 3);
 
@@ -756,7 +852,8 @@ async fn keys_are_never_given_back_and_only_owners_see_their_hints_or_change_the
 
     assert_eq!((&as_owner["keyHint"], &as_owner["providers"][0]["keyHint"], &as_owner["providers"][1]["keyHint"]), (&json!("…5678"), &json!("…1234"), &json!("…5678")));
     assert_eq!((&as_member["keyConfigured"], &as_member["keyHint"]), (&json!(true), &Value::Null));
-    assert!(as_member["providers"].as_array().unwrap().iter().all(|provider| provider["keyConfigured"] == true && provider["keyHint"].is_null()), "{as_member}");
+    assert!(as_member["providers"].as_array().unwrap()[..2].iter().all(|provider| provider["keyConfigured"] == true && provider["keyHint"].is_null()), "{as_member}");
+    assert_eq!((&as_member["providers"][2]["keyConfigured"], &as_member["providers"][2]["keyHint"]), (&json!(false), &Value::Null));
 
     for answer in [&as_owner, &as_member, &run] {
         let text = answer.to_string();
@@ -902,4 +999,375 @@ async fn openais_refusals_cut_offs_bad_arguments_and_errors_are_told_plainly() {
     let id = world.start(&world.token, "WEB-2", "summarize", "").await;
     assert!(world.work().await);
     assert_eq!((world.run(&world.token, id).await["run"]["state"].clone(), fake.requests().len()), (json!("succeeded"), 3));
+}
+
+// ---------- OpenRouter (TEAM-8) ----------
+
+const OPENROUTER_KEY: &str = "sk-or-test-key-4321";
+
+impl World {
+    /// OpenRouter's key stored, its address the fake's, and OpenRouter chosen.
+    async fn on_openrouter(&self, token: &str, address: &str, key: &str) {
+        let (status, settings) = self
+            .send(
+                token,
+                Method::PUT,
+                "/settings",
+                Some(json!({ "provider": "openrouter", "providers": [{ "id": "openrouter", "apiKey": key, "apiUrl": format!("{address}/api/v1") }] })),
+            )
+            .await;
+        assert_eq!((status, &settings["serverStatus"]), (StatusCode::OK, &json!("ready")), "{settings}");
+    }
+}
+
+fn close_to(actual: &Value, expected: f64) -> bool {
+    actual.as_f64().is_some_and(|actual| (actual - expected).abs() < 1e-12)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_on_openrouter_calls_its_tools_and_is_charged_what_openrouter_reports() {
+    let world = world_at("https://hub.example.com/");
+    let (fake, address) = fake_model().await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": ANTHROPIC_KEY, "apiUrl": address, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "apiUrl": format!("{address}/v1") }] }))).await;
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+
+    let refine = world.start(&world.token, "WEB-1", "refine", "Keep it short").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, refine).await;
+    let requests = fake.requests();
+
+    assert_eq!(
+        (&detail["run"]["state"], &detail["run"]["model"], &detail["run"]["provider"]),
+        (&json!("waiting"), &json!("anthropic/claude-sonnet-5.5"), &json!("openrouter")),
+        "{:?}",
+        texts(&detail)
+    );
+    assert!(close_to(&detail["run"]["costUsd"], 2.0 * OPENROUTER_COST), "two answers at what OpenRouter says each cost, not the catalog's prices: {}", detail["run"]["costUsd"]);
+    assert_eq!((&detail["run"]["inputTokens"], &detail["run"]["outputTokens"]), (&json!(2000), &json!(400)));
+    assert_eq!(texts(&detail)[..3], ["Taken by Server", "Reading the issue", "Asking Anthropic: Claude Sonnet 5.5"]);
+    assert_eq!((&detail["proposals"][0]["kind"], &detail["proposals"][0]["payload"]), (&json!("update_fields"), &json!({ "description": NEW_DESCRIPTION })));
+    assert_eq!(requests.len(), 2);
+
+    for request in &requests {
+        assert_eq!((&request["path"], &request["authorization"]), (&json!("/api/v1/chat/completions"), &json!(format!("Bearer {OPENROUTER_KEY}"))), "OpenRouter's key alone");
+        assert_eq!((&request["key"], &request["version"], &request["beta"]), (&Value::Null, &Value::Null, &Value::Null));
+        assert_eq!((&request["referer"], &request["title"]), (&json!("https://hub.example.com"), &json!("TeamHub")));
+    }
+
+    let first = &requests[0]["body"];
+    assert_eq!((&first["model"], &first["max_tokens"], &first["messages"][0]["role"]), (&json!("anthropic/claude-sonnet-5.5"), &json!(8000), &json!("system")));
+    assert!(first.get("reasoning_effort").is_none() && first.get("max_completion_tokens").is_none());
+    assert_eq!(first["tools"][0]["function"]["name"], "propose_update_fields");
+    let second = requests[1]["body"]["messages"].as_array().unwrap();
+    assert_eq!((&second[3]["role"], &second[3]["tool_call_id"]), (&json!("tool"), &json!("toolu_1")), "the tool call and its result went back");
+
+    // The catalog was asked for models that call tools, without any key.
+    let asked = fake.catalog_requests();
+    assert_eq!((&asked[0]["query"], &asked[0]["authorization"]), (&json!("supported_parameters=tools"), &Value::Null));
+
+    // With OpenRouter chosen, the settings' own list is the catalog kept, for the pickers to fall
+    // back on.
+    let settings = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!(settings["models"].as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"]);
+
+    // An answer that says nothing of its cost is charged at the catalog's prices: 400 prompt
+    // tokens at $0.05, 600 written to the cache at $0.05 (no price of its own), 200 out at $0.25.
+    fake.no_cost.store(true, Ordering::SeqCst);
+    let (_, luna) = world.send(&world.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "openai/gpt-6-luna" }))).await;
+    assert!(world.work().await);
+    let luna = world.run(&world.token, luna["id"].as_i64().unwrap()).await;
+    assert_eq!(luna["run"]["model"], "openai/gpt-6-luna");
+    assert!(close_to(&luna["run"]["costUsd"], 0.0001), "{}", luna["run"]["costUsd"]);
+    assert_eq!(fake.catalog_requests().len(), 1, "two runs, one fetch: the catalog was kept");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openrouters_catalog_leaves_out_models_without_tools_or_a_price_and_settings_never_wait_for_it() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let member = user(&world.app, FIRST_ORG, "Maria Member", "maria@example.com", OrgRole::Member);
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] }))).await;
+
+    // Before anything has fetched it, the settings list OpenRouter's default alone, by its id.
+    let before = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!(before["providers"][2]["defaultModel"], "anthropic/claude-sonnet-5.5");
+    assert_eq!(
+        before["providers"][2]["models"],
+        json!([{ "id": "anthropic/claude-sonnet-5.5", "name": "anthropic/claude-sonnet-5.5", "inputPrice": null, "outputPrice": null, "contextLength": null, "supportsTools": true }])
+    );
+    assert!(fake.catalog_requests().is_empty(), "reading the settings never asks OpenRouter");
+
+    // Anyone in the organization reads the models, as the settings.
+    let (status, models) = world.send(&member, Method::GET, "/providers/openrouter/models", None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"]);
+    assert_eq!(
+        models[0],
+        json!({ "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "inputPrice": 2.0, "outputPrice": 10.0, "contextLength": 1_000_000, "supportsTools": true })
+    );
+    assert_eq!((&models[1]["inputPrice"], &models[1]["outputPrice"]), (&json!(0.05), &json!(0.25)));
+
+    // The settings now list the catalog kept, still without asking again.
+    let after = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!(after["providers"][2]["models"], models);
+    assert_eq!(after["models"].as_array().unwrap().len(), 4, "the provider the server asks is still Anthropic");
+    assert_eq!(fake.catalog_requests().len(), 1);
+
+    let openai = world.ok(Method::GET, "/providers/openai/models", None).await;
+    assert_eq!(openai.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]);
+    assert_eq!(world.send(&world.token, Method::GET, "/providers/zai/models", None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_catalog_is_served_while_openrouter_is_down_and_two_instances_do_not_share_one() {
+    let first = world();
+    let second = world();
+    let (fake, address) = fake_model().await;
+    let at_fake = json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] });
+    first.ok(Method::PUT, "/settings", Some(at_fake.clone())).await;
+    second.ok(Method::PUT, "/settings", Some(at_fake)).await;
+
+    let fetched = first.ok(Method::GET, "/providers/openrouter/models", None).await;
+    first.ok(Method::GET, "/providers/openrouter/models", None).await;
+    assert_eq!(fake.catalog_requests().len(), 1, "kept for six hours");
+
+    // Six hours later OpenRouter is down: the catalog kept is served, however old.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    openrouter::expire(&first.app);
+    assert_eq!(first.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
+    assert_eq!(fake.catalog_requests().len(), 2, "it was asked again");
+    // Once that failed, the old one is served for a while without asking OpenRouter again.
+    assert_eq!(first.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
+    assert_eq!(fake.catalog_requests().len(), 2, "not asked again right away");
+
+    // The other instance, at the same address, has none of its own to fall back on.
+    let (status, error) = second.send(&second.token, Method::GET, "/providers/openrouter/models", None).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(openrouter::UNREACHABLE)), "{error}");
+
+    // Five minutes later OpenRouter is asked again.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    openrouter::expire(&second.app);
+    assert_eq!(second.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
+    assert_eq!(fake.catalog_requests().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_without_a_model_a_run_can_use_never_replaces_the_catalog_kept() {
+    let first = world();
+    let second = world();
+    let (fake, address) = fake_model().await;
+    let at_fake = json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] });
+    first.ok(Method::PUT, "/settings", Some(at_fake.clone())).await;
+    second.ok(Method::PUT, "/settings", Some(at_fake)).await;
+    let fetched = first.ok(Method::GET, "/providers/openrouter/models", None).await;
+
+    // Six hours later OpenRouter answers with an empty list: the catalog kept is served still.
+    fake.catalog_empty.store(true, Ordering::SeqCst);
+    openrouter::expire(&first.app);
+    assert_eq!(first.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
+    assert_eq!(fake.catalog_requests().len(), 2, "it was asked again");
+
+    // An instance with none kept is told OpenRouter cannot be reached, not shown an empty list.
+    let (status, error) = second.send(&second.token, Method::GET, "/providers/openrouter/models", None).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(openrouter::UNREACHABLE)), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_catalog_kept_openrouter_is_asked_once_every_five_minutes_by_one_caller_at_a_time() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let models = "/providers/openrouter/models";
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] }))).await;
+
+    // Down, with nothing kept: the failure is kept, so callers are told at once.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+
+    for _ in 0..3 {
+        let (status, error) = world.send(&world.token, Method::GET, models, None).await;
+        assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(openrouter::UNREACHABLE)), "{error}");
+    }
+
+    assert_eq!(fake.catalog_requests().len(), 1, "asked once, not by every caller");
+
+    // Five minutes later it is up but slow: of four callers at once, one fetches it, and the
+    // others do not send the same request.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    fake.catalog_delay_ms.store(300, Ordering::SeqCst);
+    openrouter::expire(&world.app);
+    let token = world.token.as_str();
+    let (a, b, c, d) = tokio::join!(
+        world.send(token, Method::GET, models, None),
+        world.send(token, Method::GET, models, None),
+        world.send(token, Method::GET, models, None),
+        world.send(token, Method::GET, models, None),
+    );
+    let statuses = [a.0, b.0, c.0, d.0];
+
+    assert_eq!(fake.catalog_requests().len(), 2, "one fetch for four callers: {statuses:?}");
+    assert!(statuses.contains(&StatusCode::OK) && statuses.iter().all(|status| [StatusCode::OK, StatusCode::BAD_GATEWAY].contains(status)), "{statuses:?}");
+    assert_eq!(world.ok(Method::GET, models, None).await.as_array().unwrap().len(), 2, "and then everyone has it");
+    assert_eq!(fake.catalog_requests().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_neither_openrouter_nor_a_catalog_prices_stops_the_run_rather_than_cost_nothing() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+
+    // No catalog to be had, and the answer of a BYOK request without the provider's charge.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    fake.byok.store(true, Ordering::SeqCst);
+    let refine = world.start(&world.token, "WEB-1", "refine", "Keep it short").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, refine).await;
+
+    assert_eq!(
+        (&detail["run"]["state"], texts(&detail).last().unwrap().as_str()),
+        (&json!("failed"), "OpenRouter did not say what the model's answer cost and its prices could not be had, so the run stopped"),
+        "{:?}",
+        texts(&detail)
+    );
+    assert_eq!(fake.requests().len(), 1, "no step after the one it could not count");
+    assert!(detail["run"]["inputTokens"].as_i64().unwrap() > 0, "its tokens are counted");
+
+    // With the catalog, the same answer is charged at its prices, as in the first OpenRouter test.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    openrouter::expire(&world.app);
+    let (_, luna) = world.send(&world.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "openai/gpt-6-luna" }))).await;
+    assert!(world.work().await);
+    let luna = world.run(&world.token, luna["id"].as_i64().unwrap()).await;
+    assert_eq!(luna["run"]["state"], "succeeded", "{:?}", texts(&luna));
+    assert!(close_to(&luna["run"]["costUsd"], 0.0001), "{}", luna["run"]["costUsd"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_an_openrouter_model_checks_it_against_the_catalog_and_refuses_while_it_cannot_be_had() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let url = format!("{address}/api/v1");
+
+    // OpenRouter down and nothing kept: the model cannot be checked, so nothing is saved.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    let (status, error) = world.send(&world.token, Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": url, "defaultModel": "openai/gpt-6-luna" }] }))).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!("OpenRouter could not be reached, so the model cannot be checked; try again later")), "{error}");
+    let unchanged = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!((&unchanged["providers"][2]["apiUrl"], &unchanged["providers"][2]["defaultModel"]), (&json!("https://openrouter.ai/api/v1"), &json!("anthropic/claude-sonnet-5.5")));
+
+    // The address set in the same save is the one asked, five minutes later.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    openrouter::expire(&world.app);
+    let saved = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": url, "defaultModel": "openai/gpt-6-luna" }] }))).await;
+    assert_eq!((&saved["providers"][2]["apiUrl"], &saved["providers"][2]["defaultModel"]), (&json!(url), &json!("openai/gpt-6-luna")));
+    assert_eq!(saved["providers"][2]["models"].as_array().unwrap().len(), 2, "the catalog the save fetched");
+
+    for wrong in ["openrouter/auto", "meta/talker", "vendor/missing", "claude-sonnet-5-5", "gpt-6.2-sol"] {
+        let (status, error) = world.send(&world.token, Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "defaultModel": wrong }] }))).await;
+        assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_REQUEST, &json!("That is not one of the models the server can use")), "{wrong}");
+    }
+
+    let kept = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!(kept["providers"][2]["defaultModel"], "openai/gpt-6-luna");
+    // A model of the catalog is no model of OpenAI's.
+    assert_eq!(world.send(&world.token, Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "defaultModel": "openai/gpt-6-luna" }] }))).await.0, StatusCode::BAD_REQUEST);
+
+    // A run that names no model is carried out with the default saved, not OpenRouter's own.
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+    assert_eq!((&detail["run"]["state"], &detail["run"]["model"]), (&json!("succeeded"), &json!("openai/gpt-6-luna")), "{:?}", texts(&detail));
+    assert_eq!(fake.requests().last().unwrap()["body"]["model"], "openai/gpt-6-luna");
+
+    // So it is at an address with no catalog kept, while OpenRouter's list is down.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": url.replace("127.0.0.1", "localhost") }] }))).await;
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+    assert_eq!((&detail["run"]["state"], &detail["run"]["model"]), (&json!("succeeded"), &json!("openai/gpt-6-luna")), "{:?}", texts(&detail));
+    assert_eq!(fake.requests().last().unwrap()["body"]["model"], "openai/gpt-6-luna");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_naming_a_model_openrouter_lacks_fails_one_of_another_provider_gets_the_default_and_no_catalog_stops_nothing() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+
+    let (_, missing) = world.send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "summarize", "model": "vendor/missing" }))).await;
+    assert!(world.work().await);
+    let missing = world.run(&world.token, missing["id"].as_i64().unwrap()).await;
+    assert_eq!((&missing["run"]["state"], texts(&missing).last().unwrap().as_str()), (&json!("failed"), "The model vendor/missing is not available on OpenRouter"));
+    assert_eq!((&missing["run"]["model"], &missing["run"]["provider"]), (&json!("vendor/missing"), &Value::Null), "not swapped for another");
+    assert!(fake.requests().is_empty(), "nothing was asked of a model");
+
+    let (_, claude) = world.send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "summarize", "model": "claude-opus-5-5" }))).await;
+    assert!(world.work().await);
+    let claude = world.run(&world.token, claude["id"].as_i64().unwrap()).await;
+    assert_eq!((&claude["run"]["state"], &claude["run"]["model"]), (&json!("succeeded"), &json!("anthropic/claude-sonnet-5.5")), "a Claude model is Anthropic's to run: OpenRouter's default is");
+    assert_eq!(fake.requests()[0]["body"]["model"], "anthropic/claude-sonnet-5.5");
+
+    // Another instance that has never had the catalog, while OpenRouter's list is down: the run
+    // goes ahead with the default, and is charged what OpenRouter reports.
+    let other = world_at("http://localhost");
+    other.on_openrouter(&other.token, &address, OPENROUTER_KEY).await;
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    let id = other.start(&other.token, "WEB-2", "summarize", "").await;
+    assert!(other.work().await);
+    let detail = other.run(&other.token, id).await;
+    assert_eq!((&detail["run"]["state"], &detail["run"]["model"]), (&json!("succeeded"), &json!("anthropic/claude-sonnet-5.5")), "{:?}", texts(&detail));
+    assert!(close_to(&detail["run"]["costUsd"], OPENROUTER_COST), "{}", detail["run"]["costUsd"]);
+
+    // A model the person named goes ahead too, by its id, and is not swapped for the default.
+    let (_, named) = other.send(&other.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "openai/gpt-6-luna" }))).await;
+    assert!(other.work().await);
+    let named = other.run(&other.token, named["id"].as_i64().unwrap()).await;
+    assert_eq!((&named["run"]["state"], &named["run"]["model"]), (&json!("succeeded"), &json!("openai/gpt-6-luna")), "{:?}", texts(&named));
+    assert_eq!(fake.requests().last().unwrap()["body"]["model"], "openai/gpt-6-luna");
+    assert!(close_to(&named["run"]["costUsd"], OPENROUTER_COST), "{}", named["run"]["costUsd"]);
+}
+
+/// A runner's engine is Claude's: an OpenRouter model, whose id always has a slash, is not one it
+/// can use, while a Claude model the person named stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_takes_an_openrouter_model_as_foreign_and_keeps_a_claude_model() {
+    let world = world();
+    world.ok(Method::POST, "/runners/heartbeat", Some(json!({ "runnerId": "desk-1", "name": "Desktop", "kinds": ["custom"], "version": "1" }))).await;
+
+    for (key, named, kept) in [("WEB-1", "anthropic/claude-sonnet-5.5", Value::Null), ("WEB-2", "claude-haiku-5-5", json!("claude-haiku-5-5"))] {
+        let (_, run) = world.send(&world.token, Method::POST, &format!("/issues/{key}/runs"), Some(json!({ "kind": "custom", "model": named }))).await;
+        let claimed = world.ok(Method::POST, "/runs/claim", Some(json!({ "runnerId": "desk-1", "kinds": ["custom"] }))).await;
+
+        assert_eq!(claimed["run"]["id"], run["id"]);
+        assert_eq!(claimed["run"]["model"], kept, "{named}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_organizations_openrouter_key_goes_only_with_its_own_runs_and_only_https_addresses_are_named() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.app.db.write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?)).unwrap();
+    let olga = user(&world.app, 2, "Olga Other", "olga@example.com", OrgRole::Owner);
+    let olga_user = owner_of(&world.app, 2, "olga@example.com");
+    project(&world.app, &olga_user, "OPS", &[("Rotate the keys", "")]);
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+
+    let (their_fake, their_address) = fake_model().await;
+    let (_, theirs) = world.send(&olga, Method::PUT, "/settings", Some(json!({ "provider": "openrouter", "providers": [{ "id": "openrouter", "apiUrl": format!("{their_address}/api/v1") }] }))).await;
+    assert_eq!((&theirs["serverStatus"], &theirs["providers"][2]["keyConfigured"]), (&json!("no_key"), &json!(false)), "{theirs}");
+    let waiting = world.start(&olga, "OPS-1", "summarize", "").await;
+    assert!(!world.work().await, "the other organization has no OpenRouter key of its own");
+    assert_eq!(world.run(&olga, waiting).await["run"]["state"], "queued");
+
+    world.on_openrouter(&olga, &their_address, "sk-or-olga-own-9999").await;
+    world.start(&world.token, "WEB-1", "summarize", "").await;
+    assert!(world.work().await);
+    assert!(world.work().await);
+    let sent = |fake: &Fake| fake.requests().iter().map(|request| (request["authorization"].clone(), request["referer"].clone(), request["title"].clone())).collect::<Vec<_>>();
+
+    // The instance is reached at http://localhost here, which is nobody's public address.
+    assert_eq!(sent(&fake), [(json!(format!("Bearer {OPENROUTER_KEY}")), Value::Null, json!("TeamHub"))]);
+    assert_eq!(sent(&their_fake), [(json!("Bearer sk-or-olga-own-9999"), Value::Null, json!("TeamHub"))]);
 }

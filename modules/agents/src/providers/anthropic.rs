@@ -4,7 +4,7 @@
 
 use serde_json::{json, Value};
 
-use super::{Message, ModelInfo, Reply, ReplyPart, Stop, UserPart};
+use super::{Message, Model, Reply, ReplyPart, Stop, UserPart};
 
 pub const API_VERSION: &str = "2026-10-21";
 pub const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -33,7 +33,7 @@ fn message(message: &Message) -> Value {
 
 /// The request for one step of a run. `tools` are `{ name, description, input_schema }`, as
 /// this API takes them.
-pub fn body(model: &ModelInfo, system: &str, tools: &[Value], messages: &[Message], max_tokens: i64) -> Value {
+pub fn body(model: &Model, system: &str, tools: &[Value], messages: &[Message], max_tokens: i64) -> Value {
     let messages: Vec<Value> = messages.iter().map(message).collect();
     let mut body = json!({
         "model": model.id,
@@ -88,6 +88,7 @@ pub fn reply(value: &Value) -> Reply {
         cached_tokens: 0,
         cache_write_tokens: 0,
         output_tokens: value["usage"]["output_tokens"].as_i64().unwrap_or(0),
+        reported_cost: None,
         echo: json!({ "role": "assistant", "content": content }),
     }
 }
@@ -102,8 +103,8 @@ mod tests {
     #[test]
     fn a_request_names_no_sampling_parameters_and_asks_for_fallbacks_only_where_the_model_has_them() {
         let anthropic = provider(AgentProvider::Anthropic);
-        let sonnet = anthropic.model("claude-sonnet-5-5").expect("a model");
-        let haiku = anthropic.model("claude-haiku-5-5").expect("a model");
+        let sonnet = &Model::from(anthropic.model("claude-sonnet-5-5").expect("a model"));
+        let haiku = &Model::from(anthropic.model("claude-haiku-5-5").expect("a model"));
         let body = body(sonnet, "system", &tools(AgentRunKind::Refine), &[], max_output_tokens(AgentRunKind::Refine));
 
         assert_eq!((&body["fallbacks"], &body["max_tokens"]), (&json!("default"), &json!(8000)));

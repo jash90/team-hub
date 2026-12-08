@@ -9,7 +9,8 @@ use hub_core::{double_option, Id};
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use crate::providers::{provider, ModelInfo, ProviderInfo, PROVIDERS};
+use crate::providers::openrouter::{self, Catalog};
+use crate::providers::{provider, Model, ProviderInfo, PROVIDERS};
 use crate::runs::SERVER_RUNNER;
 use crate::types::{AgentModel, AgentProvider, AgentProviderSettings, AgentRunKind, AgentSettings};
 
@@ -55,25 +56,75 @@ fn chosen_provider(connection: &Connection, org_id: Id) -> ApiResult<AgentProvid
     Ok(get_org_setting::<String>(connection, org_id, PROVIDER_SETTING)?.as_deref().and_then(AgentProvider::parse).unwrap_or(AgentProvider::Anthropic))
 }
 
-/// One provider as the organization has set it up.
+fn agent_model(model: &Model) -> AgentModel {
+    AgentModel {
+        id: model.id.clone(),
+        name: model.name.clone(),
+        input_price: model.prices.map(|prices| prices.input),
+        output_price: model.prices.map(|prices| prices.output),
+        context_length: model.context_length,
+        supports_tools: model.tools,
+    }
+}
+
+fn api_url(connection: &Connection, org_id: Id, provider: &ProviderInfo) -> ApiResult<String> {
+    Ok(get_org_setting(connection, org_id, provider.url_setting)?.unwrap_or_else(|| provider.default_api_url.to_string()))
+}
+
+/// One provider as the organization has set it up. A provider with a catalog (OpenRouter) lists
+/// only its default here, by its id: the catalog is not fetched while the database is open, and
+/// [`with_cached_catalogs`] puts in the one kept.
 fn provider_settings(connection: &Connection, org_id: Id, provider: &ProviderInfo, owner: bool) -> ApiResult<AgentProviderSettings> {
     let key_hint = org_secret_hint(connection, org_id, provider.key_secret)?;
+    // A catalog's model was checked against it when it was saved.
+    let default_model = get_org_setting::<String>(connection, org_id, provider.model_setting)?
+        .filter(|id| provider.catalog || provider.model(id).is_some())
+        .unwrap_or_else(|| provider.default_model.to_string());
+    let models = if provider.catalog {
+        vec![AgentModel { id: default_model.clone(), name: default_model.clone(), input_price: None, output_price: None, context_length: None, supports_tools: true }]
+    } else {
+        provider.models.iter().map(|info| agent_model(&Model::from(info))).collect()
+    };
 
     Ok(AgentProviderSettings {
         id: provider.id,
         name: provider.name.to_string(),
         key_configured: key_hint.is_some(),
         key_hint: key_hint.filter(|_| owner),
-        api_url: get_org_setting(connection, org_id, provider.url_setting)?.unwrap_or_else(|| provider.default_api_url.to_string()),
-        default_model: get_org_setting::<String>(connection, org_id, provider.model_setting)?
-            .filter(|id| provider.model(id).is_some())
-            .unwrap_or_else(|| provider.default_model.to_string()),
-        models: provider
-            .models
-            .iter()
-            .map(|model| AgentModel { id: model.id.to_string(), name: model.name.to_string(), input_price: model.prices.input, output_price: model.prices.output })
-            .collect(),
+        api_url: api_url(connection, org_id, provider)?,
+        default_model,
+        models,
     })
+}
+
+/// The settings with the catalog kept for each provider that has one, in place of its default
+/// alone; nothing is fetched. Called once the database is closed again.
+pub fn with_cached_catalogs(app: &App, mut settings: AgentSettings) -> AgentSettings {
+    for entry in settings.providers.iter_mut().filter(|entry| provider(entry.id).catalog) {
+        if let Some(catalog) = openrouter::cached(app, &entry.api_url) {
+            entry.models = catalog.iter().map(agent_model).collect();
+
+            if entry.id == settings.provider {
+                settings.models = entry.models.clone();
+            }
+        }
+    }
+
+    settings
+}
+
+/// The models of one provider for the pickers: its own list, or its catalog, fetched if the one
+/// kept is old (OpenRouter's needs no key). Fails only when the catalog cannot be had at all.
+pub fn models(app: &App, org_id: Id, id: AgentProvider) -> ApiResult<Vec<AgentModel>> {
+    let provider = provider(id);
+
+    if !provider.catalog {
+        return Ok(provider.models.iter().map(|info| agent_model(&Model::from(info))).collect());
+    }
+
+    let url = app.read(|connection| api_url(connection, org_id, provider))?;
+
+    Ok(openrouter::catalog(app, &url)?.iter().map(agent_model).collect())
 }
 
 /// The settings of one organization: every organization brings its own keys and pays for its own
@@ -139,7 +190,22 @@ pub struct SettingsInput {
     pub monthly_cap_usd: Option<Option<f64>>,
 }
 
-fn save_provider(app: &App, connection: &Connection, org_id: Id, provider: &ProviderInfo, input: &ProviderInput) -> ApiResult<()> {
+/// The catalog a save checks a model against: fetched before the save's transaction, from the
+/// address the same save sets, if it sets one. None when the save chooses no such model, or when
+/// the catalog cannot be had, which the save then refuses.
+pub fn catalog_for_save(app: &App, org_id: Id, input: &SettingsInput) -> ApiResult<Option<Catalog>> {
+    let Some(change) = input.providers.iter().find(|change| provider(change.id).catalog && change.default_model.is_some()) else { return Ok(None) };
+    let provider = provider(change.id);
+    let url = match change.api_url.as_deref().map(str::trim) {
+        Some("") => provider.default_api_url.to_string(),
+        Some(url) => clean_api_url(url)?,
+        None => app.read(|connection| api_url(connection, org_id, provider))?,
+    };
+
+    Ok(openrouter::catalog(app, &url).ok())
+}
+
+fn save_provider(app: &App, connection: &Connection, org_id: Id, provider: &ProviderInfo, input: &ProviderInput, catalog: Option<&Catalog>) -> ApiResult<()> {
     if input.clear_api_key {
         clear_org_secret(connection, org_id, provider.key_secret)?;
     }
@@ -153,15 +219,23 @@ fn save_provider(app: &App, connection: &Connection, org_id: Id, provider: &Prov
         set_org_setting(connection, org_id, provider.url_setting, &url)?;
     }
 
-    if let Some(id) = &input.default_model {
-        let known = provider.model(id.trim()).ok_or_else(|| ApiError::bad_request("That is not one of the models the server can use"))?;
-        set_org_setting(connection, org_id, provider.model_setting, &known.id)?;
+    if let Some(id) = input.default_model.as_deref().map(str::trim) {
+        let known = if provider.catalog {
+            let catalog = catalog.ok_or_else(|| ApiError::upstream(format!("{} could not be reached, so the model cannot be checked; try again later", provider.name)))?;
+
+            catalog.iter().find(|model| model.id == id).map(|model| model.id.clone())
+        } else {
+            provider.model(id).map(|model| model.id.to_string())
+        };
+        let known = known.ok_or_else(|| ApiError::bad_request("That is not one of the models the server can use"))?;
+        set_org_setting(connection, org_id, provider.model_setting, &known)?;
     }
 
     Ok(())
 }
 
-pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInput) -> ApiResult<()> {
+/// `catalog` is what [`catalog_for_save`] fetched before the transaction.
+pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInput, catalog: Option<&Catalog>) -> ApiResult<()> {
     let anthropic = ProviderInput {
         id: AgentProvider::Anthropic,
         api_key: input.api_key.clone(),
@@ -169,10 +243,10 @@ pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInpu
         api_url: input.api_url.clone(),
         default_model: input.default_model.clone(),
     };
-    save_provider(app, connection, org_id, provider(AgentProvider::Anthropic), &anthropic)?;
+    save_provider(app, connection, org_id, provider(AgentProvider::Anthropic), &anthropic, None)?;
 
     for change in &input.providers {
-        save_provider(app, connection, org_id, provider(change.id), change)?;
+        save_provider(app, connection, org_id, provider(change.id), change, catalog)?;
     }
 
     if let Some(chosen) = input.provider {
@@ -200,19 +274,44 @@ pub struct ServerSetup {
     pub provider: &'static ProviderInfo,
     pub api_key: String,
     pub api_url: String,
-    pub default_model: &'static ModelInfo,
+    /// For a provider with a catalog, by its id alone unless the catalog is kept.
+    pub default_model: Model,
     pub kinds: Vec<AgentRunKind>,
+    /// The instance's public address, which OpenRouter is told requests come from: only an
+    /// https one, as `TEAM_HUB_BASE_URL` left unset means `http://localhost:…`, which is nobody's.
+    pub referer: Option<String>,
 }
 
 impl ServerSetup {
-    /// The model a run asks: the one it names if the provider has it, else the organization's default.
-    pub fn model_for(&self, named: Option<&str>) -> &'static ModelInfo {
-        named.and_then(|id| self.provider.model(id)).unwrap_or(self.default_model)
+    /// The model a run asks: the one it names if the provider has it, else the organization's
+    /// default; a model of another provider gets the default too.
+    ///
+    /// With a catalog (OpenRouter) the model must be in it: one the run names is not swapped for
+    /// another, and the run fails. OpenRouter's ids are always `vendor/model`, while Claude's and
+    /// OpenAI's never hold a slash, so a named id without one is another provider's. Without any
+    /// catalog the run goes ahead with the id, checked when it was saved or picked, and its cost
+    /// is what OpenRouter reports: a step it reports no cost for stops the run.
+    pub fn model_for(&self, named: Option<&str>, catalog: Option<&[Model]>) -> ApiResult<Model> {
+        if !self.provider.catalog {
+            return Ok(named.and_then(|id| self.provider.model(id)).map(Model::from).unwrap_or_else(|| self.default_model.clone()));
+        }
+
+        let wanted = named.filter(|id| id.contains('/')).unwrap_or(&self.default_model.id);
+
+        match catalog {
+            Some(models) => models
+                .iter()
+                .find(|model| model.id == wanted)
+                .cloned()
+                .ok_or_else(|| ApiError::conflict(format!("The model {wanted} is not available on {}", self.provider.name))),
+            None if wanted == self.default_model.id => Ok(self.default_model.clone()),
+            None => Ok(Model::unpriced(wanted)),
+        }
     }
 }
 
 pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Option<ServerSetup>> {
-    app.read(|connection| {
+    let ready = app.read(|connection| {
         let settings = load(connection, org_id, true, now)?;
         let provider = provider(settings.provider);
         let Some(api_key) = get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)? else { return Ok(None) };
@@ -221,14 +320,26 @@ pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Opti
             return Ok(None);
         }
 
-        Ok(Some(ServerSetup {
-            provider,
-            api_key,
-            api_url: settings.api_url,
-            default_model: provider.model(&settings.default_model).unwrap_or_else(|| provider.fallback_model()),
-            kinds: settings.server_kinds,
-        }))
-    })
+        Ok(Some((provider, api_key, settings)))
+    })?;
+    let Some((provider, api_key, settings)) = ready else { return Ok(None) };
+    let default_model = if provider.catalog {
+        let kept = openrouter::cached(app, &settings.api_url).and_then(|catalog| catalog.iter().find(|model| model.id == settings.default_model).cloned());
+
+        kept.unwrap_or_else(|| Model::unpriced(&settings.default_model))
+    } else {
+        provider.model(&settings.default_model).map(Model::from).unwrap_or_else(|| provider.fallback_model())
+    };
+    let base = app.config.base_url.trim().trim_end_matches('/');
+
+    Ok(Some(ServerSetup {
+        provider,
+        api_key,
+        api_url: settings.api_url,
+        default_model,
+        kinds: settings.server_kinds,
+        referer: base.starts_with("https://").then(|| base.to_string()),
+    }))
 }
 
 #[cfg(test)]

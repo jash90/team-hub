@@ -2,6 +2,7 @@ import { useState, type KeyboardEvent, type ReactNode } from 'react';
 
 import { t } from '../../i18n/index.ts';
 import { Icon } from '../icon.tsx';
+import { matching } from './picker-filter.ts';
 import { Popover } from './popover.tsx';
 
 export type Option<T> = { value: T; label: string; render?: ReactNode; keywords?: string };
@@ -19,22 +20,13 @@ type PickerProps<T> = {
   align?: 'start' | 'end';
 };
 
-function fold(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/ł/gi, 'l')
-    .toLowerCase();
-}
-
 /** A select with search, for values that are more than plain text (people, statuses, sprints). */
 export function Picker<T extends string | number | null>({ value, options, onChange, display, placeholder, disabled, variant = 'field', label, align }: PickerProps<T>) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [filter, setFilter] = useState('');
   const [cursor, setCursor] = useState(0);
   const selected = options.find((option) => option.value === value);
-  const wanted = fold(filter);
-  const visible = wanted ? options.filter((option) => fold(`${option.label} ${option.keywords ?? ''}`).includes(wanted)) : options;
+  const visible = matching(options, filter);
 
   function close(): void {
     setAnchor(null);

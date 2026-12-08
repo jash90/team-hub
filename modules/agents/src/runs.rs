@@ -1023,11 +1023,13 @@ pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> A
 
     // A runner asks no provider of the server's, and its own engine cannot use a model of another
     // provider than Anthropic: one the server started the run with before it went back to the
-    // queue, or one the person picked when the organization was on another provider.
+    // queue, or one the person picked when the organization was on another provider. OpenRouter's
+    // models are not listed here, but their ids are always `vendor/model`, and Claude's never
+    // hold a slash.
     if runner != SERVER_RUNNER {
         let model: Option<String> = query_one(tx, "SELECT model FROM agent_run WHERE id = ?1", [id], |row| row.get(0))?.flatten();
         let foreign = model.as_deref().is_some_and(|model| {
-            PROVIDERS.iter().any(|provider| provider.id != AgentProvider::Anthropic && provider.model(model).is_some())
+            model.contains('/') || PROVIDERS.iter().any(|provider| provider.id != AgentProvider::Anthropic && provider.model(model).is_some())
         });
 
         tx.execute("UPDATE agent_run SET model = CASE WHEN ?1 THEN NULL ELSE model END, provider = NULL WHERE id = ?2", (foreign, id))?;

@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use crate::builtin;
 use crate::model::{self, ReadTool};
 use crate::proposals;
-use crate::providers::{self, Message, ModelClient, ModelInfo, ReplyPart, Stop, UserPart};
+use crate::providers::{self, openrouter, Message, Model, ModelClient, ReplyPart, Stop, UserPart};
 use crate::runs::{self, RunPatch, RunRow, AI_LABEL, SERVER_RUNNER};
 use crate::settings::{self, ServerSetup};
 use crate::types::{AgentEventKind, AgentRunState};
@@ -277,12 +277,14 @@ struct Usage {
 fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     let id = row.run.id;
     let kind = row.run.kind;
-    let chosen: &ModelInfo = setup.model_for(row.run.model.as_deref());
-    let client = ModelClient::new(setup.provider, &setup.api_url, &setup.api_key, model::timeout(kind));
+    // OpenRouter's catalog, before anything is written: a run may go ahead without it.
+    let catalog = if setup.provider.catalog { openrouter::catalog(app, &setup.api_url).ok() } else { None };
+    let chosen: Model = setup.model_for(row.run.model.as_deref(), catalog.as_ref().map(|catalog| catalog.as_slice()))?;
+    let client = ModelClient::new(setup.provider, &setup.api_url, &setup.api_key, model::timeout(kind)).with_referer(setup.referer.clone());
     let max_steps = model::max_steps(kind);
 
     app.write(actor(), |tx| {
-        tx.execute("UPDATE agent_run SET model = ?1, provider = ?2 WHERE id = ?3", (chosen.id, setup.provider.id.as_str(), id))?;
+        tx.execute("UPDATE agent_run SET model = ?1, provider = ?2 WHERE id = ?3", (&chosen.id, setup.provider.id.as_str(), id))?;
         let reading = if kind.needs_issue() { "Reading the issue" } else { "Reading the project" };
         runs::record(tx, row, &runs::NewEvent { kind: AgentEventKind::Status, text: reading.to_string(), data: Value::Null })?;
 
@@ -320,11 +322,15 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             providers::note(&mut messages, &model::last_step_note(kind));
         }
 
-        let reply = client.send(chosen, &system, &tools, &messages, model::max_output_tokens(kind))?;
+        let reply = client.send(&chosen, &system, &tools, &messages, model::max_output_tokens(kind))?;
 
         usage.input += reply.input_tokens;
         usage.output += reply.output_tokens;
-        usage.cost += providers::cost(chosen, &reply);
+        // What the provider says it charged, where it says so (OpenRouter); else the price list's.
+        // An OpenRouter model known by its id alone has no price list, and a step neither prices
+        // stops the run, so that no step slips past the monthly cap counted at nothing.
+        let cost = reply.reported_cost.or_else(|| providers::cost(&chosen, &reply));
+        usage.cost += cost.unwrap_or(0.0);
         app.write(actor(), |tx| {
             tx.execute(
                 "UPDATE agent_run SET input_tokens = ?1, output_tokens = ?2, cost_usd = ?3 WHERE id = ?4",
@@ -333,6 +339,10 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
 
             runs::announce(tx, id)
         })?;
+
+        if cost.is_none() {
+            return Err(ApiError::upstream("OpenRouter did not say what the model's answer cost and its prices could not be had, so the run stopped"));
+        }
 
         if stop_if_cancelled(app, id)? {
             return Ok(());
