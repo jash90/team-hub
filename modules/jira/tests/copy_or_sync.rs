@@ -67,6 +67,34 @@ fn ties(app: &App) -> Vec<String> {
     ties_of(app, "WEB")
 }
 
+/// The entries of the first organization's audit log (TEAM-63) about its Jira settings in project `WEB`.
+fn jira_log(app: &App) -> Vec<Value> {
+    app.read(|connection| {
+        query_all(
+            connection,
+            "SELECT json_object('kind', kind, 'actorId', actor_id, 'target', target_type || '/' || target_label, 'project', project, 'detail', json(detail))
+             FROM org_audit WHERE org_id = ?1 AND project = 'WEB' AND target_label = 'jira' ORDER BY id",
+            [FIRST_ORG],
+            |row| row.get::<_, String>(0),
+        )
+    })
+    .unwrap()
+    .into_iter()
+    .map(|text| serde_json::from_str(&text).unwrap())
+    .collect()
+}
+
+/// The entry that says the administrator let go of the tie of `WEB` to the project `WEB` in Jira.
+fn let_go_entry(setup: &Setup) -> Value {
+    json!({
+        "kind": "settings.changed",
+        "actorId": setup.admin.user.id,
+        "target": "settings/jira",
+        "project": "WEB",
+        "detail": { "changes": { "jiraProject": { "from": "WEB", "to": null } } },
+    })
+}
+
 /// Runs `statement` with `id` as its one parameter.
 fn sql(setup: &Setup, statement: &str, id: Id) {
     setup.app.db.write(|tx| Ok(tx.execute(statement, [id])?)).unwrap();
@@ -264,6 +292,7 @@ async fn a_copy_leaves_nothing_tied_to_jira_and_cannot_be_sent_to_it() {
     assert_eq!(job["report"]["created"], 7, "{job}");
     assert_eq!(count(app, "SELECT count(*) FROM issue WHERE key LIKE 'WEB-%'"), 7);
     assert_eq!(ties(app), Vec::<String>::new());
+    assert_eq!(jira_log(app), vec![let_go_entry(&setup)], "letting go is in the audit log");
     assert_eq!(setup.admin.get("/jira/write-back").await, json!([]));
     // The project is no longer listed as imported from Jira.
     let listed = setup.admin.get("/jira/projects").await;
@@ -294,6 +323,7 @@ async fn a_copy_of_a_project_already_tied_to_jira_lets_go_of_it() {
 
     setup.admin.import(json!({ "projectKey": "WEB", "mode": "copy" })).await;
     assert_eq!(ties(&setup.app), Vec::<String>::new());
+    assert_eq!(jira_log(&setup.app), vec![let_go_entry(&setup)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -319,6 +349,15 @@ async fn sync_sends_a_local_edit_and_takes_a_change_made_in_jira() {
     let job = settled(&setup).await;
     assert_eq!(job["state"], "done", "{job}");
     assert_eq!(count(app, "SELECT count(*) FROM jira_job"), 2);
+    // In the audit log as when an owner switches sending on by hand, in the name of whoever asked.
+    let switched_on = json!({
+        "kind": "settings.changed",
+        "actorId": setup.admin.user.id,
+        "target": "settings/jira",
+        "project": "WEB",
+        "detail": { "changes": { "writeBack": { "from": false, "to": true }, "writeBackBy": { "from": null, "to": setup.admin.user.name } } },
+    });
+    assert_eq!(jira_log(app), vec![switched_on]);
     assert_eq!(writes(&setup), Vec::<String>::new(), "importing sends nothing");
 
     edit(&setup, "WEB-7", &titled("Edited here"));
@@ -440,10 +479,13 @@ async fn an_owner_lets_go_of_a_project_tied_to_jira() {
     assert_eq!(setup.admin.post("/jira/projects/WEB/release", json!({})).await, json!([]));
     assert_eq!(ties(&setup.app), Vec::<String>::new());
     assert_eq!(count(&setup.app, "SELECT count(*) FROM issue"), issues, "the issues stay");
+    // It cannot be undone: the audit log says who let go, and of which project in Jira.
+    assert_eq!(jira_log(&setup.app), vec![let_go_entry(&setup)]);
 
     // Nothing is left to let go of.
     let (status, message) = setup.admin.refused(Method::POST, "/jira/projects/WEB/release", Some(json!({}))).await;
     assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "This project is not tied to Jira"));
+    assert_eq!(jira_log(&setup.app), vec![let_go_entry(&setup)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -453,11 +495,12 @@ async fn letting_go_is_refused_while_changes_go_to_jira() {
     setup.admin.put("/jira/write-back/WEB", json!({ "on": true })).await;
     settled(&setup).await;
 
-    let before = ties(&setup.app);
+    let (before, log) = (ties(&setup.app), jira_log(&setup.app));
     let (status, message) = setup.admin.refused(Method::POST, "/jira/projects/WEB/release", Some(json!({}))).await;
 
     assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "Changes in this project go to Jira; switch that off first"));
     assert_eq!(ties(&setup.app), before);
+    assert_eq!(jira_log(&setup.app), log, "refused, it is not in the audit log");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -670,6 +713,7 @@ async fn a_sync_import_of_a_project_already_sending_keeps_who_answers_for_it_and
     assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs + 1, "the import, and no full read after it");
     assert_eq!(count(app, "SELECT write_back FROM jira_project"), 1);
     assert_eq!(count(app, "SELECT write_back_by FROM jira_project"), setup.admin.user.id);
+    assert_eq!(jira_log(app).len(), 1, "switched on once, by hand");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -749,12 +793,14 @@ async fn a_copy_whose_issue_did_not_come_through_whole_keeps_the_tie_until_it_do
     assert_eq!(count(app, "SELECT count(*) FROM issue WHERE key LIKE 'WEB-%'"), 7, "what came is kept");
     assert_eq!(text(app, "SELECT remote_key FROM jira_pending").as_deref(), Some("WEB-2"), "{job}");
     assert_eq!(count(app, "SELECT count(*) FROM jira_project"), 1);
+    assert_eq!(jira_log(app), Vec::<Value>::new(), "refused, it is not in the audit log");
 
     // Once Jira gives it, a copy brings the rest and lets go.
     setup.fake.with(|upstream| upstream.forbidden.clear());
     setup.admin.import(json!({ "projectKey": "WEB", "mode": "copy" })).await;
 
     assert_eq!(ties(app), Vec::<String>::new());
+    assert_eq!(jira_log(app), vec![let_go_entry(&setup)]);
     assert_eq!(count(app, "SELECT count(*) FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'WEB-2'"), 2);
 }
 
@@ -775,6 +821,7 @@ async fn a_copy_with_an_issue_that_failed_without_a_key_keeps_the_tie() {
     assert_eq!(job["report"]["failed"][0]["key"], "?", "{job}");
     assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0, "{job}");
     assert_eq!(count(app, "SELECT count(*) FROM jira_project"), 1);
+    assert_eq!(jira_log(app), Vec::<Value>::new(), "refused, it is not in the audit log");
 
     setup.fake.with(|upstream| {
         upstream.overrides.clear();
@@ -810,6 +857,7 @@ async fn an_import_with_a_mode_whose_end_is_refused_ends_failed_and_keeps_the_ti
         assert_eq!(end, ("failed".to_string(), Some(refusal.to_string())), "{mode}, {work}");
         assert_eq!(ties(app), before, "{mode}, {work}");
         assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs + 1, "{mode}, {work}: nothing is read after it");
+        assert_eq!(jira_log(app), Vec::<Value>::new(), "{mode}, {work}: nothing in the audit log");
     }
 }
 

@@ -5,8 +5,9 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::audit::{self, Target};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, Tx};
-use hub_core::Id;
+use hub_core::{AuditKind, Id};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -359,6 +360,39 @@ pub fn switch_off(tx: &Tx, project_id: Id) -> ApiResult<()> {
     tx.execute("DELETE FROM jira_deleted WHERE project_id = ?1", [project_id])?;
 
     Ok(())
+}
+
+/// What the audit log of a project's organization (TEAM-63) names a switch of its sending, and
+/// letting go of its tie, after: the organization's Jira settings, in that project.
+pub(crate) fn audit_target(key: &str) -> Target {
+    Target { project: Some(key.to_string()), ..Target::new("settings", None, "jira") }
+}
+
+/// Whether a project's changes go to Jira, and who they are sent for, as the audit log names it.
+pub(crate) fn audited_state(connection: &Connection, project_id: Id) -> ApiResult<Value> {
+    audit::row(
+        connection,
+        "SELECT json_object('writeBack', json(CASE WHEN j.write_back THEN 'true' ELSE 'false' END), 'writeBackBy', u.name)
+         FROM jira_project j LEFT JOIN user u ON u.id = j.write_back_by WHERE j.project_id = ?1",
+        project_id,
+    )
+}
+
+/// Writes a switch of a project's sending, from `before` (`audited_state`) to what it is now, to
+/// the audit log of its organization, on behalf of whoever `tx` acts for, when it changed whether
+/// changes go to Jira or who they are sent for: an owner's switch by hand, and an import kept in
+/// sync that switches it on in the name of whoever asked for it.
+pub(crate) fn audit_switch(tx: &Tx, project_id: Id, before: &Value) -> ApiResult<()> {
+    let changes = audit::differences(before, &audited_state(tx, project_id)?);
+
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    let (org_id, key): (Id, String) = query_one(tx, "SELECT org_id, key FROM project WHERE id = ?1", [project_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .ok_or_else(|| ApiError::not_found("Project"))?;
+
+    tx.audit(org_id, AuditKind::SettingsChanged, audit_target(&key), json!({ "changes": changes }))
 }
 
 /// What a person decided of a field both sides changed: the value here is sent, or Jira's is

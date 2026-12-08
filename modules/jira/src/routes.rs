@@ -22,11 +22,11 @@ use axum::{Json, Router};
 use hub_app::app::set_org_setting;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
-use hub_app::services::audit::{self, Target};
+use hub_app::services::audit;
 use hub_app::services::orgs::project_org;
 use hub_app::services::storage;
-use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
-use hub_core::{AuditKind, Id};
+use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_core::Id;
 use rusqlite::Connection;
 
 use crate::client::{self, clean_base_url, load_settings, origin, Client, Reach, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
@@ -348,7 +348,8 @@ fn sending_to(connection: &Connection, org_id: Id, key: &str) -> ApiResult<bool>
 
 /// Lets go of the tie between the organization's project with this key and Jira: the issues and
 /// everything else stay as the project's own, and nothing is read from Jira or sent there again.
-/// Refused while changes go to Jira or an import of the project runs.
+/// Refused while changes go to Jira or an import of the project runs. The audit log says who let
+/// go, and of which project in Jira (`link::release`).
 async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<JiraWriteBack>> {
     user.require_owner()?;
 
@@ -663,14 +664,14 @@ async fn switch_write_back(
     user.require_owner()?;
 
     app.run_blocking(move |app| {
-        let (project_id, remote_key, key): (Id, String, String) = app
+        let (project_id, remote_key): (Id, String) = app
             .read(|connection| {
                 query_one(
                     connection,
-                    "SELECT p.id, j.remote_key, p.key FROM jira_project j JOIN project p ON p.id = j.project_id
+                    "SELECT p.id, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id
                      WHERE p.key = ?1 COLLATE NOCASE AND p.org_id = ?2",
                     (&key, user.org),
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
             })?
             .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
@@ -689,9 +690,9 @@ async fn switch_write_back(
 
             let _exclusive = write_back::exclusive();
             let job = app.write(user.actor(), |tx| {
-                let before = write_back_state(tx, project_id)?;
+                let before = write_back::audited_state(tx, project_id)?;
                 write_back::switch_on(tx, project_id, &user)?;
-                audit_write_back(tx, user.org, project_id, &key, &before)?;
+                write_back::audit_switch(tx, project_id, &before)?;
                 let job = jobs::create(tx, "api", &remote_key, &user)?;
                 jobs::attach(tx, job.id, project_id)?;
 
@@ -705,9 +706,9 @@ async fn switch_write_back(
             let _exclusive = write_back::exclusive();
 
             app.write(user.actor(), |tx| {
-                let before = write_back_state(tx, project_id)?;
+                let before = write_back::audited_state(tx, project_id)?;
                 write_back::switch_off(tx, project_id)?;
-                audit_write_back(tx, user.org, project_id, &key, &before)
+                write_back::audit_switch(tx, project_id, &before)
             })?;
         }
 
@@ -715,30 +716,6 @@ async fn switch_write_back(
     })
     .await
     .map(Json)
-}
-
-/// Whether a project's changes go to Jira, and who they are sent for, as the audit log names it.
-fn write_back_state(connection: &Connection, project_id: Id) -> ApiResult<serde_json::Value> {
-    audit::row(
-        connection,
-        "SELECT json_object('writeBack', json(CASE WHEN j.write_back THEN 'true' ELSE 'false' END), 'writeBackBy', u.name)
-         FROM jira_project j LEFT JOIN user u ON u.id = j.write_back_by WHERE j.project_id = ?1",
-        project_id,
-    )
-}
-
-/// Writes an owner's switch of a project's write-back to the audit log of its organization
-/// (TEAM-63), when it changed whether changes go to Jira or who they are sent for.
-fn audit_write_back(tx: &Tx, org_id: Id, project_id: Id, key: &str, before: &serde_json::Value) -> ApiResult<()> {
-    let changes = audit::differences(before, &write_back_state(tx, project_id)?);
-
-    if changes.is_empty() {
-        return Ok(());
-    }
-
-    let target = Target { project: Some(key.to_string()), ..Target::new("settings", None, "jira") };
-
-    tx.audit(org_id, AuditKind::SettingsChanged, target, serde_json::json!({ "changes": changes }))
 }
 
 /// Does not wait for the worker to get there by itself.

@@ -8,10 +8,17 @@
 //!
 //! An import without a mode leaves the tie as it always did: projects imported before this stay
 //! tied, and nothing here lets go of them by itself.
+//!
+//! Both are written to the audit log of the organization (TEAM-63) in the transaction that does
+//! them, as a `SettingsChanged` entry of its Jira settings in the project, on behalf of whoever
+//! asked: sending switched on as when an owner switches it on by hand, and letting go with the
+//! project in Jira it was tied to. Nothing is written when either is refused.
 
 use hub_app::db::query_one;
+use hub_app::services::audit;
 use hub_app::{auth, ApiError, ApiResult, App, AuthUser, Tx};
-use hub_core::Id;
+use hub_core::{AuditKind, Id};
+use serde_json::{json, Value};
 
 use crate::client;
 use crate::import::{self, Options, Request, Source};
@@ -28,8 +35,22 @@ const ISSUES: &str = "SELECT id FROM issue WHERE project_id = ?1";
 
 /// Deletes everything that ties project `project_id` and its issues to Jira. The issues, comments,
 /// sprints and the rest stay as they are, as the project's own. Whoever calls this has made sure
-/// that nothing is being sent or imported (`write_back::let_go`).
+/// that nothing is being sent or imported (`write_back::let_go`). It cannot be undone, so the
+/// audit log says who let go, and of which project in Jira, on behalf of whoever `tx` acts for.
 pub fn release(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    let tied: Option<(Id, String, String)> = query_one(
+        tx,
+        "SELECT p.org_id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.project_id = ?1",
+        [project_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+
+    if let Some((org_id, key, remote_key)) = tied {
+        let changes = json!({ "jiraProject": audit::change(remote_key, Value::Null) });
+
+        tx.audit(org_id, AuditKind::SettingsChanged, write_back::audit_target(&key), json!({ "changes": changes }))?;
+    }
+
     // What was here before changes went to Jira, and the things only here: nothing to remember.
     for kind in ["comment", "worklog", "attachment"] {
         tx.execute(
@@ -125,7 +146,11 @@ pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode)
                 let site = client::reach(tx, &app.config.secret_key, requester.org)?.site();
 
                 write_back::same_site(&write_back::came_from(tx, project_id)?, &site)?;
+
+                // In the audit log as when an owner switches it on by hand, in the requester's name.
+                let before = write_back::audited_state(tx, project_id)?;
                 write_back::switch_on(tx, project_id, &requester)?;
+                write_back::audit_switch(tx, project_id, &before)?;
 
                 let job = jobs::create(tx, "api", &remote_key, &requester)?;
                 jobs::attach(tx, job.id, project_id)?;
