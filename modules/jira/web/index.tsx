@@ -32,7 +32,7 @@ import { useLive, useRemote, useSession } from '@/session.tsx';
 
 import { atlassianNote } from './connection.ts';
 import { polish } from './pl.ts';
-import { canKeepInSync, importRequest, needsConsent, NO_OPTIONS, type ImportOptions } from './request.ts';
+import { canKeepInSync, importRequest, leftOut, needsConsent, NO_OPTIONS, type ImportOptions } from './request.ts';
 import './styles.css';
 
 const BASE = '/api/m/jira';
@@ -690,6 +690,11 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
   const total = job.total ?? 0;
   const share = job.state === 'done' ? 100 : total > 0 ? Math.min(100, Math.round((job.processed / total) * 100)) : 0;
 
+  const open = () => {
+    onClose();
+    navigate(`/p/${job.projectKey}/board`);
+  };
+
   useEffect(() => {
     if (job.state !== 'done') {
       return;
@@ -697,9 +702,12 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
 
     void (async () => {
       await refresh();
-      onClose();
-      toast(t('Import of {key} finished', { key: job.projectKey }));
-      navigate(`/p/${job.projectKey}/board`);
+
+      // What was left out is said first; the owner opens the project from there.
+      if (!leftOut(job.report)) {
+        toast(t('Import of {key} finished', { key: job.projectKey }));
+        open();
+      }
     })();
     // Only the end of the job decides.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -722,6 +730,18 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
         <div className="inline-form">
           <Button onClick={onBack}>{t('Back')}</Button>
         </div>
+      )}
+      {job.state === 'done' && leftOut(job.report) && (
+        <>
+          <p className="muted">{t('Some issues did not come through; they are listed below and in the report in the Jira settings.')}</p>
+          <Notes title={t('Skipped')} notes={job.report.skipped} />
+          <Notes title={t('Failed')} notes={job.report.failed} />
+          <div className="inline-form">
+            <Button variant="primary" onClick={open}>
+              {t('Open the project')}
+            </Button>
+          </div>
+        </>
       )}
     </div>
   );

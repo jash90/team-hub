@@ -105,7 +105,8 @@ An owner of the organization can also start a project **from Jira**, in the same
 Jira's projects, shows the preview with the mapping, and asks what happens afterwards. **Copy once**
 (`POST /api/m/jira/import` with `"mode": "copy"`) lets go of the tie when the import is done: the
 project keeps its issues, history and sprints as its own, and nothing is read from Jira or sent there
-again. **Keep in sync** (`"mode": "sync"`, Jira Cloud only) switches sending changes to Jira on when
+again. While an issue has not come through whole, the copy ends failed and the project stays
+tied, since only an import from Jira can bring the rest: import it again, or let go of Jira by hand. **Keep in sync** (`"mode": "sync"`, Jira Cloud only) switches sending changes to Jira on when
 the import is done, in the name of whoever asked, and the project is then read once more, as when
 sending is switched on by hand. An import without a mode (the Jira settings page) leaves the
 project tied to Jira as before, so it can be brought up to date again; projects imported earlier

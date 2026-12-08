@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { canKeepInSync, importRequest, needsConsent, NO_OPTIONS } from '../../web/request.ts';
+import { canKeepInSync, importRequest, leftOut, needsConsent, NO_OPTIONS } from '../../web/request.ts';
 
 const mapping = { boardMode: 'scrum', types: [], statuses: [], priorities: [], users: [], createUsers: false } as never;
 
@@ -31,4 +31,12 @@ test('a project of the same key that was not imported is written into only when 
   assert.equal(needsConsent(local, NO_OPTIONS), true);
   assert.equal(needsConsent(local, { ...NO_OPTIONS, intoExisting: true }), false);
   assert.equal(needsConsent({ ...local, importedAt: '2026-01-01T00:00:00Z' }, NO_OPTIONS), false);
+});
+
+test('an import that left issues out shows them before the project opens', () => {
+  const note = { key: 'WEB-2', reason: 'its comments or work logs are missing' };
+
+  assert.equal(leftOut({ failed: [], skipped: [] }), false);
+  assert.equal(leftOut({ failed: [note], skipped: [] }), true);
+  assert.equal(leftOut({ failed: [], skipped: [note] }), true);
 });

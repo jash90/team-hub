@@ -7,7 +7,7 @@
 //! | `POST /test` | tries the stored connection and says which Jira answered |
 //! | `GET /projects` | Jira's projects with their issue counts |
 //! | `GET /projects/{key}/preview` | what the project consists of, and the proposed mapping |
-//! | `POST /import` | starts an import job; `mode` `copy` lets go of the tie to Jira when it is done, `sync` switches sending changes on |
+//! | `POST /import` | starts an import job; `mode` `copy` lets go of the tie to Jira when it is done and every issue came through whole, `sync` switches sending changes on |
 //! | `POST /projects/{key}/release` | lets go of the tie of the project here with this key: nothing is read from Jira or sent there again |
 //! | `GET /jobs`, `GET /jobs/{id}`, `POST /jobs/{id}/cancel` | progress and reports |
 //! | `POST /csv` | uploads a CSV export (the file is the body, its name in `x-filename`) |

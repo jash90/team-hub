@@ -4,6 +4,7 @@ import type { JiraImportMode } from '@/bindings/JiraImportMode.ts';
 import type { JiraImportRequest } from '@/bindings/JiraImportRequest.ts';
 import type { JiraLocalProject } from '@/bindings/JiraLocalProject.ts';
 import type { JiraMapping } from '@/bindings/JiraMapping.ts';
+import type { JiraReport } from '@/bindings/JiraReport.ts';
 
 export type ImportOptions = { intoExisting: boolean; overwriteLocal: boolean; full: boolean };
 
@@ -26,4 +27,9 @@ export function canKeepInSync(deployment: string): boolean {
 /** A project of that key exists here and was not imported: it is written into only when asked to. */
 export function needsConsent(local: JiraLocalProject | null, options: ImportOptions): boolean {
   return local !== null && !local.importedAt && !options.intoExisting;
+}
+
+/** An import that is done left issues out: the New project dialog shows which before the project opens. */
+export function leftOut(report: Pick<JiraReport, 'failed' | 'skipped'>): boolean {
+  return report.failed.length > 0 || report.skipped.length > 0;
 }

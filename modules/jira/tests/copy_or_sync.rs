@@ -3,6 +3,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
 use common::{connected, small, Setup};
@@ -143,6 +144,36 @@ async fn finish(setup: &Setup, job: Id, mode: JiraImportMode) -> Result<(), Stri
 
     tokio::task::spawn_blocking(move || link::finish(&app, job, &requester, mode).map_err(|error| error.message)).await.unwrap()
 }
+
+/// Runs `statements` as they are.
+fn batch(setup: &Setup, statements: &str) {
+    setup.app.db.write(|tx| Ok(tx.execute_batch(statements)?)).unwrap();
+}
+
+/// Has `work` (SQL) done once the import has read everything, before it ends.
+fn before_the_end(setup: &Setup, work: &str) {
+    batch(setup, &format!("CREATE TRIGGER before_the_end AFTER UPDATE ON jira_job WHEN NEW.step = 'relations' AND OLD.step != 'relations' BEGIN {work}; END"));
+}
+
+/// Waits for job `job` to end, and says how: read from the database, as whoever started it may
+/// no longer be allowed to ask.
+async fn ended(app: &App, job: Id) -> (String, Option<String>) {
+    for _ in 0..3000 {
+        let state = state(app, job);
+
+        if !matches!(state.as_str(), "queued" | "running") {
+            return (state, text(app, &format!("SELECT error FROM jira_job WHERE id = {job}")));
+        }
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    panic!("the import job {job} did not end");
+}
+
+/// Why a copy that left an issue behind keeps the tie.
+const INCOMPLETE: &str =
+    "Not every issue came through whole, so the project stays tied to Jira: import it again to bring the rest, or let go of Jira in the Jira settings";
 
 fn state(app: &App, job: Id) -> String {
     text(app, &format!("SELECT state FROM jira_job WHERE id = {job}")).unwrap_or_default()
@@ -612,4 +643,108 @@ async fn a_copy_does_not_let_go_of_a_project_whose_sending_was_switched_on_while
     assert_eq!(finish(&setup, job, JiraImportMode::Copy).await, Err("Changes in this project go to Jira; switch that off first".to_string()));
     assert_eq!(ties(app), before);
     assert_eq!(count(app, "SELECT write_back FROM jira_project"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_whose_issue_did_not_come_through_whole_keeps_the_tie_until_it_does() {
+    let mut upstream = small(true);
+
+    // WEB-2 has two comments, and Jira will not give the second.
+    upstream.embedded_comments = 1;
+    upstream.forbidden = vec!["/comment".into()];
+
+    let setup = connected(upstream).await;
+    let app = &setup.app;
+
+    let job = setup.admin.finished(&setup.admin.post("/jira/import", json!({ "projectKey": "WEB", "mode": "copy" })).await).await;
+
+    assert_eq!((job["state"].as_str(), job["error"].as_str()), (Some("failed"), Some(INCOMPLETE)), "{job}");
+    assert_eq!(count(app, "SELECT count(*) FROM issue WHERE key LIKE 'WEB-%'"), 7, "what came is kept");
+    assert_eq!(text(app, "SELECT remote_key FROM jira_pending").as_deref(), Some("WEB-2"), "{job}");
+    assert_eq!(count(app, "SELECT count(*) FROM jira_project"), 1);
+
+    // Once Jira gives it, a copy brings the rest and lets go.
+    setup.fake.with(|upstream| upstream.forbidden.clear());
+    setup.admin.import(json!({ "projectKey": "WEB", "mode": "copy" })).await;
+
+    assert_eq!(ties(app), Vec::<String>::new());
+    assert_eq!(count(app, "SELECT count(*) FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'WEB-2'"), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_with_an_issue_that_failed_without_a_key_keeps_the_tie() {
+    let mut upstream = small(true);
+
+    // Nothing to ask for it by, so it is on no list: only the next import of the project reads it.
+    upstream.overrides.insert("WEB-3".into(), json!({ "created": null, "updated": null }));
+    upstream.keyless = vec!["WEB-3".to_string()];
+
+    let setup = connected(upstream).await;
+    let app = &setup.app;
+
+    let job = setup.admin.finished(&setup.admin.post("/jira/import", json!({ "projectKey": "WEB", "mode": "copy" })).await).await;
+
+    assert_eq!((job["state"].as_str(), job["error"].as_str()), (Some("failed"), Some(INCOMPLETE)), "{job}");
+    assert_eq!(job["report"]["failed"][0]["key"], "?", "{job}");
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0, "{job}");
+    assert_eq!(count(app, "SELECT count(*) FROM jira_project"), 1);
+
+    setup.fake.with(|upstream| {
+        upstream.overrides.clear();
+        upstream.keyless.clear();
+    });
+    setup.admin.import(json!({ "projectKey": "WEB", "mode": "copy" })).await;
+
+    assert_eq!(summary(app, "WEB-3"), "Cart API");
+    assert_eq!(ties(app), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_with_a_mode_whose_end_is_refused_ends_failed_and_keeps_the_tie() {
+    let setup = imported().await;
+    let (app, admin) = (&setup.app, setup.admin.user.id);
+    let before = ties(app);
+    let demoted = format!("UPDATE org_member SET role = 'member' WHERE user_id = {admin}");
+    let sending = format!("UPDATE jira_project SET write_back = 1, write_back_by = {admin}");
+    let lost = "Whoever started the import no longer owns the organization";
+
+    for (mode, work, refusal) in [
+        ("copy", demoted.as_str(), lost),
+        ("sync", demoted.as_str(), lost),
+        ("copy", sending.as_str(), "Changes in this project go to Jira; switch that off first"),
+    ] {
+        let jobs = count(app, "SELECT count(*) FROM jira_job");
+
+        before_the_end(&setup, work);
+        let job = setup.admin.post("/jira/import", json!({ "projectKey": "WEB", "mode": mode })).await;
+        let end = ended(app, job["id"].as_i64().unwrap()).await;
+        batch(&setup, &format!("DROP TRIGGER before_the_end; UPDATE org_member SET role = 'owner' WHERE user_id = {admin}; UPDATE jira_project SET write_back = 0"));
+
+        assert_eq!(end, ("failed".to_string(), Some(refusal.to_string())), "{mode}, {work}");
+        assert_eq!(ties(app), before, "{mode}, {work}");
+        assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs + 1, "{mode}, {work}: nothing is read after it");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_with_a_mode_that_fails_neither_lets_go_nor_switches_sending_on() {
+    let setup = imported().await;
+    let app = &setup.app;
+    let before = ties(app);
+
+    for mode in ["copy", "sync"] {
+        // Jira stops answering once the import has the project and asks for its issues.
+        setup.fake.with(|upstream| {
+            upstream.meanwhile = Some(("GET /rest/api/3/search/jql".to_string(), Box::new(|upstream| upstream.failures = vec![(503, Some(0)); 4])));
+        });
+
+        let job = setup.admin.finished(&setup.admin.post("/jira/import", json!({ "projectKey": "WEB", "mode": mode })).await).await;
+
+        assert_eq!(job["state"], "failed", "{mode}: {job}");
+        assert!(job["error"].as_str().is_some_and(|error| error.contains("status 503")), "{mode}: {job}");
+        assert_eq!(count(app, &format!("SELECT count(*) FROM jira_job WHERE id = {} AND project_id IS NOT NULL", job["id"])), 1, "{mode}: {job}");
+        assert_eq!(ties(app), before, "{mode}");
+        assert_eq!(count(app, "SELECT write_back FROM jira_project"), 0, "{mode}");
+        assert_eq!(count(app, "SELECT count(*) FROM jira_job WHERE state NOT IN ('done', 'failed')"), 0, "{mode}");
+    }
 }

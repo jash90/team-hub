@@ -265,4 +265,7 @@ export const polish: Record<string, string> = {
   'Let go of Jira?': 'Odłączyć od Jiry?',
   '{key} keeps its issues, comments, history and sprints as its own, and nothing ties it to Jira any more: it is not brought up to date from there, and nothing is sent there. This cannot be undone.':
     '{key} zachowa zadania, komentarze, historię i sprinty jako własne i nie będzie już powiązany z Jirą: nie będzie stamtąd aktualizowany i nic nie będzie tam wysyłane. Tego nie można cofnąć.',
+  'Some issues did not come through; they are listed below and in the report in the Jira settings.':
+    'Niektóre zadania nie zostały zaimportowane; są wymienione poniżej i w raporcie w ustawieniach Jiry.',
+  'Open the project': 'Otwórz projekt',
 };

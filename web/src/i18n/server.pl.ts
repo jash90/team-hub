@@ -431,6 +431,8 @@ export const exact: Record<string, string> = {
   'An issue is being created in Jira from here right now; this one comes with the next import': 'Właśnie trwa tworzenie stąd zadania w Jirze; to zadanie pojawi się przy następnym imporcie',
   'Type the project\'s key to delete it': 'Aby usunąć projekt, wpisz jego klucz',
   'Changes in this project go to Jira; switch that off first': 'Zmiany z tego projektu trafiają do Jiry; najpierw wyłącz ich wysyłanie',
+  'Not every issue came through whole, so the project stays tied to Jira: import it again to bring the rest, or let go of Jira in the Jira settings':
+    'Nie wszystkie zadania przeszły w całości, więc projekt pozostaje powiązany z Jirą: zaimportuj go ponownie, aby pobrać resztę, albo odłącz go od Jiry w ustawieniach Jiry',
   'This project is being imported from Jira; wait until that is done or cancel it':
     'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
   'Whoever switched on sending changes to Jira no longer owns the organization; switch it on again':

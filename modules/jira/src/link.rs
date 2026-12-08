@@ -3,6 +3,9 @@
 //! mode `sync` switches sending changes to Jira on, in the name of whoever asked for it. An owner
 //! can also let go of the tie of a project imported earlier (`POST /projects/{key}/release`).
 //!
+//! A copy keeps the tie while an issue has not come through whole: only an import from Jira
+//! reads such an issue again, and only while the project is tied to it.
+//!
 //! An import without a mode leaves the tie as it always did: projects imported before this stay
 //! tied, and nothing here lets go of them by itself.
 
@@ -14,6 +17,10 @@ use crate::import::{self, Options, Request, Source};
 use crate::jobs;
 use crate::types::{JiraImportMode, JiraJobState};
 use crate::write_back;
+
+/// Why a copy ends without letting go: what is missing can come only from Jira.
+const INCOMPLETE: &str =
+    "Not every issue came through whole, so the project stays tied to Jira: import it again to bring the rest, or let go of Jira in the Jira settings";
 
 /// What sits on a project's issues, for the statements below.
 const ISSUES: &str = "SELECT id FROM issue WHERE project_id = ?1";
@@ -61,7 +68,8 @@ pub fn release(tx: &Tx, project_id: Id) -> ApiResult<()> {
 /// Ends import job `job_id`, which is done, the way `mode` asked, in one transaction: whoever sees
 /// the job done sees the tie let go of, or sending switched on. Kept in sync, the whole project is
 /// then read once more, as when sending is switched on by hand: that read says what both sides
-/// agree on. An error leaves the job to be ended as failed, with the tie as the import left it.
+/// agree on. A copy that left an issue behind is refused, and so is a requester who no longer
+/// owns the organization. An error leaves the job to be ended as failed, with the tie as the import left it.
 /// A cancel asked for while the import ended the job as cancelled, with neither.
 pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode) -> ApiResult<()> {
     // Sending is not switched on halfway through what the worker is sending.
@@ -85,6 +93,14 @@ pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode)
             JiraImportMode::Copy => {
                 if write_back::is_on(tx, project_id)? {
                     return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
+                }
+
+                // The list of what waits to be read again goes with the tie, and an issue that
+                // failed without a key is not on it: only the mark the import left brings it back.
+                let waiting: i64 = query_one(tx, "SELECT count(*) FROM jira_pending WHERE project_id = ?1", [project_id], |row| row.get(0))?.unwrap_or_default();
+
+                if waiting > 0 || !jobs::get(tx, job_id)?.report.failed.is_empty() {
+                    return Err(ApiError::conflict(INCOMPLETE));
                 }
 
                 release(tx, project_id)?;
