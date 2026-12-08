@@ -15,6 +15,11 @@ fn text(app: &App, sql: &str) -> Option<String> {
     app.read(|connection| query_one(connection, sql, [], |row| row.get(0))).unwrap().flatten()
 }
 
+/// What the settings say of Jira's webhooks (TEAM-57) when there are none to want.
+fn polling() -> Value {
+    json!({ "state": "polling", "error": null, "projects": 0, "leftOut": 0, "expiresAt": null, "registeredAt": null, "registeredBy": null, "lastDeliveryAt": null })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn everything_is_for_administrators_and_the_token_is_never_shown() {
     let app = test_app();
@@ -45,7 +50,7 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
 
     assert_eq!(
         admin.get("/jira/settings").await,
-        json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false, "source": "none", "atlassianState": null, "siteUrl": null, "missingScopes": [] })
+        json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false, "source": "none", "atlassianState": null, "siteUrl": null, "missingScopes": [], "webhook": polling() })
     );
     assert_eq!(admin.get("/jira/jobs").await, json!([]));
     assert_eq!(admin.refused(Method::GET, "/jira/jobs/7", None).await.0, StatusCode::NOT_FOUND);
@@ -76,7 +81,7 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
     assert_eq!(
         saved,
         json!({ "baseUrl": "https://example.atlassian.net", "email": "anna@example.com", "tokenHint": "…9876", "configured": true,
-                "source": "token", "atlassianState": null, "siteUrl": null, "missingScopes": [] })
+                "source": "token", "atlassianState": null, "siteUrl": null, "missingScopes": [], "webhook": polling() })
     );
     assert!(!admin.get("/jira/settings").await.to_string().contains("secret-token"));
 
@@ -92,7 +97,7 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
     assert_eq!(
         kept,
         json!({ "baseUrl": "https://example.atlassian.net/jira", "email": "", "tokenHint": "…9876", "configured": true,
-                "source": "server", "atlassianState": null, "siteUrl": null, "missingScopes": [] })
+                "source": "server", "atlassianState": null, "siteUrl": null, "missingScopes": [], "webhook": polling() })
     );
 
     // The stored token is not sent to another server just because the address changed.

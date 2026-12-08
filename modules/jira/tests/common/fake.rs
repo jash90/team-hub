@@ -165,6 +165,16 @@ pub struct FakeIssue {
 /// A request, as `METHOD /path`, and what happens while it is being answered.
 pub type Meanwhile = (String, Box<dyn FnOnce(&mut Upstream) + Send>);
 
+/// One of the app's dynamic webhooks the fake keeps (TEAM-57).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FakeWebhook {
+    pub id: i64,
+    pub url: String,
+    pub jql: String,
+    pub events: Vec<String>,
+    pub expires: chrono::DateTime<chrono::Utc>,
+}
+
 /// Which bearer tokens the server takes, when another stand-in hands them out.
 pub type Bearers = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -283,6 +293,12 @@ pub struct Upstream {
     pub filter_board: bool,
     /// What happens once while a request is being answered: its method and path, and the work.
     pub meanwhile: Option<Meanwhile>,
+    /// The app's dynamic webhooks (TEAM-57), and how many it may have: Jira allows an OAuth 2.0
+    /// app 5 per user on a site.
+    pub webhooks: Vec<FakeWebhook>,
+    pub webhook_limit: usize,
+    /// A webhook whose JQL filter holds one of these is refused with an error of Jira's.
+    pub refused_filters: Vec<String>,
 }
 
 impl Upstream {
@@ -350,6 +366,9 @@ impl Upstream {
             starts_over: false,
             filter_board: false,
             meanwhile: None,
+            webhooks: Vec::new(),
+            webhook_limit: 5,
+            refused_filters: Vec::new(),
         }
     }
 
@@ -849,6 +868,22 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
         return (StatusCode::FORBIDDEN, "refused").into_response();
     }
 
+    if method == Method::GET && upstream.cloud && segments == ["rest", "api", "3", "webhook"] {
+        let all = upstream
+            .webhooks
+            .iter()
+            .map(|webhook| json!({
+                "id": webhook.id,
+                "url": webhook.url,
+                "jqlFilter": webhook.jql,
+                "events": webhook.events,
+                "expirationDate": webhook.expires.format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string(),
+            }))
+            .collect();
+
+        return Json(page(&query, limit, all, "values")).into_response();
+    }
+
     if let Some(response) = upstream.written(&method, &path, &segments, &body, &headers) {
         return response;
     }
@@ -1140,6 +1175,57 @@ impl Upstream {
         issue.history.push(FakeHistory { id, author: author.to_string(), created: at, items });
     }
 
+    /// Registers, refreshes and deletes the app's dynamic webhooks as Jira's reference describes
+    /// (https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-webhooks/); none for
+    /// any other change.
+    fn webhook_change(&mut self, method: &str, segments: &[&str], said: &Value) -> Option<Response> {
+        let ids = |said: &Value| said["webhookIds"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect::<Vec<_>>()).unwrap_or_default();
+        let lifetime = chrono::Utc::now() + chrono::Duration::days(30);
+
+        match (method, segments) {
+            ("POST", ["rest", "api", "3", "webhook"]) => {
+                let url = said["url"].as_str().unwrap_or_default().to_string();
+                let mut results = Vec::new();
+
+                for wanted in said["webhooks"].as_array().cloned().unwrap_or_default() {
+                    let jql = wanted["jqlFilter"].as_str().unwrap_or_default().to_string();
+
+                    if let Some(refused) = self.refused_filters.iter().find(|part| jql.contains(part.as_str())) {
+                        results.push(json!({ "errors": [format!("The value '{refused}' does not exist for the field 'project'.")] }));
+                    } else if self.webhooks.len() >= self.webhook_limit {
+                        results.push(json!({ "errors": ["The limit of webhooks for this app and user has been reached"] }));
+                    } else {
+                        let id = self.fresh_id();
+                        let events = wanted["events"].as_array().cloned().unwrap_or_default().iter().filter_map(|event| event.as_str().map(String::from)).collect();
+
+                        self.webhooks.push(FakeWebhook { id, url: url.clone(), jql, events, expires: lifetime });
+                        results.push(json!({ "createdWebhookId": id }));
+                    }
+                }
+
+                Some(Json(json!({ "webhookRegistrationResult": results })).into_response())
+            }
+            ("PUT", ["rest", "api", "3", "webhook", "refresh"]) => {
+                let asked = ids(said);
+
+                // Ids it does not know are ignored.
+                for webhook in self.webhooks.iter_mut().filter(|webhook| asked.contains(&webhook.id)) {
+                    webhook.expires = lifetime;
+                }
+
+                Some(Json(json!({ "expirationDate": lifetime.format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string() })).into_response())
+            }
+            ("DELETE", ["rest", "api", "3", "webhook"]) => {
+                let asked = ids(said);
+
+                self.webhooks.retain(|webhook| !asked.contains(&webhook.id));
+
+                Some(StatusCode::ACCEPTED.into_response())
+            }
+            _ => None,
+        }
+    }
+
     /// Answers a change; none for what only reads.
     fn written(&mut self, method: &Method, path: &str, segments: &[&str], body: &Bytes, headers: &HeaderMap) -> Option<Response> {
         let said: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
@@ -1165,6 +1251,10 @@ impl Upstream {
 
         if segments.first() != Some(&"rest") || !self.cloud {
             return None;
+        }
+
+        if let Some(answer) = self.webhook_change(method, segments, said) {
+            return Some(answer);
         }
 
         match (method, &segments[1..]) {

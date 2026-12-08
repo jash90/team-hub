@@ -554,6 +554,11 @@ export const exact: Record<string, string> = {
     'To nie jest identyfikator klienta: skopiuj go z ustawień aplikacji w konsoli deweloperskiej Atlassiana',
   'The administrator of this instance has not set up the Atlassian app yet': 'Administrator tej instancji nie skonfigurował jeszcze aplikacji Atlassiana',
   "The delivery is not signed by this instance's Atlassian app": 'Ta wiadomość nie jest podpisana przez aplikację Atlassiana tej instancji',
+  "The owner who connected Atlassian is no longer in this organization, so Jira's webhooks stopped; an owner connects to Atlassian again":
+    'Właściciel, który połączył Atlassiana, nie należy już do tej organizacji, więc webhooki Jiry przestały działać; właściciel musi ponownie połączyć się z Atlassianem',
+  "Reconnect to Atlassian to grant manage:jira-webhook: the organization's connection was made before Jira's webhooks needed it":
+    'Połącz się ponownie z Atlassianem, aby przyznać manage:jira-webhook: połączenie organizacji powstało, zanim webhooki Jiry go potrzebowały',
+  'Jira did not say which webhooks it registered': 'Jira nie podała, które webhooki zarejestrowała',
   'Atlassian cannot be reached; try again later': 'Nie można połączyć się z Atlassianem; spróbuj ponownie później',
   'Atlassian did not list the sites the access reaches; connect again': 'Atlassian nie podał witryn, do których daje dostęp; połącz ponownie',
   'An organization is connected to Atlassian in the browser, signed in, not with an API token':
@@ -902,6 +907,7 @@ export const patterns: Record<string, string> = {
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',
   'Jira refused the change: {message}': 'Jira odrzuciła zmianę: {message}',
+  'Jira did not register the webhooks: {reasons}': 'Jira nie zarejestrowała webhooków: {reasons}',
   'Jira does not say whether a board has {name}': 'Jira nie mówi, czy tablica ma włączoną funkcję {name}',
   'Jira refused the change with status {status}': 'Jira odrzuciła zmianę kodem {status}',
   'Jira has no issue type that stands for “{name}”; choose one Jira has': 'Jira nie ma typu zadania odpowiadającego „{name}”; wybierz taki, który ma',

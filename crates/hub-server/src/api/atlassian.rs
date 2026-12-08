@@ -109,6 +109,9 @@ async fn choose_site(State(app): State<App>, user: AuthUser, Json(choice): Json<
 async fn disconnect(State(app): State<App>, user: AuthUser) -> Reply<AtlassianConnection> {
     user.require_owner()?;
     app.run(move |app| {
+        // What the modules registered through the connection goes first, while its tokens work:
+        // Jira's webhooks. Each holds what it answers until the connection is gone.
+        let _held: Vec<Box<dyn std::any::Any>> = app.modules.iter().filter_map(|module| module.atlassian_disconnecting(app, user.org)).collect();
         app.db.write(|tx| atlassian::disconnect(tx, &user.actor(), user.org))?;
         app.read(|connection| atlassian::status(app, connection, user.org))
     })

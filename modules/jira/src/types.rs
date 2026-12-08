@@ -29,6 +29,46 @@ pub struct JiraSettings {
     /// granted (it was made before they were added): until an owner connects again, Jira stays on
     /// the address and token. Empty otherwise.
     pub missing_scopes: Vec<String>,
+    /// Jira's webhooks for the organization (TEAM-57).
+    pub webhook: JiraWebhookStatus,
+}
+
+/// Where the organization's registration of Jira's webhooks stands (TEAM-57).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum JiraWebhookState {
+    /// Jira sends its changes as they happen.
+    Registered,
+    /// Wanted, and registered at the next check (within a minute).
+    Pending,
+    /// Wanted, but not registered, or no longer kept alive: `error` says why. Jira is read on a
+    /// timer meanwhile.
+    Failed,
+    /// None is wanted: Jira is not reached through the organization's Atlassian connection (Jira
+    /// Server or Data Center, an API token), or no project of its site is tied to Jira here. Jira
+    /// is read on a timer.
+    Polling,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraWebhookStatus {
+    pub state: JiraWebhookState,
+    /// Why they are not registered, or not kept alive, in the server's words.
+    pub error: Option<String>,
+    /// How many of the projects tied to Jira the webhooks cover, and how many are left out
+    /// because Jira takes no more webhooks of one person.
+    pub projects: i64,
+    pub left_out: i64,
+    /// When they run out unless refreshed (they are, a week before), when and by whose grant they
+    /// were registered.
+    pub expires_at: Option<String>,
+    pub registered_at: Option<String>,
+    pub registered_by: Option<String>,
+    /// When a delivery last named one of the organization's projects.
+    pub last_delivery_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, TS)]
