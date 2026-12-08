@@ -190,6 +190,9 @@ async fn move_page(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
 struct DeleteQuery {
     #[serde(default)]
     recursive: bool,
+    /// Also move the mirrored pages that go to the trash of the system they mirror, at its next sync.
+    #[serde(default)]
+    trash: bool,
 }
 
 async fn delete_page(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Query(query): Query<DeleteQuery>) -> Reply<Value> {
@@ -199,7 +202,7 @@ async fn delete_page(State(app): State<App>, user: AuthUser, Path(id): Path<Id>,
                 let (page, access) = pages::page_access(tx, &user, id)?;
                 access.require_edit()?;
 
-                pages::delete_page(tx, &access.space, &page, query.recursive)
+                pages::delete_page(tx, &access.space, &page, query.recursive, query.trash)
             })
         })
         .await?;

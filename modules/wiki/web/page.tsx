@@ -93,6 +93,49 @@ function useHeadings(body: string): [RefObject<HTMLDivElement | null>, Heading[]
   return [container, headings];
 }
 
+/** Asks before deleting a page; in a space synced both ways with Confluence, also whether to move it to Confluence's trash. */
+function DeleteDialog({ page, onClose }: { page: WikiPageDetail; onClose: () => void }) {
+  const [trash, setTrash] = useState(false);
+  const below = page.children.length > 0;
+
+  return (
+    <ConfirmDialog
+      title={t('Delete “{title}”?', { title: page.title })}
+      body={
+        <>
+          {below
+            ? t('The page is deleted together with everything under it ({pages} directly), with history and links. This cannot be undone.', { pages: countOf(page.children.length, 'page', 'pages') })
+            : t('The page is deleted with its history and its links. This cannot be undone.')}
+          {page.canTrashInSource && (
+            <>
+              <label className="check wiki-delete-trash">
+                <input type="checkbox" checked={trash} onChange={(event) => setTrash(event.target.checked)} />
+                <span>{below ? t('Also move these pages to the Confluence trash') : t('Also move it to the Confluence trash?')}</span>
+              </label>
+              <span className="muted wiki-delete-note">
+                {trash
+                  ? below
+                    ? t('The next sync with Confluence moves them to its trash; team-hub never deletes them there for good, and they can be restored for as long as Confluence keeps them in its trash.')
+                    : t('The next sync with Confluence moves it to its trash; team-hub never deletes it there for good, and it can be restored for as long as Confluence keeps it in its trash.')
+                  : below
+                    ? t('Confluence keeps them, and a sync does not bring them back here.')
+                    : t('Confluence keeps it, and a sync does not bring it back here.')}
+              </span>
+            </>
+          )}
+        </>
+      }
+      confirm={below ? t('Delete with the pages under it') : t('Delete page')}
+      danger
+      onClose={onClose}
+      onConfirm={async () => {
+        await api.del(`${BASE}/pages/${page.id}?recursive=${below}${trash ? '&trash=true' : ''}`);
+        navigate(page.parentId !== null ? pagePath(page.spaceKey, page.parentId) : `/wiki/${page.spaceKey}`);
+      }}
+    />
+  );
+}
+
 type ViewProps = {
   page: WikiPageDetail;
   nodes: WikiTreeNode[];
@@ -317,23 +360,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
           }}
         />
       )}
-      {dialog === 'delete' && (
-        <ConfirmDialog
-          title={t('Delete “{title}”?', { title: page.title })}
-          body={
-            page.children.length > 0
-              ? t('The page is deleted together with everything under it ({pages} directly), with history and links. This cannot be undone.', { pages: countOf(page.children.length, 'page', 'pages') })
-              : t('The page is deleted with its history and its links. This cannot be undone.')
-          }
-          confirm={page.children.length > 0 ? t('Delete with the pages under it') : t('Delete page')}
-          danger
-          onClose={() => setDialog(null)}
-          onConfirm={async () => {
-            await api.del(`${BASE}/pages/${page.id}?recursive=${page.children.length > 0}`);
-            navigate(page.parentId !== null ? pagePath(page.spaceKey, page.parentId) : `/wiki/${page.spaceKey}`);
-          }}
-        />
-      )}
+      {dialog === 'delete' && <DeleteDialog page={page} onClose={() => setDialog(null)} />}
     </article>
   );
 }

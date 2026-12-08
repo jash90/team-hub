@@ -148,6 +148,21 @@ END;
 ALTER TABLE wiki_page ADD COLUMN synced_version INTEGER;
 UPDATE wiki_page SET synced_version = version WHERE source_id IS NOT NULL;
 ALTER TABLE wiki_page ADD COLUMN locked_reason TEXT;
+"#,
+    r#"
+-- Mirrored pages deleted here from a space synced both ways (TEAM-58), by their id in the source,
+-- so that a sync does not bring them back. `trash` asks for the page to be moved to the source's
+-- trash at the next sync; such a row goes once it is there, so that a page restored from that
+-- trash comes back. The others stay: the page was deleted here only.
+CREATE TABLE wiki_deleted (
+    space_id INTEGER NOT NULL REFERENCES wiki_space (id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    trash INTEGER NOT NULL DEFAULT 0,
+    deleted_at TEXT NOT NULL,
+    by_user INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    PRIMARY KEY (space_id, source_id)
+);
 "#];
 
 impl Module for WikiModule {
@@ -175,6 +190,7 @@ impl Module for WikiModule {
             OrgTable::rows("wiki_page", format!("SELECT * FROM wiki_page WHERE space_id IN ({spaces})")),
             OrgTable::rows("wiki_revision", format!("SELECT * FROM wiki_revision WHERE page_id IN ({pages})")),
             OrgTable::rows("wiki_detached", format!("SELECT * FROM wiki_detached WHERE space_id IN ({spaces})")),
+            OrgTable::rows("wiki_deleted", format!("SELECT * FROM wiki_deleted WHERE space_id IN ({spaces})")),
             OrgTable::left("wiki_fts", "the search index, made from the pages"),
         ]
     }

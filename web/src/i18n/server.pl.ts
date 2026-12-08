@@ -451,6 +451,19 @@ export const exact: Record<string, string> = {
   'The page was changed in Confluence after the version these edits started from; neither side was overwritten':
     'Strona została zmieniona w Confluence po wersji, od której zaczęły się te zmiany; żadna ze stron nie została nadpisana',
   'The page could not be converted to Markdown': 'Nie udało się przekształcić strony na Markdown',
+  // pages made and deleted here (TEAM-58)
+  'This space is not synced both ways with Confluence, so its pages can be deleted only here':
+    'Ta przestrzeń nie jest synchronizowana z Confluence w obie strony, więc jej strony można usunąć tylko tutaj',
+  'This space was imported from one Confluence page down, so a page at its top would land outside it in Confluence; move this page under another page to create it there':
+    'Tę przestrzeń zaimportowano od jednej strony Confluence w dół, więc strona na jej najwyższym poziomie trafiłaby w Confluence poza nią; przenieś tę stronę pod inną stronę, aby utworzyć ją tam',
+  'The page above this one is not in Confluence and will not be sent there; move this page under a page that is to create it in Confluence':
+    'Strony nadrzędnej nie ma w Confluence i nie zostanie tam wysłana; przenieś tę stronę pod stronę, która tam jest, aby utworzyć ją w Confluence',
+  'Confluence already has another page with this title in the space; rename this page to create it there':
+    'Confluence ma już w tej przestrzeni inną stronę o tym tytule; zmień tytuł tej strony, aby utworzyć ją tam',
+  "Confluence refused to create the page; the token's account may not be allowed to add pages to this space":
+    'Confluence odmówiło utworzenia strony; konto, do którego należy token, może nie mieć prawa dodawać stron w tej przestrzeni',
+  "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it":
+    'Confluence odmówiło przeniesienia strony do kosza; konto, do którego należy token, może nie mieć prawa jej usunąć',
 
   // ---- Jira: sending changes ----
   'The keys of this project come from another system; an issue cannot be created in it this way': 'Klucze tego projektu nadaje inny system; w ten sposób nie można w nim utworzyć zadania',
@@ -914,6 +927,12 @@ export const patterns: Record<string, string> = {
     'Strony ze zmianami, których Confluence nie przyjęło: {count} (w tym {title}: {t:reason}). Popraw je, włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
   'Pages with edits not sent to Confluence yet: {count} ({title} among them). Switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence':
     'Strony ze zmianami jeszcze niewysłanymi do Confluence: {count} (w tym {title}). Włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Pages made here that wait to be created in Confluence: {count} ({title} among them). Sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence':
+    'Strony utworzone tutaj, które czekają na utworzenie w Confluence: {count} (w tym {title}). Zsynchronizuj przestrzeń, przenosząc lub zmieniając tytuły tych, których synchronizacja nie tworzy, albo usuń te strony tutaj, zanim zerwiesz powiązanie z Confluence',
+  'Pages made here that wait to be created in Confluence: {count} ({title} among them). Switch two-way sync on and sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence':
+    'Strony utworzone tutaj, które czekają na utworzenie w Confluence: {count} (w tym {title}). Włącz synchronizację w obie strony i zsynchronizuj przestrzeń, przenosząc lub zmieniając tytuły tych, których synchronizacja nie tworzy, albo usuń te strony tutaj, zanim zerwiesz powiązanie z Confluence',
+  'Pages deleted here that wait to be moved to the Confluence trash: {count} ({title} among them). Sync the space, or switch two-way sync off to keep them deleted here only, before letting go of Confluence':
+    'Strony usunięte tutaj, które czekają na przeniesienie do kosza Confluence: {count} (w tym {title}). Zsynchronizuj przestrzeń albo wyłącz synchronizację w obie strony, aby zostały usunięte tylko tutaj, zanim zerwiesz powiązanie z Confluence',
   'Someone is letting go of Confluence for the space {space}; try again once that is done':
     'Ktoś właśnie zrywa powiązanie przestrzeni {space} z Confluence; spróbuj ponownie, gdy to się skończy',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',

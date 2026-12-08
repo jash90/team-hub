@@ -6,11 +6,15 @@
 //! with parents before their children, then `refresh_links` once for the pages written.
 //!
 //! A module that also writes pages back to their source (two-way sync) reads the pages edited
-//! here since with `unsent_pages`, and says what the source took with `mark_sent`. The importer
-//! never overwrites a page with edits that were not sent.
+//! here since with `unsent_pages`, and says what the source took with `mark_sent`; a page made
+//! here that the source took becomes a mirrored page with `mark_created` (`created_for_deleted`
+//! when it was deleted here before the source answered). The importer never
+//! overwrites a page with edits that were not sent. A mirrored page deleted here from such a
+//! space is remembered (`deleted_sources`), and moved to the source's trash when the person
+//! deleting it asked for that (`trash_requests`, `trashed`).
 
 use std::collections::hash_map::Entry;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hub_app::db::query_all;
 use hub_app::{ApiError, ApiResult, Tx};
@@ -241,8 +245,9 @@ pub fn lock_all(tx: &Tx, space_id: Id) -> ApiResult<()> {
 }
 
 /// Lets go of the source of a mirrored space: the space and every page of it become ordinary ones
-/// here, open for editing, and the pages detached earlier are no longer remembered, since nothing
-/// will be imported into the space again. The source's own records of the space are the importing
+/// here, open for editing, and the pages detached or deleted here earlier are no longer remembered,
+/// since nothing will be imported into the space again. Whoever calls this has made sure that no
+/// deleted page still waits to be moved to the source's trash. The source's own records of the space are the importing
 /// module's to delete, in the same transaction.
 pub fn release_space(tx: &Tx, space_id: Id) -> ApiResult<()> {
     tx.execute(
@@ -251,6 +256,7 @@ pub fn release_space(tx: &Tx, space_id: Id) -> ApiResult<()> {
         [space_id],
     )?;
     tx.execute("DELETE FROM wiki_detached WHERE space_id = ?1", [space_id])?;
+    tx.execute("DELETE FROM wiki_deleted WHERE space_id = ?1", [space_id])?;
     tx.execute("UPDATE wiki_space SET source = 'local', source_ref = NULL WHERE id = ?1", [space_id])?;
 
     Ok(())
@@ -351,6 +357,75 @@ pub fn mark_sent(tx: &Tx, page_id: Id, source_id: &str, version: i64, source_ver
         "UPDATE wiki_page SET source_version = ?1, synced_version = ?2 WHERE id = ?3 AND source_id = ?4",
         (source_version, version, page_id, source_id),
     )?;
+
+    Ok(())
+}
+
+/// Records that the source took page `page_id`, made here, as its page `source_id` at version
+/// `source_version` (shown at `source_url`), from version `version` here: the page mirrors it from
+/// now on. False, and nothing changes, when the page has a source by now, or when another page of
+/// its space already mirrors `source_id`.
+pub fn mark_created(tx: &Tx, page_id: Id, source_id: &str, source_version: i64, source_url: &str, version: i64) -> ApiResult<bool> {
+    let changed = tx.execute(
+        "UPDATE wiki_page SET source_id = ?2, source_version = ?3, source_url = ?4, synced_version = ?5
+         WHERE id = ?1 AND source_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM wiki_page other WHERE other.space_id = wiki_page.space_id AND other.source_id = ?2)",
+        rusqlite::params![page_id, source_id, source_version, source_url, version],
+    )?;
+
+    Ok(changed > 0)
+}
+
+/// The source ids of the mirrored pages deleted here from a space: a sync leaves each out, with
+/// what is under it in the source.
+pub fn deleted_sources(connection: &Connection, space_id: Id) -> ApiResult<HashSet<String>> {
+    let rows = query_all(connection, "SELECT source_id FROM wiki_deleted WHERE space_id = ?1", [space_id], |row| row.get::<_, String>(0))?;
+
+    Ok(rows.into_iter().collect())
+}
+
+/// Records that the source made its page `source_id` for a page made here and deleted before the
+/// source's answer came: a sync leaves it out as a page deleted here, and the source keeps it, as
+/// nobody asked for its trash. Nothing changes when a page of the space mirrors `source_id`.
+pub fn created_for_deleted(tx: &Tx, space_id: Id, source_id: &str, title: &str) -> ApiResult<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO wiki_deleted (space_id, source_id, title, trash, deleted_at, by_user)
+         SELECT ?1, ?2, ?3, 0, ?4, NULL WHERE NOT EXISTS (SELECT 1 FROM wiki_page WHERE space_id = ?1 AND source_id = ?2)",
+        rusqlite::params![space_id, source_id, title, tx.now],
+    )?;
+
+    Ok(())
+}
+
+/// A mirrored page deleted here by someone who asked for it to go to the source's trash too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrashRequest {
+    pub source_id: String,
+    pub title: String,
+}
+
+/// The pages of a space waiting to be moved to the source's trash, in the order they were deleted.
+pub fn trash_requests(connection: &Connection, space_id: Id) -> ApiResult<Vec<TrashRequest>> {
+    query_all(
+        connection,
+        "SELECT source_id, title FROM wiki_deleted WHERE space_id = ?1 AND trash = 1 ORDER BY deleted_at, source_id",
+        [space_id],
+        |row| Ok(TrashRequest { source_id: row.get(0)?, title: row.get(1)? }),
+    )
+}
+
+/// Records that the source has moved the page to its trash: it is forgotten here, so that a sync
+/// brings it back once it is restored there.
+pub fn trashed(tx: &Tx, space_id: Id, source_id: &str) -> ApiResult<()> {
+    tx.execute("DELETE FROM wiki_deleted WHERE space_id = ?1 AND source_id = ?2 AND trash = 1", (space_id, source_id))?;
+
+    Ok(())
+}
+
+/// Turns the pages of a space waiting to go to the source's trash into pages deleted here only:
+/// a space no longer synced both ways sends nothing, and must not send these should it be again.
+pub fn keep_deleted_here(tx: &Tx, space_id: Id) -> ApiResult<()> {
+    tx.execute("UPDATE wiki_deleted SET trash = 0 WHERE space_id = ?1", [space_id])?;
 
     Ok(())
 }

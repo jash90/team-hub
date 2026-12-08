@@ -383,11 +383,12 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // The core migrations after the rebuild run too; none of them changes a value the filler wrote
     // (TEAM-62's set the memberships of organization 1, and no integer of the filler is 1; one
     // makes `mail_outbox` again with its rows as they were and adds empty columns, taken off by
-    // `without_added_columns`). So does the wiki's migration after its rebuild (TEAM-58), whose
-    // added columns `without_added_columns` takes off too.
+    // `without_added_columns`). So do the wiki's migrations after its rebuild (TEAM-58), whose
+    // added columns `without_added_columns` takes off too, and whose table of pages deleted here
+    // comes empty.
     let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len())
         .map(|version| format!("core {version}"))
-        .chain([format!("e2e {}", e2e_counting()), "wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string()])
+        .chain([format!("e2e {}", e2e_counting()), "wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string(), "wiki 7".to_string()])
         .collect();
     assert_eq!(run, expected, "the two rebuilds, the core migrations after them, the counting of test run files, and nothing else, ran");
 

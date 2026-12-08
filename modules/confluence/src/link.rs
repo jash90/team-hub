@@ -10,8 +10,9 @@
 //!   to the audit log as the switch by hand writes it.
 //!
 //! An owner can also let go of the tie of a space imported earlier (`POST /imports/{key}/release`),
-//! refused while a page holds edits not sent to Confluence or the space is being synced. Letting go
-//! is written to the organization's audit log (TEAM-63) with the space in Confluence it was tied to.
+//! refused while a page holds edits not sent to Confluence, waits to be created there or to be moved
+//! to its trash (TEAM-58), or the space is being synced. Letting go is written to the
+//! organization's audit log (TEAM-63) with the space in Confluence it was tied to.
 //! An import without a mode leaves the space a mirror, as it always did, and nothing lets go of the
 //! spaces imported before this by itself.
 //!
@@ -94,8 +95,9 @@ pub(crate) fn finish(tx: &Tx, space: &SpaceRecord, start: &Start, report: &mut C
     Ok(())
 }
 
-/// Refuses while a page of the space holds edits that are not in Confluence: letting go would leave
-/// them here only, with nobody told. Each refusal names a page and the way out.
+/// Refuses while a page of the space holds edits that are not in Confluence, waits to be created
+/// there, or waits to be moved to its trash: letting go would leave them here only, with nobody
+/// told. Each refusal names a page and the way out.
 fn require_nothing_unsent(connection: &Connection, space: &SpaceRecord) -> ApiResult<()> {
     let held: Option<(i64, String, String)> = query_one(
         connection,
@@ -134,15 +136,51 @@ fn require_nothing_unsent(connection: &Connection, space: &SpaceRecord) -> ApiRe
         }));
     }
 
+    // Pages made here that Confluence does not have yet (TEAM-58): letting go would leave them
+    // waiting for a sync that never comes.
+    let queued: Option<(i64, String)> = query_one(
+        connection,
+        "SELECT (SELECT count(*) FROM confluence_create c JOIN wiki_page p ON p.id = c.page_id WHERE p.space_id = ?1), p.title
+         FROM confluence_create c JOIN wiki_page p ON p.id = c.page_id WHERE p.space_id = ?1 ORDER BY p.title COLLATE NOCASE, p.id LIMIT 1",
+        [space.id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    if let Some((count, title)) = queued {
+        return Err(ApiError::conflict(if two_way {
+            format!(
+                "Pages made here that wait to be created in Confluence: {count} ({title} among them). Sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence"
+            )
+        } else {
+            format!(
+                "Pages made here that wait to be created in Confluence: {count} ({title} among them). Switch two-way sync on and sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence"
+            )
+        }));
+    }
+
+    // Pages deleted here with the trash asked for, which only a space synced both ways keeps
+    // (switching it off makes them deletes made here only, as letting go does).
+    if two_way {
+        let trashes = store::trash_requests(connection, space.id)?;
+
+        if let Some(first) = trashes.iter().min_by_key(|request| (request.title.to_lowercase(), request.source_id.clone())) {
+            let (count, title) = (trashes.len(), &first.title);
+
+            return Err(ApiError::conflict(format!(
+                "Pages deleted here that wait to be moved to the Confluence trash: {count} ({title} among them). Sync the space, or switch two-way sync off to keep them deleted here only, before letting go of Confluence"
+            )));
+        }
+    }
+
     Ok(())
 }
 
 /// Lets go of the tie between `space` and Confluence on behalf of `actor`: the space and its pages
 /// stay as ordinary ones, open for editing, and what only a mirror needs goes (the import's
 /// configuration and last report, two-way sync, the storage of locked elements, the pages detached
-/// earlier). A page that names locked elements gets a new version in which each reads as what it
+/// earlier, the pages deleted here only). A page that names locked elements gets a new version in which each reads as what it
 /// says ([`convert::unlock`]), since nothing keeps them in Confluence any more. Refused while a
-/// page holds edits not sent; whoever calls this has made sure that the space is not being synced.
+/// page holds edits not sent, waits to be created in Confluence or to be moved to its trash; whoever calls this has made sure that the space is not being synced.
 /// It cannot be undone, so the audit log says who let go, and of which space in Confluence.
 pub(crate) fn release(tx: &Tx, space: &SpaceRecord, actor: &Actor) -> ApiResult<()> {
     require_nothing_unsent(tx, space)?;
@@ -178,7 +216,10 @@ pub(crate) fn release(tx: &Tx, space: &SpaceRecord, actor: &Actor) -> ApiResult<
     tx.execute("DELETE FROM confluence_locked WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id = ?1)", [space.id])?;
     tx.execute("DELETE FROM confluence_import WHERE space_id = ?1", [space.id])?;
     // The pages lose their source here, which takes whatever `confluence_push` held of them too
-    // (trigger `confluence_push_detached`); nothing is held, or this was refused above.
+    // (trigger `confluence_push_detached`), and the pages deleted here only are forgotten; nothing
+    // is held or waits to be created or trashed, or this was refused above. With
+    // `confluence_import` gone, a page made in the space later is not queued for Confluence
+    // (trigger `confluence_create_queued`).
     store::release_space(tx, space.id)?;
     tx.emit_in(space.org_id, "confluence.released", space.project_id, json!({ "wikiSpaceKey": space.key, "spaceKey": remote }))?;
 

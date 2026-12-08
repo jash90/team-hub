@@ -38,10 +38,10 @@ what the caller may do.
 | Route | Request | Response |
 |---|---|---|
 | `POST /spaces/{key}/pages` | `WikiNewPage` `{ title, body?, parentId?, templateId? }` | `WikiPageDetail`. Appended after its siblings. Without `body`, `templateId` supplies it |
-| `GET /pages/{id}` | | `WikiPageDetail` |
+| `GET /pages/{id}` | | `WikiPageDetail`; `canTrashInSource` says that deleting the page can also move it to Confluence's trash (its space is synced both ways, and the page or a page under it mirrors Confluence) |
 | `PATCH /pages/{id}` | `WikiPagePatch` `{ title?, body?, baseVersion, message? }` | `WikiPageDetail`. **409** when `baseVersion` is not the current version ("Someone else saved version N…") and when the page is `locked` (its `lockedReason` when it has one, otherwise "…detach it to edit"), and when the title of a mirrored page changes (a page synced both ways keeps the title its source gives it). A save that changes nothing creates no version |
 | `POST /pages/{id}/move` | `WikiMove` `{ parentId, position }` (`parentId: null` = top level; `position` = index among the new siblings) | `WikiPageDetail`. 400 for a parent in another space or under the page itself; 409 for a mirrored page, locked or not |
-| `DELETE /pages/{id}?recursive=true\|false` | | `{ deleted: n }`. 409 when the page has children and `recursive` is not `true`. A locked page can be deleted; the next import brings it back unless it is excluded there |
+| `DELETE /pages/{id}?recursive=true\|false&trash=true\|false` | | `{ deleted: n }`. 409 when the page has children and `recursive` is not `true`. A locked page can be deleted. In a space synced both ways (a module says so through `Module::writes_back`), every mirrored page that goes is remembered by its source id in `wiki_deleted`, so that a sync leaves it out (with what is under it in the source); with `trash=true` the next sync also moves each of them to Confluence's trash (never purged), and the row goes once it is there. Elsewhere the next import brings a mirrored page back unless it is excluded there, and `trash=true` is refused (409) when a mirrored page would go |
 | `POST /pages/{id}/detach` | | `WikiPageDetail`. Clears `locked`, `sourceId`, `sourceVersion`, `sourceUrl`; the importer never touches the page again |
 
 `WikiPageDetail` is the page (`WikiPage`: `{ id, spaceId, spaceKey, parentId, title, body, position, version, authorId, updatedBy, createdAt, updatedAt, sourceId, sourceVersion, sourceUrl, locked, lockedReason }`) plus:
@@ -115,17 +115,24 @@ Two-way sync: `set_lock` opens a mirrored page for editing or locks it with a re
 (`lockedReason`; on a page left open, why its edits did not go back), `lock_all` locks a
 space's mirrored pages again. `release_space` lets go of the source of a mirrored space (TEAM-65): the space
 (`source` back to `local`) and its pages become ordinary ones, open for editing, and its
-`wiki_detached` rows go; the importing module deletes its own records in the same transaction. `wiki_page.synced_version`
+`wiki_detached` and `wiki_deleted` rows go (the importing module first refuses while a deleted page waits for the source's trash); the importing module deletes its own records in the same transaction. `wiki_page.synced_version`
 is the version here that matches `source_version`; the importer sets it whenever it stores a
 version. A mirrored page whose `version` is newer holds edits that were not sent:
 `upsert_imported_page` never overwrites it (`Unsent { changed }`, `changed` when the source has
 another version than the one the edits started from), `unsent_pages` lists such pages with the
 names of their editors, and `mark_sent` records the version the source took (a version saved
-meanwhile stays unsent, against the new one).
+meanwhile stays unsent, against the new one). `mark_created` makes a page made here the mirror of
+the page the source created from it (refused when the page has a source by now, or another page
+of the space mirrors that id), and `created_for_deleted` remembers the source's page made for a
+page deleted here before the source answered, as deleted here only. `deleted_sources` lists the source ids of mirrored pages deleted
+here, `trash_requests` those to move to the source's trash, `trashed` forgets one the source has
+moved there, and `keep_deleted_here` turns the requests of a space into deletes made here only.
 
 ## Tables
 
 `wiki_space`, `wiki_page`, `wiki_revision`, `wiki_detached` (source ids of detached pages),
+`wiki_deleted` (`space_id`, `source_id`, `title`, `trash`, `deleted_at`, `by_user`: mirrored pages
+deleted here from a space synced both ways),
 and the FTS5 table `wiki_fts(title, body)` with rowid = page id, holding text folded with
 `hub_core::text::fold`.
 
@@ -138,7 +145,7 @@ The default export of `index.tsx` is `wikiModule`; texts are English in place wi
 |---|---|
 | `/wiki` | The spaces as cards, "New space", and search over all pages (`?q=`, `&space=KEY` limits it). `?project=KEY` opens the space bound to that project, or offers to create one |
 | `/wiki/:space` | The space: page tree on the left (folding remembered per space, "+" adds a child), its first page on the right |
-| `/wiki/:space/:page` | A page: breadcrumbs, text, table of contents (three headings or more), children, linked issues with their live status, backlinks, the banner of a Confluence mirror that is locked or whose edits were not sent, with its reason and "Detach to edit" (also "Detach from Confluence" in the page's menu) |
+| `/wiki/:space/:page` | A page: breadcrumbs, text, table of contents (three headings or more), children, linked issues with their live status, backlinks, the banner of a Confluence mirror that is locked or whose edits were not sent, with its reason and "Detach to edit" (also "Detach from Confluence" in the page's menu), and a delete dialog that, in a space synced both ways, asks whether to also move the page to the Confluence trash |
 | `/wiki/:space/:page/edit` | The editor, with a live preview beside it on wide screens. When somebody else saves meanwhile, the draft stays and the person compares, then saves theirs as the next version or takes the other one |
 | `/wiki/:space/:page/history` | The versions; `?v=N` shows one, `?from=A&to=B` the changes between two; restore |
 | `/wiki-go?title=&space=` | Where `[[Title]]` links land: opens the page of that title, or offers to create it |

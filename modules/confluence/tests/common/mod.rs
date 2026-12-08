@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -178,6 +178,23 @@ pub struct Upstream {
     pub bearers: Option<Bearers>,
     /// The path of every request as it arrived, the prefix included, found or not.
     pub addresses: Vec<String>,
+    /// Every page Confluence created, as (page id, the body of the POST).
+    pub creates: Vec<(String, Value)>,
+    /// Statuses to answer the coming creates with, each after creating the page or not.
+    pub post_failures: Vec<(u16, bool)>,
+    /// How to answer the coming look-ups of a page by its title, one entry each: a status, or
+    /// none for answering properly.
+    pub find_failures: Vec<Option<u16>>,
+    /// Pages in the trash, which Confluence no longer lists, nor finds by id.
+    pub trashed: Vec<FakePage>,
+    /// Every DELETE of a page, as (page id, its query string).
+    pub deletes: Vec<(String, String)>,
+    /// Statuses to answer the coming DELETEs with, without moving the page to the trash.
+    pub delete_failures: Vec<u16>,
+    /// Holds the next create once it arrives: says so on the first, and goes on when the second says.
+    pub create_hold: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    /// Holds the next DELETE of a page in the same way.
+    pub delete_hold: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 /// A stand-in for Confluence on a port of this machine, serving `/wiki/rest/api`.
@@ -194,8 +211,8 @@ impl Fake {
         let base_url = format!("http://{}/wiki", listener.local_addr().expect("an address"));
         let routes = Router::new()
             .route("/wiki/rest/api/space", get(spaces))
-            .route("/wiki/rest/api/content", get(content))
-            .route("/wiki/rest/api/content/{id}", get(one_page).put(update_page))
+            .route("/wiki/rest/api/content", get(content).post(create_page))
+            .route("/wiki/rest/api/content/{id}", get(one_page).put(update_page).delete(trash_page))
             .with_state(state.clone());
         let through = state.clone();
         // Through Atlassian the site's API is under its cloud id; the rest is as on the site.
@@ -241,6 +258,46 @@ impl Fake {
     /// A page as Confluence has it now: (version, storage).
     pub fn page(&self, id: &str) -> (i64, String) {
         self.with(|upstream| upstream.pages.iter().find(|page| page.id == id).map(|page| (page.version, page.storage.clone())).expect("the page"))
+    }
+
+    /// The pages Confluence created since the last call, as (page id, the body of the POST).
+    pub fn take_creates(&self) -> Vec<(String, Value)> {
+        self.with(|upstream| std::mem::take(&mut upstream.creates))
+    }
+
+    /// Holds the next create once it arrives, before Confluence makes the page: the first answer is
+    /// told when it arrives, and the second lets it go on.
+    pub fn hold_next_create(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (arrived, on_arrival) = tokio::sync::oneshot::channel();
+        let (release, on_release) = tokio::sync::oneshot::channel();
+        self.with(|upstream| upstream.create_hold = Some((arrived, on_release)));
+
+        (on_arrival, release)
+    }
+
+    /// Holds the next DELETE of a page once it arrives, before Confluence moves the page to the
+    /// trash, as [`Fake::hold_next_create`] holds a create.
+    pub fn hold_next_delete(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (arrived, on_arrival) = tokio::sync::oneshot::channel();
+        let (release, on_release) = tokio::sync::oneshot::channel();
+        self.with(|upstream| upstream.delete_hold = Some((arrived, on_release)));
+
+        (on_arrival, release)
+    }
+
+    /// The DELETEs of pages since the last call, as (page id, query string).
+    pub fn take_deletes(&self) -> Vec<(String, String)> {
+        self.with(|upstream| std::mem::take(&mut upstream.deletes))
+    }
+
+    /// The page with this title among those Confluence lists: (id, parent, storage).
+    pub fn titled(&self, title: &str) -> Option<(String, Option<String>, String)> {
+        self.with(|upstream| upstream.pages.iter().find(|page| page.title == title).map(|page| (page.id.clone(), page.parent.clone(), page.storage.clone())))
+    }
+
+    /// Whether the page is in the trash.
+    pub fn in_trash(&self, id: &str) -> bool {
+        self.with(|upstream| upstream.trashed.iter().any(|page| page.id == id))
     }
 
     /// The requests made since the last call, as (path, start, limit, Authorization).
@@ -338,6 +395,12 @@ async fn content(State(state): State<Arc<Mutex<Upstream>>>, Query(query): Query<
         return refusal;
     }
 
+    if query.contains_key("title") && !upstream.find_failures.is_empty() {
+        if let Some(status) = upstream.find_failures.remove(0) {
+            return (StatusCode::from_u16(status).expect("a status"), "try later").into_response();
+        }
+    }
+
     if query.get("type").map(String::as_str) != Some("page") || query.get("expand").map(String::as_str) != Some("body.storage,version,ancestors") {
         return (StatusCode::BAD_REQUEST, "the import must ask for pages with body, version and ancestors").into_response();
     }
@@ -350,6 +413,7 @@ async fn content(State(state): State<Arc<Mutex<Upstream>>>, Query(query): Query<
     let all: Vec<Value> = upstream
         .pages
         .iter()
+        .filter(|page| query.get("title").is_none_or(|title| *title == page.title))
         .map(|page| {
             let mut ancestors = Vec::new();
             let mut cursor = page.parent.as_deref();
@@ -472,4 +536,94 @@ async fn update_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<S
         Some((status, _)) => refusal(status),
         None => Json(answer).into_response(),
     }
+}
+
+/// Creates a page as Confluence does: titles are unique within a space, and the parent must exist.
+async fn create_page(State(state): State<Arc<Mutex<Upstream>>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let hold = state.lock().expect("the fake's state").create_hold.take();
+
+    if let Some((arrived, release)) = hold {
+        let _ = arrived.send(());
+        let _ = release.await;
+    }
+
+    let mut upstream = state.lock().expect("the fake's state");
+
+    if let Some(refusal) = admit(&mut upstream, "POST /rest/api/content", &HashMap::new(), &headers) {
+        return refusal;
+    }
+
+    let (Some(title), Some(storage), Some("page")) = (body["title"].as_str(), body["body"]["storage"]["value"].as_str(), body["type"].as_str()) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "message": "a page needs a type, a title and a body" }))).into_response();
+    };
+
+    if !upstream.spaces.iter().any(|(key, _)| Some(key.as_str()) == body["space"]["key"].as_str()) {
+        return (StatusCode::NOT_FOUND, Json(json!({ "message": "No space with that key" }))).into_response();
+    }
+
+    if upstream.pages.iter().any(|page| page.title == title) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "message": "A page with this title already exists: A page already exists with the same TITLE in this space" }))).into_response();
+    }
+
+    let parent = body["ancestors"].as_array().and_then(|ancestors| ancestors.last()).and_then(|ancestor| ancestor["id"].as_str()).map(String::from);
+
+    if parent.as_ref().is_some_and(|parent| !upstream.pages.iter().any(|page| page.id == *parent)) {
+        return (StatusCode::NOT_FOUND, Json(json!({ "message": "No parent page with that id" }))).into_response();
+    }
+
+    let failure = (!upstream.post_failures.is_empty()).then(|| upstream.post_failures.remove(0));
+    let refusal = |status: u16| (StatusCode::from_u16(status).expect("a status"), Json(json!({ "message": "Not allowed" }))).into_response();
+
+    if let Some((status, false)) = failure {
+        return refusal(status);
+    }
+
+    let id = (1000 + upstream.pages.len() + upstream.trashed.len()).to_string();
+    let page = FakePage { id: id.clone(), title: title.to_string(), version: 1, storage: storage.to_string(), parent };
+    let answer = listed(&page);
+    upstream.pages.push(page);
+    upstream.creates.push((id, body));
+
+    match failure {
+        Some((status, _)) => refusal(status),
+        None => Json(answer).into_response(),
+    }
+}
+
+/// Moves a page to the trash, answering 204 with no body as Confluence Cloud does. A page in the
+/// trash is not found; purging it would take `status=trashed`, which the fake refuses outright.
+async fn trash_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<String>, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
+    let hold = state.lock().expect("the fake's state").delete_hold.take();
+
+    if let Some((arrived, release)) = hold {
+        let _ = arrived.send(());
+        let _ = release.await;
+    }
+
+    let mut upstream = state.lock().expect("the fake's state");
+    let query = query.unwrap_or_default();
+
+    if let Some(refusal) = admit(&mut upstream, &format!("DELETE /rest/api/content/{id}"), &HashMap::new(), &headers) {
+        return refusal;
+    }
+
+    upstream.deletes.push((id.clone(), query.clone()));
+
+    if !query.is_empty() {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "message": "the fake never purges" }))).into_response();
+    }
+
+    if !upstream.delete_failures.is_empty() {
+        let status = upstream.delete_failures.remove(0);
+
+        return (StatusCode::from_u16(status).expect("a status"), Json(json!({ "message": "Not allowed" }))).into_response();
+    }
+
+    let Some(index) = upstream.pages.iter().position(|page| page.id == id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response();
+    };
+    let page = upstream.pages.remove(index);
+    upstream.trashed.push(page);
+
+    StatusCode::NO_CONTENT.into_response()
 }

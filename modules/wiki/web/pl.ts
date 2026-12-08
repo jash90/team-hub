@@ -86,6 +86,14 @@ export const polish: Record<string, string> = {
     'Strona zostanie usunięta razem ze wszystkim, co jest pod nią (bezpośrednio: {pages}), z historią i powiązaniami. Tego nie da się cofnąć.',
   'The page is deleted with its history and its links. This cannot be undone.': 'Strona zostanie usunięta razem z historią i powiązaniami. Tego nie da się cofnąć.',
   'Delete with the pages under it': 'Usuń razem ze stronami podrzędnymi',
+  'Also move it to the Confluence trash?': 'Przenieść ją też do kosza w Confluence?',
+  'Also move these pages to the Confluence trash': 'Przenieś te strony też do kosza w Confluence',
+  'The next sync with Confluence moves it to its trash; team-hub never deletes it there for good, and it can be restored for as long as Confluence keeps it in its trash.':
+    'Najbliższa synchronizacja z Confluence przeniesie ją do kosza; team-hub nigdy nie usuwa jej tam na zawsze, a przywrócić ją można, dopóki Confluence trzyma ją w koszu.',
+  'The next sync with Confluence moves them to its trash; team-hub never deletes them there for good, and they can be restored for as long as Confluence keeps them in its trash.':
+    'Najbliższa synchronizacja z Confluence przeniesie je do kosza; team-hub nigdy nie usuwa ich tam na zawsze, a przywrócić je można, dopóki Confluence trzyma je w koszu.',
+  'Confluence keeps it, and a sync does not bring it back here.': 'Confluence ją zachowa, a synchronizacja nie przywróci jej tutaj.',
+  'Confluence keeps them, and a sync does not bring them back here.': 'Confluence je zachowa, a synchronizacja nie przywróci ich tutaj.',
 
   // Confluence mirror
   'This page mirrors Confluence and cannot be edited here. Changes made in Confluence arrive with the next sync.':

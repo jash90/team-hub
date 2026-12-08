@@ -13,7 +13,12 @@ breadcrumbs: Array<WikiPageRef>, children: Array<WikiTreeNode>, issues: Array<Wi
 /**
  * Pages whose body links here with `[[Title]]`.
  */
-backlinks: Array<WikiBacklink>, id: number, spaceId: number, spaceKey: string, parentId: number | null, title: string, 
+backlinks: Array<WikiBacklink>, 
+/**
+ * Whether deleting the page can also move it to the trash of the system it mirrors: the
+ * space is synced both ways, and the page or a page under it mirrors that system.
+ */
+canTrashInSource: boolean, id: number, spaceId: number, spaceKey: string, parentId: number | null, title: string, 
 /**
  * Markdown.
  */

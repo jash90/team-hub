@@ -29,6 +29,7 @@ const MAX_DEPTH: usize = 100;
 pub const LOCKED: &str = "This page mirrors Confluence; detach it to edit";
 pub const RENAMED: &str = "This page mirrors Confluence, where its title is changed; detach it to rename it here";
 pub const MIRRORED_MOVE: &str = "This page mirrors Confluence, which decides where it sits; detach it to move it";
+pub const NO_TRASH: &str = "This space is not synced both ways with Confluence, so its pages can be deleted only here";
 
 const PAGE_SELECT: &str = "SELECT p.id, p.space_id, s.key, p.parent_id, p.title, p.body, p.position, p.version, p.author_id, p.updated_by,
         p.created_at, p.updated_at, p.source_id, p.source_version, p.source_url, p.locked, p.locked_reason
@@ -399,8 +400,28 @@ fn descendants(connection: &Connection, page: &WikiPage) -> ApiResult<Vec<Id>> {
     Ok(found)
 }
 
+/// The mirrored pages among `ids`, as (source id, title).
+fn mirrored_among(connection: &Connection, ids: &[Id]) -> ApiResult<Vec<(String, String)>> {
+    let mut mirrored = Vec::new();
+
+    for id in ids {
+        if let Some(found) = query_one(connection, "SELECT source_id, title FROM wiki_page WHERE id = ?1 AND source_id IS NOT NULL", [id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })? {
+            mirrored.push(found);
+        }
+    }
+
+    Ok(mirrored)
+}
+
 /// Deletes a page; with `recursive`, everything under it too. Returns how many pages went.
-pub fn delete_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, recursive: bool) -> ApiResult<usize> {
+///
+/// In a space whose changes go back to the system it mirrors (two-way sync, `App::writes_back`),
+/// every mirrored page that goes is remembered by its id there, so that a sync does not bring it
+/// back; with `trash`, it is also moved to that system's trash at the next sync, never purged.
+/// Elsewhere a mirrored page comes back with the next sync, and `trash` is refused.
+pub fn delete_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, recursive: bool, trash: bool) -> ApiResult<usize> {
     let mut doomed = descendants(tx, page)?;
 
     if !doomed.is_empty() && !recursive {
@@ -408,6 +429,21 @@ pub fn delete_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, recursive: boo
     }
 
     doomed.push(page.id);
+
+    let mirrored = mirrored_among(tx, &doomed)?;
+
+    if !mirrored.is_empty() {
+        if tx.app().writes_back(tx, space.id)? {
+            for (source_id, title) in &mirrored {
+                tx.execute(
+                    "INSERT OR REPLACE INTO wiki_deleted (space_id, source_id, title, trash, deleted_at, by_user) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![space.id, source_id, title, trash, tx.now, tx.actor.user_id],
+                )?;
+            }
+        } else if trash {
+            return Err(ApiError::conflict(NO_TRASH));
+        }
+    }
 
     for id in &doomed {
         links::forget_pages(tx, "SELECT ?1 AS id", [id])?;
@@ -608,6 +644,8 @@ fn backlinks(connection: &Connection, user: &AuthUser, page_id: Id) -> ApiResult
 /// Everything shown on a page, for a viewer who may see it.
 pub fn page_detail(app: &App, connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<WikiPageDetail> {
     let (page, access) = page_access(connection, user, id)?;
+    let can_trash_in_source = app.writes_back(connection, page.space_id)?
+        && (page.source_id.is_some() || !mirrored_among(connection, &descendants(connection, &page)?)?.is_empty());
     let children = query_all(
         connection,
         "SELECT id, parent_id, title, position, updated_at, locked, source_id IS NOT NULL FROM wiki_page WHERE parent_id = ?1 ORDER BY position, id",
@@ -621,6 +659,7 @@ pub fn page_detail(app: &App, connection: &Connection, user: &AuthUser, id: Id) 
         children,
         issues: linked_issues(app, connection, user, id)?,
         backlinks: backlinks(connection, user, id)?,
+        can_trash_in_source,
         page,
     })
 }

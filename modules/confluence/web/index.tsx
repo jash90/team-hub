@@ -45,7 +45,11 @@ function Report({ report }: { report: ConfluenceImportReport }) {
   const pushed = report.pushed ?? 0;
   const conflicts = report.conflicts ?? [];
   const refused = report.refused ?? [];
-  const nothing = report.created + report.updated + report.unchanged + report.skipped + report.failed.length + report.gone.length + pushed + conflicts.length + refused.length === 0;
+  const createdRemote = report.createdRemote ?? 0;
+  const trashed = report.trashed ?? 0;
+  const nothing =
+    report.created + report.updated + report.unchanged + report.skipped + report.failed.length + report.gone.length + pushed + conflicts.length + refused.length + createdRemote + trashed ===
+    0;
 
   return (
     <div className="confluence-report">
@@ -53,8 +57,10 @@ function Report({ report }: { report: ConfluenceImportReport }) {
         <Tag tone={report.created > 0 ? 'green' : 'neutral'}>{t('{count} created', { count: report.created })}</Tag>
         <Tag tone={report.updated > 0 ? 'blue' : 'neutral'}>{t('{count} updated', { count: report.updated })}</Tag>
         <Tag>{t('{count} unchanged', { count: report.unchanged })}</Tag>
-        <Tag title={t('Excluded pages with everything under them, and pages detached here')}>{t('{count} skipped', { count: report.skipped })}</Tag>
+        <Tag title={t('Excluded pages with everything under them, and pages detached or deleted here')}>{t('{count} skipped', { count: report.skipped })}</Tag>
         {pushed > 0 && <Tag tone="green">{t('{count} sent to Confluence', { count: pushed })}</Tag>}
+        {createdRemote > 0 && <Tag tone="green">{t('{count} created in Confluence', { count: createdRemote })}</Tag>}
+        {trashed > 0 && <Tag tone="amber">{t('{count} moved to the Confluence trash', { count: trashed })}</Tag>}
         {conflicts.length > 0 && <Tag tone="red">{t('{count} in conflict', { count: conflicts.length })}</Tag>}
         {refused.length > 0 && <Tag tone="amber">{t('{count} not sent', { count: refused.length })}</Tag>}
         {report.gone.length > 0 && <Tag tone="amber">{t('{count} gone from Confluence', { count: report.gone.length })}</Tag>}
@@ -74,7 +80,7 @@ function Report({ report }: { report: ConfluenceImportReport }) {
         </details>
       )}
       {conflicts.length > 0 && <Held title={t('Pages changed both here and in Confluence (neither side was overwritten)')} pages={conflicts} spaceKey={report.wikiSpaceKey} open />}
-      {refused.length > 0 && <Held title={t('Pages whose edits were not sent')} pages={refused} spaceKey={report.wikiSpaceKey} open />}
+      {refused.length > 0 && <Held title={t('Pages whose edits were not sent, or that were not created in Confluence')} pages={refused} spaceKey={report.wikiSpaceKey} open />}
       {report.gone.length > 0 && (
         <details className="confluence-details">
           <summary>{t('Pages Confluence no longer has (kept here as they are)')}</summary>
@@ -438,7 +444,8 @@ function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () 
           </p>
           <label className="check confluence-two-way">
             <input type="checkbox" checked={entry.twoWay} disabled={switching !== null || syncing !== null} onChange={(event) => void setTwoWay(entry.wikiSpaceKey, event.target.checked)} />
-            <span>{t('Two-way sync: pages can be edited here, and a sync sends the edits to Confluence. Pages Confluence formats in ways the wiki cannot keep, or with attachments, stay read-only. Moves and renames are not sent.')}</span>
+            <span>{t('Two-way sync: pages can be edited here, and a sync sends the edits to Confluence. Pages Confluence formats in ways the wiki cannot keep, or with attachments, stay read-only. Moves and renames are not sent.')}{' '}
+              {t('Pages made here are created in Confluence under the page they sit under; a page deleted here goes to the Confluence trash only when the person deleting it asks for that.')}</span>
           </label>
           {entry.lastReport && <Report report={entry.lastReport} />}
         </div>
