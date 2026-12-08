@@ -20,8 +20,9 @@
 //!   first webhook only; the receiver matches them to projects. A filter that would grow past
 //!   [`MAX_JQL_CHARS`] goes on the next webhook, up to [`MAX_WEBHOOKS`]: Jira allows an OAuth 2.0
 //!   app 5 per user on a site. Projects beyond that are left out and said so.
-//! - When that set of projects, the site or the person changes, they are registered again: the old
-//!   ones are deleted first (Jira ignores ids it does not know), then the new ones made.
+//! - When that set of projects, the site, the person or the instance's address changes, they are
+//!   registered again: the old ones are deleted first (Jira ignores ids it does not know), then
+//!   the new ones made.
 //! - Jira lets them run out 30 days after they were made or last refreshed; they are refreshed once
 //!   fewer than [`REFRESH_WITHIN`] are left. Refreshing ignores ids Jira no longer knows, so the
 //!   app's webhooks are listed first, and missing ones are registered again.
@@ -97,15 +98,10 @@ const BROKEN: &str = "The connection to Atlassian has stopped working; an owner 
 
 // ---- What is wanted ----
 
-/// A project key in a JQL filter: as it is when it is a plain key, quoted otherwise.
+/// A project key in a JQL filter, always quoted: a key may be one of JQL's reserved words (`CF`,
+/// `GO`, `SET`, `IN`), which Jira takes only in quotes.
 fn quoted(key: &str) -> String {
-    let plain = key.chars().next().is_some_and(|first| first.is_ascii_alphabetic()) && key.chars().all(|character| character.is_ascii_alphanumeric() || character == '_');
-
-    if plain {
-        key.to_string()
-    } else {
-        format!("\"{}\"", key.replace('\\', "\\\\").replace('"', "\\\""))
-    }
+    format!("\"{}\"", key.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// The webhooks that cover `keys` (sorted, without repeats), and how many keys are left out.
@@ -172,10 +168,10 @@ struct Wanted {
     left_out: usize,
 }
 
-/// The keys in Jira of the organization's projects tied to a project of the site `site`, the
-/// module on for them: sorted, upper case, without repeats. One with no address stored (from a CSV
-/// file) may name a key the site does not have, so it is left out.
-fn tied_keys(connection: &Connection, org_id: Id, site: &str) -> ApiResult<Vec<String>> {
+/// The keys in Jira of the organization's projects tied to a project of the site `site` (any site:
+/// `None`), the module on for them: sorted, upper case, without repeats. One with no address stored
+/// (from a CSV file) may name a key the site does not have, so it is left out.
+fn tied_keys(connection: &Connection, org_id: Id, site: Option<&str>) -> ApiResult<Vec<String>> {
     let tied: Vec<(String, String)> = query_all(
         connection,
         "SELECT j.remote_key, j.base_url FROM jira_project j JOIN project p ON p.id = j.project_id
@@ -183,10 +179,12 @@ fn tied_keys(connection: &Connection, org_id: Id, site: &str) -> ApiResult<Vec<S
         [org_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let site = origin(site.trim().trim_end_matches('/'));
+    let site = site.map(|site| origin(site.trim().trim_end_matches('/')));
     let mut keys: Vec<String> = tied
         .into_iter()
-        .filter(|(key, base_url)| !key.trim().is_empty() && !base_url.trim().is_empty() && origin(base_url.trim().trim_end_matches('/')) == site)
+        .filter(|(key, base_url)| {
+            !key.trim().is_empty() && !base_url.trim().is_empty() && site.as_ref().is_none_or(|site| &origin(base_url.trim().trim_end_matches('/')) == site)
+        })
         .map(|(key, _)| key.trim().to_uppercase())
         .collect();
 
@@ -215,19 +213,27 @@ fn plan(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Plan> {
     let crate::client::Reach::Atlassian(linked) = crate::client::reach(connection, &app.config.secret_key, org_id)? else {
         return Ok(Plan::Nothing);
     };
+
+    // A connection that cannot be used stops the webhooks it has or would have, and keeps their ids
+    // for when an owner connects again. While an owner picks the site there is none to compare the
+    // projects with, so a project tied to any site counts.
+    if linked.state != AtlassianState::Connected {
+        let registered = row(connection, org_id)?.is_some_and(|row| !row.ids.is_empty());
+
+        if !registered && tied_keys(connection, org_id, linked.site_url.as_deref())?.is_empty() {
+            return Ok(Plan::Nothing);
+        }
+
+        return Ok(Plan::Stopped(if linked.state == AtlassianState::Choosing { CHOOSING } else { BROKEN }));
+    }
+
     let keys = match &linked.site_url {
-        Some(site) => tied_keys(connection, org_id, site)?,
+        Some(site) => tied_keys(connection, org_id, Some(site))?,
         None => Vec::new(),
     };
 
     if keys.is_empty() {
         return Ok(Plan::Nothing);
-    }
-
-    match linked.state {
-        AtlassianState::Connected => {}
-        AtlassianState::Choosing => return Ok(Plan::Stopped(CHOOSING)),
-        _ => return Ok(Plan::Stopped(BROKEN)),
     }
 
     let made: Option<(Option<Id>, String)> =
@@ -254,6 +260,8 @@ fn plan(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Plan> {
 struct Row {
     cloud_id: String,
     ids: Vec<i64>,
+    /// Where they send their deliveries.
+    url: String,
     jql: String,
     expires_at: Option<DateTime<Utc>>,
     registered_by: Option<Id>,
@@ -273,7 +281,7 @@ fn iso(at: DateTime<Utc>) -> String {
 fn row(connection: &Connection, org_id: Id) -> ApiResult<Option<Row>> {
     query_one(
         connection,
-        "SELECT cloud_id, webhook_ids, jql, expires_at, registered_by, registered_at, tried_at, error FROM jira_webhook WHERE org_id = ?1",
+        "SELECT cloud_id, webhook_ids, jql, expires_at, registered_by, registered_at, tried_at, error, url FROM jira_webhook WHERE org_id = ?1",
         [org_id],
         |row| {
             let ids: String = row.get(1)?;
@@ -289,6 +297,7 @@ fn row(connection: &Connection, org_id: Id) -> ApiResult<Option<Row>> {
                 registered_at: row.get(5)?,
                 tried_at: moment(tried_at.as_deref()),
                 error: row.get(7)?,
+                url: row.get(8)?,
             })
         },
     )
@@ -326,12 +335,12 @@ fn store(app: &App, org_id: Id, wanted: &Wanted, before: Option<&Row>, outcome: 
 
     app.db.write(|tx| {
         tx.execute(
-            "INSERT INTO jira_webhook (org_id, cloud_id, webhook_ids, jql, expires_at, registered_by, registered_at, tried_at, error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
+            "INSERT INTO jira_webhook (org_id, cloud_id, webhook_ids, jql, expires_at, registered_by, registered_at, tried_at, error, url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9)
              ON CONFLICT (org_id) DO UPDATE SET cloud_id = excluded.cloud_id, webhook_ids = excluded.webhook_ids, jql = excluded.jql,
                  expires_at = excluded.expires_at, registered_by = excluded.registered_by, registered_at = excluded.registered_at,
-                 tried_at = excluded.tried_at, error = excluded.error",
-            (org_id, &wanted.cloud_id, serde_json::to_string(&outcome.ids)?, &jql, expires, wanted.owner, iso(now), &outcome.error),
+                 tried_at = excluded.tried_at, error = excluded.error, url = excluded.url",
+            (org_id, &wanted.cloud_id, serde_json::to_string(&outcome.ids)?, &jql, expires, wanted.owner, iso(now), &outcome.error, delivery_url(app)),
         )?;
 
         let had = before.filter(|row| !row.ids.is_empty()).map(|row| row.jql.as_str());
@@ -430,7 +439,11 @@ fn made(app: &App, org_id: Id, client: &Client, wanted: &Wanted) -> ApiResult<Re
                 return Err(error);
             }
 
-            return Ok(Registered { ids: made, error: None });
+            // Fewer than asked for count as refused, so that they are registered again later.
+            let short = made.len() < wanted.specs.len();
+            let error = short.then(|| ApiError::upstream(format!("Jira registered only {} of {} webhooks", made.len(), wanted.specs.len())).message);
+
+            return Ok(Registered { ids: made, error });
         }
         Err(error) => return Err(error),
     };
@@ -536,6 +549,7 @@ pub fn reconcile(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
                 // Some refused at the last registration count as not made.
                 Some(row) => {
                     row.cloud_id != wanted.cloud_id
+                        || row.url != delivery_url(app)
                         || row.registered_by != Some(wanted.owner)
                         || row.jql != joined(&wanted.specs)
                         || row.ids.is_empty()
@@ -726,7 +740,7 @@ mod tests {
 
         assert_eq!(left_out, 0);
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].jql, "project IN (OPS, WEB)");
+        assert_eq!(specs[0].jql, r#"project IN ("OPS", "WEB")"#);
 
         for event in ISSUE_EVENTS.iter().chain(SITE_EVENTS) {
             assert!(specs[0].events.contains(event), "{event}");
@@ -734,9 +748,11 @@ mod tests {
     }
 
     #[test]
-    fn a_key_that_is_not_plain_is_quoted() {
-        assert_eq!(quoted("WEB2"), "WEB2");
-        assert_eq!(quoted("A_B"), "A_B");
+    fn every_key_is_quoted_reserved_words_of_jql_included() {
+        assert_eq!(quoted("WEB2"), "\"WEB2\"");
+        assert_eq!(quoted("A_B"), "\"A_B\"");
+        assert_eq!(quoted("CF"), "\"CF\"");
+        assert_eq!(specs(&keys(&["CF", "GO"])).0[0].jql, r#"project IN ("CF", "GO")"#);
         assert_eq!(quoted("2WEB"), "\"2WEB\"");
         assert_eq!(quoted("WE B"), "\"WE B\"");
         assert_eq!(quoted("W\"X"), "\"W\\\"X\"");
@@ -744,7 +760,7 @@ mod tests {
 
     #[test]
     fn a_long_list_is_split_and_only_the_first_webhook_asks_for_sprints_and_versions() {
-        // 1 000 keys of 9 characters: about 180 fit in a filter of 2 000 characters, 900 in five.
+        // 1 000 keys of 9 characters, quoted: about 150 fit in a filter of 2 000 characters, 750 in five.
         let many: Vec<String> = (0..1000).map(|index| format!("PROJ{index:05}")).collect();
         let (specs, left_out) = specs(&many);
 
@@ -777,6 +793,7 @@ mod tests {
         let row = |tried: DateTime<Utc>, error: Option<&str>| Row {
             cloud_id: String::new(),
             ids: Vec::new(),
+            url: String::new(),
             jql: String::new(),
             expires_at: None,
             registered_by: None,

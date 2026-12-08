@@ -22,6 +22,10 @@ use hub_mod_jira::{write_back, JiraModule};
 use serde_json::{json, Value};
 
 const DELIVERIES: &str = "http://localhost/hooks/jira/events";
+/// The filters of WEB alone, and of OPS and WEB: keys always quoted.
+const WEB_ONLY: &str = r#"project IN ("WEB")"#;
+const OPS_AND_WEB: &str = r#"project IN ("OPS", "WEB")"#;
+const CHOOSING: &str = "An owner still has to choose the Atlassian site of this organization";
 const REFUSED: &str = "Jira refused the change; the token's account may not be allowed to make it";
 const OWNER_LEFT: &str = "The owner who connected Atlassian is no longer in this organization, so Jira's webhooks stopped; an owner connects to Atlassian again";
 const NO_WEBHOOK_SCOPE: &str = "Reconnect to Atlassian to grant manage:jira-webhook: the organization's connection was made before Jira's webhooks needed it";
@@ -173,7 +177,7 @@ async fn a_connected_organization_registers_one_webhook_for_its_tied_projects() 
     let made = webhooks(&setup);
 
     assert_eq!(made.len(), 1, "{made:?}");
-    assert_eq!((made[0].url.as_str(), made[0].jql.as_str()), (DELIVERIES, "project IN (WEB)"));
+    assert_eq!((made[0].url.as_str(), made[0].jql.as_str()), (DELIVERIES, WEB_ONLY));
     assert!(DELIVERIES.ends_with(DELIVERY_PATH));
 
     for event in ISSUE_EVENTS.iter().chain(SITE_EVENTS) {
@@ -184,10 +188,10 @@ async fn a_connected_organization_registers_one_webhook_for_its_tied_projects() 
     assert!(webhook_calls(&setup).iter().all(|call| call.contains(&format!("/ex/jira/{CLOUD_ID}/rest/api/3/webhook"))));
     // WEB does not send its changes to Jira: covered all the same.
     assert_eq!(number(&setup.app, "SELECT write_back FROM jira_project p JOIN project q ON q.id = p.project_id WHERE q.key = 'WEB'"), 0);
-    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![made[0].id], "project IN (WEB)".to_string(), None)));
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![made[0].id], WEB_ONLY.to_string(), None)));
     assert_eq!(number(&setup.app, "SELECT registered_by FROM jira_webhook"), setup.admin.user.id);
     assert!((expires(&setup.app, FIRST_ORG) - (Utc::now() + Duration::days(30))).num_minutes().abs() < 5);
-    assert_eq!(logged(&setup.app, FIRST_ORG), vec![(Value::Null, json!("project IN (WEB)"))]);
+    assert_eq!(logged(&setup.app, FIRST_ORG), vec![(Value::Null, json!(WEB_ONLY))]);
 
     let status = setup.admin.get("/jira/settings").await["webhook"].clone();
 
@@ -240,9 +244,62 @@ async fn webhooks_jira_no_longer_has_are_registered_again() {
 
     assert_eq!(made.len(), 1);
     assert_ne!(made[0].id, id);
-    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![made[0].id], "project IN (WEB)".to_string(), None)));
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![made[0].id], WEB_ONLY.to_string(), None)));
     // The old id was let go of first: Jira ignores it.
     assert_eq!(bodies(&setup, "DELETE"), vec![json!({ "webhookIds": [id] })]);
+}
+
+#[tokio::test]
+async fn a_new_address_of_the_instance_registers_them_again() {
+    let setup = registered().await;
+    let id = webhooks(&setup)[0].id;
+    let url = |app: &App| text(app, "SELECT url FROM jira_webhook");
+
+    assert_eq!(url(&setup.app).as_deref(), Some(DELIVERIES));
+
+    // Registered while the instance had another address.
+    execute(&setup.app, "UPDATE jira_webhook SET url = 'https://old.example/hooks/jira/events'");
+    reconcile(&setup.app, FIRST_ORG).await;
+
+    let made = webhooks(&setup);
+
+    assert_eq!(made.len(), 1);
+    assert_ne!(made[0].id, id);
+    assert_eq!(made[0].url, DELIVERIES);
+    assert_eq!(bodies(&setup, "DELETE"), vec![json!({ "webhookIds": [id] })]);
+    assert_eq!(url(&setup.app).as_deref(), Some(DELIVERIES));
+}
+
+#[tokio::test]
+async fn webhooks_jira_made_only_some_of_after_a_lost_answer_are_registered_again() {
+    let setup = imported().await;
+
+    // Keys long enough for two webhooks.
+    for letter in 'A'..='L' {
+        tie(&setup.app, &setup.admin, &format!("K{letter}"), &format!("{}{letter}", "R".repeat(190)), SITE);
+    }
+
+    // Jira makes the first and refuses the second for its limit, and the answer is lost.
+    setup.fake.with(|upstream| {
+        upstream.webhook_limit = 1;
+        upstream.lost_answers = vec!["/rest/api/3/webhook".to_string()];
+    });
+    let now = Utc::now();
+    reconcile_at(&setup.app, FIRST_ORG, now).await;
+
+    let (ids, _, error) = stored(&setup.app, FIRST_ORG).unwrap();
+    assert_eq!(ids, webhooks(&setup).iter().map(|webhook| webhook.id).collect::<Vec<_>>());
+    assert_eq!((ids.len(), error.as_deref()), (1, Some("Jira registered only 1 of 2 webhooks")));
+    assert_eq!(setup.admin.get("/jira/settings").await["webhook"]["state"], "failed");
+
+    // An hour later, with room at Jira: both, the one taken over deleted first.
+    setup.fake.with(|upstream| upstream.webhook_limit = 5);
+    reconcile_at(&setup.app, FIRST_ORG, now + Duration::hours(2)).await;
+
+    let (again, _, error) = stored(&setup.app, FIRST_ORG).unwrap();
+    assert_eq!((again.len(), error), (2, None));
+    assert_eq!(webhooks(&setup).len(), 2);
+    assert_eq!(bodies(&setup, "DELETE"), vec![json!({ "webhookIds": ids })]);
 }
 
 #[tokio::test]
@@ -256,7 +313,7 @@ async fn a_change_of_the_tied_projects_registers_them_again_and_none_left_remove
     let made = webhooks(&setup);
 
     assert_eq!(made.len(), 1, "the old one went: {made:?}");
-    assert_eq!(made[0].jql, "project IN (OPS, WEB)");
+    assert_eq!(made[0].jql, OPS_AND_WEB);
     assert_eq!(bodies(&setup, "DELETE"), vec![json!({ "webhookIds": [first] })]);
     assert_eq!(stored(&setup.app, FIRST_ORG).unwrap().0, vec![made[0].id]);
 
@@ -264,7 +321,7 @@ async fn a_change_of_the_tied_projects_registers_them_again_and_none_left_remove
     let ops: Id = number(&setup.app, "SELECT id FROM project WHERE key = 'OPS'");
     execute(&setup.app, &format!("INSERT INTO project_module_off (project_id, module_id) VALUES ({ops}, 'jira')"));
     reconcile(&setup.app, FIRST_ORG).await;
-    assert_eq!(webhooks(&setup).iter().map(|webhook| webhook.jql.as_str()).collect::<Vec<_>>(), vec!["project IN (WEB)"]);
+    assert_eq!(webhooks(&setup).iter().map(|webhook| webhook.jql.as_str()).collect::<Vec<_>>(), vec![WEB_ONLY]);
 
     // WEB let go of: nothing is tied any more, so nothing is registered.
     setup.admin.post("/jira/projects/WEB/release", json!({})).await;
@@ -275,10 +332,10 @@ async fn a_change_of_the_tied_projects_registers_them_again_and_none_left_remove
     assert_eq!(
         logged(&setup.app, FIRST_ORG),
         vec![
-            (Value::Null, json!("project IN (WEB)")),
-            (json!("project IN (WEB)"), json!("project IN (OPS, WEB)")),
-            (json!("project IN (OPS, WEB)"), json!("project IN (WEB)")),
-            (json!("project IN (WEB)"), Value::Null),
+            (Value::Null, json!(WEB_ONLY)),
+            (json!(WEB_ONLY), json!(OPS_AND_WEB)),
+            (json!(OPS_AND_WEB), json!(WEB_ONLY)),
+            (json!(WEB_ONLY), Value::Null),
         ]
     );
 }
@@ -301,7 +358,7 @@ async fn disconnecting_deletes_the_webhooks_while_the_connection_still_works() {
     assert_eq!(webhooks(&setup), Vec::new());
     assert_eq!(bodies(&setup, "DELETE"), vec![json!({ "webhookIds": [id] })]);
     assert_eq!(stored(&setup.app, FIRST_ORG), None);
-    assert_eq!(logged(&setup.app, FIRST_ORG).last(), Some(&(json!("project IN (WEB)"), Value::Null)));
+    assert_eq!(logged(&setup.app, FIRST_ORG).last(), Some(&(json!(WEB_ONLY), Value::Null)));
 
     // Nothing is left to do, and nothing is asked of Jira.
     webhook_calls(&setup);
@@ -319,7 +376,7 @@ async fn a_refusal_is_stored_tried_again_an_hour_later_and_the_pull_goes_on() {
     setup.fake.with(|upstream| upstream.forbidden = vec!["/rest/api/3/webhook".to_string()]);
     reconcile(&setup.app, FIRST_ORG).await;
 
-    assert_eq!(stored(&setup.app, FIRST_ORG), Some((Vec::new(), "project IN (WEB)".to_string(), Some(REFUSED.to_string()))));
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((Vec::new(), WEB_ONLY.to_string(), Some(REFUSED.to_string()))));
 
     let status = setup.admin.get("/jira/settings").await["webhook"].clone();
     assert_eq!((status["state"].as_str(), status["error"].as_str()), (Some("failed"), Some(REFUSED)));
@@ -368,12 +425,14 @@ async fn a_grant_that_can_no_longer_be_used_stops_the_webhooks_until_an_owner_co
     reconcile(&setup.app, FIRST_ORG).await;
 
     assert_eq!(webhook_calls(&setup), Vec::<String>::new(), "nothing is asked with the grant of somebody who left");
-    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], "project IN (WEB)".to_string(), Some(OWNER_LEFT.to_string()))));
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), Some(OWNER_LEFT.to_string()))));
 
     let status = setup.admin.get("/jira/settings").await["webhook"].clone();
     assert_eq!((status["state"].as_str(), status["error"].as_str()), (Some("failed"), Some(OWNER_LEFT)));
 
-    // Ada connects again: they are registered anew with her grant, the old ones let go of.
+    // Ada connects again: they are registered anew with her grant, the old ones let go of. The
+    // fake lets her token delete Marek's webhook; whether Jira lets one person delete another's
+    // is not documented, and what it does not delete it lets run out.
     execute(
         &setup.app,
         &format!("UPDATE atlassian_connection SET connected_by = {}, connected_at = '{}'", setup.admin.user.id, Utc::now().to_rfc3339()),
@@ -393,6 +452,48 @@ async fn a_grant_that_can_no_longer_be_used_stops_the_webhooks_until_an_owner_co
     reconcile(&setup.app, FIRST_ORG).await;
     assert_eq!(webhook_calls(&setup), Vec::<String>::new());
     assert_eq!(setup.admin.get("/jira/settings").await["webhook"]["error"], BROKEN);
+}
+
+#[tokio::test]
+async fn a_reconnect_that_waits_for_its_site_keeps_the_webhooks_and_says_why() {
+    let setup = registered().await;
+    let id = webhooks(&setup)[0].id;
+
+    // Ada connects again with an account that reaches two sites: the connection as Atlassian's
+    // callback leaves it (services/atlassian.rs, `finish`), with no site yet.
+    let sites = json!([
+        { "cloudId": CLOUD_ID, "name": "Acme", "url": SITE },
+        { "cloudId": "cloud-other", "name": "Other", "url": "https://other.atlassian.net" },
+    ]);
+    let ada = setup.admin.user.id;
+    setup
+        .app
+        .db
+        .write(|tx| {
+            Ok(tx.execute(
+                "UPDATE atlassian_connection SET state = 'choosing', cloud_id = NULL, site_url = NULL, site_name = NULL, sites = ?1,
+                     connected_by = ?2, connected_at = ?3 WHERE org_id = 1",
+                (sites.to_string(), ada, Utc::now().to_rfc3339()),
+            )?)
+        })
+        .unwrap();
+    reconcile(&setup.app, FIRST_ORG).await;
+
+    assert_eq!(webhook_calls(&setup), Vec::<String>::new());
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), Some(CHOOSING.to_string()))));
+    assert_eq!(logged(&setup.app, FIRST_ORG).len(), 1, "they are not logged as gone");
+
+    let status = setup.admin.get("/jira/settings").await["webhook"].clone();
+    assert_eq!((status["state"].as_str(), status["error"].as_str()), (Some("failed"), Some(CHOOSING)));
+
+    // She picks the same site: the same webhook is refreshed, none made twice.
+    setup.app.db.write(|tx| atlassian::choose_site(tx, &Actor::system("tests"), FIRST_ORG, CLOUD_ID)).unwrap();
+    reconcile(&setup.app, FIRST_ORG).await;
+
+    assert!(webhook_calls(&setup).iter().all(|call| !call.starts_with("POST") && !call.starts_with("DELETE")));
+    assert_eq!(webhooks(&setup).iter().map(|webhook| webhook.id).collect::<Vec<_>>(), vec![id]);
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), None)));
+    assert_eq!(setup.admin.get("/jira/settings").await["webhook"]["state"], "registered");
 }
 
 #[tokio::test]

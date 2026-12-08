@@ -908,6 +908,7 @@ export const patterns: Record<string, string> = {
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',
   'Jira refused the change: {message}': 'Jira odrzuciła zmianę: {message}',
   'Jira did not register the webhooks: {reasons}': 'Jira nie zarejestrowała webhooków: {reasons}',
+  'Jira registered only {made} of {wanted} webhooks': 'Jira zarejestrowała tylko {made} z {wanted} webhooków',
   'Jira does not say whether a board has {name}': 'Jira nie mówi, czy tablica ma włączoną funkcję {name}',
   'Jira refused the change with status {status}': 'Jira odrzuciła zmianę kodem {status}',
   'Jira has no issue type that stands for “{name}”; choose one Jira has': 'Jira nie ma typu zadania odpowiadającego „{name}”; wybierz taki, który ma',
