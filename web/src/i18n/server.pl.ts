@@ -425,6 +425,8 @@ export const exact: Record<string, string> = {
   'Confluence rejected the token': 'Confluence odrzuciło token',
   "Confluence refused access; the token's account may not be allowed to see this": 'Confluence odmówiło dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
   'Confluence has nothing at that address; check the address and the space key': 'Pod tym adresem Confluence nic nie ma; sprawdź adres i klucz przestrzeni',
+  'Confluence on the connected Atlassian site does not have that page or space, or does not show it to the account that connected':
+    'Confluence na połączonej witrynie Atlassiana nie ma tej strony ani przestrzeni albo nie pokazuje jej kontu, które się połączyło',
   'Confluence keeps sending more pages of results than a space can have': 'Confluence wciąż przysyła kolejne strony wyników, więcej, niż może mieć jedna przestrzeń',
   'Name the Confluence space to import': 'Podaj przestrzeń Confluence do zaimportowania',
   'The address points to another server; enter the token for it': 'Adres wskazuje inny serwer; podaj token do niego',

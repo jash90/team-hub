@@ -115,6 +115,10 @@ test('a connected site without Jira or Confluence is named in Polish, with no ad
     translator.translate(`The connected Atlassian site ${site} has no Jira; add Jira to that site, or connect a site that has it`),
     `Połączona witryna Atlassiana ${site} nie ma Jiry; dodaj Jirę do tej witryny albo połącz witrynę, która ją ma`,
   );
+  assert.equal(
+    translator.translate('Confluence on the connected Atlassian site does not have that page or space, or does not show it to the account that connected'),
+    'Confluence na połączonej witrynie Atlassiana nie ma tej strony ani przestrzeni albo nie pokazuje jej kontu, które się połączyło',
+  );
   // An address and a token keep the advice to check them.
   assert.equal(
     translator.translate('Confluence has nothing at that address; check the address and the space key'),

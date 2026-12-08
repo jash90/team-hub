@@ -947,3 +947,47 @@ async fn an_address_where_no_confluence_lives_still_asks_to_check_the_address_an
         (StatusCode::BAD_GATEWAY, NOT_FOUND.to_string())
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_gone_from_the_connected_site_is_said_without_an_address_and_one_already_in_the_trash_is_done() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    assert_eq!(setup.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
+    setup.admin.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
+    setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    // Notes edited here and Archive deleted here, while someone moved both to the trash in Confluence.
+    edit_page(&setup.admin, "Notes", "Edited **here**.").await;
+
+    let archive = page_id(&setup.admin, "Archive").await;
+    let (status, answer) = setup.admin.send(Method::DELETE, &format!("/wiki/pages/{archive}?recursive=true&trash=true"), None).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    setup.fake.with(|upstream| {
+        for id in ["4", "5"] {
+            let index = upstream.pages.iter().position(|page| page.id == id).unwrap();
+            let page = upstream.pages.remove(index);
+
+            upstream.trashed.push(page);
+        }
+    });
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+    let failed: Vec<(String, String)> = report["failed"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| (entry["title"].as_str().unwrap_or("").to_string(), entry["reason"].as_str().unwrap_or("").to_string()))
+        .collect();
+
+    assert_eq!(report["trashed"], 1, "{report}");
+    assert_eq!(
+        failed,
+        [(
+            "Notes".to_string(),
+            "Confluence on the connected Atlassian site does not have that page or space, or does not show it to the account that connected".to_string()
+        )],
+        "{report}"
+    );
+}

@@ -27,7 +27,7 @@ use hub_core::Id;
 use hub_mod_wiki::store::{self, SpaceRecord, UnsentPage};
 use rusqlite::Connection;
 
-use crate::client::{self, Client, Made, Put, RemotePage, NOT_FOUND, NO_DELETE};
+use crate::client::{self, is_not_found, Client, Made, Put, RemotePage, NO_DELETE};
 use crate::convert::{convert_storage, WriteBackLoss};
 use crate::import::{self, ImportConfig, SOURCE};
 use crate::locked;
@@ -564,9 +564,9 @@ fn trash_one(client: &Client, source_id: &str) -> Result<(), String> {
     };
 
     match client.page(source_id) {
-        Err(error) if error.message == NOT_FOUND => Ok(()),
+        Err(error) if is_not_found(&error) => Ok(()),
         // Confluence Data Center also says "not found" to an account that may not delete the page.
-        Ok(_) if refused.message == NOT_FOUND => Err(NO_DELETE.to_string()),
+        Ok(_) if is_not_found(&refused) => Err(NO_DELETE.to_string()),
         _ => Err(refused.message),
     }
 }
