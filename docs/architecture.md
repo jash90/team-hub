@@ -137,8 +137,8 @@ export, which waits in the database for a few days, is refused then too, but cou
 Each organization has an append-only log (`org_audit`, `crates/hub-app/src/services/audit.rs`) of
 who changed its people (roles, switching off and on, adding, removing, leaving, invitations, links
 to set a new password an owner sends, requests to join, the join code), its founding and its name,
-its storage quota, its settings and keys, its connections to Atlassian and GitHub, the modules, API
-tokens, and the administration of its projects (their settings, statuses, issue types, components,
+its storage quota, the archives of its data an owner asks for, its settings and keys, its
+connections to Atlassian and GitHub, the modules, API tokens, and the administration of its projects (their settings, statuses, issue types, components,
 members, transitions and modules). What belongs to an account rather than to an organization
 (registering, confirming an address, a person changing their own address) is in no organization's
 log, nor is a message that the daily limits on invitations refuse. An entry is written in the
@@ -157,15 +157,17 @@ administrator changes.
 An owner downloads an archive of everything the organization keeps (Settings → Organization →
 Export, `POST /api/org/export`, `GET /api/org/export`, `GET /api/org/export/{id}/download`;
 `crates/hub-app/src/services/exports/`: `mod.rs`, `tables.rs`). It is made on a thread of its own, never in the
-request, and at most one of an organization is being made at a time (409 otherwise). It is a zip
+request, and at most one of an organization is being made at a time (409 otherwise). Asking for one
+is written to the audit log (`org.exported`); an ask that is refused is not. It is a zip
 with `data/<table>.json` for every table that holds the organization's rows, the core's and every
 module's (`Module::org_tables`), read in one snapshot of the database; the files attached to its
 issues under `files/attachments/`; and `manifest.json`, which lists the tables left out and why.
 Its audit log goes in. Sign-in sessions, API tokens, digests of links, password hashes and sealed
 secrets never go in, nor any other organization's rows; the files of test runs neither (their rows
 do). Nor does what is a person's own, which no page shows an owner either: filters nobody shared,
-each person's notifications, and the address and language of a former member (only their name
-and colour, as the pages show them). The archive lies in
+each person's notifications, and the address and language of a former member's account (only
+their name and colour, as the pages show them; the audit log, which goes in whole as its page shows
+it to the owners, still names the address an invitation was sent to). The archive lies in
 `exports/<org>/` under the data directory, counts against no quota, and is not started while the
 disk would keep less than the room for the database once the attachments are copied (507). It can
 be downloaded for 7 days after it is ready; then the cleanup above deletes it, and a newer archive

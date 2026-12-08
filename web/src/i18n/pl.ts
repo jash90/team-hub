@@ -737,6 +737,7 @@ export const pl: Record<string, string> = {
   'Renamed the organization: {target}': 'Zmieniono nazwę organizacji: {target}',
   'Founded the organization: {target}': 'Założono organizację: {target}',
   'Changed the storage quota: {target}': 'Zmieniono limit miejsca na pliki: {target}',
+  'Asked for an archive of the organization’s data': 'Zlecono utworzenie archiwum danych organizacji',
   Quota: 'Limit',
   'Added a person: {target}': 'Dodano osobę: {target}',
   'Changed the role in the organization: {target}': 'Zmieniono rolę w organizacji: {target}',

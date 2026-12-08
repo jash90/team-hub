@@ -15,8 +15,10 @@
 //! links and tokens, password hashes, sealed secrets (`org_secret`, `secret`), and the files of
 //! test runs (screenshots, recordings, traces: their rows are in it, their bytes are not). Nor
 //! what is a person's own, which no page shows an owner: filters nobody shared, notifications,
-//! and the address and language of a former member. A column whose name looks like a secret's
-//! (`secret_looking`) fails the export rather than go in.
+//! and the address and language of a former member's account. The audit log goes in whole, as its
+//! page shows it to the owners: an invitation's entries name the address it was sent to, a former
+//! member's too. A column whose name looks like a secret's (`secret_looking`) fails the export
+//! rather than go in.
 //!
 //! Its owners download it for seven days after it is ready (`KEPT_DAYS`); then the cleanup of old
 //! data (`services::retention`) deletes it. Once a new archive is ready the organization's older
@@ -28,13 +30,14 @@ use std::io::{BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use hub_core::{Id, OrgExport, OrgExportState};
+use hub_core::{AuditKind, Id, OrgExport, OrgExportState};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use super::audit::Target;
 use super::retention::{self, Removed};
 use super::storage;
 use crate::app::{Actor, App};
@@ -150,6 +153,7 @@ pub fn already_running() -> ApiError {
 /// An owner asks for an archive of the organization they act in. Answers it as it starts; the
 /// caller hands it to `spawn`. Refused while another is being made, and while the disk holds
 /// less than the room kept for the database once the organization's attachments are copied.
+/// The organization's audit log says who asked (`org.exported`).
 pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
     user.require_owner()?;
 
@@ -174,6 +178,8 @@ pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
             (user.org, user.id, &tx.now, &file),
         )?;
         let id = tx.last_insert_rowid();
+        // The owners see in their audit log who took the organization's data, and when.
+        tx.audit(user.org, AuditKind::OrgExported, Target::new("export", Some(id), ""), json!({}))?;
         tx.emit_to_owners(user.org, "org.export", json!({ "id": id, "state": "running" }))?;
 
         Ok(id)

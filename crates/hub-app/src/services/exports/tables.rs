@@ -136,6 +136,10 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::left("session", "sign-in sessions are credentials"),
         OrgTable::left("api_token", "API tokens are credentials"),
         OrgTable::left("desktop_pairing", "desktop apps asking to sign in: credentials, and gone within minutes"),
+        OrgTable::left(
+            "signup_join_code",
+            "the code of the organization a newcomer asked to join while registering: their account's until their address is confirmed, and the organization's credential",
+        ),
         OrgTable::left("password_link", "links that set a new password: credentials of an account"),
         OrgTable::left("address_link", "links that confirm an address: credentials of an account"),
         OrgTable::left("atlassian_oauth_state", "trips to Atlassian under way: credentials"),

@@ -1,5 +1,5 @@
 //! The audit log of each organization (TEAM-63): who changed its people, its settings and keys,
-//! its connections and its projects, and when.
+//! its connections and its projects, who asked for an archive of its data, and when.
 //!
 //! An entry is written in the transaction of the change it describes, so a change that is rolled
 //! back leaves none, and only for a real change: a form saved as it was writes nothing. It is

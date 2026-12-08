@@ -915,6 +915,7 @@ string_enum!(
         OrgRenamed => "org.renamed",
         OrgFounded => "org.founded",
         OrgQuotaChanged => "org.quota_changed",
+        OrgExported => "org.exported",
         MemberAdded => "member.added",
         MemberRoleChanged => "member.role_changed",
         MemberInstanceRoleChanged => "member.instance_role_changed",

@@ -15,6 +15,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use base64::Engine;
 use chrono::{Duration, Utc};
+use common::resend::Resend;
 use common::{other_org, Client};
 use http_body_util::BodyExt;
 use hub_app::config::FreeSpace;
@@ -35,12 +36,13 @@ const OTHER_FILE: &[u8] = b"the bytes of the other company's attachment";
 const UNKNOWN: u64 = u64::MAX;
 
 /// The instance under test, which keeps 1000 bytes of disk for the database; `free` says how much
-/// the disk has free.
+/// the disk has free. Its mail, once set up, goes to a stand-in for Resend.
 fn app_with(free: Arc<AtomicU64>) -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-export-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
     let probe = FreeSpace::new(move |_| Some(free.load(Ordering::SeqCst)).filter(|free| *free != UNKNOWN));
-    let config = Config { disk_reserve_bytes: 1000, free_space: probe, ..Config::for_tests(directory) };
+    let (_, resend_url) = Resend::start();
+    let config = Config { disk_reserve_bytes: 1000, free_space: probe, resend_url, ..Config::for_tests(directory) };
 
     App::new(config, modules()).expect("the test application starts")
 }
@@ -235,8 +237,11 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
 
     // Secrets of every kind: an API token, a project's test secret, the organization's sealed
     // token, a person's own key, and the digests of links and trips under way.
+    // Those an owner sets on the pages are written to the audit log, which goes into the archive.
     let token = admin.post("/api/me/tokens", json!({ "name": "laptop" })).await["token"].as_str().expect("a token").to_string();
     admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "secrets": { "SHOP_PASSWORD": "e2e-secret-value-4711" } })).await;
+    admin.put("/api/m/jira/settings", json!({ "baseUrl": "https://acme.atlassian.net", "email": "bot@acme.dev", "token": "jira-api-token-value-4711" })).await;
+    admin.post("/api/org/join-code", json!({})).await;
     app.db
         .write(|tx| {
             hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "jira.token", "org-jira-token-value-4711")?;
@@ -254,7 +259,8 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
          INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, org_id, created_at, expires_at)
              VALUES ('pairing-id-4711', 'PAIR-4711', 'pairing-digest-4711', 'Laptop', 1, 1, '2026-01-01', '2099-01-01');
          INSERT INTO atlassian_oauth_state (state_hash, org_id, user_id, session_hash, created_at) VALUES ('atlassian-state-4711', 1, 1, 'atlassian-session-4711', '2026-01-01');
-         INSERT INTO gh_oauth_state (state, user_id, kind, created_at) VALUES ('github-state-4711', 1, 'link', '2026-01-01');",
+         INSERT INTO gh_oauth_state (state, user_id, kind, created_at) VALUES ('github-state-4711', 1, 'link', '2026-01-01');
+         INSERT INTO signup_join_code (user_id, code, created_at) VALUES (1, 'signup-join-code-4711', '2026-01-01');",
     );
 
     let export = export(&mut admin).await;
@@ -264,6 +270,8 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         token.as_str(),
         "e2e-secret-value-4711",
         "org-jira-token-value-4711",
+        "jira-api-token-value-4711",
+        "signup-join-code-4711",
         "personal-key-value-4711",
         "invitation-digest-4711",
         "password-link-digest-4711",
@@ -310,12 +318,17 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
 
     // The tables that hold only such things are left out, and say why.
     let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
-    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state"] {
+    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "signup_join_code", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state"] {
         assert!(manifest["leftOut"][left].is_string(), "{left} is left out: {manifest}");
         assert!(!entries.contains_key(&format!("data/{left}.json")), "{left}");
     }
-    // An invitation goes, without its digest.
+    // An invitation goes, without its digest; the audit log goes whole, and it named the token,
+    // the keys and the new join code, never what they are.
     assert_eq!(table(&entries, "invitation").len(), 1);
+    let kinds: BTreeSet<String> = table(&entries, "org_audit").iter().map(|entry| entry["kind"].as_str().unwrap().to_string()).collect();
+    for kind in ["api_token.created", "secret.set", "join_code.renewed"] {
+        assert!(kinds.contains(kind), "{kind} is in the archived log: {kinds:?}");
+    }
 }
 
 #[tokio::test]
@@ -404,6 +417,35 @@ async fn a_second_archive_is_refused_while_one_is_being_made() {
     assert_eq!(admin.get("/api/org/export").await["state"], "failed");
     assert!(!part.exists(), "what it had written is gone");
     export(&mut admin).await;
+}
+
+#[tokio::test]
+async fn asking_for_an_archive_is_in_the_audit_log_and_a_refused_ask_is_not() {
+    let Hub { app, mut admin, mut olga, .. } = hub().await;
+    let (mut member, _) = admin.member("Mia Member", "mia@example.com").await;
+    let asked = "SELECT CAST(org_id AS TEXT) || ' ' || CAST(actor_id AS TEXT) || ' ' || target_type || ' ' || CAST(target_id AS TEXT) FROM org_audit WHERE kind = 'org.exported' ORDER BY id";
+
+    // A member may not ask, and their refused ask writes nothing.
+    assert_eq!(member.refused(Method::POST, "/api/org/export", Some(json!({}))).await, StatusCode::FORBIDDEN);
+    assert_eq!(strings(&app, asked), Vec::<String>::new());
+
+    // An owner's ask writes one entry, in their own organization's log, naming them and the archive.
+    let first = export(&mut admin).await;
+    assert_eq!(strings(&app, asked), [format!("1 1 export {}", first["id"])]);
+    let page = admin.get("/api/org/audit?kind=org").await;
+    let entry = page["entries"].as_array().unwrap().iter().find(|entry| entry["kind"] == "org.exported").unwrap_or_else(|| panic!("{page}"));
+    assert_eq!((entry["actorId"].clone(), entry["actorName"].clone()), (json!(1), json!("Bartek Admin")), "{entry}");
+
+    // An ask refused while another archive is being made writes nothing either.
+    exec(&app, "INSERT INTO org_export (org_id, state, requested_by, created_at, file) VALUES (1, 'running', 1, '2026-01-01T00:00:00.000Z', '1/unfinished.zip')");
+    let (status, answer) = admin.send(Method::POST, "/api/org/export", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(strings(&app, asked).len(), 1);
+
+    // Another organization's ask is in its own log alone.
+    let olga_id = strings(&app, "SELECT CAST(id AS TEXT) FROM user WHERE email = 'olga@other.example'").remove(0);
+    let theirs = export(&mut olga).await;
+    assert_eq!(strings(&app, asked), [format!("1 1 export {}", first["id"]), format!("2 {olga_id} export {}", theirs["id"])]);
 }
 
 #[tokio::test]
@@ -600,6 +642,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO wiki_detached (space_id, source_id, page_id) VALUES ({space}, 'src-{tag}', {page});
              INSERT INTO confluence_import (space_id, last_run_at, last_report) VALUES ({space}, {at}, '{{}}');
              INSERT INTO confluence_locked (page_id, hash, storage) VALUES ({page}, 'h', 's');
+             INSERT INTO confluence_push (page_id, state, reason, base_version, local_body, since) VALUES ({page}, 'conflict', 'r', 1, 'b', {at});
              INSERT INTO timeline_span (issue_id, start_date) VALUES ({issue}, '2026-01-01');
 
              INSERT INTO e2e_run (project_id, format, status, started_at, created_at) VALUES ({project}, 'json', 'passed', {at}, {at});
@@ -618,6 +661,25 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
     );
 }
 
+/// Rows of no organization, as an instance has them: a GitHub installation nobody has claimed,
+/// a repository it reaches and a delivery of it, and a person in no organization. Answers how
+/// many it added to each table.
+fn fill_orgless(app: &App) -> BTreeMap<&'static str, i64> {
+    let at = "'2026-01-01T00:00:00.000Z'";
+
+    exec(
+        app,
+        &format!(
+            "INSERT INTO gh_installation (id, account_login, account_type, created_at, updated_at) VALUES (9999, 'nobodys', 'Organization', {at}, {at});
+             INSERT INTO gh_installation_repo (installation_id, github_id, owner, name) VALUES (9999, 9999, 'nobody', 'r');
+             INSERT INTO gh_delivery (delivery_id, event, received_at, outcome, installation_id) VALUES ('d-nobody', 'push', {at}, 'ok', 9999);
+             INSERT INTO user (email, name, color, created_at) VALUES ('nobody@nowhere.example', 'Nobody', '#000000', {at});"
+        ),
+    );
+
+    BTreeMap::from([("gh_installation", 1), ("gh_installation_repo", 1), ("gh_delivery", 1), ("user", 1)])
+}
+
 #[tokio::test]
 async fn every_query_selects_all_of_its_organizations_rows_and_none_of_another() {
     // Both organizations have a row in every table that holds an organization's rows.
@@ -633,19 +695,21 @@ async fn every_query_selects_all_of_its_organizations_rows_and_none_of_another()
     let olga = id(&app, "SELECT id FROM user WHERE email = 'olga@other.example'");
     fill(&app, 1, 1, "one", 9001);
     fill(&app, 2, olga, "two", 9002);
+    // And rows of neither, which no organization's archive may take.
+    let orgless = fill_orgless(&app);
 
     for table in exports::tables(&app) {
         let Export::Rows(sql) = &table.export else { continue };
         let name = table.table;
-        let total = count(&app, &format!("SELECT count(*) FROM {name}"), None);
+        let total = count(&app, &format!("SELECT count(*) FROM {name}"), None) - orgless.get(name).copied().unwrap_or(0);
         let selected = format!("SELECT count(*) FROM ({sql})");
         let (first, second) = (count(&app, &selected, Some(1)), count(&app, &selected, Some(2)));
 
         assert!(first > 0 && second > 0, "{name}: each organization has rows ({first}, {second})");
         assert_eq!(count(&app, &selected, Some(999)), 0, "{name} selects rows of an organization that has none");
-        // Every row is one organization's: a query that took another's, or left out its own,
-        // would not add up.
-        assert_eq!(first + second, total, "{name}: organization 1 has {first}, organization 2 {second}, of {total}");
+        // Every row but those of no organization is one organization's: a query that took
+        // another's or nobody's, or left out its own, would not add up.
+        assert_eq!(first + second, total, "{name}: organization 1 has {first}, organization 2 {second}, of {total} that are an organization's");
     }
 }
 
@@ -832,11 +896,33 @@ async fn an_earlier_archive_stays_downloadable_while_a_newer_one_is_made_and_aft
 }
 
 #[tokio::test]
+async fn the_earlier_archive_offered_is_never_another_organizations() {
+    let Hub { app, mut admin, mut olga, .. } = hub().await;
+    // Organization 1 has a ready archive; organization 2 none, only one being made after it.
+    export(&mut admin).await;
+    exec(&app, "INSERT INTO org_export (org_id, state, requested_by, created_at, file) SELECT 2, 'running', id, '2026-01-01T00:00:00.000Z', '2/unfinished.zip' FROM user WHERE email = 'olga@other.example'");
+
+    let latest = olga.get("/api/org/export").await;
+    assert_eq!(latest["state"], "running");
+    assert_eq!(latest["earlier"], Value::Null, "{latest}");
+
+    exports::recover(&app).unwrap();
+    let latest = olga.get("/api/org/export").await;
+    assert_eq!(latest["state"], "failed");
+    assert_eq!(latest["earlier"], Value::Null, "{latest}");
+}
+
+#[tokio::test]
 async fn a_former_members_address_a_private_filter_and_anybodys_notifications_stay_out_of_the_archive() {
     let Hub { app, mut admin, mut olga, .. } = hub().await;
-    // Fred works in both organizations, then is removed from organization 1.
-    let (_, fred) = admin.member("Fred Former", "fred@former.example").await;
-    common::join_org(&app, 2, fred);
+    // Fred works in organization 2, joins organization 1 through an invitation, as most people
+    // do, and then is removed from it.
+    let (mut fred_client, fred) = other_org(&app, &mut admin, "Fred Former", "fred@former.dev").await;
+    exec(&app, &format!("UPDATE user SET email_proven = 1 WHERE id = {fred}"));
+    admin.put("/api/admin/mail", json!({ "apiKey": "re_test_1234", "from": "TeamHub <hello@hub.dev>" })).await;
+    admin.post("/api/invitations", json!({ "name": "Fred Former", "email": "fred@former.dev", "language": "en" })).await;
+    fred_client.post("/api/me/invitations/1/accept", json!({})).await;
+    assert_eq!(strings(&app, &format!("SELECT CAST(org_id AS TEXT) FROM org_member WHERE user_id = {fred} ORDER BY org_id")), ["1", "2"]);
     admin.delete(&format!("/api/users/{fred}/membership")).await;
     assert_eq!(strings(&app, &format!("SELECT CAST(org_id AS TEXT) FROM org_former_member WHERE user_id = {fred}")), ["1"]);
     // A filter only its owner sees, one everybody sees, and a notification.
@@ -854,7 +940,10 @@ async fn a_former_members_address_a_private_filter_and_anybodys_notifications_st
     let former = people.iter().find(|person| person["id"] == fred).unwrap_or_else(|| panic!("the former member is in the archive: {people:?}"));
     assert_eq!(former["name"], "Fred Former");
     assert_eq!(former["email"], Value::Null);
-    assert_eq!(holding(&ones, b"fred@former.example"), Vec::<String>::new(), "a former member's address is nowhere in it");
+    // His address is only where the audit log, which owners read, named the invitation they sent.
+    assert_eq!(holding(&ones, b"fred@former.dev"), ["data/org_audit.json"], "a former member's address is in no other table");
+    let naming: Vec<Value> = table(&ones, "org_audit").into_iter().filter(|entry| entry.to_string().contains("fred@former.dev")).collect();
+    assert!(!naming.is_empty() && naming.iter().all(|entry| entry["target_type"] == "invitation" && entry["target_label"] == "Fred Former <fred@former.dev>"), "{naming:?}");
     assert_eq!(table(&ones, "filter").iter().map(|filter| filter["name"].as_str().unwrap()).collect::<Vec<_>>(), ["our shared filter"]);
     assert_eq!(holding(&ones, b"my private filter"), Vec::<String>::new());
     assert!(!ones.contains_key("data/notification.json"));
@@ -864,5 +953,5 @@ async fn a_former_members_address_a_private_filter_and_anybodys_notifications_st
     let second = export(&mut olga).await;
     let twos = download(&olga, &second).await;
     let member = table(&twos, "user").into_iter().find(|person| person["id"] == fred).expect("a member of organization 2");
-    assert_eq!(member["email"], "fred@former.example");
+    assert_eq!(member["email"], "fred@former.dev");
 }

@@ -97,6 +97,10 @@ impl Module for ConfluenceModule {
                 "confluence_locked",
                 format!("SELECT * FROM confluence_locked WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id IN ({spaces}))"),
             ),
+            OrgTable::rows(
+                "confluence_push",
+                format!("SELECT * FROM confluence_push WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id IN ({spaces}))"),
+            ),
         ]
     }
 

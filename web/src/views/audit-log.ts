@@ -11,6 +11,7 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'org.renamed': 'Renamed the organization: {target}',
   'org.founded': 'Founded the organization: {target}',
   'org.quota_changed': 'Changed the storage quota: {target}',
+  'org.exported': 'Asked for an archive of the organization’s data',
   'member.added': 'Added a person: {target}',
   'member.role_changed': 'Changed the role in the organization: {target}',
   'member.instance_role_changed': 'Changed the role on the instance: {target}',
