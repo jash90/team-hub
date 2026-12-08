@@ -7,7 +7,7 @@ import type { OrgDeletion } from "./OrgDeletion";
 export type Organization = { id: number, name: string, 
 /**
  * Set while an owner's request to delete the organization waits out its grace period
- * (TEAM-63): the organization can then only be read, and its owners can still take the
- * request back. Absent otherwise, and from an older server.
+ * (TEAM-63): the organization's data can then only be read (each person can still change their
+ * own account and leave it), and its owners can still take the request back. Absent otherwise, and from an older server.
  */
 deletion?: OrgDeletion, };

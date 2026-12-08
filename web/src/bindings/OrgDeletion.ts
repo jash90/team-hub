@@ -2,8 +2,9 @@
 
 /**
  * An owner's request to delete an organization with everything in it (TEAM-63). Until
- * `delete_after` the organization is frozen, readable by its people and changed by nobody, and
- * any of its owners can take the request back; then it is deleted.
+ * `delete_after` the organization is frozen: its data is readable by its people and changed by
+ * nobody, though each person can still change their own account and leave it, and any of its
+ * owners can take the request back; then it is deleted.
  */
 export type OrgDeletion = { requestedAt: string, 
 /**

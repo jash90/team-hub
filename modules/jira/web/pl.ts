@@ -44,6 +44,8 @@ export const polish: Record<string, string> = {
     'Webhooki Jiry zostaną zarejestrowane w ciągu minuty. Do tego czasu powiązane projekty odczytują Jirę co 5 minut.',
   "Jira's webhooks are not working: {reason}. Until then, the tied projects read Jira every 5 minutes.":
     'Webhooki Jiry nie działają: {reason}. Do tego czasu powiązane projekty odczytują Jirę co 5 minut.',
+  'Refreshing them failed just now: {reason}. They keep working until they run out on {expires}, and the refresh is tried again within the hour.':
+    'Ich odnowienie właśnie się nie powiodło: {reason}. Działają do wygaśnięcia, które nastąpi {expires}, a odnowienie zostanie ponowione w ciągu godziny.',
   'No project here is tied to a project of the Atlassian site, so no webhook is registered.':
     'Żaden projekt nie jest tu powiązany z projektem witryny Atlassiana, więc nie zarejestrowano żadnego webhooka.',
   'Tied projects left out of the webhooks: {count}. Jira takes no more webhooks from one person; they read Jira every 5 minutes.':

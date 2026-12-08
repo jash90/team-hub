@@ -54,6 +54,11 @@ export type WebhookNote = AtlassianNote & {
   reason: string | null;
   /** Another note, for projects Jira took no webhook for. */
   leftOut: AtlassianNote | null;
+  /**
+   * A warning while they are registered: the last refresh failed for a moment, they still send
+   * until they run out, and it is tried again. `reason` is the server's own words.
+   */
+  retrying: { phrase: string; values: Record<string, string>; reason: string } | null;
 };
 
 /** Whether Jira's changes come as they happen (its webhooks) or on a timer, how often the tied projects are read, and why. */
@@ -63,7 +68,7 @@ export function webhookNote(settings: JiraSettings): WebhookNote | null {
     webhook.leftOut > 0
       ? { ok: false, phrase: 'Tied projects left out of the webhooks: {count}. Jira takes no more webhooks from one person; they read Jira every 5 minutes.', values: { count: String(webhook.leftOut) } }
       : null;
-  const note = (ok: boolean, phrase: string, values: Record<string, string> = {}, reason: string | null = null): WebhookNote => ({ ok, phrase, values, reason, leftOut });
+  const note = (ok: boolean, phrase: string, values: Record<string, string> = {}, reason: string | null = null): WebhookNote => ({ ok, phrase, values, reason, leftOut, retrying: null });
 
   if (settings.source === 'server') {
     return note(true, 'Jira Server and Data Center send no webhooks here: the tied projects read Jira every 5 minutes.');
@@ -78,8 +83,8 @@ export function webhookNote(settings: JiraSettings): WebhookNote | null {
   }
 
   switch (webhook.state) {
-    case 'registered':
-      return webhook.live
+    case 'registered': {
+      const registered = webhook.live
         ? note(true, "Jira's webhooks are registered: Jira says at once what changes in the tied projects ({projects}), and they are also checked once an hour. The webhooks are refreshed a week before they run out on {expires}.", {
             projects: String(webhook.projects),
             expires: webhook.expiresAt ?? '',
@@ -88,6 +93,19 @@ export function webhookNote(settings: JiraSettings): WebhookNote | null {
             projects: String(webhook.projects),
             expires: webhook.expiresAt ?? '',
           });
+
+      // A refresh that failed for a moment is a warning, not a failure: they still send.
+      return webhook.retrying === null
+        ? registered
+        : {
+            ...registered,
+            retrying: {
+              phrase: 'Refreshing them failed just now: {reason}. They keep working until they run out on {expires}, and the refresh is tried again within the hour.',
+              values: { expires: webhook.expiresAt ?? '' },
+              reason: webhook.retrying,
+            },
+          };
+    }
     case 'pending':
       return note(true, "Jira's webhooks are registered within a minute. Until then, the tied projects read Jira every 5 minutes.");
     case 'failed':

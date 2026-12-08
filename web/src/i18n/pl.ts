@@ -1050,17 +1050,17 @@ export const pl: Record<string, string> = {
   'This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.': 'Ta karta pokazuje inną organizację niż ta, w której teraz pracujesz. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
   Reload: 'Odśwież',
   // deleting an organization (TEAM-63)
-  'This organization will be deleted with everything in it after {date}. Until then it can only be read.':
-    'Ta organizacja zostanie usunięta razem ze wszystkim, co zawiera, po {date}. Do tego czasu można ją tylko przeglądać.',
+  'This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.':
+    'Ta organizacja zostanie usunięta razem ze wszystkim, co zawiera, po {date}. Do tego czasu jej dane można tylko przeglądać; każdy może nadal zmieniać własne konto i odejść z organizacji.',
   'Keep the organization': 'Zachowaj organizację',
   '{name} (to be deleted)': '{name} (do usunięcia)',
   'The organization stays': 'Organizacja zostaje',
   'Delete the organization': 'Usuwanie organizacji',
-  'Deletes the organization with all its projects, issues, pages, files and settings. For a week it can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.':
-    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień można ją tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
+  'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.':
+    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień jej dane można tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
   'Delete organization': 'Usuń organizację',
-  '{name} asked to delete the organization. It can only be read until {date}; then it is deleted for good.':
-    '{name} zażądał(a) usunięcia organizacji. Do {date} można ją tylko przeglądać; potem zostanie usunięta na dobre.',
+  '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good.':
+    '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre.',
   'Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.':
     'Znikną wszystkie projekty, zadania, strony, przebiegi testów i agentów, pliki, ustawienia i klucze organizacji, a jej połączenia z GitHubem i Atlassianem zostaną tu zapomniane. W GitHubie, Jirze ani Confluence nic nie zostanie usunięte. Przez tydzień wszyscy mogą ją jeszcze przeglądać, a każdy właściciel może ją zachować.',
 };

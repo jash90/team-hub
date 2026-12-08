@@ -366,7 +366,9 @@ projects, the site, the connecting person or `TEAM_HUB_BASE_URL` change, refresh
 before Jira lets them run out after 30 days (registering again those Jira no longer has), and
 deletes them when an owner disconnects. When the connecting owner left the organization, the
 connection broke, waits for its site or lacks the permission, nothing is asked of Jira and the Jira
-settings say why; a refusal by Jira is shown there too and tried again an hour later. Jira Server
+settings say why; a refusal by Jira is shown there too and tried again an hour later. A refresh that
+fails for a moment while the webhooks have not run out is shown as a warning beside them, not as a
+failure: they keep sending until they run out, or until Jira no longer lists them. Jira Server
 and Data Center, and Jira Cloud with an API token, get no webhooks. A delivery is read only when its
 `Authorization` bearer token is an HS256 JWT signed with the app's client secret, issued for its client ID and not
 expired; anything else gets 401. The site is taken from the token (`context.cloudId`), never from

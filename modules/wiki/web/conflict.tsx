@@ -60,6 +60,52 @@ function editorsOf(conflict: ConfluenceConflict): string {
   return conflict.editors.length > 0 ? conflict.editors.join(', ') : t('Someone');
 }
 
+/** Whether Confluence's version was read: only then is there anything to compare it with. */
+function isReadable(conflict: ConfluenceConflict): boolean {
+  return conflict.remoteVersion !== null && conflict.remoteBody !== null;
+}
+
+type ComparisonProps = Bodies & { conflict: ConfluenceConflict; shown: 'side' | 'lines' };
+
+/**
+ * Both versions side by side, or the lines that differ. When Confluence's version could not be read
+ * there are no lines to show (compared with nothing, every line would read as only here, as if
+ * Confluence's page were empty): the versions are side by side, Confluence's saying it was not read.
+ */
+export function ConflictComparison({ conflict, shown, titles, spaceKeys }: ComparisonProps) {
+  const readable = isReadable(conflict);
+
+  if (shown === 'lines' && readable) {
+    return (
+      <div className="wiki-sync-conflict-lines">
+        <p className="muted">{t('Lines marked + are only here; lines marked − are only in Confluence.')}</p>
+        <DiffView lines={conflict.lines} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="wiki-sync-conflict-sides">
+      <div className="wiki-sync-conflict-side">
+        <h3>{t('Here (version {version})', { version: conflict.localVersion })}</h3>
+        <div className="wiki-body">
+          <PageBody body={conflict.localBody} spaceKey={conflict.wikiSpaceKey} titles={titles} spaceKeys={spaceKeys} />
+        </div>
+      </div>
+      <div className="wiki-sync-conflict-side">
+        <h3>{readable ? t('In Confluence (version {version})', { version: conflict.remoteVersion ?? 0 }) : t('In Confluence')}</h3>
+        <div className="wiki-body">
+          {readable ? (
+            <PageBody body={conflict.remoteBody ?? ''} spaceKey={conflict.wikiSpaceKey} titles={titles} spaceKeys={spaceKeys} />
+          ) : (
+            <p className="muted">{t('Confluence’s version could not be read. Sync the space again to compare both versions.')}</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * A page changed both here and in Confluence (two-way sync, TEAM-58): both versions, side by side
  * or as the lines that differ, and for an owner the choice of which one stays. Everyone who may see
@@ -67,7 +113,7 @@ function editorsOf(conflict: ConfluenceConflict): string {
  */
 export function SyncConflictView({ conflict, titles, spaceKeys, onChoose }: ViewProps) {
   const [shown, setShown] = useState<'side' | 'lines'>('side');
-  const readable = conflict.remoteVersion !== null && conflict.remoteBody !== null;
+  const readable = isReadable(conflict);
   const blocked = editsBlocked(conflict);
   const found = conflict.foundBy
     ? t('Found by the sync {name} ran {when}.', { name: conflict.foundBy, when: timeAgo(conflict.since) })
@@ -84,41 +130,20 @@ export function SyncConflictView({ conflict, titles, spaceKeys, onChoose }: View
             <span title={formatDateTime(conflict.since)}>{found}</span>
           </span>
         </div>
-        <div className="wiki-sync-conflict-toggle" role="group" aria-label={t('How to compare')}>
-          <Button size="sm" variant={shown === 'side' ? 'primary' : 'ghost'} aria-pressed={shown === 'side'} onClick={() => setShown('side')}>
-            {t('Side by side')}
-          </Button>
-          <Button size="sm" variant={shown === 'lines' ? 'primary' : 'ghost'} aria-pressed={shown === 'lines'} onClick={() => setShown('lines')}>
-            {t('Lines that differ')}
-          </Button>
-        </div>
+        {/* Lines that differ only from a version that was read. */}
+        {readable && (
+          <div className="wiki-sync-conflict-toggle" role="group" aria-label={t('How to compare')}>
+            <Button size="sm" variant={shown === 'side' ? 'primary' : 'ghost'} aria-pressed={shown === 'side'} onClick={() => setShown('side')}>
+              {t('Side by side')}
+            </Button>
+            <Button size="sm" variant={shown === 'lines' ? 'primary' : 'ghost'} aria-pressed={shown === 'lines'} onClick={() => setShown('lines')}>
+              {t('Lines that differ')}
+            </Button>
+          </div>
+        )}
       </div>
 
-      {shown === 'side' ? (
-        <div className="wiki-sync-conflict-sides">
-          <div className="wiki-sync-conflict-side">
-            <h3>{t('Here (version {version})', { version: conflict.localVersion })}</h3>
-            <div className="wiki-body">
-              <PageBody body={conflict.localBody} spaceKey={conflict.wikiSpaceKey} titles={titles} spaceKeys={spaceKeys} />
-            </div>
-          </div>
-          <div className="wiki-sync-conflict-side">
-            <h3>{readable ? t('In Confluence (version {version})', { version: conflict.remoteVersion ?? 0 }) : t('In Confluence')}</h3>
-            <div className="wiki-body">
-              {readable ? (
-                <PageBody body={conflict.remoteBody ?? ''} spaceKey={conflict.wikiSpaceKey} titles={titles} spaceKeys={spaceKeys} />
-              ) : (
-                <p className="muted">{t('Confluence’s version could not be read. Sync the space again to compare both versions.')}</p>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="wiki-sync-conflict-lines">
-          <p className="muted">{t('Lines marked + are only here; lines marked − are only in Confluence.')}</p>
-          <DiffView lines={conflict.lines} />
-        </div>
-      )}
+      <ConflictComparison conflict={conflict} shown={shown} titles={titles} spaceKeys={spaceKeys} />
 
       {conflict.canResolve ? (
         readable && (

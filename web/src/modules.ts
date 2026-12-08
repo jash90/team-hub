@@ -51,8 +51,14 @@ export type WebModule = {
   newProject?: { label: () => string; description: () => string; adminOnly?: boolean; render: (props: { onClose: () => void }) => ReactNode };
   /** Another way to start a knowledge base space, offered in the New space dialog beside an empty
    *  space (an `adminOnly` one to owners). Chosen, it takes the dialog's body; `onClose` closes the
-   *  dialog. */
-  newSpace?: { label: () => string; description: () => string; adminOnly?: boolean; render: (props: { onClose: () => void }) => ReactNode };
+   *  dialog. `onBusy` says whether it is at work (an import under way): meanwhile the dialog keeps
+   *  the other ways and its own closing locked, so what it says when done is not lost. */
+  newSpace?: {
+    label: () => string;
+    description: () => string;
+    adminOnly?: boolean;
+    render: (props: { onClose: () => void; onBusy: (busy: boolean) => void }) => ReactNode;
+  };
   /** What a runner does for this module, in a few words, for the list of runners. */
   runnerWork?: (work: RunnerWork) => string;
   /** Polish for the module's phrases. */

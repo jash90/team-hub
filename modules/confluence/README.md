@@ -243,7 +243,9 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   locks it with the reason kept.
 - **Conflicts** (`conflicts.rs`). The page of a conflict shows both versions, the edits made here
   and Confluence's version as the sync that found the conflict read it (`remote_body`), side by
-  side or as the lines that differ, with who edited the page here and whose sync found it. Everyone
+  side or as the lines that differ, with who edited the page here and whose sync found it. When
+  Confluence's version could not be read, `lines` is empty and only the side-by-side view is
+  shown, Confluence's side saying it was not read. Everyone
   who may see the page sees the comparison; an owner of the organization chooses which side stays
   (`POST /pages/{pageId}/conflict`, with the version of Confluence's side that was shown):
   - **Confluence's version**: the page is read from Confluence again (as a sync reads it, through

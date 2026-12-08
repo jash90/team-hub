@@ -447,6 +447,12 @@ function Webhooks({ settings }: { settings: JiraSettings }) {
           {t(note.phrase, values)} {!note.ok && <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>}
         </span>
       </p>
+      {note.retrying && (
+        <p className="jira-result jira-result-warn" role="status">
+          <Icon name="alert" />
+          <span>{t(note.retrying.phrase, { ...note.retrying.values, expires: formatDateTime(note.retrying.values.expires), reason: translateServer(note.retrying.reason) })}</span>
+        </p>
+      )}
       {note.leftOut && <p className="muted">{t(note.leftOut.phrase, note.leftOut.values)}</p>}
       {delivered && <p className="muted">{t('Jira last sent a change {when}.', { when: timeAgo(delivered) })}</p>}
     </>

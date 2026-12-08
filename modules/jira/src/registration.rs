@@ -32,7 +32,11 @@
 //!   run out): two organizations a person connected to one site share Jira's limit, never each
 //!   other's webhooks.
 //! - A failure is stored in `jira_webhook.error`, tried again after [`RETRY_AFTER`] (at once when
-//!   an owner connects again), and never touches the pull of the projects.
+//!   an owner connects again), and never touches the pull of the projects. A refresh that fails
+//!   for a moment (the listing or the refresh itself) while the stored webhooks are the wanted ones
+//!   and have not run out leaves them shown as registered, the error a note of what is tried again
+//!   ([`status`]): they keep sending. They count as failed once they run out, or once Jira no
+//!   longer lists them all (`expires_at` is cleared then, before anything else is asked).
 //! - An organization waiting to be deleted (TEAM-63) is left as it is: nothing is registered,
 //!   refreshed or deleted for it, and its row goes with it (`services::org_deletion`).
 //!
@@ -98,6 +102,8 @@ const OWNER_LEFT: &str = "The owner who connected Atlassian is no longer in this
 const NO_WEBHOOK_SCOPE: &str = "Reconnect to Atlassian to grant manage:jira-webhook: the organization's connection was made before Jira's webhooks needed it";
 const CHOOSING: &str = "An owner still has to choose the Atlassian site of this organization";
 const BROKEN: &str = "The connection to Atlassian has stopped working; an owner of the organization connects it again";
+/// Why nothing more is asked of Jira: stored as the row's error, and no failure of a refresh.
+const STOPPED: [&str; 4] = [OWNER_LEFT, NO_WEBHOOK_SCOPE, CHOOSING, BROKEN];
 
 // ---- What is wanted ----
 
@@ -462,6 +468,10 @@ fn refresh(app: &App, org_id: Id, client: &Client, wanted: &Wanted, row: &Row, n
     let known: HashSet<i64> = client.webhooks()?.into_iter().map(|webhook| webhook.id).collect();
 
     if row.ids.iter().any(|id| !known.contains(id)) {
+        // Jira no longer has them all: they are not kept alive any more, whatever comes of
+        // registering them again (deleting the old ones first may fail).
+        app.db.write(|tx| Ok(tx.execute("UPDATE jira_webhook SET expires_at = NULL WHERE org_id = ?1", [org_id])?))?;
+
         let outcome = register(app, org_id, client, wanted, Some(row))?;
         return store(app, org_id, wanted, Some(row), &outcome, now);
     }
@@ -558,18 +568,7 @@ pub fn reconcile(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
             Ok(())
         }
         Plan::Wanted(wanted) => {
-            let renew = match &row {
-                None => true,
-                // Some refused at the last registration count as not made.
-                Some(row) => {
-                    row.cloud_id != wanted.cloud_id
-                        || row.url != delivery_url(app)
-                        || row.registered_by != Some(wanted.owner)
-                        || row.jql != joined(&wanted.specs)
-                        || row.ids.is_empty()
-                        || (row.error.is_some() && row.ids.len() < wanted.specs.len())
-                }
-            };
+            let renew = row.as_ref().is_none_or(|row| renews(app, row, &wanted));
             let refresh_due = row.as_ref().is_some_and(|row| row.error.is_some() || row.expires_at.is_none_or(|at| at - now < REFRESH_WITHIN));
 
             if !(renew || refresh_due) || row.as_ref().is_some_and(|row| cooling(row, Some(&wanted.connected_at), now)) {
@@ -594,6 +593,24 @@ pub fn reconcile(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
             }
         }
     }
+}
+
+/// Whether the stored webhooks are not the wanted ones, so that they are registered again rather
+/// than refreshed. Some refused at the last registration count as not made.
+fn renews(app: &App, row: &Row, wanted: &Wanted) -> bool {
+    row.cloud_id != wanted.cloud_id
+        || row.url != delivery_url(app)
+        || row.registered_by != Some(wanted.owner)
+        || row.jql != joined(&wanted.specs)
+        || row.ids.is_empty()
+        || (row.error.is_some() && row.ids.len() < wanted.specs.len())
+}
+
+/// Whether the row's failure is one of refreshing webhooks that still send at `now`: they are the
+/// wanted ones, all made, and have not run out. Then it is tried again, and they are not shown as
+/// failed meanwhile.
+fn still_sending(app: &App, row: &Row, wanted: &Wanted, now: DateTime<Utc>) -> bool {
+    row.error.as_deref().is_some_and(|error| !STOPPED.contains(&error)) && !renews(app, row, wanted) && row.expires_at.is_some_and(|at| at > now)
 }
 
 /// Whether a failure is recent enough not to be tried again yet: within [`RETRY_AFTER`], and not
@@ -772,6 +789,7 @@ pub fn status(app: &App, connection: &Connection, org_id: Id) -> ApiResult<JiraW
     let mut status = JiraWebhookStatus {
         state: JiraWebhookState::Polling,
         error: None,
+        retrying: None,
         projects: 0,
         left_out: 0,
         expires_at: alive.and_then(|row| row.expires_at).map(iso),
@@ -790,10 +808,12 @@ pub fn status(app: &App, connection: &Connection, org_id: Id) -> ApiResult<JiraW
         Plan::Wanted(wanted) => {
             status.projects = wanted.projects as i64;
             status.left_out = wanted.left_out as i64;
-            (status.state, status.error) = match &row {
-                Some(row) if row.error.is_some() => (JiraWebhookState::Failed, row.error.clone()),
-                Some(row) if !row.ids.is_empty() => (JiraWebhookState::Registered, None),
-                _ => (JiraWebhookState::Pending, None),
+            (status.state, status.error, status.retrying) = match &row {
+                // A refresh failed for a moment: they still send, and it is tried again.
+                Some(row) if still_sending(app, row, &wanted, Utc::now()) => (JiraWebhookState::Registered, None, row.error.clone()),
+                Some(row) if row.error.is_some() => (JiraWebhookState::Failed, row.error.clone(), None),
+                Some(row) if !row.ids.is_empty() => (JiraWebhookState::Registered, None, None),
+                _ => (JiraWebhookState::Pending, None, None),
             };
         }
     }

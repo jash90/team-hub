@@ -1,5 +1,5 @@
 //! An owner deletes an organization with everything in it (TEAM-63). The request freezes it for a
-//! week, readable and changed by nobody, while any owner can take it back; then the cleanup
+//! week, its data readable and changed by nobody, while any owner can take it back; then the cleanup
 //! deletes every row and file of it, in batches, carrying on after a stop. Organization 1 is never
 //! deleted, other organizations lose nothing, and people who belonged to it alone keep their
 //! accounts, in no organization.

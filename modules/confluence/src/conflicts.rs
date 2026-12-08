@@ -25,7 +25,7 @@ use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
 use hub_app::services::org_deletion;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
-use hub_core::diff::diff_lines;
+use hub_core::diff::{diff_lines, DiffLine};
 use hub_core::{AuditKind, Id};
 use hub_mod_wiki::store::{self, ImportedPage, SpaceRecord};
 use hub_mod_wiki::types::WikiPage;
@@ -128,6 +128,16 @@ fn editors(connection: &Connection, page_id: Id) -> ApiResult<Vec<String>> {
     Ok(unique)
 }
 
+/// What the edits made here change in Confluence's version, line by line; nothing when that version
+/// could not be read: compared with no body, every line would read as only here, as if Confluence's
+/// page were empty.
+fn lines(held: &Held, local_body: &str) -> Vec<DiffLine> {
+    match (held.remote_version, held.remote_body.as_deref()) {
+        (Some(_), Some(remote_body)) => diff_lines(remote_body, local_body),
+        _ => Vec::new(),
+    }
+}
+
 /// The conflict of a page the viewer may see, with both versions; none when the page has none.
 pub fn conflict(connection: &Connection, user: &AuthUser, page_id: Id) -> ApiResult<Option<ConfluenceConflict>> {
     let (page, space, held) = page_and_conflict(connection, user, page_id)?;
@@ -141,7 +151,7 @@ pub fn conflict(connection: &Connection, user: &AuthUser, page_id: Id) -> ApiRes
         wiki_space_key: space.key,
         base_version: held.base_version,
         local_version: page.version,
-        lines: diff_lines(held.remote_body.as_deref().unwrap_or(""), &page.body),
+        lines: lines(&held, &page.body),
         local_body: page.body,
         remote_version: held.remote_version,
         remote_body: held.remote_body,
