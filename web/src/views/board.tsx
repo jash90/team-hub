@@ -305,13 +305,13 @@ export function BoardView() {
               />
             </label>
             {sorted && (
-              <Button size="sm" title={t('Reverse the order')} aria-label={t('Reverse the order')} onClick={() => setSort({ ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' })}>
+              <Button size="sm" title={t('Reverse the order')} onClick={() => setSort({ ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' })}>
                 {sort.direction === 'asc' ? t('Ascending') : t('Descending')}
               </Button>
             )}
           </FilterBar>
 
-          {sorted && editable && <p className="muted board-sort-hint">{t('The cards are sorted, so dragging one only changes its status. Switch back to board order to reorder them.')}</p>}
+          {sorted && editable && <p className="muted board-sort-hint">{t('The cards are sorted, so dragging one does not change their order. Switch back to board order to reorder them.')}</p>}
 
           <div className="board" style={{ gridTemplateColumns: `repeat(${data.columns.length}, minmax(240px, 1fr))` }}>
             {data.columns.map((column) => {

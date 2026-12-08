@@ -284,7 +284,7 @@ export const pl: Record<string, string> = {
   Ascending: 'Rosnąco',
   Descending: 'Malejąco',
   'Reverse the order': 'Odwróć kolejność',
-  'The cards are sorted, so dragging one only changes its status. Switch back to board order to reorder them.': 'Karty są posortowane, więc przeciągnięcie karty zmienia tylko jej status. Aby zmienić kolejność kart, wróć do kolejności na tablicy.',
+  'The cards are sorted, so dragging one does not change their order. Switch back to board order to reorder them.': 'Karty są posortowane, więc przeciągnięcie karty nie zmienia ich kolejności. Aby zmienić kolejność kart, wróć do kolejności na tablicy.',
   Nothing: 'Nic',
   'Over the work-in-progress limit': 'Przekroczony limit pracy w toku',
   'Complete {name}': 'Zakończ {name}',
