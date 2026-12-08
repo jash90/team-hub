@@ -5,6 +5,7 @@ import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
 import { currentLanguage } from './i18n/index.ts';
+import { onSite } from './links.ts';
 
 export type LiveEvent = {
   id: number;
@@ -120,10 +121,12 @@ export async function loadBootstrap(): Promise<Bootstrap> {
  * Moves this browser's session to the organization `orgId`, of which the person is an active
  * member, and loads `to` there: the whole page, its live stream too, starts again in it. Other
  * tabs of this browser still showing the old one load again on their next request (`X-Org`).
+ * `to` is a page of this site; one that would lead to another site (`//evil.example`, from a
+ * crafted link) loads the start page.
  */
 export async function switchOrg(orgId: number, to = '/'): Promise<void> {
   await api.post('/api/session/org', { orgId });
-  window.location.replace(to);
+  window.location.replace(onSite(to, window.location.origin));
 }
 
 // ---------- live changes ----------

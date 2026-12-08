@@ -8,19 +8,23 @@ import { StatusPill } from '@web/components/issue-bits/status-pill.tsx';
 import { TypeIcon } from '@web/components/issue-bits/type-icon.tsx';
 import { Icon } from '@web/components/icon.tsx';
 import { Tag } from '@web/components/ui.tsx';
+import { withOrg } from '@web/links.ts';
 import { t } from '@web/i18n/index.ts';
 import type { Thread } from '../bindings/Thread.ts';
 import { useStored } from '../live.ts';
 import { partsOf, useSession } from '../session.tsx';
 import { kindLabel, stateLabel, stateTone } from '../words.ts';
 
-/** The page of an issue in the tracker. */
-export function issuePath(issueKey: string): string {
-  return `/issue/${encodeURIComponent(issueKey)}`;
+/**
+ * The page of an issue in the tracker, naming the organization the app's token acts in: the web
+ * session may act in another one, where the same key is another issue (TEAM-62).
+ */
+export function issuePath(issueKey: string, orgId: number | null): string {
+  return withOrg(`/issue/${encodeURIComponent(issueKey)}`, orgId);
 }
 
 export function IssueKeyLink({ issueKey, done }: { issueKey: string; done?: boolean }) {
-  const { openPage } = useSession();
+  const { openPage, workspace } = useSession();
 
   return (
     <button
@@ -28,7 +32,7 @@ export function IssueKeyLink({ issueKey, done }: { issueKey: string; done?: bool
       className={done ? 'issue-key issue-key-done link-button' : 'issue-key link-button'}
       onClick={(event) => {
         event.stopPropagation();
-        openPage(issuePath(issueKey));
+        openPage(issuePath(issueKey, workspace?.bootstrap.org?.id ?? null));
       }}
     >
       {issueKey}
@@ -38,11 +42,11 @@ export function IssueKeyLink({ issueKey, done }: { issueKey: string; done?: bool
 
 /** One issue in a list: type, key, summary, status; `trailing` holds what the list adds. */
 export function IssueRowLine({ issue, projects, trailing, compact }: { issue: IssueRow; projects: Project[]; trailing?: ReactNode; compact?: boolean }) {
-  const { openPage } = useSession();
+  const { openPage, workspace } = useSession();
   const { status, type } = partsOf(projects, issue);
 
   return (
-    <div className="issue-line desk-row" onClick={() => openPage(issuePath(issue.key))}>
+    <div className="issue-line desk-row" onClick={() => openPage(issuePath(issue.key, workspace?.bootstrap.org?.id ?? null))}>
       <TypeIcon type={type} />
       <IssueKeyLink issueKey={issue.key} done={status?.category === 'done'} />
       <span className="issue-line-summary" title={issue.summary}>

@@ -82,6 +82,25 @@ async fn bootstrap_names_the_current_organization_and_every_one_the_person_is_ac
     assert_eq!((&boot["org"], &boot["orgs"]), (&Value::Null, &json!([])));
 }
 
+/// Each organization comes with the person's role in it, and they go by name whatever its case.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_organizations_carry_the_role_in_each_and_go_by_name_whatever_its_case() {
+    let mut scene = scene().await;
+    scene.app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'owner' WHERE org_id = 2 AND user_id = ?1", [scene.mia_id])?)).unwrap();
+
+    let boot = scene.mia.get("/api/bootstrap").await;
+
+    assert_eq!(boot["org"]["id"], 1, "she acts in the one she is a member of");
+    assert_eq!(boot["orgs"], json!([{ "id": 2, "name": "Other company", "role": "owner" }, { "id": 1, "name": "team-hub", "role": "member" }]));
+
+    // A lowercase name goes before a capital one that comes after it in the alphabet.
+    scene.admin.patch("/api/org", json!({ "name": "acme" })).await;
+    assert_eq!(
+        scene.mia.get("/api/me/orgs").await,
+        json!([{ "id": 1, "name": "acme", "role": "member" }, { "id": 2, "name": "Other company", "role": "owner" }])
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_switches_this_session_alone_under_a_new_token() {
     let mut scene = scene().await;
