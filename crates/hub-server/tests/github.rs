@@ -993,6 +993,77 @@ async fn a_pull_request_has_a_page_of_its_own() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pull_requests_page_shows_its_comments_and_reviews_read_from_github() {
+    let mut hub = Hub::new().await;
+    hub.issue("Sync me").await;
+    hub.deliver("pull_request", pull(5, "WEB-1 Sync me", "feature/sync", "opened", json!({}))).await;
+    let id = hub.admin.get("/api/m/github/projects/WEB").await["pulls"][0]["id"].as_i64().unwrap();
+    let path = format!("/api/m/github/pulls/{id}/conversation");
+    let said = |read: &Value| -> Vec<(String, String, String)> {
+        read["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let text = |field: &str| entry[field].as_str().unwrap_or_default().to_string();
+                (text("kind"), text("author"), text("body"))
+            })
+            .collect()
+    };
+    let line = |kind: &str, author: &str, body: &str| (kind.to_string(), author.to_string(), body.to_string());
+
+    // Read live with the installation's token: the comments and the reviews, oldest first, as one list.
+    hub.github.forget_calls();
+    let read = hub.admin.get(&path).await;
+    assert_eq!((read["error"].clone(), read["truncated"].clone()), (Value::Null, json!(false)), "{read}");
+    assert_eq!(
+        said(&read),
+        [
+            line("comment", "octocat", "Ready for a look."),
+            line("changes_requested", "a", "The cache is never cleared."),
+            line("comment", "octocat", "Cleared on **every** sync now."),
+            line("approved", "a", ""),
+        ],
+        "a review holding only comments on lines of the diff is not part of the conversation"
+    );
+    assert_eq!(read["entries"][1]["at"], "2026-11-12T09:00:00.000Z");
+    assert_eq!(read["entries"][0]["avatarUrl"], "https://avatars.example/octocat");
+    assert_eq!(read["entries"][1]["url"], "https://github.com/acme/web/pull/5#pullrequestreview-1");
+    let asked: Vec<String> = hub.github.calls().iter().map(|call| format!("{} {}?{}", call.method, call.path, call.query)).collect();
+    assert_eq!(asked, ["GET /repos/acme/web/issues/5/comments?per_page=100&page=1", "GET /repos/acme/web/pulls/5/reviews?per_page=100&page=1"]);
+    assert!(hub.github.calls().iter().all(|call| call.authorization.starts_with("Bearer ghs_")), "through the app");
+
+    // Whoever sees the project sees it, also with no right to act on the pull request.
+    let (mut viewer, viewer_id) = hub.admin.member("Vera Viewer", "vera@example.com").await;
+    hub.admin.put(&format!("/api/projects/WEB/members/{viewer_id}"), json!({ "role": "viewer" })).await;
+    assert_eq!(said(&viewer.get(&path).await), said(&read));
+
+    // Somebody who does not see the project gets what a pull request that does not exist gets.
+    hub.admin.patch("/api/projects/WEB", json!({ "isPrivate": true })).await;
+    let (mut outsider, _) = hub.admin.member("Olaf Outsider", "olaf@example.com").await;
+    assert_eq!(outsider.refused(Method::GET, &path, None).await, StatusCode::NOT_FOUND);
+    assert_eq!(said(&viewer.get(&path).await).len(), 4, "a member of the private project still does");
+    assert_eq!(hub.admin.refused(Method::GET, "/api/m/github/pulls/999999/conversation", None).await, StatusCode::NOT_FOUND);
+
+    // GitHub failing on the reviews: the comments are shown, and the page is told why the rest is not.
+    hub.github.state().down.push("GET /repos/acme/web/pulls/5/reviews".to_string());
+    let half = hub.admin.get(&path).await;
+    assert_eq!(said(&half), [line("comment", "octocat", "Ready for a look."), line("comment", "octocat", "Cleared on **every** sync now.")]);
+    assert!(half["error"].as_str().unwrap().starts_with("GitHub answered 502 to GET /repos/acme/web/pulls/5/reviews"), "{half}");
+    hub.github.state().down.clear();
+
+    // Without an installation reaching the repository nothing is asked, and the answer says why.
+    hub.admin.delete(&format!("/api/m/github/app/installations/{INSTALLATION}")).await;
+    hub.github.forget_calls();
+    let offline = hub.admin.get(&path).await;
+    assert_eq!(
+        (offline["entries"].clone(), offline["error"].clone()),
+        (json!([]), json!("No GitHub App installation of this organization reaches acme/web"))
+    );
+    assert!(hub.github.calls().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_commit_names_only_issues_and_people_of_its_own_organization() {
     let mut hub = Hub::new().await;
     let app = hub.app.clone();
@@ -1033,6 +1104,7 @@ async fn a_commit_names_only_issues_and_people_of_its_own_organization() {
         (Method::DELETE, format!("/api/m/github/repos/{repo}")),
         (Method::GET, format!("/api/m/github/pulls/{pr}")),
         (Method::GET, format!("/api/m/github/pulls/{pr}/files")),
+        (Method::GET, format!("/api/m/github/pulls/{pr}/conversation")),
         (Method::POST, format!("/api/m/github/pulls/{pr}/state")),
     ] {
         let body = (method != Method::GET).then(|| json!({ "state": "closed" }));
