@@ -17,8 +17,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::proposals;
+use crate::providers::PROVIDERS;
 use crate::settings;
-use crate::types::{AgentEventKind, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner};
+use crate::types::{AgentEventKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner};
 
 /// The runner id of the server itself.
 pub const SERVER_RUNNER: &str = "server";
@@ -38,7 +39,7 @@ const SELECT: &str =
         (SELECT count(*) FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'),
         r.question_pending, r.created_at, r.started_at, r.finished_at, r.issue_id, r.project_id, r.runner_user_id,
         coalesce((SELECT n.interactive FROM agent_runner n WHERE n.id = r.runner_id AND n.org_id = p.org_id), 1),
-        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key
+        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key, r.provider
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
 
 /// A run with what the contract's shape leaves out.
@@ -94,6 +95,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
             runner_id: row.get(9)?,
             runner_name: row.get(10)?,
             model: row.get(11)?,
+            provider: row.get::<_, Option<String>>(33)?.as_deref().and_then(AgentProvider::parse),
             repo: row.get(12)?,
             branch: row.get(13)?,
             pull_request_url: row.get(14)?,
@@ -1018,6 +1020,19 @@ pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> A
         "UPDATE agent_run SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, runner_seen_at = ?4 WHERE id = ?5",
         (runner, name, user_id, &tx.now, id),
     )?;
+
+    // A runner asks no provider of the server's, and its own engine cannot use a model of another
+    // provider than Anthropic: one the server started the run with before it went back to the
+    // queue, or one the person picked when the organization was on another provider.
+    if runner != SERVER_RUNNER {
+        let model: Option<String> = query_one(tx, "SELECT model FROM agent_run WHERE id = ?1", [id], |row| row.get(0))?.flatten();
+        let foreign = model.as_deref().is_some_and(|model| {
+            PROVIDERS.iter().any(|provider| provider.id != AgentProvider::Anthropic && provider.model(model).is_some())
+        });
+
+        tx.execute("UPDATE agent_run SET model = CASE WHEN ?1 THEN NULL ELSE model END, provider = NULL WHERE id = ?2", (foreign, id))?;
+    }
+
     add_event(tx, id, AgentEventKind::Status, &format!("Taken by {name}"), None, None)?;
 
     announce(tx, id)

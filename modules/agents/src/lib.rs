@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod model;
 mod names;
 pub mod proposals;
+pub mod providers;
 mod routes;
 pub mod rpc;
 mod runner_tools;
