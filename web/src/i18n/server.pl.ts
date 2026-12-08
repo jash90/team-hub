@@ -464,6 +464,18 @@ export const exact: Record<string, string> = {
     'Confluence odmówiło utworzenia strony; konto, do którego należy token, może nie mieć prawa dodawać stron w tej przestrzeni',
   "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it":
     'Confluence odmówiło przeniesienia strony do kosza; konto, do którego należy token, może nie mieć prawa jej usunąć',
+  // conflicts resolved here (TEAM-58)
+  'This page has no conflict with Confluence to resolve': 'Ta strona nie ma konfliktu z Confluence do rozwiązania',
+  'The conflict changed since it was shown, as a sync read Confluence again; look at both versions again':
+    'Konflikt zmienił się od chwili, gdy go pokazano, bo synchronizacja ponownie odczytała Confluence; obejrzyj obie wersje jeszcze raz',
+  "Confluence's version of this page could not be read; sync the space again to compare both versions":
+    'Nie udało się odczytać wersji tej strony z Confluence; zsynchronizuj przestrzeń ponownie, aby porównać obie wersje',
+  "This space is not synced both ways with Confluence, so the edits made here cannot go there; switch two-way sync on first, or keep Confluence's version":
+    'Ta przestrzeń nie jest synchronizowana z Confluence w obie strony, więc zmiany wprowadzone tutaj nie mogą tam trafić; najpierw włącz synchronizację w obie strony albo zachowaj wersję z Confluence',
+  'The organization now reaches another Confluence site than the one this page came from; sync the space first':
+    'Organizacja łączy się teraz z inną witryną Confluence niż ta, z której pochodzi ta strona; najpierw zsynchronizuj przestrzeń',
+  "Confluence's version of this page could not be converted to Markdown; detach the page to keep the edits made here":
+    'Nie udało się przekształcić wersji tej strony z Confluence na Markdown; odłącz stronę, aby zachować zmiany wprowadzone tutaj',
 
   // ---- Jira: sending changes ----
   'The keys of this project come from another system; an issue cannot be created in it this way': 'Klucze tego projektu nadaje inny system; w ten sposób nie można w nim utworzyć zadania',

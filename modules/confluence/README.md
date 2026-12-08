@@ -7,7 +7,7 @@ Crate `hub-mod-confluence`, module id `confluence`, depends on `wiki`, enabled b
 
 All routes are under `/api/m/confluence`. JSON is camelCase; the types named below are
 generated into `web/src/bindings/` (`ConfluenceSettings.ts`, …). Everything except
-`GET /imports` is for owners (403 otherwise): the import works with one token, or the
+`GET /imports` and `GET /pages/{pageId}/conflict` is for owners (403 otherwise): the import works with one token, or the
 organization's Atlassian connection, for the whole organization. A space that belongs to another organization cannot be imported into or
 synced (409).
 
@@ -23,6 +23,8 @@ synced (409).
 | `GET /imports` | | `ConfluenceImport[]` `{ wikiSpaceKey, wikiSpaceName, spaceKey, rootPageId, exclude, baseUrl, lastRunAt, lastReport, twoWay }`, for every signed-in user, limited to the spaces they may see |
 | `POST /imports/{wikiSpaceKey}/sync` | | `ConfluenceImportReport`; in a two-way space first moves the pages deleted here with the trash asked for to Confluence's trash, creates the pages made here, and sends the edits made here, then runs the stored import again. 404 when the space is not a Confluence import of the organization |
 | `POST /imports/{wikiSpaceKey}/release` | | `ConfluenceImport[]`, the imports left. Lets go of the tie between the space and Confluence (see below). 409 while a page holds edits not sent to Confluence, waits to be created in Confluence or to be moved to its trash, or the space is being imported or synced, each with the reason; 404 as for a sync |
+| `GET /pages/{pageId}/conflict` | | `ConfluenceConflict` `{ pageId, title, wikiSpaceKey, baseVersion, localVersion, localBody, remoteVersion, remoteBody, lines, editors, since, foundBy, sourceUrl, twoWay, editsRefused, canResolve }`, or `null` when the page is not held as a conflict (see "Conflicts"). For everyone who may see the page; 404 for a page they may not see, of another organization, or of a project that switched the wiki off |
+| `POST /pages/{pageId}/conflict` | `ConfluenceResolution` `{ keep: "confluence" \| "team-hub", remoteVersion }` | `ConfluenceResolved` `{ pageId, kept, version, editsVersion, sourceVersion }`. Resolves the conflict (see "Conflicts"), for owners: 404 as for the comparison, 403 for anyone else, 423 while the organization waits to be deleted. 409 when the page holds no conflict, when `remoteVersion` is not the version of Confluence's side recorded now (a sync read it again: look again), when that version could not be read, and for `team-hub` in a space not synced both ways or when `editsRefused` says why the edits cannot go on top of that version (the reason is the message) |
 | `PUT /imports/{wikiSpaceKey}/two-way` | `ConfluenceTwoWay` `{ twoWay }` | `ConfluenceImport`. Switches two-way sync on or off (off by default). On: the pages open for editing at the next sync. Off: they are locked again at once; edits not sent yet are kept. A switch that changes something is written to the organization's audit log. 404 as for a sync |
 
 `ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[], pushed, conflicts, refused, createdRemote, trashed, tie? }`.
@@ -238,7 +240,34 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   locked elements removed here (`missing`) stays open, since putting them back here is how it
   gets out. The page's banner offers "Detach to edit", which keeps the edits here as an
   ordinary page. A push Confluence takes opens the page again; switching two-way sync off
-  locks it with the reason kept. Taking Confluence's version in place of the edits comes later.
+  locks it with the reason kept.
+- **Conflicts** (`conflicts.rs`). The page of a conflict shows both versions, the edits made here
+  and Confluence's version as the sync that found the conflict read it (`remote_body`), side by
+  side or as the lines that differ, with who edited the page here and whose sync found it. Everyone
+  who may see the page sees the comparison; an owner of the organization chooses which side stays
+  (`POST /pages/{pageId}/conflict`, with the version of Confluence's side that was shown):
+  - **Confluence's version**: the page is read from Confluence again (as a sync reads it, through
+    the same connection, refused when the organization now reaches another site) and what
+    Confluence has at that moment is stored as the page's newest version, with its locked
+    elements, signed "Confluence" with the message "Version N from Confluence, kept by <owner> in
+    place of the edits made here". The edits made here are not lost: they stay in the page's
+    history as the versions before it (`editsVersion`). The page then holds no edits to send
+    (`synced_version` is the new version), and is open or locked as a sync leaves a page it stores.
+    Nothing is written to Confluence.
+  - **team-hub's version**: nothing is sent at once. The edits stay unsent, now on top of the
+    version of Confluence's side that was shown (`source_version`), and the page opens again; the
+    next sync sends them with `version.number` = that version + 1. If Confluence changed the page
+    again since, that sync writes nothing and holds the page again, against the version it has
+    now. Only in a space synced both ways, and only when the sync would not refuse the edits on
+    top of that version anyway (`editsRefused`: Confluence's version has elements the copy here
+    does not keep, attachments, formatting the wiki cannot keep, ...), as found when the conflict
+    was recorded; otherwise the conflict stays, for Confluence's version to be kept.
+  Either is refused when the comparison shown is no longer the one recorded, or when Confluence's
+  side of it could not be read (a newer version read without its body is shown without the older
+  body), and either is written
+  to the organization's audit log as `settings.changed` on `confluence` (`{ space, page,
+  conflictKept: "Confluence" | "team-hub", confluenceVersion }`), under the owner's name. Pages
+  refused for another reason have no choice to make: they are put right here, or detached.
 
 ## Copied once or kept in sync (`link.rs`, TEAM-65)
 
@@ -297,6 +326,8 @@ address and token, and a "Reconnect to Atlassian" note when the connection lacks
 the import form, and the imported spaces with their last report, "Sync now", "Let go of
 Confluence" and the two-way sync switch. `newSpace` adds "From Confluence" to the wiki's New
 space dialog, for owners: a Confluence space, the key of the new space, and Copy once or Keep in
-sync (`request.ts` builds the request). An import or
+sync (`request.ts` builds the request). The comparison of a conflict is on the page itself, in the
+knowledge base's screens (`modules/wiki/web/conflict.tsx`), which call `GET` and
+`POST /pages/{pageId}/conflict`. An import or
 sync runs inside one request; the screen says so and keeps its buttons disabled meanwhile.
 Polish is in `pl.ts`, styles in `styles.css` (classes prefixed `confluence-`).

@@ -127,6 +127,9 @@ of the space mirrors that id), and `created_for_deleted` remembers the source's 
 page deleted here before the source answered, as deleted here only. `deleted_sources` lists the source ids of mirrored pages deleted
 here, `trash_requests` those to move to the source's trash, `trashed` forgets one the source has
 moved there, and `keep_deleted_here` turns the requests of a space into deletes made here only.
+`take_source_version` stores the source's version of a page changed on both sides as its newest
+version, in place of the edits made here, which stay in its history (`synced_version` becomes the
+new version, so nothing is left to send); `page_access` gives a module the page a person may see.
 
 ## Tables
 
@@ -145,7 +148,7 @@ The default export of `index.tsx` is `wikiModule`; texts are English in place wi
 |---|---|
 | `/wiki` | The spaces as cards, "New space", and search over all pages (`?q=`, `&space=KEY` limits it). `?project=KEY` opens the space bound to that project, or offers to create one |
 | `/wiki/:space` | The space: page tree on the left (folding remembered per space, "+" adds a child), its first page on the right |
-| `/wiki/:space/:page` | A page: breadcrumbs, text, table of contents (three headings or more), children, linked issues with their live status, backlinks, the banner of a Confluence mirror that is locked or whose edits were not sent, with its reason and "Detach to edit" (also "Detach from Confluence" in the page's menu), and a delete dialog that, in a space synced both ways, asks whether to also move the page to the Confluence trash |
+| `/wiki/:space/:page` | A page: breadcrumbs, text, table of contents (three headings or more), children, linked issues with their live status, backlinks, the banner of a Confluence mirror that is locked or whose edits were not sent, with its reason and "Detach to edit" (also "Detach from Confluence" in the page's menu), for a page changed both here and in Confluence both versions side by side or as the lines that differ, with "Keep Confluence's version" and "Keep the edits made here" for an owner (`conflict.tsx`, through the Confluence module's `/pages/{id}/conflict`), and a delete dialog that, in a space synced both ways, asks whether to also move the page to the Confluence trash |
 | `/wiki/:space/:page/edit` | The editor, with a live preview beside it on wide screens. When somebody else saves meanwhile, the draft stays and the person compares, then saves theirs as the next version or takes the other one |
 | `/wiki/:space/:page/history` | The versions; `?v=N` shows one, `?from=A&to=B` the changes between two; restore |
 | `/wiki-go?title=&space=` | Where `[[Title]]` links land: opens the page of that title, or offers to create it |

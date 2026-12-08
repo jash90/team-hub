@@ -156,7 +156,7 @@ pub struct Upstream {
     pub page_size: usize,
     /// Whether answers carry `_links.next`, as Confluence Cloud's do.
     pub next_links: bool,
-    /// Ids of pages served without their body.
+    /// Ids of pages served without their body, listed or read one by one.
     pub without_body: Vec<String>,
     /// Statuses to answer the coming requests with, before answering properly again.
     pub failures: Vec<u16>,
@@ -475,7 +475,15 @@ async fn one_page(
     }
 
     let answer = match upstream.pages.iter().find(|page| page.id == id) {
-        Some(page) => Json(listed(page)).into_response(),
+        Some(page) => {
+            let mut answer = listed(page);
+
+            if upstream.without_body.contains(&page.id) {
+                answer.as_object_mut().expect("a page").remove("body");
+            }
+
+            Json(answer).into_response()
+        }
         None => return (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response(),
     };
 
