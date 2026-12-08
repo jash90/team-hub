@@ -469,8 +469,17 @@ const WEBHOOK_URL: &str = "ALTER TABLE jira_webhook ADD COLUMN url TEXT NOT NULL
 /// An issue or a sprint deleted here stays deleted when its project is read from Jira, whether the
 /// project's changes go to Jira or it only reads Jira, which the worker now does by itself
 /// (TEAM-57). Versions and components of a project that only reads Jira are not paired with
-/// Jira's, so there is nothing of theirs to remember.
+/// Jira's, so there is nothing of theirs to remember. The children of a deleted issue are found
+/// through an index: the deletion of an organization (TEAM-63) deletes the issues of its tied
+/// projects one by one too, and each would otherwise look through every imported issue of the
+/// instance while every other organization waits to write.
+///
+/// Issues of a project that only reads Jira deleted before this, which nothing remembered, are
+/// remembered from their `issue.deleted` events: the number here is Jira's. Not one that was made
+/// here and never read from Jira, whose number Jira may give to another issue. A sprint's event
+/// names only its id here, so a sprint deleted before this may still come back.
 const DELETIONS_OF_EVERY_TIE: &str = "
+CREATE INDEX jira_issue_by_parent ON jira_issue (json_extract(synced, '$.local.parent')) WHERE json_valid(synced);
 DROP TRIGGER jira_issue_deleted;
 CREATE TRIGGER jira_issue_deleted BEFORE DELETE ON issue
 WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id)
@@ -478,7 +487,7 @@ WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id)
 BEGIN
     INSERT OR IGNORE INTO jira_deleted (project_id, remote_key) SELECT OLD.project_id, remote_key FROM jira_issue WHERE issue_id = OLD.id;
     UPDATE jira_issue SET synced = json_set(synced, '$.local.parent', NULL, '$.remote.parent', NULL)
-    WHERE json_extract(synced, '$.local.parent') = OLD.id;
+    WHERE json_valid(synced) AND json_extract(synced, '$.local.parent') = OLD.id;
 END;
 DROP TRIGGER jira_sprint_deleted;
 CREATE TRIGGER jira_sprint_deleted BEFORE DELETE ON sprint
@@ -490,6 +499,16 @@ BEGIN
     UPDATE jira_issue SET synced = json_set(synced, '$.local.sprint', NULL, '$.remote.sprint', NULL)
     WHERE json_extract(synced, '$.local.sprint') = OLD.id;
 END;
+INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
+SELECT d.project_id, d.remote_key || substr(d.key, instr(d.key, '-'))
+FROM (
+    SELECT j.project_id, j.remote_key, json_extract(e.payload, '$.key') AS key
+    FROM jira_project j JOIN event e ON e.project_id = j.project_id AND e.kind = 'issue.deleted'
+    WHERE j.write_back = 0
+) d
+WHERE instr(d.key, '-') > 0
+    AND ((d.project_id, d.key) NOT IN (SELECT project_id, json_extract(payload, '$.key') FROM event WHERE kind = 'issue.created' AND project_id IS NOT NULL AND json_extract(payload, '$.key') IS NOT NULL)
+        OR (d.project_id, d.key) IN (SELECT project_id, json_extract(payload, '$.key') FROM event WHERE kind = 'jira.issue' AND project_id IS NOT NULL));
 ";
 
 impl Module for JiraModule {

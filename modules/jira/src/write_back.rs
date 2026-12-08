@@ -798,6 +798,29 @@ mod tests {
         drop(reading);
         waiting.join().unwrap();
         assert!(let_go.load(Ordering::SeqCst));
+
+        // Whether it is still tied is asked only once nothing is letting go of it.
+        let held = letting_go(9_000_004);
+        let asked = Arc::new(AtomicBool::new(false));
+        let starting = {
+            let asked = asked.clone();
+
+            std::thread::spawn(move || {
+                start_reading(9_000_004, || {
+                    asked.store(true, Ordering::SeqCst);
+                    Ok(true)
+                })
+                .unwrap()
+                .is_some()
+            })
+        };
+
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!asked.load(Ordering::SeqCst), "asked while it was being let go of");
+
+        drop(held);
+        assert!(starting.join().unwrap());
+        assert!(asked.load(Ordering::SeqCst));
     }
 
     #[test]

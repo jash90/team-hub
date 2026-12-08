@@ -384,8 +384,8 @@ not run out, the connection usable, and a delivery came since they were register
 last two hours; a registration alone proves nothing). For a project whose changes go to Jira, that
 hourly read also brings what Jira sends no event for, the order of the issues and the board and
 backlog. A project that only reads Jira is read as an import of it would be: what was edited here,
-the order of its issues here, and an issue or sprint deleted here stay as they are (one deleted
-before this version was installed may still come back). Jira Server and Data Center, Jira
+the order of its issues here, and an issue or sprint deleted here stay as they are (a sprint
+deleted before this version was installed may still come back). Jira Server and Data Center, Jira
 Cloud with an API token, and webhooks that failed or fell silent keep the 5 minutes; a project whose
 last read failed is tried again after a minute. A project that only reads Jira and came from a file,
 or from another site than the organization's Jira, is not read. Projects let go of, switched off

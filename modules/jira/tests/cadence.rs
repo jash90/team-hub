@@ -538,6 +538,30 @@ async fn what_is_deleted_here_of_a_project_that_only_reads_jira_does_not_come_ba
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_a_project_let_go_of_or_now_sending_its_changes_does_not_start() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+    let pull = || async {
+        let app = setup.app.clone();
+
+        setup.fake.take_requests();
+        let pulled = tokio::task::spawn_blocking(move || push::pull_only(&app, web, "WEB").unwrap()).await.unwrap();
+
+        (pulled, setup.fake.take_requests())
+    };
+
+    // Its changes go to Jira now: the round that sends them reads it.
+    execute(&setup.app, "UPDATE jira_project SET write_back = 1");
+    assert_eq!(pull().await, (false, Vec::<String>::new()));
+
+    // Let go of.
+    execute(&setup.app, "UPDATE jira_project SET write_back = 0");
+    execute(&setup.app, &format!("DELETE FROM jira_project WHERE project_id = {web}"));
+    assert_eq!(pull().await, (false, Vec::<String>::new()));
+    assert_eq!(number(&setup.app, "SELECT count(*) FROM jira_project"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_project_that_only_reads_jira_is_read_in_the_name_of_whoever_of_its_people_still_owns_the_organization() {
     let setup = registered().await;
     let web = id_of(&setup.app, "WEB");
