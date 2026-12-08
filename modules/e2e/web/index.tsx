@@ -289,6 +289,7 @@ function RunList({ data }: { data: E2eProjectTests }) {
             <span className="e2e-run-name">
               <RunStatusTag status={run.status} />
               <strong>{run.name ?? t('Run {id}', { id: run.id })}</strong>
+              {run.explored && <Tag tone="blue">{t('exploration')}</Tag>}
             </span>
             <Counts run={run} />
             <RunLine run={run} />

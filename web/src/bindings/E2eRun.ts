@@ -17,4 +17,9 @@ error: string | null, startedAt: string, durationMs: number, total: number, pass
 /**
  * Steps an agent carried out (`agent.act`, `agent.assert`, …) over the whole run.
  */
-agentSteps: number, modelCalls: number, modelTokens: number, costUsd: number | null, createdBy: number | null, createdAt: string, };
+agentSteps: number, modelCalls: number, modelTokens: number, costUsd: number | null, createdBy: number | null, createdAt: string, 
+/**
+ * The run explored the app toward a goal (`e2e explore`) rather than running the suite: it
+ * is listed with the project's runs, but is never its latest run.
+ */
+explored: boolean, };

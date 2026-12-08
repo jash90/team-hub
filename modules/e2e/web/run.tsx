@@ -106,7 +106,8 @@ function ResultRow({ flow, run, project, data, act }: { flow: Flow<E2eRunResult>
         )}
         <Recorded result={recorded} />
         <span className="muted e2e-rrow-time">{flow.status === 'skipped' ? t('skipped') : duration(flow.durationMs)}</span>
-        {data?.canEdit && flow.status === 'failed' && (
+        {/* An exploration's result is no test: a bug filed from it would link it to the issue, which the server refuses. */}
+        {data?.canEdit && flow.status === 'failed' && !run.explored && (
           <Button size="sm" icon="plus" onClick={() => act({ kind: 'bug', failure: failureOfResult(told, run) })}>
             {data.bugTypeId ? t('Create bug') : t('Create issue')}
           </Button>

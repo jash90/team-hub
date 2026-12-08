@@ -143,6 +143,9 @@ pub struct E2eRun {
     pub cost_usd: Option<f64>,
     pub created_by: Option<Id>,
     pub created_at: String,
+    /// The run explored the app toward a goal (`e2e explore`) rather than running the suite: it
+    /// is listed with the project's runs, but is never its latest run.
+    pub explored: bool,
 }
 
 /// An issue a test verifies.

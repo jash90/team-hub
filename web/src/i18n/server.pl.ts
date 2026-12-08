@@ -712,6 +712,7 @@ export const exact: Record<string, string> = {
   'the runner finished without sending the report of the exploration': 'runner zakończył pracę, nie przysyłając raportu z eksploracji',
   'Say what the exploration is to find out: a goal in a sentence or a few': 'Napisz, czego eksploracja ma szukać: cel w jednym albo kilku zdaniach',
   'The goal of an exploration cannot start with -': 'Cel eksploracji nie może zaczynać się od -',
+  'The result of an exploration is no test and verifies no issue': 'Wynik eksploracji nie jest testem i nie weryfikuje żadnego zgłoszenia',
   'The address of the app': 'adres aplikacji',
   'The address of the app starts with http:// or https://, for example https://staging.example.com':
     'Adres aplikacji zaczyna się od http:// albo https://, na przykład https://staging.example.com',

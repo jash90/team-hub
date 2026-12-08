@@ -35,7 +35,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::model::{badges, issue_state_sql, project_runs, project_tests};
+use crate::model::{badges, issue_state_sql, latest_suite_run, project_tests};
 use crate::types::{E2eIssuePanel, E2eIssueState, E2eStatus, E2eTest};
 
 pub struct E2eModule;
@@ -292,7 +292,7 @@ impl Module for E2eModule {
             },
             ToolSpec {
                 name: "list_failing_tests",
-                description: "The end-to-end tests of a project that fail or are flaky in their latest run, with file and line, failure message, branch and commit, and the issues each one verifies; plus the project's latest run.",
+                description: "The end-to-end tests of a project that fail or are flaky in their latest run, with file and line, failure message, branch and commit, and the issues each one verifies; plus the project's latest run of its suite (an exploration of the app is none).",
                 input_schema: json!({ "type": "object", "properties": { "projectKey": { "type": "string", "description": "Project key, e.g. WEB" } }, "required": ["projectKey"] }),
                 read_only: true,
             },
@@ -317,7 +317,7 @@ impl Module for E2eModule {
 
                 Ok(json!({
                     "projectKey": access.key,
-                    "latestRun": project_runs(connection, access.id, 1)?.into_iter().next(),
+                    "latestRun": latest_suite_run(connection, access.id)?,
                     "tests": tests.len(),
                     "failing": with(E2eStatus::Failed),
                     "flaky": with(E2eStatus::Flaky),

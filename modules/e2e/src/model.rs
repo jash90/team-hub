@@ -23,7 +23,7 @@ pub const VERIFIES: &str = "verifies";
 pub const VERIFIES_MANUAL: &str = "verifies_manual";
 /// How many recent runs a test's history strip shows.
 pub const HISTORY: usize = 12;
-/// History is read from this many of a project's newest runs.
+/// History is read from this many of a project's newest runs of its suite; explorations take no place.
 const HISTORY_RUNS: i64 = 60;
 
 /// The tests linked to the issue aliased `i`, for use inside `EXISTS (...)` or an aggregate.
@@ -44,7 +44,8 @@ pub fn issue_state_sql() -> String {
 }
 
 const RUN_COLUMNS: &str = "r.id, p.key, r.name, r.format, r.status, r.branch, r.commit_sha, r.pr_number, r.ci_url, r.runner, r.error, r.started_at,
-    r.duration_ms, r.total, r.passed, r.failed, r.flaky, r.skipped, r.agent_steps, r.model_calls, r.model_tokens, r.cost_usd, r.created_by, r.created_at";
+    r.duration_ms, r.total, r.passed, r.failed, r.flaky, r.skipped, r.agent_steps, r.model_calls, r.model_tokens, r.cost_usd, r.created_by, r.created_at,
+    r.explore IS NOT NULL";
 
 fn map_run(row: &Row) -> rusqlite::Result<E2eRun> {
     let status: String = row.get(4)?;
@@ -74,6 +75,7 @@ fn map_run(row: &Row) -> rusqlite::Result<E2eRun> {
         cost_usd: row.get(21)?,
         created_by: row.get(22)?,
         created_at: row.get(23)?,
+        explored: row.get(24)?,
     })
 }
 
@@ -93,7 +95,7 @@ pub fn run_by_id(connection: &Connection, id: Id) -> ApiResult<Option<(E2eRun, I
         connection,
         &format!("SELECT {RUN_COLUMNS}, r.project_id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.id = ?1"),
         [id],
-        |row| Ok((map_run(row)?, row.get(24)?)),
+        |row| Ok((map_run(row)?, row.get(25)?)),
     )
 }
 
@@ -103,6 +105,19 @@ pub fn project_runs(connection: &Connection, project_id: Id, limit: i64) -> ApiR
         connection,
         &format!("SELECT {RUN_COLUMNS} FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.project_id = ?1 ORDER BY r.started_at DESC, r.id DESC LIMIT ?2"),
         (project_id, limit),
+        map_run,
+    )
+}
+
+/// A project's newest run of its suite: an exploration of the app is no run of its tests.
+pub fn latest_suite_run(connection: &Connection, project_id: Id) -> ApiResult<Option<E2eRun>> {
+    query_one(
+        connection,
+        &format!(
+            "SELECT {RUN_COLUMNS} FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.project_id = ?1 AND r.explore IS NULL
+             ORDER BY r.started_at DESC, r.id DESC LIMIT 1"
+        ),
+        [project_id],
         map_run,
     )
 }
@@ -134,6 +149,7 @@ fn recent_results(connection: &Connection, tests: &str, params: Vec<Value>) -> A
                       FROM e2e_result e
                       WHERE e.test_id IN ({tests})
                         AND e.run_id IN (SELECT id FROM e2e_run WHERE project_id IN (SELECT project_id FROM e2e_test WHERE id IN ({tests}))
+                                           AND explore IS NULL
                                          ORDER BY started_at DESC, id DESC LIMIT {HISTORY_RUNS})
                       GROUP BY e.test_id, e.run_id) x
                 JOIN e2e_run r ON r.id = x.run_id)

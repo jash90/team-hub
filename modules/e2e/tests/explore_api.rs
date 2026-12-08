@@ -8,8 +8,10 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::{issue, member, person, person_in, project, test_app, Client};
-use hub_app::App;
+use hub_app::services::issues::{issue_id_by_key, row_by_id};
+use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
+use hub_mod_e2e::E2eModule;
 use serde_json::{json, Value};
 
 /// Where the app explorations open lives in these tests: a local address of a fake app.
@@ -201,6 +203,71 @@ async fn a_member_starts_an_exploration_a_runner_that_explores_carries_it_out_an
     // A run of the suite takes no goal and keeps no such record, whatever is posted with it.
     let plain = dev.post("/projects/WEB/jobs", json!({ "goal": GOAL })).await;
     assert_eq!((plain["kind"].as_str(), plain["goal"].clone(), plain["appUrl"].clone()), (Some("run"), Value::Null, Value::Null));
+}
+
+/// A run of the suite, started an hour before the exploration of `explore_report`, with one test that passed.
+fn suite_report() -> String {
+    let mut report: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();
+    let run = report["run"].as_object_mut().unwrap();
+    run.remove("explore");
+    run.insert("id".into(), json!("suite-run-1"));
+    run.insert("status".into(), json!("passed"));
+    run.insert("startedAt".into(), json!("2026-12-08T09:00:00.000Z"));
+    run.insert("finishedAt".into(), json!("2026-12-08T09:02:00.000Z"));
+    run.insert(
+        "results".into(),
+        json!([{ "id": "fedcba9876543210fedcba9876543210", "titlePath": ["the cart adds a product"], "file": "tests/cart.e2e.ts", "targetId": "web", "status": "passed", "attempts": [] }]),
+    );
+
+    report.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_is_listed_with_the_runs_but_is_never_the_latest_run_of_the_suite() {
+    let Hub { app, dev, runner, viewer, .. } = hub().await;
+    let key = issue(&app, &dev, "WEB", "Cart totals");
+    let module = E2eModule;
+    let latest_for_agents = || module.call_tool(&app, &viewer.user, "list_failing_tests", &json!({ "projectKey": "WEB" })).unwrap().unwrap()["latestRun"].clone();
+    let panel_of = |key: &str| {
+        app.read(|connection| {
+            let (issue_id, _) = issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, key)?.expect("the issue");
+            let row = row_by_id(&app, connection, issue_id)?;
+
+            module.issue_panel(&app, connection, &row, &viewer.user)
+        })
+        .expect("a panel")
+    };
+
+    // Only an exploration has arrived: the project has no run of its suite, so the Tests page
+    // shows its empty state, agents hear of no latest run, and issues show no tests panel.
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &explore_report(GOAL)).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    let explored_id = posted["run"]["id"].clone();
+    let page = viewer.get("/projects/WEB").await;
+    assert_eq!(page["latestRun"], Value::Null);
+    assert_eq!((page["runs"][0]["id"].clone(), page["runs"][0]["explored"].clone()), (explored_id.clone(), json!(true)));
+    assert_eq!(latest_for_agents(), Value::Null);
+    assert_eq!(panel_of(&key), None);
+
+    // A run of the suite, older than the exploration: it is the latest run, while the runs list
+    // holds both, newest first, the exploration marked as one.
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &suite_report()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    let suite_id = posted["run"]["id"].clone();
+    let page = viewer.get("/projects/WEB").await;
+    assert_eq!((page["latestRun"]["id"].clone(), page["latestRun"]["explored"].clone()), (suite_id.clone(), json!(false)));
+    let runs: Vec<(Value, Value)> = page["runs"].as_array().unwrap().iter().map(|run| (run["id"].clone(), run["explored"].clone())).collect();
+    assert_eq!(runs, vec![(explored_id.clone(), json!(true)), (suite_id.clone(), json!(false))]);
+    assert_eq!(page["counts"]["total"], json!(1));
+    assert_eq!(latest_for_agents()["id"], suite_id);
+    assert!(panel_of(&key).is_some());
+
+    // The exploration's result verifies no issue, not even one linked by hand.
+    let detail = viewer.get(&format!("/runs/{explored_id}")).await;
+    assert_eq!(detail["run"]["explored"], json!(true));
+    let test_id = detail["results"][0]["testId"].as_i64().expect("the exploration's result");
+    let (status, message) = dev.refused(Method::PUT, &format!("/tests/{test_id}/issues/{key}"), None).await;
+    assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "The result of an exploration is no test and verifies no issue"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
