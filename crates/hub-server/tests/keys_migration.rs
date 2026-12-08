@@ -39,7 +39,20 @@ fn core_rebuild() -> usize {
     MIGRATIONS.iter().position(|sql| rebuilds(sql)).expect("the core rebuild")
 }
 
-/// A module as it was before its migrations that rebuild a table.
+/// The migration of a module that runs after the filler too: the e2e module's that counts the
+/// files of test runs per organization (TEAM-63), so that it meets artifacts already there.
+fn counts_files(sql: &str) -> bool {
+    sql.contains("CREATE TABLE e2e_storage")
+}
+
+/// The version of the e2e module's migration that counts its files.
+fn e2e_counting() -> usize {
+    let e2e = modules().into_iter().find(|module| module.meta().id == "e2e").expect("the e2e module");
+
+    e2e.migrations().iter().position(|sql| counts_files(sql)).expect("the migration that counts the files of test runs") + 1
+}
+
+/// A module as it was before its migrations that rebuild a table, or count its files.
 struct Before(Arc<dyn Module>);
 
 impl Module for Before {
@@ -49,7 +62,7 @@ impl Module for Before {
 
     fn migrations(&self) -> &'static [&'static str] {
         let migrations = self.0.migrations();
-        let rebuild = migrations.iter().position(|sql| rebuilds(sql)).unwrap_or(migrations.len());
+        let rebuild = migrations.iter().position(|sql| rebuilds(sql) || counts_files(sql)).unwrap_or(migrations.len());
 
         &migrations[..rebuild]
     }
@@ -75,14 +88,18 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
-    // The storage quota (TEAM-63): every attachment gets its organization, through its issue and
-    // project, and `org_storage` is filled from them (checked in the test itself).
-    for row in dump.get_mut("attachment").into_iter().flatten() {
-        let org = row.pop().unwrap_or_default();
-        assert!(org.parse::<i64>().is_ok(), "an attachment gets its organization: {org} {row:?}");
+    // The storage quota (TEAM-63): every attachment and test run file gets its organization, through
+    // its issue or run and project, and `org_storage` and `e2e_storage` are filled from them
+    // (checked in the test itself).
+    for table in ["attachment", "e2e_artifact"] {
+        for row in dump.get_mut(table).into_iter().flatten() {
+            let org = row.pop().unwrap_or_default();
+            assert!(org.parse::<i64>().is_ok(), "{table}: the row gets its organization: {org} {row:?}");
+        }
     }
 
     dump.remove("org_storage");
+    dump.remove("e2e_storage");
 
     dump
 }
@@ -216,9 +233,7 @@ fn fill(path: &Path) {
     for (table, shape) in &filler.shapes {
         let names: Vec<String> = shape.columns.iter().map(|column| format!("\"{}\"", column.name)).collect();
         let marks: Vec<String> = (1..=shape.columns.len()).map(|index| format!("?{index}")).collect();
-        // In place of a row a trigger already made from a row of a table filled before: the running
-        // total of a module's files (`e2e_storage`, TEAM-63) gets a row from each artifact.
-        let sql = format!("INSERT OR REPLACE INTO \"{table}\" ({}) VALUES ({})", names.join(", "), marks.join(", "));
+        let sql = format!("INSERT INTO \"{table}\" ({}) VALUES ({})", names.join(", "), marks.join(", "));
 
         for row in 0..filler.rows {
             let values: Vec<Value> = shape.columns.iter().map(|column| filler.value(table, &column.name, row)).collect();
@@ -353,8 +368,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // (TEAM-62's set the memberships of organization 1, and no integer of the filler is 1; one
     // makes `mail_outbox` again with its rows as they were and adds empty columns, taken off by
     // `without_added_columns`).
-    let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string(), "wiki 5".to_string()]).collect();
-    assert_eq!(run, expected, "the two rebuilds, the core migrations after them, and nothing else, ran");
+    let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len())
+        .map(|version| format!("core {version}"))
+        .chain([format!("e2e {}", e2e_counting()), "wiki 4".to_string(), "wiki 5".to_string()])
+        .collect();
+    assert_eq!(run, expected, "the two rebuilds, the core migrations after them, the counting of test run files, and nothing else, ran");
 
     // Each organization's attachments, counted from their rows (TEAM-63).
     let unequal = strings(
@@ -364,6 +382,15 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     );
     assert!(unequal.is_empty(), "org_storage holds what each organization's attachments take: {unequal:?}");
     assert!(strings(&connection, "SELECT CAST(sum(attachment_bytes) AS TEXT) FROM org_storage")[0].parse::<i64>().unwrap() > 0);
+    let unequal = strings(
+        &connection,
+        "SELECT CAST(o.id AS TEXT) FROM organization o LEFT JOIN e2e_storage s ON s.org_id = o.id
+         WHERE coalesce(s.used_bytes, 0) != (SELECT coalesce(sum(size), 0) FROM e2e_artifact a WHERE a.org_id = o.id)",
+    );
+    assert!(unequal.is_empty(), "e2e_storage holds what each organization's test run files take: {unequal:?}");
+    assert!(strings(&connection, "SELECT CAST(sum(used_bytes) AS TEXT) FROM e2e_storage")[0].parse::<i64>().unwrap() > 0);
+    let unowned = strings(&connection, "SELECT 'attachment' FROM attachment WHERE org_id IS NULL UNION ALL SELECT 'e2e_artifact' FROM e2e_artifact WHERE org_id IS NULL");
+    assert!(unowned.is_empty(), "every file already there gets its organization: {unowned:?}");
 
     let after = without_added_columns(dump(&connection));
     let changed: Vec<(&String, Option<&Vec<Vec<String>>>, Option<&Vec<Vec<String>>>)> = before
@@ -424,9 +451,9 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "project_example_page_gone".to_string(),
         "CREATE TRIGGER project_example_page_gone AFTER DELETE ON wiki_page BEGIN\n    DELETE FROM project_example WHERE kind = 'page' AND item_id = OLD.id;\nEND".to_string(),
     );
-    // The running total of each organization's attachments (TEAM-63); the fresh schema below
+    // The running totals of each organization's attachments and test run files (TEAM-63); the fresh schema below
     // checks them word for word.
-    for name in ["attachment_counted", "attachment_uncounted", "attachment_recounted"] {
+    for name in ["attachment_counted", "attachment_uncounted", "attachment_recounted", "e2e_artifact_counted", "e2e_artifact_uncounted", "e2e_artifact_recounted"] {
         let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")), "{sql}");
         expected.insert(name.to_string(), sql);
@@ -505,7 +532,14 @@ fn a_copied_database() {
     App::new(config.clone(), modules()).expect("the migration");
 
     let connection = Connection::open(config.database_path()).unwrap();
-    assert_eq!(counts(&connection), before, "every table has as many rows as before");
+    let mut after = counts(&connection);
+    // The running totals of the storage quota (TEAM-63) are new: a row for each organization with files.
+    for table in ["org_storage", "e2e_storage"] {
+        if !before.contains_key(table) {
+            after.remove(table);
+        }
+    }
+    assert_eq!(after, before, "every table has as many rows as before");
     assert!(violations(&connection).is_empty(), "{:?}", violations(&connection));
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));
     assert_eq!(unique(&connection, "wiki_space"), BTreeSet::from(["org_id,key".to_string()]));
