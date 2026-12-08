@@ -192,6 +192,21 @@ impl Module for GithubModule {
     /// held for them. They stay installed on GitHub until somebody removes them there; nothing is
     /// asked of GitHub.
     fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
+        // The pull requests, branches and commits of its repositories, a batch at a time, before
+        // the repositories go with their projects.
+        let repos_of = "SELECT r.id FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1";
+        let mut removed = Vec::new();
+
+        for (what, table) in [("GitHub commits", "gh_commit"), ("GitHub branches", "gh_branch"), ("GitHub pull requests", "gh_pr")] {
+            let rows = org_deletion::in_batches(app, |tx| {
+                Ok(tx.execute(
+                    &format!("DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE repo_id IN ({repos_of}) LIMIT ?2)"),
+                    (org_id, retention::BATCH as i64),
+                )?)
+            })?;
+            removed.push(Removed::rows(what, rows));
+        }
+
         let deliveries = org_deletion::in_batches(app, |tx| {
             Ok(tx.execute(
                 "DELETE FROM gh_delivery WHERE id IN (SELECT id FROM gh_delivery WHERE org_id = ?1 ORDER BY id LIMIT ?2)",
@@ -206,7 +221,10 @@ impl Module for GithubModule {
             app::forget_installation_token(app, *installation);
         }
 
-        Ok(vec![Removed::rows("GitHub deliveries", deliveries), Removed::rows("GitHub installations", installations.len() as u64)])
+        removed.push(Removed::rows("GitHub deliveries", deliveries));
+        removed.push(Removed::rows("GitHub installations", installations.len() as u64));
+
+        Ok(removed)
     }
 
     fn routes(&self) -> Option<Router<App>> {

@@ -126,18 +126,30 @@ impl Module for AgentsModule {
         proposals::forget_trust(tx, project_id)
     }
 
-    /// The runs of an organization that is being deleted (TEAM-63), a batch at a time, each with
-    /// its transcript, proposals and changes. Its runners go with the rest of its rows.
+    /// The runs of an organization that is being deleted (TEAM-63): their transcripts and
+    /// proposals first, a batch of rows at a time, then the runs a few at a time, so that no
+    /// transaction takes a long run's whole transcript at once. Its runners go with the rest of
+    /// its rows.
     fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
-        let runs = org_deletion::in_batches(app, |tx| {
-            Ok(tx.execute(
-                "DELETE FROM agent_run WHERE id IN (
-                     SELECT r.id FROM agent_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1 ORDER BY r.id LIMIT ?2)",
-                (org_id, retention::BATCH as i64),
-            )?)
-        })?;
+        let mine = "SELECT r.id FROM agent_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1";
+        let mut removed = Vec::new();
 
-        Ok(vec![Removed::rows("agent runs", runs)])
+        for (what, table) in [("agent run events", "agent_run_event"), ("agent proposals", "agent_proposal")] {
+            let rows = org_deletion::in_batches(app, |tx| {
+                Ok(tx.execute(
+                    &format!("DELETE FROM {table} WHERE id IN (SELECT id FROM {table} WHERE run_id IN ({mine}) LIMIT ?2)"),
+                    (org_id, retention::BATCH as i64),
+                )?)
+            })?;
+            removed.push(Removed::rows(what, rows));
+        }
+
+        let runs = org_deletion::in_batches(app, |tx| {
+            Ok(tx.execute(&format!("DELETE FROM agent_run WHERE id IN ({mine} ORDER BY r.id LIMIT ?2)"), (org_id, org_deletion::SMALL_BATCH as i64))?)
+        })?;
+        removed.push(Removed::rows("agent runs", runs));
+
+        Ok(removed)
     }
 
     /// The transcript of the organization's finished runs, once the run ended longer ago than

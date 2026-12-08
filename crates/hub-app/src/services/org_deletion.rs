@@ -48,8 +48,9 @@ pub const FROZEN: &str = "org_frozen";
 pub const CHANGED: &str = "org.deletion";
 /// Who the writes of a deletion are made by.
 const DELETION: &str = "deletion";
-/// Issues go this many at a time: each takes its comments, history and the rest with it.
-const ISSUE_BATCH: usize = 100;
+/// Rows that take many others with them (an issue its comments and history, a test run its
+/// results) go this many at a time; a module drains the biggest of those others first.
+pub const SMALL_BATCH: usize = 20;
 /// The highest id an organization that was deleted had, so that a new one never gets it.
 const LAST_DELETED: &str = "orgs.lastDeleted";
 
@@ -395,7 +396,7 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 /// the project with what is left in it (`projects::remove_project`, which each module hears of).
 fn purge_project(app: &App, org_id: Id, project_id: Id) -> ApiResult<()> {
     in_batches(app, |tx| {
-        let ids: Vec<Id> = query_all(tx, "SELECT id FROM issue WHERE project_id = ?1 ORDER BY id LIMIT ?2", (project_id, ISSUE_BATCH as i64), |row| row.get(0))?;
+        let ids: Vec<Id> = query_all(tx, "SELECT id FROM issue WHERE project_id = ?1 ORDER BY id LIMIT ?2", (project_id, SMALL_BATCH as i64), |row| row.get(0))?;
 
         if ids.is_empty() {
             return Ok(0);

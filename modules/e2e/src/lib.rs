@@ -149,17 +149,33 @@ impl Module for E2eModule {
         settings::forget_secrets(tx, project_id)
     }
 
-    /// The test runs of an organization that is being deleted (TEAM-63), a batch at a time, each
-    /// with its results and files: its folder of artifacts goes from disk once the batch has
-    /// committed. Its runners go with the rest of its rows.
+    /// The test runs and jobs of an organization that is being deleted (TEAM-63): their results,
+    /// files and job logs first, a batch of rows at a time, then the runs a few at a time, each
+    /// run's folder of artifacts going from disk once its batch has committed, then the jobs. Its
+    /// runners go with the rest of its rows.
     fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
+        let runs_of = "SELECT r.id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1";
+        let jobs_of = "SELECT j.id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE p.org_id = ?1";
+        let mut removed = Vec::new();
+
+        // `e2e_job_log` has no row ids: its rows are known by job and line.
+        for (what, table, key, parent, owners) in [
+            ("test results", "e2e_result", "rowid", "run_id", runs_of),
+            ("test run files", "e2e_artifact", "rowid", "run_id", runs_of),
+            ("test job log lines", "e2e_job_log", "(job_id, seq)", "job_id", jobs_of),
+        ] {
+            let columns = key.trim_matches(|c| c == '(' || c == ')');
+            let rows = org_deletion::in_batches(app, |tx| {
+                Ok(tx.execute(
+                    &format!("DELETE FROM {table} WHERE {key} IN (SELECT {columns} FROM {table} WHERE {parent} IN ({owners}) LIMIT ?2)"),
+                    (org_id, retention::BATCH as i64),
+                )?)
+            })?;
+            removed.push(Removed::rows(what, rows));
+        }
+
         let runs = org_deletion::in_batches(app, |tx| {
-            let runs: Vec<Id> = query_all(
-                tx,
-                "SELECT r.id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1 ORDER BY r.id LIMIT ?2",
-                (org_id, retention::BATCH as i64),
-                |row| row.get(0),
-            )?;
+            let runs: Vec<Id> = query_all(tx, &format!("{runs_of} ORDER BY r.id LIMIT ?2"), (org_id, org_deletion::SMALL_BATCH as i64), |row| row.get(0))?;
 
             for run_id in &runs {
                 org_deletion::remove_file_later(tx, org_id, &artifacts::run_folder(*run_id))?;
@@ -168,8 +184,14 @@ impl Module for E2eModule {
 
             Ok(runs.len())
         })?;
+        removed.push(Removed::rows("test runs", runs));
 
-        Ok(vec![Removed::rows("test runs", runs)])
+        let jobs = org_deletion::in_batches(app, |tx| {
+            Ok(tx.execute(&format!("DELETE FROM e2e_job WHERE id IN ({jobs_of} ORDER BY j.id LIMIT ?2)"), (org_id, org_deletion::SMALL_BATCH as i64))?)
+        })?;
+        removed.push(Removed::rows("test jobs", jobs));
+
+        Ok(removed)
     }
 
     /// The recordings of the organization's runs, once uploaded longer ago than `RECORDING_DAYS`,

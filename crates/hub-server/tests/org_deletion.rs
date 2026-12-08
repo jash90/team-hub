@@ -21,6 +21,7 @@ use http_body_util::BodyExt;
 use hub_app::db::{query_all, query_one};
 use hub_app::services::org_deletion;
 use hub_app::services::retention::Removed;
+use hub_app::services::schedule::Ticker;
 use hub_app::{ApiError, ApiResult, App, Config, Module, ModuleMeta};
 use hub_core::Id;
 use hub_server::{build_router, modules};
@@ -238,9 +239,17 @@ async fn a_request_freezes_the_organization_until_an_owner_takes_it_back() {
     refused_frozen(&mut s.olga, Method::PATCH, "/api/org", Some(json!({ "name": "Renamed" }))).await;
     refused_frozen(&mut s.kai, Method::POST, "/api/org/leave", None).await;
     refused_frozen(&mut script, Method::POST, "/api/issues", Some(json!({ "projectKey": "OTH", "summary": "By script" }))).await;
-    // Reading through the agents' endpoint goes on.
-    s.mia.post("/api/m/agents/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await;
-    // Their own role neither, through their own account.
+    // Through the agents' endpoint, what reads answers and what writes is refused.
+    let call = |name: &str, arguments: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+    let listed = s.mia.post("/api/m/agents/mcp", call("list_projects", json!({}))).await;
+    assert_eq!(listed["result"]["isError"], false, "{listed}");
+    let created = s.mia.post("/api/m/agents/mcp", call("create_issue", json!({ "projectKey": "OTH", "summary": "By an agent" }))).await;
+    assert_eq!(created["result"]["isError"], true, "{created}");
+    assert!(created.to_string().contains("can only be read"), "{created}");
+    // An owner's own name changes, the form sending their role as it is.
+    s.olga.patch("/api/me", json!({ "name": "Olga Renamed", "orgRole": "owner" })).await;
+    s.olga.patch("/api/me", json!({ "name": "Olga Other" })).await;
+    // Their own role does not, through their own account.
     let (status, _) = s.olga.send(Method::PATCH, "/api/me", Some(json!({ "orgRole": "member" }))).await;
     assert_eq!(status, StatusCode::LOCKED);
     assert_eq!(count(&s.app, "SELECT count(*) FROM issue WHERE project_id = (SELECT id FROM project WHERE key = 'OTH')", []), 1);
@@ -314,6 +323,19 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     let attachment = |file: &Value| s.app.config.attachments_dir().join(count_path(&s.app, file["id"].as_i64().unwrap()));
     let (web_path, oth_path) = (attachment(&web_file), attachment(&oth_file));
     assert!(web_path.exists() && oth_path.exists());
+
+    // Its connections: a claimed GitHub installation, and Atlassian with its sealed tokens.
+    exec(
+        &s.app,
+        "INSERT INTO gh_installation (id, account_login, account_type, org_id, claimed_by, claimed_at, created_at, updated_at)
+         VALUES (77, 'other-co', 'Organization', 2, ?1, '2027-01-01', '2027-01-01', '2027-01-01')",
+        [s.olga_id],
+    );
+    exec(&s.app, "INSERT INTO atlassian_connection (org_id, state, connected_at) VALUES (2, 'connected', '2027-01-01')", []);
+    exec(&s.app, "INSERT INTO org_secret (org_id, name, nonce, sealed, hint, updated_at) VALUES (2, 'atlassian.access_token', x'00', x'00', 'abcd', '2027-01-01')", []);
+    for table in ["gh_installation", "atlassian_connection", "org_secret"] {
+        assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table} WHERE org_id = 2"), []), 1, "{table}");
+    }
 
     let projects = ids(&s.app, "SELECT id FROM project WHERE org_id = 2", []);
     let issues = ids(&s.app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
@@ -529,4 +551,56 @@ async fn a_github_delivery_to_an_organization_that_is_to_be_deleted_is_ignored()
         .write(hub_app::Actor::system("GitHub"), |tx| hub_mod_github::ingest::ingest(tx, 2, "push", &json!({ "repository": { "full_name": "o/r" } })))
         .unwrap();
     assert_eq!(ingested.outcome, "ignored: the organization is to be deleted");
+}
+
+#[tokio::test]
+async fn changes_sent_to_jira_hold_the_request_back() {
+    let mut s = scene().await;
+    exec(&s.app, "INSERT INTO jira_project (project_id, remote_key, write_back) SELECT id, 'JIR', 1 FROM project WHERE key = 'OTH'", []);
+
+    let (status, answer) = s.olga.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": OTHER }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("go to Jira"), "{answer}");
+}
+
+#[tokio::test]
+async fn an_invitation_into_an_organization_that_is_to_be_deleted_is_not_accepted() {
+    let mut s = scene().await;
+    exec(&s.app, "UPDATE user SET email_proven = 1 WHERE email = 'admin@example.com'", []);
+    exec(
+        &s.app,
+        "INSERT INTO invitation (org_id, user_id, token_hash, email, role, sent_at, expires_at)
+         SELECT 2, id, 'digest', email, 'member', '2026-01-01', '2099-01-01' FROM user WHERE email = 'admin@example.com'",
+        [],
+    );
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+
+    // Asked from another organization, which is not frozen itself.
+    let (status, answer) = s.admin.send(Method::POST, "/api/me/invitations/2/accept", None).await;
+    assert_eq!((status, code(&answer)), (StatusCode::LOCKED, org_deletion::FROZEN), "{answer}");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = (SELECT id FROM user WHERE email = 'admin@example.com')", []), 0);
+}
+
+#[tokio::test]
+async fn the_schedule_leaves_an_organization_that_is_to_be_deleted_alone() {
+    let mut s = scene().await;
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    // A Wednesday evening: both slots of the day are due everywhere.
+    let evening = DateTime::parse_from_rfc3339("2026-11-11T22:30:00Z").unwrap().with_timezone(&Utc);
+    let ticker = Ticker::new(&s.app, move || evening);
+
+    let ran: Vec<String> = ticker.tick().unwrap().into_iter().map(|(key, _)| key).collect();
+    assert!(ran.iter().any(|key| key == "WEB"), "the schedule ran: {ran:?}");
+    assert!(!ran.iter().any(|key| key == "OTH"), "{ran:?}");
+}
+
+#[tokio::test]
+async fn the_first_organization_is_never_deleted_whatever_its_row_says() {
+    let s = scene().await;
+    exec(&s.app, "UPDATE organization SET deletion_requested_at = '2026-01-01', delete_after = '2026-01-08' WHERE id = 1", []);
+
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new());
+    assert!(org_deletion::purge(&s.app, 1, week_later()).is_err());
+    assert_eq!(count(&s.app, "SELECT count(*) FROM project WHERE org_id = 1", []), 1);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 1", []), 2);
 }

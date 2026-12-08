@@ -166,15 +166,21 @@ async fn update_me(State(app): State<App>, caller: Account, client: ClientIp, he
         app.write(caller.actor(), |tx| {
             let (before, changed) = match &caller {
                 Account::Member(user) => {
-                    // Their role and whether they are active belong to the organization, which
-                    // can only be read while it is to be deleted (TEAM-63); their account does not.
-                    if patch.org_role.is_some() || patch.active.is_some() || patch.role.is_some() {
-                        org_deletion::refuse_if_frozen(tx, user.org)?;
-                    }
-
                     // An owner changes their own role or activity here as well as by their id, and
                     // the administrator of the instance their own role: the log says so either way.
                     let member = users::get_member(tx, user.org, user.id)?;
+
+                    // Their role and whether they are active belong to the organization, which can
+                    // only be read while it is to be deleted (TEAM-63); their account does not. A
+                    // form that sends them as they are changes nothing of the organization.
+                    let changes_org = patch.org_role.is_some_and(|role| Some(role) != member.org_role)
+                        || patch.active.is_some_and(|active| active != member.active)
+                        || patch.role.is_some_and(|role| role != member.role);
+
+                    if changes_org {
+                        org_deletion::refuse_if_frozen(tx, user.org)?;
+                    }
+
                     let changed = users::update_user(tx, user, user.id, &patch)?;
                     users::audit_changes(tx, user, &member, &changed)?;
 
