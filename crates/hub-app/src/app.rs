@@ -532,6 +532,18 @@ impl App {
         Ok(None)
     }
 
+    /// Whether a module switched on sends the changes made to the knowledge base space
+    /// `space_id` back to the system it mirrors (`Module::writes_back`).
+    pub fn writes_back(&self, connection: &Connection, space_id: Id) -> ApiResult<bool> {
+        for module in self.enabled_modules() {
+            if module.writes_back(connection, space_id)? {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
     pub fn module_infos(&self) -> Vec<ModuleInfo> {
         self.modules
             .iter()

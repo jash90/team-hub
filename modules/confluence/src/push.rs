@@ -10,8 +10,13 @@
 //! and locked elements removed in the wiki. Moves and renames are not sent; the title goes back
 //! as Confluence has it. Pushes run outside any transaction, one page at a time, each recorded as
 //! soon as it is done, in a task that goes on when the request that started it is dropped.
+//!
+//! Before the edits, the same sync moves the pages deleted here with "also move it to the
+//! Confluence trash" to the trash (never purged), and creates the pages made here, parents
+//! first, each under the Confluence page of the page it sits under when it is created; a page
+//! whose parent is not in Confluence yet waits for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use hub_app::db::{query_all, query_one};
@@ -19,12 +24,12 @@ use hub_app::services::org_deletion;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::text::truncate;
 use hub_core::Id;
-use hub_mod_wiki::store::{self, UnsentPage};
+use hub_mod_wiki::store::{self, SpaceRecord, UnsentPage};
 use rusqlite::Connection;
 
-use crate::client::{self, Client, Put, RemotePage};
+use crate::client::{self, Client, Put, RemotePage, NOT_FOUND, NO_DELETE};
 use crate::convert::{convert_storage, WriteBackLoss};
-use crate::import::{self, SOURCE};
+use crate::import::{self, ImportConfig, SOURCE};
 use crate::locked;
 use crate::to_storage::{markdown_to_storage, write_back_losses};
 use crate::types::{ConfluenceFailure, ConfluenceHeldPage, ConfluenceImportReport};
@@ -41,6 +46,10 @@ pub const NOT_KEPT: &str = "Confluence has elements on this page that the copy h
 pub const MISSING: &str = "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or detach the page";
 pub const STOPPED: &str = "The push of this page to Confluence stopped unexpectedly; it goes with the next sync";
 pub const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
+pub const ROOTED: &str = "This space was imported from one Confluence page down, so a page at its top would land outside it in Confluence; move this page under another page to create it there";
+pub const NOT_ABOVE: &str = "The page above this one is not in Confluence and will not be sent there; move this page under a page that is to create it in Confluence";
+pub const TITLE_TAKEN: &str = "Confluence already has another page with this title in the space; rename this page to create it there";
+pub const ALREADY_MIRRORED: &str = "Confluence created this page, but another page here already mirrors the page it made";
 
 const MAX_MESSAGE: usize = 255;
 
@@ -282,9 +291,208 @@ fn record(tx: &Tx, page: &UnsentPage, outcome: Outcome, report: &mut ConfluenceI
     Ok(())
 }
 
-/// Sends the edits made in the wiki to the pages of the space `wiki_space_key` of the caller's
-/// organization to Confluence, and says what became of them. Nothing is sent unless the space
-/// is synced both ways, with the site it was imported from.
+/// A page made here in a two-way space, waiting to be created in Confluence.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NewPage {
+    pub id: Id,
+    pub title: String,
+    pub body: String,
+    /// The version here that is sent.
+    pub version: i64,
+    pub parent_id: Option<Id>,
+    /// Who saved its versions, in the order they first did.
+    pub editors: Vec<String>,
+}
+
+/// Each page of a space: the page it sits under, its Confluence id, and whether it waits to be
+/// created there.
+pub(crate) type Tree = HashMap<Id, (Option<Id>, Option<String>, bool)>;
+
+fn tree_of(connection: &Connection, space_id: Id) -> ApiResult<Tree> {
+    let rows = query_all(
+        connection,
+        "SELECT p.id, p.parent_id, p.source_id, EXISTS (SELECT 1 FROM confluence_create c WHERE c.page_id = p.id) FROM wiki_page p WHERE p.space_id = ?1",
+        [space_id],
+        |row| Ok((row.get::<_, Id>(0)?, (row.get(1)?, row.get(2)?, row.get(3)?))),
+    )?;
+
+    Ok(rows.into_iter().collect())
+}
+
+fn depth(tree: &Tree, id: Id) -> usize {
+    let mut depth = 0;
+    let mut cursor = tree.get(&id).and_then(|(parent, _, _)| *parent);
+
+    while let Some(parent) = cursor.filter(|_| depth < 100) {
+        depth += 1;
+        cursor = tree.get(&parent).and_then(|(parent, _, _)| *parent);
+    }
+
+    depth
+}
+
+/// The pages of a space waiting to be created in Confluence, parents before their children.
+fn new_pages(connection: &Connection, space_id: Id, tree: &Tree) -> ApiResult<Vec<NewPage>> {
+    let mut pages = query_all(
+        connection,
+        "SELECT p.id, p.title, p.body, p.version, p.parent_id FROM confluence_create c JOIN wiki_page p ON p.id = c.page_id
+         WHERE p.space_id = ?1 AND p.source_id IS NULL ORDER BY p.id",
+        [space_id],
+        |row| Ok(NewPage { id: row.get(0)?, title: row.get(1)?, body: row.get(2)?, version: row.get(3)?, parent_id: row.get(4)?, editors: Vec::new() }),
+    )?;
+
+    for page in &mut pages {
+        let names: Vec<String> = query_all(
+            connection,
+            "SELECT u.name FROM wiki_revision r JOIN user u ON u.id = r.author_id WHERE r.page_id = ?1 ORDER BY r.version",
+            [page.id],
+            |row| row.get(0),
+        )?;
+
+        for name in names {
+            if !page.editors.contains(&name) {
+                page.editors.push(name);
+            }
+        }
+    }
+
+    pages.sort_by_key(|page| depth(tree, page.id));
+
+    Ok(pages)
+}
+
+/// Where a page made here goes in Confluence.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Parent {
+    /// At the top of the space.
+    Top,
+    /// Under this Confluence page.
+    Under(String),
+    /// Under a page made here that Confluence does not have yet.
+    Waits,
+    Refused(&'static str),
+}
+
+/// Where a page made here under `parent_id` goes, given the space's pages (`tree`) and the pages
+/// created in Confluence by this sync so far (`created`). In a space imported from one page down
+/// (`rooted`), the top of the space here is not the top of the space in Confluence.
+pub(crate) fn parent_of(parent_id: Option<Id>, tree: &Tree, created: &HashMap<Id, String>, rooted: bool) -> Parent {
+    let Some(parent_id) = parent_id else {
+        return if rooted { Parent::Refused(ROOTED) } else { Parent::Top };
+    };
+
+    if let Some(id) = created.get(&parent_id) {
+        return Parent::Under(id.clone());
+    }
+
+    match tree.get(&parent_id) {
+        Some((_, Some(source_id), _)) => Parent::Under(source_id.clone()),
+        Some((_, None, true)) => Parent::Waits,
+        // Detached, or made while the space was synced one way: it will never be in Confluence.
+        _ => Parent::Refused(NOT_ABOVE),
+    }
+}
+
+/// What became of a page made here.
+enum Creation {
+    Created(RemotePage),
+    Refused(&'static str),
+    Failed(String),
+}
+
+fn create_one(client: &Client, space_key: &str, page: &NewPage, parent: Option<&str>, message: &str) -> Creation {
+    let none = BTreeMap::new();
+    let Ok(exported) = std::panic::catch_unwind(|| markdown_to_storage(&page.body, &none)) else {
+        return Creation::Refused(INEXACT);
+    };
+    let ours = |found: &RemotePage| found.ancestors.last().map(|ancestor| ancestor.id.as_str()) == parent && already_there(&page.body, &none, found);
+
+    // Titles are unique within a space: a page with this one is this page, created by a sync whose
+    // answer was lost, or another page.
+    match client.find_page(space_key, &page.title) {
+        Ok(Some(found)) if ours(&found) => return Creation::Created(found),
+        Ok(Some(_)) => return Creation::Refused(TITLE_TAKEN),
+        Ok(None) => {}
+        Err(error) => return Creation::Failed(error.message),
+    }
+
+    match client.create_page(space_key, &page.title, parent, &exported.storage, message) {
+        Ok(created) => Creation::Created(created),
+        // Taken although its answer was lost, and refused when sent again: what Confluence has decides.
+        Err(error) => match client.find_page(space_key, &page.title) {
+            Ok(Some(found)) if ours(&found) => Creation::Created(found),
+            _ => Creation::Failed(error.message),
+        },
+    }
+}
+
+/// Records what became of a page made here, and adds it to the report; answers its Confluence id
+/// once it mirrors it.
+fn record_creation(tx: &Tx, page: &NewPage, outcome: Creation, report: &mut ConfluenceImportReport) -> ApiResult<Option<String>> {
+    let remote = match outcome {
+        Creation::Created(remote) => remote,
+        Creation::Refused(reason) => {
+            report.refused.push(ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: reason.to_string() });
+            return Ok(None);
+        }
+        Creation::Failed(reason) => {
+            report.failed.push(ConfluenceFailure { title: page.title.clone(), reason });
+            return Ok(None);
+        }
+    };
+
+    if store::mark_created(tx, page.id, &remote.id, remote.version, &remote.url, page.version)? {
+        tx.execute("DELETE FROM confluence_create WHERE page_id = ?1", [page.id])?;
+        report.created_remote += 1;
+
+        return Ok(Some(remote.id));
+    }
+
+    // Deleted here meanwhile: the page Confluence made comes with the fetch.
+    if query_one(tx, "SELECT 1 FROM wiki_page WHERE id = ?1", [page.id], |row| row.get::<_, i64>(0))?.is_some() {
+        report.failed.push(ConfluenceFailure { title: page.title.clone(), reason: ALREADY_MIRRORED.to_string() });
+    }
+
+    Ok(None)
+}
+
+/// Moves a page deleted here to Confluence's trash: true once it is no longer one of the pages
+/// Confluence has, also when an earlier try took it (a page in the trash is not found).
+fn trash_one(client: &Client, source_id: &str) -> Result<(), String> {
+    let refused = match client.trash_page(source_id) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+
+    match client.page(source_id) {
+        Err(error) if error.message == NOT_FOUND => Ok(()),
+        // Confluence Data Center also says "not found" to an account that may not delete the page.
+        Ok(_) if refused.message == NOT_FOUND => Err(NO_DELETE.to_string()),
+        _ => Err(refused.message),
+    }
+}
+
+/// Nothing more goes to Confluence for an organization that became frozen meanwhile (TEAM-63):
+/// checked before each page is sent, created or moved to the trash, so that what Confluence took
+/// already is recorded, as Confluence has it now, and nothing else is sent.
+async fn refuse_if_frozen(app: &App, org_id: Id) -> ApiResult<()> {
+    app.run(move |app| app.read(|connection| org_deletion::refuse_if_frozen(connection, org_id))).await
+}
+
+/// What a push has to do in one space.
+struct Work {
+    space: SpaceRecord,
+    config: ImportConfig,
+    edits: Vec<(UnsentPage, BTreeMap<String, String>)>,
+    creates: Vec<NewPage>,
+    tree: Tree,
+    trashes: Vec<store::TrashRequest>,
+}
+
+/// Sends what was done in the wiki to the space `wiki_space_key` of the caller's organization to
+/// Confluence, and says what became of it: pages deleted here with "also move it to the
+/// Confluence trash" go to the trash, pages made here are created, and edits are sent. Nothing is
+/// sent unless the space is synced both ways, with the site it was imported from.
 pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult<ConfluenceImportReport> {
     let org_id = user.org;
     let key = wiki_space_key.to_string();
@@ -297,24 +505,30 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
                     return Ok(None);
                 }
 
-                let mut work = Vec::new();
+                let mut edits = Vec::new();
 
                 for page in store::unsent_pages(connection, space.id)? {
                     let locked = locked::of_page(connection, page.id)?;
-                    work.push((page, locked));
+                    edits.push((page, locked));
                 }
 
-                if work.is_empty() {
+                let config = ImportConfig::of(&space).unwrap_or_default();
+                let tree = tree_of(connection, space.id)?;
+                let creates = if config.space_key.is_empty() { Vec::new() } else { new_pages(connection, space.id, &tree)? };
+                let trashes = store::trash_requests(connection, space.id)?;
+
+                if edits.is_empty() && creates.is_empty() && trashes.is_empty() {
                     return Ok(None);
                 }
 
-                Ok(Some((space, work)))
+                Ok(Some(Work { space, config, edits, creates, tree, trashes }))
             })
         })
         .await?;
-    let Some((space, work)) = read else {
+    let Some(Work { space, config, edits, creates, tree, trashes }) = read else {
         return Ok(ConfluenceImportReport::default());
     };
+    let space_id = space.id;
     // Outside any read: through the Atlassian connection the token may be renewed first.
     let client = app.run_blocking(move |app| client::connect(app, org_id)).await?;
     let site = client.site().to_string();
@@ -324,16 +538,80 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
     let fallback = user.name.clone();
     let actor = user.actor();
     let app = app.clone();
+    let space_key = config.space_key;
+    let rooted = config.root_page_id.as_deref().is_some_and(|root| !root.trim().is_empty());
 
     // Spawned, so that once a page is written to Confluence, it is recorded here even when the
     // request that started the push is dropped (a closed tab, a proxy's timeout).
     tokio::spawn(async move {
         let mut report = ConfluenceImportReport::default();
 
-        for (page, locked) in work {
-            // Nothing more goes to Confluence for an organization that became frozen meanwhile
-            // (TEAM-63); a page already sent is recorded, as Confluence has it now.
-            app.run(move |app| app.read(|connection| org_deletion::refuse_if_frozen(connection, org_id))).await?;
+        // The trash first: a page made here may take the title of one deleted here.
+        for request in trashes {
+            refuse_if_frozen(&app, org_id).await?;
+
+            let client = client.clone();
+            let source_id = request.source_id.clone();
+            let outcome = tokio::task::spawn_blocking(move || trash_one(&client, &source_id)).await.unwrap_or_else(|_| Err(STOPPED.to_string()));
+            let actor = actor.clone();
+
+            report = app
+                .run(move |app| {
+                    app.write(actor, |tx| {
+                        match outcome {
+                            Ok(()) => {
+                                store::trashed(tx, space_id, &request.source_id)?;
+                                report.trashed += 1;
+                            }
+                            Err(reason) => report.failed.push(ConfluenceFailure { title: request.title.clone(), reason }),
+                        }
+
+                        Ok(report)
+                    })
+                })
+                .await?;
+        }
+
+        // Then the pages made here, parents first, so that a child goes in the sync its parent goes.
+        let mut created: HashMap<Id, String> = HashMap::new();
+
+        for page in creates {
+            let parent = match parent_of(page.parent_id, &tree, &created, rooted) {
+                Parent::Waits => continue,
+                Parent::Refused(reason) => {
+                    report.refused.push(ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: reason.to_string() });
+                    continue;
+                }
+                Parent::Top => None,
+                Parent::Under(id) => Some(id),
+            };
+
+            refuse_if_frozen(&app, org_id).await?;
+
+            let message = version_message(&page.editors, &fallback);
+            let client = client.clone();
+            let space_key = space_key.clone();
+            let sent = page.clone();
+            let outcome = tokio::task::spawn_blocking(move || create_one(&client, &space_key, &sent, parent.as_deref(), &message))
+                .await
+                .unwrap_or_else(|_| Creation::Failed(STOPPED.to_string()));
+            let actor = actor.clone();
+
+            let (next, id) = app
+                .run(move |app| {
+                    app.write(actor, |tx| {
+                        let id = record_creation(tx, &page, outcome, &mut report)?;
+
+                        Ok((report, id.map(|id| (page.id, id))))
+                    })
+                })
+                .await?;
+            report = next;
+            created.extend(id);
+        }
+
+        for (page, locked) in edits {
+            refuse_if_frozen(&app, org_id).await?;
 
             let message = version_message(&page.editors, &fallback);
             let client = client.clone();
@@ -430,6 +708,24 @@ mod tests {
         let converted = convert_storage(&format!("{toc}<p>Text</p>"));
         assert!(matches!(prepare(1, &converted.markdown, &converted.locked, &remote(1, &format!("{toc}<p>Text</p>"))), Prepared::Write(storage) if storage.contains(toc)));
         assert_eq!(prepare(1, "Text", &converted.locked, &remote(1, &format!("{toc}<p>Text</p>"))), Prepared::Refused(MISSING));
+    }
+
+    #[test]
+    fn a_page_made_here_goes_under_its_parents_confluence_page_or_waits_for_it() {
+        // 1 mirrors Confluence page 100; 2 and 3 under it wait to be created; 4 was detached.
+        let tree: Tree = HashMap::from([(1, (None, Some("100".to_string()), false)), (2, (Some(1), None, true)), (3, (Some(2), None, true)), (4, (None, None, false))]);
+        let none = HashMap::new();
+
+        assert_eq!(parent_of(None, &tree, &none, false), Parent::Top);
+        assert_eq!(parent_of(None, &tree, &none, true), Parent::Refused(ROOTED), "the top here is not the top there");
+        assert_eq!(parent_of(Some(1), &tree, &none, false), Parent::Under("100".to_string()));
+        assert_eq!(parent_of(Some(2), &tree, &none, false), Parent::Waits);
+        assert_eq!(parent_of(Some(2), &tree, &HashMap::from([(2, "200".to_string())]), false), Parent::Under("200".to_string()), "created by this sync");
+        assert_eq!(parent_of(Some(4), &tree, &none, false), Parent::Refused(NOT_ABOVE));
+        assert_eq!(parent_of(Some(99), &tree, &none, false), Parent::Refused(NOT_ABOVE));
+
+        // Parents go first.
+        assert!(depth(&tree, 1) < depth(&tree, 2) && depth(&tree, 2) < depth(&tree, 3));
     }
 
     #[test]

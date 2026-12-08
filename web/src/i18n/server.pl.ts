@@ -451,6 +451,21 @@ export const exact: Record<string, string> = {
   'The page was changed in Confluence after the version these edits started from; neither side was overwritten':
     'Strona została zmieniona w Confluence po wersji, od której zaczęły się te zmiany; żadna ze stron nie została nadpisana',
   'The page could not be converted to Markdown': 'Nie udało się przekształcić strony na Markdown',
+  // pages made and deleted here (TEAM-58)
+  'This space is not synced both ways with Confluence, so its pages can be deleted only here':
+    'Ta przestrzeń nie jest synchronizowana z Confluence w obie strony, więc jej strony można usunąć tylko tutaj',
+  'This space was imported from one Confluence page down, so a page at its top would land outside it in Confluence; move this page under another page to create it there':
+    'Tę przestrzeń zaimportowano od jednej strony Confluence w dół, więc strona na jej najwyższym poziomie trafiłaby w Confluence poza nią; przenieś tę stronę pod inną stronę, aby utworzyć ją tam',
+  'The page above this one is not in Confluence and will not be sent there; move this page under a page that is to create it in Confluence':
+    'Strony nadrzędnej nie ma w Confluence i nie zostanie tam wysłana; przenieś tę stronę pod stronę, która tam jest, aby utworzyć ją w Confluence',
+  'Confluence already has another page with this title in the space; rename this page to create it there':
+    'Confluence ma już w tej przestrzeni inną stronę o tym tytule; zmień tytuł tej strony, aby utworzyć ją tam',
+  'Confluence created this page, but another page here already mirrors the page it made':
+    'Confluence utworzyło tę stronę, ale inna strona tutaj jest już kopią strony, którą utworzyło',
+  "Confluence refused to create the page; the token's account may not be allowed to add pages to this space":
+    'Confluence odmówiło utworzenia strony; konto, do którego należy token, może nie mieć prawa dodawać stron w tej przestrzeni',
+  "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it":
+    'Confluence odmówiło przeniesienia strony do kosza; konto, do którego należy token, może nie mieć prawa jej usunąć',
 
   // ---- Jira: sending changes ----
   'The keys of this project come from another system; an issue cannot be created in it this way': 'Klucze tego projektu nadaje inny system; w ten sposób nie można w nim utworzyć zadania',

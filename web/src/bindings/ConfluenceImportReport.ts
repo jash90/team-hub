@@ -22,9 +22,18 @@ pushed: number,
  */
 conflicts: Array<ConfluenceHeldPage>, 
 /**
- * Pages edited here that cannot be written back as they are, with the reason.
+ * Pages edited here that cannot be written back as they are, and pages made here that cannot
+ * be created in Confluence as they are, with the reason.
  */
 refused: Array<ConfluenceHeldPage>, 
+/**
+ * Pages made here that were created in Confluence (two-way sync).
+ */
+createdRemote: number, 
+/**
+ * Pages deleted here that were moved to Confluence's trash, as the person deleting them asked.
+ */
+trashed: number, 
 /**
  * What an import with a mode did with the tie to Confluence; absent for any other run.
  */

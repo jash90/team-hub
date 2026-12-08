@@ -778,3 +778,14 @@ span.wiki-node-fold:hover {
     flex-wrap: wrap;
   }
 }
+
+/* The question in the delete dialog of a page synced both ways with Confluence. */
+.wiki-delete-trash {
+  margin-top: 12px;
+}
+
+.wiki-delete-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+}

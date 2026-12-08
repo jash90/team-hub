@@ -1,0 +1,367 @@
+//! Two-way sync (TEAM-58): pages made in the wiki in a space synced both ways are created in
+//! Confluence on "Sync with Confluence", under the Confluence page of their parent; a mirrored
+//! page deleted here goes to Confluence's trash on the next sync only when the person deleting it
+//! asked for that, and otherwise stays deleted here only, without coming back.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{person, person_in, test_app, Client, Fake};
+use hub_app::App;
+use hub_core::Role;
+use serde_json::{json, Value};
+
+const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
+const EMAIL: &str = "anna@example.com";
+const TOKEN: &str = "api-token-1234";
+
+const ROOTED: &str = "This space was imported from one Confluence page down, so a page at its top would land outside it in Confluence; move this page under another page to create it there";
+const NOT_ABOVE: &str = "The page above this one is not in Confluence and will not be sent there; move this page under a page that is to create it in Confluence";
+const TITLE_TAKEN: &str = "Confluence already has another page with this title in the space; rename this page to create it there";
+const NO_CREATE: &str = "Confluence refused to create the page; the token's account may not be allowed to add pages to this space";
+const NO_DELETE: &str = "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it";
+const NO_TRASH: &str = "This space is not synced both ways with Confluence, so its pages can be deleted only here";
+
+/// An application with an owner, a member, and the space DOC imported from a fake Confluence
+/// (pages as (id, title, parent, storage)) and switched to two-way sync, its pages opened by a sync.
+async fn two_way_space(pages: &[(&str, &str, Option<&str>, &str)]) -> (App, Client, Client, Fake) {
+    let app = test_app();
+    let owner = person(&app, "Ada Admin", Role::Admin);
+    let member = person(&app, "Ewa Editor", Role::Member);
+    let fake = Fake::start(BASIC).await;
+    fake.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
+
+    for (id, title, parent, storage) in pages {
+        fake.add(id, title, *parent, storage);
+    }
+
+    owner.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    owner.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    fake.take_requests();
+
+    (app, owner, member, fake)
+}
+
+async fn two_way(owner: &Client, on: bool) -> Value {
+    owner.put("/confluence/imports/DOC/two-way", json!({ "twoWay": on })).await
+}
+
+async fn sync(owner: &Client) -> Value {
+    owner.post("/confluence/imports/DOC/sync", json!({})).await
+}
+
+/// The pages of DOC with this title.
+async fn titled(client: &Client, title: &str) -> Vec<Value> {
+    let nodes = client.get("/wiki/spaces/DOC/tree").await;
+    let mut found = Vec::new();
+
+    for node in nodes.as_array().unwrap().iter().filter(|node| node["title"] == title) {
+        found.push(client.get(&format!("/wiki/pages/{}", node["id"])).await);
+    }
+
+    found
+}
+
+async fn page(client: &Client, title: &str) -> Value {
+    let mut found = titled(client, title).await;
+    assert_eq!(found.len(), 1, "one page \"{title}\": {found:?}");
+
+    found.remove(0)
+}
+
+async fn create(client: &Client, title: &str, parent: Option<&Value>, body: &str) -> Value {
+    client.post("/wiki/spaces/DOC/pages", json!({ "title": title, "body": body, "parentId": parent.map(|parent| parent["id"].clone()) })).await
+}
+
+async fn delete(client: &Client, page: &Value, trash: bool) -> Value {
+    let (status, answer) = client.send(Method::DELETE, &format!("/wiki/pages/{}?recursive=true&trash={trash}", page["id"]), None).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    answer
+}
+
+fn reasons(held: &Value) -> Vec<(String, String)> {
+    held.as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| (entry["title"].as_str().unwrap().to_string(), entry["reason"].as_str().unwrap().to_string()))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_made_in_a_two_way_space_is_created_once_in_confluence_under_its_parent() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>")]).await;
+    let home = page(&member, "Home").await;
+
+    let made = create(&member, "Setup", Some(&home), "Install **it**.").await;
+    assert_eq!(made["sourceId"], Value::Null);
+    assert!(fake.take_creates().is_empty(), "nothing goes before the sync");
+
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["refused"].clone(), report["failed"].clone()), (Some(1), json!([]), json!([])), "{report}");
+
+    let creates = fake.take_creates();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    let (id, body) = &creates[0];
+    assert_eq!((body["type"].as_str(), body["title"].as_str(), body["space"]["key"].as_str()), (Some("page"), Some("Setup"), Some("DOC")));
+    assert_eq!(body["ancestors"], json!([{ "id": "1" }]), "under the Confluence page of its parent");
+    assert_eq!(body["version"]["message"], "Edited in team-hub by Ewa Editor");
+    assert!(!body.to_string().contains("@example.com"), "no e-mail address goes to Confluence");
+    assert!(body["body"]["storage"]["value"].as_str().unwrap().contains("<strong>it</strong>"), "{body}");
+    assert_eq!(fake.titled("Setup").map(|(id, parent, _)| (id, parent)), Some((id.clone(), Some("1".to_string()))));
+
+    // The page here mirrors it now, where it was, and stays open for editing.
+    let setup = page(&member, "Setup").await;
+    assert_eq!(setup["id"], made["id"]);
+    assert_eq!((setup["sourceId"].as_str(), setup["sourceVersion"].as_i64(), setup["locked"].as_bool()), (Some(id.as_str()), Some(1), Some(false)));
+    assert!(setup["sourceUrl"].as_str().unwrap().contains(id.as_str()), "{setup}");
+    assert_eq!((setup["parentId"].clone(), setup["version"].as_i64()), (home["id"].clone(), Some(1)));
+
+    // Once: the next sync creates nothing, and the fetch finds the page as it is.
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["unchanged"].as_i64(), report["created"].as_i64()), (Some(0), Some(2), Some(0)), "{report}");
+    assert!(fake.take_creates().is_empty());
+    assert_eq!(titled(&member, "Setup").await.len(), 1);
+
+    // An edit made to it afterwards goes back as any edit of a mirrored page does.
+    member.patch(&format!("/wiki/pages/{}", setup["id"]), json!({ "body": "Install it twice.", "baseVersion": 1 })).await;
+    assert_eq!(sync(&owner).await["pushed"], 1);
+    assert_eq!(fake.page(id).0, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_waits_for_its_parent_and_goes_in_the_sync_its_parent_goes() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>")]).await;
+
+    // Made top-level here, with a child: both go in one sync, the parent first.
+    let area = create(&member, "Area", None, "A place.").await;
+    create(&member, "Room", Some(&area), "In the area.").await;
+    let report = sync(&owner).await;
+    assert_eq!(report["createdRemote"], 2, "{report}");
+    let creates = fake.take_creates();
+    assert_eq!(creates.iter().map(|(_, body)| body["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Area", "Room"]);
+    assert_eq!(creates[0].1["ancestors"], json!([]), "at the top of the space");
+    assert_eq!(creates[1].1["ancestors"], json!([{ "id": creates[0].0 }]), "under the page its parent became");
+
+    // When the parent cannot be created, the child waits for it, and says nothing of its own.
+    let shed = create(&member, "Shed", None, "Tools.").await;
+    create(&member, "Rake", Some(&shed), "For leaves.").await;
+    fake.with(|upstream| upstream.post_failures.push((403, false)));
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), reasons(&report["failed"]), report["refused"].clone()), (Some(0), vec![("Shed".to_string(), NO_CREATE.to_string())], json!([])), "{report}");
+    assert!(fake.titled("Shed").is_none() && fake.titled("Rake").is_none());
+
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["failed"].clone()), (Some(2), json!([])), "{report}");
+    let (shed_id, _, _) = fake.titled("Shed").unwrap();
+    assert_eq!(fake.titled("Rake").map(|(_, parent, _)| parent), Some(Some(shed_id)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_whose_answer_was_lost_leaves_one_page_on_each_side() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>")]).await;
+    let home = page(&member, "Home").await;
+    create(&member, "Setup", Some(&home), "Install it.").await;
+
+    // Confluence takes the page and the answer is lost; sent again, it is refused for its title.
+    fake.with(|upstream| upstream.post_failures.push((500, true)));
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["failed"].clone()), (Some(1), json!([])), "{report}");
+    assert_eq!(fake.take_creates().len(), 1);
+
+    let (id, _, _) = fake.titled("Setup").expect("the page in Confluence");
+    assert_eq!(page(&member, "Setup").await["sourceId"], id.as_str(), "the page here mirrors the one Confluence made");
+
+    // The fetch does not bring that page in as a second one.
+    sync(&owner).await;
+    assert_eq!(titled(&member, "Setup").await.len(), 1);
+    assert!(fake.take_creates().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_cannot_be_created_says_why_and_pages_not_made_in_a_two_way_space_never_go() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>")]).await;
+
+    // A page made while the space was synced one way is not sent once it is two-way.
+    two_way(&owner, false).await;
+    create(&member, "Old", None, "From before.").await;
+    two_way(&owner, true).await;
+
+    // A detached page is an ordinary page here: it is not created in Confluence, and a page under
+    // it has nowhere to go there.
+    let guide = page(&member, "Guide").await;
+    member.post(&format!("/wiki/pages/{}/detach", guide["id"]), json!({})).await;
+    create(&member, "Step", Some(&guide), "Under a detached page.").await;
+
+    // A title Confluence has for another page in the space.
+    let notes = create(&member, "Notes", None, "Mine.").await;
+    fake.add("7", "Notes", None, "<p>Theirs.</p>");
+
+    let report = sync(&owner).await;
+    let mut refused = reasons(&report["refused"]);
+    refused.sort();
+    assert_eq!(refused, [("Notes".to_string(), TITLE_TAKEN.to_string()), ("Step".to_string(), NOT_ABOVE.to_string())], "{report}");
+    assert_eq!(report["createdRemote"], 0);
+    assert!(fake.take_creates().is_empty(), "neither Old, Guide, Step nor Notes was created");
+    assert_eq!(fake.titled("Notes").map(|(id, _, _)| id), Some("7".to_string()), "the other page is not touched");
+
+    // Renamed here, it goes.
+    member.patch(&format!("/wiki/pages/{}", notes["id"]), json!({ "title": "My notes", "baseVersion": 1 })).await;
+    assert_eq!(sync(&owner).await["createdRemote"], 1);
+    assert!(fake.titled("My notes").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_at_the_top_of_a_space_imported_from_one_page_down_is_not_created() {
+    let app = test_app();
+    let owner = person(&app, "Ada Admin", Role::Admin);
+    let fake = Fake::start(BASIC).await;
+    fake.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
+    fake.add("1", "Space home", None, "<p>All of it.</p>");
+    fake.add("2", "Team", Some("1"), "<p>Our part.</p>");
+    owner.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    owner.post("/confluence/import", json!({ "spaceKey": "DOC", "rootPageId": "2" })).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+
+    let team = page(&owner, "Team").await;
+    create(&owner, "Loose", None, "At the top here.").await;
+    create(&owner, "Inside", Some(&team), "Under the root.").await;
+
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), reasons(&report["refused"])), (Some(1), vec![("Loose".to_string(), ROOTED.to_string())]), "{report}");
+    assert_eq!(fake.titled("Inside").map(|(_, parent, _)| parent), Some(Some("2".to_string())));
+    assert!(fake.titled("Loose").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_with_the_flag_moves_the_page_and_those_under_it_to_the_trash_once() {
+    let (_app, owner, member, fake) = two_way_space(&[
+        ("1", "Home", None, "<p>Welcome.</p>"),
+        ("2", "Guide", Some("1"), "<p>Read me.</p>"),
+        ("3", "Step", Some("2"), "<p>First.</p>"),
+    ])
+    .await;
+    let guide = page(&member, "Guide").await;
+    assert_eq!(guide["canTrashInSource"], true);
+    let local = create(&member, "Scratch", None, "Mine only.").await;
+    assert_eq!(local["canTrashInSource"], false, "nothing of it is in Confluence");
+
+    assert_eq!(delete(&member, &guide, true).await["deleted"], 2);
+    assert!(titled(&member, "Guide").await.is_empty() && titled(&member, "Step").await.is_empty());
+    assert!(fake.take_deletes().is_empty(), "nothing goes before the sync");
+
+    let report = sync(&owner).await;
+    assert_eq!((report["trashed"].as_i64(), report["failed"].clone()), (Some(2), json!([])), "{report}");
+    // Trashing a page in Confluence moves its children up rather than with it: each goes on its own.
+    assert_eq!(fake.take_deletes(), [("2".to_string(), String::new()), ("3".to_string(), String::new())], "once each, never purged");
+    assert!(fake.in_trash("2") && fake.in_trash("3"));
+    assert_eq!(fake.page("1").0, 1, "the rest is not touched");
+
+    let report = sync(&owner).await;
+    assert_eq!(report["trashed"], 0, "{report}");
+    assert!(fake.take_deletes().is_empty());
+    assert!(titled(&member, "Guide").await.is_empty() && titled(&member, "Step").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_without_the_flag_is_local_and_the_page_does_not_come_back() {
+    let (_app, owner, member, fake) =
+        two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>"), ("3", "Step", Some("2"), "<p>First.</p>")]).await;
+
+    delete(&member, &page(&member, "Guide").await, false).await;
+    let report = sync(&owner).await;
+    assert_eq!((report["trashed"].as_i64(), report["skipped"].as_i64(), report["created"].as_i64()), (Some(0), Some(2), Some(0)), "{report}");
+    assert!(fake.take_deletes().is_empty(), "Confluence keeps the page");
+    assert_eq!(fake.page("2").0, 1);
+    assert!(titled(&member, "Guide").await.is_empty() && titled(&member, "Step").await.is_empty());
+
+    // What Confluence adds under it later stays out too, as under an excluded page.
+    fake.add("5", "Late", Some("2"), "<p>Added there.</p>");
+    let report = sync(&owner).await;
+    assert_eq!((report["skipped"].as_i64(), report["created"].as_i64()), (Some(3), Some(0)), "{report}");
+    assert!(titled(&member, "Late").await.is_empty());
+
+    // Synced one way, the trash cannot be asked for, and a deleted page comes back as it always did;
+    // the page deleted while the space was two-way stays deleted.
+    two_way(&owner, false).await;
+    let home = page(&member, "Home").await;
+    assert_eq!(home["canTrashInSource"], false);
+    let refused = member.refused(Method::DELETE, &format!("/wiki/pages/{}?trash=true", home["id"]), None).await;
+    assert_eq!(refused, (StatusCode::CONFLICT, NO_TRASH.to_string()));
+    delete(&member, &home, false).await;
+    sync(&owner).await;
+    assert_eq!(titled(&member, "Home").await.len(), 1);
+    assert!(titled(&member, "Guide").await.is_empty());
+    assert!(fake.take_deletes().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trash_confluence_refuses_is_not_brought_back_and_is_tried_again() {
+    let (_app, owner, member, fake) =
+        two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>"), ("3", "Other", None, "<p>More.</p>")]).await;
+    delete(&member, &page(&member, "Guide").await, true).await;
+
+    // Refused outright, and refused as "not found" as Data Center does it: the page is still there.
+    for status in [403, 404] {
+        fake.with(|upstream| upstream.delete_failures.push(status));
+        let report = sync(&owner).await;
+        assert_eq!((report["trashed"].as_i64(), reasons(&report["failed"])), (Some(0), vec![("Guide".to_string(), NO_DELETE.to_string())]), "{status}: {report}");
+        assert_eq!(fake.take_deletes().len(), 1);
+        assert!(!fake.in_trash("2"));
+        assert!(titled(&member, "Guide").await.is_empty(), "the fetch does not bring it back");
+    }
+
+    assert_eq!(sync(&owner).await["trashed"], 1);
+    assert_eq!(fake.take_deletes().len(), 1);
+    assert!(fake.in_trash("2"));
+
+    // A page someone already moved to the trash in Confluence is no longer there: that is done.
+    delete(&member, &page(&member, "Other").await, true).await;
+    fake.with(|upstream| {
+        let index = upstream.pages.iter().position(|page| page.id == "3").unwrap();
+        let page = upstream.pages.remove(index);
+        upstream.trashed.push(page);
+    });
+    let report = sync(&owner).await;
+    assert_eq!((report["trashed"].as_i64(), report["failed"].clone()), (Some(1), json!([])), "{report}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_two_way_sync_off_keeps_a_waiting_trash_from_ever_being_sent() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>")]).await;
+    delete(&member, &page(&member, "Guide").await, true).await;
+
+    two_way(&owner, false).await;
+    two_way(&owner, true).await;
+    let report = sync(&owner).await;
+    assert_eq!(report["trashed"], 0, "{report}");
+    assert!(fake.take_deletes().is_empty());
+    assert_eq!(fake.page("2").0, 1);
+    assert!(titled(&member, "Guide").await.is_empty(), "still deleted here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_make_and_delete_pages_owners_sync_and_another_organization_cannot_touch_them() {
+    let (app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>")]).await;
+    let guide = page(&member, "Guide").await;
+    create(&member, "Setup", None, "Install it.").await;
+
+    assert_eq!(member.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let other = person_in(&app, 2, "Olga Other", Role::Admin);
+    other.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    assert_eq!(other.refused(Method::DELETE, &format!("/wiki/pages/{}?trash=true", guide["id"]), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(other.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+    assert!(fake.take_deletes().is_empty() && fake.take_creates().is_empty(), "nothing was sent");
+    assert_eq!(page(&member, "Guide").await["id"], guide["id"]);
+
+    delete(&member, &guide, true).await;
+    let report = sync(&owner).await;
+    assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(1), Some(1)), "{report}");
+}

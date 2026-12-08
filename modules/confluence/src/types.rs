@@ -147,8 +147,13 @@ pub struct ConfluenceImportReport {
     pub pushed: i64,
     /// Pages edited here that Confluence changed too since: neither side was overwritten.
     pub conflicts: Vec<ConfluenceHeldPage>,
-    /// Pages edited here that cannot be written back as they are, with the reason.
+    /// Pages edited here that cannot be written back as they are, and pages made here that cannot
+    /// be created in Confluence as they are, with the reason.
     pub refused: Vec<ConfluenceHeldPage>,
+    /// Pages made here that were created in Confluence (two-way sync).
+    pub created_remote: i64,
+    /// Pages deleted here that were moved to Confluence's trash, as the person deleting them asked.
+    pub trashed: i64,
     /// What an import with a mode did with the tie to Confluence; absent for any other run.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

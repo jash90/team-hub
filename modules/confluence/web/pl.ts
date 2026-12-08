@@ -70,7 +70,7 @@ export const polish: Record<string, string> = {
   '{count} skipped': 'pominięte: {count}',
   '{count} gone from Confluence': 'nie ma już w Confluence: {count}',
   '{count} failed': 'nieudane: {count}',
-  'Excluded pages with everything under them, and pages detached here': 'Strony wykluczone razem ze wszystkim pod nimi oraz strony odłączone tutaj',
+  'Excluded pages with everything under them, and pages detached or deleted here': 'Strony wykluczone razem ze wszystkim pod nimi oraz strony odłączone lub usunięte tutaj',
   'The space has no pages.': 'Przestrzeń nie ma stron.',
   'Pages that could not be stored': 'Strony, których nie udało się zapisać',
   '(no title)': '(bez tytułu)',
@@ -93,7 +93,11 @@ export const polish: Record<string, string> = {
   '{count} in conflict': '{count} w konflikcie',
   '{count} not sent': '{count} niewysłanych',
   'Pages changed both here and in Confluence (neither side was overwritten)': 'Strony zmienione i tutaj, i w Confluence (żadna strona nie została nadpisana)',
-  'Pages whose edits were not sent': 'Strony, których zmian nie wysłano',
+  'Pages whose edits were not sent, or that were not created in Confluence': 'Strony, których zmian nie wysłano albo których nie utworzono w Confluence',
+  '{count} created in Confluence': 'utworzone w Confluence: {count}',
+  '{count} moved to the Confluence trash': 'przeniesione do kosza w Confluence: {count}',
+  'Pages made here are created in Confluence under the page they sit under; a page deleted here goes to the Confluence trash only when the person deleting it asks for that.':
+    'Strony utworzone tutaj powstają w Confluence pod stroną, pod którą tu leżą; strona usunięta tutaj trafia do kosza w Confluence tylko wtedy, gdy usuwający o to poprosi.',
   'Two-way sync is on for {key}; pages open for editing at the next sync': 'Synchronizacja dwustronna jest włączona dla {key}; strony będzie można edytować po następnej synchronizacji',
   'Two-way sync is off for {key}': 'Synchronizacja dwustronna jest wyłączona dla {key}',
   'A sync fetches the space again: new pages are added, changed ones get a new version, unchanged and detached ones are left alone. With two-way sync, edits made here go to Confluence first, only on top of the version they started from.':

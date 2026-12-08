@@ -21,15 +21,19 @@ synced (409).
 | `GET /spaces` | | `ConfluenceRemoteSpace[]` `{ key, name }`, all spaces the token can see |
 | `POST /import` | `ConfluenceImportRequest` `{ spaceKey, rootPageId?, targetSpaceKey?, exclude?, mode? }` | `ConfluenceImportReport`. With `mode` (`copy` or `sync`, `ConfluenceImportMode`) the import creates a new space and its report says what became of the tie (`tie`, see "Copied once or kept in sync"); a target key that is taken is a 409 before anything is fetched ("The space … already exists; choose another key for the new space") |
 | `GET /imports` | | `ConfluenceImport[]` `{ wikiSpaceKey, wikiSpaceName, spaceKey, rootPageId, exclude, baseUrl, lastRunAt, lastReport, twoWay }`, for every signed-in user, limited to the spaces they may see |
-| `POST /imports/{wikiSpaceKey}/sync` | | `ConfluenceImportReport`; in a two-way space sends the edits made here first, then runs the stored import again. 404 when the space is not a Confluence import of the organization |
-| `POST /imports/{wikiSpaceKey}/release` | | `ConfluenceImport[]`, the imports left. Lets go of the tie between the space and Confluence (see below). 409 while a page holds edits not sent to Confluence, or the space is being imported or synced, each with the reason; 404 as for a sync |
+| `POST /imports/{wikiSpaceKey}/sync` | | `ConfluenceImportReport`; in a two-way space first moves the pages deleted here with the trash asked for to Confluence's trash, creates the pages made here, and sends the edits made here, then runs the stored import again. 404 when the space is not a Confluence import of the organization |
+| `POST /imports/{wikiSpaceKey}/release` | | `ConfluenceImport[]`, the imports left. Lets go of the tie between the space and Confluence (see below). 409 while a page holds edits not sent to Confluence, waits to be created in Confluence or to be moved to its trash, or the space is being imported or synced, each with the reason; 404 as for a sync |
 | `PUT /imports/{wikiSpaceKey}/two-way` | `ConfluenceTwoWay` `{ twoWay }` | `ConfluenceImport`. Switches two-way sync on or off (off by default). On: the pages open for editing at the next sync. Off: they are locked again at once; edits not sent yet are kept. A switch that changes something is written to the organization's audit log. 404 as for a sync |
 
-`ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[], pushed, conflicts, refused, tie? }`.
-`skipped` counts excluded pages (with their subtrees) and pages detached here; `gone` lists
+`ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[], pushed, conflicts, refused, createdRemote, trashed, tie? }`.
+`skipped` counts excluded pages (with their subtrees), pages detached here, and pages deleted
+here from a two-way space (with their subtrees); `gone` lists
 mirrored pages Confluence no longer has (they are left alone). `pushed` counts pages whose edits
 went to Confluence; `conflicts` and `refused` (`ConfluenceHeldPage` `{ pageId, title, reason }`)
-list pages whose edits were not sent, and `failed` also lists pages whose push failed.
+list pages whose edits were not sent, `refused` also pages made here that cannot be created in
+Confluence as they are, and `failed` also lists pages whose push, creation or move to the trash
+failed. `createdRemote` counts pages made here that were created in Confluence, `trashed` pages
+deleted here that were moved to Confluence's trash.
 
 Errors from Confluence come back as 502 `upstream` with a message that can be shown as is,
 e.g. "Confluence rejected the token" for a 401.
@@ -175,12 +179,50 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
     twice. 403 says the token's account may not edit the page.
   A page sent gets Confluence's new version as `source_version`. The token connection of the
   settings is used, for Cloud and Data Center alike.
+- **Pages made here.** A page made in a two-way space, whichever way (the wiki's routes, an
+  agent's tool), is queued in `confluence_create` as it is made (trigger
+  `confluence_create_queued`); a page made while the space was synced one way, and a detached
+  page, never are. The sync creates the queued pages before it sends edits, parents first, so
+  that a page made under a page made here goes in the sync its parent goes; one whose parent is
+  not in Confluence yet waits for it, saying nothing of its own. For each it first looks the
+  title up (`GET {base}/rest/api/content?spaceKey=K&title=T&type=page&expand=body.storage,version,ancestors`):
+  Confluence keeps titles unique within a space, so a page found under the same parent that reads
+  as the page here is this page, created by a sync whose answer was lost, and is taken as created;
+  another page with the title refuses the page ("rename this page"). Otherwise it sends
+  `POST {base}/rest/api/content` `{ type: "page", status: "current", title, space: { key },
+  ancestors: [{ id: <the parent's Confluence id> }] (none at the top of the space), version:
+  { number: 1, message: "Edited in team-hub by <names>" }, body: { storage } }` with
+  `markdown_to_storage`, and after a failure looks the title up again, since a create taken
+  but unanswered is refused as a duplicate when retried. On success the page gets Confluence's
+  id, version and address (`store::mark_created`) and mirrors it from then on, open for editing,
+  where it is here: the parent is the one it has when it is created; moves made later are not
+  sent. Refused, with the reason: a page at the top of a space imported from one page down
+  (it would land outside the imported pages), and a page under a page that will never be in
+  Confluence (detached, or made while the space was synced one way). Pages created here are not
+  audited, as edits to pages are not: they are content, not settings. Whether Confluence keeps
+  the version message of a new page is not verified against a live server.
+- **Pages deleted here.** Deleting a mirrored page of a two-way space asks whether to also move
+  it to the Confluence trash (`DELETE /api/m/wiki/pages/{id}?trash=true`). Either way every
+  mirrored page that goes (the page and those under it) is remembered in the wiki's
+  `wiki_deleted`, and the fetch leaves it out, with what Confluence has under it. With the trash
+  asked for, the next sync sends `DELETE {base}/rest/api/content/{id}` once for each, first of
+  all, and never with `status=trashed`, so a page is moved to the trash and never purged; a page
+  in the trash is not found, so a retry after a lost answer cannot purge it either. Moved there
+  (204), or not found and not readable any more, it is forgotten here, so that a page restored
+  in Confluence comes back with a later sync. Refused (403, or 404 for a page still readable,
+  as Data Center answers an account that may not delete it), it is reported in `failed`, stays
+  out of the fetch, and is tried again at the next sync. Without the trash asked for, the page
+  is deleted here only and Confluence keeps it. Switching two-way sync off turns the waiting
+  trash requests into deletes made here only, so switching it on again never sends them. Who
+  may delete a page may ask for the trash; an owner's sync carries it out.
 - **What the fetch does with edits not sent.** It never overwrites them, whether two-way sync is
   on or off: a page Confluence changed meanwhile is recorded as a conflict.
 - `confluence_push` (`page_id`, `state` `conflict`/`refused`, `reason`, `base_version`,
   `remote_version`, `local_body`, `remote_body` as Markdown, `since`, `by_user`) holds what
   was not sent and why; it goes once the page is sent or Confluence's version is stored, and
   when the page is detached (trigger `confluence_push_detached`).
+- `confluence_create` (`page_id`, `since`, `by_user`) queues the pages made here that wait to be
+  created in Confluence; a row goes once the page mirrors the page Confluence made, or with the page.
 - **A held page says so on the page.** Its `lockedReason` is "These edits were not sent to
   Confluence. <reason>. Until they are, changes made in Confluence do not arrive here; …", and
   the page is locked, so that more edits do not pile up unsent on top; only a page refused for

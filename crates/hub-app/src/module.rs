@@ -344,6 +344,13 @@ pub trait Module: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// Whether the knowledge base space `space_id` mirrors a system this module sends the wiki's
+    /// changes back to (two-way sync with Confluence), so that a mirrored page deleted there can
+    /// also be moved to that system's trash. Other modules ask through `App::writes_back`.
+    fn writes_back(&self, _connection: &Connection, _space_id: Id) -> ApiResult<bool> {
+        Ok(false)
+    }
+
     /// The module's section of "my work".
     fn dashboard(&self, _connection: &Connection, _viewer: &AuthUser) -> ApiResult<Option<serde_json::Value>> {
         Ok(None)

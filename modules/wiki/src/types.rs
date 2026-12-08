@@ -108,6 +108,9 @@ pub struct WikiPageDetail {
     pub issues: Vec<WikiPageIssue>,
     /// Pages whose body links here with `[[Title]]`.
     pub backlinks: Vec<WikiBacklink>,
+    /// Whether deleting the page can also move it to the trash of the system it mirrors: the
+    /// space is synced both ways, and the page or a page under it mirrors that system.
+    pub can_trash_in_source: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

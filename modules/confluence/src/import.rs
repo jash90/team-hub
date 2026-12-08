@@ -248,9 +248,17 @@ fn store_pages(
         // Pages already here keep their place even if they cannot be stored this time.
         let mut local: HashMap<String, Id> = store::imported_pages(tx, space.id)?.into_iter().map(|(id, source_id, _)| (source_id, id)).collect();
         let mut written: Vec<Id> = Vec::new();
+        // Pages deleted here from a two-way space, also those still waiting to go to the trash.
+        let deleted = store::deleted_sources(tx, space.id)?;
 
         for ((planned, converted), checked) in plan.pages.iter().zip(converted.iter_mut()).zip(checked.iter_mut()) {
             let page = &planned.page;
+
+            // Deleted here: left out, with what is under it in Confluence, as an excluded page is.
+            if deleted.contains(&page.id) || page.ancestors.iter().any(|ancestor| deleted.contains(&ancestor.id)) {
+                report.skipped += 1;
+                continue;
+            }
             let body = match (needs_body(&now, page), converted.take()) {
                 (false, _) => Ok(Converted::default()),
                 (true, Some(body)) => body,
@@ -484,7 +492,8 @@ pub fn stored_config(connection: &Connection, org_id: Id, wiki_space_key: &str) 
 /// Switches two-way sync of a space of the organization on or off. Switched on, its pages open
 /// for editing at the next sync, which checks each against Confluence; switched off, they are
 /// locked again at once, a held page still with the reason its edits were not sent. Edits not
-/// sent yet are kept either way: a sync never overwrites them.
+/// sent yet are kept either way: a sync never overwrites them. Pages deleted here and waiting to
+/// go to Confluence's trash stay deleted here only, should two-way sync be switched on again.
 /// A switch that changes something is written to the organization's audit log (TEAM-63), as the
 /// Jira write-back switch is.
 pub fn set_two_way(tx: &hub_app::Tx, org_id: Id, wiki_space_key: &str, two_way: bool) -> ApiResult<()> {
@@ -495,6 +504,8 @@ pub fn set_two_way(tx: &hub_app::Tx, org_id: Id, wiki_space_key: &str, two_way: 
 
     if !two_way {
         store::lock_all(tx, space.id)?;
+        // Nothing goes to Confluence's trash from a space synced one way, not even later.
+        store::keep_deleted_here(tx, space.id)?;
 
         // A held page goes on saying why: with two-way sync off, no push will say it again.
         let held: Vec<(Id, String)> = query_all(

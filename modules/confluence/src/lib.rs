@@ -1,6 +1,7 @@
 //! Imports Confluence spaces (Cloud and Server/Data Center) into the knowledge base as a
 //! mirror, and brings them up to date on request. A space an owner switches to two-way sync
-//! also sends the edits made in the wiki back to Confluence when it is synced (`push.rs`). A space
+//! also sends the edits made in the wiki back to Confluence when it is synced (`push.rs`), with
+//! the pages made there and the deleted pages someone asked to move to Confluence's trash. A space
 //! created from Confluence is copied once or kept in sync, and an owner can let go of the tie of a
 //! mirrored space (`link.rs`). `README.md` lists the routes.
 
@@ -16,8 +17,10 @@ pub mod to_storage;
 pub mod types;
 
 use axum::Router;
-use hub_app::{App, Module, ModuleMeta};
+use hub_app::{ApiResult, App, Module, ModuleMeta};
 use hub_app::services::exports::OrgTable;
+use hub_core::Id;
+use rusqlite::Connection;
 
 pub struct ConfluenceModule;
 
@@ -73,6 +76,22 @@ CREATE TRIGGER confluence_push_detached AFTER UPDATE OF source_id ON wiki_page W
     DELETE FROM confluence_push WHERE page_id = NEW.id;
 END;
 "#,
+    r#"
+-- Pages made here in a space synced both ways (TEAM-58), waiting to be created in Confluence at
+-- the next sync ('created'), under the Confluence page of the page they sit under. Queued as the
+-- page is made, whichever way it is made; a page made while the space was synced one way, and a
+-- page detached, are not. Gone once Confluence has the page (it then mirrors it), or with the page.
+CREATE TABLE confluence_create (
+    page_id INTEGER PRIMARY KEY REFERENCES wiki_page (id) ON DELETE CASCADE,
+    since TEXT NOT NULL,
+    by_user INTEGER REFERENCES user (id) ON DELETE SET NULL
+);
+
+CREATE TRIGGER confluence_create_queued AFTER INSERT ON wiki_page
+WHEN NEW.source_id IS NULL AND EXISTS (SELECT 1 FROM confluence_import WHERE space_id = NEW.space_id AND two_way = 1) BEGIN
+    INSERT INTO confluence_create (page_id, since, by_user) VALUES (NEW.id, NEW.created_at, NEW.author_id);
+END;
+"#,
 ];
 
 impl Module for ConfluenceModule {
@@ -109,5 +128,10 @@ impl Module for ConfluenceModule {
 
     fn routes(&self) -> Option<Router<App>> {
         Some(routes::router())
+    }
+
+    /// A space switched to two-way sync sends its changes back to Confluence.
+    fn writes_back(&self, connection: &Connection, space_id: Id) -> ApiResult<bool> {
+        push::is_two_way(connection, space_id)
     }
 }
