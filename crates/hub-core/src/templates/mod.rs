@@ -4,10 +4,12 @@
 //! Polish, picked by the language the project is started in; the structure is one.
 //!
 //! A sample names its type and status by their English names and its parent by its position
-//! among the samples: the key of an issue is only known once the project has one.
+//! among the samples: the key of an issue is only known once the project has one. A template's
+//! sample pages go into a space of the project's own when the wiki is on for it (`pages`).
 
 mod marketing;
 mod mobile;
+mod pages;
 mod support;
 mod web;
 
@@ -29,6 +31,8 @@ pub struct ProjectTemplate {
     pub sprints: &'static [DemoText],
     pub versions: &'static [TemplateVersion],
     pub samples: &'static [SampleIssue],
+    /// The pages of the project's space in the knowledge base, made by the wiki module.
+    pub pages: &'static [TemplatePage],
 }
 
 pub struct TemplateType {
@@ -64,6 +68,14 @@ pub struct SampleIssue {
     pub priority: i64,
     pub points: Option<f64>,
     pub labels: &'static [DemoText],
+}
+
+pub struct TemplatePage {
+    pub title: DemoText,
+    /// The position of an earlier page among the template's pages.
+    pub parent: Option<usize>,
+    /// Markdown; a `[[link]]` names the title of another page of the template.
+    pub body: DemoText,
 }
 
 /// What every sample starts from; each one says what is different.
@@ -133,6 +145,7 @@ impl ProjectTemplate {
             sample_issue_count: self.samples.len() as i64,
             sample_sprint_count: self.sprints.len() as i64,
             sample_version_count: self.versions.len() as i64,
+            sample_page_count: self.pages.len() as i64,
         }
     }
 }
@@ -153,6 +166,23 @@ pub struct ProjectTemplateSummary {
     pub sample_issue_count: i64,
     pub sample_sprint_count: i64,
     pub sample_version_count: i64,
+    /// Made only where the wiki is on for the project.
+    pub sample_page_count: i64,
+}
+
+/// What "Remove examples" did to a project started from a template: how many of each kind of
+/// example went, and how many were kept because people built on them (an issue or page of
+/// theirs under one, an issue of theirs in a sample sprint or version, a sample sprint they
+/// completed). What is kept is theirs from then on and no longer counts as an example.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ExamplesRemoved {
+    pub issues: i64,
+    pub pages: i64,
+    pub sprints: i64,
+    pub versions: i64,
+    pub kept: i64,
 }
 
 #[cfg(test)]
@@ -169,6 +199,7 @@ mod tests {
         texts.extend(template.versions.iter().map(|version| version.description));
         texts.extend(template.samples.iter().flat_map(|sample| [sample.summary, sample.description]));
         texts.extend(template.samples.iter().flat_map(|sample| sample.labels.iter().copied()));
+        texts.extend(template.pages.iter().flat_map(|page| [page.title, page.body]));
 
         texts
     }
@@ -272,6 +303,43 @@ mod tests {
         }
     }
 
+    /// The titles a body links to: what stands between `[[` and `]]`.
+    fn links(body: &str) -> Vec<&str> {
+        body.split("[[").skip(1).filter_map(|rest| rest.split_once("]]").map(|(title, _)| title)).collect()
+    }
+
+    #[test]
+    fn every_template_has_a_few_pages_that_link_to_each_other_in_the_same_language() {
+        for template in TEMPLATES {
+            assert!((2..=5).contains(&template.pages.len()), "{} has {} pages", template.id, template.pages.len());
+
+            for (index, page) in template.pages.iter().enumerate() {
+                assert!(page.parent.is_none_or(|parent| parent < index), "{} page {index}: the parent comes first", template.id);
+            }
+
+            for language in [DemoLanguage::En, DemoLanguage::Pl] {
+                let mut titles: Vec<&str> = template.pages.iter().map(|page| page.title.pick(language)).collect();
+
+                // The first page leads to all the others.
+                let first = links(template.pages[0].body.pick(language));
+                assert!(titles[1..].iter().all(|title| first.contains(title)), "{} {language:?}: the first page links to every other one", template.id);
+
+                for page in template.pages {
+                    let body = page.body.pick(language);
+
+                    for link in links(body) {
+                        assert!(titles.contains(&link), "{} {language:?}: \"{}\" links to \"{link}\", which is no page of it", template.id, page.title.en);
+                        assert_ne!(link, page.title.pick(language), "{}: a page links to itself", template.id);
+                    }
+                }
+
+                titles.sort_unstable();
+                titles.dedup();
+                assert_eq!(titles.len(), template.pages.len(), "{} {language:?}: two pages of one title", template.id);
+            }
+        }
+    }
+
     #[test]
     fn the_summary_counts_what_the_template_makes() {
         let web = find_template("web").expect("web");
@@ -281,6 +349,7 @@ mod tests {
         assert_eq!(summary.board_mode, BoardMode::Scrum);
         assert_eq!(summary.type_count, web.types.len() as i64);
         assert_eq!(summary.sample_issue_count, web.samples.len() as i64);
+        assert_eq!(summary.sample_page_count, web.pages.len() as i64);
         assert_eq!(summary.label_count, web.labels(DemoLanguage::Pl).len() as i64);
         assert!(summary.label_count > 0);
     }

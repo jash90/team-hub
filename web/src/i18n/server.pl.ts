@@ -554,6 +554,8 @@ export const exact: Record<string, string> = {
   'no pull request in the payload': 'brak pull requesta w treści zdarzenia',
   'incomplete pull request': 'niekompletne dane pull requesta',
   'review recorded': 'zapisano review',
+  'older review ignored': 'pominięto starsze review',
+  'another review dismissed': 'odrzucono inne review niż zapisane',
   'no commit in the payload': 'brak commita w treści zdarzenia',
   'check state not understood': 'nierozpoznany stan testów',
   'event not handled': 'zdarzenie nieobsługiwane',

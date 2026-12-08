@@ -235,6 +235,10 @@ pub struct Project {
     pub sprints: Vec<Sprint>,
     pub members: Vec<ProjectMember>,
     pub labels: Vec<String>,
+    /// How many examples of the template it started from the project still holds: sample
+    /// issues, pages, sprints and versions (TEAM-65). Older servers do not send it.
+    #[serde(default)]
+    pub example_count: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]

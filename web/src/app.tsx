@@ -7,6 +7,7 @@ import type { ProjectSummary } from './bindings/ProjectSummary.ts';
 import type { QuickHit } from './bindings/QuickHit.ts';
 import { Icon, type IconName } from './components/icon.tsx';
 import { NoSuchProject, useCurrentProjects } from './components/no-projects.tsx';
+import { ProjectExamples } from './components/project-examples.tsx';
 import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Spinner, Toaster, attempt, toast } from './components/ui.tsx';
 import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
@@ -240,6 +241,7 @@ function ProjectScope({ projectKey, placeholder = <SkeletonPage />, children }: 
 
   return (
     <ProjectProvider project={remote.data} reload={remote.reload}>
+      <ProjectExamples key={remote.data.id} />
       {children}
     </ProjectProvider>
   );

@@ -342,7 +342,7 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // (TEAM-62's set the memberships of organization 1, and no integer of the filler is 1; one
     // makes `mail_outbox` again with its rows as they were and adds empty columns, taken off by
     // `without_added_columns`).
-    let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string()]).collect();
+    let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string(), "wiki 5".to_string()]).collect();
     assert_eq!(run, expected, "the two rebuilds, the core migrations after them, and nothing else, ran");
 
     let after = without_added_columns(dump(&connection));
@@ -398,6 +398,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     expected.insert(
         "notification_by_org".to_string(),
         "CREATE INDEX notification_by_org ON notification (org_id, read_at, created_at)".to_string(),
+    );
+    // And of the sample pages, added by the wiki after its rebuild.
+    expected.insert(
+        "project_example_page_gone".to_string(),
+        "CREATE TRIGGER project_example_page_gone AFTER DELETE ON wiki_page BEGIN\n    DELETE FROM project_example WHERE kind = 'page' AND item_id = OLD.id;\nEND".to_string(),
     );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 

@@ -355,6 +355,18 @@ export const pl: Record<string, string> = {
   'sample issues: {count}': 'przykładowe zadania: {count}',
   'sample sprints: {count}': 'przykładowe sprinty: {count}',
   'sample versions: {count}': 'przykładowe wersje: {count}',
+  'sample pages: {count}': 'przykładowe strony: {count}',
+  'Remove examples, at the top of the project or in its settings, takes every sample away at once.': 'Przycisk Usuń przykłady u góry projektu lub w jego ustawieniach usuwa wszystkie przykłady naraz.',
+  'Template examples': 'Przykłady z szablonu',
+  'Examples from the template are still in this project: {count}.': 'W projekcie są jeszcze przykłady z szablonu: {count}.',
+  'A project administrator can remove them.': 'Może je usunąć administrator projektu.',
+  'Remove examples': 'Usuń przykłady',
+  'Hide this notice': 'Ukryj ten komunikat',
+  'Remove the examples?': 'Usunąć przykłady?',
+  'The sample issues, pages, sprints and releases the template made go for good, with any changes made to them and the comments, logged time, attachments and links on them. The issue types, statuses and the issues and pages people made stay; an example somebody built on is kept as theirs.':
+    'Przykładowe zadania, strony, sprinty i wydania z szablonu znikną na dobre, razem ze zmianami w nich oraz ich komentarzami, zalogowanym czasem, załącznikami i powiązaniami. Typy zadań, statusy oraz zadania i strony utworzone przez ludzi zostają; przykład, na którym ktoś coś zbudował, zostaje jako jego.',
+  'Examples removed': 'Usunięto przykłady',
+  'Examples removed; kept because people built on them: {count}': 'Usunięto przykłady; zostały, bo ktoś na nich pracuje: {count}',
   'The sample issues have nobody assigned; change or delete them like any other issue.':
     'Przykładowe zadania nie mają przypisanej osoby; zmieniaj je lub usuwaj jak każde inne zadanie.',
   'Scrum: sprints, a backlog to plan them from': 'Scrum: sprinty planowane z backlogu',
