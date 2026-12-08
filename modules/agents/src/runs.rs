@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::proposals;
 use crate::settings;
-use crate::types::{AgentEventKind, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner};
+use crate::types::{AgentEventKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner};
 
 /// The runner id of the server itself.
 pub const SERVER_RUNNER: &str = "server";
@@ -38,7 +38,7 @@ const SELECT: &str =
         (SELECT count(*) FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'),
         r.question_pending, r.created_at, r.started_at, r.finished_at, r.issue_id, r.project_id, r.runner_user_id,
         coalesce((SELECT n.interactive FROM agent_runner n WHERE n.id = r.runner_id AND n.org_id = p.org_id), 1),
-        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key
+        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key, r.provider
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
 
 /// A run with what the contract's shape leaves out.
@@ -94,6 +94,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
             runner_id: row.get(9)?,
             runner_name: row.get(10)?,
             model: row.get(11)?,
+            provider: row.get::<_, Option<String>>(33)?.as_deref().and_then(AgentProvider::parse),
             repo: row.get(12)?,
             branch: row.get(13)?,
             pull_request_url: row.get(14)?,

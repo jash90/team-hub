@@ -200,4 +200,9 @@ SELECT org_id, id, name, user_id, kinds, projects, version, last_seen_at, intera
 DROP TABLE agent_runner;
 ALTER TABLE agent_runner_next RENAME TO agent_runner;
 "#,
+    r#"
+-- Model providers (TEAM-9): whose model the server asked for a run it carried out. Null for runs
+-- from before, which were all Anthropic's, and for runs a runner carries out with its own engine.
+ALTER TABLE agent_run ADD COLUMN provider TEXT;
+"#,
 ];

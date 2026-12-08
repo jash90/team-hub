@@ -15,10 +15,11 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
 
 use crate::builtin;
-use crate::model::{self, ModelClient, ReadTool};
+use crate::model::{self, ReadTool};
 use crate::proposals;
+use crate::providers::{self, Message, ModelClient, ModelInfo, ReplyPart, Stop, UserPart};
 use crate::runs::{self, RunPatch, RunRow, AI_LABEL, SERVER_RUNNER};
-use crate::settings::{self, ModelInfo, ServerSetup};
+use crate::settings::{self, ServerSetup};
 use crate::types::{AgentEventKind, AgentRunState};
 
 const SERVER_NAME: &str = "Server";
@@ -263,17 +264,6 @@ fn report_duplicates(app: &App, row: &RunRow, requester: &AuthUser, input: &Valu
     Ok("Recorded: the person sees these issues. Propose nothing for the same work.".to_string())
 }
 
-/// Adds a word from the server to the message the model is about to answer.
-fn note(messages: &mut [Value], text: &str) {
-    if let Some(last) = messages.last_mut() {
-        match &mut last["content"] {
-            Value::Array(blocks) => blocks.push(json!({ "type": "text", "text": text })),
-            Value::String(content) => content.push_str(&format!("\n\n{text}")),
-            _ => {}
-        }
-    }
-}
-
 fn proposals_made(app: &App, id: Id) -> ApiResult<i64> {
     app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM agent_proposal WHERE run_id = ?1", [id], |row| row.get(0))?))
 }
@@ -287,12 +277,12 @@ struct Usage {
 fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     let id = row.run.id;
     let kind = row.run.kind;
-    let chosen: &ModelInfo = row.run.model.as_deref().and_then(settings::model).unwrap_or(setup.default_model);
-    let client = ModelClient::new(&setup.api_url, &setup.api_key, model::timeout(kind));
+    let chosen: &ModelInfo = setup.model_for(row.run.model.as_deref());
+    let client = ModelClient::new(setup.provider, &setup.api_url, &setup.api_key, model::timeout(kind));
     let max_steps = model::max_steps(kind);
 
     app.write(actor(), |tx| {
-        tx.execute("UPDATE agent_run SET model = ?1 WHERE id = ?2", (chosen.id, id))?;
+        tx.execute("UPDATE agent_run SET model = ?1, provider = ?2 WHERE id = ?3", (chosen.id, setup.provider.id.as_str(), id))?;
         let reading = if kind.needs_issue() { "Reading the issue" } else { "Reading the project" };
         runs::record(tx, row, &runs::NewEvent { kind: AgentEventKind::Status, text: reading.to_string(), data: Value::Null })?;
 
@@ -327,14 +317,14 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
         )?;
         // The tools stay the same to the end; the last step is told, and reads nothing more.
         if last_step && !model::read_tools(kind).is_empty() {
-            note(&mut messages, &model::last_step_note(kind));
+            providers::note(&mut messages, &model::last_step_note(kind));
         }
 
-        let reply = client.send(chosen, &model::request(chosen, &system, &tools, &messages, model::max_output_tokens(kind)))?;
+        let reply = client.send(chosen, &system, &tools, &messages, model::max_output_tokens(kind))?;
 
         usage.input += reply.input_tokens;
         usage.output += reply.output_tokens;
-        usage.cost += settings::cost(chosen, reply.input_tokens, reply.output_tokens);
+        usage.cost += providers::cost(chosen, reply.input_tokens, reply.output_tokens);
         app.write(actor(), |tx| {
             tx.execute(
                 "UPDATE agent_run SET input_tokens = ?1, output_tokens = ?2, cost_usd = ?3 WHERE id = ?4",
@@ -348,44 +338,49 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             return Ok(());
         }
 
-        if reply.stop_reason == "refusal" {
+        if reply.stop == Stop::Refusal {
             return Err(ApiError::upstream("The model declined to work on this request"));
         }
 
-        let cut_off = reply.stop_reason == "max_tokens";
+        let cut_off = reply.stop == Stop::MaxTokens;
         let mut results = Vec::new();
         let mut said = Vec::new();
 
-        for block in &reply.content {
-            match block["type"].as_str() {
-                Some("text") => {
-                    if let Some(text) = block["text"].as_str().map(str::trim).filter(|text| !text.is_empty()) {
+        for part in &reply.parts {
+            match part {
+                ReplyPart::Text(text) => {
+                    let text = text.trim();
+
+                    if !text.is_empty() {
                         status(app, id, AgentEventKind::Message, text)?;
                         said.push(text.to_string());
                     }
                 }
                 // An answer that was cut off may hold half a proposal; none of it is used.
-                Some("tool_use") if !cut_off => {
-                    let name = block["name"].as_str().unwrap_or("");
+                ReplyPart::ToolCall { id: call_id, name, input } if !cut_off => {
+                    let name = name.as_str();
                     let read = ReadTool::of(name).filter(|read| !last_step && model::read_tools(kind).contains(read));
                     let proposal = model::proposal_of(name).filter(|proposal| model::proposal_kinds(kind).contains(proposal));
                     let reporting = name == model::REPORT_DUPLICATES && model::reports_duplicates(kind);
                     // Existing issues that cover the request and new ones for it exclude each other:
                     // whichever the model gives first stands, and the other is refused.
+                    let unreadable = Value::Null;
+                    let arguments = input.as_ref().unwrap_or(&unreadable);
                     let outcome = match (read, proposal) {
+                        _ if input.is_none() => Err(ApiError::bad_request("The arguments of this call are not valid JSON; make the call again")),
                         _ if reporting && proposals_made(app, id)? > 0 => {
                             Err(ApiError::bad_request("Issues are already proposed in this run; name an overlap in possibleDuplicates instead"))
                         }
-                        _ if reporting => report_duplicates(app, row, &requester, &block["input"]).inspect(|_| reported = true),
+                        _ if reporting => report_duplicates(app, row, &requester, arguments).inspect(|_| reported = true),
                         (None, Some(_)) if reported => {
                             Err(ApiError::bad_request("You reported that existing issues cover this request; propose nothing for the same work"))
                         }
-                        (Some(read), _) => read_tracker(app, row, &requester, read, &block["input"]).and_then(|(content, event)| {
+                        (Some(read), _) => read_tracker(app, row, &requester, read, arguments).and_then(|(content, event)| {
                             status(app, id, AgentEventKind::Tool, &event)?;
 
                             Ok(content)
                         }),
-                        (None, Some(proposal)) => proposals::submit(app, actor(), id, proposal, &block["input"]).map(|proposal| {
+                        (None, Some(proposal)) => proposals::submit(app, actor(), id, proposal, arguments).map(|proposal| {
                             format!("Recorded as proposal {}. A person will decide on it; do not propose the same thing again.", proposal.id)
                         }),
                         (None, None) if ReadTool::of(name).is_some() && last_step => {
@@ -410,9 +405,9 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                         }
                     };
 
-                    results.push(json!({ "type": "tool_result", "tool_use_id": block["id"], "content": content, "is_error": failed }));
+                    results.push(UserPart::ToolResult { id: call_id.clone(), content, is_error: failed });
                 }
-                _ => {}
+                ReplyPart::ToolCall { .. } => {}
             }
         }
 
@@ -428,10 +423,10 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             return Err(ApiError::conflict(format!("The run used more than {MAX_RUN_TOKENS} tokens and was stopped")));
         }
 
-        messages.push(json!({ "role": "assistant", "content": reply.content }));
+        messages.push(Message::Assistant(reply));
 
         if !results.is_empty() {
-            messages.push(json!({ "role": "user", "content": results }));
+            messages.push(Message::User(results));
             continue;
         }
 
@@ -439,7 +434,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
         if proposals_made(app, id)? == 0 && model::must_propose(kind) && !reminded {
             reminded = true;
             let names: Vec<&str> = model::proposal_kinds(kind).iter().map(|kind| model::tool_name(*kind)).collect();
-            messages.push(json!({ "role": "user", "content": format!("You have not made a proposal yet. Call {} now with what you suggest.", names.join(" or ")) }));
+            messages.push(Message::user(format!("You have not made a proposal yet. Call {} now with what you suggest.", names.join(" or "))));
             continue;
         }
 

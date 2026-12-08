@@ -68,6 +68,14 @@ text_enum!(AgentProposalKind {
     PullRequest => "pull_request",
 });
 text_enum!(AgentProposalState { Pending => "pending", Approved => "approved", Rejected => "rejected", Failed => "failed" });
+text_enum!(
+    /// Whom the server asks when it carries out a run itself (`providers.rs`). Runners on people's
+    /// machines bring their own engine and are not one of these.
+    AgentProvider {
+        Anthropic => "anthropic",
+        OpenAi => "openai",
+    }
+);
 
 impl AgentProposalKind {
     /// Pushing a branch and opening a pull request happen where the code is. Such a proposal
@@ -126,6 +134,8 @@ pub struct AgentRun {
     pub runner_id: Option<String>,
     pub runner_name: Option<String>,
     pub model: Option<String>,
+    /// Whose model the server asked, for a run the server carried out; null for a runner's run.
+    pub provider: Option<AgentProvider>,
     /// "owner/name", for work in code.
     pub repo: Option<String>,
     pub branch: Option<String>,
@@ -324,8 +334,24 @@ pub struct AgentModel {
     pub output_price: f64,
 }
 
-/// How the server carries out runs. Everyone may read it (the key itself is never returned,
-/// and its hint only to administrators); administrators change it.
+/// One model provider of an organization: its key (never the key itself; its hint only to
+/// owners), where requests go, and its models.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentProviderSettings {
+    pub id: AgentProvider,
+    pub name: String,
+    pub key_configured: bool,
+    pub key_hint: Option<String>,
+    pub api_url: String,
+    pub default_model: String,
+    pub models: Vec<AgentModel>,
+}
+
+/// How the server carries out runs. Everyone may read it (the keys themselves are never
+/// returned, and their hints only to owners); owners change it. `keyConfigured` to `models`
+/// describe the provider the server uses now, `provider`; `providers` describes each of them.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -335,6 +361,8 @@ pub struct AgentSettings {
     pub api_url: String,
     pub default_model: String,
     pub models: Vec<AgentModel>,
+    pub provider: AgentProvider,
+    pub providers: Vec<AgentProviderSettings>,
     /// The kinds the server carries out itself when a key is configured.
     pub server_kinds: Vec<AgentRunKind>,
     pub monthly_cap_usd: Option<f64>,
