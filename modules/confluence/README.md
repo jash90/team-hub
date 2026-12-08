@@ -45,7 +45,8 @@ e.g. "Confluence rejected the token" for a 401.
    pause in between (honouring `Retry-After`); a 401 is final at once.
 2. Chooses the pages: with `rootPageId` only that page and what is under it; a page named in
    `exclude` by title (any case) or id is left out **with everything under it**.
-3. Converts the storage format of new and changed pages to Markdown, in parallel.
+3. Converts the storage format of new and changed pages to Markdown, in parallel, keeping the
+   storage of their locked elements (see below).
 4. Writes into the knowledge base space `targetSpaceKey` (default: the Confluence key) in
    one transaction, parents before children:
    - a new page is created `locked`, with `sourceId`, `sourceVersion`, `sourceUrl`;
@@ -60,17 +61,52 @@ The target space is created unbound (visible to every signed-in user) and named 
 Confluence space; bind it to a project with `PATCH /api/m/wiki/spaces/{key}`. An existing
 space that is not a Confluence import is never written into (409).
 
-## Conversion (`convert::storage_to_markdown`)
+## Conversion (`convert::convert_storage`)
 
 A pure function with its own small, forgiving parser. Headings, paragraphs, line breaks,
 bold/italic/strikethrough/inline code, `pre`, links, nested lists, blockquotes, tables (GFM),
-rules, images (remote ones as images, attachments as `*(image: name)*`), the `code` and
-`noformat` macros (fenced, with the language), `info`/`note`/`warning`/`tip`/`panel` macros
-and new-editor panels (blockquote with a bold label), `expand`, layouts, the Jira macro (the
-issue key, so it links to an issue of the same key here), `ac:link` to a page (`[[Title]]`,
-`[[SPACE:Title]]`, `[[Title|shown text]]`), `ac:task-list` (`- [ ]` / `- [x]`), entities.
-Macro parameters are dropped; unknown tags are dropped and their text is kept. Text that
-would read as Markdown (`*`, `_`, `[`, `<`, a leading `#` …) is escaped.
+rules, images on the web (`![alt](url)`), the `code` and `noformat` macros (fenced, with the
+language), the `info`/`note`/`warning`/`tip` macros (blockquote with a bold label, and the
+title after `Label:`), `ac:link` to a page (`[[Title]]`, `[[SPACE:Title]]`,
+`[[Title|shown text]]`), `ac:task-list` (`- [ ]` / `- [x]`), entities. Unknown tags are dropped
+and their text is kept. Text that would read as Markdown (`*`, `_`, `[`, `<`, a leading `#` …)
+is escaped.
+
+**Locked elements.** What the Markdown has no exact form for is locked, so that it can be
+written back to Confluence as it was: every other macro (`toc`, `expand`, `excerpt`, `panel`,
+…, and a code macro or panel with parameters the Markdown does not carry), the Jira macro, a
+status, a mention, a link to an attachment or an anchor, a link to a page in a personal space,
+an attachment image, an emoticon, a date, a layout, a new-editor extension, and a quote that
+would read back as a panel. The storage of a locked element is kept byte for byte in
+`confluence_locked` (`page_id`, `hash`, `storage`; replaced whenever the import stores a new
+version of the page, deleted with the page), and the Markdown names it by the first 16 hex
+digits of its SHA-256 only:
+
+- inline, and in a table cell: `[readable text](confluence-locked:name:hash)` (the Jira macro
+  keeps its key as the text, so issue mentions still work);
+- as a block: a fenced block with the info string `confluence-locked:name:hash`, holding a
+  readable rendering of the element (what it says, for reading and search; never written back).
+
+Broken markup (an element that never closed) is not locked; what it says becomes Markdown.
+The web shows locked elements read-only (`web/src/locked.ts`, `components/markdown.tsx`).
+`convert_storage` also returns `losses`: formatting the Markdown drops (underline, colour,
+alignment …), merged table cells, and blocks in table cells.
+
+## Writing back (`to_storage::markdown_to_storage`)
+
+The inverse of the conversion, with pulldown-cmark; nothing calls it yet (TEAM-58 builds two-way
+sync on it). It takes the page's Markdown and its locked elements (`locked::of_page`) and
+writes storage format; a page imported and written back unchanged reads the same when imported
+again. A locked element is written back byte for byte, and only from the page's own
+`confluence_locked` rows: a marker whose hash the page does not have (typed, or copied from
+another page) is written as the text it shows and reported in `rejected`; a locked element the
+Markdown no longer names is reported in `missing`. HTML in the Markdown is text, every text and
+attribute is escaped, code goes into CDATA (split at `]]>`), links to `javascript:`, `vbscript:`
+and `data:` are their text, and characters XML does not allow are dropped. Issue keys stay text
+(not the Jira macro), and `@name` stays text (not a mention). Tasks are numbered 1, 2, … on
+each write. `to_storage::write_back_losses(storage)` lists what writing a page back would
+lose: the `losses` above, and `Inexact` when the page, imported and written back, does not read
+the same.
 
 ## Web (`web/`)
 

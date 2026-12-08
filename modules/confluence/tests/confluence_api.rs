@@ -1,12 +1,16 @@
 mod common;
 
+use std::collections::BTreeMap;
+
 use axum::http::{Method, StatusCode};
 use common::{person, person_in, test_app, Client, Fake};
 use hub_app::db::query_all;
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::{App, Module};
 use hub_core::{IssuePatch, NewIssue, Role};
-use hub_mod_confluence::ConfluenceModule;
+use hub_mod_confluence::convert::locked_id;
+use hub_mod_confluence::to_storage::markdown_to_storage;
+use hub_mod_confluence::{locked, ConfluenceModule};
 use serde_json::{json, Value};
 
 const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
@@ -553,4 +557,44 @@ fn the_module_needs_the_knowledge_base() {
     let meta = ConfluenceModule.meta();
 
     assert_eq!((meta.id, meta.name, meta.depends_on, meta.default_enabled), ("confluence", "Confluence import", &["wiki"][..], true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locked_elements_are_kept_with_their_page_and_go_back_as_they_were() {
+    let (app, admin, fake) = connected().await;
+    let toc = r#"<ac:structured-macro ac:name="toc"><ac:parameter ac:name="maxLevel">2</ac:parameter></ac:structured-macro>"#;
+    let jira = r#"<ac:structured-macro ac:name="jira" ac:schema-version="1"><ac:parameter ac:name="server">Jira</ac:parameter><ac:parameter ac:name="key">WEB-1</ac:parameter></ac:structured-macro>"#;
+    let storage = format!("{toc}<p>Tracked in {jira}.</p>");
+    fake.add("1", "Home", None, &storage);
+    admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
+
+    // The Markdown names them; their storage is kept with the page.
+    let home = page(&admin, "DOC", "Home").await;
+    let id = home["id"].as_i64().unwrap();
+    let body = home["body"].as_str().unwrap().to_string();
+    assert_eq!(body, format!("```confluence-locked:toc:{}\n```\n\nTracked in [WEB-1](confluence-locked:jira:{}).", locked_id(toc), locked_id(jira)));
+
+    let kept = app.read(|connection| locked::of_page(connection, id)).unwrap();
+    assert_eq!(kept, BTreeMap::from([(locked_id(toc), toc.to_string()), (locked_id(jira), jira.to_string())]));
+
+    // Written back unchanged, the page is what Confluence has, byte for byte.
+    let exported = markdown_to_storage(&body, &kept);
+    assert_eq!((exported.storage.as_str(), exported.rejected.len(), exported.missing.len()), (storage.as_str(), 0, 0));
+
+    // A marker kept for one page means nothing on another.
+    let other = app.read(|connection| locked::of_page(connection, id + 1000)).unwrap();
+    assert_eq!(markdown_to_storage(&body, &other).storage, "<ac:structured-macro ac:name=\"code\" ac:schema-version=\"1\"><ac:plain-text-body><![CDATA[]]></ac:plain-text-body></ac:structured-macro><p>Tracked in WEB-1.</p>");
+
+    // An unchanged page keeps them; a new version replaces them.
+    admin.post("/confluence/imports/DOC/sync", json!({})).await;
+    assert_eq!(app.read(|connection| locked::of_page(connection, id)).unwrap(), kept);
+
+    fake.edit("1", &format!("<p>Only {jira} now.</p>"));
+    admin.post("/confluence/imports/DOC/sync", json!({})).await;
+    assert_eq!(app.read(|connection| locked::of_page(connection, id)).unwrap().into_keys().collect::<Vec<_>>(), [locked_id(jira)]);
+
+    // They go with their page.
+    let (status, _) = admin.send(Method::DELETE, &format!("/wiki/pages/{id}"), None).await;
+    assert!(status.is_success(), "{status}");
+    assert!(app.read(|connection| locked::of_page(connection, id)).unwrap().is_empty());
 }

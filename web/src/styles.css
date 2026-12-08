@@ -1532,6 +1532,25 @@ td > .picker-field {
   background: none;
 }
 
+/* An element of a Confluence page kept as Confluence wrote it (TEAM-58), shown read-only. */
+.markdown .locked-inline {
+  border-bottom: 1px dotted var(--line-strong);
+  cursor: help;
+}
+
+.markdown .locked-block {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 6px;
+}
+
+.markdown .locked-block-label {
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .markdown blockquote {
   padding: 2px 12px;
   border-left: 3px solid var(--line-strong);
