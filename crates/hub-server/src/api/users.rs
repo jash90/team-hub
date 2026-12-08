@@ -4,12 +4,14 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use hub_app::client::ClientIp;
 use hub_app::services::invitations::{self, AddressInput, Delivery};
 use hub_app::services::membership;
 use hub_app::services::orgs;
+use hub_app::services::signup;
 use hub_app::services::users::{self, NewUser, UserPatch};
 use hub_app::auth::Account;
-use hub_app::{auth, App, AuthUser};
+use hub_app::{auth, ApiError, App, AuthUser};
 use hub_core::{Id, OrgRole, Role, User};
 use serde::Deserialize;
 use serde_json::Value;
@@ -72,6 +74,10 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
 
     let org_role = person.org_role.unwrap_or(OrgRole::Member);
     app.run(move |app| {
+        if person.new.password.is_some() && !user.is_operator() && app.read(|connection| signup::types_no_password(connection, user.org))? {
+            return Err(ApiError::forbidden("In this organization people set their own password: leave it empty, and the invitation mailed to them sets it"));
+        }
+
         if app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
             let input = AddressInput { name: person.new.name.clone(), email: person.new.email.clone(), org_role: Some(org_role), language: person.language.clone() };
 
@@ -93,8 +99,12 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
     .map(Json)
 }
 
-async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(id): Path<Id>, Json(patch): Json<UserPatch>) -> Reply<User> {
+async fn update_user(State(app): State<App>, user: AuthUser, client: ClientIp, headers: HeaderMap, Path(id): Path<Id>, Json(patch): Json<UserPatch>) -> Reply<User> {
     let keep = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+
+    if user.id == id && users::changes_email(&user.email, &patch) {
+        app.signup_limits.count_address_change(user.id, &client)?;
+    }
 
     app.run(move |app| {
         app.write(user.actor(), |tx| {
@@ -113,8 +123,19 @@ async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap,
 
 /// The caller changes their own account: what `PATCH /users/{id}` does with their own id, and the
 /// way a newcomer in no organization yet changes theirs (`users::change_newcomer`).
-async fn update_me(State(app): State<App>, caller: Account, headers: HeaderMap, Json(patch): Json<UserPatch>) -> Reply<User> {
+///
+/// Changes of the address are counted (`signup::SignupLimits::count_address_change`), here and
+/// there: an address in use is refused, which tells that somebody has it.
+async fn update_me(State(app): State<App>, caller: Account, client: ClientIp, headers: HeaderMap, Json(patch): Json<UserPatch>) -> Reply<User> {
     let keep = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+    let current = match &caller {
+        Account::Member(user) => &user.email,
+        Account::Newcomer(newcomer) => &newcomer.email,
+    };
+
+    if users::changes_email(current, &patch) {
+        app.signup_limits.count_address_change(caller.id(), &client)?;
+    }
 
     app.run(move |app| {
         app.write(caller.actor(), |tx| {

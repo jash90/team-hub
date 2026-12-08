@@ -70,8 +70,20 @@ async fn scene_with(client_ip_header: Option<&str>) -> Scene {
     olga.patch(&format!("/api/users/{otto_id}"), json!({ "orgRole": "owner" })).await;
     let (mia, mia_id) = olga.member("Mia Member", "mia@other.dev").await;
     let (rita, rita_id) = admin.member("Rita Requester", "rita@one.dev").await;
+    // Everybody has confirmed their address, which asking to join takes while mail goes out
+    // (TEAM-64); `signup.rs` asks with one that is not.
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 1", [])?)).unwrap();
 
     Scene { app, admin, olga, otto, mia, rita, admin_id, olga_id, otto_id, mia_id, rita_id, resend }
+}
+
+/// A person `owner` adds, with their address confirmed, which asking to join takes while mail goes
+/// out (TEAM-64).
+async fn confirmed_member(app: &App, owner: &mut Client, name: &str, email: &str) -> (Client, i64) {
+    let (client, id) = owner.member(name, email).await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [id])?)).unwrap();
+
+    (client, id)
 }
 
 async fn ask(client: &mut Client, code: &str) -> (StatusCode, Value) {
@@ -202,7 +214,7 @@ async fn tries_are_limited_per_account() {
     assert_eq!(requests(&scene.app, 2), 0, "a refused try asks nobody, even with the right code");
 
     // Another account is counted on its own.
-    let (mut ann, _) = scene.admin.member("Ann", "ann@one.dev").await;
+    let (mut ann, _) = confirmed_member(&scene.app, &mut scene.admin, "Ann", "ann@one.dev").await;
     assert_eq!(ask(&mut ann, "other").await.0, StatusCode::OK);
     assert_eq!(requests(&scene.app, 2), 1);
 }
@@ -213,7 +225,7 @@ async fn tries_are_limited_per_address_across_accounts() {
     let mut people = Vec::new();
 
     for n in 0..4 {
-        let (mut person, _) = scene.admin.member(&format!("Person {n}"), &format!("person{n}@one.dev")).await;
+        let (mut person, _) = confirmed_member(&scene.app, &mut scene.admin, &format!("Person {n}"), &format!("person{n}@one.dev")).await;
         person.headers.push(("x-real-ip".to_string(), "203.0.113.9".to_string()));
         people.push(person);
     }
@@ -342,7 +354,7 @@ async fn a_rejected_request_grants_nothing_and_holds_the_door_for_a_while() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_requester_withdraws_their_own_request_and_nobody_elses() {
     let mut scene = scene().await;
-    let (mut ann, _) = scene.admin.member("Ann", "ann@one.dev").await;
+    let (mut ann, _) = confirmed_member(&scene.app, &mut scene.admin, "Ann", "ann@one.dev").await;
     ask(&mut scene.rita, "other").await;
     ask(&mut ann, "other").await;
     let own = ids(&scene.rita.get("/api/me/join-requests").await);
@@ -365,7 +377,7 @@ async fn the_requester_withdraws_their_own_request_and_nobody_elses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_organizations_active_owners_hear_of_a_request() {
     let mut scene = scene().await;
-    let (_, idle_id) = scene.olga.member("Idle Owner", "idle@other.dev").await;
+    let (_, idle_id) = confirmed_member(&scene.app, &mut scene.olga, "Idle Owner", "idle@other.dev").await;
     scene.olga.patch(&format!("/api/users/{idle_id}"), json!({ "orgRole": "owner" })).await;
     scene.olga.patch(&format!("/api/users/{idle_id}"), json!({ "active": false })).await;
 
@@ -415,7 +427,7 @@ async fn owners_are_mailed_and_the_requester_hears_the_answer_by_mail() {
     let total = scene.resend.count();
 
     // A request withdrawn before its mail went out is mailed to nobody.
-    let (mut ann, _) = scene.admin.member("Ann", "ann@one.dev").await;
+    let (mut ann, _) = confirmed_member(&scene.app, &mut scene.admin, "Ann", "ann@one.dev").await;
     ask(&mut ann, "other").await;
     let anns = ids(&ann.get("/api/me/join-requests").await)[0];
     ann.delete(&format!("/api/me/join-requests/{anns}")).await;

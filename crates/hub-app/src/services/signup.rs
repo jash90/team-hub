@@ -54,6 +54,14 @@ const FOUNDINGS_SHARED: u32 = 30;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Links one account asks for, per hour.
 const CONFIRMATIONS_PER_ACCOUNT: u32 = 5;
+/// Changes of one account's own address, per hour: each answer tells whether another account has
+/// the address typed, as an answer to registering does not.
+const ADDRESS_CHANGES_PER_ACCOUNT: u32 = 10;
+/// Changes of their own address from one address that is the caller's own, per hour, whichever
+/// accounts make them.
+const ADDRESS_CHANGES_PER_ADDRESS: u32 = 10;
+/// Changes of their own address per hour by callers without an address of their own, together.
+const ADDRESS_CHANGES_SHARED: u32 = 30;
 const LIMITED_KEYS: usize = 10_000;
 /// How long a link that confirms an address works.
 const LINK_DAYS: i64 = 7;
@@ -65,6 +73,9 @@ pub struct SignupLimits {
     foundings: Limiter,
     foundings_shared: Limiter,
     confirmations: Limiter,
+    address_changes: Limiter,
+    address_changes_from_address: Limiter,
+    address_changes_shared: Limiter,
 }
 
 impl Default for SignupLimits {
@@ -75,6 +86,9 @@ impl Default for SignupLimits {
             foundings: Limiter::new(FOUNDINGS_PER_ADDRESS, DAY, LIMITED_KEYS),
             foundings_shared: Limiter::new(FOUNDINGS_SHARED, DAY, 1),
             confirmations: Limiter::new(CONFIRMATIONS_PER_ACCOUNT, HOUR, LIMITED_KEYS),
+            address_changes: Limiter::new(ADDRESS_CHANGES_PER_ACCOUNT, HOUR, LIMITED_KEYS),
+            address_changes_from_address: Limiter::new(ADDRESS_CHANGES_PER_ADDRESS, HOUR, LIMITED_KEYS),
+            address_changes_shared: Limiter::new(ADDRESS_CHANGES_SHARED, HOUR, 1),
         }
     }
 }
@@ -111,6 +125,26 @@ impl SignupLimits {
                 StatusCode::TOO_MANY_REQUESTS,
                 "too_many_organizations",
                 "Too many organizations were founded from here; try again tomorrow",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Counts an attempt of `user_id` to change their own address, made or refused: the refusal of
+    /// an address in use tells that somebody has it, so trying addresses one after another through
+    /// one's own account is limited as registering is.
+    pub fn count_address_change(&self, user_id: Id, client: &ClientIp) -> ApiResult<()> {
+        let from_here = match client.own() {
+            Some(address) => self.address_changes_from_address.hit(&address.to_string()),
+            None => self.address_changes_shared.hit(""),
+        };
+
+        if !(self.address_changes.hit(&user_id.to_string()) && from_here) {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_address_changes",
+                "The e-mail address was changed too often; try again in an hour",
             ));
         }
 
@@ -269,6 +303,18 @@ pub fn needs_confirmation(connection: &Connection, user_id: Id) -> ApiResult<boo
     let proven: Option<bool> = query_one(connection, "SELECT email_proven FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
 
     Ok(!proven.unwrap_or(false))
+}
+
+/// Whether an owner of `org_id` who is not the instance's administrator adds new people without
+/// typing a password for them: the organization was founded through the application, by somebody
+/// who registered, and the instance sends mail. A typed password would give its owner an account
+/// they sign in to under an address nobody has shown they read, which the address's holder could
+/// not take back by registering (`register`); the invitation mailed instead proves the address.
+/// Without mail anybody makes such an account by registering, and an owner gives the password.
+pub fn types_no_password(connection: &Connection, org_id: Id) -> ApiResult<bool> {
+    let founded: Option<bool> = query_one(connection, "SELECT founded_by IS NOT NULL FROM organization WHERE id = ?1", [org_id], |row| row.get(0))?;
+
+    Ok(founded == Some(true) && mail::ready(connection)?)
 }
 
 /// Refuses `user_id` while they must confirm their address (`needs_confirmation`).

@@ -170,6 +170,9 @@ export const exact: Record<string, string> = {
   'Too many organizations were founded from here; try again tomorrow': 'Z tego adresu założono już zbyt wiele organizacji; spróbuj ponownie jutro',
   'Too many links were sent; try again in an hour': 'Wysłano już zbyt wiele linków; spróbuj ponownie za godzinę',
   'Confirm your e-mail address first: open the link mailed to it': 'Najpierw potwierdź adres e-mail: otwórz wysłany na niego link',
+  'The e-mail address was changed too often; try again in an hour': 'Adres e-mail był zmieniany zbyt często; spróbuj ponownie za godzinę',
+  'In this organization people set their own password: leave it empty, and the invitation mailed to them sets it':
+    'W tej organizacji każdy ustawia sobie hasło sam: zostaw pole puste, a hasło ustawi przez zaproszenie wysłane mailem',
   'No message can reach your address; change it in your profile first': 'Pod Twój adres nic nie dojdzie; najpierw zmień go w profilu',
   'This link does not work any more; ask for a new one': 'Ten link już nie działa; poproś o nowy',
   'This instance does not take new organizations; ask an administrator for an invitation': 'Ta instancja nie przyjmuje nowych organizacji; poproś administratora o zaproszenie',

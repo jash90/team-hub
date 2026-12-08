@@ -180,6 +180,13 @@ somebody who registered with an address that is not theirs. Without
 e-mail nothing is confirmed, the new account is signed in at once, and an address in use is
 refused as before.
 
+While the instance sends e-mail, a member asks to join another organization only with a confirmed
+address as well: whoever changes their address confirms the new one before asking again, through
+the link the profile mails when asking is refused. The owners of an organization founded this way
+add people by invitation, which proves the address, and type no password for anybody. Changing
+one's own address is limited to 10 tries an hour per account and per address, since the refusal of
+an address in use tells that somebody has it.
+
 ### Inviting people
 
 An owner invites somebody into their organization by address (Organization → Add person, with the

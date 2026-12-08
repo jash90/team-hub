@@ -365,6 +365,12 @@ fn change_own(tx: &Tx, id: Id, current_email: &str, patch: &UserPatch) -> ApiRes
     Ok(())
 }
 
+/// Whether `patch` changes the address of an account whose address is `current`, as `change_own`
+/// counts a change: the form sends what it shows.
+pub fn changes_email(current: &str, patch: &UserPatch) -> bool {
+    patch.email.as_deref().is_some_and(|email| !email.trim().eq_ignore_ascii_case(current))
+}
+
 /// A newcomer in no organization changes their own account (`change_own`): roles and being
 /// active are an organization's, and they are in none.
 pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {

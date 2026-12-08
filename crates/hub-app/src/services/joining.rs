@@ -115,14 +115,13 @@ pub fn new_join_code(connection: &Connection, org_id: Id) -> ApiResult<String> {
 /// unless that owner was sent a mail about this person's request there less than
 /// `MAILED_AGAIN_AFTER_HOURS` ago.
 ///
-/// A newcomer in no organization (TEAM-64) asks only once their address is confirmed, while the
-/// instance sends mail (`signup::require_confirmed`), which is also asked before the code is.
+/// While the instance sends mail, the caller asks only once their address is confirmed
+/// (`signup::require_confirmed`, TEAM-64), which is also asked before the code is: a newcomer in no
+/// organization, and a member as well, who may have founded one and then changed their address to
+/// somebody else's.
 pub fn ask(tx: &Tx, caller: &Account, code: &str) -> ApiResult<()> {
     in_person(caller)?;
-
-    if matches!(caller, Account::Newcomer(_)) {
-        signup::require_confirmed(tx, caller.id())?;
-    }
+    signup::require_confirmed(tx, caller.id())?;
 
     let waiting: i64 = tx.query_row("SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [caller.id()], |row| row.get(0))?;
 
@@ -316,7 +315,7 @@ pub fn withdraw(tx: &Tx, caller: &Account, request_id: Id) -> ApiResult<()> {
 
 /// Withdraws every request of `user_id` that still waits: their address has changed, and the
 /// owners were shown the old one, which may be all that made them say yes. Asking again shows the
-/// new one, confirmed first where that is asked (`ask`).
+/// new one, confirmed first while the instance sends mail (`ask`).
 pub fn withdraw_all(tx: &Tx, user_id: Id) -> ApiResult<()> {
     let waiting: Vec<(Id, Id)> =
         query_all(tx, "SELECT id, org_id FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;

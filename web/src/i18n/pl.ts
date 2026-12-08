@@ -708,6 +708,9 @@ export const pl: Record<string, string> = {
   'Confirm your e-mail address first: open the link we mailed to {email}.': 'Najpierw potwierdź adres e-mail: otwórz link, który wysłaliśmy na {email}.',
   'Send the link again': 'Wyślij link ponownie',
   'A new link is on its way to {email}': 'Nowy link jest w drodze na {email}',
+  'Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.':
+    'Zanim poprosisz o dołączenie, potwierdź adres e-mail: otwórz link, który wyślemy na {email}, i poproś ponownie.',
+  'Mail me the link': 'Wyślij mi link',
   'Found an organization': 'Załóż organizację',
   'You become its owner. It starts empty.': 'Zostaniesz jej właścicielem. Na początku jest pusta.',
   'Organization name': 'Nazwa organizacji',
