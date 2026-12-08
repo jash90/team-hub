@@ -560,18 +560,28 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
         "pull_request_review" => {
             let Some(pr) = payload.get("pull_request") else { return Ok(Ingested::ignored("no pull request in the payload")) };
             let Some(stored) = upsert_pr(tx, repo, repo_name, pr, &projects)? else { return Ok(Ingested::ignored("incomplete pull request")) };
+            result.touch(&stored.issues);
+            result.outcome = "review recorded".to_string();
+
             let verdict = match (text(payload, &["action"]), text(payload, &["review", "state"]).map(str::to_lowercase).as_deref()) {
                 (Some("submitted"), Some("approved")) => Some(("approved", GithubTrigger::PrApproved)),
                 (Some("submitted"), Some("changes_requested")) => Some(("changes_requested", GithubTrigger::ChangesRequested)),
                 (Some("dismissed"), _) => {
-                    tx.execute("UPDATE gh_pr SET review = 'pending' WHERE id = ?1", [stored.id])?;
+                    // Only dismissing the review whose verdict is recorded takes that verdict away; a
+                    // late dismissal of an older review leaves a newer one alone.
+                    let recorded: Option<i64> = query_one(tx, "SELECT review_id FROM gh_pr WHERE id = ?1", [stored.id], |row| row.get(0))?.flatten();
+
+                    match (payload["review"]["id"].as_i64(), recorded) {
+                        (Some(dismissed), Some(recorded)) if dismissed != recorded => result.outcome = "another review dismissed".to_string(),
+                        _ => {
+                            tx.execute("UPDATE gh_pr SET review = 'pending' WHERE id = ?1", [stored.id])?;
+                        }
+                    }
+
                     None
                 }
                 _ => None,
             };
-
-            result.touch(&stored.issues);
-            result.outcome = "review recorded".to_string();
 
             if let Some((review, trigger)) = verdict {
                 let incoming = ReviewMark { id: payload["review"]["id"].as_i64(), at: text(payload, &["review", "submitted_at"]).and_then(instant) };

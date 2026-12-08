@@ -30,10 +30,13 @@ async fn hub() -> (Hub, i64) {
     (hub, id)
 }
 
-async fn deliver(hub: &mut Hub, event: &str, mut payload: Value) {
+/// Delivers an event through the claimed installation; answers its outcome in the delivery log.
+async fn deliver(hub: &mut Hub, event: &str, mut payload: Value) -> String {
     payload["installation"] = json!({ "id": INSTALLATION });
     let (status, answer) = hub.event_as(event, &payload, WEBHOOK_SECRET, APP_EVENTS).await;
     assert_eq!(status, StatusCode::OK, "{event}: {answer}");
+
+    answer["outcome"].as_str().unwrap_or_default().to_string()
 }
 
 /// A member of organization 1 who may edit WEB, their GitHub account linked as `login`.
@@ -221,27 +224,27 @@ async fn a_late_webhook_for_an_older_review_does_not_overwrite_a_newer_one() {
     // changes stays, and the issue does not move to Done, however often the late approval comes.
     let earlier = delivery(json!({ "id": sent_id - 1, "state": "approved", "submitted_at": after(-600), "user": { "login": "hubot" } }));
     for _ in 0..2 {
-        deliver(&mut hub, "pull_request_review", earlier.clone()).await;
+        assert_eq!(deliver(&mut hub, "pull_request_review", earlier.clone()).await, "older review ignored");
         assert_eq!(status_of(&mut hub, "WEB-1").await, "In Progress", "an older review does not move the issue");
         assert_eq!(review_state(&mut hub).await, "changes_requested", "nor overwrite the newer review");
     }
 
     // An approval submitted after the request for changes, delivered in order: it applies.
     let later = delivery(json!({ "id": sent_id + 1, "state": "approved", "submitted_at": after(60), "user": { "login": "hubot" } }));
-    deliver(&mut hub, "pull_request_review", later.clone()).await;
+    assert_eq!(deliver(&mut hub, "pull_request_review", later.clone()).await, "review recorded");
     assert_eq!(status_of(&mut hub, "WEB-1").await, "Done");
     assert_eq!(review_state(&mut hub).await, "approved");
 
     // The same review delivered again changes nothing: the issue moved back by hand stays where it is.
     hub.admin.patch("/api/issues/WEB-1", json!({ "statusId": in_review })).await;
-    deliver(&mut hub, "pull_request_review", later).await;
+    assert_eq!(deliver(&mut hub, "pull_request_review", later).await, "review recorded", "a repeat, not an older review");
     assert_eq!(status_of(&mut hub, "WEB-1").await, "In Review");
     assert_eq!(review_state(&mut hub).await, "approved");
 
     // When it was submitted decides, not the id: GitHub gives the id when a review is started.
     // One started after the approval but submitted before it is older and is ignored ...
     let started_late = delivery(json!({ "id": sent_id + 5, "state": "changes_requested", "submitted_at": after(30), "user": { "login": "octo" } }));
-    deliver(&mut hub, "pull_request_review", started_late).await;
+    assert_eq!(deliver(&mut hub, "pull_request_review", started_late).await, "older review ignored");
     assert_eq!(status_of(&mut hub, "WEB-1").await, "In Review");
     assert_eq!(review_state(&mut hub).await, "approved");
 
@@ -250,6 +253,48 @@ async fn a_late_webhook_for_an_older_review_does_not_overwrite_a_newer_one() {
     deliver(&mut hub, "pull_request_review", submitted_late).await;
     assert_eq!(status_of(&mut hub, "WEB-1").await, "In Progress");
     assert_eq!(review_state(&mut hub).await, "changes_requested");
+
+    // A late dismissal of an older review (the approval) leaves the newer one's verdict alone ...
+    let dismissal = |id: i64| json!({ "action": "dismissed", "repository": { "full_name": "acme/web" }, "pull_request": pull.clone(),
+                                      "review": { "id": id, "state": "dismissed", "submitted_at": after(60), "user": { "login": "hubot" } } });
+    assert_eq!(deliver(&mut hub, "pull_request_review", dismissal(sent_id + 1)).await, "another review dismissed");
+    assert_eq!(review_state(&mut hub).await, "changes_requested");
+
+    // ... and dismissing the review whose verdict is recorded takes that verdict away.
+    assert_eq!(deliver(&mut hub, "pull_request_review", dismissal(sent_id - 50)).await, "review recorded");
+    assert_eq!(review_state(&mut hub).await, "pending");
+    assert_eq!(status_of(&mut hub, "WEB-1").await, "In Progress", "a dismissal moves no issue");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_review_delivered_again_runs_no_rule_whether_or_not_it_says_when() {
+    let (mut hub, _) = hub().await;
+    let (in_review, done) = (status_id(&mut hub, "In Review").await, status_id(&mut hub, "Done").await);
+    hub.admin
+        .put("/api/m/github/projects/WEB/rules", json!([{ "trigger": "pr_opened", "statusId": in_review }, { "trigger": "pr_approved", "statusId": done }]))
+        .await;
+    let pull = hub.github.state().repository.pulls[0].clone();
+    let approval = |review: Value| json!({ "action": "submitted", "repository": { "full_name": "acme/web" }, "pull_request": pull.clone(), "review": review });
+
+    // An approval recorded without its time, as every review was before the time was kept; the
+    // issue then moved back by hand. The same approval again, now with its time, is a repeat: the
+    // move stays (a recorded time missing on one side alone would otherwise let it apply again).
+    assert_eq!(deliver(&mut hub, "pull_request_review", approval(json!({ "id": 7001, "state": "approved" }))).await, "review recorded");
+    assert_eq!(status_of(&mut hub, "WEB-1").await, "Done");
+    hub.admin.patch("/api/issues/WEB-1", json!({ "statusId": in_review })).await;
+    let with_time = approval(json!({ "id": 7001, "state": "approved", "submitted_at": "2026-12-08T10:00:00Z" }));
+    assert_eq!(deliver(&mut hub, "pull_request_review", with_time).await, "review recorded");
+    assert_eq!(status_of(&mut hub, "WEB-1").await, "In Review", "the repeat ran no rule");
+    assert_eq!(review_state(&mut hub).await, "approved");
+
+    // The mirror: an approval recorded with its time, then delivered again without it.
+    let timed = approval(json!({ "id": 7002, "state": "approved", "submitted_at": "2026-12-08T11:00:00Z" }));
+    assert_eq!(deliver(&mut hub, "pull_request_review", timed).await, "review recorded");
+    assert_eq!(status_of(&mut hub, "WEB-1").await, "Done");
+    hub.admin.patch("/api/issues/WEB-1", json!({ "statusId": in_review })).await;
+    assert_eq!(deliver(&mut hub, "pull_request_review", approval(json!({ "id": 7002, "state": "approved" }))).await, "review recorded");
+    assert_eq!(status_of(&mut hub, "WEB-1").await, "In Review", "the repeat ran no rule");
+    assert_eq!(review_state(&mut hub).await, "approved");
 }
 
 #[tokio::test(flavor = "multi_thread")]
