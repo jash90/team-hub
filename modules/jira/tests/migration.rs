@@ -143,16 +143,16 @@ fn issues_deleted_before_of_a_project_that_only_reads_jira_are_remembered_unless
                     )
                 };
 
-                // Read from Jira, then deleted here; ABC-6 again after its import was announced.
+                // Read from Jira, then deleted here; ABC-6 after its import was announced, under Jira's key.
                 event("issue.deleted", "ABC", "ABC-5")?;
-                event("jira.issue", "ABC", "ABC-6")?;
+                event("jira.issue", "ABC", "WEB-6")?;
                 event("issue.deleted", "ABC", "ABC-6")?;
                 // Made here and never read from Jira: Jira's WEB-12 is another issue.
                 event("issue.created", "ABC", "ABC-12")?;
                 event("issue.deleted", "ABC", "ABC-12")?;
                 // Made here, sent to Jira once and read back from there.
                 event("issue.created", "ABC", "ABC-13")?;
-                event("jira.issue", "ABC", "ABC-13")?;
+                event("jira.issue", "ABC", "WEB-13")?;
                 event("issue.deleted", "ABC", "ABC-13")?;
                 // Its changes go to Jira, and no project that is not tied has anything to remember.
                 event("issue.deleted", "OPS", "OPS-2")?;

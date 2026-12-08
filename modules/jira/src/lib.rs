@@ -475,8 +475,9 @@ const WEBHOOK_URL: &str = "ALTER TABLE jira_webhook ADD COLUMN url TEXT NOT NULL
 /// instance while every other organization waits to write.
 ///
 /// Issues of a project that only reads Jira deleted before this, which nothing remembered, are
-/// remembered from their `issue.deleted` events: the number here is Jira's. Not one that was made
-/// here and never read from Jira, whose number Jira may give to another issue. A sprint's event
+/// remembered from their `issue.deleted` events: the number here is Jira's, and the key of a
+/// `jira.issue` event, which an import announces, is Jira's own. Not one that was made here and
+/// never read from Jira, whose number Jira may give to another issue. A sprint's event
 /// names only its id here, so a sprint deleted before this may still come back.
 const DELETIONS_OF_EVERY_TIE: &str = "
 CREATE INDEX jira_issue_by_parent ON jira_issue (json_extract(synced, '$.local.parent')) WHERE json_valid(synced);
@@ -500,15 +501,22 @@ BEGIN
     WHERE json_extract(synced, '$.local.sprint') = OLD.id;
 END;
 INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
-SELECT d.project_id, d.remote_key || substr(d.key, instr(d.key, '-'))
+SELECT d.project_id, d.remote_key || '-' || d.number
 FROM (
-    SELECT j.project_id, j.remote_key, json_extract(e.payload, '$.key') AS key
-    FROM jira_project j JOIN event e ON e.project_id = j.project_id AND e.kind = 'issue.deleted'
-    WHERE j.write_back = 0
+    SELECT j.project_id, j.remote_key, CAST(substr(e.key, instr(e.key, '-') + 1) AS INTEGER) AS number
+    FROM jira_project j JOIN (SELECT project_id, json_extract(payload, '$.key') AS key FROM event WHERE kind = 'issue.deleted') e ON e.project_id = j.project_id
+    WHERE j.write_back = 0 AND instr(e.key, '-') > 0
 ) d
-WHERE instr(d.key, '-') > 0
-    AND ((d.project_id, d.key) NOT IN (SELECT project_id, json_extract(payload, '$.key') FROM event WHERE kind = 'issue.created' AND project_id IS NOT NULL AND json_extract(payload, '$.key') IS NOT NULL)
-        OR (d.project_id, d.key) IN (SELECT project_id, json_extract(payload, '$.key') FROM event WHERE kind = 'jira.issue' AND project_id IS NOT NULL));
+WHERE (d.project_id, d.number) NOT IN (
+        SELECT project_id, CAST(substr(key, instr(key, '-') + 1) AS INTEGER)
+        FROM (SELECT project_id, json_extract(payload, '$.key') AS key FROM event WHERE kind = 'issue.created')
+        WHERE project_id IS NOT NULL AND instr(key, '-') > 0
+    )
+    OR (d.project_id, d.number) IN (
+        SELECT project_id, CAST(substr(key, instr(key, '-') + 1) AS INTEGER)
+        FROM (SELECT project_id, json_extract(payload, '$.key') AS key FROM event WHERE kind = 'jira.issue')
+        WHERE instr(key, '-') > 0
+    );
 ";
 
 impl Module for JiraModule {
