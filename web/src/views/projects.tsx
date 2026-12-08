@@ -184,7 +184,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
         {template ? (
-          <p className="muted">{t('The sample issues have nobody assigned; change or delete them like any other issue.')} {t('Remove examples, at the top of the project, takes every sample away at once.')}</p>
+          <p className="muted">{t('The sample issues have nobody assigned; change or delete them like any other issue.')} {t('Remove examples, at the top of the project or in its settings, takes every sample away at once.')}</p>
         ) : (
           <Field label={t('How the team works')}>
             <Picker

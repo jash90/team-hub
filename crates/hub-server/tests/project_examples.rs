@@ -310,6 +310,140 @@ async fn with_the_wiki_off_a_template_makes_no_pages_and_removal_still_works() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pages_made_before_the_wiki_was_switched_off_for_the_instance_still_go() {
+    let app = test_app(modules());
+    let mut client = signed_in(&app).await;
+    let web = template("web");
+    let project = make(&mut client, "WEB", "web", "en").await;
+    let id = project["id"].as_i64().unwrap();
+    assert_eq!(pages(&app, id).len(), web.pages.len());
+
+    client.put("/api/admin/modules/confluence", json!({ "enabled": false })).await;
+    client.put("/api/admin/modules/wiki", json!({ "enabled": false })).await;
+    let removed = client.delete("/api/projects/WEB/examples").await;
+
+    assert_eq!((removed["pages"].clone(), removed["kept"].clone()), (json!(web.pages.len()), json!(0)), "{removed}");
+    assert!(pages(&app, id).is_empty());
+    assert!(examples(&app, id).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subtask_under_a_sample_story_keeps_the_story_and_the_epic_above_it() {
+    let app = test_app(modules());
+    let mut client = signed_in(&app).await;
+    let web = template("web");
+    let project = make(&mut client, "WEB", "web", "en").await;
+
+    // WEB-3 is a story under the epic WEB-1; somebody's subtask under WEB-3 is the only addition.
+    assert_eq!((web.samples[0].kind, web.samples[2].parent), ("Epic", Some(0)));
+    let subtask_type = project["types"].as_array().unwrap().iter().find(|kind| kind["level"] == "subtask").unwrap()["id"].clone();
+    let subtask =
+        client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Our subtask", "parentKey": "WEB-3", "typeId": subtask_type })).await;
+
+    let removed = client.delete("/api/projects/WEB/examples").await;
+
+    assert_eq!((removed["issues"].clone(), removed["kept"].clone()), (json!(web.samples.len() - 2), json!(4)), "{removed}");
+    assert_eq!(client.get("/api/issues/WEB-1").await["key"], "WEB-1");
+    assert_eq!(client.get("/api/issues/WEB-3").await["parentKey"], "WEB-1", "the story is still in its epic");
+    assert_eq!(client.get(&format!("/api/issues/{}", subtask["key"].as_str().unwrap())).await["parentKey"], "WEB-3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_under_a_sample_child_page_keeps_it_and_the_page_above_it() {
+    let app = test_app(modules());
+    let mut client = signed_in(&app).await;
+    let web = template("web");
+    let project = make(&mut client, "WEB", "web", "en").await;
+    let id = project["id"].as_i64().unwrap();
+
+    // "Definition of done" hangs under "About this space"; somebody's page under it is the only addition.
+    assert_eq!((web.pages[1].parent, web.pages[2].parent), (Some(0), None));
+    let sample = pages(&app, id);
+    let (about, done) = (sample[0].0, sample[1].0);
+    let theirs = client.post("/api/m/wiki/spaces/WEB/pages", json!({ "title": "Our page", "parentId": done })).await;
+
+    let removed = client.delete("/api/projects/WEB/examples").await;
+
+    assert_eq!((removed["pages"].clone(), removed["kept"].clone()), (json!(web.pages.len() - 2), json!(2)), "{removed}");
+    assert_eq!(client.get(&format!("/api/m/wiki/pages/{about}")).await["parentId"], Value::Null);
+    assert_eq!(client.get(&format!("/api/m/wiki/pages/{done}")).await["parentId"], about, "the page is still under the one above it");
+    assert_eq!(client.get(&format!("/api/m/wiki/pages/{}", theirs["id"])).await["parentId"], done);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sample_pages_whose_space_left_the_project_stay() {
+    for (key, moved_to) in [("WEB", json!("OTHER")), ("WEBB", Value::Null)] {
+        let app = test_app(modules());
+        let mut client = signed_in(&app).await;
+        let web = template("web");
+        let project = make(&mut client, key, "web", "en").await;
+        let id = project["id"].as_i64().unwrap();
+        client.post("/api/projects", json!({ "key": "OTHER", "name": "Other" })).await;
+        let sample: Vec<Value> = pages(&app, id).into_iter().map(|(page_id, _)| json!(page_id)).collect();
+        assert_eq!(sample.len(), web.pages.len());
+
+        let space = client.patch(&format!("/api/m/wiki/spaces/{key}"), json!({ "projectKey": moved_to })).await;
+        assert_eq!(space["projectKey"], moved_to, "{space}");
+        let mut before = Vec::new();
+        for page in &sample {
+            before.push(page_of(&mut client, page).await);
+        }
+
+        let removed = client.delete(&format!("/api/projects/{key}/examples")).await;
+
+        assert_eq!((removed["pages"].clone(), removed["kept"].clone()), (json!(0), json!(web.pages.len())), "{moved_to}: {removed}");
+        for (page, earlier) in sample.iter().zip(&before) {
+            assert_eq!(&page_of(&mut client, page).await, earlier, "{moved_to}: page {page} is untouched");
+        }
+        assert!(examples(&app, id).is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_attachment_files_of_the_sample_issues_that_go_are_deleted() {
+    let app = test_app(modules());
+    let mut client = signed_in(&app).await;
+    make(&mut client, "WEB", "web", "en").await;
+
+    // An attachment on the sample WEB-2, its file on disk.
+    let file = app.config.attachments_dir().join("sample-notes");
+    std::fs::create_dir_all(app.config.attachments_dir()).unwrap();
+    std::fs::write(&file, "notes").unwrap();
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO attachment (issue_id, uploader_id, filename, mime, size, path, created_at)
+                 SELECT id, 1, 'notes.txt', 'text/plain', 5, 'sample-notes', '2026-01-01' FROM issue WHERE key = 'WEB-2'",
+                [],
+            )?;
+
+            Ok(())
+        })
+        .unwrap();
+    assert!(file.exists(), "{}", file.display());
+
+    client.delete("/api/projects/WEB/examples").await;
+
+    assert!(!file.exists(), "{} is left behind", file.display());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_named_longer_than_a_space_may_be_still_starts_from_a_template() {
+    let app = test_app(modules());
+    let mut client = signed_in(&app).await;
+    let name = format!("{} end", "A long name ".repeat(12));
+    assert!(name.chars().count() > 121);
+
+    let project = client.post("/api/projects", json!({ "key": "LONG", "name": name, "template": "web", "language": "en" })).await;
+
+    assert_eq!(project["name"], name.trim());
+    let space = client.get("/api/m/wiki/spaces/LONG").await;
+    assert_eq!(space["projectKey"], "LONG");
+    assert_eq!(space["name"].as_str().unwrap(), name.chars().take(120).collect::<String>().trim());
+    assert_eq!(space["pageCount"], template("web").pages.len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_the_wiki_in_the_build_the_examples_still_go() {
     let app = test_app(Vec::new());
     let mut client = signed_in(&app).await;

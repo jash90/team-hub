@@ -182,9 +182,10 @@ pub fn removable(mut marked: HashSet<Id>, children: &[(Id, Id)]) -> HashSet<Id> 
 
 /// Removes the examples of a project started from a template, in the caller's transaction: the
 /// modules' (sample pages), then the sample issues, then the sample sprints and versions, and
-/// nothing else. The types, statuses and labels stay, and so does everything people made: an
-/// example people built on (an issue or page of theirs under it, an issue of theirs in its
-/// sprint or version, a sprint they completed) is kept and stops being an example. With no
+/// nothing else. The types, statuses and labels stay, and so do the issues and pages people made:
+/// an example people built on (an issue or page of theirs under it, an issue of theirs in its
+/// sprint or version, a sprint they completed) is kept and stops being an example. A sample issue
+/// that goes takes its comments, worklogs, attachments and links with it, whoever wrote them. With no
 /// examples left, nothing happens. Answers with what went, and the files of the attachments of
 /// the issues that went, which the caller removes once this has committed.
 pub fn remove_examples(tx: &Tx, user: &AuthUser, access: &ProjectAccess) -> ApiResult<(ExamplesRemoved, Vec<String>)> {
@@ -263,4 +264,23 @@ pub fn remove_examples(tx: &Tx, user: &AuthUser, access: &ProjectAccess) -> ApiR
     tx.emit("project.examples_removed", Some(access.id), None, serde_json::to_value(&removed)?)?;
 
     Ok((removed, files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(items: &[Id]) -> HashSet<Id> {
+        items.iter().copied().collect()
+    }
+
+    #[test]
+    fn what_hangs_on_an_example_keeps_every_example_above_it() {
+        // 9 is somebody's, under 3: 3 stays, and so do 2 above it and 1 above that.
+        assert_eq!(removable(ids(&[1, 2, 3]), &[(2, 1), (3, 2), (9, 3)]), ids(&[]));
+        // 9 is under 2: 2 and 1 stay, while 3 and 4 beside them go.
+        assert_eq!(removable(ids(&[1, 2, 3, 4]), &[(2, 1), (9, 2), (4, 3)]), ids(&[3, 4]));
+        // Nothing of anybody's under them: all go.
+        assert_eq!(removable(ids(&[1, 2, 3, 4]), &[(2, 1), (4, 3)]), ids(&[1, 2, 3, 4]));
+    }
 }

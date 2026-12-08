@@ -40,7 +40,8 @@ fn free_space_key(tx: &Tx, org_id: Id, key: &str) -> ApiResult<String> {
     Err(ApiError::conflict(format!("The space key {key} is already taken")))
 }
 
-/// A space for the project, named like it, with the template's pages in `language`.
+/// A space for the project, named like it (cut to the longest name a space may have), with the
+/// template's pages in `language`.
 pub fn add_pages(tx: &Tx, project: &ProjectAccess, template: &ProjectTemplate, language: DemoLanguage) -> ApiResult<()> {
     if template.pages.is_empty() {
         return Ok(());
@@ -48,6 +49,7 @@ pub fn add_pages(tx: &Tx, project: &ProjectAccess, template: &ProjectTemplate, l
 
     let org_id = orgs::project_org(tx, project.id)?;
     let name: String = tx.query_row("SELECT name FROM project WHERE id = ?1", [project.id], |row| row.get(0))?;
+    let name: String = name.chars().take(spaces::MAX_NAME).collect();
     let key = free_space_key(tx, org_id, &project.key)?;
     let space = spaces::create_space(
         tx,
