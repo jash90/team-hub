@@ -207,6 +207,9 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: bool) -> ApiR
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let Some((user_id, asked_from)) = found else { return Err(no_request()) };
+    // Chosen before the person joins: an organization they could not yet act in is no place to
+    // tell them they may.
+    let told_in = told_in(tx, user_id, asked_from)?;
 
     tx.execute(
         "UPDATE org_join_request SET decision = ?1, decided_by = ?2, decided_at = ?3 WHERE id = ?4",
@@ -228,7 +231,7 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: bool) -> ApiR
         format!("Your request to join {organization} was declined")
     };
 
-    if let Some(told_in) = told_in(tx, user_id, asked_from)? {
+    if let Some(told_in) = told_in {
         notifications::notify_in_org(tx, user_id, told_in, ANSWERED, &text)?;
     }
 
@@ -239,7 +242,8 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: bool) -> ApiR
 
 /// Where the person who asked hears the answer: the organization they asked from, while they are
 /// still active in it, otherwise the first one they are active in. Not the one they asked to join:
-/// one that said no is not theirs to look at.
+/// one that said no is not theirs to look at, and one that said yes they reach only once they
+/// switch to it.
 fn told_in(connection: &Connection, user_id: Id, asked_from: Option<Id>) -> ApiResult<Option<Id>> {
     if let Some(org_id) = asked_from {
         let active: Option<i64> =

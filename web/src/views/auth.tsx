@@ -282,7 +282,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
  * Nothing is asked until the person says so, and the answer is the same whatever the code is.
  */
 export function JoinView({ signedIn, onSignedIn }: { signedIn: User | null; onSignedIn: () => Promise<void> }) {
-  const [code] = useState(() => decodeURIComponent(window.location.hash.slice(1)).trim());
+  const [code] = useState(() => window.location.hash.slice(1).trim());
   const [form, setForm] = useState({ email: '', password: '' });
   const [asked, setAsked] = useState(false);
   const [busy, run] = useBusy();

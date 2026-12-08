@@ -486,3 +486,80 @@ async fn accepting_an_invitation_closes_the_request_it_made_needless() {
     assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]), "nothing left to answer");
     assert_eq!(scene.rita.get("/api/me/join-requests").await, json!([]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_is_mailed_only_to_whoever_still_owns_the_organization_when_it_goes() {
+    let mut scene = scene().await;
+    let postman = Postman::new(&scene.app, Utc::now);
+    let before = scene.resend.count();
+
+    ask(&mut scene.rita, "other").await;
+    // Otto is no longer an owner by the time the mail goes out.
+    scene.olga.patch(&format!("/api/users/{}", scene.otto_id), json!({ "orgRole": "member" })).await;
+    postman.round().unwrap();
+
+    let to: Vec<Value> = scene.resend.sent.lock().unwrap()[before..].iter().map(|(_, mail)| mail["to"].clone()).collect();
+    assert_eq!(to, vec![json!(["olga@other.dev"])]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_request_is_mailed_to_the_requester() {
+    let mut scene = scene().await;
+    let postman = Postman::new(&scene.app, Utc::now);
+    ask(&mut scene.rita, "other").await;
+    postman.round().unwrap();
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+
+    scene.olga.post(&format!("/api/org/join-requests/{request}/reject"), json!({})).await;
+    let before = scene.resend.count();
+    postman.round().unwrap();
+
+    assert_eq!(scene.resend.count(), before + 1);
+    let answer = scene.resend.last();
+    assert_eq!(answer["to"], json!(["rita@one.dev"]));
+    let text = answer["text"].as_str().unwrap();
+    assert!(text.contains("Your request to join the organization \u{201c}Other company\u{201d} on TeamHub was declined."), "{text}");
+    assert!(text.contains("https://hub.example/settings/profile"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_week_after_a_refusal_the_person_may_ask_again() {
+    let mut scene = scene().await;
+    ask(&mut scene.rita, "other").await;
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+    scene.olga.post(&format!("/api/org/join-requests/{request}/reject"), json!({})).await;
+    scene
+        .app
+        .db
+        .write(|tx| Ok(tx.execute("UPDATE org_join_request SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1", [request])?))
+        .unwrap();
+
+    ask(&mut scene.rita, "other").await;
+
+    assert_eq!(requests(&scene.app, 2), 2);
+    assert_eq!(scene.olga.get("/api/org/join-requests").await.as_array().unwrap().len(), 1);
+    assert_eq!(notifications(&scene.app, scene.olga_id).len(), 2, "the owners hear of the new request");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_is_told_in_another_organization_once_the_person_left_the_one_they_asked_from() {
+    let mut scene = scene().await;
+    scene
+        .app
+        .db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (3, 'Third', 'third', '2026-01-01')", [])?))
+        .unwrap();
+    join_org(&scene.app, 3, scene.rita_id);
+    ask(&mut scene.rita, "other").await;
+    scene.admin.delete(&format!("/api/users/{}/membership", scene.rita_id)).await;
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+
+    scene.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+
+    // Organization 3 is the one she acts in now: not 1, which she left, nor 2, which she cannot
+    // switch to yet.
+    assert_eq!(
+        notifications(&scene.app, scene.rita_id),
+        vec![(3, "join_answer".to_string(), "Your request to join Other company was accepted".to_string())]
+    );
+}
