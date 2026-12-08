@@ -889,3 +889,61 @@ async fn a_connection_not_granted_to_write_to_confluence_creates_and_trashes_not
 
     assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(1), Some(1)), "{report}");
 }
+
+const NOT_FOUND: &str = "Confluence has nothing at that address; check the address and the space key";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_site_without_confluence_says_so_and_names_the_site_instead_of_asking_for_an_address() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    // The site has Jira only: Atlassian finds nothing of Confluence under its cloud id.
+    setup.serve("cloud-of-another-site", Arc::new(|_: &str| true));
+
+    let no_confluence = format!("The connected Atlassian site {SITE} has no Confluence; add Confluence to that site, or connect a site that has it");
+
+    assert_eq!(setup.admin.post("/confluence/test", json!({})).await, json!({ "ok": false, "message": no_confluence }));
+    assert_eq!(setup.admin.refused(Method::GET, "/confluence/spaces", None).await, (StatusCode::BAD_GATEWAY, no_confluence));
+    assert_eq!(
+        setup.admin.refused(Method::POST, "/confluence/import", import()).await,
+        (StatusCode::BAD_GATEWAY, format!("The connected Atlassian site {SITE} has no Confluence space DOC"))
+    );
+
+    let (addresses, _) = setup.calls();
+
+    assert!(!addresses.is_empty() && addresses.iter().all(|path| path.starts_with(&format!("/ex/confluence/{CLOUD_ID}/wiki/rest/api/"))), "{addresses:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_the_connected_site_does_not_have_is_named_with_the_site_not_an_address_to_check() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+
+    assert_eq!(
+        setup.admin.refused(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "NOPE" }))).await,
+        (StatusCode::BAD_GATEWAY, format!("The connected Atlassian site {SITE} has no Confluence space NOPE"))
+    );
+    // The site itself has Confluence: the check and the spaces say so.
+    assert_eq!(setup.admin.post("/confluence/test", json!({})).await["ok"], true);
+    assert_eq!(setup.admin.get("/confluence/spaces").await, json!([{ "key": "DOC", "name": "Documentation" }]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_where_no_confluence_lives_still_asks_to_check_the_address_and_the_space_key() {
+    let setup = setup().await;
+
+    // Not connected: the address and API token of the settings, pointing where nothing answers.
+    setup.admin.put("/confluence/settings", json!({ "baseUrl": format!("{}/nothing-here", setup.fake.base_url), "email": EMAIL, "token": TOKEN })).await;
+
+    assert_eq!(setup.admin.post("/confluence/test", json!({})).await, json!({ "ok": false, "message": NOT_FOUND }));
+    assert_eq!(setup.admin.refused(Method::GET, "/confluence/spaces", None).await, (StatusCode::BAD_GATEWAY, NOT_FOUND.to_string()));
+
+    // At the right address, a space Confluence does not have is that same message.
+    setup.admin.put("/confluence/settings", json!({ "baseUrl": setup.fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+
+    assert_eq!(
+        setup.admin.refused(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "NOPE" }))).await,
+        (StatusCode::BAD_GATEWAY, NOT_FOUND.to_string())
+    );
+}

@@ -57,6 +57,15 @@ pub const AMBIGUOUS: &str = "jira_ambiguous";
 /// The code of an error of a change to something Jira does not have.
 pub const NOT_THERE: &str = "jira_not_there";
 
+/// What Jira says to a call that finds nothing at the address of the settings.
+const NOT_FOUND: &str = "Jira has nothing at that address; check the address and the project key";
+
+/// The first call to a site through the organization's Atlassian connection found nothing:
+/// Atlassian answers so for a site without Jira, and nobody typed an address.
+fn no_jira_on(site: &str) -> ApiError {
+    ApiError::upstream(format!("The connected Atlassian site {site} has no Jira; add Jira to that site, or connect a site that has it"))
+}
+
 /// A file's name as it is sent to Jira.
 pub fn file_name(name: &str) -> String {
     name.chars().map(|character| if character.is_control() || matches!(character, '"' | '\\') { '_' } else { character }).collect()
@@ -623,7 +632,7 @@ impl Client {
             200..=299 => Ok(answer),
             401 => Err(not_answered(REJECTED)),
             403 => Err(ApiError::upstream("Jira refused access; the token's account may not be allowed to see this")),
-            404 => Err(ApiError::upstream("Jira has nothing at that address; check the address and the project key")),
+            404 => Err(ApiError::upstream(NOT_FOUND)),
             400 => Err(ApiError::upstream(format!("Jira answered: {}", message.unwrap_or_else(|| "the request was not understood".to_string())))),
             other => Err(ApiError::upstream(format!("Jira answered with status {other}"))),
         }
@@ -699,8 +708,12 @@ impl Client {
 
     /// Asks the server what it is, which also proves the address and the token: Cloud speaks
     /// REST v3 with ADF, Server and Data Center v2 with wiki markup.
+    /// Through the organization's Atlassian connection, a site that has no `serverInfo` has no Jira.
     pub fn detect(&mut self) -> ApiResult<ServerInfo> {
-        let info = self.get("/rest/api/2/serverInfo", &[])?;
+        let info = self.get("/rest/api/2/serverInfo", &[]).map_err(|error| match self.auth {
+            Auth::Atlassian { .. } if error.message == NOT_FOUND => no_jira_on(&self.site),
+            _ => error,
+        })?;
         let cloud = info["deploymentType"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("cloud"));
 
         self.cloud = cloud;

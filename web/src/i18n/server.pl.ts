@@ -929,6 +929,9 @@ export const patterns: Record<string, string> = {
   'These edits were not sent to Confluence. {reason}. Until they are, changes made in Confluence do not arrive here; detaching the page keeps the edits here as an ordinary page':
     'Tych zmian nie wysłano do Confluence. {t:reason}. Dopóki nie zostaną wysłane, zmiany wprowadzone w Confluence tu nie docierają; odłączenie strony zachowa te zmiany tutaj jako zwykłą stronę',
   'Connected to {address}': 'Połączono z {address}',
+  'The connected Atlassian site {site} has no Confluence; add Confluence to that site, or connect a site that has it':
+    'Połączona witryna Atlassiana {site} nie ma Confluence; dodaj Confluence do tej witryny albo połącz witrynę, która je ma',
+  'The connected Atlassian site {site} has no Confluence space {space}': 'Połączona witryna Atlassiana {site} nie ma przestrzeni Confluence {space}',
   'Reconnect to Atlassian to grant what Confluence needs now: {scopes}': 'Połącz się ponownie z Atlassianem, aby przyznać to, czego Confluence teraz potrzebuje: {scopes}',
   "The space {space} was imported from {address}, and the organization's Confluence is now {site}, so it cannot be synced both ways; reach {same} again, or switch two-way sync off":
     'Przestrzeń {space} zaimportowano z {address}, a Confluence organizacji to teraz {site}, więc nie można jej synchronizować w obie strony; połącz się ponownie z {same} albo wyłącz synchronizację w obie strony',
@@ -1007,6 +1010,8 @@ export const patterns: Record<string, string> = {
   'An import of {projectKey} is still running; wait for it or cancel it': 'Import projektu {projectKey} jeszcze trwa; poczekaj na jego koniec albo go anuluj',
   'The file has no issues of {projectKey}': 'W pliku nie ma zadań projektu {projectKey}',
   'Connected to {title} at {address}': 'Połączono: {title} ({address})',
+  'The connected Atlassian site {site} has no Jira; add Jira to that site, or connect a site that has it':
+    'Połączona witryna Atlassiana {site} nie ma Jiry; dodaj Jirę do tej witryny albo połącz witrynę, która ją ma',
   'Reconnect to Atlassian to grant what Jira needs now: {scopes}': 'Połącz się ponownie z Atlassianem, aby przyznać to, czego Jira teraz potrzebuje: {scopes}',
   "This project came from {address}, and the organization's Jira is now {site}; its changes are not sent to another site. Connect the organization to {same} again, or switch sending off":
     'Ten projekt pochodzi z {address}, a Jira organizacji to teraz {site}; jego zmiany nie są wysyłane do innej witryny. Połącz organizację ponownie z {same} albo wyłącz wysyłanie',

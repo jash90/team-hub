@@ -577,8 +577,8 @@ export const pl: Record<string, string> = {
   // Atlassian Cloud (TEAM-56)
   'Atlassian Cloud': 'Atlassian Cloud',
   'Atlassian app': 'Aplikacja Atlassiana',
-  'One connection for Jira and Confluence: an owner gives consent on Atlassian, for one site. For now imports and sending changes still use the address and API token set in the Jira and Confluence settings.':
-    'Jedno połączenie dla Jiry i Confluence: właściciel udziela zgody na stronie Atlassiana, dla jednej witryny. Na razie importy i wysyłanie zmian nadal korzystają z adresu i tokenu API ustawionych w ustawieniach Jiry i Confluence.',
+  'One connection for Jira and Confluence: an owner gives consent on Atlassian, for one site. Once it is connected, imports, syncs and changes sent to Jira Cloud and Confluence Cloud go through it; the address and API token in the Jira and Confluence settings serve only until then, and for Server and Data Center.':
+    'Jedno połączenie dla Jiry i Confluence: właściciel udziela zgody na stronie Atlassiana, dla jednej witryny. Po połączeniu importy, synchronizacje i zmiany wysyłane do Jira Cloud i Confluence Cloud przechodzą przez nie; adres i token API z ustawień Jiry i Confluence służą tylko do tego czasu oraz dla Server i Data Center.',
   'The organization is connected to Atlassian.': 'Organizacja jest połączona z Atlassianem.',
   'This connection did not start here, or took too long; connect again.': 'To połączenie nie zaczęło się tutaj albo trwało zbyt długo; połącz ponownie.',
   'This connection was started in another organization; switch back to it and connect again.':

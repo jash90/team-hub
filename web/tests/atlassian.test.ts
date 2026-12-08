@@ -86,3 +86,38 @@ test('every phrase of the page has Polish', () => {
   assert.ok(phrases.length > 20);
   assert.deepEqual([...phrases, lead].filter((phrase) => phrase !== undefined && !(phrase in pl)), []);
 });
+
+test('the page says that, once connected, Jira and Confluence Cloud go through the connection, and when the token still serves', () => {
+  const source = readFileSync(new URL('../src/views/settings-atlassian.tsx', import.meta.url), 'utf8');
+  const lead = source.match(/const LEAD =\s*'([^']*)'/)?.[1] ?? '';
+
+  assert.match(lead, /Once it is connected, imports, syncs and changes sent to Jira Cloud and Confluence Cloud go through it/);
+  assert.match(lead, /serve only until then, and for Server and Data Center/);
+  assert.doesNotMatch(lead, /still use/);
+  assert.match(pl[lead] ?? '', /Po połączeniu importy, synchronizacje i zmiany wysyłane do Jira Cloud i Confluence Cloud przechodzą przez nie/);
+});
+
+test('a connected site without Jira or Confluence is named in Polish, with no address to check', async () => {
+  const { serverTranslator } = await import('../src/i18n/server-match.ts');
+  const { exact, patterns } = await import('../src/i18n/server.pl.ts');
+  const translator = serverTranslator(exact, patterns);
+  const site = 'https://acme.atlassian.net';
+
+  assert.equal(
+    translator.translate(`The connected Atlassian site ${site} has no Confluence; add Confluence to that site, or connect a site that has it`),
+    `Połączona witryna Atlassiana ${site} nie ma Confluence; dodaj Confluence do tej witryny albo połącz witrynę, która je ma`,
+  );
+  assert.equal(
+    translator.translate(`The connected Atlassian site ${site} has no Confluence space DOC`),
+    `Połączona witryna Atlassiana ${site} nie ma przestrzeni Confluence DOC`,
+  );
+  assert.equal(
+    translator.translate(`The connected Atlassian site ${site} has no Jira; add Jira to that site, or connect a site that has it`),
+    `Połączona witryna Atlassiana ${site} nie ma Jiry; dodaj Jirę do tej witryny albo połącz witrynę, która ją ma`,
+  );
+  // An address and a token keep the advice to check them.
+  assert.equal(
+    translator.translate('Confluence has nothing at that address; check the address and the space key'),
+    'Pod tym adresem Confluence nic nie ma; sprawdź adres i klucz przestrzeni',
+  );
+});
