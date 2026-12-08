@@ -584,7 +584,18 @@ fn store_password_link(tx: &Connection, user_id: Id, token: &str, invitation: &I
 /// What a link is, found by its token.
 enum Link {
     Password { user_id: Id, email: String, name: String },
-    Invitation { org_id: Id, user_id: Id, email: String, name: String, role: OrgRole, organization: String },
+    Invitation {
+        org_id: Id,
+        user_id: Id,
+        email: String,
+        name: String,
+        role: OrgRole,
+        organization: String,
+        /// The address is the account's own now.
+        to_account: bool,
+        /// Whoever sent it administers the instance.
+        by_operator: bool,
+    },
 }
 
 fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
@@ -603,7 +614,8 @@ fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
 
     query_one(
         connection,
-        "SELECT i.org_id, i.user_id, i.email, u.name, i.role, o.name FROM invitation i JOIN user u ON u.id = i.user_id JOIN organization o ON o.id = i.org_id
+        "SELECT i.org_id, i.user_id, i.email, u.name, i.role, o.name, i.email = u.email COLLATE NOCASE, COALESCE(s.role = 'admin', 0)
+         FROM invitation i JOIN user u ON u.id = i.user_id JOIN organization o ON o.id = i.org_id LEFT JOIN user s ON s.id = i.invited_by
          WHERE i.token_hash = ?1 AND i.expires_at > ?2",
         (&digest, &now),
         |row| {
@@ -616,6 +628,8 @@ fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
                 name: row.get(3)?,
                 role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
                 organization: row.get(5)?,
+                to_account: row.get(6)?,
+                by_operator: row.get(7)?,
             })
         },
     )?
@@ -634,8 +648,12 @@ pub fn offer(connection: &Connection, token: &str, caller: Option<&AuthUser>) ->
         Link::Password { email, name, .. } => {
             Ok(InvitationOffer { kind: InvitationKind::Password, name, email, organization: None, needs_password: true, yours: false })
         }
-        Link::Invitation { user_id, email, name, organization, .. } => {
+        Link::Invitation { user_id, email, name, organization, to_account, .. } => {
             let needs_password = can_sign_in(connection, user_id)? != Some(true);
+
+            if !needs_password && !to_account {
+                return Err(no_invitation());
+            }
 
             Ok(InvitationOffer {
                 kind: InvitationKind::Invite,
@@ -670,8 +688,14 @@ pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&Auth
 
             Ok(Accepted::SignedIn(user_id, auth::create_session(tx, user_id)?))
         }
-        Link::Invitation { org_id, user_id, email, role, .. } => {
+        Link::Invitation { org_id, user_id, email, role, to_account, by_operator, .. } => {
             if can_sign_in(tx, user_id)? == Some(true) {
+                // An invitation follows the address it went to: once the account has another,
+                // whoever reads the new one does not answer what was sent to the old.
+                if !to_account {
+                    return Err(no_invitation());
+                }
+
                 match caller {
                     Some(caller) if caller.id == user_id => {}
                     Some(_) => return Err(ApiError::forbidden("This invitation is for another account")),
@@ -687,6 +711,15 @@ pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&Auth
                 join(tx, org_id, user_id, role)?;
 
                 return Ok(Accepted::Joined { user_id, csrf: move_session(tx, user_id, org_id, session_token)? });
+            }
+
+            // Whoever reads the mailbox the link went to gets the account: one that administers the
+            // instance is the instance administrator's to hand out, as switching one on is. Checked
+            // here rather than when the invitation went out, which tells the owner nothing.
+            let operator = get_user(tx, user_id)?.role == Role::Admin;
+
+            if operator && !by_operator {
+                return Err(no_invitation());
             }
 
             set_password(tx, Some(org_id), user_id, &email, password)?;
@@ -748,13 +781,13 @@ fn move_session(tx: &Connection, user_id: Id, org_id: Id, session_token: Option<
 }
 
 /// The invitations `user_id` has into organizations they are not active in, for them to answer
-/// once signed in.
+/// once signed in: those sent to the address the account has now.
 pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedInvitation>> {
     query_all(
         connection,
         "SELECT i.org_id, o.name, s.name, i.sent_at, i.expires_at FROM invitation i JOIN organization o ON o.id = i.org_id
-         LEFT JOIN user s ON s.id = i.invited_by
-         WHERE i.user_id = ?1 AND i.expires_at > ?2
+         LEFT JOIN user s ON s.id = i.invited_by JOIN user u ON u.id = i.user_id
+         WHERE i.user_id = ?1 AND i.expires_at > ?2 AND i.email = u.email COLLATE NOCASE
            AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = i.org_id AND m.user_id = i.user_id AND m.active = 1)
          ORDER BY i.sent_at",
         (user_id, now_iso()),
@@ -766,7 +799,8 @@ pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedI
 pub fn accept_received(tx: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     let role: String = query_one(
         tx,
-        "SELECT role FROM invitation WHERE org_id = ?1 AND user_id = ?2 AND expires_at > ?3",
+        "SELECT i.role FROM invitation i JOIN user u ON u.id = i.user_id
+         WHERE i.org_id = ?1 AND i.user_id = ?2 AND i.expires_at > ?3 AND i.email = u.email COLLATE NOCASE",
         (org_id, caller.id, now_iso()),
         |row| row.get(0),
     )?

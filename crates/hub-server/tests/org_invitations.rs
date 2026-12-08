@@ -340,6 +340,50 @@ async fn an_organization_does_not_move_the_address_of_somebody_another_one_has_t
     assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 2 AND user_id = ?1", both_id), 0);
 }
 
+/// An invitation follows the address it went to. Once another organization's link has moved the
+/// account to another address, whoever reads that one does not answer what was sent to the old.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_is_answered_only_at_the_address_it_went_to() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let bart_id = olga.post("/api/users", json!({ "name": "Bart Paperless", "email": "bart@hub.dev" })).await["id"].as_i64().unwrap();
+
+    admin.post("/api/invitations", json!({ "name": "Bart", "email": "bart@hub.dev", "orgRole": "owner" })).await;
+    let to_old = link_token(&resend);
+    olga.post(&format!("/api/users/{bart_id}/invitation"), json!({ "email": "somebody.else@other.dev" })).await;
+    let mut reader = Client::new(admin.router.clone());
+    reader.post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "the new reader's" })).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND email = 'somebody.else@other.dev'", bart_id), 1);
+
+    assert_eq!(reader.get("/api/me/invitations").await, json!([]));
+    assert_eq!(reader.refused(Method::POST, "/api/invitations/offer", Some(json!({ "token": to_old }))).await, StatusCode::NOT_FOUND);
+    assert_eq!(reader.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": to_old }))).await, StatusCode::NOT_FOUND);
+    assert_eq!(reader.refused(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await, StatusCode::NOT_FOUND);
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1", bart_id), 0);
+}
+
+/// An account that administers the instance and signs in nowhere comes back through a link only
+/// when the instance's administrator sent it: whoever reads the mailbox gets the account. Sending
+/// answers the same either way; the link refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_instances_administrator_hands_a_dormant_administrators_account_back() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let (_, igor_id) = person(&mut olga, "Igor Operator", "igor@other.dev").await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [igor_id])?)).unwrap();
+    olga.delete(&format!("/api/users/{igor_id}/membership")).await;
+
+    let (status, answer) = olga.send(Method::POST, "/api/invitations", Some(json!({ "name": "Igor", "email": "igor@other.dev" }))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let mut guest = Client::new(admin.router.clone());
+    let (status, refused) =
+        guest.send(Method::POST, "/api/invitations/accept", Some(json!({ "token": link_token(&resend), "password": "taken over" }))).await;
+    assert_eq!((status, &refused["error"]["code"]), (StatusCode::NOT_FOUND, &json!("no_invitation")));
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE user_id = ?1", igor_id), 0);
+
+    admin.post("/api/invitations", json!({ "name": "Igor", "email": "igor@other.dev" })).await;
+    guest.post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "igor's new one" })).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND active = 1", igor_id), 1);
+}
+
 /// An owner of one organization sees and withdraws the links its owners sent, not another's; a link
 /// to set a new password is the account's, and one organization's withdrawal leaves another's.
 #[tokio::test(flavor = "multi_thread")]

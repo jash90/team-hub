@@ -270,8 +270,8 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         }
 
         tx.execute("UPDATE user SET email = ?1 WHERE id = ?2", (email, id))?;
-        // A link sent to the old address goes. Invitations into organizations stay: the person
-        // can sign in, so they accept one with their own session, whatever address it went to.
+        // A link sent to the old address goes. So, in effect, do invitations sent there: one is
+        // answered only while it went to the account's own address (`invitations::accept`).
         invitations::forget_password_link(tx, id)?;
     }
 
