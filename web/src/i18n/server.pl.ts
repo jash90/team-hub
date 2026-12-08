@@ -181,6 +181,7 @@ export const exact: Record<string, string> = {
   'You are not in any organization yet; found one or ask to join one': 'Nie należysz jeszcze do żadnej organizacji; załóż własną albo poproś o dołączenie do istniejącej',
   'Too many organizations were founded from here; try again tomorrow': 'Z tego adresu założono już zbyt wiele organizacji; spróbuj ponownie jutro',
   'Too many links were sent; try again in an hour': 'Wysłano już zbyt wiele linków; spróbuj ponownie za godzinę',
+  'Too many invitations were sent; try again tomorrow': 'Wysłano już zbyt wiele zaproszeń; spróbuj ponownie jutro',
   'Confirm your e-mail address first: open the link mailed to it': 'Najpierw potwierdź adres e-mail: otwórz wysłany na niego link',
   'The e-mail address was changed too often; try again in an hour': 'Adres e-mail był zmieniany zbyt często; spróbuj ponownie za godzinę',
   'In this organization people set their own password: leave it empty, and the invitation mailed to them sets it':

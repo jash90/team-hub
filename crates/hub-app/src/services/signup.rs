@@ -54,6 +54,13 @@ const FOUNDINGS_SHARED: u32 = 30;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Links one account asks for, per hour.
 const CONFIRMATIONS_PER_ACCOUNT: u32 = 5;
+/// Links asked for per hour from one address that is the caller's own, whichever accounts ask.
+const CONFIRMATIONS_PER_ADDRESS: u32 = 10;
+/// Links asked for per hour by callers without an address of their own, together.
+const CONFIRMATIONS_SHARED: u32 = 60;
+/// Mails registering sends one recipient per hour, whoever registers with their address and from
+/// wherever: more are not sent, and the answer stays the same.
+const REGISTRATION_MAILS_PER_RECIPIENT: u32 = 3;
 /// Changes of one account's own address, per hour: each answer tells whether another account has
 /// the address typed, as an answer to registering does not.
 const ADDRESS_CHANGES_PER_ACCOUNT: u32 = 10;
@@ -73,6 +80,9 @@ pub struct SignupLimits {
     foundings: Limiter,
     foundings_shared: Limiter,
     confirmations: Limiter,
+    confirmations_from_address: Limiter,
+    confirmations_shared: Limiter,
+    registration_mails: Limiter,
     address_changes: Limiter,
     address_changes_from_address: Limiter,
     address_changes_shared: Limiter,
@@ -86,6 +96,9 @@ impl Default for SignupLimits {
             foundings: Limiter::new(FOUNDINGS_PER_ADDRESS, DAY, LIMITED_KEYS),
             foundings_shared: Limiter::new(FOUNDINGS_SHARED, DAY, 1),
             confirmations: Limiter::new(CONFIRMATIONS_PER_ACCOUNT, HOUR, LIMITED_KEYS),
+            confirmations_from_address: Limiter::new(CONFIRMATIONS_PER_ADDRESS, HOUR, LIMITED_KEYS),
+            confirmations_shared: Limiter::new(CONFIRMATIONS_SHARED, HOUR, 1),
+            registration_mails: Limiter::new(REGISTRATION_MAILS_PER_RECIPIENT, HOUR, LIMITED_KEYS),
             address_changes: Limiter::new(ADDRESS_CHANGES_PER_ACCOUNT, HOUR, LIMITED_KEYS),
             address_changes_from_address: Limiter::new(ADDRESS_CHANGES_PER_ADDRESS, HOUR, LIMITED_KEYS),
             address_changes_shared: Limiter::new(ADDRESS_CHANGES_SHARED, HOUR, 1),
@@ -151,12 +164,27 @@ impl SignupLimits {
         Ok(())
     }
 
-    fn count_confirmation(&self, user_id: Id) -> ApiResult<()> {
-        if !self.confirmations.hit(&user_id.to_string()) {
+    /// Counts a link `user_id` asks for from `client`, per account and per address: every account
+    /// mails only itself, but many accounts from one place would still use up the instance's mail.
+    /// A link the account's count refuses is not counted against the address.
+    fn count_confirmation(&self, user_id: Id, client: &ClientIp) -> ApiResult<()> {
+        let allowed = self.confirmations.hit(&user_id.to_string())
+            && match client.own() {
+                Some(address) => self.confirmations_from_address.hit(&address.to_string()),
+                None => self.confirmations_shared.hit(""),
+            };
+
+        if !allowed {
             return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_links", "Too many links were sent; try again in an hour"));
         }
 
         Ok(())
+    }
+
+    /// Counts a mail registering is about to send `email`; false once that address has had its
+    /// share within the hour, and the mail is not sent.
+    fn may_mail_on_registration(&self, email: &str) -> bool {
+        self.registration_mails.hit(&email.to_lowercase())
     }
 }
 
@@ -200,6 +228,9 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         return Ok(Registered::SignedIn(user, session));
     }
 
+    // Counted before anything is made: over the limit, a newcomer's link to set a new password
+    // is not replaced by one that never goes out.
+    let mails = app.signup_limits.may_mail_on_registration(&email);
     let made = app.db.write(|tx| {
         set_up(tx)?;
 
@@ -208,7 +239,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
             auth::hash_password(&input.password)?;
             let id: Id = tx.query_row("SELECT id FROM user WHERE email = ?1", [&email], |row| row.get(0))?;
 
-            if membership::is_newcomer(tx, id)? {
+            if mails && membership::is_newcomer(tx, id)? {
                 return Ok(Made::Newcomer(invitations::newcomer_password_link(app, tx, id, &email)?));
             }
 
@@ -229,7 +260,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         Made::Taken => exists_message(&email, &login, None, polish),
     };
 
-    if !unreachable(&message.to) {
+    if mails && !unreachable(&message.to) {
         if let Err(error) = mail::send(app, &message) {
             // The answer stays the same; a new account asks for the link again once signed in.
             tracing::warn!("a mail about registering did not go out: {}", error.message);
@@ -328,7 +359,7 @@ pub fn require_confirmed(connection: &Connection, user_id: Id) -> ApiResult<()> 
 
 /// Mails `user_id` a new link to confirm their address, in `language`. `false` when there is
 /// nothing to confirm: the instance sends no mail, or the address is confirmed already.
-pub fn request_confirmation(app: &App, user_id: Id, language: &str) -> ApiResult<bool> {
+pub fn request_confirmation(app: &App, user_id: Id, language: &str, client: &ClientIp) -> ApiResult<bool> {
     let (needed, user) = app.read(|connection| Ok((needs_confirmation(connection, user_id)?, users::get_user(connection, user_id)?)))?;
 
     if !needed {
@@ -339,7 +370,7 @@ pub fn request_confirmation(app: &App, user_id: Id, language: &str) -> ApiResult
         return Err(ApiError::bad_request("No message can reach your address; change it in your profile first"));
     }
 
-    app.signup_limits.count_confirmation(user_id)?;
+    app.signup_limits.count_confirmation(user_id, client)?;
     let (link, expires) = app.db.write(|tx| store_link(app, tx, user_id, &user.email))?;
     mail::send(app, &confirmation_message(&user.name, &user.email, &link, &expires, language == "pl"))?;
 
@@ -566,9 +597,33 @@ mod tests {
     #[test]
     fn one_account_asks_for_five_links_an_hour() {
         let limits = SignupLimits::default();
+        let address = from("203.0.113.43");
 
-        assert!((0..CONFIRMATIONS_PER_ACCOUNT).all(|_| limits.count_confirmation(7).is_ok()));
-        assert_eq!(limits.count_confirmation(7).unwrap_err().code, "too_many_links");
-        assert!(limits.count_confirmation(8).is_ok(), "another account is counted on its own");
+        assert!((0..CONFIRMATIONS_PER_ACCOUNT).all(|_| limits.count_confirmation(7, &address).is_ok()));
+        assert_eq!(limits.count_confirmation(7, &address).unwrap_err().code, "too_many_links");
+        assert!(limits.count_confirmation(8, &address).is_ok(), "another account is counted on its own");
+    }
+
+    #[test]
+    fn one_address_asks_for_ten_links_an_hour_whichever_accounts_ask() {
+        let limits = SignupLimits::default();
+        let address = from("203.0.113.44");
+
+        assert!((0..CONFIRMATIONS_PER_ADDRESS).all(|n| limits.count_confirmation(Id::from(n / 2), &address).is_ok()));
+        assert_eq!(limits.count_confirmation(100, &address).unwrap_err().code, "too_many_links");
+        assert!(limits.count_confirmation(100, &from("198.51.100.44")).is_ok(), "another address is counted on its own");
+
+        let shared = ClientIp::default();
+        assert!((0..CONFIRMATIONS_SHARED).all(|n| limits.count_confirmation(Id::from(1000 + n / 5), &shared).is_ok()));
+        assert!(limits.count_confirmation(2000, &shared).is_err());
+    }
+
+    #[test]
+    fn one_recipient_gets_three_mails_from_registering_an_hour() {
+        let limits = SignupLimits::default();
+
+        assert!((0..REGISTRATION_MAILS_PER_RECIPIENT).all(|_| limits.may_mail_on_registration("anna@corp.dev")));
+        assert!(!limits.may_mail_on_registration("ANNA@corp.dev"), "counted whatever the case");
+        assert!(limits.may_mail_on_registration("ben@corp.dev"));
     }
 }

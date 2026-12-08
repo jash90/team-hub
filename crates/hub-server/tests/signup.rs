@@ -916,3 +916,111 @@ async fn a_newcomer_founds_nothing_once_the_instance_stops_taking_new_accounts()
     assert_eq!(answer["error"]["code"], "founding_closed");
     assert_eq!(count(&app, "SELECT count(*) FROM organization", []), 1);
 }
+
+#[tokio::test]
+async fn an_invitation_the_mail_cannot_carry_hands_an_owner_of_an_organization_founded_here_no_link() {
+    let scene = scene(true, true, false).await;
+    let mut nina = confirmed(&scene, "203.0.113.70", "nina@newco.dev").await;
+    assert_eq!(found(&mut nina, "NewCo").await.0, StatusCode::OK);
+
+    // Resend is over the day's quota, the first time and when asked again.
+    for _ in 0..2 {
+        scene.resend.answer(429, json!({ "name": "daily_quota_exceeded", "message": "You have reached your daily email sending quota" }));
+    }
+    let (status, answer) = nina.send(Method::POST, "/api/users", Some(json!({ "name": "Victim", "email": "victim@corp.dev", "password": null }))).await;
+    assert_ne!(status, StatusCode::OK, "{answer}");
+    assert!(answer["link"].is_null(), "no link for the owner to set the password with: {answer}");
+
+    // Nothing was kept for the address: no account, no invitation, no link to set a password.
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM user WHERE email = 'victim@corp.dev'", []), 0);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM invitation WHERE email = 'victim@corp.dev'", []), 0);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM password_link WHERE email = 'victim@corp.dev'", []), 0);
+}
+
+async fn invite_address(client: &mut Client, email: &str) -> (StatusCode, Value) {
+    client.send(Method::POST, "/api/invitations", Some(json!({ "name": "Guest", "email": email, "language": "en" }))).await
+}
+
+#[tokio::test]
+async fn an_organization_sends_fifty_invitations_a_day_and_another_still_invites() {
+    let scene = scene(true, true, false).await;
+    let mut nina = confirmed(&scene, "203.0.113.71", "nina@newco.dev").await;
+    assert_eq!(found(&mut nina, "NewCo").await.0, StatusCode::OK);
+
+    for n in 0..45 {
+        let (status, answer) = invite_address(&mut nina, &format!("guest{n}@corp.dev")).await;
+        assert_eq!(status, StatusCode::OK, "{n}: {answer}");
+    }
+    // Sending one again counts as well.
+    for _ in 0..5 {
+        let (status, answer) = invite_address(&mut nina, "guest0@corp.dev").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    let sent = scene.resend.count();
+    let (status, answer) = invite_address(&mut nina, "guest99@corp.dev").await;
+    assert_eq!((status, answer["error"]["code"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("too_many_invitations")), "{answer}");
+    let (status, answer) = nina.send(Method::POST, "/api/users", Some(json!({ "name": "Guest", "email": "guest98@corp.dev", "password": null }))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "adding a person invites too: {answer}");
+    assert_eq!(scene.resend.count(), sent, "nothing went out");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM user WHERE email IN ('guest99@corp.dev', 'guest98@corp.dev')", []), 0);
+
+    // Another organization is counted on its own.
+    let mut owen = confirmed(&scene, "203.0.113.72", "owen@other.dev").await;
+    assert_eq!(found(&mut owen, "OtherCo").await.0, StatusCode::OK);
+    let (status, answer) = invite_address(&mut owen, "guest99@corp.dev").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test]
+async fn one_address_asks_for_ten_links_an_hour_whichever_accounts_ask() {
+    let scene = scene(true, true, false).await;
+    let mut clients = Vec::new();
+
+    for (n, email) in ["ana@newco.dev", "bea@newco.dev", "cyd@newco.dev"].into_iter().enumerate() {
+        let (status, body) = register(&mut browser(&scene.router, &format!("198.51.100.{}", 80 + n)), email).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let mut client = browser(&scene.router, "203.0.113.73");
+        assert_eq!(login(&mut client, email, "long enough").await, StatusCode::OK);
+        clients.push(client);
+    }
+
+    for client in clients.iter_mut().take(2) {
+        for _ in 0..5 {
+            let (status, answer) = client.send(Method::POST, "/api/me/confirm-address", Some(json!({ "language": "en" }))).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+    }
+
+    let (status, answer) = clients[2].send(Method::POST, "/api/me/confirm-address", Some(json!({ "language": "en" }))).await;
+    assert_eq!((status, answer["error"]["code"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("too_many_links")), "{answer}");
+}
+
+#[tokio::test]
+async fn one_recipient_gets_three_mails_an_hour_from_registering_and_the_answer_stays_the_same() {
+    let mut scene = scene(true, true, false).await;
+    scene.admin.member("Marta Member", "marta@newco.dev").await;
+    let before = scene.resend.count();
+    let mut answers = Vec::new();
+
+    for n in 0..4 {
+        let mut stranger = browser(&scene.router, &format!("198.51.100.{}", 90 + n));
+        answers.push(register_with(&mut stranger, "marta@newco.dev", "impostor password", "en").await);
+    }
+    assert!(answers.iter().all(|answer| *answer == answers[0]), "{answers:?}");
+    assert_eq!(answers[0].0, StatusCode::OK);
+    assert_eq!(scene.resend.count(), before + 3, "the fourth mail is not sent");
+
+    // A newcomer's address: the link of the last mail that went out keeps working.
+    let mut nina = browser(&scene.router, "203.0.113.74");
+    for _ in 0..3 {
+        register(&mut nina, "nina@newco.dev").await;
+    }
+    let token = link_token(&scene.resend, "/invite#");
+    let sent = scene.resend.count();
+    let answer = register(&mut browser(&scene.router, "203.0.113.75"), "nina@newco.dev").await;
+    assert_eq!(answer, answers[0], "the same answer");
+    assert_eq!(scene.resend.count(), sent, "nothing more went out");
+    let (status, offer) = nina.send(Method::POST, "/api/invitations/offer", Some(json!({ "token": token }))).await;
+    assert_eq!((status, offer["kind"].clone()), (StatusCode::OK, json!("password")), "{offer}");
+}

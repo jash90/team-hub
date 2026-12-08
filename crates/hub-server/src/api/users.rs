@@ -57,9 +57,11 @@ struct NewPerson {
 /// hide). The message goes out when e-mail is set up. Without it the person answers once signed in
 /// if their account has proven its address; the answer carries the link for the owner to hand
 /// over when the account is blank; anybody else answers through a link the operator prints
-/// (`invitations::Delivery::WhenPossible`). An address of somebody who is already one of the
-/// organization's people is a conflict.
-async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<NewPerson>) -> Reply<Value> {
+/// (`invitations::Delivery::WhenPossible`). In an organization whose owners type no password
+/// (`signup::types_no_password`) the message must go out (`Delivery::Mail`): when it cannot, the
+/// request fails and nothing is kept, so no link is ever handed to the owner there. An address of
+/// somebody who is already one of the organization's people is a conflict.
+async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, Json(person): Json<NewPerson>) -> Reply<Value> {
     user.require_owner()?;
 
     if person.new.role.is_some_and(|role| role != Role::Member) {
@@ -85,7 +87,10 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
         if invites_only || app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
             let input = AddressInput { name: person.new.name.clone(), email: person.new.email.clone(), org_role: Some(org_role), language: person.language.clone() };
 
-            let (pending, link) = invitations::invite_address(app, &user, &input, Delivery::WhenPossible)?;
+            // There the message must go out: without it the owner would get the link to hand over,
+            // and with it the password of an address they need not read.
+            let delivery = if invites_only { Delivery::Mail } else { Delivery::WhenPossible };
+            let (pending, link) = invitations::invite_address(app, &user, &input, delivery, &client)?;
             let mut answer = serde_json::to_value(pending)?;
 
             if let (Some(link), Some(fields)) = (link, answer.as_object_mut()) {

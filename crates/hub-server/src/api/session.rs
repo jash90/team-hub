@@ -206,8 +206,8 @@ struct LanguageRequest {
 
 /// Mails the caller a new link to confirm their address; `{ "sent": false }` when there is nothing
 /// to confirm (`signup::request_confirmation`).
-async fn request_confirmation(State(app): State<App>, caller: Account, Json(request): Json<LanguageRequest>) -> Reply<Value> {
-    let sent = app.run(move |app| signup::request_confirmation(app, caller.id(), &request.language)).await?;
+async fn request_confirmation(State(app): State<App>, caller: Account, client: ClientIp, Json(request): Json<LanguageRequest>) -> Reply<Value> {
+    let sent = app.run(move |app| signup::request_confirmation(app, caller.id(), &request.language, &client)).await?;
 
     Ok(Json(json!({ "sent": sent })))
 }
