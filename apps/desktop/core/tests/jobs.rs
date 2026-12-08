@@ -638,7 +638,8 @@ async fn the_config_of_an_exploration_is_never_written_through_a_link_the_reposi
     // The repository puts a link where the runner writes the exploration's config.
     let seed = host.seed();
     std::os::unix::fs::symlink(&target, seed.join("e2e/e2e.team-hub-explore.config.ts")).unwrap();
-    git(&seed, &["add", "--all"]);
+    // Only the link: adding everything again would take the tools' executable bit away.
+    git(&seed, &["add", "e2e/e2e.team-hub-explore.config.ts"]);
     git(&seed, &["commit", "-m", "A link"]);
     git(&seed, &["push", "origin", "HEAD:main"]);
 
