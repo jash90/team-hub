@@ -286,6 +286,16 @@ async fn a_delivery_from_another_organizations_site_changes_only_that_organizati
     assert_eq!(marked(&app), (strings(&["WEB"]), strings(&["WEB"])));
     forget_marks(&app);
 
+    // Organization 2 connected to organization 1's site as well, with a project of its own from
+    // there tied to Jira's WEB: one delivery marks both organizations' projects, and THEIRS, of the
+    // site organization 2 no longer has, stays alone.
+    app.db.write(|tx| Ok(tx.execute("UPDATE atlassian_connection SET cloud_id = ?1, site_url = ?2 WHERE org_id = 2", (CLOUD_ID, SITE))?)).unwrap();
+    tied(&app, &other_company(&app, "Oskar Other"), "SHARED", "WEB", SITE, true, None, "80", "10005");
+    assert_eq!(deliver(&app, Some(&signed(CLOUD_ID)), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT);
+    assert_eq!(marked(&app), (strings(&["SHARED", "WEB"]), strings(&["SHARED", "WEB"])));
+    forget_marks(&app);
+    app.db.write(|tx| Ok(tx.execute("UPDATE atlassian_connection SET cloud_id = ?1, site_url = ?2 WHERE org_id = 2", (OTHER_CLOUD, OTHER_SITE))?)).unwrap();
+
     // A site nobody here is connected to, and one whose connection stopped working: the same
     // answer, and nothing stored.
     assert_eq!(deliver(&app, Some(&signed("cloud-unknown")), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT);

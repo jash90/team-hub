@@ -12,11 +12,11 @@
 //! - Sprint and version events are not filtered by Jira (no JQL): they are matched here, by the
 //!   sprint or version the project has from Jira, and a sprint also by the board it was made on.
 //! - `jira:issue_deleted` is acknowledged and ignored for now: an issue deleted in Jira stays here.
-//! - Every delivery whose token holds gets 204 with no body, whatever it named: the answer does not
-//!   say whether the site or the project is known here.
+//! - Every delivery whose token holds (and whose body is not too long) gets 204 with no body,
+//!   whatever it named: the answer does not say whether the site or the project is known here.
 //!
-//! The work is bounded: the body is at most [`MAX_DELIVERY_BYTES`], an unknown site costs one read,
-//! and nothing is asked of Jira or Atlassian here.
+//! The work is bounded: a body over [`MAX_DELIVERY_BYTES`] is refused with 413 before its token is
+//! read, an unknown site costs one read, and nothing is asked of Jira or Atlassian here.
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -33,8 +33,9 @@ use serde_json::Value;
 use crate::client::origin;
 use crate::write_back;
 
-/// A delivery's body is not read beyond this. Jira's are a few kilobytes; one of an issue with a
-/// very long description that is cut off here is caught up with by the regular pull.
+/// A delivery with a longer body is refused with 413, signed or not, before its token is read.
+/// Jira's are a few kilobytes; a change behind a refused one (say, an issue with a very long
+/// description) is caught up with by the regular pull.
 pub const MAX_DELIVERY_BYTES: usize = 1024 * 1024;
 /// Ids and keys longer than this are not Jira's.
 const MAX_ID_CHARS: usize = 255;

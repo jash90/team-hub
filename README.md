@@ -353,7 +353,8 @@ the body. A delivery only wakes the pull of the project it names, among those of
 connected to that site that send their changes to Jira and came from that site; sprint and version
 events are matched to projects by the sprints, versions and board each has from Jira, and deleted
 issues are ignored for now. Every delivery whose token holds gets 204, whether it named anything
-here or not.
+here or not. A body over 1 MiB is refused with 413 before its token is read; the regular pull
+catches up with that change.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

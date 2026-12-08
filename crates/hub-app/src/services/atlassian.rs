@@ -998,10 +998,16 @@ mod tests {
             assert_eq!(check_delivery(broken, "client-1", "secret-1", NOW), None, "{broken}");
         }
 
-        // Nothing to check against.
-        assert_eq!(check_delivery(&good, "client-1", "", NOW), None);
-        assert_eq!(check_delivery(&good, "", "secret-1", NOW), None);
-        assert_eq!(check_delivery(&"a".repeat(MAX_DELIVERY_TOKEN_BYTES + 1), "client-1", "secret-1", NOW), None);
+        // Nothing to check against: refused even when the token agrees with the empty value.
+        assert_eq!(check_delivery(&token(&hs256(), &claims(), ""), "client-1", "", NOW), None);
+        let mut no_issuer = claims();
+        no_issuer["iss"] = json!("");
+        assert_eq!(check_delivery(&token(&hs256(), &no_issuer, "secret-1"), "", "secret-1", NOW), None);
+
+        // Too long to be read, even signed and valid otherwise.
+        let mut padded = claims();
+        padded["pad"] = json!("x".repeat(MAX_DELIVERY_TOKEN_BYTES));
+        assert_eq!(check_delivery(&token(&hs256(), &padded, "secret-1"), "client-1", "secret-1", NOW), None);
     }
 
     #[test]
