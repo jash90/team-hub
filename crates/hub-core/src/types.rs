@@ -887,6 +887,8 @@ string_enum!(
         MemberActivated => "member.activated",
         MemberRemoved => "member.removed",
         MemberLeft => "member.left",
+        MemberPasswordLinkSent => "member.password_link_sent",
+        MemberPasswordLinkWithdrawn => "member.password_link_withdrawn",
         InvitationSent => "invitation.sent",
         InvitationWithdrawn => "invitation.withdrawn",
         InvitationAccepted => "invitation.accepted",

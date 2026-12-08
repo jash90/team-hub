@@ -464,6 +464,76 @@ async fn a_password_set_through_a_link_revokes_each_token_in_the_log_of_its_orga
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_set_a_new_password_an_owner_sends_or_withdraws_is_in_the_log() {
+    let Scene { app, mut admin, admin_id, resend, .. } = scene().await;
+    let (_, kate_id) = admin.member("Kate Member", "kate@kate.dev").await;
+
+    let sent = one(&app, 1, async { admin.post(&format!("/api/users/{kate_id}/password-link"), json!({ "language": "en" })).await; }).await;
+    assert_eq!(
+        (sent["kind"].clone(), sent["actorId"].clone(), sent["targetType"].clone(), sent["targetId"].clone(), sent["target"].clone(), sent["detail"].clone()),
+        (json!("member.password_link_sent"), json!(admin_id), json!("user"), json!(kate_id), json!("Kate Member"), json!({}))
+    );
+    assert!(!everything(&app).contains(&link_token(&resend)), "the link is never written down");
+
+    // Withdrawn where an invitation is: the link, which is all there is to withdraw.
+    let withdrawal = format!("/api/users/{kate_id}/invitation");
+    let withdrawn = one(&app, 1, async { admin.delete(&withdrawal).await; }).await;
+    assert_eq!(
+        (withdrawn["kind"].clone(), withdrawn["actorId"].clone(), withdrawn["targetId"].clone()),
+        (json!("member.password_link_withdrawn"), json!(admin_id), json!(kate_id))
+    );
+    none(&app, 1, async { admin.delete(&withdrawal).await; }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_owner_of_another_organization_changes_is_in_that_organizations_log_alone() {
+    let Scene { app, mut admin, mut olga, olga_id, .. } = scene().await;
+    // Organization 1 has the same cap, schedule and key already: compared with what organization 1
+    // keeps, Olga's saves would change nothing, or rotate a key she never had.
+    let schedule = json!({ "morning": "08:30", "afternoon": "15:00", "timezone": "Europe/Warsaw", "weekdaysOnly": true });
+    admin.put("/api/m/agents/settings", json!({ "apiKey": "sk-ant-first-secret-value", "monthlyCapUsd": 25.0 })).await;
+    admin.put("/api/admin/schedule", schedule.clone()).await;
+
+    let set = one(&app, 2, none(&app, 1, async { olga.put("/api/m/agents/settings", json!({ "apiKey": "sk-ant-other-secret-value" })).await; })).await;
+    assert_eq!((set["kind"].clone(), set["actorId"].clone(), set["target"].clone()), (json!("secret.set"), json!(olga_id), json!("agents.api_key")));
+    let capped = one(&app, 2, none(&app, 1, async { olga.put("/api/m/agents/settings", json!({ "monthlyCapUsd": 25.0 })).await; })).await;
+    assert_eq!(capped["detail"], json!({ "changes": { "agents:monthly_cap_usd": { "from": null, "to": 25.0 } } }));
+    let timed = one(&app, 2, none(&app, 1, async { olga.put("/api/admin/schedule", schedule.clone()).await; })).await;
+    assert_eq!((timed["kind"].clone(), timed["target"].clone()), (json!("settings.changed"), json!("schedule")));
+
+    // Her project, its statuses, its tests and its code.
+    let created = one(&app, 2, none(&app, 1, async { olga.post("/api/projects", json!({ "key": "SHOP", "name": "Shop" })).await; })).await;
+    assert_eq!((created["kind"].clone(), created["actorId"].clone(), created["project"].clone()), (json!("project.created"), json!(olga_id), json!("SHOP")));
+    let added = one(&app, 2, none(&app, 1, async { olga.post("/api/projects/SHOP/statuses", json!({ "name": "QA" })).await; })).await;
+    assert_eq!((added["kind"].clone(), added["target"].clone()), (json!("project.status_added"), json!("QA")));
+    let tested = one(&app, 2, none(&app, 1, async { olga.put("/api/m/e2e/projects/SHOP/settings", json!({ "installCommand": "pnpm i" })).await; })).await;
+    assert_eq!((tested["kind"].clone(), tested["target"].clone(), tested["project"].clone()), (json!("settings.changed"), json!("e2e"), json!("SHOP")));
+
+    let mut repo = 0;
+    let connected = one(&app, 2, none(&app, 1, async {
+        repo = olga.post("/api/m/github/projects/SHOP/repos", json!({ "fullName": "other/shop" })).await["repos"][0]["id"].as_i64().unwrap();
+    }))
+    .await;
+    assert_eq!(
+        (connected["kind"].clone(), connected["actorId"].clone(), connected["target"].clone(), connected["project"].clone()),
+        (json!("settings.changed"), json!(olga_id), json!("github"), json!("SHOP"))
+    );
+    assert_eq!(connected["detail"]["changes"]["repositories"], json!({ "added": ["other/shop"] }));
+
+    let statuses = olga.get("/api/projects/SHOP").await["statuses"].clone();
+    let status = |name: &str| statuses.as_array().unwrap().iter().find(|status| status["name"] == name).unwrap()["id"].as_i64().unwrap();
+    let rules = json!([{ "trigger": "branch_created", "statusId": status("QA") }]);
+    let ruled = one(&app, 2, none(&app, 1, async { olga.put("/api/m/github/projects/SHOP/rules", rules.clone()).await; })).await;
+    assert_eq!(ruled["detail"]["changes"]["rule:branch_created"]["to"], "QA");
+    assert!(ruled["detail"]["changes"].get("repositories").is_none(), "{ruled}");
+    none(&app, 2, async { olga.put("/api/m/github/projects/SHOP/rules", rules.clone()).await; }).await;
+    let removed = one(&app, 2, none(&app, 1, async { olga.delete(&format!("/api/m/github/repos/{repo}")).await; })).await;
+    assert_eq!(removed["detail"], json!({ "changes": { "repositories": { "removed": ["other/shop"] } } }));
+
+    assert!(!everything(&app).contains("other-secret"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_accepted_invitation_names_the_role_the_person_has_once_in() {
     let Scene { app, mut admin, resend, .. } = scene().await;
     let paul_id = admin.post("/api/users", json!({ "name": "Paul Blank", "email": "paul@paul.dev" })).await["id"].as_i64().unwrap();

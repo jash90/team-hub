@@ -742,6 +742,8 @@ export const pl: Record<string, string> = {
   'Switched a person on: {target}': 'Włączono osobę: {target}',
   'Removed from the organization: {target}': 'Usunięto z organizacji: {target}',
   'Left the organization': 'Opuszczono organizację',
+  'Sent a link to set a new password: {target}': 'Wysłano link do ustawienia nowego hasła: {target}',
+  'Withdrew a link to set a new password: {target}': 'Wycofano link do ustawienia nowego hasła: {target}',
   'Sent an invitation: {target}': 'Wysłano zaproszenie: {target}',
   'Withdrew an invitation: {target}': 'Wycofano zaproszenie: {target}',
   'Accepted the invitation': 'Przyjęto zaproszenie',

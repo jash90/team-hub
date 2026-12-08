@@ -2,19 +2,20 @@ use axum::extract::{Path, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use hmac::{Hmac, Mac};
-use hub_app::access::{project_access, project_access_by_id};
+use hub_app::access::{project_access, project_access_by_id, ProjectAccess};
 use hub_app::app::set_setting;
 use hub_app::db::{now_iso, query_all, query_one};
+use hub_app::services::audit::{self, Target};
 use hub_app::services::issues::{issue_access, rows_by_ids};
 use hub_app::services::projects::branch_pattern;
-use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::dev::PrState;
 use hub_core::keys::branch_name;
 use hub_core::templates::REVIEW_STATUS;
-use hub_core::{Id, IssueRow};
+use hub_core::{AuditKind, Id, IssueRow};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::Sha256;
 
 use crate::actions::run_actions;
@@ -514,10 +515,12 @@ async fn add_repo(State(app): State<App>, user: AuthUser, Path(key): Path<String
                 app.write(user.actor(), |tx| {
                     let access = project_access(tx, &user, &key)?;
                     access.require_admin()?;
+                    let rules = rules_by_name(tx, access.id)?;
                     let id = connect_repo(tx, Some(&user), access.id, &input.full_name)?;
                     tx.emit("github.synced", Some(access.id), None, json!({ "repo": input.full_name }))?;
                     tx.emit("project.repositories", Some(access.id), None, json!({ "key": access.key }))?;
                     let repo = repo_by_id(tx, id)?.ok_or_else(|| ApiError::not_found("Repository"))?;
+                    audit_code(tx, &access, Some(("added", &repo.full_name)), &rules)?;
                     let reachable = can_call(tx, &repo)?;
 
                     Ok((repo, reachable, access.key))
@@ -540,7 +543,9 @@ async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
     app.run(move |app| {
         app.write(user.actor(), |tx| {
             let repo = repo_by_id(tx, id)?.ok_or_else(|| ApiError::not_found("Repository"))?;
-            project_access_by_id(tx, &user, repo.project_id).map_err(|_| ApiError::not_found("Repository"))?.require_admin()?;
+            let access = project_access_by_id(tx, &user, repo.project_id).map_err(|_| ApiError::not_found("Repository"))?;
+            access.require_admin()?;
+            let rules = rules_by_name(tx, access.id)?;
 
             let issues: Vec<Id> = query_all(
                 tx,
@@ -558,6 +563,7 @@ async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
             tx.execute("DELETE FROM gh_repo WHERE id = ?1", [id])?;
             tx.execute(&format!("DELETE FROM gh_drift WHERE issue_id IN ({})", id_list(&issues)), [])?;
             recompute_drift(tx, &issues)?;
+            audit_code(tx, &access, Some(("removed", &repo.full_name)), &rules)?;
             tx.emit("github.synced", Some(repo.project_id), None, json!({ "repo": repo.full_name }))?;
             tx.emit("project.repositories", Some(repo.project_id), None, json!({}))
         })
@@ -572,6 +578,7 @@ async fn set_rules(State(app): State<App>, user: AuthUser, Path(key): Path<Strin
         app.write(user.actor(), |tx| {
             let access = project_access(tx, &user, &key)?;
             access.require_admin()?;
+            let before = rules_by_name(tx, access.id)?;
             tx.execute("DELETE FROM gh_rule WHERE project_id = ?1", [access.id])?;
 
             for rule in &rules {
@@ -591,11 +598,38 @@ async fn set_rules(State(app): State<App>, user: AuthUser, Path(key): Path<Strin
 
             // Which status is for review comes from the rules.
             recompute_project(tx, access.id)?;
+            audit_code(tx, &access, None, &before)?;
             load_project_code(app, tx, &user, &key)
         })
     })
     .await
     .map(Json)
+}
+
+/// A project's rules as its audit log names them: each trigger with the name of its status.
+fn rules_by_name(connection: &Connection, project_id: Id) -> ApiResult<Value> {
+    audit::row(
+        connection,
+        "SELECT json_group_object('rule:' || r.trigger, s.name) FROM gh_rule r JOIN status s ON s.id = r.status_id WHERE r.project_id = ?1",
+        project_id,
+    )
+}
+
+/// Writes what a project administrator changed of the project's GitHub settings to the audit log
+/// of its organization (TEAM-63): the repository connected or removed, and each rule whose status
+/// is not what it was in `rules`. Nothing when nothing changed.
+fn audit_code(tx: &Tx, access: &ProjectAccess, repository: Option<(&str, &str)>, rules: &Value) -> ApiResult<()> {
+    let mut changes: Map<String, Value> = audit::differences(rules, &rules_by_name(tx, access.id)?);
+
+    if let Some((what, name)) = repository {
+        changes.insert("repositories".to_string(), json!({ what: [name] }));
+    }
+
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    tx.audit_project(access, AuditKind::SettingsChanged, Target::in_project(access, "settings", None, "github"), json!({ "changes": changes }))
 }
 
 async fn sync_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<GithubSyncReport> {

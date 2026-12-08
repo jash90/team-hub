@@ -248,12 +248,16 @@ pub fn forget_all(connection: &Connection, user_id: Id) -> ApiResult<()> {
 pub fn withdraw(connection: &Connection, actor: &Actor, org_id: Id, user_id: Id) -> ApiResult<()> {
     let sent = sent_to(connection, org_id, user_id)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
-    connection.execute("DELETE FROM password_link WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+    let links = connection.execute("DELETE FROM password_link WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
 
     if let Some((email, name)) = sent {
         // One of the organization's people: their name is no secret to it.
         let name = if name.is_empty() { get_user(connection, user_id)?.name } else { name };
         audit::record(connection, actor, org_id, AuditKind::InvitationWithdrawn, Target::invitation(&email, &name), json!({}))?;
+    }
+
+    if links > 0 {
+        audit::record(connection, actor, org_id, AuditKind::MemberPasswordLinkWithdrawn, Target::user(connection, user_id)?, json!({}))?;
     }
 
     Ok(())
@@ -671,7 +675,8 @@ pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str, 
 
     app.db.write(|tx| {
         may_reset(tx, org_id, user_id)?;
-        store_password_link(tx, user_id, &token, &invitation, Some(caller.id), Some(org_id))
+        store_password_link(tx, user_id, &token, &invitation, Some(caller.id), Some(org_id))?;
+        audit::record(tx, &caller.actor(), org_id, AuditKind::MemberPasswordLinkSent, Target::user(tx, user_id)?, json!({}))
     })?;
 
     Ok(invitation)

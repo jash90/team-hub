@@ -136,7 +136,7 @@ export, which waits in the database for a few days, is refused then too, but cou
 
 Each organization has an append-only log (`org_audit`, `crates/hub-app/src/services/audit.rs`) of
 who changed its people (roles, switching off and on, adding, removing, leaving, invitations,
-requests to join, the join code), its name, its settings and keys, its connections to Atlassian
+links to set a new password an owner sends, requests to join, the join code), its name, its settings and keys, its connections to Atlassian
 and GitHub, the modules, API tokens, and the administration of its projects (their settings,
 statuses, issue types, components, members, transitions and modules). An entry is written in the
 transaction of the change it describes, so a change that is rolled back leaves none, and only for
