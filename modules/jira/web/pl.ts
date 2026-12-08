@@ -24,6 +24,16 @@ export const polish: Record<string, string> = {
   'Remove token': 'Usuń token',
   'Token removed': 'Token usunięty',
   'Connected.': 'Połączono.',
+  "Jira Cloud goes through the organization's Atlassian connection, to {site}. The address, e-mail and token are not used.":
+    'Jira Cloud działa przez połączenie organizacji z Atlassianem, z witryną {site}. Adres, e-mail i token nie są używane.',
+  'An owner still has to choose the Atlassian site of this organization. Until then nothing is read from Jira or sent to it.':
+    'Właściciel musi jeszcze wybrać witrynę Atlassiana dla tej organizacji. Do tego czasu nic nie jest odczytywane z Jiry ani do niej wysyłane.',
+  'The connection to Atlassian has stopped working. Until an owner connects it again, nothing is read from Jira or sent to it; the API token is not used instead.':
+    'Połączenie z Atlassianem przestało działać. Dopóki właściciel nie połączy go ponownie, nic nie jest odczytywane z Jiry ani do niej wysyłane; token API nie jest używany zamiast niego.',
+  'Atlassian connection': 'Połączenie z Atlassianem',
+  'Remove the unused token': 'Usuń nieużywany token',
+  "Jira Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.":
+    'Jira Cloud może działać przez połączenie organizacji z Atlassianem zamiast tokenu API; po połączeniu token przestaje być używany.',
   'This is Jira Cloud: REST v3, texts in ADF.': 'To Jira Cloud: REST v3, teksty w formacie ADF.',
   'This is Jira Server or Data Center: REST v2, texts in wiki markup.': 'To Jira Server lub Data Center: REST v2, teksty w składni wiki.',
   'Version {version}.': 'Wersja {version}.',

@@ -43,7 +43,10 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
         assert_eq!(member.refused(method.clone(), path, body).await.0, StatusCode::FORBIDDEN, "{method} {path}");
     }
 
-    assert_eq!(admin.get("/jira/settings").await, json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false }));
+    assert_eq!(
+        admin.get("/jira/settings").await,
+        json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false, "source": "none", "atlassianState": null, "siteUrl": null })
+    );
     assert_eq!(admin.get("/jira/jobs").await, json!([]));
     assert_eq!(admin.refused(Method::GET, "/jira/jobs/7", None).await.0, StatusCode::NOT_FOUND);
 
@@ -70,7 +73,11 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
         .put("/jira/settings", json!({ "baseUrl": " https://example.atlassian.net/ ", "email": " anna@example.com ", "token": "secret-token-9876" }))
         .await;
 
-    assert_eq!(saved, json!({ "baseUrl": "https://example.atlassian.net", "email": "anna@example.com", "tokenHint": "…9876", "configured": true }));
+    assert_eq!(
+        saved,
+        json!({ "baseUrl": "https://example.atlassian.net", "email": "anna@example.com", "tokenHint": "…9876", "configured": true,
+                "source": "token", "atlassianState": null, "siteUrl": null })
+    );
     assert!(!admin.get("/jira/settings").await.to_string().contains("secret-token"));
 
     let at_rest: Vec<Vec<u8>> = app.read(|connection| query_all(connection, "SELECT sealed FROM org_secret WHERE org_id = 1", [], |row| row.get(0))).unwrap();
@@ -81,7 +88,12 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
     // A blank token keeps the stored one; clearing it is said out loud.
     let kept = admin.put("/jira/settings", json!({ "baseUrl": "https://example.atlassian.net/jira", "email": "", "token": "  " })).await;
 
-    assert_eq!(kept, json!({ "baseUrl": "https://example.atlassian.net/jira", "email": "", "tokenHint": "…9876", "configured": true }));
+    // Without an e-mail it is a personal access token: Jira Server or Data Center.
+    assert_eq!(
+        kept,
+        json!({ "baseUrl": "https://example.atlassian.net/jira", "email": "", "tokenHint": "…9876", "configured": true,
+                "source": "server", "atlassianState": null, "siteUrl": null })
+    );
 
     // The stored token is not sent to another server just because the address changed.
     let (status, message) = admin.refused(Method::PUT, "/jira/settings", Some(json!({ "baseUrl": "https://jira.example.com" }))).await;

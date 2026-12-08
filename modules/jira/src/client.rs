@@ -11,8 +11,9 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use hub_app::app::get_org_setting;
 use hub_app::secrets::get_org_secret;
-use hub_app::{ApiError, ApiResult};
-use hub_core::Id;
+use hub_app::services::atlassian::{self, CloudAccess};
+use hub_app::{ApiError, ApiResult, App};
+use hub_core::{AtlassianState, Id};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -34,6 +35,12 @@ const MAX_ANSWER_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PAGES: usize = 2000;
 
 pub const REJECTED: &str = "Jira rejected the token";
+
+pub const NOT_SET_UP: &str = "Connect the organization to Atlassian Cloud, or set the Jira address and token first";
+
+/// The organization's Atlassian connection was made again, to another site, while a client of the
+/// old one was at work.
+const OTHER_SITE_NOW: &str = "The organization's Atlassian connection now reaches another site; start again";
 
 /// The code of an error that says nothing about what was asked for: Jira rejected the token,
 /// kept refusing or failing, or could not be reached. Any other request at that moment would
@@ -134,6 +141,60 @@ pub fn load_settings(connection: &Connection, key: &[u8; 32], org_id: Id) -> Api
         email: get_org_setting::<String>(connection, org_id, EMAIL_SETTING)?.unwrap_or_default(),
         token: get_org_secret(connection, key, org_id, TOKEN_SECRET)?,
     })
+}
+
+impl Settings {
+    /// An address and a personal access token without an e-mail: Jira Server or Data Center,
+    /// which keeps its own address and token whatever the organization's Atlassian connection.
+    pub fn is_server(&self) -> bool {
+        !self.base_url.trim().is_empty() && self.email.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
+    }
+}
+
+/// How an organization's Jira is reached (TEAM-56).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reach {
+    /// Jira Server or Data Center: its address and a personal access token.
+    Server(Settings),
+    /// Jira Cloud through the organization's Atlassian connection, whatever its state: one that
+    /// stopped working, or waits for an owner to pick a site, is an error, never the API token.
+    Atlassian(atlassian::Linked),
+    /// Jira Cloud with its address, an e-mail and an API token, as long as the organization is not
+    /// connected to Atlassian; or nothing set up yet.
+    Token(Settings),
+}
+
+pub fn reach(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Reach> {
+    let settings = load_settings(connection, key, org_id)?;
+
+    if settings.is_server() {
+        return Ok(Reach::Server(settings));
+    }
+
+    Ok(match atlassian::linked(connection, org_id)? {
+        Some(linked) => Reach::Atlassian(linked),
+        None => Reach::Token(settings),
+    })
+}
+
+impl Reach {
+    /// The address of the site people open, for links; empty when none is known.
+    pub fn site(&self) -> String {
+        match self {
+            Reach::Server(settings) | Reach::Token(settings) => settings.base_url.trim().trim_end_matches('/').to_string(),
+            Reach::Atlassian(linked) => linked.site_url.clone().unwrap_or_default(),
+        }
+    }
+}
+
+/// A client for the organization's Jira. Through its Atlassian connection the access token is
+/// read (and renewed when it is about to run out) here, outside any transaction: call it from a
+/// thread that may block, never inside `app.read` or a write.
+pub fn connect(app: &App, org_id: Id) -> ApiResult<Client> {
+    match app.read(|connection| reach(connection, &app.config.secret_key, org_id))? {
+        Reach::Server(settings) | Reach::Token(settings) => Client::new(&settings),
+        Reach::Atlassian(_) => Client::through_atlassian(app, org_id, &atlassian::access(app, org_id)?),
+    }
 }
 
 fn host_of(authority: &str) -> &str {
@@ -249,10 +310,22 @@ fn text_of(value: &Value) -> Option<String> {
     }
 }
 
+/// How a client signs its requests.
+enum Auth {
+    /// The header made of the address's token from the Jira settings.
+    Fixed(String),
+    /// The organization's Atlassian connection: its access token, asked for before each request
+    /// (renewed when it is about to run out) and renewed once when Jira rejects it.
+    Atlassian { app: App, org_id: Id, cloud_id: String },
+}
+
 pub struct Client {
     agent: ureq::Agent,
+    /// Where the API is: the site itself, or `…/ex/jira/{cloud id}` through Atlassian.
     base: String,
-    authorization: String,
+    /// The site's address as people open it, for links.
+    site: String,
+    auth: Auth,
     pub cloud: bool,
     /// The time zone of the account behind the token, when Jira names one that can be used: it
     /// is the zone Jira reads an absolute date of a JQL query in.
@@ -268,9 +341,24 @@ impl Client {
     pub fn new(settings: &Settings) -> ApiResult<Self> {
         let token = settings.token.as_deref().filter(|token| !token.is_empty());
         let (false, Some(token)) = (settings.base_url.is_empty(), token) else {
-            return Err(ApiError::conflict("Set the Jira address and token first"));
+            return Err(ApiError::conflict(NOT_SET_UP));
         };
         let base = clean_base_url(&settings.base_url)?;
+
+        // An e-mail means Jira Cloud; `detect` settles it by asking the server.
+        Ok(Self::at(base.clone(), base, Auth::Fixed(authorization(&settings.email, token)), !settings.email.trim().is_empty()))
+    }
+
+    /// Jira Cloud through the organization's Atlassian connection: the API at
+    /// `…/ex/jira/{cloud id}` with the connection's token, links to the site.
+    pub fn through_atlassian(app: &App, org_id: Id, access: &CloudAccess) -> ApiResult<Self> {
+        let base = clean_base_url(&atlassian::api_base(app, "jira", &access.cloud_id))?;
+        let site = access.site_url.trim().trim_end_matches('/').to_string();
+
+        Ok(Self::at(base, site, Auth::Atlassian { app: app.clone(), org_id, cloud_id: access.cloud_id.clone() }, true))
+    }
+
+    fn at(base: String, site: String, auth: Auth, cloud: bool) -> Self {
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .https_only(base.starts_with("https://"))
@@ -281,20 +369,67 @@ impl Client {
             config = config.proxy(None);
         }
 
-        // An e-mail means Jira Cloud; `detect` settles it by asking the server.
-        Ok(Self {
-            agent: config.build().new_agent(),
-            authorization: authorization(&settings.email, token),
-            cloud: !settings.email.trim().is_empty(),
-            time_zone: None,
-            server_time: None,
-            account: None,
-            base,
+        Self { agent: config.build().new_agent(), base, site, auth, cloud, time_zone: None, server_time: None, account: None }
+    }
+
+    /// Where the API is.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// The site's address as people open it: what browse links and a project's stored address
+    /// are made of. Through Atlassian it is not where the API is.
+    pub fn site(&self) -> &str {
+        &self.site
+    }
+
+    /// Whether the organization's Jira is still reached the way this client reaches it: a client
+    /// kept for a while is not used once the organization is connected to Atlassian, connected to
+    /// another site, or given another address or token.
+    pub fn still_current(&self, app: &App, org_id: Id) -> ApiResult<bool> {
+        let now = app.read(|connection| reach(connection, &app.config.secret_key, org_id))?;
+
+        Ok(match (&self.auth, now) {
+            (Auth::Atlassian { cloud_id, .. }, Reach::Atlassian(linked)) => {
+                linked.state == AtlassianState::Connected && linked.cloud_id.as_deref() == Some(cloud_id.as_str())
+            }
+            (Auth::Fixed(header), Reach::Server(settings) | Reach::Token(settings)) => {
+                let token = settings.token.as_deref().unwrap_or_default();
+
+                clean_base_url(&settings.base_url).is_ok_and(|base| base == self.base) && authorization(&settings.email, token) == *header
+            }
+            _ => false,
         })
     }
 
-    pub fn base(&self) -> &str {
-        &self.base
+    /// The `Authorization` header of the next request.
+    fn authorization(&self) -> ApiResult<String> {
+        match &self.auth {
+            Auth::Fixed(header) => Ok(header.clone()),
+            Auth::Atlassian { app, org_id, cloud_id } => Ok(format!("Bearer {}", Self::same_site(atlassian::access(app, *org_id), cloud_id)?.token)),
+        }
+    }
+
+    /// The header to try once more with after Jira rejected `rejected`; none when there is
+    /// nothing to renew.
+    fn renewed(&self, rejected: &str) -> ApiResult<Option<String>> {
+        let Auth::Atlassian { app, org_id, cloud_id } = &self.auth else { return Ok(None) };
+        let token = rejected.strip_prefix("Bearer ").unwrap_or(rejected);
+        let access = Self::same_site(atlassian::access_after_rejection(app, *org_id, token), cloud_id)?;
+
+        Ok(Some(format!("Bearer {}", access.token)))
+    }
+
+    /// The connection's access, as long as it still reaches the site this client was made for.
+    /// Whatever stops it says nothing about the request: no other request would get through.
+    fn same_site(found: ApiResult<CloudAccess>, cloud_id: &str) -> ApiResult<CloudAccess> {
+        let access = found.map_err(|error| not_answered(error.message))?;
+
+        if access.cloud_id != cloud_id {
+            return Err(not_answered(OTHER_SITE_NOW));
+        }
+
+        Ok(access)
     }
 
     fn api(&self) -> &'static str {
@@ -309,9 +444,19 @@ impl Client {
     /// are tried again after a pause (the one Jira asks for, when it does); every other status
     /// is final. What creates something is not tried again after a 5xx: Jira may have created it.
     fn exchange(&self, call: &Call<'_>) -> ApiResult<(u16, Value)> {
-        let url = format!("{}{}", self.base, call.path);
+        let mut address = format!("{}{}", self.base, call.path);
         let mut pause = BACKOFF;
         let mut last_status = 0;
+        // Through Atlassian a rejected token is renewed once a call: a token that has just run out
+        // does not end a long import, and one rejected again is not renewed in circles.
+        let mut renewed = false;
+
+        for (index, (name, value)) in call.query.iter().enumerate() {
+            address.push(if index == 0 { '?' } else { '&' });
+            address.push_str(name);
+            address.push('=');
+            address.push_str(&percent(value));
+        }
 
         for attempt in 0..TRIES {
             if attempt > 0 {
@@ -319,45 +464,23 @@ impl Client {
                 pause = BACKOFF * 2u32.pow(attempt);
             }
 
-            let mut request = ureq::http::Request::builder().method(call.method);
-            let mut address = url.clone();
+            let sent = |authorization: &str| match self.dispatch(call, &address, authorization) {
+                Ok(response) => Ok(response),
+                Err(error) if call.creates && error.code == NOT_ANSWERED => Err(ambiguous(error.message)),
+                Err(error) => Err(error),
+            };
+            // Asked for before anything is sent: when there is no token, nothing was made.
+            let authorization = self.authorization()?;
+            let mut response = sent(&authorization)?;
 
-            for (index, (name, value)) in call.query.iter().enumerate() {
-                address.push(if index == 0 { '?' } else { '&' });
-                address.push_str(name);
-                address.push('=');
-                address.push_str(&percent(value));
+            // A 401 means Jira did nothing, so the call is made again as it was, with the renewed token.
+            if response.status().as_u16() == 401 && !renewed {
+                if let Some(fresh) = self.renewed(&authorization)? {
+                    renewed = true;
+                    response = sent(&fresh)?;
+                }
             }
 
-            request = request.uri(address).header("Authorization", &self.authorization).header("Accept", "application/json");
-
-            if call.english {
-                request = request.header("Accept-Language", "en").header("X-Force-Accept-Language", "true");
-            }
-
-            let sent = match &call.body {
-                Payload::None => request
-                    .body(())
-                    .map_err(|error| ApiError::internal(error.to_string()))
-                    .and_then(|request| self.agent.run(request).map_err(unreached)),
-                Payload::Json(body) => request
-                    .header("Content-Type", "application/json")
-                    .body(body.to_string())
-                    .map_err(|error| ApiError::internal(error.to_string()))
-                    .and_then(|request| self.agent.run(request).map_err(unreached)),
-                // Jira takes a file only from a caller that says it is no form of a web page.
-                Payload::File { kind, bytes } => request
-                    .header("Content-Type", kind)
-                    .header("X-Atlassian-Token", "no-check")
-                    .body(bytes.as_slice())
-                    .map_err(|error| ApiError::internal(error.to_string()))
-                    .and_then(|request| self.agent.run(request).map_err(unreached)),
-            };
-            let mut response = match sent {
-                Ok(response) => response,
-                Err(error) if call.creates && error.code == NOT_ANSWERED => return Err(ambiguous(error.message)),
-                Err(error) => return Err(error),
-            };
             let status = response.status().as_u16();
 
             match status {
@@ -405,6 +528,38 @@ impl Client {
         }
 
         Err(not_answered(format!("Jira kept answering with status {last_status}; try again later")))
+    }
+
+    /// Sends the call once to `address`, signed with `authorization`.
+    fn dispatch(&self, call: &Call<'_>, address: &str, authorization: &str) -> ApiResult<ureq::http::Response<ureq::Body>> {
+        let mut request = ureq::http::Request::builder()
+            .method(call.method)
+            .uri(address)
+            .header("Authorization", authorization)
+            .header("Accept", "application/json");
+
+        if call.english {
+            request = request.header("Accept-Language", "en").header("X-Force-Accept-Language", "true");
+        }
+
+        match &call.body {
+            Payload::None => request
+                .body(())
+                .map_err(|error| ApiError::internal(error.to_string()))
+                .and_then(|request| self.agent.run(request).map_err(unreached)),
+            Payload::Json(body) => request
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .map_err(|error| ApiError::internal(error.to_string()))
+                .and_then(|request| self.agent.run(request).map_err(unreached)),
+            // Jira takes a file only from a caller that says it is no form of a web page.
+            Payload::File { kind, bytes } => request
+                .header("Content-Type", kind)
+                .header("X-Atlassian-Token", "no-check")
+                .body(bytes.as_slice())
+                .map_err(|error| ApiError::internal(error.to_string()))
+                .and_then(|request| self.agent.run(request).map_err(unreached)),
+        }
     }
 
     fn send(&self, path: &str, query: &[(&str, String)], body: Option<&Value>, english: bool) -> ApiResult<(u16, Value)> {

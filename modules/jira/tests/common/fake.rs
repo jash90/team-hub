@@ -165,10 +165,19 @@ pub struct FakeIssue {
 /// A request, as `METHOD /path`, and what happens while it is being answered.
 pub type Meanwhile = (String, Box<dyn FnOnce(&mut Upstream) + Send>);
 
+/// Which bearer tokens the server takes, when another stand-in hands them out.
+pub type Bearers = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 pub struct Upstream {
     pub cloud: bool,
     /// The only `Authorization` header the server accepts; anything else gets a 401.
     pub accepts: String,
+    /// Served through Atlassian: only under this prefix (`/ex/jira/<cloud id>`), anything else
+    /// is not found, and with a bearer token `bearers` takes instead of `accepts`.
+    pub prefix: Option<String>,
+    pub bearers: Option<Bearers>,
+    /// The `Authorization` header of every request, in the order of `requests`.
+    pub signed: Vec<String>,
     /// The most results the server returns at once, whatever the client asks for.
     pub page_size: usize,
     /// Whether the agile API exists (boards, sprints).
@@ -281,6 +290,9 @@ impl Upstream {
         Self {
             cloud,
             accepts: accepts.to_string(),
+            prefix: None,
+            bearers: None,
+            signed: Vec::new(),
             page_size: 50,
             agile: true,
             embedded_comments: 1000,
@@ -784,6 +796,7 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
     let authorization = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
 
     upstream.requests.push(format!("{method} {}", uri.path_and_query().map_or(path.as_str(), |target| target.as_str())));
+    upstream.signed.push(authorization.clone());
 
     if !upstream.failures.is_empty() {
         let (status, retry_after) = upstream.failures.remove(0);
@@ -796,6 +809,14 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
         return response;
     }
 
+    // Through Atlassian the site's API is under its cloud id; the rest is as on the site.
+    let path = match upstream.prefix.clone() {
+        Some(prefix) => match path.strip_prefix(&prefix).filter(|rest| rest.starts_with('/')) {
+            Some(rest) => rest.to_string(),
+            None => return not_found(),
+        },
+        None => path,
+    };
     let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
     let api = upstream.api();
 
@@ -812,7 +833,13 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
         .into_response();
     }
 
-    if authorization != upstream.accepts {
+    let accepted = match (&upstream.bearers, authorization.strip_prefix("Bearer ")) {
+        (Some(bearers), Some(token)) => bearers(token),
+        (Some(_), None) => false,
+        (None, _) => authorization == upstream.accepts,
+    };
+
+    if !accepted {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "errorMessages": ["You are not authenticated."], "errors": {} }))).into_response();
     }
 

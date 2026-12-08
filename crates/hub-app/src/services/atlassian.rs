@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
@@ -550,6 +550,29 @@ pub fn is_connected(connection: &Connection, org_id: Id) -> ApiResult<bool> {
     Ok(state.as_deref() == Some(AtlassianState::Connected.as_str()))
 }
 
+/// Where the API of `product` (`jira`, `confluence`) of the site with `cloud_id` is.
+pub fn api_base(app: &App, product: &str, cloud_id: &str) -> String {
+    format!("{}/ex/{product}/{cloud_id}", api_url(app))
+}
+
+/// An organization's connection without its tokens: what decides whether its Jira and Confluence
+/// clients go through it, and the site's address for the links people open.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Linked {
+    pub state: AtlassianState,
+    pub cloud_id: Option<String>,
+    pub site_url: Option<String>,
+}
+
+/// The organization's connection, whatever its state; none when it has none.
+pub fn linked(connection: &Connection, org_id: Id) -> ApiResult<Option<Linked>> {
+    query_one(connection, "SELECT state, cloud_id, site_url FROM atlassian_connection WHERE org_id = ?1", [org_id], |row| {
+        let state: String = row.get(0)?;
+
+        Ok(Linked { state: AtlassianState::parse(&state).unwrap_or(AtlassianState::Broken), cloud_id: row.get(1)?, site_url: row.get(2)? })
+    })
+}
+
 // ---- The token source ----
 
 /// What is stored of a connection that hands out tokens. Not `Debug`: it holds tokens.
@@ -621,10 +644,18 @@ fn read_stored(app: &App, org_id: Id) -> ApiResult<Stored> {
 type Renewals = HashMap<(PathBuf, Id), Arc<Mutex<()>>>;
 static RENEWING: LazyLock<Mutex<Renewals>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn renewal_lock(app: &App, org_id: Id) -> ApiResult<Arc<Mutex<()>>> {
-    let mut locks = RENEWING.lock().map_err(|_| ApiError::internal("the Atlassian renewal locks are poisoned"))?;
+fn renewal_lock(app: &App, org_id: Id) -> Arc<Mutex<()>> {
+    // Nothing is half-done in the map when a holder panics: an entry is there or it is not.
+    let mut locks = RENEWING.lock().unwrap_or_else(PoisonError::into_inner);
 
-    Ok(locks.entry((app.config.database_path(), org_id)).or_default().clone())
+    locks.entry((app.config.database_path(), org_id)).or_default().clone()
+}
+
+/// Waits for the turn of an organization's renewal. The lock guards no data, only whose turn it
+/// is, and a renewal's writes are transactions: one that panicked holding it left nothing
+/// half-done behind, so the next one takes its turn all the same instead of failing for good.
+fn renewal_turn(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Marks the connection broken for `problem`, while `refresh` (the refresh token that failed, or
@@ -725,8 +756,8 @@ pub fn access(app: &App, org_id: Id) -> ApiResult<CloudAccess> {
         return found.access();
     }
 
-    let lock = renewal_lock(app, org_id)?;
-    let _renewing = lock.lock().map_err(|_| ApiError::internal("an Atlassian renewal lock is poisoned"))?;
+    let lock = renewal_lock(app, org_id);
+    let _renewing = renewal_turn(&lock);
     // Another request may have renewed it, or an owner disconnected, while this one waited.
     let found = read_stored(app, org_id)?;
 
@@ -740,8 +771,8 @@ pub fn access(app: &App, org_id: Id) -> ApiResult<CloudAccess> {
 /// The access after Atlassian answered 401 to `rejected`: renewed now, whatever its expiry says,
 /// unless another request has renewed it since.
 pub fn access_after_rejection(app: &App, org_id: Id, rejected: &str) -> ApiResult<CloudAccess> {
-    let lock = renewal_lock(app, org_id)?;
-    let _renewing = lock.lock().map_err(|_| ApiError::internal("an Atlassian renewal lock is poisoned"))?;
+    let lock = renewal_lock(app, org_id);
+    let _renewing = renewal_turn(&lock);
     let found = read_stored(app, org_id)?;
 
     if found.token.as_deref().is_some_and(|token| token != rejected) {
@@ -776,5 +807,42 @@ mod tests {
         assert!(!refuses_refresh_token(&refusal("unauthorized_client", "Unauthorized grant type: refresh_token")));
         assert!(!refuses_refresh_token(&refusal("invalid_client", "refresh_token is invalid")));
         assert!(!refuses_refresh_token(&refusal("", "")));
+    }
+
+    #[test]
+    fn a_renewal_that_panicked_does_not_hold_up_the_next_ones() {
+        let directory = std::env::temp_dir().join(format!("team-hub-atlassian-turn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let app = App::new(crate::Config::for_tests(directory.clone()), Vec::new()).expect("the application starts");
+
+        app.db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO atlassian_connection (org_id, state, cloud_id, site_url, connected_at)
+                     VALUES (1, 'connected', 'cloud-acme', 'https://acme.atlassian.net', ?1)",
+                    [now_iso()],
+                )?;
+                set_org_secret(tx, &app.config.secret_key, 1, ACCESS_TOKEN, "at-2")
+            })
+            .expect("a connection");
+
+        // A renewal panics while it is organization 1's turn.
+        let holder = app.clone();
+        let panicked = std::thread::spawn(move || {
+            let lock = renewal_lock(&holder, 1);
+            let _turn = lock.lock();
+            panic!("a renewal went wrong");
+        })
+        .join();
+
+        assert!(panicked.is_err());
+        assert!(renewal_lock(&app, 1).is_poisoned());
+
+        // The next one still gets its turn, and finds the token renewed by another request since.
+        let access = access_after_rejection(&app, 1, "at-1").unwrap_or_else(|error| panic!("{}", error.message));
+
+        assert_eq!((access.token.as_str(), access.cloud_id.as_str()), ("at-2", "cloud-acme"));
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }
