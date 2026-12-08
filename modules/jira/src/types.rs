@@ -38,12 +38,13 @@ pub struct JiraSettings {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub enum JiraWebhookState {
-    /// Jira sends its changes as they happen.
+    /// Jira sends its changes as they happen. `retrying` says when the last refresh failed for a
+    /// moment: they have not run out, and it is tried again.
     Registered,
     /// Wanted, and registered at the next check (within a minute).
     Pending,
-    /// Wanted, but not registered, or no longer kept alive: `error` says why. Jira is read on a
-    /// timer meanwhile.
+    /// Wanted, but not registered, or no longer kept alive (they ran out, or Jira no longer has
+    /// them all): `error` says why. Jira is read on a timer meanwhile.
     Failed,
     /// None is wanted: Jira is not reached through the organization's Atlassian connection (Jira
     /// Server or Data Center, an API token), or no project of its site is tied to Jira here. Jira
@@ -58,6 +59,9 @@ pub struct JiraWebhookStatus {
     pub state: JiraWebhookState,
     /// Why they are not registered, or not kept alive, in the server's words.
     pub error: Option<String>,
+    /// While registered: why the last refresh failed, in the server's words. They still send until
+    /// they run out, and the refresh is tried again within the hour.
+    pub retrying: Option<String>,
     /// How many of the projects tied to Jira the webhooks cover, and how many are left out
     /// because Jira takes no more webhooks of one person.
     pub projects: i64,

@@ -354,6 +354,9 @@ async fn a_newer_version_of_confluences_that_could_not_be_read_is_never_shown_wi
 
     let shown = member.get(&conflict_path(home)).await;
     assert_eq!((shown["remoteVersion"].as_i64(), shown["remoteBody"].clone()), (Some(3), Value::Null), "{shown}");
+    // Nothing is compared line by line with a body that was not read: every line would read as
+    // only here, as if Confluence's page were empty.
+    assert_eq!(shown["lines"], json!([]), "{shown}");
     for keep in ["confluence", "team-hub"] {
         assert_eq!(owner.refused(Method::POST, &conflict_path(home), Some(json!({ "keep": keep, "remoteVersion": 3 }))).await, (StatusCode::CONFLICT, UNREAD.to_string()));
     }
@@ -380,6 +383,7 @@ async fn a_conflict_held_before_the_edits_were_checked_against_confluences_versi
 
     let shown = member.get(&conflict_path(home)).await;
     assert_eq!((shown["remoteVersion"].as_i64(), shown["remoteBody"].clone()), (Some(2), Value::Null), "{shown}");
+    assert_eq!(shown["lines"], json!([]), "{shown}");
     for keep in ["confluence", "team-hub"] {
         assert_eq!(owner.refused(Method::POST, &conflict_path(home), Some(json!({ "keep": keep, "remoteVersion": 2 }))).await, (StatusCode::CONFLICT, UNREAD.to_string()));
     }
@@ -390,6 +394,9 @@ async fn a_conflict_held_before_the_edits_were_checked_against_confluences_versi
     let shown = member.get(&conflict_path(home)).await;
     let body = shown["remoteBody"].as_str().unwrap_or_else(|| panic!("no body in {shown}"));
     assert!(body.contains("Changed there.") && !body.contains("Welcome"), "{shown}");
+    // Read again, the lines that differ are those of the body that was read.
+    let lines = shown["lines"].as_array().unwrap();
+    assert!(lines.iter().any(|line| line["kind"] == "removed" && line["text"].as_str().is_some_and(|text| text.contains("Changed there."))), "{shown}");
     assert_eq!(shown["editsRefused"], NOT_KEPT, "{shown}");
     assert_eq!(owner.refused(Method::POST, &conflict_path(home), Some(json!({ "keep": "team-hub", "remoteVersion": 2 }))).await, (StatusCode::CONFLICT, NOT_KEPT.to_string()));
     assert!(fake.take_writes().is_empty());

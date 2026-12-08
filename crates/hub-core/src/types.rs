@@ -670,16 +670,17 @@ pub struct Organization {
     pub id: Id,
     pub name: String,
     /// Set while an owner's request to delete the organization waits out its grace period
-    /// (TEAM-63): the organization can then only be read, and its owners can still take the
-    /// request back. Absent otherwise, and from an older server.
+    /// (TEAM-63): the organization's data can then only be read (each person can still change their
+    /// own account and leave it), and its owners can still take the request back. Absent otherwise, and from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deletion: Option<OrgDeletion>,
 }
 
 /// An owner's request to delete an organization with everything in it (TEAM-63). Until
-/// `delete_after` the organization is frozen, readable by its people and changed by nobody, and
-/// any of its owners can take the request back; then it is deleted.
+/// `delete_after` the organization is frozen: its data is readable by its people and changed by
+/// nobody, though each person can still change their own account and leave it, and any of its
+/// owners can take the request back; then it is deleted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

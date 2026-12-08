@@ -11,7 +11,7 @@ import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { IssueKey } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, Dialog, Field, Picker, Skeleton, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
-import { useModules } from '@/modules.ts';
+import { useModules, type WebModule } from '@/modules.ts';
 import { navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
@@ -49,6 +49,87 @@ function ProjectField({ value, onChange, disabled }: { value: string | null; onC
   );
 }
 
+type SpaceSource = { id: string; label: () => string; description: () => string };
+
+/**
+ * The ways to start a space: an empty one, or one of the modules'. `disabled` while the chosen
+ * way is at work (an import from Confluence under way): switching would unmount it, and the space
+ * it makes would neither open nor say what was left out.
+ */
+export function SpaceSourceChoices({ sources, chosen, onChoose, disabled }: { sources: SpaceSource[]; chosen: string | null; onChoose: (id: string | null) => void; disabled: boolean }) {
+  return (
+    <fieldset className="template-choices" role="radiogroup" aria-label={t('Start from')} disabled={disabled}>
+      <strong>{t('Start from')}</strong>
+      <label className="template-choice">
+        <input type="radio" name="wiki-space-source" checked={chosen === null} onChange={() => onChoose(null)} />
+        <span>
+          <strong>{t('Empty space')}</strong>
+          <span className="muted">{t('No pages yet; write the first one.')}</span>
+        </span>
+      </label>
+      {sources.map((candidate) => (
+        <label key={candidate.id} className="template-choice">
+          <input type="radio" name="wiki-space-source" checked={chosen === candidate.id} onChange={() => onChoose(candidate.id)} />
+          <span>
+            <strong>{candidate.label()}</strong>
+            <span className="muted">{candidate.description()}</span>
+          </span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** How the dialog closes on its own (its button, Escape, a click beside it): not while `busy`. */
+export function closeUnlessBusy(busy: boolean, onClose: () => void): () => void {
+  return () => {
+    if (!busy) {
+      onClose();
+    }
+  };
+}
+
+type ChosenSource = SpaceSource & Pick<NonNullable<WebModule['newSpace']>, 'render'>;
+
+/** The New space dialog once a module's way is chosen: the module takes the body. While it is
+ *  `busy`, the ways to start a space, Cancel and the dialog's own closing are locked; the module
+ *  closes the dialog itself when it is done (`onClose`). */
+export function ChosenSourceDialog({
+  sources,
+  source,
+  busy,
+  onChoose,
+  onBusy,
+  onClose,
+}: {
+  sources: SpaceSource[];
+  source: ChosenSource;
+  busy: boolean;
+  onChoose: (id: string | null) => void;
+  onBusy: (busy: boolean) => void;
+  onClose: () => void;
+}) {
+  const close = closeUnlessBusy(busy, onClose);
+
+  return (
+    <Dialog
+      title={t('New space')}
+      onClose={close}
+      wide
+      footer={
+        <Button disabled={busy} onClick={close}>
+          {t('Cancel')}
+        </Button>
+      }
+    >
+      <div className="form">
+        <SpaceSourceChoices sources={sources} chosen={source.id} onChoose={onChoose} disabled={busy} />
+        {source.render({ onClose, onBusy })}
+      </div>
+    </Dialog>
+  );
+}
+
 /** Creates a space; `forProject` starts it as the knowledge base of that project. Other ways to
  *  start one come from the modules (from Confluence: for the organization's owners only); a space
  *  started for a project is always an empty one, since they create spaces of no project. */
@@ -60,6 +141,8 @@ export function NewSpaceDialog({ forProject, onClose }: { forProject?: { key: st
   // The module whose way was chosen; none: an empty space.
   const [sourceId, setSourceId] = useState<string | null>(null);
   const source = sources.find((candidate) => candidate.id === sourceId) ?? null;
+  // Whether the chosen module is at work: then nothing switches away from it or closes the dialog.
+  const [sourceBusy, setSourceBusy] = useState(false);
   const [form, setForm] = useState({ name: forProject ? forProject.name : '', key: forProject ? forProject.key : '', description: '', projectKey: forProject?.key ?? null });
   const [keyTouched, setKeyTouched] = useState(Boolean(forProject));
   const [busy, run] = useBusy();
@@ -74,38 +157,11 @@ export function NewSpaceDialog({ forProject, onClose }: { forProject?: { key: st
     });
   }
 
-  const choices = sources.length > 0 && (
-    <div className="template-choices" role="radiogroup" aria-label={t('Start from')}>
-      <strong>{t('Start from')}</strong>
-      <label className="template-choice">
-        <input type="radio" name="wiki-space-source" checked={!source} onChange={() => setSourceId(null)} />
-        <span>
-          <strong>{t('Empty space')}</strong>
-          <span className="muted">{t('No pages yet; write the first one.')}</span>
-        </span>
-      </label>
-      {sources.map((candidate) => (
-        <label key={candidate.id} className="template-choice">
-          <input type="radio" name="wiki-space-source" checked={source?.id === candidate.id} onChange={() => setSourceId(candidate.id)} />
-          <span>
-            <strong>{candidate.label()}</strong>
-            <span className="muted">{candidate.description()}</span>
-          </span>
-        </label>
-      ))}
-    </div>
-  );
-
   if (source) {
-    return (
-      <Dialog title={t('New space')} onClose={onClose} wide footer={<Button onClick={onClose}>{t('Cancel')}</Button>}>
-        <div className="form">
-          {choices}
-          {source.render({ onClose })}
-        </div>
-      </Dialog>
-    );
+    return <ChosenSourceDialog sources={sources} source={source} busy={sourceBusy} onChoose={setSourceId} onBusy={setSourceBusy} onClose={onClose} />;
   }
+
+  const choices = sources.length > 0 && <SpaceSourceChoices sources={sources} chosen={null} onChoose={setSourceId} disabled={sourceBusy} />;
 
   return (
     <Dialog

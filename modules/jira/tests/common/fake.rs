@@ -225,6 +225,8 @@ pub struct Upstream {
     pub internal_comments: Vec<i64>,
     pub hierarchy: HashMap<String, i64>,
     pub jql_shift_hours: i64,
+    /// Parts of paths answered with 403; one that starts with a method and a space (`DELETE /x`)
+    /// only for that method.
     pub forbidden: Vec<String>,
     /// The time zone of the account behind the token, as `/myself` names it (empty: Jira does
     /// not say). An absolute JQL date is read in it.
@@ -864,7 +866,12 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
 
     let limit = upstream.page_size;
 
-    if upstream.forbidden.iter().any(|part| path.contains(part.as_str())) {
+    let refused = |part: &String| match part.split_once(' ') {
+        Some((verb, part)) => verb == method.as_str() && path.contains(part),
+        None => path.contains(part.as_str()),
+    };
+
+    if upstream.forbidden.iter().any(refused) {
         return (StatusCode::FORBIDDEN, "refused").into_response();
     }
 

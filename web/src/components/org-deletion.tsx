@@ -26,9 +26,10 @@ function useKeep(): [boolean, () => void] {
 }
 
 /**
- * Shown to everybody in an organization an owner asked to delete (TEAM-63): until the date it can
- * only be read, and an owner can keep it. A write refused because of it loads the organization
- * again, so a tab opened before the request learns of it too.
+ * Shown to everybody in an organization an owner asked to delete (TEAM-63): until the date its data
+ * can only be read, while each person can still change their own account and leave it, and an
+ * owner can keep it. A write refused because of it loads the organization again, so a tab opened
+ * before the request learns of it too.
  */
 export function OrgDeletionNotice() {
   const { boot, user, refresh } = useSession();
@@ -47,7 +48,7 @@ export function OrgDeletionNotice() {
 
   return (
     <div className="org-changed org-deletion" role="status">
-      <span>{t('This organization will be deleted with everything in it after {date}. Until then it can only be read.', { date: formatDateTime(deletion.deleteAfter) })}</span>
+      <span>{t('This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.', { date: formatDateTime(deletion.deleteAfter) })}</span>
       {user.orgRole === 'owner' && (
         <Button variant="primary" disabled={busy} onClick={keep}>
           {t('Keep the organization')}
@@ -59,7 +60,7 @@ export function OrgDeletionNotice() {
 
 /**
  * Deleting the organization, for its owners (TEAM-63): asked for by typing its name, then a week in
- * which it can only be read and any owner can keep it. Not offered for the first organization of
+ * which its data can only be read and any owner can keep it. Not offered for the first organization of
  * the instance.
  */
 export function DeleteOrganizationCard() {
@@ -78,7 +79,7 @@ export function DeleteOrganizationCard() {
   return (
     <SettingsCard
       title={t('Delete the organization')}
-      lead={t('Deletes the organization with all its projects, issues, pages, files and settings. For a week it can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.')}
+      lead={t('Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.')}
     >
       <Button variant="danger" onClick={() => setAsking(true)}>
         {t('Delete organization')}
@@ -94,7 +95,7 @@ function PendingDeletion({ deletion }: { deletion: OrgDeletion }) {
   return (
     <SettingsCard title={t('Delete the organization')}>
       <p>
-        {t('{name} asked to delete the organization. It can only be read until {date}; then it is deleted for good.', {
+        {t('{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good.', {
           name: deletion.requestedBy ?? '—',
           date: formatDateTime(deletion.deleteAfter),
         })}

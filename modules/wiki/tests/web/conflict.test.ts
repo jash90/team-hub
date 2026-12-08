@@ -9,7 +9,7 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { SyncConflictView, keepSide, rereadsConflict } = await import('../../web/conflict.tsx');
+const { ConflictComparison, SyncConflictView, keepSide, rereadsConflict } = await import('../../web/conflict.tsx');
 const { SessionProvider } = await import('../../../../web/src/session.tsx');
 const { polish } = await import('../../web/pl.ts');
 
@@ -116,6 +116,30 @@ test('when Confluence’s version could not be read there is nothing to choose a
 
     assert.match(html, /Confluence’s version could not be read\. Sync the space again to compare both versions\./);
     assert.doesNotMatch(html, /Keep Confluence’s version|Keep the edits made here/);
+    // Nor anything to compare line by line.
+    assert.doesNotMatch(html, /Lines that differ/);
+  }
+
+  assert.match(view(conflict), />Lines that differ<\/button>/);
+});
+
+test('the lines that differ are never drawn against a version of Confluence’s that was not read', () => {
+  const comparison = (shown: Conflict, how: 'side' | 'lines') =>
+    render(h(SessionProvider, { boot, refresh: async () => undefined }, h(ConflictComparison, { conflict: shown, shown: how, titles: new Map(), spaceKeys: new Set() })));
+
+  // Read: the lines that differ, as the module sent them.
+  const read = comparison(conflict, 'lines');
+  assert.match(read, /Lines marked \+ are only here/);
+  assert.match(read, /Changed in Confluence\./);
+
+  // Not read, even with lines sent by an older server: both sides, Confluence's saying it was not
+  // read, and no line marked as only here.
+  for (const remoteVersion of [3, null]) {
+    const unread = comparison({ ...conflict, remoteVersion, remoteBody: null, lines: [{ kind: 'added', text: 'Edited **here**.' }] }, 'lines');
+
+    assert.doesNotMatch(unread, /Lines marked \+ are only here/);
+    assert.match(unread, /Here \(version 3\)/);
+    assert.match(unread, /Confluence’s version could not be read\. Sync the space again to compare both versions\./);
   }
 });
 

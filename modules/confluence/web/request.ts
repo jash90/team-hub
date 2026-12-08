@@ -35,3 +35,17 @@ export function importRequest(
 export function opensAtOnce(report: Pick<ConfluenceImportReport, 'failed' | 'tie'>): boolean {
   return report.failed.length === 0 && report.tie !== 'kept';
 }
+
+/**
+ * Runs `work` (an import the New space dialog started), telling `busy` that it runs and, however it
+ * ends, that it no longer does: meanwhile the dialog keeps its other ways and its closing locked.
+ */
+export async function whileBusy<T>(busy: (running: boolean) => void, work: () => Promise<T>): Promise<T> {
+  busy(true);
+
+  try {
+    return await work();
+  } finally {
+    busy(false);
+  }
+}

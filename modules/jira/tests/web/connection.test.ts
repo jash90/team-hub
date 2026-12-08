@@ -20,6 +20,7 @@ const base: Settings = {
   webhook: {
     state: 'registered',
     error: null,
+    retrying: null,
     projects: 2,
     leftOut: 0,
     expiresAt: '2027-01-07T12:00:00.000Z',
@@ -84,6 +85,7 @@ test('registered webhooks say how many projects they cover and when they run out
   assert.equal(note?.ok, true);
   assert.deepEqual(note?.values, { projects: '2', expires: '2027-01-07T12:00:00.000Z' });
   assert.equal(note?.leftOut, null);
+  assert.equal(note?.retrying, null);
   assert.match(note?.phrase ?? '', /^Jira's webhooks are registered: .*checked once an hour\./);
 });
 
@@ -93,6 +95,19 @@ test('registered webhooks that fell silent say the projects are read every 5 min
   assert.equal(silent?.ok, true);
   assert.deepEqual(silent?.values, { projects: '2', expires: '2027-01-07T12:00:00.000Z' });
   assert.match(silent?.phrase ?? '', /in the last 2 hours, so the projects read Jira every 5 minutes until one does\./);
+});
+
+test('a refresh that failed for a moment is a warning beside the registered webhooks, not a failure', () => {
+  const note = webhookNote({ ...base, webhook: { ...base.webhook, retrying: 'Jira refused the change' } });
+
+  assert.equal(note?.ok, true);
+  assert.equal(note?.reason, null);
+  assert.match(note?.phrase ?? '', /^Jira's webhooks are registered/);
+  assert.equal(note?.retrying?.reason, 'Jira refused the change');
+  assert.deepEqual(note?.retrying?.values, { expires: '2027-01-07T12:00:00.000Z' });
+  assert.match(note?.retrying?.phrase ?? '', /\{reason\}.*until they run out on \{expires\}.*tried again/);
+  assert.match(note?.retrying?.phrase ?? '', /^Refreshing them failed just now/);
+  assert.doesNotMatch(note?.retrying?.phrase ?? '', /not working/);
 });
 
 test('failed webhooks are a problem that carries the server\'s reason, and the timer goes on', () => {
@@ -128,7 +143,8 @@ test('every phrase about the webhooks has Polish', () => {
     ...states.flatMap((state) => [true, false].map((live) => webhookNote({ ...base, webhook: { ...base.webhook, state, leftOut: 1, live } }))),
     webhookNote({ ...base, source: 'server' }),
     webhookNote({ ...base, source: 'token' }),
-  ].flatMap((note) => [note?.phrase ?? '', note?.leftOut?.phrase ?? ''].filter(Boolean));
+    webhookNote({ ...base, webhook: { ...base.webhook, retrying: 'Jira refused the change' } }),
+  ].flatMap((note) => [note?.phrase ?? '', note?.leftOut?.phrase ?? '', note?.retrying?.phrase ?? ''].filter(Boolean));
   const kept = (['webhooks', 'polling', 'never'] as const).map(freshnessPhrase);
   const page = readFileSync(new URL('../../web/index.tsx', import.meta.url), 'utf8');
 

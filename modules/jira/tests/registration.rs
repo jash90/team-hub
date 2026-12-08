@@ -254,6 +254,74 @@ async fn webhooks_jira_no_longer_has_are_registered_again() {
 }
 
 #[tokio::test]
+async fn a_refresh_that_fails_for_a_moment_shows_live_webhooks_as_registered_until_they_run_out() {
+    let setup = registered().await;
+    let id = webhooks(&setup)[0].id;
+    let settings = || async { setup.admin.get("/jira/settings").await["webhook"].clone() };
+
+    // Three days left, and Jira refuses the refresh itself.
+    let left = Utc::now() + Duration::days(3);
+    execute(&setup.app, &format!("UPDATE jira_webhook SET expires_at = '{}'", left.to_rfc3339()));
+    setup.fake.with(|upstream| {
+        upstream.webhooks[0].expires = left;
+        upstream.forbidden = vec!["/rest/api/3/webhook/refresh".to_string()];
+    });
+    let now = Utc::now();
+    reconcile_at(&setup.app, FIRST_ORG, now).await;
+
+    // The failure is stored and tried again, but the webhooks still send: not shown as failed.
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), Some(REFUSED.to_string()))));
+    let status = settings().await;
+    assert_eq!((status["state"].as_str(), status["error"].clone(), status["retrying"].as_str()), (Some("registered"), Value::Null, Some(REFUSED)), "{status}");
+    assert!(status["expiresAt"].is_string(), "{status}");
+
+    // An hour later Jira does not even list them: the same.
+    setup.fake.with(|upstream| upstream.forbidden = vec!["/rest/api/3/webhook".to_string()]);
+    webhook_calls(&setup);
+    reconcile_at(&setup.app, FIRST_ORG, now + Duration::minutes(61)).await;
+    assert!(webhook_calls(&setup).iter().any(|call| call.starts_with("GET ")), "the listing was asked for");
+    let (ids, _, error) = stored(&setup.app, FIRST_ORG).unwrap();
+    assert_eq!(ids, vec![id]);
+    let status = settings().await;
+    assert_eq!((status["state"].as_str(), status["error"].clone()), (Some("registered"), Value::Null), "{status}");
+    assert_eq!(status["retrying"].as_str(), error.as_deref());
+    assert!(error.is_some());
+
+    // Once they have run out, they are failed: Jira is read on a timer.
+    execute(&setup.app, &format!("UPDATE jira_webhook SET expires_at = '{}'", (Utc::now() - Duration::minutes(1)).to_rfc3339()));
+    let status = settings().await;
+    assert_eq!((status["state"].as_str(), status["error"].as_str(), status["retrying"].clone()), (Some("failed"), error.as_deref(), Value::Null), "{status}");
+
+    // Jira takes the refresh again: registered, with nothing to note.
+    setup.fake.with(|upstream| upstream.forbidden.clear());
+    reconcile_at(&setup.app, FIRST_ORG, now + Duration::hours(3)).await;
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), None)));
+    let status = settings().await;
+    assert_eq!((status["state"].as_str(), status["retrying"].clone()), (Some("registered"), Value::Null), "{status}");
+}
+
+#[tokio::test]
+async fn webhooks_jira_no_longer_lists_are_failed_even_when_registering_them_again_fails() {
+    let setup = registered().await;
+    let id = webhooks(&setup)[0].id;
+
+    // Jira lost them, and refuses to delete the old id before new ones are made.
+    execute(&setup.app, &format!("UPDATE jira_webhook SET expires_at = '{}'", (Utc::now() + Duration::days(2)).to_rfc3339()));
+    setup.fake.with(|upstream| {
+        upstream.webhooks.clear();
+        upstream.forbidden = vec!["DELETE /rest/api/3/webhook".to_string()];
+    });
+    reconcile(&setup.app, FIRST_ORG).await;
+
+    assert!(webhooks(&setup).is_empty(), "nothing made while the old one was not deleted");
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), Some(REFUSED.to_string()))));
+    // Not kept alive any more: Jira said they are gone.
+    assert_eq!(text(&setup.app, "SELECT expires_at FROM jira_webhook"), None);
+    let status = setup.admin.get("/jira/settings").await["webhook"].clone();
+    assert_eq!((status["state"].as_str(), status["error"].as_str(), status["retrying"].clone()), (Some("failed"), Some(REFUSED), Value::Null), "{status}");
+}
+
+#[tokio::test]
 async fn a_new_address_of_the_instance_registers_them_again() {
     let setup = registered().await;
     let id = webhooks(&setup)[0].id;
@@ -492,6 +560,12 @@ async fn a_reconnect_that_waits_for_its_site_keeps_the_webhooks_and_says_why() {
 
     // She picks the same site: the same webhook is refreshed, none made twice.
     setup.app.db.write(|tx| atlassian::choose_site(tx, &Actor::system("tests"), FIRST_ORG, CLOUD_ID)).unwrap();
+
+    // Until then the reason stays a failure, not a refresh that is tried again, though the
+    // webhook is the wanted one and still sends.
+    let status = setup.admin.get("/jira/settings").await["webhook"].clone();
+    assert_eq!((status["state"].as_str(), status["error"].as_str(), status["retrying"].clone()), (Some("failed"), Some(CHOOSING), Value::Null), "{status}");
+
     reconcile(&setup.app, FIRST_ORG).await;
 
     assert!(webhook_calls(&setup).iter().all(|call| !call.starts_with("POST") && !call.starts_with("DELETE")));

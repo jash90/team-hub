@@ -85,7 +85,7 @@ pub fn pending(connection: &Connection, org_id: Id) -> ApiResult<Option<OrgDelet
     )
 }
 
-/// Whether `org_id` is to be deleted, and so can only be read.
+/// Whether `org_id` is to be deleted, and so its data can only be read.
 pub fn is_frozen(connection: &Connection, org_id: Id) -> ApiResult<bool> {
     let found: Option<i64> = query_one(connection, "SELECT 1 FROM organization WHERE id = ?1 AND delete_after IS NOT NULL", [org_id], |row| row.get(0))?;
 

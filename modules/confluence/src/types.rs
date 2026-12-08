@@ -206,7 +206,8 @@ pub struct ConfluenceConflict {
     pub remote_version: Option<i64>,
     /// That version, as Markdown.
     pub remote_body: Option<String>,
-    /// What the edits made here change in Confluence's version, line by line.
+    /// What the edits made here change in Confluence's version, line by line; empty when that
+    /// version could not be read.
     pub lines: Vec<DiffLine>,
     /// Who saved the edits here, in the order they first did.
     pub editors: Vec<String>,

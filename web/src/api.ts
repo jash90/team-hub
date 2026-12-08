@@ -50,7 +50,7 @@ let orgFrozen: (() => void) | null = null;
 
 /**
  * Who is told that a write was refused because the organization is to be deleted: the page loads
- * the organization again, and shows that it can only be read until then.
+ * the organization again, and shows that its data can only be read until then.
  */
 export function onOrgFrozen(listener: (() => void) | null): void {
   orgFrozen = listener;

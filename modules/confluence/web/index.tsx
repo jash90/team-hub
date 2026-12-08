@@ -18,7 +18,7 @@ import { useRemote } from '@/session.tsx';
 
 import { atlassianNote, reconnectNote } from './connection.ts';
 import { polish } from './pl.ts';
-import { importRequest, opensAtOnce, SPACE_KEY, suggestedKey } from './request.ts';
+import { importRequest, opensAtOnce, SPACE_KEY, suggestedKey, whileBusy } from './request.ts';
 import './styles.css';
 
 const BASE = '/api/m/confluence';
@@ -481,8 +481,10 @@ function AdminSettings() {
   );
 }
 
+type NewSpaceProps = { onClose: () => void; onBusy: (busy: boolean) => void };
+
 /** The New space dialog's way from Confluence: the connection is checked first. */
-function NewFromConfluence({ onClose }: { onClose: () => void }) {
+function NewFromConfluence({ onClose, onBusy }: NewSpaceProps) {
   const settings = useRemote(() => api.get<ConfluenceSettings>(`${BASE}/settings`), []);
 
   if (!settings.data) {
@@ -505,10 +507,10 @@ function NewFromConfluence({ onClose }: { onClose: () => void }) {
     );
   }
 
-  return <NewFromConfluenceSpace onClose={onClose} />;
+  return <NewFromConfluenceSpace onClose={onClose} onBusy={onBusy} />;
 }
 
-function NewFromConfluenceSpace({ onClose }: { onClose: () => void }) {
+function NewFromConfluenceSpace({ onClose, onBusy }: NewSpaceProps) {
   const remote = useRemote(() => api.get<ConfluenceRemoteSpace[]>(`${BASE}/spaces`), []);
   const [spaceKey, setSpaceKey] = useState<string | null>(null);
   const [target, setTarget] = useState('');
@@ -523,13 +525,16 @@ function NewFromConfluenceSpace({ onClose }: { onClose: () => void }) {
     navigate(`/wiki/${key}`);
   }
 
+  // The dialog keeps its other ways and its closing locked while the import runs.
+  function busy(value: boolean): void {
+    setRunning(value);
+    onBusy(value);
+  }
+
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    setRunning(true);
 
-    const done = await attempt(() => api.post<ConfluenceImportReport>(`${BASE}/import`, importRequest(spaceKey ?? '', targetKey, mode)));
-
-    setRunning(false);
+    const done = await whileBusy(busy, () => attempt(() => api.post<ConfluenceImportReport>(`${BASE}/import`, importRequest(spaceKey ?? '', targetKey, mode))));
 
     if (!done) {
       return;
@@ -622,7 +627,7 @@ const confluenceModule: WebModule = {
     label: () => t('From Confluence'),
     description: () => t('A space of Confluence’s with its page tree, copied once or kept in sync.'),
     adminOnly: true,
-    render: ({ onClose }) => <NewFromConfluence onClose={onClose} />,
+    render: ({ onClose, onBusy }) => <NewFromConfluence onClose={onClose} onBusy={onBusy} />,
   },
   polish,
 };

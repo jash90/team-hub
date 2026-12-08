@@ -209,8 +209,16 @@ async fn while_webhooks_work_the_projects_are_read_hourly_and_otherwise_every_fi
     execute(&setup.app, "UPDATE jira_webhook SET registered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')");
     assert_eq!(due_after(&setup.app, ten_minutes), Vec::<Id>::new());
 
-    // Failed: every 5 minutes.
+    // A refresh failed for a moment while they have not run out: they still send, still hourly.
     execute(&setup.app, "UPDATE jira_webhook SET error = 'Jira refused the change'");
+    assert_eq!(due_after(&setup.app, ten_minutes), Vec::<Id>::new());
+    assert_eq!(shown(&setup).await, ("webhooks".to_string(), true));
+
+    // Stopped (the connection broke, as stored): every 5 minutes.
+    execute(
+        &setup.app,
+        "UPDATE jira_webhook SET error = 'The connection to Atlassian has stopped working; an owner of the organization connects it again'",
+    );
     assert_eq!(due_after(&setup.app, ten_minutes), vec![web]);
     assert_eq!(shown(&setup).await, ("polling".to_string(), false));
     execute(&setup.app, "UPDATE jira_webhook SET error = NULL");

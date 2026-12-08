@@ -28,7 +28,8 @@ remoteVersion: number | null,
  */
 remoteBody: string | null, 
 /**
- * What the edits made here change in Confluence's version, line by line.
+ * What the edits made here change in Confluence's version, line by line; empty when that
+ * version could not be read.
  */
 lines: Array<DiffLine>, 
 /**

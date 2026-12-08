@@ -16,6 +16,19 @@ test('every phrase of deleting an organization has Polish', () => {
   assert.deepEqual(phrases.filter((phrase) => !(phrase in pl)), []);
 });
 
+test('the freeze is said to keep the organization\'s data as it is, as the server\'s refusal says, not each person\'s own account', () => {
+  const source = readFileSync(new URL('../src/components/org-deletion.tsx', import.meta.url), 'utf8');
+  const phrases = [...source.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)].map((match) => match[1]);
+  const banner = phrases.find((phrase) => phrase.startsWith('This organization will be deleted'));
+
+  assert.ok(banner, 'the banner everybody sees');
+  assert.match(banner, /Until then its data can only be read/);
+  assert.match(banner, /can still change their own account and leave/);
+  // No text says the organization as a whole, members' own settings included, can only be read.
+  assert.deepEqual(phrases.filter((phrase) => /\b(?:it|It) can only be read\b/.test(phrase)), []);
+  assert.match(pl[banner], /jej dane można tylko przeglądać/);
+});
+
 test('a write refused because the organization is to be deleted tells the page, and no other refusal does', async () => {
   const { ApiError, ORG_FROZEN, api, onOrgFrozen } = await import('../src/api.ts');
   const answer = (status: number, body: unknown): typeof fetch =>
