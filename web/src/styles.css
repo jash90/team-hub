@@ -3892,3 +3892,287 @@ td > .picker-field {
     display: none;
   }
 }
+
+/* The backlog's List / Table switch. */
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.segmented button + button {
+  border-left: 1px solid var(--line-strong);
+}
+
+.segmented button:hover:not(.is-on) {
+  background: var(--sunk);
+  color: var(--ink);
+}
+
+.segmented button.is-on {
+  border-color: var(--line-strong);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* The backlog as a table: how much is ready, and what is missing. */
+.readiness {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.readiness-sum {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.readiness-sum strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.readiness-sum .muted {
+  font-size: 12px;
+}
+
+.readiness-bar {
+  width: 160px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.readiness-bar span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+}
+
+.readiness-gap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.readiness-gap:hover:not(:disabled) {
+  background: var(--sunk);
+}
+
+.readiness-gap:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.readiness-gap.is-on {
+  border-color: var(--amber);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.refine-scroll {
+  overflow-x: auto;
+}
+
+.refine-table {
+  width: 100%;
+  /* The fixed columns take about 750px; the summary keeps at least 220px. */
+  min-width: 980px;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.refine-table th {
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.refine-table td {
+  height: 42px;
+  vertical-align: middle;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.refine-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.refine-table tbody tr:hover td {
+  background: var(--sunk);
+}
+
+.refine-table tbody tr.is-selected td {
+  background: var(--accent-soft);
+}
+
+.refine-table tbody tr:focus {
+  outline: none;
+}
+
+.refine-table tbody tr:focus-visible td {
+  background: var(--accent-soft);
+}
+
+.refine-table tbody tr:focus-visible td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.refine-table tr.is-done .refine-summary-button {
+  color: var(--muted);
+}
+
+.refine-check {
+  width: 36px;
+}
+
+.refine-check .backlog-check {
+  margin: 0;
+}
+
+.refine-type {
+  width: 30px;
+}
+
+.refine-key {
+  width: 84px;
+}
+
+.refine-epic {
+  width: 180px;
+}
+
+.refine-priority {
+  width: 136px;
+}
+
+.refine-points {
+  width: 116px;
+}
+
+.refine-assignee {
+  width: 170px;
+}
+
+.refine-summary {
+  overflow: hidden;
+}
+
+.refine-summary-button {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.refine-summary-button:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.refine-table .picker-inline {
+  max-width: 100%;
+}
+
+.refine-table .picker-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.refine-missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.picker:hover:not(:disabled) .refine-missing {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.refine-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.refine-keys kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 11px var(--mono);
+}
+
+@media (max-width: 640px) {
+  .readiness-bar {
+    width: 100%;
+  }
+
+  /* The backlog's header buttons go under the title instead of squeezing it. */
+  .view-head:has(.segmented) {
+    flex-direction: column;
+  }
+
+  .view-head:has(.segmented) .view-head-side {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
