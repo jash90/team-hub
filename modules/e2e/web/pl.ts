@@ -489,6 +489,8 @@ export const polish: Record<string, string> = {
     'Nazwa sesji składa się z liter, cyfr, „.”, „_” i „-”, ma najwyżej {count} znaków i zaczyna się od litery albo cyfry.',
   'The organization has no model key: an owner sets it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.':
     'Organizacja nie ma klucza do modelu: ustawia go właściciel w Ustawienia → Agenci AI. Jeśli zestaw nie ustawia własnego modelu, eksploracja zatrzyma się przed pierwszym krokiem.',
+  'The organization’s model key is not handed to runners: an owner allows it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.':
+    'Klucz do modelu organizacji nie jest przekazywany runnerom: zezwala na to właściciel w Ustawienia → Agenci AI. Jeśli zestaw nie ustawia własnego modelu, eksploracja zatrzyma się przed pierwszym krokiem.',
   'The organization has spent this month’s budget for the model: an exploration starts again once an owner raises the cap in Settings → AI agents.':
     'Organizacja wydała już tegomiesięczny budżet na model: eksploracje ruszą znowu, gdy właściciel podniesie limit w Ustawienia → Agenci AI.',
   'Start signed in as session': 'Zacznij zalogowany jako sesja',

@@ -45,7 +45,7 @@ const MAX_SESSION_CHARS: usize = 64;
 const BAD_SESSION: &str =
     "A session is the name a setup test of the suite saves it under, such as admin: letters, digits, '.', '_' and '-', at most 64 characters, starting with a letter or a digit";
 const NO_MODEL_KEY: &str =
-    "The organization has no model key in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own";
+    "The organization has no model key for explorations in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own";
 const MODEL_CAP_REACHED: &str =
     "The organization has spent this month's budget for the model, so an exploration cannot use its key: an owner raises the monthly cap in Settings → AI agents";
 const JOBS_SHOWN: i64 = 20;
@@ -236,6 +236,12 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         if (new.kind == E2eJobKind::List || suite.is_some()) && !runners::runner_finds_suites(tx, user.org, runner_id)? {
             return Err(ApiError::bad_request(
                 "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits",
+            ));
+        }
+
+        if (session.is_some() || model.is_some()) && !runners::runner_takes_org_model(tx, user.org, runner_id)? {
+            return Err(ApiError::bad_request(
+                "That runner is from an older desktop app or runner: it cannot start signed in or use the organization's model. Update it, or leave the job to any runner that fits",
             ));
         }
     }
@@ -675,22 +681,26 @@ fn hand_model(app: &App, user: &AuthUser, runner: &Presence, project_id: Id, job
 /// when it names any): one sent to it by name before an older one anybody may take, and
 /// never one sent to another runner.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
-    let queued: Vec<(Id, Id, String, String, bool)> = query_all(
+    let queued: Vec<(Id, Id, String, String, bool, bool)> = query_all(
         tx,
-        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL FROM e2e_job j JOIN project p ON p.id = j.project_id
+        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL, j.session IS NOT NULL OR j.model IS NOT NULL
+         FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     )?;
 
     Ok(queued
         .into_iter()
-        .filter(|(_, _, _, kind, _)| runner.kinds.iter().any(|can| can == kind))
+        .filter(|(_, _, _, kind, _, _)| runner.kinds.iter().any(|can| can == kind))
         // A list job, and a run of one suite, only for a runner that finds suites itself: an
         // older one would list or run the folder of the settings.
-        .filter(|(_, _, _, kind, one_suite)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
-        .map(|(id, project_id, key, _, _)| (id, project_id, key))
+        .filter(|(_, _, _, kind, one_suite, _)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
+        // An exploration that names a session or a model only for a runner that takes them: an
+        // older one would explore signed out, with the suite's own model.
+        .filter(|(_, _, _, _, _, asks)| !asks || runners::takes_org_model(&runner.kinds))
+        .map(|(id, project_id, key, _, _, _)| (id, project_id, key))
         .filter(|(_, _, key)| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(key))))
         .find(|(_, project_id, _)| project_access_by_id(tx, user, *project_id).is_ok_and(|access| access.can_edit()))
         .map(|(id, project_id, _)| (id, project_id)))
@@ -751,8 +761,9 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
         }
 
         // Once the runner has what it clones with: a key that went with a job that then failed
-        // would be in the audit log for nothing.
-        if claimed.job.kind == E2eJobKind::Explore {
+        // would be in the audit log for nothing. Only to a runner that builds the model: an older
+        // one would drop the key, and its job would be charged for a model that never ran.
+        if claimed.job.kind == E2eJobKind::Explore && runners::takes_org_model(&runner.kinds) {
             match hand_model(app, &user, &runner, project_id, &claimed.job) {
                 Ok(model) => {
                     claimed.model = Handed::Model(model);

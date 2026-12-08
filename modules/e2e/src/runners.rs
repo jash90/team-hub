@@ -28,16 +28,19 @@ pub struct Presence {
     pub shared: bool,
     pub version: String,
     /// The kinds of job it can do: "run", "list" since runners list a branch's tests, and
-    /// "explore" since they explore an app (TEAM-25).
+    /// "explore" since they explore an app (TEAM-25); and what it does with them ("suites",
+    /// "org-model").
     pub kinds: Vec<String>,
 }
 
 /// A runner that names no kinds is one from before jobs had kinds: it can only run the suite.
 /// "suites" is not a kind of job but what a runner does with one: it finds the suites on the
 /// commit itself, and runs the suite a job names (`docs/e2e-jobs.md` → "Finding the suites").
+/// Nor is "org-model": an exploration's runner builds the organization's model it is handed, and
+/// starts signed in as the job's session (TEAM-27, `docs/e2e-jobs.md` → "Exploring the app").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> =
-        kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites", "explore"].contains(&kind.as_str())).collect();
+        kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites", "explore", "org-model"].contains(&kind.as_str())).collect();
 
     match kinds.is_empty() {
         true => vec!["run".to_string()],
@@ -138,6 +141,17 @@ pub fn lists_tests(kinds: &[String]) -> bool {
 /// "Exploring the app"). A runner from before explorations would take one for a run of the suite.
 pub fn explores(kinds: &[String]) -> bool {
     kinds.iter().any(|kind| kind == "explore")
+}
+
+/// Whether an exploring runner takes the organization's model with its key, and the session a
+/// job names (TEAM-27). One from before drops both: it would run the suite's own model, signed out.
+pub fn takes_org_model(kinds: &[String]) -> bool {
+    kinds.iter().any(|kind| kind == "org-model")
+}
+
+/// Whether the runner of `org_id` with this id takes the organization's model and a job's session.
+pub fn runner_takes_org_model(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| takes_org_model(&runner.kinds)))
 }
 
 /// Whether the runner of `org_id` with this id explores.

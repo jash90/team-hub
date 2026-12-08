@@ -215,6 +215,10 @@ export const polish: Record<string, string> = {
   'Default model': 'Model domyślny',
   'Each run can choose another. Prices are per million tokens, input / output.': 'Każde zlecenie może wybrać inny. Ceny za milion tokenów, wejście / wyjście.',
   'What the server may do': 'Co serwer może wykonywać',
+  Explorations: 'Eksploracje',
+  'The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.':
+    'Klucz trafia jawnym tekstem do runnera każdej eksploracji: na komputer każdego członka, który może edytować projekt, a ten może go potem użyć poza team-hub i jego limitem. Zostaw wyłączone, by klucz został na serwerze.',
+  'Hand this key to the runners of explorations': 'Przekazuj ten klucz runnerom eksploracji',
   'Monthly spending cap (US dollars)': 'Miesięczny limit wydatków (dolary USA)',
   'Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.':
     'Gdy zlecenia z tego miesiąca i eksploracje z kluczem organizacji osiągną ten koszt, serwer nie podejmie kolejnych zleceń, a żadna eksploracja nie dostanie klucza. Puste pole oznacza brak limitu.',

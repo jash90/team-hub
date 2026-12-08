@@ -119,7 +119,12 @@ take it for a run of the whole suite. A `list` job is handed only to a runner th
 `"list"` and `"suites"`, and a `run` job with a `suite` only to one that names `"suites"`: a
 runner from before list jobs would take a list job for a run of the whole suite, and one from
 before suites were found would list or run the folder of `directory` instead. A run without a
-`suite` goes to any runner that runs.
+`suite` goes to any runner that runs. `"org-model"` says an exploring runner builds the
+organization's model it is handed and starts signed in as the job's `session` (TEAM-27): an
+exploration that names a `session` or a `model` is handed only to such a runner, and sending one
+to an older runner by name is refused (400 "That runner is from an older desktop app or runner: it
+cannot start signed in or use the organization's model…"), since an older one would drop both and
+explore signed out with the suite's own model. Only such a runner is handed the organization's key.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -333,15 +338,22 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   Settings → AI agents (the agents module's settings, `docs/agent-runs.md`), its key, its API
   address, and the model. The suite needs no model of its own, nor the `ai` package; a suite that
   sets one keeps it.
+  - The key goes to runners only once an owner turns on "Hand this key to the runners of
+    explorations" in Settings → AI agents (`exploreKeyToRunners` of the agents settings), which is
+    off until then, also for a key set before explorations took it: the key then reaches, in plain
+    text, the computer of any member who can edit a project (`docs/runners.md`), and the setting
+    says so. While it is off the organization has no key for explorations, as if none were set.
   - `model` names one of the chosen provider's models (400 for any other, or for one of another
     provider); left out, the provider's default model. Naming one when the organization has no key
-    for its provider is refused (400): leave it out, and the suite's own model is used.
+    for explorations is refused (400): leave it out, and the suite's own model is used.
   - When a runner claims the exploration, the claim carries
     `model: { provider, providerName, wire, apiUrl, model, apiKey, systemRole?, maxTokensField? }`:
     `wire` is `messages` (the Anthropic Messages API) or `chat` (OpenAI Chat Completions), and for
     `chat` the provider's role of the instructions and field that caps an answer where they differ
-    from a plain request (OpenAI: `developer`, `max_completion_tokens`). Without a key, `model` is
-    `null` and the runner leaves the model to the suite. Only an exploration's claim carries it, so
+    from a plain request (OpenAI: `developer`, `max_completion_tokens`). Without a key for
+    explorations, or for a runner that does not name `"org-model"` (it would drop the key, and its
+    job would be charged for a model that never ran), `model` is `null`, nothing is in the audit
+    log, nothing is charged, and the runner leaves the model to the suite. Only an exploration's claim carries it, so
     only a runner whose person can edit the project, in its organization, gets it; it is in no other
     answer (the job, the list, events, the log) and stored nowhere but as the organization's sealed
     secret. The job then shows the model it went with (`model`) and whose key (`modelProvider`, the

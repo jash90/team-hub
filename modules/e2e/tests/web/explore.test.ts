@@ -79,6 +79,7 @@ const agents: AgentSettings = {
   monthlyCapUsd: null,
   spentThisMonthUsd: 0,
   serverStatus: 'ready',
+  exploreKeyToRunners: true,
 };
 
 test('an exploration takes the organization’s model when an owner set a key, and warns when there is none or its budget is spent', () => {
@@ -96,6 +97,11 @@ test('an exploration takes the organization’s model when an owner set a key, a
   }
 
   assert.match(modelWarning({ ...agents, serverStatus: 'cap_reached' }) ?? '', /spent this month’s budget for the model/);
+
+  // A key an owner has not let runners have: no model to pick, and a warning that says so.
+  const kept = { ...agents, exploreKeyToRunners: false };
+  assert.equal(organizationModel(kept), null);
+  assert.match(modelWarning(kept) ?? '', /not handed to runners: an owner allows it in Settings → AI agents/);
 });
 
 test('a session is left out, or is a short name that e2e cannot take for an option', () => {

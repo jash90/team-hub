@@ -81,11 +81,11 @@ export function sessionProblem(session: string): string | null {
 
 /**
  * The organization's model for explorations: its provider, the models a job may name and the
- * default, when an owner set a key. Null without one (or when AI agents are switched off): the
- * runner then leaves the model to the suite.
+ * default, when an owner set a key and lets explorations' runners have it. Null otherwise (or when
+ * AI agents are switched off): the runner then leaves the model to the suite.
  */
 export function organizationModel(settings: AgentSettings | null): { provider: string; models: AgentSettings['models']; defaultModel: string } | null {
-  if (!settings?.keyConfigured) {
+  if (!settings?.keyConfigured || !settings.exploreKeyToRunners) {
     return null;
   }
 
@@ -98,6 +98,10 @@ export function organizationModel(settings: AgentSettings | null): { provider: s
 export function modelWarning(settings: AgentSettings | null): string | null {
   if (!settings?.keyConfigured) {
     return t('The organization has no model key: an owner sets it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.');
+  }
+
+  if (!settings.exploreKeyToRunners) {
+    return t('The organization’s model key is not handed to runners: an owner allows it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.');
   }
 
   if (settings.serverStatus === 'cap_reached') {

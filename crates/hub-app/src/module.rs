@@ -160,7 +160,8 @@ pub struct OrgModel {
     pub default_model: String,
     /// The models a request may name; empty where the provider's list is not known ahead.
     pub models: Vec<String>,
-    /// The organization's key for the provider; none while nobody has set one.
+    /// The organization's key for the provider; none while nobody has set one, or while an owner
+    /// has not let explorations' runners have it.
     pub api_key: Option<String>,
     /// The organization has spent this month's budget for the model.
     pub cap_reached: bool,

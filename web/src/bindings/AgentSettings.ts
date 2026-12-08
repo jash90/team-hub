@@ -17,4 +17,9 @@ serverKinds: Array<AgentRunKind>, monthlyCapUsd: number | null, spentThisMonthUs
 /**
  * "ready", "no_key" or "cap_reached": why the server does or does not take runs.
  */
-serverStatus: string, };
+serverStatus: string, 
+/**
+ * An owner lets an exploration's runner have the organization's key (TEAM-27): it then goes,
+ * in plain text, to the computer of whoever runs the job. Off until an owner turns it on.
+ */
+exploreKeyToRunners: boolean, };

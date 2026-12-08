@@ -1114,7 +1114,7 @@ impl JobRunner {
         owner: Option<(u32, u32)>,
     ) -> Result<Option<&'a JobModel>, Failure> {
         let Some(model) = model else {
-            session.push("[runner] Model: the suite's own model (no model key is set for the organization in team-hub)");
+            session.push("[runner] Model: the suite's own model (team-hub handed no model key of the organization)");
 
             return Ok(None);
         };

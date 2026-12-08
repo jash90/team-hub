@@ -18,6 +18,13 @@ use crate::types::{AgentModel, AgentProvider, AgentProviderSettings, AgentRunKin
 const PROVIDER_SETTING: &str = "agents:provider";
 const KINDS_SETTING: &str = "agents:server_kinds";
 const CAP_SETTING: &str = "agents:monthly_cap_usd";
+/// Whether an exploration's runner is handed the organization's key (TEAM-27). Unset means no:
+/// the key then reaches the computer of any member who may edit a project, so an owner says so.
+const KEY_TO_RUNNERS_SETTING: &str = "agents:explore_key_to_runners";
+
+fn key_to_runners(connection: &Connection, org_id: Id) -> ApiResult<bool> {
+    Ok(get_org_setting::<bool>(connection, org_id, KEY_TO_RUNNERS_SETTING)?.unwrap_or(false))
+}
 
 /// The key is sent to this address, so it must be HTTPS (or this machine, for tests).
 fn clean_api_url(url: &str) -> ApiResult<String> {
@@ -156,6 +163,7 @@ pub fn load(app: &App, connection: &Connection, org_id: Id, owner: bool, now: Da
         monthly_cap_usd,
         spent_this_month_usd: (spent_this_month_usd * 10_000.0).round() / 10_000.0,
         server_status: server_status.to_string(),
+        explore_key_to_runners: key_to_runners(connection, org_id)?,
     })
 }
 
@@ -191,6 +199,7 @@ pub struct SettingsInput {
     /// Null removes the cap.
     #[serde(deserialize_with = "double_option")]
     pub monthly_cap_usd: Option<Option<f64>>,
+    pub explore_key_to_runners: Option<bool>,
 }
 
 /// The catalog a save checks a model against: fetched before the save's transaction, from the
@@ -266,6 +275,10 @@ pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInpu
         Some(Some(cap)) => set_org_setting(connection, org_id, CAP_SETTING, &cap)?,
         Some(None) => clear_org_setting(connection, org_id, CAP_SETTING)?,
         None => {}
+    }
+
+    if let Some(hand) = input.explore_key_to_runners {
+        set_org_setting(connection, org_id, KEY_TO_RUNNERS_SETTING, &hand)?;
     }
 
     Ok(())
@@ -347,7 +360,7 @@ pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Opti
 
 /// The model the organization chose for its AI work, as another module hands it on
 /// (`Module::org_model`, TEAM-27): the chosen provider, its address, models and default model, and
-/// its key when one is set.
+/// its key when one is set and an owner lets explorations' runners have it.
 pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<OrgModel> {
     let settings = load(app, connection, org_id, true, Utc::now())?;
     let provider = provider(settings.provider);
@@ -368,7 +381,10 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Or
         api_url: settings.api_url,
         default_model: settings.default_model,
         models: provider.models.iter().map(|model| model.id.to_string()).collect(),
-        api_key: get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
+        api_key: match key_to_runners(connection, org_id)? {
+            true => get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
+            false => None,
+        },
         cap_reached: settings.server_status == "cap_reached",
     })
 }

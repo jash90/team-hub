@@ -371,6 +371,8 @@ export const exact: Record<string, string> = {
     'Ten runner to starsza aplikacja desktopowa albo runner: nie umie znaleźć zestawów testów na gałęzi. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   'That runner is from an older desktop app or runner: it cannot explore an app. Update it, or leave the job to any runner that fits':
     'Ten runner to starsza aplikacja desktopowa albo runner: nie umie eksplorować aplikacji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  "That runner is from an older desktop app or runner: it cannot start signed in or use the organization's model. Update it, or leave the job to any runner that fits":
+    'Ten runner to starsza aplikacja desktopowa albo runner: nie umie zacząć zalogowany ani użyć modelu organizacji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   "Only an administrator's runner with nobody at it can be shared": 'Wspólny może być tylko runner administratora, przy którym nikt nie siedzi',
   'A shared runner works with your own model key; add your Anthropic API key in Settings → My keys first': 'Wspólny runner pracuje na Twoim własnym kluczu modelu; najpierw dodaj swój klucz API Anthropic w Ustawienia → Moje klucze',
   'Your keys are changed in the browser, signed in, not with an API token': 'Klucze zmienia się w przeglądarce po zalogowaniu, nie tokenem API',
@@ -718,8 +720,8 @@ export const exact: Record<string, string> = {
   'The goal of an exploration cannot start with -': 'Cel eksploracji nie może zaczynać się od -',
   "A session is the name a setup test of the suite saves it under, such as admin: letters, digits, '.', '_' and '-', at most 64 characters, starting with a letter or a digit":
     "Sesja to nazwa, pod którą zapisuje ją test przygotowawczy zestawu, na przykład admin: litery, cyfry, '.', '_' i '-', najwyżej 64 znaki, zaczynająca się od litery albo cyfry",
-  "The organization has no model key in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own":
-    'Organizacja nie ma klucza do modelu w Ustawienia → Agenci AI, więc eksploracja nie może wskazać modelu: pomiń model, żeby użyć własnego modelu zestawu',
+  "The organization has no model key for explorations in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own":
+    'Organizacja nie ma klucza do modelu dla eksploracji w Ustawienia → Agenci AI, więc eksploracja nie może wskazać modelu: pomiń model, żeby użyć własnego modelu zestawu',
   "The organization has spent this month's budget for the model, so an exploration cannot use its key: an owner raises the monthly cap in Settings → AI agents":
     'Organizacja wydała już tegomiesięczny budżet na model, więc eksploracja nie może użyć jej klucza: właściciel podnosi miesięczny limit w Ustawienia → Agenci AI',
   'The result of an exploration is no test and verifies no issue': 'Wynik eksploracji nie jest testem i nie weryfikuje żadnego zgłoszenia',
