@@ -90,11 +90,13 @@ fn is_refused_access(reason: &str) -> bool {
 }
 
 /// A clone the person asked for that did not work, said so they know what to do next. The
-/// app has no GitHub token of its own: git reads the repository with the person's sign-in.
+/// app has no GitHub token of its own: git reads the repository with the person's sign-in, as
+/// their own git config gives it. Git's system-wide config is not read (`hardened_git`), so a
+/// credential helper set only there (Homebrew's or Git for Windows' default) is not used.
 pub fn clone_failure(name: &str, error: CoreError) -> CoreError {
     match error {
         CoreError::Git { command, reason } if is_refused_access(&reason) => CoreError::not_possible(format!(
-            "Git on this computer could not read {name} with your own git sign-in (git {command}: {reason}). Sign git in to GitHub, with a credential helper or with the GitHub CLI (gh auth login, then gh auth setup-git), and try again; or clone it yourself and choose the folder of your clone"
+            "Git on this computer could not read {name} with your own git sign-in (git {command}: {reason}). Sign git in to GitHub in your own git config, with the GitHub CLI (gh auth login, then gh auth setup-git) or a credential helper set with git config --global (one set only in git's system-wide config is not used by the app), and try again; or clone it yourself and choose the folder of your clone"
         )),
         CoreError::Git { command, reason } => CoreError::not_possible(format!("{name} could not be cloned (git {command}: {reason})")),
         error => error,
@@ -303,6 +305,7 @@ mod tests {
             let said = clone_failure("acme/web", CoreError::git("clone", reason)).to_string();
 
             assert!(said.contains("acme/web") && said.contains("Sign git in") && said.contains("gh auth setup-git"), "{said}");
+            assert!(said.contains("git config --global") && said.contains("system-wide config is not used"), "{said}");
             assert!(said.contains("choose the folder of your clone"), "{said}");
         }
 

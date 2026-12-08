@@ -461,7 +461,10 @@ async fn a_clone_git_may_not_read_says_how_to_sign_git_in_and_leaves_no_folder()
     assert!(refused.contains("could not read Acme/Web with your own git sign-in"), "{refused}");
     assert!(refused.contains("gh auth setup-git") && refused.contains("choose the folder of your clone"), "{refused}");
     assert!(names_in(parent.path()).is_empty(), "{:?}", names_in(parent.path()));
-    assert!(github.requests.lock().unwrap().iter().all(|(_, authorised)| !authorised));
+    // Git did ask GitHub, and with no token.
+    let asked = github.requests.lock().unwrap().clone();
+
+    assert!(!asked.is_empty() && asked.iter().all(|(_, authorised)| !authorised), "{asked:?}");
     assert!(bench.desktop.run(|core| core.repos()).await.unwrap().is_empty());
 
     // A clone that fails for another reason says it as it is, and leaves nothing behind either.
