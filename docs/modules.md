@@ -247,7 +247,10 @@ every page waits for: keep a heavy part that only one page needs behind `lazyVie
     project's navigation instead of the last one used.
   - `@/components/ui.tsx`: `Button`, `Dialog`, `ConfirmDialog`, `Picker`, `Menu`, `Popover`,
     `Tabs`, `Tag`, `Field`, `Empty`, `Spinner`, `ErrorNote`, `ProgressBar`, `Avatar`,
-    `InlineEdit`, `SettingsCard`, `attempt()`, `useBusy()`, `toast()`, `copyText()`. Each lives
+    `InlineEdit`, `SettingsCard`, `attempt()`, `useBusy()`, `toast()`, `copyText()`, and the
+    skeleton placeholders for a first load (`Skeleton`, `SkeletonGroup`, `SkeletonText`,
+    `SkeletonRows`, `SkeletonCard`, `SkeletonCards`, `SkeletonTable`, `SkeletonForm`: shown on
+    `!data && !error`, never on `loading`; a spinner stays for work in progress). Each lives
     in its own file under `components/ui/`; import them from `ui.tsx`, which is what stays
     stable.
   - `@/components/icon.tsx` (`Icon`, the names are the keys of its table),
