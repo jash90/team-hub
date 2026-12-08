@@ -3494,6 +3494,27 @@ td > .picker-field {
   border-bottom: 0;
 }
 
+.pr-said {
+  border-bottom: 1px solid var(--line);
+}
+
+.pr-said:last-child {
+  border-bottom: 0;
+}
+
+.pr-said-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 14px 0;
+}
+
+.pr-said > .markdown {
+  padding: 4px 14px 10px;
+}
+
 .pr-head-actions {
   display: flex;
   flex-wrap: wrap;

@@ -208,6 +208,47 @@ pub struct GithubPrFiles {
     pub truncated: bool,
 }
 
+/// What has been said on a pull request, read from GitHub: the comments of its conversation and
+/// its reviews with their summaries, oldest first. Comments on lines of the diff are not here.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubPrConversation {
+    pub entries: Vec<GithubPrConversationEntry>,
+    /// More was said than is listed here: team-hub reads 300 comments and 300 reviews.
+    pub truncated: bool,
+    /// Why GitHub could not be asked, or could not be asked for all of it; what was read is listed anyway.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GithubPrConversationEntry {
+    pub kind: ConversationKind,
+    /// The GitHub login of who wrote it; absent when their account is gone.
+    pub author: Option<String>,
+    pub avatar_url: Option<String>,
+    /// Markdown as written on GitHub; empty for a review that only gives its verdict.
+    pub body: String,
+    pub at: String,
+    pub url: Option<String>,
+}
+
+/// A comment, or a review and what it says about the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConversationKind {
+    Comment,
+    Approved,
+    ChangesRequested,
+    /// A review with a summary that neither approves nor asks for changes.
+    Commented,
+    /// A review whose verdict was dismissed; it no longer counts.
+    Dismissed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

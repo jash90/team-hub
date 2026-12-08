@@ -10,13 +10,14 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
+import { PullConversation } from './conversation.tsx';
 import { PullFiles } from './files.tsx';
 import { PullActions } from './pull-actions.tsx';
 import { ChecksTag, ReviewTag, STATE_ICON } from './pr-bits.tsx';
 
 const RUN_TONE: Record<GithubCheckRun['state'], 'green' | 'red' | 'amber'> = { passing: 'green', failing: 'red', running: 'amber' };
 
-/** A pull request on its own page: description, branches, commits and checks, with GitHub one link away. */
+/** A pull request on its own page: description, conversation, branches, commits and checks, with GitHub one link away. */
 export function PullView({ id }: { id: number }) {
   const detail = useRemote(() => api.get<GithubPrDetail>(`/api/m/github/pulls/${id}`), [id]);
 
@@ -93,6 +94,8 @@ export function PullView({ id }: { id: number }) {
         </header>
         {body.trim() ? <Markdown text={body} /> : <p className="muted">{t('No description.')}</p>}
       </section>
+
+      <PullConversation key={pr.id} id={pr.id} url={pr.url} />
 
       <section className="panel pr-section">
         <header className="panel-head">

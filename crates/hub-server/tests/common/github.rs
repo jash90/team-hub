@@ -80,16 +80,18 @@ pub struct Repository {
     /// Branch names GitHub refuses to delete.
     pub protected: Vec<String>,
     pub commits: Vec<Value>,
-    /// Every pull request's reviews, commits, changed files, and every commit's check runs.
+    /// Every pull request's reviews, comments, commits, changed files, and every commit's check runs.
     pub reviews: Value,
+    /// `GET /repos/{owner}/{repo}/issues/{number}/comments`: the comments of a pull request's conversation.
+    pub issue_comments: Value,
     pub pull_commits: Value,
     pub files: Value,
     pub check_runs: Value,
 }
 
 impl Default for Repository {
-    /// An open pull request of WEB-1 with an approval and a check still running, a merged one
-    /// of "Old work", two branches and a commit.
+    /// An open pull request of WEB-1 with a conversation and an approval and a check still
+    /// running, a merged one of "Old work", two branches and a commit.
     fn default() -> Self {
         Self {
             info: json!({ "default_branch": "trunk" }),
@@ -105,7 +107,20 @@ impl Default for Repository {
             protected: Vec::new(),
             commits: vec![json!({ "sha": "c1", "html_url": "https://github.com/acme/web/commit/c1", "author": { "login": "octocat" },
                                   "commit": { "message": "WEB-1 first #done", "author": { "name": "Mona", "email": "m@example.com", "date": "2026-11-12T07:00:00Z" } } })],
-            reviews: json!([{ "user": { "login": "a" }, "state": "CHANGES_REQUESTED" }, { "user": { "login": "a" }, "state": "APPROVED" }]),
+            reviews: json!([
+                { "id": 1, "user": { "login": "a", "avatar_url": "https://avatars.example/a" }, "state": "CHANGES_REQUESTED", "body": "The cache is never cleared.",
+                  "submitted_at": "2026-11-12T09:00:00Z", "html_url": "https://github.com/acme/web/pull/5#pullrequestreview-1" },
+                { "id": 2, "user": { "login": "b" }, "state": "COMMENTED", "body": "",
+                  "submitted_at": "2026-11-12T09:30:00Z", "html_url": "https://github.com/acme/web/pull/5#pullrequestreview-2" },
+                { "id": 3, "user": { "login": "a", "avatar_url": "https://avatars.example/a" }, "state": "APPROVED", "body": "",
+                  "submitted_at": "2026-11-12T11:00:00Z", "html_url": "https://github.com/acme/web/pull/5#pullrequestreview-3" }
+            ]),
+            issue_comments: json!([
+                { "id": 11, "user": { "login": "octocat", "avatar_url": "https://avatars.example/octocat" }, "body": "Ready for a look.",
+                  "created_at": "2026-11-12T08:30:00Z", "html_url": "https://github.com/acme/web/pull/5#issuecomment-11" },
+                { "id": 12, "user": { "login": "octocat", "avatar_url": "https://avatars.example/octocat" }, "body": "Cleared on **every** sync now.",
+                  "created_at": "2026-11-12T10:00:00Z", "html_url": "https://github.com/acme/web/pull/5#issuecomment-12" }
+            ]),
             pull_commits: json!([{ "sha": "c5a", "html_url": "https://github.com/acme/web/commit/c5a", "author": { "login": "octocat" },
                                    "commit": { "message": "WEB-1 Sync the catalog", "author": { "name": "Mona", "date": "2026-11-12T07:00:00Z" } } }]),
             files: json!([
@@ -270,7 +285,15 @@ fn router(github: FakeGithub) -> Router {
         .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(merge_pull))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/reviews",
-            get(|State(github): State<FakeGithub>| async move { Json(github.state().repository.reviews.clone()) }),
+            get(|State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>| async move {
+                Json(page(github.state().repository.reviews.as_array().map(Vec::as_slice).unwrap_or_default(), &query))
+            }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/comments",
+            get(|State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>| async move {
+                Json(page(github.state().repository.issue_comments.as_array().map(Vec::as_slice).unwrap_or_default(), &query))
+            }),
         )
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/commits",

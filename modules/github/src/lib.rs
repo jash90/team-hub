@@ -7,6 +7,7 @@ pub mod app;
 pub mod app_routes;
 pub mod branches;
 pub mod client;
+pub mod conversation;
 pub mod drift;
 pub mod ingest;
 pub mod link;
