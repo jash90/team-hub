@@ -341,9 +341,11 @@ pub fn check_manages(app: &App, user_token: &str, github_user_id: i64, info: &In
                 200 if answer.body["state"] == "active" && answer.body["role"] == "admin" => Ok(()),
                 // A member who is not an owner, one whose invitation waits, or no member at all.
                 200 | 404 => Err(ApiError::forbidden(format!("Only an owner of the GitHub organization {} can connect its installation", info.account_login))),
+                // GitHub gives its reason; the usual ones are listed for when it does not.
                 403 => Err(ApiError::forbidden(format!(
-                    "GitHub does not tell TeamHub who owns {}: the GitHub App needs the organization permission Members (read), accepted on this installation",
-                    info.account_login
+                    "GitHub does not tell TeamHub who owns {} ({}). The GitHub App needs the organization permission Members (read), accepted on this installation; the organization may also have blocked the app, or ask for a SAML single sign-on session when you authorize it",
+                    info.account_login,
+                    answer.body["message"].as_str().unwrap_or("no details")
                 ))),
                 status => Err(ApiError::upstream(format!("GitHub answered {status} when asked who owns {}", info.account_login))),
             }

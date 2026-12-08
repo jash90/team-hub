@@ -753,8 +753,10 @@ export const patterns: Record<string, string> = {
   'GitHub answered {status} when the grant was revoked': 'GitHub odpowiedział kodem {status} przy cofaniu autoryzacji',
   'Only an owner of the GitHub organization {login} can connect its installation':
     'Instalację może podłączyć tylko właściciel organizacji {login} na GitHubie',
-  'GitHub does not tell TeamHub who owns {login}: the GitHub App needs the organization permission Members (read), accepted on this installation':
-    'GitHub nie mówi TeamHubowi, kto jest właścicielem {login}: aplikacja GitHub potrzebuje uprawnienia organizacji Members (read), zaakceptowanego w tej instalacji',
+  'GitHub does not tell TeamHub who owns {login} ({message}). The GitHub App needs the organization permission Members (read), accepted on this installation; the organization may also have blocked the app, or ask for a SAML single sign-on session when you authorize it':
+    'GitHub nie mówi TeamHubowi, kto jest właścicielem {login} ({t:message}). Aplikacja GitHub potrzebuje uprawnienia organizacji Members (read), zaakceptowanego w tej instalacji; organizacja mogła też zablokować aplikację albo wymagać sesji logowania jednokrotnego SAML przy jej autoryzacji',
+  'You authorized TeamHub on GitHub as {login}, which is not the GitHub account linked in your profile; sign in to GitHub with that one and connect again':
+    'Autoryzowano TeamHub na GitHubie jako {login}, a to nie jest konto GitHub połączone w Twoim profilu; zaloguj się na GitHubie tym kontem i połącz ponownie',
   'GitHub answered {status} when asked who owns {login}': 'GitHub odpowiedział kodem {status} na pytanie, kto jest właścicielem {login}',
   'The installation is on the GitHub account {login}; only that account can connect it':
     'Instalacja jest na koncie GitHub {login}; podłączyć ją może tylko to konto',

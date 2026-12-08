@@ -190,7 +190,10 @@ marked failed when it starts again, and one still being made after a day by the 
   live only in memory, for at most an hour. An installation number GitHub puts in a browser
   address can be forged, and GitHub lists an installation to everybody who reaches one of its
   repositories, so an organization's owner claims an installation only with the GitHub account
-  linked in their profile, and only when that account manages it: GitHub lists the installation
+  linked in their profile, and only when that account manages it. GitHub is asked with the token
+  of the authorization that ends the installation, which must be the linked account's (a GitHub
+  organization with SAML single sign-on shows itself only to a token made in a session with
+  single sign-on, which the token stored with the link may not have been): GitHub lists the installation
   to it, and it is the GitHub user the installation is for, or an owner (`admin`) of that GitHub
   organization (`GET /user/memberships/orgs/{org}`, which needs the App's organization permission
   Members: read; an App registered before it asked for it is given that permission by hand in

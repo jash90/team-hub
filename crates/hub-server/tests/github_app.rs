@@ -188,8 +188,8 @@ async fn an_installation_is_claimed_only_by_someone_whose_github_account_reaches
         location.unwrap().starts_with("/settings/github?error=This%20connection%20did%20not%20start"),
         "another owner's state is refused"
     );
-    let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await;
-    assert_eq!(location.as_deref(), Some("/settings/github?installed=acme"), "and still works for the owner it was handed to");
+    let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=wrong&state={state}")).await;
+    assert!(location.unwrap().starts_with("/settings/github?error=GitHub%20did%20not%20accept"), "a bad code is GitHub's refusal");
 
     assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
     let installations = hub.installations().await;
@@ -821,7 +821,7 @@ async fn an_installation_is_claimed_only_with_a_linked_github_account_that_owns_
     // An app the organization has not let tell who owns it claims nothing either.
     hub.github.state().memberships.insert("acme".to_string(), json!({ "state": "active", "role": "admin" }));
     hub.github.state().members_hidden = true;
-    refused(&hub.install(5).await, "GitHub%20does%20not%20tell%20TeamHub%20who%20owns%20acme");
+    refused(&hub.install(5).await, "GitHub%20does%20not%20tell%20TeamHub%20who%20owns%20acme%20%28Resource%20not%20accessible%20by%20integration%29");
     assert_eq!(claim_of_5(&hub), (0, 0, 0));
     assert_eq!(unfinished(&mut hub).await, [5], "every refusal leaves it to be finished");
 
@@ -841,17 +841,73 @@ async fn an_installation_on_a_github_user_account_is_claimed_only_by_that_accoun
     hub.register().await;
     let github = hub.github.clone();
     hub.github.state().user_installations = vec![8, 9];
-    hub.github.state().installation_accounts.insert(8, json!({ "id": 583231, "login": "octocat", "type": "User" }));
-    // A login is a name its account can give up; the number stays the account's.
-    hub.github.state().installation_accounts.insert(9, json!({ "id": 4711, "login": "octocat-old", "type": "User" }));
+    // A login is a name its account can give up and another account take; the number stays the
+    // account's. The account linked as octocat has been renamed since; another one took the name.
+    hub.github.state().installation_accounts.insert(8, json!({ "id": 583231, "login": "octocat-renamed", "type": "User" }));
+    hub.github.state().installation_accounts.insert(9, json!({ "id": 4711, "login": "octocat", "type": "User" }));
     assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
 
     let landed = hub.install(9).await;
-    assert!(landed.starts_with("/settings/github?error=The%20installation%20is%20on%20the%20GitHub%20account%20octocat-old"), "{landed}");
+    assert!(landed.starts_with("/settings/github?error=The%20installation%20is%20on%20the%20GitHub%20account%20octocat%3B"), "{landed}");
     assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE claimed_by IS NOT NULL"), 0);
 
-    assert_eq!(hub.install(8).await, "/settings/github?installed=octocat");
+    assert_eq!(hub.install(8).await, "/settings/github?installed=octocat-renamed");
     assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE id = 8 AND claimed_by IS NOT NULL AND org_id = 1"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installation_on_a_github_user_account_is_claimed_by_the_person_who_linked_it_not_another_owner() {
+    let mut hub = web().await;
+    hub.register().await;
+    let app = hub.app.clone();
+    let github = hub.github.clone();
+    hub.github.state().user_installations = vec![8];
+    hub.github.state().installation_accounts.insert(8, json!({ "id": 583231, "login": "octocat", "type": "User" }));
+    assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 1, "login": "hub-owner" })).await, "/settings/profile?github=linked");
+    let (mut second, _) = common::other_org(&app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+    assert_eq!(Hub::link_with(&github, &mut second, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
+
+    // Both owners see it on GitHub; only the one whose own linked account it is on claims it.
+    let landed = hub.install(8).await;
+    assert!(landed.starts_with("/settings/github?error=The%20installation%20is%20on%20the%20GitHub%20account%20octocat%3B"), "{landed}");
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE claimed_by IS NOT NULL"), 0);
+
+    assert_eq!(Hub::install_as(&github, &mut second, 8).await, "/settings/github?installed=octocat");
+    assert_eq!(count(&hub, "SELECT org_id FROM gh_installation WHERE id = 8 AND claimed_by IS NOT NULL"), 2);
+}
+
+/// GitHub's setup redirect as `client`, then the way back with the code GitHub gave for `code`;
+/// where the person lands.
+async fn connect_with_code(client: &mut Client, installation: i64, code: &str) -> String {
+    let (_, location) = client.visit(&format!("/hooks/github/app/setup?installation_id={installation}&setup_action=install")).await;
+    let state = parameter(&location.unwrap(), "state").unwrap();
+
+    client.visit(&format!("/hooks/github/app/authorized?code={code}&state={state}")).await.1.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_claim_is_checked_with_this_authorization_of_the_linked_github_account() {
+    let mut hub = web().await;
+    hub.register().await;
+    let github = hub.github.clone();
+    hub.github.state().user_installations = vec![5];
+    assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
+
+    // Signed in to GitHub with another account than the linked one, the person authorized that one.
+    hub.github.state().account = json!({ "id": 4242, "login": "someone-else" });
+    let landed = connect_with_code(&mut hub.admin, 5, "user-code").await;
+    assert!(landed.starts_with("/settings/github?error=You%20authorized%20TeamHub%20on%20GitHub%20as%20someone-else"), "{landed}");
+    assert_eq!(claim_of_5(&hub), (0, 0, 0));
+    hub.github.state().account = json!({ "id": 583231, "login": "octocat" });
+
+    // An organization with SAML single sign-on tells who owns it only to a token made in a session
+    // with single sign-on: the one of this authorization, not the one of the link made before.
+    hub.github.state().sso_token = Some("ghu_sso".to_string());
+    let landed = connect_with_code(&mut hub.admin, 5, "user-code").await;
+    assert!(landed.starts_with("/settings/github?error=GitHub%20does%20not%20tell%20TeamHub%20who%20owns%20acme%20%28Resource%20protected%20by%20organization%20SAML"), "{landed}");
+    assert_eq!(claim_of_5(&hub), (0, 0, 0));
+    assert_eq!(connect_with_code(&mut hub.admin, 5, "sso-code").await, "/settings/github?installed=acme");
+    assert_eq!(claim_of_5(&hub), (1, 1, 0));
 }
 
 #[tokio::test(flavor = "multi_thread")]

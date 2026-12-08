@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use crate::actions::run_actions;
 use crate::app::{
-    add_installation_repo, check_manages, fetch_installation, fetch_installation_repos, forget_installation_token, installation_active,
+    add_installation_repo, check_manages, exchange_code, fetch_installation, fetch_installation_repos, fetch_user, forget_installation_token, installation_active,
     installation_org, installation_reaches, installations, manifest, new_state, registration, store_installation_repos, take_state,
     upsert_installation, user_installation_ids, web_url, AppRegistration, InstallationInfo, InstallationRepo, APP_CLIENT_SECRET, APP_KEY_SECRET,
     APP_SETTING, APP_WEBHOOK_SECRET,
@@ -429,9 +429,11 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Qu
 /// GitHub sends the person back here after they authorized the app, with the state that shows
 /// they started the connection here. The installation is claimed only when the GitHub account
 /// they linked manages it (`check_manages`): it is that user account, or an owner of that
-/// organization. Its user token asks GitHub; the code of this trip is not needed for it. A person
-/// who links their own account comes back here too (the app has one callback address), and is
-/// told apart by the kind of the trip before anybody needs to be an administrator.
+/// organization. GitHub is asked with the token of this authorization, which has to be the linked
+/// account's: an organization with SAML single sign-on lets a token see it only when it was made
+/// in a session with single sign-on, which the token stored with the link may not have been. A
+/// person who links their own account comes back here too (the app has one callback address),
+/// and is told apart by the kind of the trip before anybody needs to be an administrator.
 pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
     let state = query.get("state").cloned();
 
@@ -453,9 +455,17 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
                 return Err(ApiError::forbidden("The authorization was declined on GitHub"));
             }
 
-            // The link may have ended since the setup (unlinked, or GitHub no longer renews it).
-            let user_token = crate::link::user_token(app, user.id)?.ok_or_else(|| ApiError::forbidden(LINK_FIRST))?.token;
+            // The link may have ended since the setup.
             let github_user_id = app.read(|connection| crate::link::linked_github_id(connection, user.id))?.ok_or_else(|| ApiError::forbidden(LINK_FIRST))?;
+            let code = query.get("code").ok_or_else(|| ApiError::bad_request("GitHub did not send an authorization code"))?;
+            let user_token = exchange_code(app, code)?.access_token;
+            let (authorized_id, authorized_login) = fetch_user(app, &user_token)?;
+
+            if authorized_id != github_user_id {
+                return Err(ApiError::forbidden(format!(
+                    "You authorized TeamHub on GitHub as {authorized_login}, which is not the GitHub account linked in your profile; sign in to GitHub with that one and connect again"
+                )));
+            }
 
             if !user_installation_ids(app, &user_token)?.contains(&installation) {
                 return Err(ApiError::forbidden("Your GitHub account cannot see this installation"));
