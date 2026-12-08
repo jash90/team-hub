@@ -28,7 +28,16 @@ async fn list_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<Proj
 }
 
 async fn create_project(State(app): State<App>, user: AuthUser, Json(new): Json<NewProject>) -> Reply<Project> {
-    app.run(move |app| app.write(user.actor(), |tx| projects::create_project(tx, &user, &new))).await.map(Json)
+    app.run(move |app| {
+        app.write(user.actor(), |tx| {
+            let project = projects::create_project(tx, &user, &new)?;
+            projects::audit_created(tx, &user, &project, new.template.as_deref())?;
+
+            Ok(project)
+        })
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]

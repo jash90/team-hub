@@ -5,6 +5,7 @@ use axum::http::HeaderMap;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use hub_app::client::ClientIp;
+use hub_app::services::audit::Target;
 use hub_app::services::invitations::{self, AddressInput, Delivery};
 use hub_app::services::membership;
 use hub_app::services::orgs;
@@ -12,9 +13,9 @@ use hub_app::services::signup;
 use hub_app::services::users::{self, NewUser, UserPatch};
 use hub_app::auth::Account;
 use hub_app::{auth, ApiError, App, AuthUser};
-use hub_core::{Id, OrgRole, Role, User};
+use hub_core::{AuditKind, Id, OrgRole, Role, User};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::shared::{Reply, OK};
 
@@ -100,7 +101,19 @@ async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, J
             return Ok(answer);
         }
 
-        let created = app.db.write(|tx| users::create_user(tx, user.org, org_role, &person.new))?;
+        let created = app.write(user.actor(), |tx| {
+            let created = users::create_user(tx, user.org, org_role, &person.new)?;
+            let mut detail = json!({ "role": org_role });
+
+            // An account that administers the instance from the start says so, as a promotion does.
+            if created.role != Role::Member {
+                detail["instanceRole"] = json!(created.role);
+            }
+
+            tx.audit(user.org, AuditKind::MemberAdded, Target::new("user", Some(created.id), created.name.clone()), detail)?;
+
+            Ok(created)
+        })?;
 
         Ok(serde_json::to_value(created)?)
     })
@@ -117,7 +130,9 @@ async fn update_user(State(app): State<App>, user: AuthUser, client: ClientIp, h
 
     app.run(move |app| {
         app.write(user.actor(), |tx| {
+            let before = users::get_member(tx, user.org, id)?;
             let changed = users::update_user(tx, &user, id, &patch)?;
+            users::audit_changes(tx, &user, &before, &changed)?;
 
             if user.id == id && (patch.password.is_some() || !changed.email.eq_ignore_ascii_case(&user.email)) {
                 users::end_other_sessions(tx, id, keep.as_deref())?;

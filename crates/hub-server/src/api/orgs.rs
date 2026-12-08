@@ -1,15 +1,16 @@
 //! The organization the caller acts in, the ones they belong to, switching a browser session
 //! between them (TEAM-62), and founding a new one (TEAM-64).
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::auth::{self, Account};
 use hub_app::client::ClientIp;
+use hub_app::services::audit::{self, AuditQuery};
 use hub_app::services::{orgs, signup, storage};
-use hub_app::{App, AuthUser};
-use hub_core::{Id, MyOrganization, OrgStorage, Organization};
+use hub_app::{ApiError, App, AuthUser};
+use hub_core::{AuditPage, Id, MyOrganization, OrgStorage, Organization};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -20,6 +21,7 @@ pub fn routes() -> Router<App> {
         .route("/me/orgs", get(mine))
         .route("/org", get(current).patch(rename))
         .route("/org/storage", get(org_storage))
+        .route("/org/audit", get(audit_log))
         .route("/session/org", post(switch))
         .route("/orgs", post(found))
 }
@@ -66,6 +68,16 @@ async fn rename(State(app): State<App>, user: AuthUser, Json(request): Json<Rena
 async fn org_storage(State(app): State<App>, user: AuthUser) -> Reply<OrgStorage> {
     user.require_owner()?;
     app.run(move |app| app.read(|connection| storage::organization(connection, app, user.org))).await.map(Json)
+}
+
+/// The audit log of the organization the request acts in, newest first (`audit::list`): for its
+/// owners and the instance's administrator acting in it. Another organization's is nobody's here.
+async fn audit_log(State(app): State<App>, user: AuthUser, Query(query): Query<AuditQuery>) -> Reply<AuditPage> {
+    if !user.is_owner() && !user.is_operator() {
+        return Err(ApiError::forbidden("Only an owner of the organization or the administrator of this instance can read its audit log"));
+    }
+
+    app.run(move |app| app.read(|connection| audit::list(connection, user.org, &query))).await.map(Json)
 }
 
 #[derive(Deserialize)]

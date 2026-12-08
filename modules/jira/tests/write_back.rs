@@ -912,6 +912,48 @@ async fn only_an_administrator_decides_and_only_for_a_project_from_jira_cloud() 
     assert!(message.contains("Cloud"), "{message}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_write_back_is_in_the_organizations_audit_log_when_it_changes_something() {
+    let setup = off().await;
+    let entries = |setup: &Setup| -> Vec<Value> {
+        setup
+            .app
+            .read(|connection| {
+                query_all(
+                    connection,
+                    "SELECT json_object('kind', kind, 'actorId', actor_id, 'target', target_label, 'detail', json(detail))
+                     FROM org_audit WHERE org_id = ?1 AND project = 'WEB' ORDER BY id",
+                    [FIRST_ORG],
+                    |row| row.get::<_, String>(0),
+                )
+            })
+            .unwrap()
+            .into_iter()
+            .map(|text| serde_json::from_str(&text).unwrap())
+            .collect()
+    };
+
+    switch_on(&setup).await;
+    let log = entries(&setup);
+    assert_eq!(log.len(), 1, "{log:#?}");
+    assert_eq!((log[0]["kind"].clone(), log[0]["actorId"].clone(), log[0]["target"].clone()), (json!("settings.changed"), json!(setup.admin.user.id), json!("jira")));
+    assert_eq!(
+        log[0]["detail"],
+        json!({ "changes": { "writeBack": { "from": false, "to": true }, "writeBackBy": { "from": null, "to": setup.admin.user.name } } })
+    );
+
+    // Switched on again by the same owner: nothing changed.
+    switch_on(&setup).await;
+    assert_eq!(entries(&setup).len(), 1);
+
+    switch_off(&setup).await;
+    let log = entries(&setup);
+    assert_eq!(log.len(), 2, "{log:#?}");
+    assert_eq!(log[1]["detail"], json!({ "changes": { "writeBack": { "from": true, "to": false } } }));
+    switch_off(&setup).await;
+    assert_eq!(entries(&setup).len(), 2);
+}
+
 /// The small project, imported, with changes still staying here.
 async fn off() -> Setup {
     let setup = connected(small(true)).await;

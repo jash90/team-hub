@@ -39,7 +39,7 @@ struct QuotaRequest {
 async fn set_quota(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<QuotaRequest>) -> Reply<OrgStorage> {
     user.require_operator()?;
     app.run(move |app| {
-        let storage = app.db.write(|tx| storage::set_quota(tx, app, id, request.quota_bytes))?;
+        let storage = app.db.write(|tx| storage::set_quota(tx, app, &user.actor(), id, request.quota_bytes))?;
         tracing::info!("the storage quota of organization {id} is now {} bytes{}", storage.quota_bytes, if storage.custom_quota { "" } else { " (the default)" });
 
         Ok(storage)
@@ -56,7 +56,7 @@ struct ModuleRequest {
 async fn set_module(State(app): State<App>, user: AuthUser, Path(id): Path<String>, Json(request): Json<ModuleRequest>) -> Reply<Value> {
     user.require_operator()?;
     app.run(move |app| {
-        app.set_module_enabled(&id, request.enabled)?;
+        app.set_module_enabled(&user.actor(), &id, request.enabled)?;
 
         // The switch is the instance's, so every organization's open browsers load or drop the
         // module's screens.

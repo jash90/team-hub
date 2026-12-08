@@ -7,14 +7,15 @@ use std::collections::BTreeMap;
 use axum::extract::{Path, State};
 use axum::routing::get;
 use axum::{Json, Router};
-use hub_app::access::project_access;
+use hub_app::access::{project_access, ProjectAccess};
 use hub_app::db::{query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
+use hub_app::services::audit::{self, Target};
 use hub_app::{ApiError, ApiResult, App, AuthUser, ProjectRepository, Tx};
-use hub_core::Id;
+use hub_core::{AuditKind, Id};
 use rusqlite::Connection;
 use serde::{Deserialize, Deserializer};
-use serde_json::json;
+use serde_json::{json, Map, Value};
 
 use crate::types::{E2eSettings, E2eTraceMode, E2eVideoMode};
 
@@ -334,13 +335,82 @@ fn save_secrets(app: &App, tx: &Tx, project_id: Id, settings: &E2eSettings, chan
     Ok(())
 }
 
+/// Each stored secret of the project by name, with its sealed bytes: a secret saved again seals
+/// anew, so it reads as replaced.
+fn sealed_secrets(connection: &Connection, project_id: Id) -> ApiResult<BTreeMap<String, Vec<u8>>> {
+    let prefix = secret_prefix(project_id);
+    let rows = query_all(
+        connection,
+        "SELECT substr(name, ?2), sealed FROM secret WHERE substr(name, 1, ?3) = ?1",
+        (&prefix, prefix.len() as i64 + 1, prefix.len() as i64),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)),
+    )?;
+
+    Ok(rows.into_iter().collect())
+}
+
+/// Writes what a save changed to the audit log of the project's organization (TEAM-63): one
+/// `SettingsChanged` entry with the plain settings that changed (the variables by name only), and
+/// one entry for each secret set, replaced or removed, by name alone. Nothing when nothing changed.
+fn audit_saved(tx: &Tx, access: &ProjectAccess, before: &E2eSettings, after: &E2eSettings, sealed: BTreeMap<String, Vec<u8>>) -> ApiResult<()> {
+    let plain = |settings: &E2eSettings| -> ApiResult<Value> {
+        let mut fields = serde_json::to_value(settings)?;
+
+        if let Some(fields) = fields.as_object_mut() {
+            for derived in ["projectRepo", "secretNames", "env"] {
+                fields.remove(derived);
+            }
+        }
+
+        Ok(fields)
+    };
+    let mut changes = audit::differences(&plain(before)?, &plain(after)?);
+    let mut variables = Map::new();
+
+    for (list, names) in [
+        ("added", after.env.keys().filter(|name| !before.env.contains_key(*name)).collect::<Vec<_>>()),
+        ("changed", after.env.iter().filter(|(name, value)| before.env.get(*name).is_some_and(|old| old != *value)).map(|(name, _)| name).collect()),
+        ("removed", before.env.keys().filter(|name| !after.env.contains_key(*name)).collect()),
+    ] {
+        if !names.is_empty() {
+            variables.insert(list.to_string(), json!(names));
+        }
+    }
+
+    if !variables.is_empty() {
+        changes.insert("env".to_string(), Value::Object(variables));
+    }
+
+    if !changes.is_empty() {
+        tx.audit_project(access, AuditKind::SettingsChanged, Target::in_project(access, "settings", None, "e2e"), json!({ "changes": changes }))?;
+    }
+
+    let now = sealed_secrets(tx, access.id)?;
+    let names: std::collections::BTreeSet<&String> = sealed.keys().chain(now.keys()).collect();
+
+    for name in names {
+        let kind = match (sealed.get(name), now.get(name)) {
+            (None, Some(_)) => AuditKind::SecretSet,
+            (Some(old), Some(new)) if old != new => AuditKind::SecretRotated,
+            (Some(_), None) => AuditKind::SecretRemoved,
+            _ => continue,
+        };
+
+        tx.audit_project(access, kind, Target::in_project(access, "secret", None, name.as_str()), json!({}))?;
+    }
+
+    Ok(())
+}
+
 /// Saves a project administrator's changes and answers with the settings as they now are.
 pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &SettingsInput) -> ApiResult<E2eSettings> {
     let access = project_access(tx, user, project_key)?;
     access.require_admin()?;
 
     let known = app.project_repositories(tx, access.id)?;
-    let settings = merged(load_with_project_repo(app, tx, access.id)?, input, &known)?;
+    let current = load_with_project_repo(app, tx, access.id)?;
+    let sealed = sealed_secrets(tx, access.id)?;
+    let settings = merged(current.clone(), input, &known)?;
 
     tx.execute(
         "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at)
@@ -362,6 +432,7 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
         ],
     )?;
     save_secrets(app, tx, access.id, &settings, input.secrets.as_ref().unwrap_or(&BTreeMap::new()))?;
+    audit_saved(tx, &access, &current, &settings, sealed)?;
     tx.emit("e2e.settings", Some(access.id), None, json!({ "repo": settings.repo }))?;
 
     load_with_project_repo(app, tx, access.id)

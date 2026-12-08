@@ -18,13 +18,15 @@
 //! cleanup runs it every hour, so a total that went wrong somehow is right again within the hour.
 
 use axum::http::StatusCode;
-use hub_core::{Id, InstanceStorage, OrgStorage};
+use hub_core::{AuditKind, Id, InstanceStorage, OrgStorage};
 use rusqlite::{Connection, OptionalExtension};
+use serde_json::json;
 
-use crate::app::App;
+use crate::app::{Actor, App};
 use crate::config::Config;
 use crate::db::query_all;
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::{self, Target};
 
 /// The largest quota the operator may give an organization (1 PiB): anything more is a typo.
 const LARGEST_QUOTA: i64 = 1 << 50;
@@ -143,18 +145,28 @@ pub fn room(connection: &Connection, app: &App, org_id: Id) -> ApiResult<u64> {
 }
 
 /// Gives `org_id` a quota of its own, or the instance's default again with `None`. The operator's
-/// alone (the caller checks). A quota below what the organization already uses deletes nothing; it
-/// only refuses uploads until enough is gone.
-pub fn set_quota(connection: &Connection, app: &App, org_id: Id, quota: Option<i64>) -> ApiResult<OrgStorage> {
+/// alone (the caller checks), and written to the organization's audit log when it changed what is
+/// stored, in bytes with `null` for the default: one of its own equal to the default is a change
+/// too. A quota below what the organization already uses deletes nothing; it only refuses uploads
+/// until enough is gone.
+pub fn set_quota(connection: &Connection, app: &App, actor: &Actor, org_id: Id, quota: Option<i64>) -> ApiResult<OrgStorage> {
     if quota.is_some_and(|bytes| !(0..=LARGEST_QUOTA).contains(&bytes)) {
         return Err(ApiError::bad_request("A quota is a number of bytes from 0 to 1 PB, or none for the instance's default"));
     }
 
-    organization(connection, app, org_id)?;
+    let found = organization(connection, app, org_id)?;
+    let before: Option<i64> =
+        connection.query_row("SELECT quota_bytes FROM org_storage WHERE org_id = ?1", [org_id], |row| row.get(0)).optional()?.flatten();
     connection.execute(
         "INSERT INTO org_storage (org_id, quota_bytes) VALUES (?1, ?2) ON CONFLICT (org_id) DO UPDATE SET quota_bytes = excluded.quota_bytes",
         (org_id, quota),
     )?;
+
+    if before != quota {
+        let shown = audit::as_operator(connection, actor, org_id)?;
+        let target = Target::new("organization", Some(org_id), found.name);
+        audit::record(connection, &shown, org_id, AuditKind::OrgQuotaChanged, target, json!({ "quota": audit::change(before, quota) }))?;
+    }
 
     organization(connection, app, org_id)
 }

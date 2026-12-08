@@ -551,7 +551,7 @@ async fn another_modules_tools_are_listed_and_callable_while_it_is_enabled_and_a
     assert_eq!(agent.error("find_pages", json!({})).await, "Say what to look for");
     assert_eq!(agent.error("get_issue", json!({ "key": "WEB-1" })).await, "Issue not found");
 
-    world.app.set_module_enabled("wiki", false).expect("the module is switched off");
+    world.app.set_module_enabled(&hub_app::Actor::system("tests"), "wiki", false).expect("the module is switched off");
     let listed = agent.rpc("tools/list", Value::Null).await;
     let gone = agent.rpc("tools/call", json!({ "name": "find_pages", "arguments": { "text": "deploy" } })).await;
 

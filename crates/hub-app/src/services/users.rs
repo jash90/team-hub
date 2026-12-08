@@ -1,13 +1,15 @@
 use hub_core::text::{fold, handle_of};
-use hub_core::{ApiToken, Id, OrgRole, Role, User};
+use hub_core::{ApiToken, AuditKind, Id, OrgRole, Role, User};
 use rusqlite::Connection;
 use serde::Deserialize;
+use serde_json::json;
 
-use crate::app::{App, Tx};
+use crate::app::{Actor, App, Tx};
 use crate::auth::{self, AuthUser, Session};
 use crate::client::ClientIp;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::{self, change, Target};
 use crate::services::invitations;
 use crate::services::{joining, membership, orgs, signup};
 
@@ -384,6 +386,30 @@ pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {
     get_user(tx, id)
 }
 
+/// The audit log's entries for what an owner, or the instance's administrator, changed of a
+/// person in the caller's organization, `before` and `after` being the person as `get_member`
+/// reads them: their role in it, whether they are active in it, their role on the instance. Only
+/// what differs: the form sends what it shows. The route writes them, not `update_user`, which a
+/// Jira import also uses on the accounts it makes.
+pub fn audit_changes(tx: &Tx, caller: &AuthUser, before: &User, after: &User) -> ApiResult<()> {
+    let target = || Target::new("user", Some(after.id), after.name.clone());
+
+    if before.org_role != after.org_role {
+        let role = change(before.org_role.map(OrgRole::as_str), after.org_role.map(OrgRole::as_str));
+        tx.audit(caller.org, AuditKind::MemberRoleChanged, target(), json!({ "role": role }))?;
+    }
+
+    if before.active != after.active {
+        tx.audit(caller.org, if after.active { AuditKind::MemberActivated } else { AuditKind::MemberDeactivated }, target(), json!({}))?;
+    }
+
+    if before.role != after.role {
+        tx.audit(caller.org, AuditKind::MemberInstanceRoleChanged, target(), json!({ "role": change(before.role.as_str(), after.role.as_str()) }))?;
+    }
+
+    Ok(())
+}
+
 /// Signs a person out everywhere but in the browser that asks: after their password or address
 /// has changed, a session somebody else may hold ends with it. API tokens stay, so runners and
 /// the desktop app keep working; their owner can revoke them.
@@ -452,16 +478,21 @@ pub fn create_token(connection: &Connection, user_id: Id, org_id: Id, name: &str
         "INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         (user_id, name, auth::digest(&token), hint, now_iso(), org_id),
     )?;
+    let token_id = connection.last_insert_rowid();
+    // The organization's owners see who can act in it with a token: its name, never the token.
+    audit::record(connection, &Actor::user(user_id), org_id, AuditKind::ApiTokenCreated, Target::new("token", Some(token_id), name), json!({}))?;
 
     Ok(token)
 }
 
 pub fn delete_token(connection: &Connection, user_id: Id, token_id: Id) -> ApiResult<()> {
-    let deleted = connection.execute("DELETE FROM api_token WHERE id = ?1 AND user_id = ?2", (token_id, user_id))?;
+    let found: Option<(Id, String)> =
+        query_one(connection, "SELECT org_id, name FROM api_token WHERE id = ?1 AND user_id = ?2", (token_id, user_id), |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let Some((org_id, name)) = found else { return Err(ApiError::not_found("Token")) };
 
-    if deleted == 0 {
-        return Err(ApiError::not_found("Token"));
-    }
+    connection.execute("DELETE FROM api_token WHERE id = ?1", [token_id])?;
+    // In the organization the token acted in, which need not be the one the request acts in.
+    audit::record(connection, &Actor::user(user_id), org_id, AuditKind::ApiTokenRevoked, Target::new("token", Some(token_id), name), json!({}))?;
 
     Ok(())
 }

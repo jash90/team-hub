@@ -1,7 +1,8 @@
 use hub_core::keys::is_project_key;
 use hub_core::workflow::{looks_like_review, DEFAULT_TYPES, KANBAN_STATUSES, SCRUM_STATUSES};
 use hub_core::{
-    BoardMode, Component, Id, IssueType, Project, ProjectMember, ProjectRole, ProjectSummary, Status, StatusCategory, Transition, TypeLevel,
+    AuditKind, BoardMode, Component, Id, IssueType, Project, ProjectMember, ProjectRole, ProjectSummary, Status, StatusCategory, Transition,
+    TypeLevel,
 };
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -12,6 +13,7 @@ use crate::app::{get_setting, set_setting, App, Tx};
 use crate::auth::AuthUser;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::{self, Target};
 use crate::services::history::{record_change, FieldChange};
 use crate::services::{orgs, sprints, templates, versions};
 
@@ -277,6 +279,9 @@ pub fn delete_project(app: &App, tx: &Tx, access: &ProjectAccess, confirmed: &st
     // The numbers of the events must go on rising, so this one is there before the others go.
     // It is about no project: nobody may see this one any more, and everybody is to ask again.
     tx.emit_in(orgs::project_org(tx, access.id)?, "project.deleted", None, json!({}))?;
+    // The log outlives the project: it keeps its key and name.
+    let name: String = tx.query_row("SELECT name FROM project WHERE id = ?1", [access.id], |row| row.get(0))?;
+    tx.audit_project(access, AuditKind::ProjectDeleted, Target::project(access.id, &access.key), json!({ "name": name }))?;
 
     let mine = "(SELECT id FROM issue WHERE project_id = ?1)";
     let mine_as_text = "(SELECT CAST(id AS TEXT) FROM issue WHERE project_id = ?1)";
@@ -306,8 +311,81 @@ pub struct ProjectPatch {
     pub branch_pattern: Option<String>,
 }
 
+/// What an owner adds to a project in its settings, for the audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Status,
+    Type,
+    Component,
+}
+
+impl Part {
+    /// Its kinds of entry (added, changed, deleted), what an entry calls it, and how it is read.
+    fn audited(self) -> ([AuditKind; 3], &'static str, &'static str) {
+        match self {
+            Part::Status => ([AuditKind::ProjectStatusAdded, AuditKind::ProjectStatusChanged, AuditKind::ProjectStatusDeleted], "status", STATUS_FIELDS),
+            Part::Type => ([AuditKind::ProjectTypeAdded, AuditKind::ProjectTypeChanged, AuditKind::ProjectTypeDeleted], "type", TYPE_FIELDS),
+            Part::Component => {
+                ([AuditKind::ProjectComponentAdded, AuditKind::ProjectComponentChanged, AuditKind::ProjectComponentDeleted], "component", COMPONENT_FIELDS)
+            }
+        }
+    }
+}
+
+/// The audit log's entry for a part an owner added to a project in its settings. The routes write
+/// the entries about parts, not `add_status` and the rest: a Jira import and the example data add,
+/// change and delete parts through them too, and those are no owner's change of a project's
+/// settings.
+pub fn audit_added(tx: &Tx, access: &ProjectAccess, part: Part, id: Id) -> ApiResult<()> {
+    let ([added, _, _], target, sql) = part.audited();
+    let fields = audit::row(tx, sql, id)?;
+    let label = fields["name"].as_str().unwrap_or_default().to_string();
+
+    tx.audit_project(access, added, Target::in_project(access, target, Some(id), label), fields)
+}
+
+/// Runs `change` on the part `id` of a project and writes what it did to the audit log: the
+/// fields that differ afterwards, or that the part is gone, with what it was. Nothing when
+/// nothing changed.
+pub fn audit_change(tx: &Tx, access: &ProjectAccess, part: Part, id: Id, change: impl FnOnce() -> ApiResult<()>) -> ApiResult<()> {
+    let ([_, changed, deleted], target, sql) = part.audited();
+    let before = audit::row(tx, sql, id)?;
+    change()?;
+    let after = audit::row(tx, sql, id)?;
+    let name = |fields: &serde_json::Value| fields["name"].as_str().unwrap_or_default().to_string();
+
+    if after.is_null() {
+        if before.is_null() {
+            return Ok(());
+        }
+
+        return tx.audit_project(access, deleted, Target::in_project(access, target, Some(id), name(&before)), before);
+    }
+
+    let changes = audit::differences(&before, &after);
+
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    tx.audit_project(access, changed, Target::in_project(access, target, Some(id), name(&after)), json!({ "changes": changes }))
+}
+
+/// The audit log's entry for a project an owner created; the route writes it, as with `audit_added`.
+pub fn audit_created(tx: &Tx, user: &AuthUser, project: &Project, template: Option<&str>) -> ApiResult<()> {
+    let template = template.map(str::trim).filter(|id| !id.is_empty());
+
+    tx.audit(user.org, AuditKind::ProjectCreated, Target::project(project.summary.id, &project.summary.key), json!({ "name": project.summary.name, "template": template }))
+}
+
+/// A project's own fields, as the audit log compares them before and after a change.
+const PROJECT_FIELDS: &str = "SELECT json_object('name', name, 'description', description, 'lead', (SELECT u.name FROM user u WHERE u.id = lead_id),
+    'boardMode', board_mode, 'kanbanBacklog', kanban_backlog, 'private', is_private, 'archived', archived, 'strictWorkflow', strict_workflow,
+    'branchPattern', branch_pattern) FROM project WHERE id = ?1";
+
 pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> ApiResult<()> {
     access.require_admin()?;
+    let before = audit::row(tx, PROJECT_FIELDS, access.id)?;
 
     if let Some(name) = patch.name.as_deref().map(str::trim) {
         if name.is_empty() {
@@ -372,6 +450,12 @@ pub fn update_project(tx: &Tx, access: &ProjectAccess, patch: &ProjectPatch) -> 
         // The default one is kept as empty, so it is the default wherever that later goes.
         let stored = if pattern == hub_core::keys::DEFAULT_BRANCH_PATTERN { "" } else { pattern };
         tx.execute("UPDATE project SET branch_pattern = ?1 WHERE id = ?2", (stored, access.id))?;
+    }
+
+    let changes = audit::differences(&before, &audit::row(tx, PROJECT_FIELDS, access.id)?);
+
+    if !changes.is_empty() {
+        tx.audit_project(access, AuditKind::ProjectUpdated, Target::project(access.id, &access.key), json!({ "changes": changes }))?;
     }
 
     tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))
@@ -460,6 +544,10 @@ pub fn add_status(tx: &Tx, access: &ProjectAccess, input: &StatusInput) -> ApiRe
 
     Ok(id)
 }
+
+/// A status, as the audit log shows and compares it.
+const STATUS_FIELDS: &str = "SELECT json_object('name', name, 'category', category, 'onBoard', on_board, 'wipLimit', wip_limit,
+    'reviewAfterMerge', review_after_merge, 'position', position) FROM status WHERE id = ?1";
 
 pub fn update_status(tx: &Tx, access: &ProjectAccess, id: Id, input: &StatusInput) -> ApiResult<()> {
     access.require_admin()?;
@@ -573,6 +661,9 @@ pub fn add_type(tx: &Tx, access: &ProjectAccess, input: &TypeInput) -> ApiResult
     Ok(id)
 }
 
+/// An issue type, as the audit log shows and compares it.
+const TYPE_FIELDS: &str = "SELECT json_object('name', name, 'level', level, 'icon', icon) FROM issue_type WHERE id = ?1";
+
 pub fn update_type(tx: &Tx, access: &ProjectAccess, id: Id, input: &TypeInput) -> ApiResult<()> {
     access.require_admin()?;
     owned_by(tx, "issue_type", id, access.id, "Issue type")?;
@@ -631,6 +722,10 @@ pub fn add_component(tx: &Tx, access: &ProjectAccess, input: &ComponentInput) ->
     Ok(id)
 }
 
+/// A component, as the audit log shows and compares it.
+const COMPONENT_FIELDS: &str =
+    "SELECT json_object('name', name, 'description', description, 'lead', (SELECT u.name FROM user u WHERE u.id = lead_id)) FROM component WHERE id = ?1";
+
 pub fn update_component(tx: &Tx, access: &ProjectAccess, id: Id, input: &ComponentInput) -> ApiResult<()> {
     access.require_admin()?;
     owned_by(tx, "component", id, access.id, "Component")?;
@@ -664,6 +759,8 @@ pub fn delete_component(tx: &Tx, access: &ProjectAccess, id: Id) -> ApiResult<()
 /// Sets a person's role in the project; no role removes them.
 pub fn set_member(tx: &Tx, access: &ProjectAccess, user_id: Id, role: Option<ProjectRole>) -> ApiResult<()> {
     access.require_admin()?;
+    let before: Option<String> =
+        query_one(tx, "SELECT role FROM project_member WHERE project_id = ?1 AND user_id = ?2", (access.id, user_id), |row| row.get(0))?;
 
     match role {
         Some(role) => {
@@ -679,6 +776,14 @@ pub fn set_member(tx: &Tx, access: &ProjectAccess, user_id: Id, role: Option<Pro
         }
     }
 
+    let after = role.map(ProjectRole::as_str);
+
+    if before.as_deref() != after {
+        let target = Target { project: Some(access.key.clone()), ..Target::user(tx, user_id)? };
+        let kind = if after.is_some() { AuditKind::ProjectMemberSet } else { AuditKind::ProjectMemberRemoved };
+        tx.audit_project(access, kind, target, json!({ "role": audit::change(before, after) }))?;
+    }
+
     tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))
 }
 
@@ -692,8 +797,21 @@ pub struct TransitionInput {
 }
 
 /// Replaces the project's whole list of allowed transitions.
+/// A project's transitions, each as "From → To (name)", as the audit log compares them.
+fn transition_lines(connection: &Connection, project_id: Id) -> ApiResult<Vec<String>> {
+    query_all(
+        connection,
+        "SELECT coalesce(f.name, '*') || ' → ' || s.name || CASE WHEN t.name = '' THEN '' ELSE ' (' || t.name || ')' END
+         FROM transition t JOIN status s ON s.id = t.to_status_id LEFT JOIN status f ON f.id = t.from_status_id
+         WHERE t.project_id = ?1 ORDER BY 1",
+        [project_id],
+        |row| row.get(0),
+    )
+}
+
 pub fn replace_transitions(tx: &Tx, access: &ProjectAccess, transitions: &[TransitionInput]) -> ApiResult<()> {
     access.require_admin()?;
+    let before = transition_lines(tx, access.id)?;
     tx.execute("DELETE FROM transition WHERE project_id = ?1", [access.id])?;
 
     for transition in transitions {
@@ -707,6 +825,13 @@ pub fn replace_transitions(tx: &Tx, access: &ProjectAccess, transitions: &[Trans
             "INSERT INTO transition (project_id, from_status_id, to_status_id, name) VALUES (?1, ?2, ?3, ?4)",
             (access.id, transition.from_status_id, transition.to_status_id, transition.name.trim()),
         )?;
+    }
+
+    let after = transition_lines(tx, access.id)?;
+
+    if before != after {
+        let target = Target::in_project(access, "project", Some(access.id), access.key.clone());
+        tx.audit_project(access, AuditKind::ProjectTransitionsChanged, target, json!({ "transitions": audit::change(before, after) }))?;
     }
 
     tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))

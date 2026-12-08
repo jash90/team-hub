@@ -5,6 +5,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use hub_app::access::project_access;
+use hub_app::services::audit;
 use hub_app::{Actor, ApiResult, App, AuthUser};
 use hub_core::Id;
 use serde::Deserialize;
@@ -103,7 +104,9 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
     user.require_owner()?;
     app.run(move |app| {
         app.db.write(|tx| {
+            let before = audit::Snapshot::take(tx, user.org, "agents")?;
             settings::save(app, tx, user.org, &input)?;
+            audit::settings_changed(tx, &user.actor(), user.org, before)?;
 
             settings::load(tx, user.org, true, Utc::now())
         })

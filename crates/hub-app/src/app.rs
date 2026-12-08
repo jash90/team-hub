@@ -550,9 +550,14 @@ impl App {
             .collect()
     }
 
-    /// Switches a module on or off. A module cannot run without the ones it depends on, and
-    /// one that others depend on cannot be switched off under them.
-    pub fn set_module_enabled(&self, id: &str, enabled: bool) -> ApiResult<()> {
+    /// Switches a module on or off, on behalf of `actor` (the instance's administrator). A module
+    /// cannot run without the ones it depends on, and one that others depend on cannot be
+    /// switched off under them.
+    ///
+    /// The switch is every organization's at once, so each one's audit log says so, in the same
+    /// transaction. An organization the administrator is none of the people of reads that the
+    /// administrator of the instance did it, not which account.
+    pub fn set_module_enabled(&self, actor: &Actor, id: &str, enabled: bool) -> ApiResult<()> {
         let module = self.modules.iter().find(|module| module.meta().id == id).ok_or_else(|| ApiError::not_found("Module"))?;
 
         if enabled {
@@ -563,7 +568,26 @@ impl App {
             return Err(ApiError::conflict(format!("The \"{}\" module depends on this one", dependant.meta().id)));
         }
 
-        self.db.write(|tx| set_setting(tx, &module_setting(id), &enabled))?;
+        self.db.write(|tx| {
+            // From the transaction, not the map, which a write committed just before has not yet updated.
+            let was = get_setting::<bool>(tx, &module_setting(id))?.unwrap_or(module.meta().default_enabled);
+            set_setting(tx, &module_setting(id), &enabled)?;
+
+            if was == enabled {
+                return Ok(());
+            }
+
+            let orgs = crate::db::query_all(tx, "SELECT id FROM organization ORDER BY id", [], |row| row.get::<_, Id>(0))?;
+
+            for org_id in orgs {
+                let shown = crate::services::audit::as_operator(tx, actor, org_id)?;
+                let target = crate::services::audit::Target::new("module", None, id);
+
+                crate::services::audit::record(tx, &shown, org_id, hub_core::AuditKind::ModuleSwitched, target, serde_json::json!({ "enabled": enabled }))?;
+            }
+
+            Ok(())
+        })?;
 
         if let Ok(mut map) = self.enabled.write() {
             map.insert(id.to_string(), enabled);

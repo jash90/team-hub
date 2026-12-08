@@ -69,6 +69,17 @@ async fn an_app_asks_a_person_says_yes_and_the_app_collects_its_token_once() {
     let token = granted["token"].as_str().expect("a token").to_string();
     let tokens = anna.get("/api/me/tokens").await;
     assert_eq!((tokens.as_array().map(Vec::len), &tokens[0]["name"], &tokens[0]["id"]), (Some(1), &json!("Desktop · Anna's laptop"), &granted["tokenId"]));
+    // The organization's audit log names the token, as Anna's, and never holds it (TEAM-63).
+    let logged: (i64, i64, String) = app
+        .read(|connection| {
+            Ok(connection.query_row(
+                "SELECT count(*), max(actor_id), max(target_label) FROM org_audit WHERE org_id = 1 AND kind = 'api_token.created' AND instr(detail || target_label, ?1) = 0",
+                [&token],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(logged, (1, anna_id, "Desktop · Anna's laptop".to_string()));
     let mut desktop = Client::new(router.clone());
     desktop.bearer = Some(token);
     assert_eq!(desktop.get("/api/bootstrap").await["user"]["id"], anna_id);

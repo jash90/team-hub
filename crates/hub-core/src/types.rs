@@ -873,6 +873,104 @@ pub struct AtlassianConnection {
     pub problem_at: Option<String>,
 }
 
+string_enum!(
+    /// What an entry of an organization's audit log records (TEAM-63). The web gives each one its
+    /// words; a module adds none of its own: an organization's settings it keeps are
+    /// `SettingsChanged` with the module's area as the target, its keys `SecretSet`,
+    /// `SecretRotated` and `SecretRemoved`.
+    AuditKind {
+        OrgRenamed => "org.renamed",
+        OrgFounded => "org.founded",
+        OrgQuotaChanged => "org.quota_changed",
+        MemberAdded => "member.added",
+        MemberRoleChanged => "member.role_changed",
+        MemberInstanceRoleChanged => "member.instance_role_changed",
+        MemberDeactivated => "member.deactivated",
+        MemberActivated => "member.activated",
+        MemberRemoved => "member.removed",
+        MemberLeft => "member.left",
+        MemberPasswordLinkSent => "member.password_link_sent",
+        MemberPasswordLinkWithdrawn => "member.password_link_withdrawn",
+        InvitationSent => "invitation.sent",
+        InvitationWithdrawn => "invitation.withdrawn",
+        InvitationAccepted => "invitation.accepted",
+        InvitationDeclined => "invitation.declined",
+        JoinRequestApproved => "join_request.approved",
+        JoinRequestRejected => "join_request.rejected",
+        JoinCodeRenewed => "join_code.renewed",
+        SettingsChanged => "settings.changed",
+        SecretSet => "secret.set",
+        SecretRotated => "secret.rotated",
+        SecretRemoved => "secret.removed",
+        ApiTokenCreated => "api_token.created",
+        ApiTokenRevoked => "api_token.revoked",
+        AtlassianConnected => "atlassian.connected",
+        AtlassianSiteChosen => "atlassian.site_chosen",
+        AtlassianDisconnected => "atlassian.disconnected",
+        AtlassianBroken => "atlassian.broken",
+        GithubConnected => "github.connected",
+        GithubDisconnected => "github.disconnected",
+        GithubUninstalled => "github.uninstalled",
+        ModuleSwitched => "module.switched",
+        ProjectCreated => "project.created",
+        ProjectUpdated => "project.updated",
+        ProjectDeleted => "project.deleted",
+        ProjectStatusAdded => "project.status_added",
+        ProjectStatusChanged => "project.status_changed",
+        ProjectStatusDeleted => "project.status_deleted",
+        ProjectTypeAdded => "project.type_added",
+        ProjectTypeChanged => "project.type_changed",
+        ProjectTypeDeleted => "project.type_deleted",
+        ProjectComponentAdded => "project.component_added",
+        ProjectComponentChanged => "project.component_changed",
+        ProjectComponentDeleted => "project.component_deleted",
+        ProjectMemberSet => "project.member_set",
+        ProjectMemberRemoved => "project.member_removed",
+        ProjectTransitionsChanged => "project.transitions_changed",
+        ProjectModuleSwitched => "project.module_switched",
+    }
+);
+
+/// One entry of an organization's audit log: who did what to what, and when (TEAM-63). The names
+/// are as they were then, so an entry still reads after its project or account is gone. A key is
+/// only ever named, never its value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AuditEntry {
+    pub id: Id,
+    pub at: String,
+    /// The person who did it; none for a system (`actor_label`).
+    pub actor_id: Option<Id>,
+    pub actor_name: Option<String>,
+    /// The system that did it, or through which the person did (`GitHub`, `Atlassian`), or
+    /// `instance` for the administrator of the instance acting on every organization at once.
+    pub actor_label: Option<String>,
+    pub kind: AuditKind,
+    /// What the target is: `user`, `invitation`, `settings`, `secret`, `token`, `project`,
+    /// `status`, `type`, `component`, `module`, `installation`, `site`, `organization`; empty for
+    /// none.
+    pub target_type: String,
+    pub target_id: Option<Id>,
+    /// Its name as it was: a person's name, an address, a setting area, a key's name.
+    pub target_label: String,
+    /// The key of the project it happened in, for what happened in one.
+    pub project: Option<String>,
+    /// What changed, by name: `{ "role": { "from": "member", "to": "owner" } }`, `{ "enabled": false }`.
+    #[ts(type = "Record<string, unknown>")]
+    pub detail: serde_json::Value,
+}
+
+/// A page of the audit log, newest first, and where the next one starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AuditPage {
+    pub entries: Vec<AuditEntry>,
+    /// Pass as `before` for the older entries; none when there are no more.
+    pub next_before: Option<Id>,
+}
+
 pub const PRIORITY_NAMES: [&str; 5] = ["Highest", "High", "Medium", "Low", "Lowest"];
 pub const DEFAULT_PRIORITY: i64 = 3;
 

@@ -111,7 +111,7 @@ async fn withdraw(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) ->
     app.run(move |app| {
         app.db.write(|tx| {
             orgs::require_member(tx, user.org, id)?;
-            invitations::withdraw(tx, user.org, id)
+            invitations::withdraw(tx, &user.actor(), user.org, id)
         })
     })
     .await?;
@@ -135,7 +135,7 @@ async fn invite_address(State(app): State<App>, user: AuthUser, client: ClientIp
 
 async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<Value> {
     user.require_owner()?;
-    app.run(move |app| app.db.write(|tx| invitations::withdraw_pending(tx, user.org, &email))).await?;
+    app.run(move |app| app.db.write(|tx| invitations::withdraw_pending(tx, &user.actor(), user.org, &email))).await?;
 
     Ok(OK)
 }

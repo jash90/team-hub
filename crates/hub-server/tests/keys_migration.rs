@@ -458,6 +458,14 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")), "{sql}");
         expected.insert(name.to_string(), sql);
     }
+    // The audit log of each organization (TEAM-63): read by organization and newest first, cleaned
+    // by age, and only ever added to.
+    expected.insert("org_audit_by_org".to_string(), "CREATE INDEX org_audit_by_org ON org_audit (org_id, id)".to_string());
+    expected.insert("org_audit_by_age".to_string(), "CREATE INDEX org_audit_by_age ON org_audit (org_id, at)".to_string());
+    expected.insert(
+        "org_audit_append_only".to_string(),
+        "CREATE TRIGGER org_audit_append_only BEFORE UPDATE ON org_audit\nBEGIN SELECT RAISE(ABORT, 'the audit log is only ever added to'); END".to_string(),
+    );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

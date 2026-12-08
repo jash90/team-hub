@@ -99,7 +99,7 @@ struct SiteChoice {
 async fn choose_site(State(app): State<App>, user: AuthUser, Json(choice): Json<SiteChoice>) -> Reply<AtlassianConnection> {
     user.require_owner()?;
     app.run(move |app| {
-        app.db.write(|tx| atlassian::choose_site(tx, user.org, choice.cloud_id.trim()))?;
+        app.db.write(|tx| atlassian::choose_site(tx, &user.actor(), user.org, choice.cloud_id.trim()))?;
         app.read(|connection| atlassian::status(app, connection, user.org))
     })
     .await
@@ -109,7 +109,7 @@ async fn choose_site(State(app): State<App>, user: AuthUser, Json(choice): Json<
 async fn disconnect(State(app): State<App>, user: AuthUser) -> Reply<AtlassianConnection> {
     user.require_owner()?;
     app.run(move |app| {
-        app.db.write(|tx| atlassian::disconnect(tx, user.org))?;
+        app.db.write(|tx| atlassian::disconnect(tx, &user.actor(), user.org))?;
         app.read(|connection| atlassian::status(app, connection, user.org))
     })
     .await

@@ -29,14 +29,16 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use chrono::{SecondsFormat, Utc};
-use hub_core::{Id, OrgRole, Organization, User};
+use hub_core::{AuditKind, Id, OrgRole, Organization, User};
 use rusqlite::Connection;
+use serde_json::json;
 
 use crate::app::App;
 use crate::auth::{self, Account, Session};
 use crate::client::{ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::Target;
 use crate::services::invitations::{self, compose, unreachable};
 use crate::services::mail::{self, Message};
 use crate::services::{membership, orgs, users};
@@ -463,6 +465,9 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
         let org_id = tx.last_insert_rowid();
 
         orgs::add_member(tx, org_id, user_id, OrgRole::Owner)?;
+        // The first entry of the new organization's log, by its founder, who is its owner by it:
+        // no entry of its own says they were added.
+        tx.audit(org_id, AuditKind::OrgFounded, Target::new("organization", Some(org_id), name.clone()), json!({}))?;
         let csrf = orgs::move_session(tx, user_id, org_id, session_token)?;
         orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
 

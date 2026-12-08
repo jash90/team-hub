@@ -13,8 +13,9 @@ use hub_app::app::set_setting;
 use hub_app::auth::MaybeUser;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
+use hub_app::services::audit::{self, Target};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
-use hub_core::Id;
+use hub_core::{AuditKind, Id};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -229,6 +230,21 @@ pub async fn remove_app(State(app): State<App>, user: AuthUser) -> Reply<GithubA
             }
 
             tx.execute("DELETE FROM setting WHERE key = ?1", [APP_SETTING])?;
+
+            // Each organization that used an installation reads that it was disconnected with the
+            // app: by the instance's administrator, by name where they are one of its people.
+            let connected: Vec<(i64, Id, String)> = query_all(
+                tx,
+                "SELECT id, org_id, account_login FROM gh_installation WHERE removed_at IS NULL AND claimed_by IS NOT NULL AND org_id IS NOT NULL",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+
+            for (id, org_id, login) in connected {
+                let actor = if hub_app::services::orgs::is_member(tx, org_id, user.id)? { user.actor() } else { Actor::system(audit::INSTANCE) };
+                audit::record(tx, &actor, org_id, AuditKind::GithubDisconnected, Target::new("installation", Some(id), login), json!({ "appRemoved": true }))?;
+            }
+
             tx.execute("UPDATE gh_installation SET removed_at = ?1, updated_at = ?1 WHERE removed_at IS NULL", [&now_iso()])?;
             tx.execute("DELETE FROM gh_installation_repo", [])?;
             tx.execute("DELETE FROM gh_unfinished_installation", [])?;
@@ -271,6 +287,12 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
 
     app.run(move |app| {
         let state = app.db.write(|tx| {
+            let connected: Option<(String, bool)> = query_one(
+                tx,
+                "SELECT account_login, claimed_by IS NOT NULL FROM gh_installation WHERE id = ?1 AND org_id = ?2",
+                (id, user.org),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
             // The installation stays listed to its organization, as not connected, until another
             // one claims it.
             let changed = tx.execute(
@@ -280,6 +302,10 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
 
             if changed == 0 {
                 return Err(ApiError::not_found("Installation"));
+            }
+
+            if let Some((login, true)) = connected {
+                audit::record(tx, &user.actor(), user.org, AuditKind::GithubDisconnected, Target::new("installation", Some(id), login), json!({}))?;
             }
 
             state(app, tx, &user)
@@ -421,6 +447,12 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
                 }
 
                 upsert_installation(tx, &info, Some(&user), &now_iso())?;
+
+                if claimed_by != Some(user.org) {
+                    let target = Target::new("installation", Some(installation), info.account_login.clone());
+                    audit::record(tx, &user.actor(), user.org, AuditKind::GithubConnected, target, json!({}))?;
+                }
+
                 // What GitHub sent from it while nobody had claimed it is now this organization's.
                 tx.execute("UPDATE gh_delivery SET org_id = ?2 WHERE installation_id = ?1 AND org_id IS NULL", (installation, user.org))?;
                 tx.execute("DELETE FROM gh_unfinished_installation WHERE installation_id = ?1 AND org_id = ?2", (installation, user.org))?;
@@ -448,6 +480,14 @@ fn installation_event(app: &App, event: &str, payload: &Value) -> ApiResult<Inge
         forget_installation_token(app, info.id);
 
         return app.db.write(|tx| {
+            let claimed: Option<Id> =
+                query_one(tx, "SELECT org_id FROM gh_installation WHERE id = ?1 AND claimed_by IS NOT NULL AND org_id IS NOT NULL", [info.id], |row| row.get(0))?;
+
+            if let Some(org_id) = claimed {
+                let target = Target::new("installation", Some(info.id), info.account_login.clone());
+                audit::record(tx, &Actor::system("GitHub"), org_id, AuditKind::GithubUninstalled, target, json!({}))?;
+            }
+
             // Its organization still sees it, as uninstalled.
             tx.execute("UPDATE gh_installation SET removed_at = ?2, claimed_by = NULL, updated_at = ?2 WHERE id = ?1", (info.id, &now))?;
             tx.execute("DELETE FROM gh_unfinished_installation WHERE installation_id = ?1", [info.id])?;
