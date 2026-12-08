@@ -4,6 +4,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::services::notifications;
+use hub_app::auth::EvenFrozen;
 use hub_app::{App, AuthUser};
 use hub_core::{Id, Notification};
 use serde::Deserialize;
@@ -24,7 +25,10 @@ struct ReadRequest {
     id: Option<Id>,
 }
 
-async fn mark_read(State(app): State<App>, user: AuthUser, Json(request): Json<ReadRequest>) -> Reply<Value> {
+/// One notification, or all of them without an `id`. Also while the caller's organization is to be
+/// deleted (TEAM-63): only when the caller read their own notifications changes, nothing else of
+/// the organization.
+async fn mark_read(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(request): Json<ReadRequest>) -> Reply<Value> {
     app.run(move |app| app.db.write(|tx| notifications::mark_read(tx, user.id, user.org, request.id))).await?;
 
     Ok(OK)

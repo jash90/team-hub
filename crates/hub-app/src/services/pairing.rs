@@ -17,7 +17,7 @@ use crate::auth::{self, AuthUser};
 use crate::client::ClientIp;
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
-use crate::services::users;
+use crate::services::{org_deletion, users};
 
 /// How long the person has to say yes, and the app to collect.
 const MINUTES: i64 = 10;
@@ -220,8 +220,9 @@ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
         }
 
         // Still active in that organization: one switched off there, or taken out of it, after
-        // saying yes gets no token for it.
-        if auth::acting_in(tx, user_id, org_id)?.is_none() {
+        // saying yes gets no token for it. Nor does anybody while it is to be deleted (TEAM-63),
+        // as `POST /api/me/tokens` makes none then either.
+        if auth::acting_in(tx, user_id, org_id)?.is_none() || org_deletion::is_frozen(tx, org_id)? {
             return Err(gone());
         }
 

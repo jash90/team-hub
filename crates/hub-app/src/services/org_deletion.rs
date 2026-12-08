@@ -1,11 +1,12 @@
 //! Deleting an organization with everything in it (TEAM-63).
 //!
 //! Any owner asks, typing the organization's name (`request`). For `GRACE_DAYS` the organization is
-//! then frozen: its people still read everything, nobody changes anything (`auth` refuses every
-//! write with `FROZEN`), and any owner can take the request back (`cancel`). The administrator of
-//! the instance sees the pending deletions with each organization's storage. The first organization
-//! of the instance is never deleted. The request and its withdrawal are written to the
-//! organization's audit log, which goes with it.
+//! then frozen: its people still read everything, nobody changes its data (`auth` refuses every
+//! write with `FROZEN`, but for what [`EvenFrozen`](crate::auth::EvenFrozen) lets through: what
+//! is each person's own, and leaving it), and any owner can take the request back (`cancel`). The
+//! administrator of the instance sees the pending deletions with each organization's storage. The
+//! first organization of the instance is never deleted. The request and its withdrawal are written
+//! to the organization's audit log, which goes with it.
 //!
 //! Once the grace period is over the cleanup of old data deletes it (`run_due`, at most once an
 //! hour): first its people, so that nobody reads a half-deleted organization (each session moves to
@@ -69,7 +70,7 @@ pub fn frozen() -> ApiError {
     ApiError::new(
         StatusCode::LOCKED,
         FROZEN,
-        "This organization is to be deleted: until then it can only be read, and only an owner can take the deletion back",
+        "This organization is to be deleted: until then its data can only be read, and only an owner can take the deletion back",
     )
 }
 

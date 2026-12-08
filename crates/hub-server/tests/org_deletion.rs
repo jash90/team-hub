@@ -7,6 +7,9 @@
 //! Its archives (`services::exports`) go with it, rows and files; none is made while it waits,
 //! and its deletion is not asked for while one is being made.
 //!
+//! While it waits, what is each person's own still changes: their personal keys, mail preferences,
+//! read notifications, password, GitHub link, a desktop app they decline, and their leaving it.
+//!
 //! Also the audit log's entries for a change of one's own role through `PATCH /api/me`, and for a
 //! change of the role on the instance, which every organization of the person logs.
 
@@ -241,7 +244,6 @@ async fn a_request_freezes_the_organization_until_an_owner_takes_it_back() {
     refused_frozen(&mut s.olga, Method::POST, "/api/issues", Some(json!({ "projectKey": "OTH", "summary": "One more" }))).await;
     refused_frozen(&mut s.mia, Method::PATCH, "/api/issues/OTH-1", Some(json!({ "summary": "Changed" }))).await;
     refused_frozen(&mut s.olga, Method::PATCH, "/api/org", Some(json!({ "name": "Renamed" }))).await;
-    refused_frozen(&mut s.kai, Method::POST, "/api/org/leave", None).await;
     refused_frozen(&mut script, Method::POST, "/api/issues", Some(json!({ "projectKey": "OTH", "summary": "By script" }))).await;
     // Through the agents' endpoint, what reads answers and what writes is refused.
     let call = |name: &str, arguments: Value| json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
@@ -291,6 +293,106 @@ async fn a_request_freezes_the_organization_until_an_owner_takes_it_back() {
     assert_eq!(entries[1]["detail"]["deleteAfter"], deletion["deleteAfter"]);
     let first = s.admin.get("/api/org/audit").await;
     assert!(!first.to_string().contains("org.deletion"), "{first}");
+}
+
+/// Asks, as Olga, for organization 2 to be deleted.
+async fn freeze_other(s: &mut Scene) {
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM organization WHERE id = 2 AND delete_after IS NOT NULL", []), 1);
+}
+
+#[tokio::test]
+async fn what_is_the_account_s_own_changes_while_its_organization_waits_and_the_organization_does_not() {
+    let mut s = scene().await;
+    let mia_id = s.mia_id;
+    let note = "INSERT INTO notification (user_id, kind, text, created_at, org_id) VALUES (?1, 'note', 'News', '2026-01-01', 2)";
+    exec(&s.app, note, [mia_id]);
+    exec(&s.app, note, [mia_id]);
+    exec(&s.app, note, [mia_id]);
+    exec(&s.app, note, [s.olga_id]);
+    let first_note = ids(&s.app, "SELECT id FROM notification WHERE user_id = ?1 ORDER BY id", [mia_id])[0];
+    let router = s.admin.router.clone();
+    let anonymous = || Client::new(router.clone());
+    let declined = anonymous().post("/api/desktop/pairings", json!({ "name": "Mia's laptop" })).await;
+    let approved = anonymous().post("/api/desktop/pairings", json!({ "name": "Mia's desktop" })).await;
+    let approved_before = anonymous().post("/api/desktop/pairings", json!({ "name": "Mia's tablet" })).await;
+    s.mia.post(&format!("/api/desktop/pairings/{}/approve", approved_before["code"].as_str().unwrap()), json!({})).await;
+    let github_link = "INSERT INTO gh_user_link (user_id, github_user_id, login, expires_at, refresh_expires_at, linked_at)
+                       VALUES (?1, 4242, 'mia-gh', '2030-01-01', '2030-01-01', '2026-01-01')";
+    exec(&s.app, github_link, [mia_id]);
+    exec(&s.app, "UPDATE user SET github_login = 'mia-gh' WHERE id = ?1", [mia_id]);
+    freeze_other(&mut s).await;
+
+    // Her personal keys: set and removed again.
+    let key = format!("user:{mia_id}:anthropic_api_key");
+    s.mia.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-mia-0001" })).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM secret WHERE name = ?1", [&key]), 1);
+    s.mia.delete("/api/me/keys/anthropic_api_key").await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM secret WHERE name = ?1", [&key]), 0);
+
+    // What mail she gets, and in which language.
+    s.mia.patch("/api/me/mail", json!({ "language": "pl", "kinds": { "assigned": "off" } })).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM mail_preference WHERE user_id = ?1 AND kind = 'assigned' AND delivery = 'off'", [mia_id]), 1);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM user WHERE id = ?1 AND language = 'pl'", [mia_id]), 1);
+
+    // Her notifications, one and then all of them; Olga's stays unread.
+    s.mia.post("/api/notifications/read", json!({ "id": first_note })).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM notification WHERE user_id = ?1 AND read_at IS NOT NULL", [mia_id]), 1);
+    s.mia.post("/api/notifications/read", json!({})).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM notification WHERE user_id = ?1 AND read_at IS NULL", [mia_id]), 0);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM notification WHERE user_id = ?1 AND read_at IS NULL", [s.olga_id]), 1);
+
+    // Her password, through her account.
+    s.mia.patch("/api/me", json!({ "password": "a new password", "currentPassword": "long enough" })).await;
+    let mut again = anonymous();
+    again.post("/api/login", json!({ "email": "mia@other.example", "password": "a new password" })).await;
+
+    // A desktop app's request is declined; one is not connected, as no API token is made.
+    s.mia.post(&format!("/api/desktop/pairings/{}/decline", declined["code"].as_str().unwrap()), json!({})).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM desktop_pairing WHERE name = 'Mia''s laptop'", []), 0);
+    refused_frozen(&mut s.mia, Method::POST, &format!("/api/desktop/pairings/{}/approve", approved["code"].as_str().unwrap()), Some(json!({}))).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM desktop_pairing WHERE name = 'Mia''s desktop' AND user_id IS NULL", []), 1);
+    refused_frozen(&mut s.mia, Method::POST, "/api/me/tokens", Some(json!({ "name": "script" }))).await;
+    // Nor does the app she said yes to before the freeze collect one now.
+    let collect = format!("/api/desktop/pairings/{}/token", approved_before["id"].as_str().unwrap());
+    let (status, _) = anonymous().send(Method::POST, &collect, Some(json!({ "secret": approved_before["secret"] }))).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM api_token WHERE user_id = ?1", [mia_id]), 0);
+
+    // Her GitHub account: unlinked, and linking gets past the freeze to the missing app.
+    assert_eq!(s.mia.delete("/api/m/github/me/link").await["linked"], false);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM gh_user_link WHERE user_id = ?1", [mia_id]), 0);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM user WHERE id = ?1 AND github_login IS NULL", [mia_id]), 1);
+    assert_eq!(s.mia.refused(Method::POST, "/api/m/github/me/link", Some(json!({}))).await, StatusCode::CONFLICT, "no app to link through");
+
+    // What belongs to the organization stays as it is, her own saved filter as well.
+    refused_frozen(&mut s.mia, Method::POST, "/api/filters", Some(json!({ "name": "Mine", "query": "assignee = currentUser()", "shared": false }))).await;
+    refused_frozen(&mut s.mia, Method::POST, "/api/issues", Some(json!({ "projectKey": "OTH", "summary": "One more" }))).await;
+    refused_frozen(&mut s.olga, Method::DELETE, &format!("/api/users/{mia_id}/membership"), None).await;
+    let (status, _) = s.mia.send(Method::PATCH, "/api/me", Some(json!({ "active": false }))).await;
+    assert_eq!(status, StatusCode::LOCKED, "whether she is active belongs to the organization");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM filter WHERE org_id = 2", []), 0);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM issue WHERE project_id = (SELECT id FROM project WHERE key = 'OTH')", []), 1);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1 AND active = 1", [mia_id]), 1);
+}
+
+#[tokio::test]
+async fn somebody_leaves_an_organization_that_waits_for_its_deletion_and_its_last_owner_stays_to_take_it_back() {
+    let mut s = scene().await;
+    freeze_other(&mut s).await;
+
+    // Kai leaves it, and his session goes on in organization 1.
+    s.kai.post("/api/org/leave", json!({})).await;
+    assert_eq!(s.kai.get("/api/bootstrap").await["org"]["id"], 1);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1", [s.kai_id]), 0);
+
+    // Mia, in it alone, leaves it for no organization.
+    s.mia.post("/api/org/leave", json!({})).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE user_id = ?1", [s.mia_id]), 0);
+
+    // Its last owner does not, and takes the deletion back.
+    assert_eq!(s.olga.refused(Method::POST, "/api/org/leave", Some(json!({}))).await, StatusCode::CONFLICT);
+    assert!(s.olga.delete("/api/org/deletion").await.get("deletion").is_none());
 }
 
 #[tokio::test]

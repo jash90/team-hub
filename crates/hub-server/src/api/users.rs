@@ -12,7 +12,7 @@ use hub_app::services::org_deletion;
 use hub_app::services::orgs;
 use hub_app::services::signup;
 use hub_app::services::users::{self, NewUser, UserPatch};
-use hub_app::auth::Account;
+use hub_app::auth::{Account, EvenFrozen};
 use hub_app::{auth, ApiError, App, AuthUser};
 use hub_core::{AuditKind, Id, OrgRole, Role, User};
 use serde::Deserialize;
@@ -216,8 +216,10 @@ async fn remove_member(State(app): State<App>, user: AuthUser, Path(id): Path<Id
 }
 
 /// The caller leaves the organization the request acts in. A session of theirs moves to another
-/// organization they are active in, or ends when there is none.
-async fn leave(State(app): State<App>, user: AuthUser) -> Reply<Value> {
+/// organization they are active in, or ends when there is none. Also while the organization is to
+/// be deleted (TEAM-63): nobody has to wait for the deletion to be out of it, and its last owner
+/// still stays (`membership::may_depart`), who can take the deletion back.
+async fn leave(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> Reply<Value> {
     app.run(move |app| app.write(user.actor(), |tx| membership::remove(tx, user.org, user.id))).await?;
 
     Ok(OK)

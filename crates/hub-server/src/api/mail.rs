@@ -8,6 +8,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::services::mail::{self, escape};
 use hub_app::services::outbox::{self, MailPreferences, MailPreferencesPatch};
+use hub_app::auth::EvenFrozen;
 use hub_app::{ApiError, App, AuthUser};
 use hub_core::Id;
 use serde::Deserialize;
@@ -53,7 +54,9 @@ async fn preferences(State(app): State<App>, user: AuthUser) -> Reply<MailPrefer
     app.run(move |app| app.read(|connection| outbox::preferences(connection, user.id))).await.map(Json)
 }
 
-async fn save_preferences(State(app): State<App>, user: AuthUser, Json(patch): Json<MailPreferencesPatch>) -> Reply<MailPreferences> {
+/// Also while the caller's organization is to be deleted (TEAM-63): what mail a person gets, and
+/// in which language, is their account's.
+async fn save_preferences(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(patch): Json<MailPreferencesPatch>) -> Reply<MailPreferences> {
     app.run(move |app| app.db.write(|connection| outbox::save_preferences(connection, user.id, &patch))).await.map(Json)
 }
 

@@ -540,7 +540,14 @@ impl FromRequestParts<App> for AuthUser {
 /// A member whose request goes through while their organization is to be deleted (TEAM-63): taking
 /// the deletion back, switching the browser session to another organization, revoking an API
 /// token, answering an invitation into another organization, stopping an agent run, and the
-/// agents' endpoint, whose tools refuse each write themselves. Nothing else asks for it.
+/// agents' endpoint, whose tools refuse each write themselves.
+///
+/// And what is the person's own rather than the organization's: setting and removing their
+/// personal keys, their mail preferences, marking their notifications read, declining a desktop
+/// app's request to connect, linking and unlinking their GitHub account, and leaving the
+/// organization. (`PATCH /api/me` takes an [`Account`] and refuses itself what would change the
+/// organization.) Nothing else asks for it: what writes the organization's data, or makes a
+/// credential that acts in it (an API token, an approved desktop app), stays refused.
 pub struct EvenFrozen(pub AuthUser);
 
 impl FromRequestParts<App> for EvenFrozen {
