@@ -149,7 +149,7 @@ export function App() {
   if (path === '/confirm') {
     return (
       <>
-        <ConfirmView />
+        <ConfirmView signedIn={boot.user ?? boot.lobby?.user ?? null} onSignedIn={refresh} />
         <Toaster />
       </>
     );

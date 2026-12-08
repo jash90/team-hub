@@ -7,10 +7,15 @@
 //! in the name of an address they do not read. Without mail there is nothing to confirm with, and
 //! nothing is asked.
 //!
-//! While the instance sends mail, registering also tells nobody whether an address has an account:
-//! the answer is the same either way and no session opens. A new address gets the link that
-//! confirms it, and the link signs the account in; an address in use gets a mail saying it has an
-//! account already. Without mail an address in use is a conflict, as it always was.
+//! While the instance sends mail, the answer to registering is the same whether the address had an
+//! account or not, and no session opens: a new address gets the link that confirms it, an address
+//! in use a mail saying it has an account already. That hides the address from the answer alone:
+//! whoever then signs in with the password they typed still learns whether a new account was made.
+//! Without mail an address in use is a conflict, as it always was.
+//!
+//! The link confirms the address only for the account it was made for, signed in: whoever made an
+//! account with somebody else's address does not get it confirmed by that person clicking an
+//! unsolicited link.
 //!
 //! One account founds one organization at most (`organization.founded_by`). How many accounts and
 //! organizations one address makes is limited as well (`SignupLimits`).
@@ -262,24 +267,24 @@ pub fn request_confirmation(app: &App, user_id: Id, language: &str) -> ApiResult
     Ok(true)
 }
 
-/// Confirms the address a link went to, which is still its account's: answers the account. The
-/// link works once.
-pub fn confirm(connection: &Connection, token: &str) -> ApiResult<Id> {
-    let user_id: Option<Id> = query_one(
+/// The signed-in `user_id` confirms their address with a link mailed to it, which is still their
+/// account's address. The link of another account, like one that expired or was replaced, works
+/// for nobody here. A link works once.
+pub fn confirm(connection: &Connection, token: &str, user_id: Id) -> ApiResult<()> {
+    let found: Option<Id> = query_one(
         connection,
         "SELECT a.user_id FROM address_link a JOIN user u ON u.id = a.user_id
-         WHERE a.token_hash = ?1 AND a.expires_at > ?2 AND a.email = u.email COLLATE NOCASE",
-        (auth::digest(token.trim()), now_iso()),
+         WHERE a.token_hash = ?1 AND a.user_id = ?2 AND a.expires_at > ?3 AND a.email = u.email COLLATE NOCASE",
+        (auth::digest(token.trim()), user_id, now_iso()),
         |row| row.get(0),
     )?;
-    let Some(user_id) = user_id else {
+
+    if found.is_none() {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no_link", "This link does not work any more; ask for a new one"));
-    };
+    }
 
     connection.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [user_id])?;
-    forget_address_link(connection, user_id)?;
-
-    Ok(user_id)
+    forget_address_link(connection, user_id)
 }
 
 /// Whether `user_id` has founded an organization through the application.

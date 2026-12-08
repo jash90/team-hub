@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { api, errorMessage } from '../api.ts';
 import type { Lobby } from '../bindings/Lobby.ts';
+import type { User } from '../bindings/User.ts';
 import { Button, ErrorNote, Field, useBusy } from '../components/ui.tsx';
 import { currentLanguage, t } from '../i18n/index.ts';
 import { AuthFrame } from './auth.tsx';
@@ -133,15 +134,21 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
   );
 }
 
-/** Opened from the link that confirms an address, which carries its token after the `#`. */
-export function ConfirmView() {
+/**
+ * Opened from the link that confirms an address, which carries its token after the `#`. The link
+ * confirms the address of the account it was made for, signed in: whoever is signed out signs in
+ * here first, and stays on the page.
+ */
+export function ConfirmView({ signedIn, onSignedIn }: { signedIn: User | null; onSignedIn: () => Promise<void> }) {
   const [token] = useState(() => window.location.hash.slice(1).trim());
   const [state, setState] = useState<string>('working');
+  const [form, setForm] = useState({ email: '', password: '' });
+  const [busy, run] = useBusy();
   // A link works once: the request goes once, even where effects run twice.
   const sent = useRef(false);
 
   useEffect(() => {
-    if (sent.current) {
+    if (!signedIn || sent.current) {
       return;
     }
 
@@ -150,7 +157,34 @@ export function ConfirmView() {
       .post('/api/confirm-address', { token })
       .then(() => setState('done'))
       .catch((caught) => setState(errorMessage(caught)));
-  }, [token]);
+  }, [token, signedIn]);
+
+  function signIn(event: FormEvent): void {
+    event.preventDefault();
+    void run(async () => {
+      await api.post('/api/login', form);
+      setForm({ ...form, password: '' });
+      await onSignedIn();
+    });
+  }
+
+  if (!signedIn) {
+    return (
+      <AuthFrame title={t('Confirm your address')} lead={t('Sign in to confirm your address.')}>
+        <form className="form" onSubmit={signIn}>
+          <Field label={t('E-mail')}>
+            <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
+          </Field>
+          <Field label={t('Password')}>
+            <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
+          </Field>
+          <Button variant="primary" type="submit" disabled={busy}>
+            {t('Sign in')}
+          </Button>
+        </form>
+      </AuthFrame>
+    );
+  }
 
   if (state === 'working') {
     return <AuthFrame title={t('Confirming your address…')} lead="" />;

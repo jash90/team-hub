@@ -189,10 +189,10 @@ struct ConfirmRequest {
     token: String,
 }
 
-/// Confirms the address a link was mailed to (`signup::confirm`). Whoever has the link need not be
-/// signed in; the link signs nobody in.
-async fn confirm_address(State(app): State<App>, Json(request): Json<ConfirmRequest>) -> Reply<Value> {
-    app.run(move |app| app.db.write(|tx| signup::confirm(tx, &request.token))).await?;
+/// The caller confirms their address with the link mailed to it (`signup::confirm`): signed in
+/// to the account it was made for, a newcomer or a member. The link signs nobody in.
+async fn confirm_address(State(app): State<App>, caller: Account, Json(request): Json<ConfirmRequest>) -> Reply<Value> {
+    app.run(move |app| app.db.write(|tx| signup::confirm(tx, &request.token, caller.id()))).await?;
 
     Ok(Json(json!({ "confirmed": true })))
 }

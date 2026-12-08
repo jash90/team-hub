@@ -377,15 +377,21 @@ async fn with_mail_an_unconfirmed_address_neither_founds_nor_joins() {
     assert_eq!(sent["sent"], true);
     let second = confirmation_token(&scene.resend);
     assert_ne!(second, token);
-    let (status, answer) = Client::new(scene.router.clone()).send(Method::POST, "/api/confirm-address", Some(json!({ "token": token }))).await;
+    let (status, answer) = nina.send(Method::POST, "/api/confirm-address", Some(json!({ "token": token }))).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
 
-    // Whoever opens the link need not be signed in, and is not signed in by it.
-    let mut opener = Client::new(scene.router.clone());
-    let (status, answer) = opener.send(Method::POST, "/api/confirm-address", Some(json!({ "token": second }))).await;
+    // The link confirms nothing for somebody signed out, nor for another account: whoever made an
+    // account with somebody else's address does not get it confirmed by that person's click.
+    let (status, _) = Client::new(scene.router.clone()).send(Method::POST, "/api/confirm-address", Some(json!({ "token": second }))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = scene.admin.send(Method::POST, "/api/confirm-address", Some(json!({ "token": second }))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(nina.get("/api/bootstrap").await["lobby"]["needsConfirmation"], true);
+
+    // Signed in to the account it was made for, it confirms the address, once.
+    let (status, answer) = nina.send(Method::POST, "/api/confirm-address", Some(json!({ "token": second }))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert!(opener.cookie.is_none());
-    let (status, _) = opener.send(Method::POST, "/api/confirm-address", Some(json!({ "token": second }))).await;
+    let (status, _) = nina.send(Method::POST, "/api/confirm-address", Some(json!({ "token": second }))).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "a link works once");
 
     assert_eq!(nina.get("/api/bootstrap").await["lobby"]["needsConfirmation"], false);
@@ -461,7 +467,7 @@ async fn a_newcomer_who_asks_to_join_waits_with_nothing_and_is_let_in_by_an_owne
 }
 
 #[tokio::test]
-async fn with_mail_an_address_in_use_answers_as_a_new_one_and_its_owner_is_told() {
+async fn with_mail_registering_answers_an_address_in_use_as_a_new_one_and_its_owner_is_told() {
     let mut scene = scene(true, true, false).await;
     let (_, member_id) = scene.admin.member("Marta Member", "marta@newco.dev").await;
 
@@ -501,4 +507,27 @@ async fn people_already_in_organizations_sign_in_as_before_and_who_left_signs_in
     let (status, _) = Client::new(scene.router.clone()).send(Method::POST, "/api/login", Some(json!({ "email": "rita@one.dev", "password": "long enough" }))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(count(&scene.app, "SELECT count(*) FROM session WHERE user_id = ?1", [rita_id]), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newcomer_hears_by_mail_that_their_request_was_declined() {
+    let mut scene = scene(true, true, false).await;
+    let postman = hub_app::services::outbox::Postman::new(&scene.app, chrono::Utc::now);
+    let code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+    let mut nina = browser(&scene.router, "203.0.113.13");
+    register(&mut nina, "nina@newco.dev").await;
+    let token = confirmation_token(&scene.resend);
+    nina.post("/api/login", json!({ "email": "nina@newco.dev", "password": "long enough" })).await;
+    nina.post("/api/confirm-address", json!({ "token": token })).await;
+    nina.post("/api/org/join", json!({ "code": code })).await;
+    postman.round().unwrap();
+
+    let request = scene.admin.get("/api/org/join-requests").await[0]["id"].clone();
+    scene.admin.post(&format!("/api/org/join-requests/{request}/reject"), json!({})).await;
+    let before = scene.resend.count();
+    postman.round().unwrap();
+
+    assert_eq!(scene.resend.count(), before + 1, "the answer goes out to somebody in no organization too");
+    assert_eq!(scene.resend.last()["to"], json!(["nina@newco.dev"]));
+    assert!(scene.resend.last()["text"].as_str().unwrap().contains("declined"));
 }

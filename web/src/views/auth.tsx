@@ -110,9 +110,9 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
 
 /**
  * Anybody creates an account of their own here, in no organization yet (TEAM-64). Where the
- * instance sends mail, nobody is signed in until the address is confirmed: the page says a mail
- * is on its way, whether the address had an account already or not. Otherwise the account is
- * signed in straight away.
+ * instance sends mail, nobody is signed in: the page says a mail is on its way, whether the
+ * address had an account already or not, and the person signs in to confirm it. Otherwise the
+ * account is signed in straight away.
  */
 export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
   const [form, setForm] = useState({ name: '', email: '', password: '' });
@@ -139,7 +139,7 @@ export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
     return (
       <AuthFrame
         title={t('Check your mail')}
-        lead={t('We sent a message to {email}. Open the link in it to confirm the address, then sign in.', { email: mailedTo })}
+        lead={t('We sent a message to {email}. Open the link in it and sign in there to confirm the address.', { email: mailedTo })}
       >
         <button type="button" className="link-button" onClick={() => navigate('/login')}>
           {t('Sign in')}

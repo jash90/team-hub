@@ -668,8 +668,9 @@ export const pl: Record<string, string> = {
   'You can found an organization or ask to join one now.': 'Możesz teraz założyć organizację albo poprosić o dołączenie do istniejącej.',
   'Confirm your address': 'Potwierdź adres',
   'Check your mail': 'Sprawdź pocztę',
-  'We sent a message to {email}. Open the link in it to confirm the address, then sign in.':
-    'Wysłaliśmy wiadomość na {email}. Otwórz zawarty w niej link, aby potwierdzić adres, a potem się zaloguj.',
+  'We sent a message to {email}. Open the link in it and sign in there to confirm the address.':
+    'Wysłaliśmy wiadomość na {email}. Otwórz zawarty w niej link i zaloguj się tam, aby potwierdzić adres.',
+  'Sign in to confirm your address.': 'Zaloguj się, aby potwierdzić adres.',
   'This link has no code. Ask an owner of the organization for the link again.': 'Ten link nie ma kodu. Poproś właściciela organizacji o link jeszcze raz.',
   'Sign in to ask to join. An owner of the organization then accepts or declines your request.': 'Zaloguj się, aby poprosić o dołączenie. Właściciel organizacji przyjmie albo odrzuci Twoją prośbę.',
   'See your requests': 'Zobacz swoje prośby',

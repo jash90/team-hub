@@ -160,9 +160,10 @@ with the code or link its owners share (`POST /api/org/join`); an owner's yes mo
 session into that organization. One account founds one organization at most.
 
 While the instance sends e-mail, the address must be confirmed through the link mailed to it
-(`/confirm#…`, `POST /api/confirm-address`) before the account founds or joins anything, and
-registering tells nobody whether an address has an account: the answer is the same, nobody is
-signed in, and an address that has an account gets a mail saying so instead of a link. Without
+(`/confirm#…`, opened signed in to that account) before the account founds or joins anything.
+The answer to registering is then the same whether the address had an account or not, nobody is
+signed in, and an address that has an account gets a mail saying so instead of a link; signing in
+afterwards with the password typed still tells whether a new account was made. Without
 e-mail nothing is confirmed, the new account is signed in at once, and an address in use is
 refused as before.
 

@@ -857,7 +857,6 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     )?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     joining::joined_otherwise(tx, org_id, user_id)?;
-    orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
 
     Ok(())
 }
