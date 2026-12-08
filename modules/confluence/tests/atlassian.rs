@@ -551,3 +551,155 @@ async fn a_connection_granted_less_of_confluence_keeps_the_api_token_and_says_wh
     assert_eq!(setup.admin.get("/confluence/settings").await["missingScopes"], json!([]));
     assert!(setup.calls().1.iter().all(|header| header == "Bearer at-1"));
 }
+
+const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
+const NO_WRITE_SCOPE: &str = "Reconnect to Atlassian to grant what Confluence needs now: write:confluence-content";
+
+impl Setup {
+    /// The space DOC imported however Confluence is reached now, switched to two-way sync, synced
+    /// so its pages open for editing, and its page Home edited here. Nothing asked of Confluence
+    /// since, no token renewed.
+    async fn two_way_with_an_edit(&self) {
+        assert_eq!(self.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
+        self.admin.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
+        self.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+        edit_page(&self.admin, "Home", "Edited **here**.").await;
+        self.calls();
+        self.fake.take_writes();
+        self.atlassian.state().refresh_requests = 0;
+    }
+
+    /// The changes of a page the fake was sent since the last call, as (path, Authorization).
+    fn puts(&self) -> Vec<(String, String)> {
+        self.fake.with(|upstream| upstream.requests.iter().filter(|request| request.0.starts_with("PUT ")).map(|request| (request.0.clone(), request.3.clone())).collect())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_goes_back_through_atlassian_to_the_sites_api_with_the_connections_token_renewed_once() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_an_edit().await;
+
+    // The token runs out between the read of the page and its change: the change is rejected once,
+    // the token renewed, and the change sent again with the renewed one.
+    let stand_in = setup.atlassian.clone();
+    let seen = Arc::new(AtomicUsize::new(0));
+
+    setup.take_bearers(Arc::new(move |token: &str| {
+        if seen.fetch_add(1, Ordering::SeqCst) == 1 {
+            stand_in.state().access_tokens.push("ran-out".to_string());
+        }
+
+        stand_in.state().access_tokens.last().is_some_and(|latest| latest == token)
+    }));
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    assert_eq!((report["pushed"].as_i64(), report["conflicts"].clone(), report["failed"].clone()), (Some(1), json!([]), json!([])), "{report}");
+    assert_eq!(setup.puts(), [("PUT /rest/api/content/1".to_string(), "Bearer at-1".to_string()), ("PUT /rest/api/content/1".to_string(), "Bearer at-2".to_string())]);
+    assert_eq!(setup.renewals(), 1);
+
+    let (addresses, signed) = setup.calls();
+
+    assert!(addresses.iter().all(|path| path.starts_with("/ex/confluence/cloud-acme/wiki/rest/api/")), "{addresses:?}");
+    assert!(addresses.contains(&"/ex/confluence/cloud-acme/wiki/rest/api/content/1".to_string()), "{addresses:?}");
+    assert!(signed.iter().all(|header| header.starts_with("Bearer at-")), "{signed:?}");
+
+    let writes = setup.fake.take_writes();
+
+    assert_eq!(writes.len(), 1, "taken once, after the renewal");
+    assert_eq!((writes[0].0.as_str(), writes[0].1["version"]["number"].as_i64()), ("1", Some(2)));
+    assert_eq!(setup.fake.page("1").0, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stale_change_through_atlassian_is_a_conflict_and_never_renews_the_token() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_an_edit().await;
+    setup.fake.with(|upstream| upstream.edited_after_read.push(("1".to_string(), "<p>Changed meanwhile.</p>".to_string())));
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+    let conflicts: Vec<(String, String)> = report["conflicts"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| (entry["title"].as_str().unwrap().to_string(), entry["reason"].as_str().unwrap().to_string()))
+        .collect();
+
+    assert_eq!((report["pushed"].as_i64(), conflicts), (Some(0), vec![("Home".to_string(), CONFLICT.to_string())]), "{report}");
+    // Sent once, refused as stale, and not taken for a rejected token.
+    assert_eq!(setup.puts(), [("PUT /rest/api/content/1".to_string(), "Bearer at-1".to_string())]);
+    assert_eq!(setup.renewals(), 0);
+    assert!(setup.fake.take_writes().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_not_granted_to_write_to_confluence_sends_nothing_and_says_to_reconnect() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_an_edit().await;
+
+    // The organization is connected again by a grant made before the app wrote pages back, and
+    // the API token is gone from the settings.
+    setup.admin.put("/confluence/settings", json!({ "baseUrl": setup.fake.base_url, "email": EMAIL, "clearToken": true })).await;
+    setup.connect(FIRST_ORG, CLOUD_ID, SITE, "at-1", &all_but(&["write:confluence-content"]));
+    setup.calls();
+
+    assert_eq!(setup.admin.get("/confluence/settings").await["missingScopes"], json!(["write:confluence-content"]));
+
+    let (status, message) = setup.admin.refused(Method::POST, "/confluence/imports/DOC/sync", None).await;
+
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, NO_WRITE_SCOPE));
+    assert_eq!(setup.calls().0, Vec::<String>::new(), "nothing is read from Confluence, let alone written");
+    assert!(setup.fake.take_writes().is_empty());
+    assert_eq!(setup.renewals(), 0);
+    assert_eq!(setup.fake.page("1"), (1, "<p>Welcome to the docs.</p>".to_string()));
+
+    // Granted again, the edit goes.
+    setup.connect(FIRST_ORG, CLOUD_ID, SITE, "at-1", &SCOPES.join(" "));
+
+    assert_eq!(setup.admin.post("/confluence/imports/DOC/sync", json!({})).await["pushed"], 1);
+    assert_eq!(setup.fake.take_writes().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_way_mirror_imported_with_the_api_token_is_pushed_through_a_connection_to_the_same_site() {
+    let setup = setup().await;
+
+    setup.two_way_with_an_edit().await;
+
+    // The organization connects to the very site its API token reached.
+    setup.through_atlassian_to(setup.fake.base_url.trim_end_matches("/wiki"));
+
+    assert_eq!(setup.admin.post("/confluence/imports/DOC/sync", json!({})).await["pushed"], 1);
+    assert_eq!(setup.puts(), [("PUT /rest/api/content/1".to_string(), "Bearer at-1".to_string())]);
+    assert!(setup.calls().0.iter().all(|path| path.starts_with("/ex/confluence/cloud-acme/wiki/rest/api/")));
+    assert_eq!(setup.fake.take_writes().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_way_mirror_imported_through_the_connection_is_not_pushed_with_the_api_token_to_another_address() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_an_edit().await;
+
+    // The organization's connection goes, leaving the API token for the address in the settings,
+    // which is another site than the one the space was imported from.
+    setup.app.db.write(|tx| hub_app::services::atlassian::disconnect(tx, &hub_app::Actor::system("tests"), FIRST_ORG)).unwrap();
+
+    let refusal = format!(
+        "The space DOC was imported from {SITE}/wiki, and the organization's Confluence is now {}, so it cannot be synced both ways; reach {SITE}/wiki again, or switch two-way sync off",
+        setup.fake.base_url
+    );
+    let (status, message) = setup.admin.refused(Method::POST, "/confluence/imports/DOC/sync", None).await;
+
+    assert_eq!((status, message), (StatusCode::CONFLICT, refusal));
+    assert_eq!(setup.calls().0, Vec::<String>::new());
+    assert!(setup.fake.take_writes().is_empty());
+}
