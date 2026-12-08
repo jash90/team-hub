@@ -927,6 +927,12 @@ export const patterns: Record<string, string> = {
     'Strony ze zmianami, których Confluence nie przyjęło: {count} (w tym {title}: {t:reason}). Popraw je, włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
   'Pages with edits not sent to Confluence yet: {count} ({title} among them). Switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence':
     'Strony ze zmianami jeszcze niewysłanymi do Confluence: {count} (w tym {title}). Włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Pages made here that wait to be created in Confluence: {count} ({title} among them). Sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence':
+    'Strony utworzone tutaj, które czekają na utworzenie w Confluence: {count} (w tym {title}). Zsynchronizuj przestrzeń, przenosząc lub zmieniając tytuły tych, których synchronizacja nie tworzy, albo usuń te strony tutaj, zanim zerwiesz powiązanie z Confluence',
+  'Pages made here that wait to be created in Confluence: {count} ({title} among them). Switch two-way sync on and sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence':
+    'Strony utworzone tutaj, które czekają na utworzenie w Confluence: {count} (w tym {title}). Włącz synchronizację w obie strony i zsynchronizuj przestrzeń, przenosząc lub zmieniając tytuły tych, których synchronizacja nie tworzy, albo usuń te strony tutaj, zanim zerwiesz powiązanie z Confluence',
+  'Pages deleted here that wait to be moved to the Confluence trash: {count} ({title} among them). Sync the space, or switch two-way sync off to keep them deleted here only, before letting go of Confluence':
+    'Strony usunięte tutaj, które czekają na przeniesienie do kosza Confluence: {count} (w tym {title}). Zsynchronizuj przestrzeń albo wyłącz synchronizację w obie strony, aby zostały usunięte tylko tutaj, zanim zerwiesz powiązanie z Confluence',
   'Someone is letting go of Confluence for the space {space}; try again once that is done':
     'Ktoś właśnie zrywa powiązanie przestrzeni {space} z Confluence; spróbuj ponownie, gdy to się skończy',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',

@@ -193,6 +193,8 @@ pub struct Upstream {
     pub delete_failures: Vec<u16>,
     /// Holds the next create once it arrives: says so on the first, and goes on when the second says.
     pub create_hold: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
+    /// Holds the next DELETE of a page in the same way.
+    pub delete_hold: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 /// A stand-in for Confluence on a port of this machine, serving `/wiki/rest/api`.
@@ -269,6 +271,16 @@ impl Fake {
         let (arrived, on_arrival) = tokio::sync::oneshot::channel();
         let (release, on_release) = tokio::sync::oneshot::channel();
         self.with(|upstream| upstream.create_hold = Some((arrived, on_release)));
+
+        (on_arrival, release)
+    }
+
+    /// Holds the next DELETE of a page once it arrives, before Confluence moves the page to the
+    /// trash, as [`Fake::hold_next_create`] holds a create.
+    pub fn hold_next_delete(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (arrived, on_arrival) = tokio::sync::oneshot::channel();
+        let (release, on_release) = tokio::sync::oneshot::channel();
+        self.with(|upstream| upstream.delete_hold = Some((arrived, on_release)));
 
         (on_arrival, release)
     }
@@ -581,6 +593,13 @@ async fn create_page(State(state): State<Arc<Mutex<Upstream>>>, headers: HeaderM
 /// Moves a page to the trash, answering 204 with no body as Confluence Cloud does. A page in the
 /// trash is not found; purging it would take `status=trashed`, which the fake refuses outright.
 async fn trash_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<String>, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
+    let hold = state.lock().expect("the fake's state").delete_hold.take();
+
+    if let Some((arrived, release)) = hold {
+        let _ = arrived.send(());
+        let _ = release.await;
+    }
+
     let mut upstream = state.lock().expect("the fake's state");
     let query = query.unwrap_or_default();
 

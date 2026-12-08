@@ -260,13 +260,18 @@ settings) leaves the space a mirror as before, and spaces imported earlier stay 
 **Letting go** (`POST /imports/{key}/release`, "Let go of Confluence" in the settings, and the end
 of a copy) turns the space and its pages into ordinary ones, open for editing: `wiki_space.source`
 back to `local` and `source_ref` cleared (`hub_mod_wiki::store::release_space`), the pages' source,
-versions and locks cleared, the space's `wiki_detached`, `confluence_import` and `confluence_locked`
-rows deleted. Before that storage goes, each page that names locked elements gets a new version
+versions and locks cleared, the space's `wiki_detached`, `wiki_deleted` (pages deleted here only),
+`confluence_import` and `confluence_locked` rows deleted; with `confluence_import` gone, a page made
+in the space afterwards is not queued for Confluence (trigger `confluence_create_queued`). Before that storage goes, each page that names locked elements gets a new version
 in which they read as ordinary text (`convert::unlock`): a locked block as the readable rendering
 it holds, a locked link as the readable rendering of its storage on one line (its text when that
 is empty), so nothing on the page says "edit it there" any more. The version before stays in the
 history. It is refused while a page holds edits Confluence did not take (`confluence_push`)
-or edits not sent yet, naming a page and the way out (sync, or detach those pages), and while the
+or edits not sent yet, naming a page and the way out (sync, or detach those pages), while a page
+made here waits to be created in Confluence (`confluence_create`; sync, moving or renaming a page
+the sync does not create, or delete those pages here),
+and, with two-way sync on, while a page deleted here waits to be moved to Confluence's trash
+(`wiki_deleted` with `trash`; sync, or switch two-way sync off to keep them deleted here only), and while the
 space is being imported or synced: an import or sync claims its space (`running.rs`, a count kept
 in this process) until its work is done, also when the request that started it was dropped. The
 audit log gets `settings.changed`, target `confluence`, `{ space, changes: { confluenceSpace: KEY →
@@ -277,7 +282,9 @@ when it is refused. The live stream gets `confluence.released`.
 without), syncs, two-way switches and letting go are refused with 423 `org_frozen` by the request's
 extractor, and letting go checks again where it writes. An import or sync that was under way when
 the deletion was asked for stores nothing (the transaction that stores the pages checks first, so a
-copy neither creates its space nor lets go of anything) and sends no more pages to Confluence. The
+copy neither creates its space nor lets go of anything) and sends no more pages to Confluence:
+the sync checks before each page it moves to the trash, creates or sends, and records what
+Confluence took already. The
 claims of `running.rs` live in this process only, so they never hold up the deletion.
 
 ## Web (`web/`)

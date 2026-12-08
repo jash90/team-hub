@@ -7,6 +7,8 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::{person, person_in, test_app, Client, Fake};
+use hub_app::db::query_one;
+use hub_app::services::orgs::FIRST_ORG;
 use hub_app::App;
 use hub_core::Role;
 use serde_json::{json, Value};
@@ -632,4 +634,202 @@ async fn another_organization_mirroring_the_same_space_neither_sends_nor_cancels
     let report = sync(&owner).await;
     assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(1), Some(1)), "{report}");
     assert!(fake.in_trash("2"));
+}
+
+// ---------- letting go of Confluence (TEAM-65) and the organization's deletion (TEAM-63) ----------
+
+fn create_message(count: usize, title: &str) -> String {
+    format!(
+        "Pages made here that wait to be created in Confluence: {count} ({title} among them). Sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence"
+    )
+}
+
+fn one_way_create_message(count: usize, title: &str) -> String {
+    format!(
+        "Pages made here that wait to be created in Confluence: {count} ({title} among them). Switch two-way sync on and sync the space, moving or renaming those it does not create, or delete those pages here, before letting go of Confluence"
+    )
+}
+
+fn trash_message(count: usize, title: &str) -> String {
+    format!(
+        "Pages deleted here that wait to be moved to the Confluence trash: {count} ({title} among them). Sync the space, or switch two-way sync off to keep them deleted here only, before letting go of Confluence"
+    )
+}
+
+/// How many rows of `table` belong to the space `key`, by `space_id` or through its pages.
+fn rows_of(app: &App, table: &str, key: &str) -> i64 {
+    let sql = match table {
+        "wiki_deleted" => "SELECT count(*) FROM wiki_deleted d JOIN wiki_space s ON s.id = d.space_id WHERE s.key = ?1".to_string(),
+        _ => format!("SELECT count(*) FROM {table} t JOIN wiki_page p ON p.id = t.page_id JOIN wiki_space s ON s.id = p.space_id WHERE s.key = ?1"),
+    };
+
+    app.read(|connection| query_one(connection, &sql, [key], |row| row.get(0))).unwrap().unwrap()
+}
+
+async fn release(owner: &Client) -> (StatusCode, String) {
+    owner.refused(Method::POST, "/confluence/imports/DOC/release", None).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letting_go_is_refused_while_a_page_waits_to_be_created_or_trashed_and_allowed_after_the_sync() {
+    let (app, owner, member, fake) = two_way_space(&[
+        ("1", "Home", None, "<p>Welcome.</p>"),
+        ("2", "Guide", Some("1"), "<p>Read me.</p>"),
+        ("3", "Notes", None, "<p>Old notes.</p>"),
+    ])
+    .await;
+    let home = page(&member, "Home").await;
+
+    // Pages made here, not in Confluence yet: all counted, the first by title named.
+    create(&member, "Setup", Some(&home), "Install it.").await;
+    create(&member, "Draft", None, "Later.").await;
+    assert_eq!(release(&owner).await, (StatusCode::CONFLICT, create_message(2, "Draft")));
+    assert_eq!(owner.get("/confluence/imports").await.as_array().map(Vec::len), Some(1), "nothing is let go of");
+
+    let report = sync(&owner).await;
+    assert_eq!(report["createdRemote"], 2, "{report}");
+
+    // A page deleted with the trash asked for waits for the next sync; one deleted here only does not.
+    delete(&member, &page(&member, "Guide").await, true).await;
+    delete(&member, &page(&member, "Notes").await, false).await;
+    assert_eq!(rows_of(&app, "wiki_deleted", "DOC"), 2);
+    assert_eq!(release(&owner).await, (StatusCode::CONFLICT, trash_message(1, "Guide")));
+    assert!(fake.take_deletes().is_empty(), "refusing sends nothing");
+
+    let report = sync(&owner).await;
+    assert_eq!(report["trashed"], 1, "{report}");
+    assert!(fake.in_trash("2") && !fake.in_trash("3"));
+    fake.take_requests();
+
+    // Let go of: no queue and no page deleted here is left over, and nothing is asked of Confluence.
+    assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
+    assert_eq!(owner.get("/wiki/spaces/DOC").await["source"], "local");
+    assert_eq!((rows_of(&app, "wiki_deleted", "DOC"), rows_of(&app, "confluence_create", "DOC")), (0, 0));
+    assert!(titled(&member, "Guide").await.is_empty() && titled(&member, "Notes").await.is_empty(), "deleted pages stay deleted");
+    assert_eq!(page(&member, "Setup").await["sourceId"], Value::Null, "an ordinary page now");
+    assert!(fake.take_requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_two_way_sync_off_a_page_waiting_to_be_created_still_refuses_and_a_waiting_trash_does_not() {
+    let (app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>")]).await;
+    let draft = create(&member, "Draft", None, "Later.").await;
+    delete(&member, &page(&member, "Guide").await, true).await;
+
+    // Switched off, the trash asked for becomes a delete made here only; the page made here waits on.
+    two_way(&owner, false).await;
+    assert_eq!(release(&owner).await, (StatusCode::CONFLICT, one_way_create_message(1, "Draft")));
+
+    delete(&member, &draft, false).await;
+    assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
+    assert_eq!((rows_of(&app, "wiki_deleted", "DOC"), rows_of(&app, "confluence_create", "DOC")), (0, 0));
+    assert!(fake.take_deletes().is_empty() && fake.take_creates().is_empty(), "nothing went to Confluence");
+    assert!(fake.titled("Guide").is_some(), "Confluence keeps the page deleted here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_made_after_a_copy_once_or_after_letting_go_is_never_queued_and_nothing_is_sent() {
+    let (app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", Some("1"), "<p>Read me.</p>")]).await;
+
+    // Copied once, while the space it comes from is synced both ways.
+    let report = owner.post("/confluence/import", json!({ "spaceKey": "DOC", "targetSpaceKey": "COPY", "mode": "copy" })).await;
+    assert_eq!(report["tie"], "released", "{report}");
+    let made = member.post("/wiki/spaces/COPY/pages", json!({ "title": "Fresh", "body": "Mine only." })).await;
+    assert_eq!((made["sourceId"].clone(), made["canTrashInSource"].as_bool()), (Value::Null, Some(false)), "{made}");
+    assert_eq!(rows_of(&app, "confluence_create", "COPY"), 0);
+    let copied: Vec<Value> = member.get("/wiki/spaces/COPY/tree").await.as_array().unwrap().iter().filter(|node| node["title"] == "Guide").cloned().collect();
+    let (status, _) = member.send(Method::DELETE, &format!("/wiki/pages/{}?recursive=true&trash=false", copied[0]["id"]), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rows_of(&app, "wiki_deleted", "COPY"), 0, "a page of a copy is deleted here only, with nothing to remember");
+
+    // Let go of by hand: a page made afterwards is an ordinary page too.
+    assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
+    fake.take_requests();
+    let home = page(&member, "Home").await;
+    let after = create(&member, "After", Some(&home), "Made after letting go.").await;
+    assert_eq!((after["sourceId"].clone(), after["canTrashInSource"].as_bool()), (Value::Null, Some(false)), "{after}");
+    assert_eq!(rows_of(&app, "confluence_create", "DOC"), 0);
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+    assert!(fake.take_creates().is_empty() && fake.take_requests().is_empty(), "nothing is sent or read");
+}
+
+/// Marks the organization as one that is to be deleted (TEAM-63), or takes that back.
+fn freeze(app: &App, frozen: bool) {
+    let sql = if frozen {
+        "UPDATE organization SET deletion_requested_at = '2026-01-01T00:00:00.000Z', delete_after = '2026-01-08T00:00:00.000Z' WHERE id = ?1"
+    } else {
+        "UPDATE organization SET deletion_requested_at = NULL, delete_after = NULL WHERE id = ?1"
+    };
+
+    app.db.write(|tx| Ok(tx.execute(sql, [FIRST_ORG])?)).unwrap();
+}
+
+fn assert_frozen((status, answer): (StatusCode, Value)) {
+    assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::LOCKED, Some("org_frozen")), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization_is_to_be_deleted() {
+    let (app, owner, member, fake) = two_way_space(&[
+        ("1", "Home", None, "<p>Welcome.</p>"),
+        ("2", "Guide", None, "<p>Read me.</p>"),
+        ("3", "Notes", None, "<p>Old notes.</p>"),
+    ])
+    .await;
+    delete(&member, &page(&member, "Guide").await, true).await;
+    delete(&member, &page(&member, "Notes").await, true).await;
+    create(&member, "Setup", None, "Install it.").await;
+
+    // Frozen while Confluence moves Guide to the trash: that is recorded, and nothing more goes.
+    let (arrived, go_on) = fake.hold_next_delete();
+    let (answer, ()) = tokio::join!(owner.send(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))), async {
+        arrived.await.expect("the trash reaches Confluence");
+        // The trash runs under the sync's claim: nobody lets go of the space meanwhile.
+        assert_eq!(
+            release(&owner).await,
+            (StatusCode::CONFLICT, "The space DOC is being synced with Confluence; let go of Confluence once that is done".to_string())
+        );
+        freeze(&app, true);
+        go_on.send(()).expect("the trash goes on");
+    });
+    assert_frozen(answer);
+    assert_eq!(fake.take_deletes(), [("2".to_string(), String::new())], "Notes is not moved to the trash");
+    assert!(fake.take_creates().is_empty(), "Setup is not created");
+    assert!(fake.in_trash("2") && !fake.in_trash("3"));
+    assert_eq!((rows_of(&app, "wiki_deleted", "DOC"), rows_of(&app, "confluence_create", "DOC")), (1, 1), "Guide is forgotten, as Confluence took it");
+
+    // A sync asked for meanwhile is refused at once, and asks nothing of Confluence.
+    fake.take_requests();
+    assert_frozen(owner.send(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await);
+    assert!(fake.take_requests().is_empty());
+    freeze(&app, false);
+
+    // Frozen while Confluence creates the first of two pages: it is recorded, the second page and
+    // the edit wait.
+    create(&member, "Draft", None, "Later.").await;
+    let home = page(&member, "Home").await;
+    member.patch(&format!("/wiki/pages/{}", home["id"]), json!({ "body": "Welcome, edited.", "baseVersion": home["version"] })).await;
+    let (arrived, go_on) = fake.hold_next_create();
+    let (answer, ()) = tokio::join!(owner.send(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))), async {
+        arrived.await.expect("the create reaches Confluence");
+        assert_eq!(release(&owner).await.0, StatusCode::CONFLICT, "the create runs under the sync's claim too");
+        freeze(&app, true);
+        go_on.send(()).expect("the create goes on");
+    });
+    assert_frozen(answer);
+    assert_eq!(fake.take_deletes(), [("3".to_string(), String::new())], "the trash went first, before the freeze");
+    let creates = fake.take_creates();
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    let first = creates[0].1["title"].as_str().unwrap().to_string();
+    let second = if first == "Setup" { "Draft" } else { "Setup" };
+    assert_eq!(page(&member, &first).await["sourceId"].as_str(), Some(creates[0].0.as_str()), "the page Confluence made is recorded");
+    assert_eq!(page(&member, second).await["sourceId"], Value::Null);
+    assert!(fake.take_writes().is_empty(), "the edit is not sent");
+    assert_eq!(fake.page("1").0, 1);
+
+    // Taken back, the next sync sends the rest.
+    freeze(&app, false);
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["pushed"].as_i64(), report["trashed"].as_i64()), (Some(1), Some(1), Some(0)), "{report}");
+    assert_eq!(rows_of(&app, "confluence_create", "DOC"), 0);
 }

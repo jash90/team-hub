@@ -245,8 +245,9 @@ pub fn lock_all(tx: &Tx, space_id: Id) -> ApiResult<()> {
 }
 
 /// Lets go of the source of a mirrored space: the space and every page of it become ordinary ones
-/// here, open for editing, and the pages detached earlier are no longer remembered, since nothing
-/// will be imported into the space again. The source's own records of the space are the importing
+/// here, open for editing, and the pages detached or deleted here earlier are no longer remembered,
+/// since nothing will be imported into the space again. Whoever calls this has made sure that no
+/// deleted page still waits to be moved to the source's trash. The source's own records of the space are the importing
 /// module's to delete, in the same transaction.
 pub fn release_space(tx: &Tx, space_id: Id) -> ApiResult<()> {
     tx.execute(
@@ -255,6 +256,7 @@ pub fn release_space(tx: &Tx, space_id: Id) -> ApiResult<()> {
         [space_id],
     )?;
     tx.execute("DELETE FROM wiki_detached WHERE space_id = ?1", [space_id])?;
+    tx.execute("DELETE FROM wiki_deleted WHERE space_id = ?1", [space_id])?;
     tx.execute("UPDATE wiki_space SET source = 'local', source_ref = NULL WHERE id = ?1", [space_id])?;
 
     Ok(())
