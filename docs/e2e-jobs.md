@@ -354,7 +354,9 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   (a result under `explore` of a run that explored nothing is a test as any other). The
   report's `run.explore` (goal, budgets, why it ended, the agent's summary, steps and findings, each
   finding with its severity, expected and actual behaviour and the steps to reproduce it) is kept with
-  the run as it came, at most 2 MB (past that the steps go first, then the least severe findings),
+  the run as it came, at most 2 MB (past that the steps go first, then the least severe findings:
+  the findings are kept issues first, then warnings, the most severe first, and the record gets
+  `"trimmed": {"steps": n, "findings": m}`, how many of each it lost),
   and `GET /runs/{id}` returns it as `explore` (`null` for a run that explored nothing). Any report
   that carries `run.explore` keeps it, posted by a runner or by CI. An issue key in the goal does not
   link the exploration's result to that issue: the goal names what was explored, not what a test
@@ -370,6 +372,27 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   run of the suite, and a project with only explorations has none. A test's history is
   read from the runs of the suite alone, and an issue shows the tests panel only once its project
   has received one.
+- **The report** (TEAM-28) is the run's page: the goal, why it ended, the agent's summary, the
+  budgets (steps run of `maxSteps`, the run's time of `timeoutMs`) and the cost; the steps the agent
+  ran (index, title, instruction, status, summary, `errorCode`, duration: the record names no
+  address, action or screenshot for a step), each of which seeks the recording of the exploration's
+  result to its `startedAt`; and the findings, issues before warnings and the most severe first,
+  each with what was expected and what happened, the steps to reproduce it, its page (`path`), its
+  step and its screenshot. A finding's `artifactId` is the report's id of an artifact of the
+  exploration's result (what `e2e explore` registers its evidence as, `@e2e-dev/core`
+  `agent/act.js` → `attachScreenshot`), which `GET /results/{id}` names `ref`, with the uploaded file
+  as `artifactId` once the runner has sent it. Whoever may edit the project can file a finding as an
+  issue ("Create bug": `POST /api/issues` with the finding as its description); the issue is linked
+  to no test, since an exploration verifies none.
+- **Past explorations**: `GET /projects/{key}/explorations?before=&limit=` lists the project's
+  explorations as the runs list orders them (newest `startedAt` first), `limit` of them (40 unless
+  asked, 1 to 100), those after the run `before` names when it is given, with `more` when older ones
+  are left. Each says its run's `id`, `startedAt`, `goal`, `ended`, how many `issues` and `warnings`
+  the record keeps, `findingsNotKept` (of a record over 2 MB, of no known kind), how many `steps`
+  the agent ran (also those not kept), the run's `status` and `costUsd`; a record of another shape
+  than the schema's counts what it cannot read as nothing. Anyone who sees the project reads it; for
+  another organization the project is not found (404). The Tests page lists them in its
+  "Explorations" tab, and under its empty state when the project has received only explorations.
 - **Organizations**: an exploration is a job of its project; another organization neither sees nor
   claims it, and posts no report to it (404). While an organization is to be deleted, starting one,
   claiming one, changing the app and posting a report are refused (423), as every write is.

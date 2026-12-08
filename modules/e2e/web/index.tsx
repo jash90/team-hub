@@ -23,6 +23,8 @@ import { useProject, useStored } from '@/session.tsx';
 
 import { Actions, Message, failureOfTest, testMenu, type Acting } from './actions.tsx';
 import { JobView, JobsPanel, useJobs, useTestSettings } from './jobs.tsx';
+import { ExplorationList } from './exploration-report.tsx';
+import { explorationsOnly } from './exploration.ts';
 import { ExploreButton } from './explore-dialog.tsx';
 import { RunTestsButton } from './run-dialog.tsx';
 import { FlowParts } from './flow.tsx';
@@ -335,10 +337,14 @@ function TestsView() {
       ) : (
         data &&
         (data.latestRun === null ? (
-          <Empty icon="check" title={t('No test run has arrived yet')}>
-            {t('Start a job with “Run tests”, add the TeamHub reporter to your e2e config, or post the report from CI.')}{' '}
-            <Link href={`/p/${project.key}/settings/e2e`}>{t('How to send results')}</Link>
-          </Empty>
+          <>
+            <Empty icon="check" title={t('No test run has arrived yet')}>
+              {t('Start a job with “Run tests”, add the TeamHub reporter to your e2e config, or post the report from CI.')}{' '}
+              <Link href={`/p/${project.key}/settings/e2e`}>{t('How to send results')}</Link>
+            </Empty>
+            {/* No run of the suite, so no tabs: the explorations that did arrive are listed here. */}
+            {explorationsOnly(data) && <ExplorationList project={project} />}
+          </>
         ) : (
           <>
             <RunSummary
@@ -354,11 +360,18 @@ function TestsView() {
               tabs={[
                 { id: 'tests', label: t('Tests'), count: testFlows(data.tests).length },
                 { id: 'runs', label: t('Runs'), count: data.runs.length },
+                { id: 'explorations', label: t('Explorations') },
               ]}
               active={tab}
               onChange={setTab}
             />
-            {tab === 'runs' ? <RunList data={data} /> : <TestList data={data} project={project} act={setActing} reload={reload} />}
+            {tab === 'runs' ? (
+              <RunList data={data} />
+            ) : tab === 'explorations' ? (
+              <ExplorationList project={project} />
+            ) : (
+              <TestList data={data} project={project} act={setActing} reload={reload} />
+            )}
           </>
         ))
       )}

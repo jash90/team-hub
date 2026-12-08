@@ -381,6 +381,228 @@ async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
     assert_eq!(runner.post("/jobs/claim", json!({ "runnerId": "robs-laptop", "kinds": ["run", "explore"] })).await["job"]["id"], pinned["id"]);
 }
 
+// ---------- the report and the list of explorations (TEAM-28) ----------
+
+/// A report `e2e explore` 0.26.1 could write, valid against its `schema/report-v1.schema.json`:
+/// steps of every status, issues and warnings of every severity, and findings whose `artifactId`
+/// names a screenshot among the artifacts of the attempt, beside a recording.
+const FINDINGS_REPORT: &str = include_str!("fixtures/report-explore-findings.json");
+
+/// `explore_report` as run `id`, started at `started_at`.
+fn exploration_at(id: &str, started_at: &str, goal: &str) -> String {
+    let mut report: Value = serde_json::from_str(&explore_report(goal)).unwrap();
+    let run = report["run"].as_object_mut().unwrap();
+    run.insert("id".into(), json!(id));
+    run.insert("startedAt".into(), json!(started_at));
+    run.remove("finishedAt");
+
+    report.to_string()
+}
+
+/// The session's artifact the report names `report_id`, across the attempts.
+fn artifact_in<'a>(session: &'a Value, report_id: &str) -> &'a Value {
+    session["attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|attempt| attempt["artifacts"].as_array().unwrap())
+        .find(|artifact| artifact["ref"] == report_id)
+        .unwrap_or_else(|| panic!("no artifact {report_id} in {session}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_of_an_exploration_comes_back_whole_and_its_findings_name_screenshots_of_its_result() {
+    let Hub { runner, viewer, .. } = hub().await;
+    let report: Value = serde_json::from_str(FINDINGS_REPORT).unwrap();
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", FINDINGS_REPORT).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    let run_id = posted["run"]["id"].clone();
+    assert_eq!(posted["run"]["explored"], json!(true));
+
+    // Every step and finding, every field of them, as the report had them.
+    let detail = viewer.get(&format!("/runs/{run_id}")).await;
+    assert_eq!(detail["explore"], report["run"]["explore"]);
+    assert_eq!(detail["explore"].get("trimmed"), None, "nothing was cut");
+
+    // The runner sends the recording and two of the three screenshots.
+    let attempt = &report["run"]["results"][0]["attempts"][0];
+    let path_of = |n: usize| attempt["artifacts"][n]["path"].as_str().unwrap().to_string();
+    let mut sent = Vec::new();
+
+    for n in [0, 1, 2] {
+        let (status, uploaded) = runner.send_raw(Method::PUT, &format!("/runs/{run_id}/artifacts?path={}", path_of(n)), Some("application/octet-stream"), b"file".to_vec()).await;
+        assert_eq!(status, StatusCode::OK, "{uploaded}");
+        sent.push(uploaded["id"].clone());
+    }
+
+    // A finding's `artifactId` is the report's id of an artifact of the exploration's result (what
+    // `e2e explore` registers its evidence as, and its own reports look it up by): the session of
+    // that result names it as `ref`, with the file that was uploaded for it, or none yet.
+    let result = detail["results"].as_array().unwrap().iter().find(|result| result["exploration"] == json!(true)).expect("the exploration's result");
+    let session = viewer.get(&format!("/results/{}", result["id"])).await;
+    let findings = report["run"]["explore"]["findings"].as_array().unwrap();
+    let evidence: Vec<(String, Value, Value)> = findings
+        .iter()
+        .filter_map(|finding| finding["artifactId"].as_str())
+        .map(|report_id| {
+            let artifact = artifact_in(&session, report_id);
+            (artifact["kind"].as_str().unwrap().to_string(), artifact["artifactId"].clone(), artifact["removed"].clone())
+        })
+        .collect();
+    assert_eq!(
+        evidence,
+        vec![
+            ("screenshot".to_string(), sent[1].clone(), json!(false)),
+            ("screenshot".to_string(), sent[2].clone(), json!(false)),
+            ("screenshot".to_string(), Value::Null, json!(false)),
+        ]
+    );
+    // The recording the steps are found in, by when it began.
+    let video = artifact_in(&session, attempt["artifacts"][0]["id"].as_str().unwrap());
+    assert_eq!((video["kind"].as_str(), video["artifactId"].clone(), video["startedAt"].as_str()), (Some("video"), sent[0].clone(), Some("2026-12-08T10:00:00.000Z")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn past_explorations_are_listed_newest_first_a_page_at_a_time_without_the_runs_of_the_suite() {
+    let Hub { runner, viewer, .. } = hub().await;
+    // Posted out of order: the newest first, then the oldest, then the one between; a run of the
+    // suite among them is no exploration.
+    for report in [exploration_at("explore-noon", "2026-12-08T12:00:00.000Z", "Explore the account page"), FINDINGS_REPORT.to_string(), suite_report(), exploration_at("explore-eleven", "2026-12-08T11:00:00.000Z", GOAL)] {
+        let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+    }
+
+    let goals = |page: &Value| page["explorations"].as_array().unwrap().iter().map(|item| item["goal"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let whole = viewer.get("/projects/WEB/explorations").await;
+    let fixture_goal = serde_json::from_str::<Value>(FINDINGS_REPORT).unwrap()["run"]["explore"]["goal"].as_str().unwrap().to_string();
+    assert_eq!(goals(&whole), vec!["Explore the account page".to_string(), GOAL.to_string(), fixture_goal.clone()]);
+    assert_eq!(whole["more"], json!(false));
+
+    // What a row of the list says of the exploration, read from its record.
+    let oldest = &whole["explorations"][2];
+    assert_eq!(
+        (oldest["ended"].as_str(), oldest["issues"].clone(), oldest["warnings"].clone(), oldest["steps"].clone(), oldest["findingsNotKept"].clone()),
+        (Some("step-limit"), json!(4), json!(2), json!(5), json!(0))
+    );
+    assert_eq!((oldest["status"].as_str(), oldest["startedAt"].as_str(), oldest["costUsd"].clone()), (Some("failed"), Some("2026-12-08T10:00:00.000Z"), Value::Null));
+    let noon = &whole["explorations"][0];
+    assert_eq!((noon["ended"].as_str(), noon["issues"].clone(), noon["warnings"].clone(), noon["steps"].clone()), (Some("finished"), json!(1), json!(0), json!(1)));
+
+    // Pages follow the same order: the next starts after the last one shown.
+    let first = viewer.get("/projects/WEB/explorations?limit=2").await;
+    assert_eq!((goals(&first), first["more"].clone()), (vec!["Explore the account page".to_string(), GOAL.to_string()], json!(true)));
+    let second = viewer.get(&format!("/projects/WEB/explorations?limit=2&before={}", first["explorations"][1]["id"])).await;
+    assert_eq!((goals(&second), second["more"].clone()), (vec![fixture_goal], json!(false)));
+    // A page holds at least one.
+    assert_eq!(viewer.get("/projects/WEB/explorations?limit=0").await["explorations"].as_array().map(Vec::len), Some(1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_explorations_holds_forty_unless_more_are_asked_for() {
+    let Hub { app, runner, viewer, .. } = hub().await;
+
+    for n in 0..41 {
+        let report = exploration_at(&format!("explore-{n}"), &format!("2026-12-08T10:{n:02}:00.000Z"), &format!("Exploration {n}"));
+        let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+    }
+
+    let page = viewer.get("/projects/WEB/explorations").await;
+    assert_eq!((page["explorations"].as_array().map(Vec::len), page["more"].clone()), (Some(40), json!(true)));
+    assert_eq!(page["explorations"][0]["goal"], "Exploration 40");
+    let asked = viewer.get("/projects/WEB/explorations?limit=500").await;
+    assert_eq!((asked["explorations"].as_array().map(Vec::len), asked["more"].clone()), (Some(41), json!(false)));
+
+    // Never more than 100 at a time: 60 more explorations (a record and no result of the suite),
+    // copied in the database rather than posted.
+    app.db
+        .write(|tx| {
+            Ok(tx.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+                 INSERT INTO e2e_run (project_id, format, status, started_at, created_at, explore)
+                 SELECT r.project_id, r.format, r.status, r.started_at, r.created_at, r.explore
+                 FROM n, (SELECT * FROM e2e_run WHERE explore IS NOT NULL ORDER BY id LIMIT 1) r",
+                [],
+            )?)
+        })
+        .unwrap();
+    let capped = viewer.get("/projects/WEB/explorations?limit=500").await;
+    assert_eq!((capped["explorations"].as_array().map(Vec::len), capped["more"].clone()), (Some(100), json!(true)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_whose_record_has_another_shape_is_still_listed() {
+    let Hub { runner, viewer, .. } = hub().await;
+    let mut report: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();
+    report["run"]["explore"] = json!({
+        "goal": 7,
+        "ended": ["finished"],
+        "steps": "many",
+        "findings": ["not a finding", 3, null, { "kind": "issue" }, { "kind": "warning", "severity": "high" }, { "title": "no kind" }],
+        "trimmed": { "steps": 12, "findings": "some" }
+    });
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+
+    let item = viewer.get("/projects/WEB/explorations").await["explorations"][0].clone();
+    assert_eq!(
+        (item["goal"].as_str(), item["ended"].clone(), item["issues"].clone(), item["warnings"].clone(), item["steps"].clone(), item["findingsNotKept"].clone()),
+        (Some(""), Value::Null, json!(1), json!(1), json!(12), json!(0))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_cut_to_2_mb_is_listed_with_the_steps_and_findings_it_did_not_keep() {
+    let Hub { runner, viewer, .. } = hub().await;
+    let finding = |index: usize, kind: &str, severity: i64| json!({ "index": index, "kind": kind, "severity": severity, "expected": "e", "actual": "y".repeat(600_000), "reproduction": [] });
+    let mut report: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();
+    // Over 2 MB: its two steps go, then the warning (the critical issue reported last stays).
+    report["run"]["explore"]["steps"] = json!([{ "index": 1, "title": "a" }, { "index": 2, "title": "b" }]);
+    report["run"]["explore"]["findings"] = json!([finding(0, "warning", 1), finding(1, "issue", 3), finding(2, "issue", 4), finding(3, "issue", 5)]);
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+
+    let item = viewer.get("/projects/WEB/explorations").await["explorations"][0].clone();
+    assert_eq!((item["issues"].clone(), item["warnings"].clone(), item["steps"].clone(), item["findingsNotKept"].clone()), (json!(3), json!(0), json!(2), json!(1)));
+    let detail = viewer.get(&format!("/runs/{}", item["id"])).await;
+    assert_eq!(detail["explore"]["trimmed"], json!({ "steps": 2, "findings": 1 }));
+
+    // A count the record holds as it came, and one below zero, which counts as none.
+    for (lost, listed) in [(json!(2), json!(2)), (json!(-4), json!(0))] {
+        let mut report: Value = serde_json::from_str(&exploration_at(&format!("explore-lost-{lost}"), "2026-12-09T10:00:00.000Z", GOAL)).unwrap();
+        report["run"]["explore"]["trimmed"] = json!({ "steps": 3, "findings": lost });
+        let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+
+        let item = viewer.get("/projects/WEB/explorations").await["explorations"][0].clone();
+        assert_eq!((item["steps"].clone(), item["findingsNotKept"].clone()), (json!(4), listed), "trimmed findings {lost}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_organization_sees_neither_the_explorations_of_a_project_nor_its_project_of_the_same_key_mixed_in() {
+    let Hub { app, runner, viewer, .. } = hub().await;
+    let (status, _) = post_report(&runner, "/projects/WEB/runs", FINDINGS_REPORT).await;
+    assert_eq!(status, StatusCode::OK);
+    let olga = other_organization(&app);
+
+    assert_eq!(olga.refused(Method::GET, "/projects/WEB/explorations", None).await.0, StatusCode::NOT_FOUND);
+
+    // Her own project WEB: its explorations are hers, and the first organization's stay apart.
+    project(&app, &olga, "WEB", false);
+    let (status, posted) = post_report(&olga, "/projects/WEB/runs", &exploration_at("olgas-exploration", "2026-12-09T08:00:00.000Z", "Explore Olga's shop")).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    let hers = olga.get("/projects/WEB/explorations").await;
+    assert_eq!(hers["explorations"].as_array().unwrap().iter().map(|item| item["goal"].clone()).collect::<Vec<_>>(), vec![json!("Explore Olga's shop")]);
+    let ours = viewer.get("/projects/WEB/explorations").await;
+    assert_eq!(ours["explorations"].as_array().map(Vec::len), Some(1));
+    assert_ne!(ours["explorations"][0]["goal"], json!("Explore Olga's shop"));
+
+    // Nor does a run of hers serve as the place a page of ours starts from.
+    let olgas_run = hers["explorations"][0]["id"].clone();
+    assert_eq!(viewer.get(&format!("/projects/WEB/explorations?before={olgas_run}")).await["explorations"], json!([]));
+}
+
 // ---------- organizations ----------
 
 /// Organization 2 with its owner Olga.

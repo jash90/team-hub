@@ -23,6 +23,9 @@ pub const MAX_EXPLORE_BYTES: usize = 2 * 1024 * 1024;
 /// The virtual file the one result of an exploration is under (`docs/reference/cli.mdx`,
 /// `e2e explore` → "Report"); it is titled by the goal.
 pub const EXPLORE_FILE: &str = "explore";
+/// The field a record of an exploration cut to `MAX_EXPLORE_BYTES` gets: how many steps and
+/// findings it lost. The framework's record has no such field (`explore` takes no other).
+pub const TRIMMED: &str = "trimmed";
 /// Between the describe titles and the test's own, as the framework's JUnit names join them.
 pub const TITLE_SEPARATOR: &str = " > ";
 
@@ -666,8 +669,10 @@ pub fn parse_json(bytes: &[u8]) -> ApiResult<ParsedRun> {
 }
 
 /// The report's `run.explore` as a run keeps it: as it came, unless it is larger than
-/// `MAX_EXPLORE_BYTES`; then without its steps, and without as many of its last (least severe)
-/// findings as it takes. None for anything but an object.
+/// `MAX_EXPLORE_BYTES`; then without its steps, and without as many of its least severe findings
+/// as it takes (its findings ordered as the report lists them, `finding_rank`), with
+/// `"trimmed": {"steps": n, "findings": m}` saying how many of each it lost, so a reader can tell
+/// a record that was cut from one with nothing more in it. None for anything but an object.
 fn kept_explore(explore: &Value) -> Option<String> {
     let Value::Object(fields) = explore else { return None };
     let whole = serde_json::to_string(explore).ok()?;
@@ -677,7 +682,10 @@ fn kept_explore(explore: &Value) -> Option<String> {
     }
 
     let mut fields = fields.clone();
-    fields.insert("steps".to_string(), Value::Array(Vec::new()));
+    let steps = match fields.insert("steps".to_string(), Value::Array(Vec::new())) {
+        Some(Value::Array(steps)) => steps.len(),
+        _ => 0,
+    };
 
     // One pass: the record without findings, then each finding with the comma before it, so a
     // record of millions of findings is not written out again for every finding it loses.
@@ -685,6 +693,12 @@ fn kept_explore(explore: &Value) -> Option<String> {
         Some(Value::Array(findings)) => std::mem::take(findings),
         _ => Vec::new(),
     };
+    // The framework keeps them in the order reported: a critical issue reported last is not the
+    // one to lose. A stable sort, so findings that rank alike stay in the order reported.
+    findings.sort_by_key(finding_rank);
+    // Measured with the most the marker can say (every finding lost), so the record written, which
+    // says how many were lost, is never longer than the one measured.
+    fields.insert(TRIMMED.to_string(), serde_json::json!({ "steps": steps, "findings": findings.len() }));
     let mut size = serde_json::to_string(&fields).ok()?.len();
     let mut kept = 0;
 
@@ -702,13 +716,29 @@ fn kept_explore(explore: &Value) -> Option<String> {
         return None;
     }
 
+    let lost = findings.len() - kept;
     findings.truncate(kept);
 
     if let Some(Value::Array(slot)) = fields.get_mut("findings") {
         *slot = findings;
     }
 
+    fields.insert(TRIMMED.to_string(), serde_json::json!({ "steps": steps, "findings": lost }));
+
     serde_json::to_string(&fields).ok()
+}
+
+/// Where a finding of `run.explore` ranks, as the report lists them (`orderFindings` of the web
+/// app): issues, then warnings, then anything else; the most severe first; then by `index`.
+fn finding_rank(finding: &Value) -> (u8, std::cmp::Reverse<i64>, i64) {
+    let kind = match finding.get("kind").and_then(Value::as_str) {
+        Some("issue") => 0,
+        Some("warning") => 1,
+        _ => 2,
+    };
+    let severity = finding.get("severity").and_then(Value::as_i64).unwrap_or(0);
+
+    (kind, std::cmp::Reverse(severity), finding.get("index").and_then(Value::as_i64).unwrap_or(0))
 }
 
 // ---------- JUnit XML ----------
@@ -1209,8 +1239,48 @@ mod tests {
         let findings: Vec<i64> = serde_json::from_str::<Value>(&kept).unwrap()["findings"].as_array().unwrap().iter().map(|f| f["index"].as_i64().unwrap()).collect();
         assert!(kept.len() <= MAX_EXPLORE_BYTES);
         assert_eq!(findings, vec![0, 1, 2, 3, 4]);
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap()["trimmed"], serde_json::json!({ "steps": 0, "findings": 3 }));
 
         assert_eq!(kept_explore(&serde_json::json!("not a record")), None);
+    }
+
+    #[test]
+    fn a_record_cut_to_size_says_how_many_steps_and_findings_it_lost() {
+        let read = |record: &Value| serde_json::from_str::<Value>(&kept_explore(record).unwrap()).unwrap();
+        let step = |index: usize| serde_json::json!({ "index": index, "title": "t", "instruction": "i", "summary": "s".repeat(800_000) });
+        let finding = |index: usize| serde_json::json!({ "index": index, "kind": "issue", "actual": "y".repeat(900_000) });
+
+        // Kept whole: nothing was lost, and nothing says so.
+        let small = serde_json::json!({ "goal": "g", "steps": [step(1)], "findings": [] });
+        assert_eq!(read(&small).get(TRIMMED), None);
+
+        // Steps that do not fit all go; every finding still fits.
+        let long_steps = serde_json::json!({ "goal": "g", "steps": [step(1), step(2), step(3)], "findings": [{ "index": 0, "kind": "warning" }] });
+        let kept = read(&long_steps);
+        assert_eq!((kept["steps"].clone(), kept["findings"].as_array().map(Vec::len)), (serde_json::json!([]), Some(1)));
+        assert_eq!(kept[TRIMMED], serde_json::json!({ "steps": 3, "findings": 0 }));
+
+        // Then the last findings: two of three fit beside the steps' loss.
+        let both = serde_json::json!({ "goal": "g", "steps": [step(1), step(2)], "findings": [finding(0), finding(1), finding(2)] });
+        let kept = read(&both);
+        assert_eq!(kept["findings"].as_array().map(Vec::len), Some(2));
+        assert_eq!(kept[TRIMMED], serde_json::json!({ "steps": 2, "findings": 1 }));
+        assert!(kept_explore(&both).unwrap().len() <= MAX_EXPLORE_BYTES);
+    }
+
+    #[test]
+    fn a_record_cut_to_size_keeps_a_critical_issue_reported_last_and_loses_the_least_severe_findings() {
+        let finding = |index: usize, kind: &str, severity: i64| serde_json::json!({ "index": index, "kind": kind, "severity": severity, "actual": "y".repeat(500_000) });
+        // As the framework writes them: in the order reported, the critical issue last.
+        let record = serde_json::json!({ "goal": "g", "steps": [], "findings": [
+            finding(0, "warning", 1), finding(1, "warning", 3), finding(2, "issue", 2), finding(3, "warning", 2), finding(4, "issue", 4), finding(5, "issue", 5)
+        ] });
+        let kept: Value = serde_json::from_str(&kept_explore(&record).unwrap()).unwrap();
+        let ranked: Vec<(String, i64)> =
+            kept["findings"].as_array().unwrap().iter().map(|f| (f["kind"].as_str().unwrap().to_string(), f["severity"].as_i64().unwrap())).collect();
+
+        assert_eq!(ranked, vec![("issue".to_string(), 5), ("issue".to_string(), 4), ("issue".to_string(), 2), ("warning".to_string(), 3)]);
+        assert_eq!(kept[TRIMMED], serde_json::json!({ "steps": 0, "findings": 2 }));
     }
 
     #[test]
@@ -1223,6 +1293,7 @@ mod tests {
 
         assert!(kept.len() <= MAX_EXPLORE_BYTES);
         assert_eq!(indexes, (0..indexes.len() as i64).collect::<Vec<_>>(), "the first findings, in order");
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap()["trimmed"]["findings"], serde_json::json!(400_000 - indexes.len()));
         // One more would not fit.
         let next = serde_json::to_string(&finding(indexes.len())).unwrap().len() + 1;
         assert!(kept.len() + next > MAX_EXPLORE_BYTES);

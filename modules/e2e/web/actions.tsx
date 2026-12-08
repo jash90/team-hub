@@ -14,6 +14,7 @@ import { Button, ConfirmDialog, Dialog, Field, type MenuItem, attempt, toast, us
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 
+import { KIND_TEXT, SEVERITY_TEXT, type ExploreFinding } from './exploration.ts';
 import { BASE, runPath, shortCommit } from './shared.tsx';
 
 /** What "Create bug" and the dialogs need to know about a failure, from a test or from a run's result. */
@@ -130,6 +131,99 @@ export function BugDialog({ project, failure, bugTypeId, onClose, onDone }: { pr
   );
 }
 
+/** What "Create bug" on a finding of an exploration needs: the finding, its run, and where its screenshot is. */
+export type FindingBug = {
+  finding: ExploreFinding;
+  runId: number;
+  /** The title of the step it was reported in, when the record has it. */
+  stepTitle: string | null;
+  /** The address of its uploaded screenshot; none when there is none to show. */
+  screenshotUrl: string | null;
+};
+
+/** The model's text as Markdown can hold it: nothing in it opens a code block. */
+const plain = (text: string) => text.replace(/```/g, "'''");
+
+/**
+ * The description of a bug filed from a finding: what was expected and what happened, how to get
+ * there, the page, the run and the screenshot. No test is linked: an exploration verifies no issue.
+ */
+export function findingDescription(project: Project, bug: FindingBug): string {
+  const { finding } = bug;
+  const lines = [t('An exploration of the app found this {kind}.', { kind: t(KIND_TEXT[finding.kind]) }), ''];
+
+  if (finding.severity !== null) {
+    lines.push(`- ${t(SEVERITY_TEXT[finding.severity])}`);
+  }
+
+  if (finding.path) {
+    lines.push(`- ${t('Page')}: \`${finding.path.replace(/`/g, "'")}\``);
+  }
+
+  lines.push(`- ${t('Run')}: [${t('Run {id}', { id: bug.runId })}](${runPath(project.key, bug.runId)})`);
+
+  if (finding.step !== null) {
+    lines.push(`- ${t('Step')}: ${finding.step}${bug.stepTitle ? ` (${plain(bug.stepTitle)})` : ''}`);
+  }
+
+  if (bug.screenshotUrl) {
+    lines.push(`- ${t('Screenshot')}: [${t('Open the screenshot')}](${bug.screenshotUrl})`);
+  }
+
+  lines.push('', `**${t('Expected')}**`, '', plain(finding.expected), '', `**${t('Actual')}**`, '', plain(finding.actual));
+
+  if (finding.reproduction.length > 0) {
+    lines.push('', `**${t('Steps to reproduce')}**`, '', ...finding.reproduction.map((action, index) => `${index + 1}. ${plain(action)}`));
+  }
+
+  return lines.join('\n');
+}
+
+/** Files a finding of an exploration as an issue of the project, linked to no test. */
+export function FindingBugDialog({ project, bug, bugTypeId, onClose, onDone }: { project: Project; bug: FindingBug; bugTypeId: number | null; onClose: () => void; onDone: () => void }) {
+  const [summary, setSummary] = useState(() => (bug.finding.title || t('Finding of an exploration')).slice(0, 250));
+  const [description, setDescription] = useState(() => findingDescription(project, bug));
+  const [busy, run] = useBusy();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => {
+      const created = await api.post<IssueRow>('/api/issues', { projectKey: project.key, summary, description, ...(bugTypeId ? { typeId: bugTypeId } : {}) });
+
+      toast(t('Created {key}', { key: created.key }));
+      onDone();
+      onClose();
+      openIssue(created.key);
+    });
+  }
+
+  return (
+    <Dialog
+      title={bugTypeId ? t('Create bug') : t('Create issue')}
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="primary" type="submit" form="e2e-finding-form" disabled={busy || !summary.trim()}>
+            {bugTypeId ? t('Create bug') : t('Create issue')}
+          </Button>
+        </>
+      }
+    >
+      <form id="e2e-finding-form" className="form" onSubmit={submit}>
+        <Field label={t('Summary')}>
+          <input className="input" required maxLength={250} value={summary} onChange={(event) => setSummary(event.target.value)} />
+        </Field>
+        <Field label={t('Description')} hint={t('An exploration is no test: the new issue is linked to none.')}>
+          <textarea className="input input-mono e2e-textarea" rows={12} value={description} onChange={(event) => setDescription(event.target.value)} />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}
+
 export function LinkDialog({ project, failure, onClose, onDone }: { project: Project; failure: Failure; onClose: () => void; onDone: () => void }) {
   const [key, setKey] = useState('');
   const [busy, run] = useBusy();
@@ -167,7 +261,7 @@ export function LinkDialog({ project, failure, onClose, onDone }: { project: Pro
   );
 }
 
-export type Acting = { kind: 'bug' | 'link' | 'forget'; failure: Failure };
+export type Acting = { kind: 'bug' | 'link' | 'forget'; failure: Failure } | { kind: 'finding'; bug: FindingBug };
 
 export function failureOfTest(test: E2eTest): Failure {
   // The project's tests leave the results of explorations out.
@@ -200,6 +294,10 @@ export function testMenu(failure: Failure, failed: boolean, bugTypeId: number | 
 export function Actions({ project, acting, bugTypeId, onClose, onDone }: { project: Project; acting: Acting | null; bugTypeId: number | null; onClose: () => void; onDone: () => void }) {
   if (!acting) {
     return null;
+  }
+
+  if (acting.kind === 'finding') {
+    return <FindingBugDialog project={project} bug={acting.bug} bugTypeId={bugTypeId} onClose={onClose} onDone={onDone} />;
   }
 
   if (acting.kind === 'bug') {

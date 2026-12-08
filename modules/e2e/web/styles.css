@@ -2724,3 +2724,179 @@
 .e2e-exploration-body p {
   margin: 0;
 }
+
+/* ---------- the report of an exploration, and the list of them (TEAM-28) ---------- */
+
+.e2e-explore-player {
+  padding: 0 16px 12px;
+}
+
+.e2e-explore-steps,
+.e2e-findings {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.e2e-explore-step {
+  display: grid;
+  gap: 4px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.e2e-explore-step p {
+  margin: 0;
+}
+
+.e2e-explore-step-now {
+  background: var(--accent-soft);
+}
+
+.e2e-explore-step-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.e2e-explore-step-head {
+  cursor: pointer;
+}
+
+button.e2e-explore-step-head:hover .e2e-explore-step-title {
+  text-decoration: underline;
+}
+
+.e2e-explore-step-number {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--sunk);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.e2e-explore-code {
+  justify-self: start;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.e2e-finding {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+  border-left: 3px solid var(--amber);
+}
+
+.e2e-finding-issue {
+  border-left-color: var(--red);
+}
+
+.e2e-finding-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.e2e-finding-head > button {
+  margin-left: auto;
+}
+
+.e2e-finding-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.e2e-finding-facts dt {
+  color: var(--muted);
+}
+
+.e2e-finding-facts dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.e2e-finding-label {
+  margin: 0;
+  color: var(--muted);
+}
+
+.e2e-finding-repro {
+  margin: 0;
+  padding-left: 22px;
+}
+
+.e2e-link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.e2e-link-button:hover {
+  text-decoration: underline;
+}
+
+.e2e-explore-shot {
+  justify-self: start;
+  max-width: min(100%, 520px);
+}
+
+.e2e-explore-shot img {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.e2e-explore-goal {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.e2e-explore-found {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.e2e-explore-line {
+  font-size: 12px;
+}
+
+.e2e-explore-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* A goal is longer than a run's name: it takes the room. */
+.e2e-explore-row {
+  grid-template-columns: minmax(0, 2fr) auto minmax(0, 1.4fr);
+}
+
+@media (max-width: 640px) {
+  .e2e-explore-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

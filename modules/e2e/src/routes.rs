@@ -15,8 +15,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ingest::{delete_run, delete_test, project_keys, set_manual_link, store_run, RunMeta};
-use crate::model::{bug_type_id, count_tests, latest_suite_run, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION, IS_EXPLORATION_TEST};
-use crate::types::{E2eDashboard, E2eDashboardIssue, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
+use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorations, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION, IS_EXPLORATION_TEST};
+use crate::types::{E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
 use crate::{artifacts, branches, catalog, jobs, report, session, settings};
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -24,11 +24,15 @@ type Reply<T> = ApiResult<Json<T>>;
 /// A report with every step of a long suite is large; screenshots and videos are not in it.
 const MAX_REPORT_BYTES: usize = 64 * 1024 * 1024;
 const RUNS_SHOWN: i64 = 40;
+/// Explorations a page of them holds unless asked for fewer, and the most it holds.
+const EXPLORATIONS_SHOWN: i64 = 40;
+const MAX_EXPLORATIONS_SHOWN: i64 = 100;
 
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/projects/{key}", get(project_page))
         .route("/projects/{key}/runs", post(post_run).layer(DefaultBodyLimit::max(MAX_REPORT_BYTES)))
+        .route("/projects/{key}/explorations", get(explorations))
         .route("/runs/{id}", get(run_detail).delete(remove_run))
         .route("/results/{id}", get(result_session))
         .route("/tests/{id}", delete(remove_test))
@@ -81,6 +85,29 @@ fn load_project(app: &App, user: &AuthUser, key: &str) -> ApiResult<E2eProjectTe
 
 async fn project_page(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<E2eProjectTests> {
     app.run(move |app| load_project(app, &user, &key)).await.map(Json)
+}
+
+/// A page of explorations: `?before=<run id>` for those before it, `?limit=` how many.
+#[derive(Deserialize)]
+struct Page {
+    before: Option<Id>,
+    limit: Option<i64>,
+}
+
+/// The project's past explorations, newest first, a page at a time, for anyone who sees the project.
+async fn explorations(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Query(page): Query<Page>) -> Reply<E2eExplorations> {
+    let limit = page.limit.unwrap_or(EXPLORATIONS_SHOWN).clamp(1, MAX_EXPLORATIONS_SHOWN);
+
+    app.run(move |app| {
+        app.read(|connection| {
+            let access = project_access(connection, &user, &key)?;
+            let (explorations, more) = project_explorations(connection, access.id, page.before, limit)?;
+
+            Ok(E2eExplorations { explorations, more })
+        })
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize, Default)]

@@ -1,7 +1,11 @@
 // What a run's page says of an exploration (`e2e explore`): the report's `run.explore` as the run
 // keeps it (`E2eRunDetail.explore`, `docs/e2e-jobs.md` → "Exploring the app"), read defensively,
-// since it is the framework's record as it came. Pure, so `node --test` checks it
-// (`modules/e2e/tests/web/explore.test.ts`). The findings themselves are shown in TEAM-28.
+// since it is the framework's record as it came (`schema/report-v1.schema.json` of the `e2e`
+// package: `explore`, `exploreStep`, `exploreFinding`). Pure, so `node --test` checks it
+// (`modules/e2e/tests/web/explore.test.ts`); the report is drawn by `exploration-report.tsx`.
+
+import type { E2eSessionArtifact } from '@/bindings/E2eSessionArtifact.ts';
+import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
 
 export type Exploration = {
   goal: string;
@@ -53,4 +57,215 @@ export function explorationOf(record: Record<string, unknown> | null | undefined
  */
 export function canFileBug(result: { exploration?: boolean }, run: { explored: boolean }): boolean {
   return !run.explored && !result.exploration;
+}
+
+/** How a step of an exploration went (`exploreStep.status`). */
+export type ExploreStepStatus = 'passed' | 'failed' | 'blocked' | 'exhausted';
+
+/**
+ * A step the agent planned and ran. The record names no address, action or screenshot for it,
+ * and none is made up: where it is in the recording is told by when it started.
+ */
+export type ExploreStep = {
+  index: number;
+  title: string;
+  instruction: string;
+  status: ExploreStepStatus | null;
+  summary: string | null;
+  errorCode: string | null;
+  startedAt: string | null;
+  durationMs: number | null;
+};
+
+/** `issue`: a defect a user would hit; `warning`: cosmetic, blocks no task (the framework's own words). */
+export type FindingKind = 'issue' | 'warning';
+
+export type ExploreFinding = {
+  /** The order it was reported in. */
+  index: number;
+  kind: FindingKind;
+  /** 1 (trivial) to 5 (critical); none when the record says something else. */
+  severity: number | null;
+  title: string;
+  expected: string;
+  actual: string;
+  reproduction: string[];
+  /** The page it was seen on. */
+  path: string | null;
+  /** The index of the step it was reported in. */
+  step: number | null;
+  /** The report's id of its screenshot, an artifact of the exploration's result (`ref` in its session). */
+  artifactId: string | null;
+};
+
+export type ExplorationReport = {
+  goal: string;
+  ended: string | null;
+  summary: string | null;
+  maxSteps: number | null;
+  timeoutMs: number | null;
+  steps: ExploreStep[];
+  findings: ExploreFinding[];
+  /** What the run did not keep of a record over 2 MB (`trimmed`, set by the server); null when it kept it whole. */
+  trimmed: { steps: number; findings: number } | null;
+};
+
+export const STEP_STATUS_TEXT: Record<ExploreStepStatus, string> = { passed: 'passed', failed: 'failed', blocked: 'blocked', exhausted: 'ended at its limit' };
+
+/** A finding's severity in words (the framework's `SEVERITY_WORDS`). */
+export const SEVERITY_TEXT: Record<number, string> = {
+  5: 'critical severity',
+  4: 'high severity',
+  3: 'medium severity',
+  2: 'low severity',
+  1: 'trivial severity',
+};
+
+export const KIND_TEXT: Record<FindingKind, string> = { issue: 'defect', warning: 'cosmetic warning' };
+
+const STEP_STATUSES: readonly string[] = ['passed', 'failed', 'blocked', 'exhausted'];
+
+const record = (value: unknown): Record<string, unknown> | null => (typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null);
+const whole = (value: unknown, least: number): number | null => (typeof value === 'number' && Number.isInteger(value) && value >= least ? value : null);
+const moment = (value: unknown): string | null => {
+  const given = text(value);
+
+  return given !== null && !Number.isNaN(Date.parse(given)) ? given : null;
+};
+
+function stepOf(value: unknown): ExploreStep | null {
+  const step = record(value);
+  const index = whole(step?.index, 1);
+
+  if (!step || index === null) {
+    return null;
+  }
+
+  return {
+    index,
+    title: text(step.title) ?? '',
+    instruction: text(step.instruction) ?? '',
+    status: typeof step.status === 'string' && STEP_STATUSES.includes(step.status) ? (step.status as ExploreStepStatus) : null,
+    summary: text(step.summary),
+    errorCode: text(step.errorCode),
+    startedAt: moment(step.startedAt),
+    durationMs: whole(step.durationMs, 0),
+  };
+}
+
+function findingOf(value: unknown, position: number): ExploreFinding | null {
+  const finding = record(value);
+
+  // Without a kind it cannot be placed among issues or warnings.
+  if (!finding || (finding.kind !== 'issue' && finding.kind !== 'warning')) {
+    return null;
+  }
+
+  const severity = whole(finding.severity, 1);
+
+  return {
+    index: whole(finding.index, 0) ?? position,
+    kind: finding.kind,
+    severity: severity !== null && severity <= 5 ? severity : null,
+    title: text(finding.title) ?? '',
+    expected: text(finding.expected) ?? '',
+    actual: text(finding.actual) ?? '',
+    reproduction: list(finding.reproduction).filter((action): action is string => typeof action === 'string' && action.trim() !== ''),
+    path: text(finding.path),
+    step: whole(finding.step, 1),
+    artifactId: text(finding.artifactId),
+  };
+}
+
+/**
+ * The report of an exploration, or null for a run that explored nothing. A step without an index
+ * and a finding without a kind are left out; any other field that is missing or of another shape
+ * is taken as not said.
+ */
+export function reportOf(explore: Record<string, unknown> | null | undefined): ExplorationReport | null {
+  const given = record(explore);
+
+  if (!given) {
+    return null;
+  }
+
+  const budgets = record(given.budgets);
+  const trimmed = record(given.trimmed);
+
+  return {
+    goal: text(given.goal) ?? '',
+    ended: text(given.ended),
+    summary: text(given.summary),
+    maxSteps: whole(budgets?.maxSteps, 1),
+    timeoutMs: whole(budgets?.timeoutMs, 1),
+    steps: list(given.steps).flatMap((step) => stepOf(step) ?? []),
+    findings: list(given.findings).flatMap((finding, position) => findingOf(finding, position) ?? []),
+    trimmed: trimmed ? { steps: whole(trimmed.steps, 0) ?? 0, findings: whole(trimmed.findings, 0) ?? 0 } : null,
+  };
+}
+
+/** How many steps the agent ran, also those the run did not keep. */
+export function stepsRun(report: ExplorationReport): number {
+  return report.steps.length + (report.trimmed?.steps ?? 0);
+}
+
+/** Issues before warnings, the most severe first, then in the order reported (as the framework's own reports list them). */
+export function orderFindings(findings: ExploreFinding[]): ExploreFinding[] {
+  return [...findings].sort((a, b) => Number(a.kind === 'warning') - Number(b.kind === 'warning') || (b.severity ?? 0) - (a.severity ?? 0) || a.index - b.index);
+}
+
+/**
+ * A step in the shape the player marks and seeks by (`Player`, `offsetIn`): its index, its title
+ * and when it started. A step that did not pass shows as one that did not finish, unless it failed.
+ */
+export function sessionStepOf(step: ExploreStep): E2eSessionStep {
+  return {
+    index: step.index,
+    api: `#${step.index}`,
+    label: step.title,
+    status: step.status === 'passed' ? 'passed' : step.status === 'failed' ? 'failed' : 'cancelled',
+    startedAt: step.startedAt,
+    durationMs: step.durationMs ?? 0,
+    file: null,
+    line: null,
+    phase: null,
+    error: null,
+    explanation: step.summary,
+    events: [],
+    moreEvents: 0,
+    location: null,
+    changes: [],
+    moreChanges: 0,
+    artifacts: [],
+  };
+}
+
+/** What can be shown of a finding's screenshot. */
+export type Evidence = { state: 'shown'; url: string } | { state: 'removed' } | { state: 'not-sent' } | { state: 'none' };
+
+/**
+ * A finding's screenshot among the artifacts of the exploration's result: its `artifactId` is the
+ * report's id of one, which the session names `ref`; `urlOf` gives the address of an uploaded file.
+ */
+export function evidenceOf(finding: Pick<ExploreFinding, 'artifactId'>, artifacts: E2eSessionArtifact[], urlOf: (id: number) => string): Evidence {
+  const artifact = finding.artifactId === null ? undefined : artifacts.find((candidate) => candidate.ref === finding.artifactId);
+
+  if (!artifact) {
+    return { state: 'none' };
+  }
+
+  if (artifact.artifactId !== null) {
+    return { state: 'shown', url: urlOf(artifact.artifactId) };
+  }
+
+  return artifact.removed ? { state: 'removed' } : { state: 'not-sent' };
+}
+
+/**
+ * Whether the Tests page has only explorations to show: no run of the suite has arrived (so there is
+ * no latest run, and no tests), but an exploration has. Its list is shown then, under the empty
+ * state, since there are no tabs to reach it by.
+ */
+export function explorationsOnly(page: { latestRun: unknown; runs: { explored: boolean }[] }): boolean {
+  return page.latestRun === null && page.runs.some((run) => run.explored);
 }

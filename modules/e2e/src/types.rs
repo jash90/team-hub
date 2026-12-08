@@ -284,6 +284,40 @@ pub struct E2eRunDetail {
     pub explore: Option<serde_json::Value>,
 }
 
+/// One past exploration of a project (`GET /projects/{key}/explorations`), read from the record
+/// its run keeps (`E2eRunDetail.explore`); the run's page is its report.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eExploration {
+    /// The run that holds it.
+    pub id: Id,
+    pub started_at: String,
+    /// Empty when the record does not say.
+    pub goal: String,
+    /// Why it stopped: `finished`, `skipped`, `step-limit`, `time`, `stuck` or `aborted`.
+    pub ended: Option<String>,
+    /// Kept findings of kind `issue` (functional defects) and `warning` (cosmetic).
+    pub issues: i64,
+    pub warnings: i64,
+    /// Findings the run did not keep because the record was over 2 MB; their kind is not known.
+    pub findings_not_kept: i64,
+    /// The steps the agent ran, also those the run did not keep.
+    pub steps: i64,
+    pub status: E2eRunStatus,
+    pub cost_usd: Option<f64>,
+}
+
+/// A page of a project's explorations, newest first; `more` when older ones are left
+/// (`?before=` the last one's id).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eExplorations {
+    pub explorations: Vec<E2eExploration>,
+    pub more: bool,
+}
+
 /// A test as an issue sees it: its last result, and where that result came from.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
