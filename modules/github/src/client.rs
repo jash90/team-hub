@@ -38,6 +38,8 @@ pub fn installation_of(connection: &rusqlite::Connection, repo: &GithubRepo) -> 
 }
 
 const ATTEMPTS: u32 = 3;
+/// A call sent once got no answer, or GitHub failed while answering it.
+const UNCONFIRMED: &str = "GitHub did not confirm it took this, but it may have; look at the conversation before sending it again";
 /// Pages of 100 pull requests read in one sync at most: 10 000, enough for a repository's
 /// whole history once, and a stop for a runaway one.
 const MAX_PULL_PAGES: usize = 100;
@@ -287,6 +289,18 @@ impl GithubClient {
     /// GitHub, a rejected token, a used-up rate limit or GitHub failing on every attempt is an
     /// error. `extra` headers go along with the usual ones.
     pub(crate) fn send(&self, method: &str, path: &str, body: Option<&Value>, extra: &[(&str, &str)]) -> ApiResult<Answer> {
+        self.attempt(method, path, body, extra, true)
+    }
+
+    /// Sends a call that GitHub would carry out a second time if it came twice, such as a new
+    /// comment: never again after no answer or a failure of GitHub's own (5xx), which may come
+    /// after it carried the call out. Those are an error saying it may have gone through. A rate
+    /// limit that refused the call is waited out as `send` does.
+    pub(crate) fn send_once(&self, method: &str, path: &str, body: Option<&Value>) -> ApiResult<Answer> {
+        self.attempt(method, path, body, &[], false)
+    }
+
+    fn attempt(&self, method: &str, path: &str, body: Option<&Value>, extra: &[(&str, &str)], resend: bool) -> ApiResult<Answer> {
         if let Some(until) = self.holder.as_ref().and_then(held_back_until) {
             return Err(rate_limited(until));
         }
@@ -314,6 +328,7 @@ impl GithubClient {
             };
             let mut response = match sent {
                 Ok(response) => response,
+                Err(_) if !resend => return Err(ApiError::upstream(UNCONFIRMED)),
                 Err(_) if attempt < ATTEMPTS => {
                     std::thread::sleep(Duration::from_millis(300 * u64::from(attempt)));
                     continue;
@@ -348,6 +363,10 @@ impl GithubClient {
 
                 std::thread::sleep(wait);
                 continue;
+            }
+
+            if status >= 500 && !resend {
+                return Err(ApiError::upstream(UNCONFIRMED));
             }
 
             if (status == 429 || status >= 500) && attempt < ATTEMPTS {

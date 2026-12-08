@@ -210,8 +210,14 @@ pub fn user_token(app: &App, user_id: Id) -> ApiResult<Option<UserToken>> {
     Ok(renewed.then(|| UserToken { token: grant.access_token, expires_at: after(now, grant.expires_in), login: found.login }))
 }
 
+/// The GitHub login the person linked, if they linked one. Only what is stored: GitHub is not
+/// asked, and the token is not renewed.
+pub fn linked_login(connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
+    query_one(connection, "SELECT login FROM gh_user_link WHERE user_id = ?1", [user_id], |row| row.get(0))
+}
+
 fn link_state(connection: &Connection, user_id: Id) -> ApiResult<GithubLink> {
-    let login: Option<String> = query_one(connection, "SELECT login FROM gh_user_link WHERE user_id = ?1", [user_id], |row| row.get(0))?;
+    let login = linked_login(connection, user_id)?;
 
     Ok(GithubLink { linked: login.is_some(), login, app_ready: registration(connection)?.is_some() })
 }
