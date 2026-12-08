@@ -1393,3 +1393,28 @@ async fn founding_ones_own_instead_withdraws_the_requests_that_wait() {
     assert_eq!(ola.get("/api/me/join-requests").await.as_array().unwrap().len(), 1);
     assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged + 1, "a founding that fails writes nothing to any log");
 }
+
+#[tokio::test]
+async fn without_mail_a_registration_that_could_not_send_its_request_yet_still_signs_in_and_keeps_the_code() {
+    let scene = scene(true, false, false).await;
+    let mut admin = scene.admin.clone();
+    let code = admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+    // The database refuses what sending the request does first, once the account is made.
+    write(&scene.app, "CREATE TRIGGER refuse_forgetting BEFORE DELETE ON signup_join_code BEGIN SELECT RAISE(ABORT, 'disk trouble'); END", []);
+
+    let mut nina = browser(&scene.router, "203.0.113.70");
+    let (status, body) = register_to_join(&mut nina, "nina@newco.dev", &code).await;
+    assert_eq!(status, StatusCode::OK, "the account and its session are made, so the answer is a success: {body}");
+    assert!(nina.cookie.is_some(), "and signs in, as without mail it always does");
+    let id = user_id(&scene.app, "nina@newco.dev");
+    still_in_the_lobby(&scene.app, &mut nina, id).await;
+    assert_eq!(requests_of(&scene.app, id), 0, "no request went out");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code WHERE user_id = ?1", [id]), 1, "the code stays kept for a later try");
+    assert_eq!(nina.get("/api/bootstrap").await["lobby"]["pendingJoin"], true);
+
+    // The lobby still asks with a code typed by hand.
+    write(&scene.app, "DROP TRIGGER refuse_forgetting", []);
+    let (status, body) = nina.send(Method::POST, "/api/org/join", Some(json!({ "code": code }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(requests_of(&scene.app, id), 1);
+}

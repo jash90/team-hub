@@ -241,7 +241,14 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         })?;
         // Nothing is confirmed without mail: the request goes out at once, as if they asked.
         let newcomer = Account::Newcomer(Newcomer { id: user.id, name: user.name.clone(), email: user.email.clone() });
-        ask_pending(app, &newcomer)?;
+
+        // The account and its session are made by now, so the answer stays a success. What
+        // failed rolled back with its own transaction: the code stays kept for a later
+        // `ask_pending` (when the address is confirmed), and the lobby still lets the person ask
+        // with a code themselves.
+        if let Err(error) = ask_pending(app, &newcomer) {
+            tracing::warn!("the request to join asked for while registering did not go out yet: {}", error.message);
+        }
 
         return Ok(Registered::SignedIn(user, session));
     }

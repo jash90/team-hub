@@ -152,6 +152,21 @@ pub struct GithubState {
     pub token_requests: Vec<Value>,
     /// The installations the person's user token reaches.
     pub user_installations: Vec<i64>,
+    /// The account an installation is on, as `/app/installations/{id}` describes it; the
+    /// organization acme for any installation not listed.
+    pub installation_accounts: HashMap<i64, Value>,
+    /// The person's membership of an organization, as `/user/memberships/orgs/{org}` answers it;
+    /// 404 for an organization not listed. They own acme.
+    pub memberships: HashMap<String, Value>,
+    /// Answers `/user/memberships/orgs/{org}` with 403, as GitHub does for an app without the
+    /// organization permission Members.
+    pub members_hidden: bool,
+    /// The one user token an organization with SAML single sign-on tells its members to: the one
+    /// made in a session with single sign-on. The others get 403. `None`: every user token.
+    pub sso_token: Option<String>,
+    /// The account each login was authorized as, by the codes traded for a user token: the
+    /// browser of a person who linked an account stays signed in to GitHub with it.
+    pub authorized_accounts: HashMap<String, Value>,
     /// The repositories an installation reaches, as `/installation/repositories` lists them.
     pub installation_repos: Vec<Value>,
     /// How many times in a row listing an installation's repositories fails.
@@ -197,6 +212,11 @@ impl FakeGithub {
             token_minutes: 60,
             token_requests: Vec::new(),
             user_installations: Vec::new(),
+            installation_accounts: HashMap::new(),
+            memberships: HashMap::from([("acme".to_string(), json!({ "state": "active", "role": "admin" }))]),
+            members_hidden: false,
+            sso_token: None,
+            authorized_accounts: HashMap::new(),
             installation_repos: vec![json!({ "id": 101, "full_name": "acme/web", "default_branch": "trunk" })],
             listing_failures: 0,
             reject_tokens: false,
@@ -328,6 +348,7 @@ fn router(github: FakeGithub) -> Router {
         .route("/login/oauth/access_token", post(user_token))
         .route("/user", get(user_account))
         .route("/user/installations", get(user_installations))
+        .route("/user/memberships/orgs/{org}", get(membership))
         .route("/app/installations/{id}", get(installation))
         .route("/app/installations/{id}/access_tokens", post(installation_token))
         .route("/installation/repositories", get(installation_repositories))
@@ -380,8 +401,12 @@ async fn user_token(State(github): State<FakeGithub>, Json(body): Json<Value>) -
         }
 
         format!("ghu_renewed_{}", state.renewals)
-    } else if body["code"] == "user-code" {
-        "ghu_user".to_string()
+    } else if body["code"] == "user-code" || body["code"] == "sso-code" {
+        let account = state.account.clone();
+        state.authorized_accounts.insert(account["login"].as_str().unwrap_or_default().to_string(), account);
+
+        // A code GitHub gave in a session with the organization's single sign-on.
+        if body["code"] == "sso-code" { "ghu_sso" } else { "ghu_user" }.to_string()
     } else {
         return answer(StatusCode::OK, json!({ "error": "bad_verification_code" }));
     };
@@ -409,7 +434,7 @@ async fn user_account(State(github): State<FakeGithub>, headers: HeaderMap) -> R
 }
 
 async fn user_installations(State(github): State<FakeGithub>, headers: HeaderMap) -> Response {
-    if authorization(&headers) != "Bearer ghu_user" {
+    if !authorization(&headers).starts_with("Bearer ghu_") {
         return unauthorized();
     }
 
@@ -418,15 +443,43 @@ async fn user_installations(State(github): State<FakeGithub>, headers: HeaderMap
     answer(StatusCode::OK, json!({ "total_count": ids.len(), "installations": ids.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() }))
 }
 
-async fn installation(Path(id): Path<i64>, headers: HeaderMap) -> Response {
+/// The person's membership of an organization: GitHub answers it to a user token alone.
+async fn membership(State(github): State<FakeGithub>, Path(org): Path<String>, headers: HeaderMap) -> Response {
+    if !authorization(&headers).starts_with("Bearer ghu_") {
+        return unauthorized();
+    }
+
+    let state = github.state();
+
+    if state.members_hidden {
+        return answer(StatusCode::FORBIDDEN, json!({ "message": "Resource not accessible by integration" }));
+    }
+
+    if state.sso_token.as_ref().is_some_and(|token| authorization(&headers) != format!("Bearer {token}")) {
+        return answer(
+            StatusCode::FORBIDDEN,
+            json!({ "message": "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization." }),
+        );
+    }
+
+    match state.memberships.get(&org) {
+        Some(membership) => {
+            let mut membership = membership.clone();
+            membership["organization"] = json!({ "login": org });
+            answer(StatusCode::OK, membership)
+        }
+        None => not_found(),
+    }
+}
+
+async fn installation(State(github): State<FakeGithub>, Path(id): Path<i64>, headers: HeaderMap) -> Response {
     if !signed_by_app(&headers) {
         return unauthorized();
     }
 
-    answer(
-        StatusCode::OK,
-        json!({ "id": id, "account": { "login": "acme", "type": "Organization" }, "repository_selection": "selected", "suspended_at": null }),
-    )
+    let account = github.state().installation_accounts.get(&id).cloned().unwrap_or_else(|| json!({ "id": 9100, "login": "acme", "type": "Organization" }));
+
+    answer(StatusCode::OK, json!({ "id": id, "account": account, "repository_selection": "selected", "suspended_at": null }))
 }
 
 async fn installation_token(State(github): State<FakeGithub>, headers: HeaderMap, body: Option<Json<Value>>) -> Response {
@@ -802,9 +855,43 @@ impl Hub {
         started
     }
 
-    /// Installs the app as `client`: GitHub's setup redirect, then the authorization; returns
-    /// where the person lands at the end.
+    /// Installs the app as `client`, who has linked a GitHub account that manages the installation
+    /// (an owner of acme, unless the test says otherwise). One who has not links one for the
+    /// installation alone and unlinks it after, so that other people may link theirs later.
+    /// Returns where the person lands at the end.
     pub async fn install_as(github: &FakeGithub, client: &mut Client, installation: i64) -> String {
+        if client.get("/api/m/github/me/link").await["linked"] == true {
+            return Self::install_linked_or_not(github, client, installation).await;
+        }
+
+        assert_eq!(Self::link_with(github, client, json!({ "id": 1, "login": "hub-owner" })).await, "/settings/profile?github=linked");
+        let landed = Self::install_linked_or_not(github, client, installation).await;
+        client.delete("/api/m/github/me/link").await;
+        // Unlinking takes the grant back on GitHub; nothing a test looks at.
+        github.state().revoked_grants.pop();
+
+        landed
+    }
+
+    /// Links `client`'s GitHub account as GitHub would describe `account` (`{ id, login }`): GitHub
+    /// answers with it for this link alone, and with the account it had before afterwards. Answers
+    /// where the person lands.
+    pub async fn link_with(github: &FakeGithub, client: &mut Client, account: Value) -> String {
+        let before = std::mem::replace(&mut github.state().account, account);
+        let url = client.post("/api/m/github/me/link", json!({})).await["url"].as_str().unwrap().to_string();
+        let state = parameter(&url, "state").unwrap();
+        let landed = client.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await.1.unwrap();
+        github.state().account = before;
+
+        landed
+    }
+
+    /// GitHub's setup redirect as `client`, then the authorization, whether or not they linked a
+    /// GitHub account; they authorize as the account they linked. Returns where the person lands
+    /// at the end.
+    pub async fn install_linked_or_not(github: &FakeGithub, client: &mut Client, installation: i64) -> String {
+        let login = client.get("/api/m/github/me/link").await["login"].as_str().map(String::from);
+        let account = login.and_then(|login| github.state().authorized_accounts.get(&login).cloned());
         let (status, location) = client.visit(&format!("/hooks/github/app/setup?installation_id={installation}&setup_action=install")).await;
         let location = location.unwrap();
         assert_eq!(status, StatusCode::SEE_OTHER);
@@ -816,8 +903,14 @@ impl Hub {
         assert!(location.starts_with(&format!("{}/login/oauth/authorize?client_id={CLIENT_ID}&state=", github.url)), "{location}");
         assert!(location.ends_with("redirect_uri=https%3A%2F%2Fhub.example%2Fhooks%2Fgithub%2Fapp%2Fauthorized"), "{location}");
         let state = parameter(&location, "state").unwrap();
+        let before = account.map(|account| std::mem::replace(&mut github.state().account, account));
+        let landed = client.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await.1.unwrap();
 
-        client.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await.1.unwrap()
+        if let Some(before) = before {
+            github.state().account = before;
+        }
+
+        landed
     }
 
     /// Installs the app as organization 1's administrator.

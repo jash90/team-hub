@@ -216,6 +216,11 @@ pub fn linked_login(connection: &Connection, user_id: Id) -> ApiResult<Option<St
     query_one(connection, "SELECT login FROM gh_user_link WHERE user_id = ?1", [user_id], |row| row.get(0))
 }
 
+/// GitHub's number of the account the person linked, if they linked one. Only what is stored.
+pub fn linked_github_id(connection: &Connection, user_id: Id) -> ApiResult<Option<i64>> {
+    query_one(connection, "SELECT github_user_id FROM gh_user_link WHERE user_id = ?1", [user_id], |row| row.get(0))
+}
+
 fn link_state(connection: &Connection, user_id: Id) -> ApiResult<GithubLink> {
     let login = linked_login(connection, user_id)?;
 

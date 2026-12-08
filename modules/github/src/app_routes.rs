@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 use crate::actions::run_actions;
 use crate::app::{
-    add_installation_repo, exchange_code, fetch_installation, fetch_installation_repos, forget_installation_token, installation_active,
+    add_installation_repo, check_manages, exchange_code, fetch_installation, fetch_installation_repos, fetch_user, forget_installation_token, installation_active,
     installation_org, installation_reaches, installations, manifest, new_state, registration, store_installation_repos, take_state,
     upsert_installation, user_installation_ids, web_url, AppRegistration, InstallationInfo, InstallationRepo, APP_CLIENT_SECRET, APP_KEY_SECRET,
     APP_SETTING, APP_WEBHOOK_SECRET,
@@ -86,6 +86,18 @@ fn signed_in(user: MaybeUser) -> ApiResult<AuthUser> {
 fn owner(user: MaybeUser) -> ApiResult<AuthUser> {
     let user = signed_in(user)?;
     user.require_owner()?;
+
+    Ok(user)
+}
+
+/// An owner who connects an installation in the browser, signed in: the GitHub account they
+/// linked speaks for them, so an API token of theirs that leaked connects nothing with it.
+fn connecting_owner(user: MaybeUser) -> ApiResult<AuthUser> {
+    let user = owner(user)?;
+
+    if user.via_token {
+        return Err(ApiError::forbidden("Connect an installation in the browser, signed in, not with an API token"));
+    }
 
     Ok(user)
 }
@@ -368,13 +380,19 @@ pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): 
     )
 }
 
+/// Why an owner who linked no GitHub account of their own claims no installation: nothing else
+/// tells TeamHub who they are on GitHub.
+const LINK_FIRST: &str =
+    "Link your own GitHub account in your profile first, then finish connecting: TeamHub checks with it that you manage this installation on GitHub";
+
 /// GitHub's setup address: a person has just installed the app. The installation number in
 /// the address can be forged, so it is only noted, and the person is sent to authorize the
-/// app; their own GitHub authorization then shows whether they can reach that installation.
+/// app; the GitHub account they linked then shows whether they manage that installation. Without
+/// a linked account they are told to link one first, and the note stays for finishing later.
 pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
     finish(
         app.run(move |app| {
-            let user = owner(user)?;
+            let user = connecting_owner(user)?;
 
             if query.get("setup_action").map(String::as_str) == Some("request") {
                 return Ok(back("installed", "requested"));
@@ -385,25 +403,37 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Qu
                 .and_then(|id| id.parse::<i64>().ok())
                 .ok_or_else(|| ApiError::bad_request("GitHub did not say which installation was made"))?;
             let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
-            let state = app.db.write(|tx| {
-                // Noted for the organization until it is claimed, so that it can be finished later.
-                tx.execute(
-                    "INSERT INTO gh_unfinished_installation (installation_id, org_id, started_by, started_at) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT (installation_id, org_id) DO UPDATE SET started_by = excluded.started_by, started_at = excluded.started_at",
-                    (installation, user.org, user.id, now_iso()),
-                )?;
-                new_state(tx, user.id, "install", Some(installation), &now_iso())
-            })?;
+            let state = app
+                .db
+                .write(|tx| {
+                    // Noted for the organization until it is claimed, so that it can be finished later.
+                    tx.execute(
+                        "INSERT INTO gh_unfinished_installation (installation_id, org_id, started_by, started_at) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (installation_id, org_id) DO UPDATE SET started_by = excluded.started_by, started_at = excluded.started_at",
+                        (installation, user.org, user.id, now_iso()),
+                    )?;
+
+                    if crate::link::linked_login(tx, user.id)?.is_none() {
+                        return Ok(None);
+                    }
+
+                    new_state(tx, user.id, "install", Some(installation), &now_iso()).map(Some)
+                })?
+                .ok_or_else(|| ApiError::forbidden(LINK_FIRST))?;
             Ok(redirect(authorize_url(app, &registration.client_id, &state)?))
         })
         .await,
     )
 }
 
-/// GitHub sends the person back here after they authorized the app. The installation is
-/// claimed only when their user token reaches it. A person who linked their own account comes
-/// back here too (the app has one callback address), and is told apart by the kind of the trip
-/// before anybody needs to be an administrator.
+/// GitHub sends the person back here after they authorized the app, with the state that shows
+/// they started the connection here. The installation is claimed only when the GitHub account
+/// they linked manages it (`check_manages`): it is that user account, or an owner of that
+/// organization. GitHub is asked with the token of this authorization, which has to be the linked
+/// account's: an organization with SAML single sign-on lets a token see it only when it was made
+/// in a session with single sign-on, which the token stored with the link may not have been. A
+/// person who links their own account comes back here too (the app has one callback address),
+/// and is told apart by the kind of the trip before anybody needs to be an administrator.
 pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
     let state = query.get("state").cloned();
 
@@ -413,7 +443,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
 
     finish(
         app.run(move |app| {
-            let user = owner(user)?;
+            let user = connecting_owner(user)?;
             let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
             let installation = app
                 .db
@@ -425,14 +455,25 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
                 return Err(ApiError::forbidden("The authorization was declined on GitHub"));
             }
 
+            // The link may have ended since the setup.
+            let github_user_id = app.read(|connection| crate::link::linked_github_id(connection, user.id))?.ok_or_else(|| ApiError::forbidden(LINK_FIRST))?;
             let code = query.get("code").ok_or_else(|| ApiError::bad_request("GitHub did not send an authorization code"))?;
             let user_token = exchange_code(app, code)?.access_token;
+            let (authorized_id, authorized_login) = fetch_user(app, &user_token)?;
+
+            if authorized_id != github_user_id {
+                return Err(ApiError::forbidden(format!(
+                    "You authorized TeamHub on GitHub as {authorized_login}, which is not the GitHub account linked in your profile; sign in to GitHub with that one and connect again"
+                )));
+            }
 
             if !user_installation_ids(app, &user_token)?.contains(&installation) {
                 return Err(ApiError::forbidden("Your GitHub account cannot see this installation"));
             }
 
             let info = fetch_installation(app, installation)?;
+            // Before anything is stored: a refusal leaves only the note that it is unfinished.
+            check_manages(app, &user_token, github_user_id, &info)?;
             let repos = fetch_installation_repos(app, installation)?;
 
             app.db.write(|tx| {

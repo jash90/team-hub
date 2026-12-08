@@ -576,6 +576,10 @@ export const exact: Record<string, string> = {
   'The authorization was declined on GitHub': 'Autoryzację odrzucono na GitHubie',
   'GitHub did not send an authorization code': 'GitHub nie przesłał kodu autoryzacji',
   'Your GitHub account cannot see this installation': 'Twoje konto GitHub nie widzi tej instalacji',
+  'Connect an installation in the browser, signed in, not with an API token':
+    'Instalację podłącza się w przeglądarce, po zalogowaniu, a nie tokenem API',
+  'Link your own GitHub account in your profile first, then finish connecting: TeamHub checks with it that you manage this installation on GitHub':
+    'Najpierw połącz własne konto GitHub w swoim profilu, a potem dokończ połączenie: TeamHub sprawdza nim, czy zarządzasz tą instalacją na GitHubie',
   'No installation in the payload': 'Brak instalacji w treści zdarzenia',
   'No GitHub App is registered': 'Nie zarejestrowano aplikacji GitHub',
   'GitHub did not say whose account this is': 'GitHub nie podał, czyje to konto',
@@ -747,6 +751,15 @@ export const patterns: Record<string, string> = {
   '{repo} is not connected to this project through the GitHub App, so its branches cannot be listed':
     'Repozytorium {repo} nie jest połączone z tym projektem przez aplikację GitHub, więc nie można pobrać listy jego branchy',
   'GitHub answered {status} when the grant was revoked': 'GitHub odpowiedział kodem {status} przy cofaniu autoryzacji',
+  'Only an owner of the GitHub organization {login} can connect its installation':
+    'Instalację może podłączyć tylko właściciel organizacji {login} na GitHubie',
+  'GitHub does not tell TeamHub who owns {login} ({message}). The GitHub App needs the organization permission Members (read), accepted on this installation; the organization may also have blocked the app, or ask for a SAML single sign-on session when you authorize it':
+    'GitHub nie mówi TeamHubowi, kto jest właścicielem {login} ({t:message}). Aplikacja GitHub potrzebuje uprawnienia organizacji Members (read), zaakceptowanego w tej instalacji; organizacja mogła też zablokować aplikację albo wymagać sesji logowania jednokrotnego SAML przy jej autoryzacji',
+  'You authorized TeamHub on GitHub as {login}, which is not the GitHub account linked in your profile; sign in to GitHub with that one and connect again':
+    'Autoryzowano TeamHub na GitHubie jako {login}, a to nie jest konto GitHub połączone w Twoim profilu; zaloguj się na GitHubie tym kontem i połącz ponownie',
+  'GitHub answered {status} when asked who owns {login}': 'GitHub odpowiedział kodem {status} na pytanie, kto jest właścicielem {login}',
+  'The installation is on the GitHub account {login}; only that account can connect it':
+    'Instalacja jest na koncie GitHub {login}; podłączyć ją może tylko to konto',
   "GitHub's rate limit is used up until {at} UTC; team-hub waits for it": 'Limit zapytań do GitHuba jest wyczerpany do {at} UTC; team-hub czeka na jego odnowienie',
   // ---- with a thing's name in them ----
   '{what} not found': 'Nie znaleziono: {t:what}',
