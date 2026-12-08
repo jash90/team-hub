@@ -73,6 +73,36 @@ pub fn normalize_time(text: &str) -> String {
         .unwrap_or_else(|_| text.to_string())
 }
 
+/// A review as far as its order goes: GitHub's id and when it was submitted.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct ReviewMark {
+    id: Option<i64>,
+    at: Option<DateTime<Utc>>,
+}
+
+impl ReviewMark {
+    /// Whether this review came after `recorded`, the last one applied to the pull request. The
+    /// submission time decides: a review's id is given when it is started, so one started early and
+    /// submitted late has the lower id. The id breaks a tie within the same instant, and decides
+    /// alone when neither review says when it was submitted. When the two cannot be compared (one
+    /// says when, the other does not, or an id is missing), the review applies, as it always did.
+    fn supersedes(&self, recorded: &ReviewMark) -> bool {
+        match (self.at, recorded.at) {
+            (Some(at), Some(before)) if at != before => at > before,
+            (Some(_), None) | (None, Some(_)) => true,
+            _ => match (self.id, recorded.id) {
+                (Some(id), Some(before)) => id > before,
+                _ => true,
+            },
+        }
+    }
+}
+
+/// An RFC 3339 time as an instant, so that `…:00Z` and `…:00.000Z` compare as the same moment.
+fn instant(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text).ok().map(|at| at.with_timezone(&Utc))
+}
+
 /// The keys of the projects of `org_id`: what a repository of that organization says is read for
 /// these alone, so that `B-12` in one company's commit never names another company's issue.
 pub fn project_keys(connection: &Connection, org_id: Id) -> ApiResult<HashSet<String>> {
@@ -540,19 +570,28 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
                 _ => None,
             };
 
-            if let Some((review, trigger)) = verdict {
-                // The same review again (team-hub took it in when it was sent) runs its rule once.
-                let review_id = payload["review"]["id"].as_i64();
-                let ran: Option<i64> = query_one(tx, "SELECT review_id FROM gh_pr WHERE id = ?1", [stored.id], |row| row.get(0))?.flatten();
-                tx.execute("UPDATE gh_pr SET review = ?1, review_id = coalesce(?3, review_id) WHERE id = ?2", (review, stored.id, review_id))?;
+            result.touch(&stored.issues);
+            result.outcome = "review recorded".to_string();
 
-                if review_id.is_none() || review_id != ran {
+            if let Some((review, trigger)) = verdict {
+                let incoming = ReviewMark { id: payload["review"]["id"].as_i64(), at: text(payload, &["review", "submitted_at"]).and_then(instant) };
+                let (recorded_id, recorded_at): (Option<i64>, Option<String>) =
+                    query_one(tx, "SELECT review_id, review_at FROM gh_pr WHERE id = ?1", [stored.id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .unwrap_or_default();
+                let recorded = ReviewMark { id: recorded_id, at: recorded_at.as_deref().and_then(instant) };
+
+                // The same review again (team-hub took it in when it was sent, or a redelivery)
+                // changes nothing, and a review older than the one recorded does not overwrite it.
+                let repeated = incoming.id.is_some() && incoming.id == recorded.id;
+
+                if !repeated && !incoming.supersedes(&recorded) {
+                    result.outcome = "older review ignored".to_string();
+                } else if !repeated {
+                    let at = incoming.at.map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true));
+                    tx.execute("UPDATE gh_pr SET review = ?1, review_id = ?3, review_at = ?4 WHERE id = ?2", (review, stored.id, incoming.id, at))?;
                     result.actions.extend(stored.issues.iter().map(|issue_id| Action::Rule { issue_id: *issue_id, trigger, closes: false }));
                 }
             }
-
-            result.touch(&stored.issues);
-            result.outcome = "review recorded".to_string();
         }
         "check_suite" | "workflow_run" | "check_run" => {
             let subject = &payload[event];
@@ -588,4 +627,35 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mark(id: Option<i64>, at: Option<&str>) -> ReviewMark {
+        ReviewMark { id, at: at.and_then(instant) }
+    }
+
+    #[test]
+    fn a_review_supersedes_the_recorded_one_only_when_it_came_later() {
+        let recorded = mark(Some(10), Some("2026-12-08T10:00:00Z"));
+
+        assert!(mark(Some(11), Some("2026-12-08T10:00:05Z")).supersedes(&recorded));
+        assert!(!mark(Some(9), Some("2026-12-08T09:59:00Z")).supersedes(&recorded), "submitted earlier, delivered later");
+        assert!(mark(Some(4), Some("2026-12-08T10:01:00Z")).supersedes(&recorded), "started early, submitted later: the time decides, not the id");
+        assert!(!mark(Some(40), Some("2026-12-08T09:00:00Z")).supersedes(&recorded), "started later, submitted earlier");
+        assert!(mark(Some(11), Some("2026-12-08T10:00:00.000Z")).supersedes(&recorded), "the same instant written another way: the id breaks the tie");
+        assert!(!mark(Some(9), Some("2026-12-08T12:00:00+02:00")).supersedes(&recorded), "the same instant in another zone");
+    }
+
+    #[test]
+    fn a_review_that_cannot_be_compared_applies_as_before() {
+        assert!(mark(Some(1), Some("2026-12-08T10:00:00Z")).supersedes(&ReviewMark::default()), "nothing recorded yet");
+        assert!(mark(Some(1), Some("2026-12-08T10:00:00Z")).supersedes(&mark(Some(50), None)), "recorded before the time was kept");
+        assert!(mark(Some(1), None).supersedes(&mark(Some(50), Some("2026-12-08T10:00:00Z"))));
+        assert!(mark(None, None).supersedes(&mark(Some(50), None)), "no id and no time");
+        assert!(mark(Some(51), None).supersedes(&mark(Some(50), None)), "without times the id decides");
+        assert!(!mark(Some(49), None).supersedes(&mark(Some(50), None)));
+    }
 }
