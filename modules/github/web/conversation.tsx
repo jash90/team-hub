@@ -71,6 +71,7 @@ export function PullConversation({ pr, headSha, onReviewed }: { pr: GithubPr; he
                   onReviewed();
                 }
               }}
+              onFailed={() => void conversation.reload()}
             />
           )}
         </>
@@ -107,7 +108,19 @@ function Said({ entry }: { entry: GithubPrConversationEntry }) {
  * none linked, the controls stay off and say where to link one. The review is of the head this
  * page shows: the server refuses it once commits came after it.
  */
-function Reply({ pr, headSha, login, onSent }: { pr: GithubPr; headSha: string | null; login: string | null; onSent: (review: boolean) => void }) {
+function Reply({
+  pr,
+  headSha,
+  login,
+  onSent,
+  onFailed,
+}: {
+  pr: GithubPr;
+  headSha: string | null;
+  login: string | null;
+  onSent: (review: boolean) => void;
+  onFailed: () => void;
+}) {
   const [body, setBody] = useState('');
   const [busy, run] = useBusy();
   const linked = login !== null;
@@ -117,7 +130,15 @@ function Reply({ pr, headSha, login, onSent }: { pr: GithubPr; headSha: string |
   const noVerdict = refusal === null ? null : translateServer(refusal);
   const send = (path: string, payload: object, done: string, review: boolean) =>
     void run(async () => {
-      await api.post(path, payload);
+      try {
+        await api.post(path, payload);
+      } catch (error) {
+        // GitHub may have taken it without saying so: show the conversation as it is now, and
+        // keep the text in case it has to be sent again.
+        onFailed();
+        throw error;
+      }
+
       setBody('');
       onSent(review);
     }, done);

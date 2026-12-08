@@ -46,6 +46,8 @@ export const exact: Record<string, string> = {
     'GitHub nie pozwala team-hub scalać w tym repozytorium; aplikacja GitHub potrzebuje prawa zapisu',
   'Only an open pull request can be merged': 'Scalić można tylko otwarty pull request',
   // ---- comments and reviews sent from team-hub as the person's own ----
+  'GitHub did not confirm it took this, but it may have; look at the conversation before sending it again':
+    'GitHub nie potwierdził, że to przyjął, ale mógł to zrobić; zanim wyślesz ponownie, sprawdź rozmowę',
   'Link your GitHub account in Settings → Profile first: comments and reviews from here are sent as you on GitHub, never as the app':
     'Najpierw połącz konto GitHub w Ustawienia → Profil: komentarze i recenzje stąd idą na GitHubie jako Ty, nigdy jako aplikacja',
   'Only an open pull request can be approved or have changes requested': 'Zatwierdzić albo poprosić o zmiany można tylko w otwartym pull requeście',

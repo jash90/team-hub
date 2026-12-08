@@ -141,6 +141,17 @@ async fn a_comment_and_a_review_sent_from_the_app_are_the_senders_own_on_github(
     assert_eq!(status_of(&mut hub, "WEB-1").await, "In Progress", "before any webhook comes");
     assert_eq!(hub.admin.get("/api/m/github/projects/WEB").await["pulls"][0]["review"], "changes_requested");
 
+    // Moved on by hand before GitHub's own webhook for that review arrives: the webhook does not
+    // run the rule a second time, so the move stays. Another request for changes runs it again.
+    hub.admin.patch("/api/issues/WEB-1", json!({ "statusId": in_review })).await;
+    let review = hub.github.state().repository.reviews.as_array().unwrap().last().unwrap().clone();
+    let pull = hub.github.state().repository.pulls[0].clone();
+    let delivery = |review: Value| json!({ "action": "submitted", "repository": { "full_name": "acme/web" }, "pull_request": pull.clone(), "review": review });
+    deliver(&mut hub, "pull_request_review", delivery(review.clone())).await;
+    assert_eq!(status_of(&mut hub, "WEB-1").await, "In Review", "the webhook repeated a review already taken in");
+    deliver(&mut hub, "pull_request_review", delivery(json!({ "id": 9001, "state": "changes_requested" }))).await;
+    assert_eq!(status_of(&mut hub, "WEB-1").await, "In Progress", "a new review runs its rule");
+
     // An approval of the head the page showed, with no words: mona's, and the approval rule runs at once too.
     hub.github.forget_calls();
     let approved = mia.post(&reviews, json!({ "event": "APPROVE", "body": "", "headSha": "s5" })).await;
@@ -177,6 +188,27 @@ async fn a_comment_and_a_review_sent_from_the_app_are_the_senders_own_on_github(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_comment_or_a_review_github_fails_on_is_never_sent_twice() {
+    let (mut hub, id) = hub().await;
+    let mut mia = linked_member(&mut hub, "Mia Member", "mia@example.com", "mona").await;
+    let unconfirmed = "GitHub did not confirm it took this, but it may have; look at the conversation before sending it again".to_string();
+    hub.github.state().down = vec!["POST /repos/acme/web/issues/5/comments".to_string(), "POST /repos/acme/web/pulls/5/reviews".to_string()];
+
+    // A 502 may come after GitHub stored the comment: it is not sent again, and the person is told to look.
+    hub.github.forget_calls();
+    assert_eq!(refusal(&mut mia, &format!("/api/m/github/pulls/{id}/comments"), json!({ "body": "Hi" })).await, (StatusCode::BAD_GATEWAY, unconfirmed.clone()));
+    assert_eq!(sent(&hub).len(), 1, "{:?}", sent(&hub));
+
+    hub.github.forget_calls();
+    assert_eq!(
+        refusal(&mut mia, &format!("/api/m/github/pulls/{id}/reviews"), json!({ "event": "APPROVE", "headSha": "s5" })).await,
+        (StatusCode::BAD_GATEWAY, unconfirmed)
+    );
+    assert_eq!(sent(&hub).len(), 1, "{:?}", sent(&hub));
+    assert_eq!(hub.github.calls().iter().filter(|call| call.method == "GET").count(), 1, "reading the pull request is still retried, and needed no retry");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_verdict_on_ones_own_a_closed_or_a_changed_pull_request_is_refused() {
     let (mut hub, id) = hub().await;
     let reviews = format!("/api/m/github/pulls/{id}/reviews");
@@ -208,17 +240,21 @@ async fn a_verdict_on_ones_own_a_closed_or_a_changed_pull_request_is_refused() {
         refusal(&mut mia, &reviews, json!({ "event": "APPROVE", "headSha": "s4-before-the-push" })).await,
         (StatusCode::CONFLICT, "The pull request got new commits since the page was loaded; look at them first".to_string())
     );
-    // The same when GitHub has them and team-hub has not heard yet: the page and the store agree on s5.
+    // The same when GitHub has them and team-hub has not heard yet: the page and the store agree on
+    // s5. The pull request as GitHub has it is stored, so the page shows s6 once reloaded.
     hub.github.state().repository.pulls[0]["head"]["sha"] = json!("s6");
     assert_eq!(refusal(&mut mia, &reviews, approve.clone()).await.0, StatusCode::CONFLICT);
     assert!(sent(&hub).is_empty(), "{:?}", sent(&hub));
-    hub.github.state().repository.pulls[0]["head"]["sha"] = json!("s5");
+    assert_eq!(hub.admin.get(&format!("/api/m/github/pulls/{id}")).await["headSha"], "s6");
+    assert_eq!(mia.post(&reviews, json!({ "event": "APPROVE", "headSha": "s6" })).await["kind"], "approved", "the head the reloaded page shows");
+    hub.github.forget_calls();
 
-    // Closed on GitHub before team-hub heard of it: GitHub's word counts.
+    // Closed on GitHub before team-hub heard of it: GitHub's word counts, and is stored.
     let not_open = "Only an open pull request can be approved or have changes requested".to_string();
     hub.github.state().repository.pulls[0]["state"] = json!("closed");
-    assert_eq!(refusal(&mut mia, &reviews, approve.clone()).await, (StatusCode::BAD_REQUEST, not_open.clone()));
+    assert_eq!(refusal(&mut mia, &reviews, json!({ "event": "APPROVE", "headSha": "s6" })).await, (StatusCode::BAD_REQUEST, not_open.clone()));
     assert!(sent(&hub).is_empty());
+    assert_eq!(hub.admin.get("/api/m/github/projects/WEB").await["pulls"][0]["state"], "closed");
 
     // Closed as team-hub knows it: refused without asking GitHub; a comment can still be made.
     let pull = hub.github.state().repository.pulls[0].clone();
@@ -253,6 +289,7 @@ async fn only_who_may_edit_the_project_answers_and_only_in_their_own_organizatio
     hub.github.forget_calls();
     assert_eq!(viewer.refused(Method::POST, &comments, Some(json!({ "body": "Hi" }))).await, StatusCode::FORBIDDEN);
     assert_eq!(viewer.refused(Method::POST, &reviews, Some(approve.clone())).await, StatusCode::FORBIDDEN);
+    assert!(sent(&hub).is_empty(), "nothing the viewer asked reached GitHub: {:?}", sent(&hub));
 
     // Somebody of another organization, linked too, finds no such pull request.
     let (mut stranger, _) = other_org(&hub.app, &mut hub.admin, "Olga Other", "olga@example.com").await;

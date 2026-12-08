@@ -317,7 +317,7 @@ pub(crate) fn pull_for_action(connection: &Connection, user: &AuthUser, id: Id) 
 
 /// Stores the pull request as GitHub describes it after an action, the way its webhook would,
 /// so the page and the issue follow at once; the webhook that comes after changes nothing more.
-fn record_pull(app: &App, user: &AuthUser, repo: &GithubRepo, action: &str, pull: Value) -> ApiResult<()> {
+pub(crate) fn record_pull(app: &App, user: &AuthUser, repo: &GithubRepo, action: &str, pull: Value) -> ApiResult<()> {
     let delivery = json!({ "action": action, "repository": { "full_name": repo.full_name }, "pull_request": pull });
     let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request", &delivery))?;
 

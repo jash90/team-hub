@@ -16,7 +16,7 @@ use crate::client::{Answer, GithubClient};
 use crate::conversation::{entry, review_kind};
 use crate::ingest::ingest;
 use crate::model::{CommentInput, ConversationKind, GithubPrConversationEntry, ReviewEvent, ReviewInput};
-use crate::routes::{pull_for_action, StoredPull};
+use crate::routes::{pull_for_action, record_pull, StoredPull};
 
 const NOT_LINKED: &str =
     "Link your GitHub account in Settings → Profile first: comments and reviews from here are sent as you on GitHub, never as the app";
@@ -106,7 +106,7 @@ pub async fn comment_on_pull(State(app): State<App>, user: AuthUser, Path(id): P
         let (client, login) = as_person(&worker, &user)?;
         let full_name = &stored.repo.full_name;
         let path = format!("/repos/{full_name}/issues/{}/comments", stored.number);
-        let comment = answered_as(&login, full_name, client.send("POST", &path, Some(&json!({ "body": input.body })), &[])?)?;
+        let comment = answered_as(&login, full_name, client.send_once("POST", &path, Some(&json!({ "body": input.body })))?)?;
 
         Ok(sent_entry(ConversationKind::Comment, &comment, "created_at"))
     })
@@ -149,8 +149,15 @@ pub async fn review_pull(State(app): State<App>, user: AuthUser, Path(id): Path<
         let path = format!("/repos/{full_name}/pulls/{}", stored.number);
         let pull = answered_as(&login, &full_name, client.send("GET", &path, None, &[])?)?;
 
+        // Refused because what is stored lags behind GitHub: stored as GitHub has it, so that the
+        // page shows it once reloaded. As a sync would store it, running no rule.
+        let refuse = |error: ApiError| -> ApiResult<(StoredPull, Value, Value)> {
+            record_pull(&worker, &person, &stored.repo, "synchronize", pull.clone())?;
+            Err(error)
+        };
+
         if event.is_verdict() && !is_open(&pull) {
-            return Err(ApiError::bad_request(NOT_OPEN));
+            return refuse(ApiError::bad_request(NOT_OPEN));
         }
 
         refuse_own(event, pull["user"]["login"].as_str(), &login)?;
@@ -158,7 +165,7 @@ pub async fn review_pull(State(app): State<App>, user: AuthUser, Path(id): Path<
 
         if let (Some(seen), Some(head)) = (input.head_sha.as_deref(), head.as_deref()) {
             if seen != head {
-                return Err(ApiError::conflict(STALE_HEAD));
+                return refuse(ApiError::conflict(STALE_HEAD));
             }
         }
 
@@ -172,7 +179,7 @@ pub async fn review_pull(State(app): State<App>, user: AuthUser, Path(id): Path<
             sent["commit_id"] = json!(commit);
         }
 
-        let review = answered_as(&login, &full_name, client.send("POST", &format!("{path}/reviews"), Some(&sent), &[])?)?;
+        let review = answered_as(&login, &full_name, client.send_once("POST", &format!("{path}/reviews"), Some(&sent))?)?;
 
         Ok((stored, pull, review))
     })
