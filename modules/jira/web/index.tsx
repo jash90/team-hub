@@ -696,7 +696,8 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
   };
 
   useEffect(() => {
-    if (job.state !== 'done') {
+    // A copy that left issues out ends failed, but the project is there all the same.
+    if (job.state !== 'done' && job.state !== 'failed') {
       return;
     }
 
@@ -704,7 +705,7 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
       await refresh();
 
       // What was left out is said first; the owner opens the project from there.
-      if (!leftOut(job.report)) {
+      if (job.state === 'done' && !leftOut(job.report)) {
         toast(t('Import of {key} finished', { key: job.projectKey }));
         open();
       }
@@ -731,16 +732,18 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
           <Button onClick={onBack}>{t('Back')}</Button>
         </div>
       )}
-      {job.state === 'done' && leftOut(job.report) && (
+      {!isRunning(job) && leftOut(job.report) && (
         <>
           <p className="muted">{t('Some issues did not come through; they are listed below and in the report in the Jira settings.')}</p>
           <Notes title={t('Skipped')} notes={job.report.skipped} />
           <Notes title={t('Failed')} notes={job.report.failed} />
-          <div className="inline-form">
-            <Button variant="primary" onClick={open}>
-              {t('Open the project')}
-            </Button>
-          </div>
+          {job.state === 'done' && (
+            <div className="inline-form">
+              <Button variant="primary" onClick={open}>
+                {t('Open the project')}
+              </Button>
+            </div>
+          )}
         </>
       )}
     </div>
