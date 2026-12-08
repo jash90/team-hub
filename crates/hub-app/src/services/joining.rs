@@ -32,6 +32,9 @@ const LIMITED_KEYS: usize = 10_000;
 const LONGEST_CODE: usize = 64;
 /// How long an organization's owners hear nothing more from somebody they turned down.
 const AFTER_REFUSAL_DAYS: i64 = 7;
+/// How long an owner who was mailed about somebody's request there is not mailed again about
+/// their next one: asking and withdrawing over and over must not fill the owners' mailboxes.
+const MAILED_AGAIN_AFTER_HOURS: i64 = 24;
 
 /// The event that tells an organization's owners its requests changed.
 pub const CHANGED: &str = "org.join_requests";
@@ -108,7 +111,9 @@ pub fn new_join_code(connection: &Connection, org_id: Id) -> ApiResult<String> {
 /// here without a word, as a request that went out does. Only what is the caller's own is said:
 /// too many requests of theirs waiting, which is asked before the code is looked at.
 ///
-/// A request tells every active owner of the organization: a notification there, and a mail.
+/// A request tells every active owner of the organization: a notification there, and a mail,
+/// unless that owner was sent a mail about this person's request there less than
+/// `MAILED_AGAIN_AFTER_HOURS` ago.
 pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
     in_person(caller)?;
 
@@ -132,11 +137,11 @@ pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
         return Ok(());
     }
 
-    let refused_since = (chrono::Utc::now() - chrono::Duration::days(AFTER_REFUSAL_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let ago = |since: chrono::Duration| (chrono::Utc::now() - since).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let held: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM org_join_request WHERE org_id = ?1 AND user_id = ?2
                           AND (decision IS NULL OR (decision = 'rejected' AND decided_at > ?3)))",
-        (org_id, caller.id, &refused_since),
+        (org_id, caller.id, ago(chrono::Duration::days(AFTER_REFUSAL_DAYS))),
         |row| row.get(0),
     )?;
 
@@ -156,9 +161,21 @@ pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
         |row| row.get(0),
     )?;
 
+    let mailed_since = ago(chrono::Duration::hours(MAILED_AGAIN_AFTER_HOURS));
+
     for owner in owners {
         notifications::notify_in_org(tx, owner, org_id, ASKED, &format!("{} asks to join the organization", caller.name))?;
-        outbox::queue_about_request(tx, owner, ASKED, request_id)?;
+
+        let mailed_lately: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM mail_outbox m JOIN org_join_request r ON r.id = m.request_id
+                             WHERE m.user_id = ?1 AND m.kind = ?2 AND r.org_id = ?3 AND r.user_id = ?4 AND m.sent_at > ?5)",
+            (owner, ASKED, org_id, caller.id, &mailed_since),
+            |row| row.get(0),
+        )?;
+
+        if !mailed_lately {
+            outbox::queue_about_request(tx, owner, ASKED, request_id)?;
+        }
     }
 
     tx.emit_to_owners(org_id, CHANGED, json!({}))
@@ -258,7 +275,8 @@ fn told_in(connection: &Connection, user_id: Id, asked_from: Option<Id>) -> ApiR
 }
 
 /// The signed-in `caller` withdraws one of their requests that still waits. It stays on record as
-/// withdrawn, and the mail about it that has not gone out yet does not go.
+/// withdrawn, the mail about it that has not gone out yet does not go, and what the owners were
+/// told of it and have not read yet is taken back: it is news of nothing.
 pub fn withdraw(tx: &Tx, caller: &AuthUser, request_id: Id) -> ApiResult<()> {
     in_person(caller)?;
     let org_id: Option<Id> = query_one(
@@ -272,6 +290,12 @@ pub fn withdraw(tx: &Tx, caller: &AuthUser, request_id: Id) -> ApiResult<()> {
     tx.execute(
         "UPDATE org_join_request SET decision = 'withdrawn', decided_by = ?1, decided_at = ?2 WHERE id = ?3",
         (caller.id, &tx.now, request_id),
+    )?;
+    // Only one request of a person waits in an organization at a time: the owners' unread news of
+    // this person asking there is of this request.
+    tx.execute(
+        "DELETE FROM notification WHERE org_id = ?1 AND kind = ?2 AND actor_id = ?3 AND read_at IS NULL",
+        (org_id, ASKED, caller.id),
     )?;
 
     tx.emit_to_owners(org_id, CHANGED, json!({}))

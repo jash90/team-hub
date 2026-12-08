@@ -769,6 +769,10 @@ CREATE INDEX org_join_request_by_user ON org_join_request (user_id);
 -- The mail queue carries news that is about no issue: a request to join, to the organization's
 -- owners, and the answer, to whoever asked. SQLite cannot drop the NOT NULL of `issue_id`, so
 -- the table is made again and its rows copied with their ids; nothing points to it.
+-- Rolling back: the previous version reads `issue_id` as never empty, and a row about a request
+-- among its due ones stops all its mail. Before starting it, give such rows up:
+--   UPDATE mail_outbox SET given_up_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), error = 'rolled back'
+--   WHERE issue_id IS NULL AND sent_at IS NULL AND given_up_at IS NULL;
 CREATE TABLE mail_outbox_next (
     id INTEGER PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,

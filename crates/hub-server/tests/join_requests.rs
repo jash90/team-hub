@@ -305,14 +305,15 @@ async fn a_former_member_comes_back_as_a_member() {
     scene.olga.delete(&format!("/api/users/{}/membership", scene.rita_id)).await;
     assert_eq!(member(&scene.app, 2, scene.rita_id), None);
 
+    assert!(ids(&scene.olga.get("/api/bootstrap").await["formerUsers"]).contains(&scene.rita_id), "shown as a former member");
+
     ask(&mut scene.rita, "other").await;
     let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
     scene.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
 
     assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("member".to_string(), true)), "a member again, not the owner she was");
-    let users = scene.olga.get("/api/users").await;
-    let rita = users.as_array().unwrap().iter().find(|user| user["id"] == scene.rita_id).expect("listed");
-    assert_ne!(rita["former"], true, "no longer shown as a former member: {rita}");
+    let former = ids(&scene.olga.get("/api/bootstrap").await["formerUsers"]);
+    assert!(!former.contains(&scene.rita_id), "no longer shown as a former member: {former:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -528,12 +529,16 @@ async fn a_week_after_a_refusal_the_person_may_ask_again() {
     ask(&mut scene.rita, "other").await;
     let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
     scene.olga.post(&format!("/api/org/join-requests/{request}/reject"), json!({})).await;
-    scene
-        .app
-        .db
-        .write(|tx| Ok(tx.execute("UPDATE org_join_request SET decided_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1", [request])?))
-        .unwrap();
+    let refused_days_ago = |days: i64| {
+        let at = (Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        scene.app.db.write(|tx| Ok(tx.execute("UPDATE org_join_request SET decided_at = ?1 WHERE id = ?2", (&at, request))?)).unwrap();
+    };
 
+    refused_days_ago(6);
+    ask(&mut scene.rita, "other").await;
+    assert_eq!(requests(&scene.app, 2), 1, "six days on, the door is still held");
+
+    refused_days_ago(8);
     ask(&mut scene.rita, "other").await;
 
     assert_eq!(requests(&scene.app, 2), 2);
@@ -562,4 +567,95 @@ async fn the_answer_is_told_in_another_organization_once_the_person_left_the_one
         notifications(&scene.app, scene.rita_id),
         vec![(3, "join_answer".to_string(), "Your request to join Other company was accepted".to_string())]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_is_told_in_the_organization_the_person_asked_from() {
+    let mut scene = scene().await;
+    scene
+        .app
+        .db
+        .write(|tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (3, 'Third', 'third', '2026-01-01')", [])?;
+            tx.execute(
+                "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (3, ?1, 'member', 1, '2026-01-01')",
+                [scene.rita_id],
+            )?;
+            // She acts in organization 3, not in 1, the first she is in.
+            tx.execute("UPDATE session SET org_id = 3 WHERE user_id = ?1", [scene.rita_id])?;
+            Ok(())
+        })
+        .unwrap();
+    ask(&mut scene.rita, "other").await;
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+
+    scene.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+
+    assert_eq!(
+        notifications(&scene.app, scene.rita_id),
+        vec![(3, "join_answer".to_string(), "Your request to join Other company was accepted".to_string())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_request_takes_back_what_the_owners_were_told_and_asking_again_mails_nobody_twice() {
+    let mut scene = scene().await;
+    let postman = Postman::new(&scene.app, Utc::now);
+    // What Olga was told of somebody else's request stays.
+    scene.app.write(hub_app::Actor::system("test"), |tx| hub_app::services::notifications::notify_in_org(tx, scene.olga_id, 2, "join_request", "Somebody else asks")).unwrap();
+    let before = scene.resend.count();
+
+    ask(&mut scene.rita, "other").await;
+    postman.round().unwrap();
+    assert_eq!(scene.resend.count(), before + 2, "both owners are mailed");
+    let own = ids(&scene.rita.get("/api/me/join-requests").await)[0];
+    scene.rita.delete(&format!("/api/me/join-requests/{own}")).await;
+
+    assert_eq!(notifications(&scene.app, scene.olga_id), vec![(2, "join_request".to_string(), "Somebody else asks".to_string())], "her request is no news any more");
+    assert!(notifications(&scene.app, scene.otto_id).is_empty());
+
+    ask(&mut scene.rita, "other").await;
+    postman.round().unwrap();
+
+    assert_eq!(ids(&scene.olga.get("/api/org/join-requests").await).len(), 1, "the new request waits");
+    assert_eq!(notifications(&scene.app, scene.otto_id).len(), 1, "and is told");
+    assert_eq!(scene.resend.count(), before + 2, "but the owners were mailed about her today already");
+
+    // A day after those mails went out, her next request is mailed again.
+    let again = ids(&scene.rita.get("/api/me/join-requests").await)[0];
+    scene.rita.delete(&format!("/api/me/join-requests/{again}")).await;
+    scene.app.write(hub_app::Actor::system("test"), |tx| Ok(tx.execute("UPDATE mail_outbox SET sent_at = '2026-01-01T00:00:00.000Z' WHERE sent_at IS NOT NULL", [])?)).unwrap();
+    ask(&mut scene.rita, "other").await;
+    postman.round().unwrap();
+    assert_eq!(scene.resend.count(), before + 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_withdrawn_before_its_mail_went_out_does_not_silence_the_next_one() {
+    let mut scene = scene().await;
+    let postman = Postman::new(&scene.app, Utc::now);
+    let before = scene.resend.count();
+
+    ask(&mut scene.rita, "other").await;
+    let own = ids(&scene.rita.get("/api/me/join-requests").await)[0];
+    scene.rita.delete(&format!("/api/me/join-requests/{own}")).await;
+    postman.round().unwrap();
+    assert_eq!(scene.resend.count(), before, "the withdrawn request's mail does not go");
+
+    ask(&mut scene.rita, "other").await;
+    postman.round().unwrap();
+    assert_eq!(scene.resend.count(), before + 2, "nobody was mailed about her, so both owners are now");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_made_a_member_no_longer_reads_who_asked_to_join() {
+    let mut scene = scene().await;
+    ask(&mut scene.rita, "other").await;
+    assert_eq!(scene.otto.get("/api/bootstrap").await["unreadNotifications"], 1);
+
+    scene.olga.patch(&format!("/api/users/{}", scene.otto_id), json!({ "orgRole": "member" })).await;
+
+    assert_eq!(scene.otto.get("/api/notifications").await, json!([]));
+    assert_eq!(scene.otto.get("/api/bootstrap").await["unreadNotifications"], 0);
+    assert_eq!(scene.olga.get("/api/notifications").await.as_array().unwrap().len(), 1, "an owner still does");
 }

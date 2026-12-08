@@ -98,13 +98,15 @@ pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, before: &str, notice: 
 }
 
 /// What `user` may still read of what they were told: one about an issue in a project they can
-/// no longer see is kept back, together with its text.
+/// no longer see is kept back, together with its text, and so is who asked to join the
+/// organization once they no longer own it.
 fn still_visible(user: &AuthUser) -> (String, Vec<Value>) {
     let (visible, project_params) = access::visible_projects(user, "i.project_id");
     let mut params = vec![Value::Integer(user.org)];
     params.extend(project_params);
+    let owners_only = if user.is_owner() { String::new() } else { format!(" AND n.kind != '{}'", outbox::JOIN_REQUEST) };
 
-    (format!("(n.org_id = ? AND (n.issue_id IS NULL OR {visible}))"), params)
+    (format!("(n.org_id = ? AND (n.issue_id IS NULL OR {visible}){owners_only})"), params)
 }
 
 pub fn list_notifications(connection: &Connection, user: &AuthUser, limit: i64) -> ApiResult<Vec<Notification>> {
