@@ -37,8 +37,9 @@ use crate::link;
 use crate::mapping::{self, Structure};
 use crate::push;
 use crate::types::{
-    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraImportMode, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping,
-    JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack, JiraWriteBackUpdate,
+    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraFreshness, JiraImportMode, JiraImportRequest, JiraJob,
+    JiraLocalProject, JiraMapping, JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack,
+    JiraWriteBackUpdate,
 };
 use crate::write_back;
 
@@ -355,8 +356,13 @@ fn sending_to(connection: &Connection, org_id: Id, key: &str) -> ApiResult<bool>
 async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<JiraWriteBack>> {
     user.require_owner()?;
 
-    // No need to wait for the worker: `let_go` refuses while it may be busy with this project.
+    // `let_go` refuses while the worker may send this project's changes; a read of a project that
+    // only reads Jira is waited for, so that it does not tie the project to Jira again.
     app.run(move |app| {
+        let found: Option<Id> =
+            app.read(|connection| query_one(connection, "SELECT id FROM project WHERE key = ?1 COLLATE NOCASE AND org_id = ?2", (&key, user.org), |row| row.get(0)))?;
+        let letting_go = found.map(write_back::letting_go);
+
         app.write(user.actor(), |tx| {
             let (project_id, tied): (Id, bool) = query_one(
                 tx,
@@ -373,10 +379,11 @@ async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path
             write_back::let_go(tx, project_id)?;
             link::release(tx, project_id)
         })?;
+        drop(letting_go);
         // Jira's webhooks no longer cover it.
         crate::registration::wake();
 
-        app.read(|connection| describe_write_back(connection, user.org))
+        app.read(|connection| describe_write_back(app, connection, user.org))
     })
     .await
     .map(Json)
@@ -590,7 +597,8 @@ fn shown(connection: &Connection, field: &str, value: &str) -> ApiResult<String>
 }
 
 /// The organization's projects imported from Jira, and what sending their changes there is at.
-fn describe_write_back(connection: &Connection, org_id: Id) -> ApiResult<Vec<JiraWriteBack>> {
+fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Vec<JiraWriteBack>> {
+    let freshness = write_back::freshness_in(app, connection, org_id)?;
     let mut projects: Vec<(Id, JiraWriteBack)> = query_all(
         connection,
         "SELECT p.id, p.key, p.name, j.remote_key, j.write_back, u.name, j.write_back_error, j.last_import_at,
@@ -613,10 +621,21 @@ fn describe_write_back(connection: &Connection, org_id: Id) -> ApiResult<Vec<Jir
                     conflicts: Vec::new(),
                     problems: Vec::new(),
                     local_issues: Vec::new(),
+                    // Switched off for the project, or the organization is to be deleted: not read.
+                    freshness: None,
                 },
             ))
         },
     )?;
+
+    for (id, project) in projects.iter_mut() {
+        project.freshness = freshness.get(id).copied();
+
+        // Not read any more: why a read failed once says nothing now.
+        if project.freshness == Some(JiraFreshness::Never) {
+            project.error = None;
+        }
+    }
 
     for (id, project) in projects.iter_mut().filter(|(_, project)| project.on) {
         let conflicts: Vec<JiraConflict> = query_all(
@@ -654,7 +673,7 @@ fn describe_write_back(connection: &Connection, org_id: Id) -> ApiResult<Vec<Jir
 async fn list_write_back(State(app): State<App>, user: AuthUser) -> Reply<Vec<JiraWriteBack>> {
     user.require_owner()?;
 
-    app.run(move |app| app.read(|connection| describe_write_back(connection, user.org))).await.map(Json)
+    app.run(move |app| app.read(|connection| describe_write_back(app, connection, user.org))).await.map(Json)
 }
 
 /// Switches sending a project's changes to Jira on or off. Switched on, the whole project is
@@ -716,7 +735,7 @@ async fn switch_write_back(
             })?;
         }
 
-        app.read(|connection| describe_write_back(connection, user.org))
+        app.read(|connection| describe_write_back(app, connection, user.org))
     })
     .await
     .map(Json)
@@ -745,7 +764,7 @@ async fn sync_now(State(app): State<App>, user: AuthUser, Path(key): Path<String
         }
 
         push::round_of(app, &mut sessions, &wanted)?;
-        app.read(|connection| describe_write_back(connection, user.org))
+        app.read(|connection| describe_write_back(app, connection, user.org))
     })
     .await
     .map(Json)
@@ -767,7 +786,7 @@ async fn decide_conflict(State(app): State<App>, user: AuthUser, Json(decision):
             write_back::decide(tx, issue_id, &decision.field, decision.keep_here)
         })?;
         write_back::wake();
-        app.read(|connection| describe_write_back(connection, user.org))
+        app.read(|connection| describe_write_back(app, connection, user.org))
     })
     .await
     .map(Json)
@@ -779,7 +798,7 @@ async fn retry_problem(State(app): State<App>, user: AuthUser, Path(id): Path<Id
     app.run(move |app| {
         app.write(user.actor(), |tx| write_back::try_again(tx, user.org, id))?;
         write_back::wake();
-        app.read(|connection| describe_write_back(connection, user.org))
+        app.read(|connection| describe_write_back(app, connection, user.org))
     })
     .await
     .map(Json)

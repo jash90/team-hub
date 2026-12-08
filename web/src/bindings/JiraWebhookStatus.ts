@@ -19,4 +19,10 @@ expiresAt: string | null, registeredAt: string | null, registeredBy: string | nu
 /**
  * When a delivery last named one of the organization's projects.
  */
-lastDeliveryAt: string | null, };
+lastDeliveryAt: string | null, 
+/**
+ * The webhooks are registered, not run out, and a delivery came since they were registered
+ * and within the last two hours: the projects they cover are checked once an hour besides
+ * what the deliveries say. Otherwise every tied project is read every 5 minutes.
+ */
+live: boolean, };

@@ -11,7 +11,7 @@ use hub_app::services::issues::{
 };
 use hub_app::services::projects::{add_component, update_component, ComponentInput};
 use hub_app::services::sprints::{complete_sprint, create_sprint, start_sprint, update_sprint, SprintInput};
-use hub_app::services::versions::{create_version, update_version, VersionInput};
+use hub_app::services::versions::{create_version, delete_version, update_version, VersionInput};
 use hub_app::{Actor, ApiResult, App};
 use hub_core::{Id, IssuePatch, LinkType, NewIssue, ProjectRole};
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
@@ -847,6 +847,29 @@ async fn what_is_deleted_here_stays_in_jira_and_does_not_come_back() {
     change(&setup, |tx| Ok(tx.execute("DELETE FROM project WHERE id = ?1", [id])?));
     assert_eq!(count(app, "SELECT count(*) FROM jira_deleted"), 0);
     assert_eq!(count(app, "SELECT count(*) FROM jira_dirty"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_deleted_here_stays_deleted_once_sending_is_switched_off() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    let version = count(app, "SELECT version_id FROM jira_version ORDER BY version_id LIMIT 1");
+    let admin = setup.admin.user.clone();
+
+    change(&setup, |tx| {
+        delete_issue(tx, id_of(app, "WEB-7"))?;
+        delete_version(tx, &admin, version)
+    });
+    sent(app).await;
+    assert_eq!(count(app, "SELECT count(*) FROM jira_deleted WHERE remote_key LIKE 'version:%'"), 1);
+    // The project still reads Jira (TEAM-57): a read of it does not bring the issue back.
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!(count(app, "SELECT count(*) FROM issue WHERE key = 'WEB-7'"), 0);
+    assert_eq!(writes(&setup), Vec::<String>::new());
+    // The version is made again by name, unpaired: switched on again, it is not taken for deleted.
+    assert_eq!(count(app, "SELECT count(*) FROM jira_deleted WHERE remote_key LIKE 'version:%'"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

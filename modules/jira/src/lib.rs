@@ -434,6 +434,7 @@ UPDATE jira_job SET project_id = coalesce(
     WEBHOOKS,
     WEBHOOK_TRIES,
     WEBHOOK_URL,
+    DELETIONS_OF_EVERY_TIE,
 ];
 
 /// Jira's webhooks (TEAM-57). An organization's one dynamic registration, made through its
@@ -464,6 +465,59 @@ const WEBHOOK_TRIES: &str = "ALTER TABLE jira_webhook ADD COLUMN tried_at TEXT;"
 /// Where an organization's webhooks send their deliveries (registration.rs): when the instance's
 /// address changes, they are registered again.
 const WEBHOOK_URL: &str = "ALTER TABLE jira_webhook ADD COLUMN url TEXT NOT NULL DEFAULT '';";
+
+/// An issue or a sprint deleted here stays deleted when its project is read from Jira, whether the
+/// project's changes go to Jira or it only reads Jira, which the worker now does by itself
+/// (TEAM-57). Versions and components of a project that only reads Jira are not paired with
+/// Jira's, so there is nothing of theirs to remember. The children of a deleted issue are found
+/// through an index: the deletion of an organization (TEAM-63) deletes the issues of its tied
+/// projects one by one too, and each would otherwise look through every imported issue of the
+/// instance while every other organization waits to write.
+///
+/// Issues of a project that only reads Jira deleted before this, which nothing remembered, are
+/// remembered from their `issue.deleted` events: the number here is Jira's, and the key of a
+/// `jira.issue` event, which an import announces, is Jira's own. Not one that was made here and
+/// never read from Jira, whose number Jira may give to another issue. A sprint's event
+/// names only its id here, so a sprint deleted before this may still come back.
+const DELETIONS_OF_EVERY_TIE: &str = "
+CREATE INDEX jira_issue_by_parent ON jira_issue (json_extract(synced, '$.local.parent')) WHERE json_valid(synced);
+DROP TRIGGER jira_issue_deleted;
+CREATE TRIGGER jira_issue_deleted BEFORE DELETE ON issue
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key) SELECT OLD.project_id, remote_key FROM jira_issue WHERE issue_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(synced, '$.local.parent', NULL, '$.remote.parent', NULL)
+    WHERE json_valid(synced) AND json_extract(synced, '$.local.parent') = OLD.id;
+END;
+DROP TRIGGER jira_sprint_deleted;
+CREATE TRIGGER jira_sprint_deleted BEFORE DELETE ON sprint
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
+    SELECT project_id, 'sprint:' || remote_id FROM jira_sprint WHERE sprint_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(synced, '$.local.sprint', NULL, '$.remote.sprint', NULL)
+    WHERE json_extract(synced, '$.local.sprint') = OLD.id;
+END;
+INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
+SELECT d.project_id, d.remote_key || '-' || d.number
+FROM (
+    SELECT j.project_id, j.remote_key, CAST(substr(e.key, instr(e.key, '-') + 1) AS INTEGER) AS number
+    FROM jira_project j JOIN (SELECT project_id, json_extract(payload, '$.key') AS key FROM event WHERE kind = 'issue.deleted') e ON e.project_id = j.project_id
+    WHERE j.write_back = 0 AND instr(e.key, '-') > 0
+) d
+WHERE (d.project_id, d.number) NOT IN (
+        SELECT project_id, CAST(substr(key, instr(key, '-') + 1) AS INTEGER)
+        FROM (SELECT project_id, json_extract(payload, '$.key') AS key FROM event WHERE kind = 'issue.created')
+        WHERE project_id IS NOT NULL AND instr(key, '-') > 0
+    )
+    OR (d.project_id, d.number) IN (
+        SELECT project_id, CAST(substr(key, instr(key, '-') + 1) AS INTEGER)
+        FROM (SELECT project_id, json_extract(payload, '$.key') AS key FROM event WHERE kind = 'jira.issue')
+        WHERE instr(key, '-') > 0
+    );
+";
 
 impl Module for JiraModule {
     fn meta(&self) -> ModuleMeta {

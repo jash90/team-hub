@@ -55,14 +55,41 @@ fn admin(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
     owner.ok_or_else(|| ApiError::conflict("Whoever switched on sending changes to Jira no longer owns the organization; switch it on again"))
 }
 
-pub fn request(app: &App, project_id: Id, remote_key: &str) -> ApiResult<Request> {
-    Ok(Request {
+/// Whoever a project that only reads Jira (TEAM-57) is read in the name of: the first of these who
+/// still owns its organization: whoever switched its sending on once, whoever imported it last,
+/// and whoever connected the organization to Atlassian.
+fn reader(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
+    let org_id = project_org(connection, project_id)?;
+    let candidates: Vec<Option<Id>> = query_all(
+        connection,
+        "SELECT write_back_by FROM jira_project WHERE project_id = ?1
+         UNION ALL SELECT * FROM (SELECT started_by FROM jira_job WHERE project_id = ?1 AND state = 'done' ORDER BY id DESC LIMIT 1)
+         UNION ALL SELECT connected_by FROM atlassian_connection WHERE org_id = ?2",
+        (project_id, org_id),
+        |row| row.get(0),
+    )?;
+
+    for user_id in candidates.into_iter().flatten() {
+        if let Some(owner) = acting_in(connection, user_id, org_id)?.filter(AuthUser::is_owner) {
+            return Ok(owner);
+        }
+    }
+
+    Err(ApiError::conflict("Nobody who imported this project from Jira or connected the organization to Atlassian owns it any more; import it again"))
+}
+
+fn request_as(admin: AuthUser, remote_key: &str) -> Request {
+    Request {
         job_id: NO_JOB,
-        admin: app.read(|connection| admin(connection, project_id))?,
+        admin,
         project_key: remote_key.to_string(),
         options: Options { into_existing: true, overwrite_local: false, full: false },
         mapping: None,
-    })
+    }
+}
+
+pub fn request(app: &App, project_id: Id, remote_key: &str) -> ApiResult<Request> {
+    Ok(request_as(app.read(|connection| admin(connection, project_id))?, remote_key))
 }
 
 impl Session {
@@ -1326,15 +1353,74 @@ pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
     let mut client = client::connect(app, request.admin.org)?;
 
     client.detect()?;
+    pull_rest(app, &client, project_id, remote_key)
+}
 
+/// Brings what changed in Jira since the last import into a project whose changes do not go there
+/// (TEAM-57), in the name of `reader`, as an import of it would: what is edited here is kept, and
+/// so is the order of its issues. Only read: nothing here is ever sent, and nothing is read from
+/// another site than the one it was imported from, whose project of that key is another one.
+/// Whether it was read: not while an import of it waits or runs, nor once it was let go of.
+pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<bool> {
+    // An import of it that waits or runs reads it anyway, and the two would write over each other.
+    // It may have read past what a delivery spoke of: the round after asks again.
+    let importing: Option<i64> = app.read(|connection| {
+        query_one(
+            connection,
+            "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running') AND org_id = (SELECT org_id FROM project WHERE id = ?1)
+                AND (project_id = ?1 OR project_id IS NULL AND project_key = ?2 COLLATE NOCASE) LIMIT 1",
+            (project_id, remote_key),
+            |row| row.get(0),
+        )
+    })?;
+
+    if importing.is_some() {
+        app.db.write(|tx| Ok(tx.execute("UPDATE jira_project SET pull_wanted = 1 WHERE project_id = ?1", [project_id])?))?;
+
+        return Ok(false);
+    }
+
+    // Let go of meanwhile: not tied to Jira again by this read.
+    let still_tied = || {
+        app.read(|connection| {
+            Ok(query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1 AND write_back = 0", [project_id], |row| row.get::<_, i64>(0))?.is_some())
+        })
+    };
+    let Some(_reading) = write_back::start_reading(project_id, still_tied)? else { return Ok(false) };
+    let (admin, came_from) = app.read(|connection| Ok((reader(connection, project_id)?, write_back::came_from(connection, project_id)?)))?;
+    let mut client = client::connect(app, admin.org)?;
+
+    client.detect()?;
+
+    let came_from = came_from.trim().trim_end_matches('/');
+
+    if came_from.is_empty() {
+        return Err(ApiError::conflict("This project came from a file, so it is not read from Jira"));
+    }
+
+    if client::origin(came_from) != client::origin(client.site()) {
+        let site = client.site();
+
+        return Err(ApiError::conflict(format!("This project came from {came_from}, and the organization's Jira is now {site}; it is not read from another site")));
+    }
+
+    // Through the client whose site was checked. Not the order of the issues, which an import
+    // leaves as it is here; the board and the backlog follow Jira only while changes go there.
+    import::run_unattended_on(app, &request_as(admin, remote_key), &client)?;
+
+    Ok(true)
+}
+
+/// What an import does not bring: the order of the issues, and the board and the backlog.
+fn pull_rest(app: &App, client: &Client, project_id: Id, remote_key: &str) -> ApiResult<()> {
     // A Jira without ranks has no order to bring.
-    match order::pull(app, &client, project_id, remote_key) {
+    match order::pull(app, client, project_id, remote_key) {
         Err(error) if about_this(error.code) => {}
         outcome => outcome?,
     }
 
     // Whatever Jira makes of that question, everything else is in step.
-    let outcome = placement::pull(app, &client, project_id, remote_key);
+    let outcome = placement::pull(app, client, project_id, remote_key);
 
     if let Err(error) = &outcome {
         tracing::warn!("the board and the backlog of {remote_key} could not be read from Jira: {}", error.message);
@@ -1347,10 +1433,23 @@ pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
 }
 
 /// One round for every project whose changes go to Jira: what changed here goes there and, with
-/// `pulling`, what changed there comes here. What stands in the way is written down.
+/// `pulling`, what changed there comes here. A tied project whose changes do not go to Jira is only
+/// read, with `pulling` (TEAM-57). What stands in the way is written down.
 pub fn round(app: &App, sessions: &mut HashMap<Id, Option<Session>>, pulling: &dyn Fn(Id) -> bool) -> ApiResult<()> {
     for (project_id, _, remote_key) in app.read(|connection| write_back::projects(app, connection))? {
         step(app, sessions, project_id, &remote_key, pulling(project_id))?;
+    }
+
+    for (project_id, _, remote_key) in app.read(|connection| write_back::read_only(app, connection))? {
+        if pulling(project_id) {
+            sessions.remove(&project_id);
+
+            // What was not read leaves what the last read came to as it is.
+            match pull_only(app, project_id, &remote_key) {
+                Ok(false) => {}
+                outcome => noted(app, project_id, outcome.map(|_| ()))?,
+            }
+        }
     }
 
     Ok(())
@@ -1371,12 +1470,18 @@ pub fn round_of(app: &App, sessions: &mut HashMap<Id, Option<Session>>, project_
 fn step(app: &App, sessions: &mut HashMap<Id, Option<Session>>, project_id: Id, remote_key: &str, pulls: bool) -> ApiResult<()> {
     let outcome = (if pulls { pull(app, project_id, remote_key) } else { Ok(()) })
         .and_then(|()| sync_project(app, project_id, remote_key, sessions.entry(project_id).or_default()));
-    let error = outcome.err().map(|error| error.message);
 
     // All is well again only once Jira was read.
-    if error.is_none() && !pulls {
+    if outcome.is_ok() && !pulls {
         return Ok(());
     }
+
+    noted(app, project_id, outcome)
+}
+
+/// Writes down what a round that read the project from Jira came to: why it failed, or nothing.
+fn noted(app: &App, project_id: Id, outcome: ApiResult<()>) -> ApiResult<()> {
+    let error = outcome.err().map(|error| error.message);
 
     app.db.write(|tx| {
         tx.execute("UPDATE jira_project SET write_back_error = ?1 WHERE project_id = ?2 AND write_back_error IS NOT ?1", (&error, project_id))?;

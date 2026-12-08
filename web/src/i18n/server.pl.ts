@@ -501,6 +501,9 @@ export const exact: Record<string, string> = {
     'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
   'Whoever switched on sending changes to Jira no longer owns the organization; switch it on again':
     'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już właścicielem organizacji; włącz je ponownie',
+  'Nobody who imported this project from Jira or connected the organization to Atlassian owns it any more; import it again':
+    'Nikt, kto zaimportował ten projekt z Jiry albo połączył organizację z Atlassianem, nie jest już jej właścicielem; zaimportuj go ponownie',
+  'This project came from a file, so it is not read from Jira': 'Ten projekt pochodzi z pliku, więc nie jest odczytywany z Jiry',
   'Whoever started the import no longer owns the organization': 'Osoba, która rozpoczęła import, nie jest już właścicielem organizacji',
   'Changes can be sent to Jira Cloud only': 'Zmiany można wysyłać tylko do Jira Cloud',
   'Jira sent the issue without a creation date': 'Jira przysłała zadanie bez daty utworzenia',
@@ -1005,6 +1008,8 @@ export const patterns: Record<string, string> = {
   'Reconnect to Atlassian to grant what Jira needs now: {scopes}': 'Połącz się ponownie z Atlassianem, aby przyznać to, czego Jira teraz potrzebuje: {scopes}',
   "This project came from {address}, and the organization's Jira is now {site}; its changes are not sent to another site. Connect the organization to {same} again, or switch sending off":
     'Ten projekt pochodzi z {address}, a Jira organizacji to teraz {site}; jego zmiany nie są wysyłane do innej witryny. Połącz organizację ponownie z {same} albo wyłącz wysyłanie',
+  "This project came from {address}, and the organization's Jira is now {site}; it is not read from another site":
+    'Ten projekt pochodzi z {address}, a Jira organizacji to teraz {site}; nie jest odczytywany z innej witryny',
 
   // ---- Jira import: the report ----
   'Row {line} has no issue key': 'Wiersz {line} nie ma klucza zadania',

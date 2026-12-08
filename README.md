@@ -371,11 +371,29 @@ and Data Center, and Jira Cloud with an API token, get no webhooks. A delivery i
 `Authorization` bearer token is an HS256 JWT signed with the app's client secret, issued for its client ID and not
 expired; anything else gets 401. The site is taken from the token (`context.cloudId`), never from
 the body. A delivery only wakes the pull of the project it names, among those of the organizations
-connected to that site that send their changes to Jira and came from that site; sprint and version
+connected to that site that are tied to Jira and came from that site, whether their changes go to
+Jira or the project only reads it (that one is only read, never sent anything); sprint and version
 events are matched to projects by the sprints, versions and board each has from Jira, and deleted
-issues are ignored for now. Every delivery whose token holds gets 204, whether it named anything
-here or not. A body over 1 MiB is refused with 413 before its token is read; the regular pull
-catches up with that change.
+issues are ignored for now (an issue deleted in Jira stays). Every delivery whose token holds gets
+204, whether it named anything here or not. A body over 1 MiB is refused with 413 before its token
+is read; the regular pull catches up with that change.
+
+Every project tied to Jira is also read on a timer, whether its changes go to Jira or not: every 5
+minutes, and once an hour instead while the organization's webhooks work and cover it (registered,
+not run out, the connection usable, and a delivery came since they were registered and within the
+last two hours; a registration alone proves nothing). For a project whose changes go to Jira, that
+hourly read also brings what Jira sends no event for, the order of the issues and the board and
+backlog. A project that only reads Jira is read as an import of it would be: what was edited here,
+the order of its issues here, and an issue or sprint deleted here stay as they are (a sprint
+deleted before this version was installed may still come back). Jira Server and Data Center, Jira
+Cloud with an API token, and webhooks that failed or fell silent keep the 5 minutes; a project whose
+last read failed is tried again after a minute. A project that only reads Jira and came from a file,
+or from another site than the organization's Jira, is not read. Projects let go of, switched off
+for Jira, or of an organization that is to be deleted are not read at all. The Jira settings say,
+for the organization and for each project, which of these applies. Confluence Cloud has no such
+webhooks for an OAuth 2.0 app: its webhooks are declared in a Connect app's descriptor (or are
+Forge triggers), with nothing like Jira's `/rest/api/3/webhook` to register them, and its spaces
+are synced when an owner asks, so nothing here changes for Confluence.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

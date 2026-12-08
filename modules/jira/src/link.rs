@@ -96,6 +96,10 @@ pub fn release(tx: &Tx, project_id: Id) -> ApiResult<()> {
 pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode) -> ApiResult<()> {
     // Sending is not switched on halfway through what the worker is sending.
     let exclusive = (mode == JiraImportMode::Sync).then(write_back::exclusive);
+    // Nor is the tie let go of while the worker reads the project from Jira.
+    let written: Option<Id> =
+        app.read(|connection| query_one(connection, "SELECT project_id FROM jira_job WHERE id = ?1", [job_id], |row| row.get::<_, Option<Id>>(0)))?.flatten();
+    let letting_go = written.filter(|_| mode == JiraImportMode::Copy).map(write_back::letting_go);
     let next = app.write(requester.actor(), |tx| {
         if jobs::cancel_requested(tx, job_id)? {
             jobs::finish_in(tx, job_id, JiraJobState::Cancelled, None)?;
@@ -163,6 +167,7 @@ pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode)
     })?;
 
     drop(exclusive);
+    drop(letting_go);
 
     if let Some(request) = next {
         let next_id = request.job_id;
