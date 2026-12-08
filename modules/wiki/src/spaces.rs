@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use crate::links;
 use crate::types::{WikiSpace, WikiSpacePatch};
 
-const MAX_NAME: usize = 120;
+pub(crate) const MAX_NAME: usize = 120;
 const MAX_DESCRIPTION: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,13 +1,13 @@
 //! Projects: the list, one with its configuration, and its own fields.
 
 use axum::extract::{Path, Query, State};
-use axum::routing::get;
+use axum::routing::{delete, get};
 use axum::{Json, Router};
 use hub_app::access::project_access;
 use hub_app::services::projects::{self, NewProject, ProjectPatch};
 use hub_app::services::templates;
 use hub_app::{App, AuthUser, ProjectRepository};
-use hub_core::templates::ProjectTemplateSummary;
+use hub_core::templates::{ExamplesRemoved, ProjectTemplateSummary};
 use hub_core::{Project, ProjectSummary};
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,6 +19,7 @@ pub fn routes() -> Router<App> {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{key}", get(get_project).patch(update_project).delete(delete_project))
         .route("/projects/{key}/repositories", get(project_repositories))
+        .route("/projects/{key}/examples", delete(remove_examples))
         .route("/project-templates", get(list_templates))
 }
 
@@ -40,6 +41,27 @@ struct TemplatesQuery {
 async fn list_templates(State(app): State<App>, user: AuthUser, Query(query): Query<TemplatesQuery>) -> Reply<Vec<ProjectTemplateSummary>> {
     app.run(move |app| {
         app.read(|connection| Ok(templates::list_templates(templates::template_language(connection, user.id, query.language.as_deref())?)))
+    })
+    .await
+    .map(Json)
+}
+
+/// Removes the sample issues, pages, sprints and versions the project's template made
+/// (`templates::remove_examples`); a project administrator's call, which does nothing when none
+/// are left.
+async fn remove_examples(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<ExamplesRemoved> {
+    app.run(move |app| {
+        let (removed, files) = app.write(user.actor(), |tx| {
+            let access = project_access(tx, &user, &key)?;
+
+            templates::remove_examples(tx, &user, &access)
+        })?;
+
+        for file in files {
+            let _ = std::fs::remove_file(app.config.attachments_dir().join(file));
+        }
+
+        Ok(removed)
     })
     .await
     .map(Json)

@@ -91,7 +91,15 @@ types, statuses and board mode, a few sample issues with nobody assigned, and a 
 release where it works in sprints, all written in the language of the interface.
 `GET /api/project-templates?language=en` lists them; `POST /api/projects` takes `"template"`
 (`web`, `mobile`, `kanban`, `marketing`) and `"language"` (`en` or `pl`; without it, the person's
-own). The samples are written down in `project_example`.
+own). Where the knowledge base is on, a template also writes a few sample pages into a space of
+the project's own, keyed like the project (or with the next free number when the organization
+already has a space of that key). The samples are written down in `project_example`; while any is
+left the project shows a banner, and **Remove examples** (`DELETE /api/projects/{key}/examples`, a
+project administrator's, also on the General tab of the project's settings) takes away the sample issues, pages, sprints and versions in one go. The
+types, statuses and space stay, and so do the issues and pages people made: an example somebody
+built on (an issue or page of theirs under it, an issue of theirs in its sprint or release, a
+sprint they completed) is kept as theirs. A sample issue that goes takes its comments, logged time,
+attachments and links with it, whoever wrote them.
 
 Every module is in that build. To leave some out, name the ones to keep (`confluence` needs
 `wiki`); the interface is built the same way either way and fetches only the screens of the

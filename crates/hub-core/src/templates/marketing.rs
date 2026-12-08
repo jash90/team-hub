@@ -136,4 +136,5 @@ pub(super) const MARKETING: ProjectTemplate = ProjectTemplate {
     sprints: &[],
     versions: &[],
     samples: SAMPLES,
+    pages: super::pages::MARKETING_PAGES,
 };

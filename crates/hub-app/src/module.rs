@@ -6,10 +6,12 @@ use chrono::{DateTime, Utc};
 use hub_core::query::{Clause, QueryFieldInfo};
 use hub_core::runners::{PersonalKey, Runner};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
+use hub_core::templates::ProjectTemplate;
 use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
 use rusqlite::types::Value;
 use rusqlite::Connection;
 
+use crate::access::ProjectAccess;
 use crate::app::{Actor, App, Event, Tx};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
@@ -158,6 +160,25 @@ pub trait Module: Send + Sync + 'static {
     /// for switched-off modules too. What refers to the project by a foreign key goes with it;
     /// this is for the rest. An error refuses the deletion.
     fn project_deleting(&self, _tx: &Tx, _project_id: Id) -> ApiResult<()> {
+        Ok(())
+    }
+
+    /// Called in the transaction that starts `project` from a built-in template, once the core
+    /// has made its types, statuses and sample issues, for each module switched on for the
+    /// project. The module makes what it keeps of the template (the wiki: the sample pages, in a
+    /// space of the project's own) in `language`, and writes each piece down as an example
+    /// (`services::templates::mark_example`), so that "Remove examples" finds it again. An error
+    /// refuses the project.
+    fn template_applied(&self, _tx: &Tx, _project: &ProjectAccess, _template: &ProjectTemplate, _language: DemoLanguage) -> ApiResult<()> {
+        Ok(())
+    }
+
+    /// Called in the transaction that removes the examples of a project
+    /// (`services::templates::remove_examples`), for switched-off modules too, before the core
+    /// removes its own. The module deletes the examples of the kinds it made that are still in
+    /// the project and that nothing people made hangs on; their rows of `project_example` go with
+    /// them. What it keeps, the core stops counting as an example afterwards.
+    fn examples_removing(&self, _tx: &Tx, _project_id: Id) -> ApiResult<()> {
         Ok(())
     }
 

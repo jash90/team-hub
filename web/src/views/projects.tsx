@@ -82,7 +82,7 @@ export function ProjectsView() {
 }
 
 /** What a template makes, in a line under its description. */
-function templateFacts(template: ProjectTemplateSummary): string {
+function templateFacts(template: ProjectTemplateSummary, withPages: boolean): string {
   const facts = [
     template.boardMode === 'kanban' ? 'Kanban' : 'Scrum',
     t('issue types: {count}', { count: template.typeCount }),
@@ -98,11 +98,17 @@ function templateFacts(template: ProjectTemplateSummary): string {
     facts.push(t('sample versions: {count}', { count: template.sampleVersionCount }));
   }
 
+  // The pages go into the knowledge base, so only where there is one.
+  if (withPages && template.samplePageCount > 0) {
+    facts.push(t('sample pages: {count}', { count: template.samplePageCount }));
+  }
+
   return facts.join(' · ');
 }
 
 function NewProjectDialog({ onClose }: { onClose: () => void }) {
-  const { refresh } = useSession();
+  const { refresh, boot } = useSession();
+  const wikiOn = boot.modules.some((module) => module.id === 'wiki' && module.enabled);
   const [form, setForm] = useState({ name: '', key: '', description: '', boardMode: 'scrum', isPrivate: false });
   // The id of the template to start from; empty: an empty project.
   const [templateId, setTemplateId] = useState('');
@@ -172,13 +178,13 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
               <span>
                 <strong>{candidate.name}</strong>
                 <span className="muted">{candidate.description}</span>
-                <span className="template-choice-facts">{templateFacts(candidate)}</span>
+                <span className="template-choice-facts">{templateFacts(candidate, wikiOn)}</span>
               </span>
             </label>
           ))}
         </div>
         {template ? (
-          <p className="muted">{t('The sample issues have nobody assigned; change or delete them like any other issue.')}</p>
+          <p className="muted">{t('The sample issues have nobody assigned; change or delete them like any other issue.')} {t('Remove examples, at the top of the project or in its settings, takes every sample away at once.')}</p>
         ) : (
           <Field label={t('How the team works')}>
             <Picker

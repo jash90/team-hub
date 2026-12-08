@@ -128,4 +128,5 @@ pub(super) const KANBAN: ProjectTemplate = ProjectTemplate {
     sprints: &[],
     versions: &[],
     samples: SAMPLES,
+    pages: super::pages::SUPPORT_PAGES,
 };

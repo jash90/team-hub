@@ -156,6 +156,7 @@ pub fn get_project(connection: &Connection, user: &AuthUser, key: &str) -> ApiRe
         sprints: sprints::load_sprints(connection, access.id)?,
         members,
         labels: project_labels(connection, access.id)?,
+        example_count: templates::example_count(connection, access.id)?,
         summary,
     })
 }
@@ -249,6 +250,7 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
 
     if let Some(template) = template {
         templates::add_samples(tx, user, &key, template, language)?;
+        templates::add_module_samples(tx, user, &key, template, language)?;
     }
 
     get_project(tx, user, &key)

@@ -2,7 +2,9 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '../../api.ts';
 import type { Project } from '../../bindings/Project.ts';
+import { ExamplesCardView } from '../../components/examples-banner.tsx';
 import { UserPicker } from '../../components/issue-bits.tsx';
+import { RemoveExamplesDialog } from '../../components/project-examples.tsx';
 import { Button, ConfirmDialog, Dialog, Field, Picker, useBusy } from '../../components/ui.tsx';
 import { countOf, t } from '../../i18n/index.ts';
 import { navigate } from '../../router.tsx';
@@ -17,6 +19,7 @@ export function General({ project }: { project: Project }) {
   const [form, setForm] = useState({ name: project.name, description: project.description, branchPattern: project.branchPattern });
   const [archiving, setArchiving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [removingExamples, setRemovingExamples] = useState(false);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -76,6 +79,8 @@ export function General({ project }: { project: Project }) {
           </div>
         </form>
       </Card>
+      <ExamplesCardView count={project.exampleCount} onRemove={() => setRemovingExamples(true)} />
+      {removingExamples && <RemoveExamplesDialog project={project} onClose={() => setRemovingExamples(false)} />}
       <Card title={t('Archive')} lead={t('An archived project can be read as before but disappears from the list of projects, pickers and “My work”.')}>
         <Button variant={project.archived ? 'default' : 'danger'} onClick={() => (project.archived ? void change(() => api.patch(`/api/projects/${project.key}`, { archived: false })) : setArchiving(true))}>
           {project.archived ? t('Restore project') : t('Archive project')}

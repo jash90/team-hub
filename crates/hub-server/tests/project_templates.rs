@@ -57,6 +57,25 @@ fn items(app: &hub_app::App, project_id: i64, table: &str) -> BTreeSet<(String, 
     .unwrap()
 }
 
+/// The pages of the project's spaces in the order they were made, as (id, space key, title,
+/// body, parent title); none in a build without the wiki.
+fn pages(app: &hub_app::App, project_id: i64) -> Vec<(i64, String, String, String, Option<String>)> {
+    app.read(|connection| {
+        let wiki: bool = connection.query_row("SELECT count(*) > 0 FROM sqlite_master WHERE name = 'wiki_page'", [], |row| row.get(0))?;
+        if !wiki {
+            return Ok(Vec::new());
+        }
+        let mut statement = connection.prepare(
+            "SELECT p.id, s.key, p.title, p.body, parent.title FROM wiki_page p JOIN wiki_space s ON s.id = p.space_id
+             LEFT JOIN wiki_page parent ON parent.id = p.parent_id WHERE s.project_id = ?1 ORDER BY p.id",
+        )?;
+        let rows = statement.query_map([project_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?.collect::<rusqlite::Result<_>>()?;
+
+        Ok(rows)
+    })
+    .unwrap()
+}
+
 struct IssueFacts {
     summary: String,
     description: String,
@@ -183,10 +202,30 @@ async fn assert_made_from(client: &mut Client, app: &hub_app::App, key: &str, te
         assert_eq!(issue.labels, sorted(labels), "{sample_what}");
     }
 
+    // With the wiki on, the template's pages in a space of the project's own, keyed like it.
+    let made_pages = pages(app, id);
+    let expected_pages: Vec<(String, String, String, Option<String>)> = if app.module_enabled("wiki") {
+        template
+            .pages
+            .iter()
+            .map(|page| {
+                (key.to_string(), page.title.pick(language).into(), page.body.pick(language).into(), page.parent.map(|parent| template.pages[parent].title.pick(language).into()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let found: Vec<(String, String, String, Option<String>)> =
+        made_pages.iter().map(|(_, space, title, body, parent)| (space.clone(), title.clone(), body.clone(), parent.clone())).collect();
+    assert_eq!(found, expected_pages, "{what}: the pages");
+
     let recorded = examples(app, id);
-    let expected: BTreeSet<(String, i64)> = [items(app, id, "issue"), items(app, id, "sprint"), items(app, id, "version")].into_iter().flatten().collect();
-    assert_eq!(recorded, expected, "{what}: every sample, sprint and version is written down as an example, and nothing else");
-    assert_eq!(recorded.len(), template.samples.len() + template.sprints.len() + template.versions.len(), "{what}");
+    let page_items = made_pages.iter().map(|(page_id, ..)| ("page".to_string(), *page_id));
+    let expected: BTreeSet<(String, i64)> =
+        [items(app, id, "issue"), items(app, id, "sprint"), items(app, id, "version")].into_iter().flatten().chain(page_items).collect();
+    assert_eq!(recorded, expected, "{what}: every sample, sprint, version and page is written down as an example, and nothing else");
+    assert_eq!(recorded.len(), template.samples.len() + template.sprints.len() + template.versions.len() + expected_pages.len(), "{what}");
+    assert_eq!(project["exampleCount"], recorded.len(), "{what}: the project tells how many are left");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -268,6 +307,7 @@ async fn an_empty_project_is_made_as_before() {
         assert_eq!(project["issueCount"], 0, "{key}");
         assert!(project["sprints"].as_array().unwrap().is_empty() && project["versions"].as_array().unwrap().is_empty(), "{key}");
         assert!(examples(&app, project["id"].as_i64().unwrap()).is_empty(), "{key}");
+        assert_eq!(project["exampleCount"], 0, "{key}");
     }
 }
 
@@ -346,6 +386,7 @@ async fn the_templates_are_listed_with_what_each_makes() {
             assert_eq!(entry["sampleIssueCount"], template.samples.len());
             assert_eq!(entry["sampleSprintCount"], template.sprints.len());
             assert_eq!(entry["sampleVersionCount"], template.versions.len());
+            assert_eq!(entry["samplePageCount"], template.pages.len());
         }
     }
 }

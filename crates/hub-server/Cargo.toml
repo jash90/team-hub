@@ -59,6 +59,10 @@ name = "project_modules"
 required-features = ["github", "wiki"]
 
 [[test]]
+name = "project_examples"
+required-features = ["wiki", "confluence"]
+
+[[test]]
 name = "all_modules"
 required-features = ["github", "wiki", "confluence", "timeline", "reports", "agents"]
 
