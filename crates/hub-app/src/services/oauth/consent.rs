@@ -19,6 +19,8 @@ const REQUEST_MINUTES: i64 = 10;
 const CODE_SECONDS: i64 = 120;
 /// Requests waiting at once in all: anybody with a registered app can ask.
 pub const MAX_OPEN_REQUESTS: i64 = 500;
+/// Requests of one app waiting at once: one app cannot fill the table for every other.
+pub const MAX_OPEN_PER_CLIENT: i64 = 20;
 const MAX_STATE: usize = 2000;
 
 /// The query of `GET /oauth/authorize` (RFC 6749 §4.1.1, RFC 7636, RFC 8707).
@@ -111,20 +113,18 @@ pub fn authorize(connection: &Connection, params: &AuthorizeParams, issuer: &str
         return refuse("invalid_target", "The only resource here is the MCP endpoint");
     }
 
-    let asked: Vec<&str> = params.scope.as_deref().unwrap_or_default().split_whitespace().collect();
-
-    if let Some(unknown) = asked.iter().find(|scope| !SCOPES.contains(scope)) {
-        return refuse("invalid_scope", &format!("Unknown scope {unknown}; this server has mcp and offline_access"));
-    }
-
+    // A scope this server does not know is left out, not refused (RFC 6749 §3.3): Claude.ai, for
+    // one, asks for `claudeai` as well.
+    let asked: Vec<&str> = params.scope.as_deref().unwrap_or_default().split_whitespace().filter(|scope| SCOPES.contains(scope)).collect();
     let scope = if asked.is_empty() { SCOPES.join(" ") } else { asked.join(" ") };
     let now = now_iso();
 
     connection.execute("DELETE FROM oauth_request WHERE expires_at < ?1", [&now])?;
 
     let open: i64 = connection.query_row("SELECT count(*) FROM oauth_request", [], |row| row.get(0))?;
+    let of_app: i64 = connection.query_row("SELECT count(*) FROM oauth_request WHERE client_id = ?1 AND user_id IS NULL", [params.client_id.as_deref()], |row| row.get(0))?;
 
-    if open >= MAX_OPEN_REQUESTS {
+    if open >= MAX_OPEN_REQUESTS || of_app >= MAX_OPEN_PER_CLIENT {
         return refuse("temporarily_unavailable", "Too many apps are waiting for an answer; try again in a few minutes");
     }
 

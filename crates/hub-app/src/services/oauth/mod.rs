@@ -46,7 +46,8 @@ pub const AUTH_METHODS: [&str; 3] = ["none", "client_secret_post", "client_secre
 const MAX_NAME: usize = 80;
 const MAX_REDIRECTS: usize = 10;
 const MAX_URI: usize = 2000;
-/// Apps registered and never connected kept at once: anybody can register.
+/// Apps registered and never connected kept at once: anybody can register, so past this the oldest
+/// of them is forgotten to make room, rather than a new one refused.
 pub const MAX_IDLE_CLIENTS: i64 = 1000;
 /// Registrations in an hour from one address that is the caller's own (`ClientIp`).
 pub const MAX_CLIENTS_PER_ADDRESS: i64 = 20;
@@ -220,8 +221,16 @@ pub fn register(connection: &Connection, registration: &Registration, client: &C
         None => (connection.query_row("SELECT count(*) FROM oauth_client WHERE client_ip IS NULL AND created_at > ?1", [&hour_ago], |row| row.get(0))?, MAX_CLIENTS_UNKNOWN),
     };
 
-    if idle >= MAX_IDLE_CLIENTS || recent >= most {
+    if recent >= most {
         return Err(OAuthError::new(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable", "Too many apps registered lately; try again later"));
+    }
+
+    if idle >= MAX_IDLE_CLIENTS {
+        connection.execute(
+            "DELETE FROM oauth_client WHERE id IN (SELECT id FROM oauth_client WHERE id NOT IN (SELECT client_id FROM oauth_grant)
+             AND id NOT IN (SELECT client_id FROM oauth_request) ORDER BY created_at LIMIT ?1)",
+            [idle - MAX_IDLE_CLIENTS + 1],
+        )?;
     }
 
     let client_id = random(CLIENT_PREFIX)?;

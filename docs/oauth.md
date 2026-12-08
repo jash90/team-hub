@@ -26,7 +26,7 @@ server for its own MCP endpoint, following the MCP authorization spec (2025-11-2
    public app; `client_secret_basic` (the default) or `client_secret_post` give a secret, of which
    only the SHA-256 is kept.
 3. **Authorization.** `GET /oauth/authorize` with `response_type=code`, PKCE `S256` (required),
-   optional `scope` (`mcp offline_access`) and `resource` (must be the MCP URL). An unknown app or a
+   optional `scope` (`mcp offline_access`; others are ignored) and `resource` (must be the MCP URL). An unknown app or a
    redirect URI it did not register is shown as an error page, never redirected to; other mistakes
    go back to the app as `error=…`. The request is stored for 10 minutes and the browser goes to
    `/connect/app?request=…`.
@@ -49,7 +49,9 @@ server for its own MCP endpoint, following the MCP authorization spec (2025-11-2
 
 ## Limits
 
-- At most 1000 apps registered and never connected at once, 20 registrations an hour from one
-  address (100 from callers whose address is not known); apps nobody connected are forgotten after 30 days.
-- At most 500 authorization requests waiting at once.
+- 20 registrations an hour from one address (100 from callers whose address is not known). Past
+  1000 apps registered and never connected, the oldest of them is forgotten to make room; apps
+  nobody connected are forgotten after 30 days anyway.
+- At most 500 authorization requests waiting at once, 20 of one app.
+- A scope other than `mcp` and `offline_access` (Claude.ai sends `claudeai`) is left out, not refused.
 - Not supported: Client ID Metadata Documents, OAuth on the REST API, other grant types.

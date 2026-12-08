@@ -238,11 +238,13 @@ async fn what_does_not_match_gets_nothing() {
 
     // Mistakes the app made go back to it.
     let path = authorize_path(&client_id, "");
-    for (asked, error) in [(format!("{path}&resource=https%3A%2F%2Fother.example%2Fmcp"), "invalid_target"), (path.replace("scope=mcp%20offline_access", "scope=admin"), "invalid_scope")] {
-        let (status, location) = Client::new(router.clone()).visit(&asked).await;
-        assert_eq!(status, StatusCode::FOUND);
-        assert_eq!(param(location.as_deref().unwrap(), "error").as_deref(), Some(error), "{asked}");
-    }
+    let (status, location) = Client::new(router.clone()).visit(&format!("{path}&resource=https%3A%2F%2Fother.example%2Fmcp")).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(param(location.as_deref().unwrap(), "error").as_deref(), Some("invalid_target"));
+
+    // A scope this server does not know, as Claude.ai's `claudeai`, is left out rather than refused.
+    let (_, location) = Client::new(router.clone()).visit(&path.replace("scope=mcp%20offline_access", "scope=claudeai%20mcp")).await;
+    assert!(location.as_deref().unwrap_or_default().starts_with("/connect/app?request="), "{location:?}");
 
     let without_pkce = format!("/oauth/authorize?response_type=code&client_id={client_id}&state=s");
     let (_, location) = Client::new(router.clone()).visit(&without_pkce).await;
@@ -349,6 +351,23 @@ async fn an_app_stops_acting_for_a_person_switched_off_or_taken_out() {
     assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED, "taken out of the organization");
     let left: i64 = app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM oauth_grant WHERE user_id = ?1", [mia_id], |row| row.get(0))?)).unwrap();
     assert_eq!(left, 0, "the grant went with the membership");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_app_cannot_fill_the_waiting_requests_for_every_other() {
+    let (_app, router, _admin) = scene().await;
+    let greedy = register(&router, "none").await["client_id"].as_str().unwrap().to_string();
+    let polite = register(&router, "none").await["client_id"].as_str().unwrap().to_string();
+
+    for _ in 0..20 {
+        let (_, location) = Client::new(router.clone()).visit(&authorize_path(&greedy, "")).await;
+        assert!(location.unwrap_or_default().starts_with("/connect/app"));
+    }
+
+    let (_, location) = Client::new(router.clone()).visit(&authorize_path(&greedy, "")).await;
+    assert_eq!(param(location.as_deref().unwrap(), "error").as_deref(), Some("temporarily_unavailable"));
+    let (_, location) = Client::new(router.clone()).visit(&authorize_path(&polite, "")).await;
+    assert!(location.unwrap_or_default().starts_with("/connect/app"), "another app still asks");
 }
 
 #[tokio::test(flavor = "multi_thread")]
