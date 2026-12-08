@@ -55,6 +55,7 @@ test('the lobby shows waiting requests, a request waiting on the address, or the
   assert.equal(lobbyScreen({ ...base, joinRequests: [request] }), 'waiting');
   assert.equal(lobbyScreen({ ...base, needsConfirmation: true, pendingJoin: true }), 'pending');
   assert.equal(lobbyScreen({ ...base, needsConfirmation: true }), 'choose', 'without a code from a link the forms show, waiting for the address');
+  assert.equal(lobbyScreen({ ...base, pendingJoin: true }), 'choose', 'nothing to confirm: the forms show');
   assert.equal(lobbyScreen(base), 'choose');
 });
 

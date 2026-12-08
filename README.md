@@ -187,7 +187,9 @@ page, and the request to join goes out by itself once the account may ask: at on
 or when the address is confirmed with it (`joinCode` of `POST /api/register`, kept for the new
 account alone; never for an address that had one). It is the request they would have made
 themselves: the owners still accept or decline it, the answer to registering is the same with a
-code or without, and a code replaced in the meantime asks nobody. While a request waits, the start
+code or without, and a code replaced in the meantime asks nobody. The code is not sent once the
+account has joined or founded an organization another way, nor after the address's holder takes
+the account back through a link mailed to it (they did not type it). While a request waits, the start
 screen names the organization, and the person withdraws it there or founds their own instead,
 which withdraws what waits.
 

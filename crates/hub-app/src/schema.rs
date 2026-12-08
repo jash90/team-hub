@@ -954,7 +954,8 @@ BEGIN SELECT RAISE(ABORT, 'the audit log is only ever added to'); END;
 -- The code of the organization somebody asked to join while registering, through its link
 -- (TEAM-64). Kept for a new account until its address is confirmed: confirming sends the request,
 -- once, and an owner still answers it. Only an account made by registering has one, never an
--- address that had an account already. Rolling back: the previous version reads none, so such a
+-- address that had an account already; it goes when the account is taken back through a mailed
+-- link, and is not sent once the account has been in an organization. Rolling back: the previous version reads none, so such a
 -- newcomer asks with the code themselves; nothing needs undoing.
 CREATE TABLE signup_join_code (
     user_id INTEGER PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,

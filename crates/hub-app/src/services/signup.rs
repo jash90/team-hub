@@ -27,7 +27,9 @@
 //! its way: at once without mail, and when the address is confirmed with it (`ask_pending`). It is
 //! the request they would have made themselves: the address is confirmed first, and an owner still
 //! lets them in or not. The code is kept only for an account the registering made, never for an
-//! address that had one, so nobody knocks on a door in the name of somebody else's account.
+//! address that had one, so nobody knocks on a door in the name of somebody else's account. It
+//! goes with the account when the address's holder takes it back through a mailed link, and it is
+//! sent only while the account is still a newcomer.
 //!
 //! One account founds one organization at most (`organization.founded_by`). How many accounts and
 //! organizations one address makes is limited as well (`SignupLimits`).
@@ -333,7 +335,9 @@ pub fn has_pending_join(connection: &Connection, user_id: Id) -> ApiResult<bool>
 /// no confirming any more: through `joining::ask`, as if they asked themselves, so an owner still
 /// answers it and nothing tells whether the code is anybody's. The code is used once, whatever
 /// the answer. `true` when a code was waiting and went out; while the address still waits for its
-/// confirmation, the code waits too.
+/// confirmation, the code waits too. It is for a newcomer only: one who has been in an organization
+/// since (founded one, was let in, accepted an invitation) asked nothing of the kind, and the code
+/// goes unsent.
 pub fn ask_pending(app: &App, caller: &Account) -> ApiResult<bool> {
     let user_id = caller.id();
     let code = app.db.write(|tx| {
@@ -341,8 +345,14 @@ pub fn ask_pending(app: &App, caller: &Account) -> ApiResult<bool> {
             return Ok(None);
         }
 
+        if !membership::is_newcomer(tx, user_id)? {
+            forget_join_code(tx, user_id)?;
+
+            return Ok(None);
+        }
+
         let code: Option<String> = query_one(tx, "SELECT code FROM signup_join_code WHERE user_id = ?1", [user_id], |row| row.get(0))?;
-        tx.execute("DELETE FROM signup_join_code WHERE user_id = ?1", [user_id])?;
+        forget_join_code(tx, user_id)?;
 
         Ok(code)
     })?;
@@ -358,6 +368,14 @@ pub fn ask_pending(app: &App, caller: &Account) -> ApiResult<bool> {
     }
 
     Ok(true)
+}
+
+/// The code `user_id` registered with goes unsent: whoever holds the account now did not type it
+/// (it was taken back through a link mailed to its address), or it has been used.
+pub fn forget_join_code(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM signup_join_code WHERE user_id = ?1", [user_id])?;
+
+    Ok(())
 }
 
 fn set_up(connection: &Connection) -> ApiResult<()> {
