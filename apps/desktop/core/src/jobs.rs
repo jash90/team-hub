@@ -1622,7 +1622,7 @@ pub fn put_model_packages_in_place(installing: &Path, folder: &Path, names: &str
     }
 
     let aside = versions.join(format!(".removing-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&aside);
+    delete_aside(&aside);
 
     // Another process may have put its complete folder in place since the check above: then it
     // was moved aside here, and goes back.
@@ -1642,11 +1642,19 @@ pub fn put_model_packages_in_place(installing: &Path, folder: &Path, names: &str
 
     for entry in std::fs::read_dir(versions).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with(".removing-") {
-            let _ = std::fs::remove_dir_all(entry.path());
+            delete_aside(&entry.path());
         }
     }
 
     placed
+}
+
+/// Deletes a folder of the model's packages moved aside, its `.complete` first: whatever is left
+/// of it, if this is cut short or another process puts it back meanwhile, is never taken for a
+/// complete one.
+fn delete_aside(aside: &Path) {
+    let _ = std::fs::remove_file(aside.join(".complete"));
+    let _ = std::fs::remove_dir_all(aside);
 }
 
 /// Lets everyone list `folder` and pass through it, and nobody but its owner write to it.
