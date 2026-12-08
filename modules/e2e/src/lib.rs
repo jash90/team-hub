@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use hub_app::access::project_access;
+use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::services::retention::Removed;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec, Tx};
@@ -133,6 +134,30 @@ impl Module for E2eModule {
         let (rows, files) = artifacts::expire(app, org_id, now)?;
 
         Ok(vec![Removed { what: "test recordings", rows, files }])
+    }
+
+    /// What the files of the organization's runs take (TEAM-63, `services::storage`): the running
+    /// total the triggers on `e2e_artifact` keep.
+    fn stored_bytes(&self, connection: &Connection, org_id: Id) -> ApiResult<i64> {
+        Ok(query_one(connection, "SELECT used_bytes FROM e2e_storage WHERE org_id = ?1", [org_id], |row| row.get(0))?.unwrap_or(0))
+    }
+
+    /// Counts that total again from the rows of `e2e_artifact`.
+    fn recount_stored_bytes(&self, connection: &Connection) -> ApiResult<Vec<Id>> {
+        let total = "(SELECT coalesce(sum(size), 0) FROM e2e_artifact a WHERE a.org_id = o.id)";
+        let wrong = query_all(
+            connection,
+            &format!("SELECT o.id FROM organization o LEFT JOIN e2e_storage s ON s.org_id = o.id WHERE coalesce(s.used_bytes, 0) != {total} ORDER BY o.id"),
+            [],
+            |row| row.get(0),
+        )?;
+
+        connection.execute(
+            &format!("INSERT INTO e2e_storage (org_id, used_bytes) SELECT o.id, {total} FROM organization o WHERE true ON CONFLICT (org_id) DO UPDATE SET used_bytes = excluded.used_bytes"),
+            [],
+        )?;
+
+        Ok(wrong)
     }
 
     /// A deleted issue takes its test links with it, and a deleted project the files of its runs.

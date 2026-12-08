@@ -13,6 +13,7 @@ use crate::auth::AuthUser;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::history::{record_change, FieldChange};
+use crate::services::{orgs, storage};
 
 const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
@@ -44,7 +45,9 @@ fn safe_filename(name: &str) -> String {
     }
 }
 
-/// Stores an uploaded file under the attachments directory and records it on the issue.
+/// Stores an uploaded file under the attachments directory and records it on the issue. A file
+/// that would take the issue's organization past its storage quota, or leave less free disk than
+/// is kept for the database, is refused before a byte of it is written (`services::storage`).
 pub fn add_attachment(app: &App, tx: &Tx, issue_id: Id, filename: &str, mime: &str, bytes: &[u8]) -> ApiResult<Attachment> {
     if bytes.is_empty() {
         return Err(ApiError::bad_request("The file is empty"));
@@ -55,6 +58,8 @@ pub fn add_attachment(app: &App, tx: &Tx, issue_id: Id, filename: &str, mime: &s
     }
 
     let current = load_current(tx, issue_id)?;
+    storage::check_upload(tx, app, orgs::project_org(tx, current.project_id)?, bytes.len() as u64)?;
+
     let filename = safe_filename(filename);
     let stored = format!("{}-{}", &crate::auth::random_token()?[..16], issue_id);
     let directory = app.config.attachments_dir();

@@ -88,6 +88,6 @@ hmac.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
+http-body-util = { version = "0.1", features = ["channel"] }
 base64 = "0.23"
 ring = "0.17"

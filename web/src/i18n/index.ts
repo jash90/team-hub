@@ -1,3 +1,4 @@
+import { formatBytes } from '../bytes.ts';
 import { pl, plPlurals } from './pl.ts';
 
 export type Language = 'en' | 'pl';
@@ -84,6 +85,11 @@ export function countOf(count: number, one: string, many: string): string {
 
 function locale(): string {
   return language === 'pl' ? 'pl-PL' : 'en-GB';
+}
+
+/** A size of files in the interface's language: "1.5 GB", "1,5 GB". */
+export function formatSize(bytes: number): string {
+  return formatBytes(bytes, locale());
 }
 
 export function formatDate(iso: string | null | undefined): string {

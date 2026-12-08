@@ -682,6 +682,33 @@ pub struct MyOrganization {
     pub role: OrgRole,
 }
 
+/// What an organization's files take on the server (attachments, test run files) against what
+/// they may take (TEAM-63). `custom_quota` when the instance's operator gave it a quota of its own
+/// rather than the instance's default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OrgStorage {
+    pub org_id: Id,
+    pub name: String,
+    pub used_bytes: i64,
+    pub quota_bytes: i64,
+    pub custom_quota: bool,
+}
+
+/// The storage of every organization, for the instance's operator, with what the instance itself
+/// keeps: the default quota, the free disk kept for the database, and how much is free now
+/// (`None` when the server cannot tell).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceStorage {
+    pub default_quota_bytes: i64,
+    pub disk_reserve_bytes: i64,
+    pub free_bytes: Option<i64>,
+    pub organizations: Vec<OrgStorage>,
+}
+
 /// A desktop app that asks to be connected to the account of whoever reads this.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

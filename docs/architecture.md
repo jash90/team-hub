@@ -111,6 +111,26 @@ removed). A thread of its own looks once an hour, organization by organization, 
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
 for long. It logs what it removed. Mail in the outbox goes 30 days after it was sent or given up.
 
+### How much an organization may store
+
+The files people upload count against their organization's storage quota
+(`crates/hub-app/src/services/storage.rs`): attachments of issues and the files of test runs. The
+quota is 5 GB unless the instance sets another default (`TEAM_HUB_ORG_QUOTA`); the instance's
+operator raises or lowers it per organization (Settings → Storage, `PUT /api/admin/orgs/{id}/quota`),
+and owners see their usage on the organization's page (`GET /api/org/storage`). An upload that would
+go past the quota is refused with 413 before its bytes are kept, and nothing is ever deleted to make
+room. A lower quota deletes nothing either. What an organization uses is the sum of running
+totals kept by triggers on the rows that name files: `org_storage.attachment_bytes` for
+attachments, and one table per module that keeps files (`e2e_storage`). Each row keeps its
+organization, so a total also goes down when the row goes with its issue, project or run, or with
+the cleanup above; a check reads a row per total, never walks the disk. The cleanup counts every
+total again from the rows at the end of each round.
+
+The database and the files share one disk. The instance keeps room on it for the database
+(`TEAM_HUB_DISK_RESERVE`, 2 GB): once a file would leave less free than that, every upload is
+refused with 507, whatever the quotas say, while everything else goes on writing. The Jira CSV
+export, which waits in the database for a few days, is refused then too, but counts against no quota.
+
 ## Sign-in and safety
 
 - Browser sessions are an HttpOnly cookie plus a CSRF token required on every write; API
@@ -126,6 +146,9 @@ for long. It logs what it removed. Mail in the outbox goes 30 days after it was 
   it authorizes the app and their own GitHub token lists that installation. A new key cannot be
   pasted in yet: removing the app here and registering it again makes a new app, which every
   account then installs again.
+- The instance's operator (its administrator) sees the name and storage use of every
+  organization and sets its quota (Settings → Storage), and gets no rights inside any of them:
+  an organization's projects, issues and settings are only its members'.
 - A private project is indistinguishable from a missing one for people outside it.
 - Attachments are served so that nothing in them can run script.
 

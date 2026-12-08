@@ -68,6 +68,7 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | "Remove examples" on a project | `fn examples_removing(&Tx, project_id)`, in its transaction, for switched-off modules too, before the core removes its sample issues, sprints and versions. Delete the examples of the kinds the module made that are still in the project and that nothing people made hangs on; what is kept stops being an example afterwards. |
 | A person leaving an organization, or removed from it | `fn member_removed(&Tx, org_id, user_id)`, in its transaction, for switched-off modules too: delete what the module keeps of theirs in that organization that lets them act in it (agents and e2e: their runners there). Nothing of other organizations. An error refuses the removal. |
 | Old data going (TEAM-63) | `fn clean_up(&App, Option<org_id>, now)`, at most once an hour, for every organization and once with `None` for rows of no organization, for switched-off modules too: delete what of that organization is older than its period in `services::retention` (the periods are fixed there, in one place), through `retention::in_batches` so that no transaction holds the writing connection for long; remove files only after their rows have gone, and only inside the module's folder under the data directory. Answer what went (`Removed`). Nothing of another organization; issue history and events are never removed. |
+| Files counted against an organization's storage quota (TEAM-63) | A module that keeps uploaded files on disk gives each row that names one an `org_id`, filled in when it is written, and keeps a running total per organization in a table of its own, with triggers that add the row's size on insert and take it off on delete (`OLD.org_id`: by the time a row goes with its project, the project is gone); see the e2e module's `e2e_artifact` and `e2e_storage`. Its own table, so its migrations need no table of a newer core. `fn stored_bytes(&Connection, org_id)` reads that total; `fn recount_stored_bytes(&Connection)` counts it again from the rows (the cleanup calls it hourly). Before taking bytes the module calls `services::storage::check_upload` (the free disk kept for the database, then the quota) and again, inside the transaction that records the file, `check_quota`. |
 | Badges on issue cards and rows | `fn decorate_issues`: put a JSON value into `row.ext["<id>"]`. |
 | A panel on the issue page | `fn issue_panel` → JSON, delivered as `issue.panels["<id>"]`. |
 | Query language fields | `fn query_fields` (for the editor) and `fn compile_field` (SQL on the issue aliased `i`). |
@@ -203,9 +204,9 @@ interface then asks for the list of projects again.
   role or "not found"; call `.require_edit()` / `.require_admin()` before changing things.
   An organization's settings and connections need `user.require_owner()`: its owners
   (`org_member.role`) run it, and own every project in it. What is every organization's at
-  once (switching modules, sending mail, the GitHub App's registration) needs
-  `user.require_operator()`: the instance's administrator (`user.role`), who owns nothing in an
-  organization for being it (TEAM-62). Work in the background acts as a person through
+  once (switching modules, sending mail, the GitHub App's registration, every organization's
+  storage use and quota) needs `user.require_operator()`: the instance's administrator
+  (`user.role`), who owns nothing in an organization for being it (TEAM-62). Work in the background acts as a person through
   `hub_app::auth::acting_in(connection, user_id, org_id)`, with their role in the project's
   organization. Whether somebody is active is their membership's (`org_member.active`), each
   organization's own; the account's `user.active` is no organization's to change. A person

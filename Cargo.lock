@@ -1082,6 +1082,7 @@ dependencies = [
  "http",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -1118,6 +1119,7 @@ dependencies = [
  "rayon",
  "regex",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -16,6 +16,7 @@ import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
+import { InstanceStorageCard } from './settings-storage.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
   const { user } = useSession();
@@ -35,6 +36,7 @@ export function SettingsView({ tab }: { tab?: string }) {
       ? [
           { id: 'mail', label: t('E-mail') },
           { id: 'modules', label: t('Modules') },
+          { id: 'storage', label: t('Storage') },
         ]
       : []),
     // The organization's connection is its owners'; the app it goes through, the operator's.
@@ -62,6 +64,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'organization' && <OrganizationSettings />}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
+        {active === 'storage' && operator && <InstanceStorageCard />}
         {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>

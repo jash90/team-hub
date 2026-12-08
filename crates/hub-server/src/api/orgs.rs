@@ -7,9 +7,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::auth::{self, Account};
 use hub_app::client::ClientIp;
-use hub_app::services::{orgs, signup};
+use hub_app::services::{orgs, signup, storage};
 use hub_app::{App, AuthUser};
-use hub_core::{Id, MyOrganization, Organization};
+use hub_core::{Id, MyOrganization, OrgStorage, Organization};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -19,6 +19,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/me/orgs", get(mine))
         .route("/org", get(current).patch(rename))
+        .route("/org/storage", get(org_storage))
         .route("/session/org", post(switch))
         .route("/orgs", post(found))
 }
@@ -59,6 +60,12 @@ struct RenameRequest {
 async fn rename(State(app): State<App>, user: AuthUser, Json(request): Json<RenameRequest>) -> Reply<Organization> {
     user.require_owner()?;
     app.run(move |app| app.write(user.actor(), |tx| orgs::rename(tx, user.org, &request.name))).await.map(Json)
+}
+
+/// What the organization's files take against its quota (TEAM-63), for its owners.
+async fn org_storage(State(app): State<App>, user: AuthUser) -> Reply<OrgStorage> {
+    user.require_owner()?;
+    app.run(move |app| app.read(|connection| storage::organization(connection, app, user.org))).await.map(Json)
 }
 
 #[derive(Deserialize)]

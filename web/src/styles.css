@@ -753,6 +753,25 @@ a.issue-key:hover {
   background: var(--blue);
 }
 
+/* What an organization's files take against its quota (TEAM-63). */
+.storage-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.storage-full {
+  color: var(--red);
+}
+
+.storage-table .inline-form {
+  margin-top: 0;
+}
+
+.storage-table .inline-form .input {
+  width: 96px;
+}
+
 .spinner-row {
   display: flex;
   align-items: center;

@@ -22,6 +22,7 @@ use hub_app::app::set_org_setting;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
 use hub_app::services::orgs::project_org;
+use hub_app::services::storage;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -415,6 +416,10 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
         if content.trim().is_empty() {
             return Err(ApiError::bad_request("The file is empty"));
         }
+
+        // The file waits in the database, which a full disk would stop: no quota counts it (it
+        // goes within days), but the room kept for the database does (TEAM-63).
+        storage::check_disk(&app.config, body.len() as u64)?;
 
         let filename: String =
             filename.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|character| !character.is_control()).take(120).collect();

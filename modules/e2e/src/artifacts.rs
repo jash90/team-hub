@@ -20,7 +20,7 @@ use http_body_util::BodyExt;
 use hub_app::access::project_access_by_id;
 use hub_app::auth::random_token;
 use hub_app::db::{query_all, query_one};
-use hub_app::services::retention;
+use hub_app::services::{orgs, retention, storage};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -130,8 +130,9 @@ struct Uploaded {
     id: Id,
 }
 
-/// Writes the request body to `file`, stopping as soon as it is larger than an artifact may be.
-async fn receive(body: Body, file: &FilePath) -> ApiResult<u64> {
+/// Writes the request body to `file`, stopping as soon as it is larger than an artifact may be, or
+/// than the `room` left in the organization's storage quota.
+async fn receive(body: Body, file: &FilePath, room: u64) -> ApiResult<u64> {
     let mut body = body;
     let mut out = tokio::fs::File::create(file).await?;
     let mut size: u64 = 0;
@@ -145,6 +146,10 @@ async fn receive(body: Body, file: &FilePath) -> ApiResult<u64> {
             return Err(too_large("An artifact can be at most 200 MB"));
         }
 
+        if size > room {
+            return Err(storage::quota_full());
+        }
+
         out.write_all(&bytes).await?;
     }
 
@@ -155,7 +160,12 @@ async fn receive(body: Body, file: &FilePath) -> ApiResult<u64> {
 
 /// Records a received file as the run's artifact at `path`, in place of an earlier upload
 /// of the same path. Returns the new artifact's id and the file the earlier one leaves behind.
+/// The file is on disk by now: it is refused, and the caller removes it, when it took the disk
+/// below the room kept for the database or would take the organization past its quota, with what
+/// the earlier upload of the path took given back.
 fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size: u64) -> ApiResult<(Id, Option<PathBuf>)> {
+    storage::check_disk(&app.config, 0)?;
+
     app.write(user.actor(), |tx| {
         let project_id = writable_run(tx, user, run_id)?;
         let before: Option<(Id, String)> =
@@ -172,6 +182,8 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
         if held as u64 + size > MAX_RUN_BYTES {
             return Err(too_large("The artifacts of one run can take at most 2 GB together"));
         }
+
+        storage::check_quota(tx, app, orgs::project_org(tx, project_id)?, size)?;
 
         tx.execute(
             "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -203,19 +215,33 @@ async fn upload(
         return Err(too_large("An artifact can be at most 200 MB"));
     }
 
-    // Whether the caller may post to the run is settled before a byte is taken; the runner
-    // behind the run is heard from now, since a large file takes a while to arrive.
-    app.run({
-        let user = user.clone();
+    // Whether the caller may post to the run, and whether the disk and the organization's quota
+    // have room for what the body says it holds, is settled before a byte is taken; the runner
+    // behind the run is heard from now, since a large file takes a while to arrive. An earlier
+    // upload of the same path gives its bytes back once this one replaces it.
+    let room = app
+        .run({
+            let user = user.clone();
+            let path = path.clone();
 
-        move |app| {
-            app.write(user.actor(), |tx| {
-                writable_run(tx, &user, run_id)?;
-                heard_for_run(tx, run_id)
-            })
-        }
-    })
-    .await?;
+            move |app| {
+                app.write(user.actor(), |tx| {
+                    let project_id = writable_run(tx, &user, run_id)?;
+                    heard_for_run(tx, run_id)?;
+
+                    let org_id = orgs::project_org(tx, project_id)?;
+                    let replaced: i64 =
+                        tx.query_row("SELECT coalesce(sum(size), 0) FROM e2e_artifact WHERE run_id = ?1 AND path = ?2", (run_id, &path), |row| row.get(0))?;
+                    let replaced = u64::try_from(replaced).unwrap_or(0);
+
+                    storage::check_disk(&app.config, declared.unwrap_or(0))?;
+                    storage::check_quota(tx, app, org_id, declared.unwrap_or(0).saturating_sub(replaced))?;
+
+                    Ok(storage::room(tx, app, org_id)?.saturating_add(replaced))
+                })
+            }
+        })
+        .await?;
 
     let directory = run_dir(&app, run_id);
     tokio::fs::create_dir_all(&directory).await?;
@@ -223,7 +249,7 @@ async fn upload(
     // The name on disk is made here; nothing of the client's path reaches the file system.
     let stored = random_token()?[..24].to_string();
     let file = directory.join(&stored);
-    let received = receive(body, &file).await;
+    let received = receive(body, &file, room).await;
     let recorded = match received {
         Ok(size) => app.run(move |app| record(app, &user, run_id, &path, &stored, size)).await,
         Err(error) => Err(error),
