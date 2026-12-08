@@ -850,6 +850,20 @@ async fn what_is_deleted_here_stays_in_jira_and_does_not_come_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_was_deleted_here_stays_deleted_once_sending_is_switched_off() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    change(&setup, |tx| delete_issue(tx, id_of(app, "WEB-7")));
+    sent(app).await;
+    // The project still reads Jira (TEAM-57): a read of it does not bring the issue back.
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!(count(app, "SELECT count(*) FROM issue WHERE key = 'WEB-7'"), 0);
+    assert_eq!(writes(&setup), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changes_made_while_jira_does_not_answer_go_there_later() {
     let setup = on().await;
     let app = &setup.app;

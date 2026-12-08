@@ -37,8 +37,9 @@ use crate::link;
 use crate::mapping::{self, Structure};
 use crate::push;
 use crate::types::{
-    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraImportMode, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping,
-    JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack, JiraWriteBackUpdate,
+    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraFreshness, JiraImportMode, JiraImportRequest, JiraJob,
+    JiraLocalProject, JiraMapping, JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack,
+    JiraWriteBackUpdate,
 };
 use crate::write_back;
 
@@ -629,6 +630,11 @@ fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiRes
 
     for (id, project) in projects.iter_mut() {
         project.freshness = freshness.get(id).copied();
+
+        // Not read any more: why a read failed once says nothing now.
+        if project.freshness == Some(JiraFreshness::Never) {
+            project.error = None;
+        }
     }
 
     for (id, project) in projects.iter_mut().filter(|(_, project)| project.on) {

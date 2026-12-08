@@ -434,6 +434,7 @@ UPDATE jira_job SET project_id = coalesce(
     WEBHOOKS,
     WEBHOOK_TRIES,
     WEBHOOK_URL,
+    DELETIONS_OF_EVERY_TIE,
 ];
 
 /// Jira's webhooks (TEAM-57). An organization's one dynamic registration, made through its
@@ -464,6 +465,32 @@ const WEBHOOK_TRIES: &str = "ALTER TABLE jira_webhook ADD COLUMN tried_at TEXT;"
 /// Where an organization's webhooks send their deliveries (registration.rs): when the instance's
 /// address changes, they are registered again.
 const WEBHOOK_URL: &str = "ALTER TABLE jira_webhook ADD COLUMN url TEXT NOT NULL DEFAULT '';";
+
+/// An issue or a sprint deleted here stays deleted when its project is read from Jira, whether the
+/// project's changes go to Jira or it only reads Jira, which the worker now does by itself
+/// (TEAM-57). Versions and components of a project that only reads Jira are not paired with
+/// Jira's, so there is nothing of theirs to remember.
+const DELETIONS_OF_EVERY_TIE: &str = "
+DROP TRIGGER jira_issue_deleted;
+CREATE TRIGGER jira_issue_deleted BEFORE DELETE ON issue
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key) SELECT OLD.project_id, remote_key FROM jira_issue WHERE issue_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(synced, '$.local.parent', NULL, '$.remote.parent', NULL)
+    WHERE json_extract(synced, '$.local.parent') = OLD.id;
+END;
+DROP TRIGGER jira_sprint_deleted;
+CREATE TRIGGER jira_sprint_deleted BEFORE DELETE ON sprint
+WHEN EXISTS (SELECT 1 FROM jira_project WHERE project_id = OLD.project_id)
+    AND EXISTS (SELECT 1 FROM project WHERE id = OLD.project_id)
+BEGIN
+    INSERT OR IGNORE INTO jira_deleted (project_id, remote_key)
+    SELECT project_id, 'sprint:' || remote_id FROM jira_sprint WHERE sprint_id = OLD.id;
+    UPDATE jira_issue SET synced = json_set(synced, '$.local.sprint', NULL, '$.remote.sprint', NULL)
+    WHERE json_extract(synced, '$.local.sprint') = OLD.id;
+END;
+";
 
 impl Module for JiraModule {
     fn meta(&self) -> ModuleMeta {

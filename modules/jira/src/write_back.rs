@@ -297,7 +297,7 @@ const LOOK: Duration = Duration::from_secs(60);
 pub const PULL: Duration = Duration::from_secs(5 * 60);
 /// How often a project the organization's working webhooks cover is read besides what they say
 /// (TEAM-57): for a delivery lost on the way, and for what Jira sends no event for (the order of
-/// the issues, the board and the backlog).
+/// the issues, the board and the backlog, which follow Jira's only while changes go there).
 pub const SAFETY_PULL: Duration = Duration::from_secs(60 * 60);
 /// How long what a session knows of a project's configuration is used.
 const SESSION_KEPT: Duration = Duration::from_secs(5 * 60);
@@ -607,7 +607,7 @@ pub fn switch_off(tx: &Tx, project_id: Id) -> ApiResult<()> {
 
     tx.execute("DELETE FROM jira_problem WHERE project_id = ?1", [project_id])?;
     tx.execute("DELETE FROM jira_creation WHERE project_id = ?1", [project_id])?;
-    tx.execute("DELETE FROM jira_deleted WHERE project_id = ?1", [project_id])?;
+    // What was deleted here stays deleted: the project is still read from Jira (TEAM-57).
 
     Ok(())
 }
@@ -761,8 +761,8 @@ mod tests {
         // Read ten minutes ago: due on the 5-minute timer, not while webhooks work; an hour later
         // the safety check reads it all the same.
         assert_eq!(due(&kept, &[], &pulled, now), vec![2, 3]);
-        assert_eq!(every(JiraFreshness::Webhooks, false), Some(SAFETY_PULL));
-        assert_eq!(every(JiraFreshness::Polling, false), Some(PULL));
+        assert_eq!(every(JiraFreshness::Webhooks, false), Some(Duration::from_secs(60 * 60)));
+        assert_eq!(every(JiraFreshness::Polling, false), Some(Duration::from_secs(5 * 60)));
         // A failing project is tried again after a minute, webhooks or not.
         assert_eq!(every(JiraFreshness::Webhooks, true), Some(LOOK));
         assert_eq!(every(JiraFreshness::Never, true), None);

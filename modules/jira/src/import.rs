@@ -160,7 +160,7 @@ pub fn spawn_then(app: &App, request: Request, source: Source, then: Option<Jira
         .name("jira-import".to_string())
         .spawn(move || {
             let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| match source {
-                Source::Api => run_api(&app, &request),
+                Source::Api => run_api(&app, &request, None),
                 Source::Csv(parsed) => run_csv(&app, &request, *parsed),
             }));
             let (state, error) = match outcome {
@@ -315,10 +315,17 @@ pub(crate) fn complete(client: &Client, issue: &mut RemoteIssue) -> Vec<String> 
 
 /// An import nobody asked for and nobody watches.
 pub fn run_unattended(app: &App, request: &Request) -> ApiResult<()> {
-    run_api(app, request).map(|_| ())
+    run_api(app, request, None).map(|_| ())
 }
 
-fn run_api(app: &App, request: &Request) -> ApiResult<End> {
+/// The same, through `client`, connected already: the caller checked the site it reaches, and the
+/// whole import reads that site only (a client of an Atlassian connection stops once the
+/// organization's connection reaches another site).
+pub fn run_unattended_on(app: &App, request: &Request, client: &Client) -> ApiResult<()> {
+    run_api(app, request, Some(client)).map(|_| ())
+}
+
+fn run_api(app: &App, request: &Request, connected: Option<&Client>) -> ApiResult<End> {
     let sending = app.read(|connection| {
         query_one(
             connection,
@@ -332,8 +339,16 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
 
     announce(app, request, JiraJobStep::Connecting)?;
 
-    let mut client = client::connect(app, request.admin.org)?;
-    client.detect()?;
+    let mut connecting = None;
+    let client: &Client = match connected {
+        Some(client) => client,
+        None => {
+            let mut client = client::connect(app, request.admin.org)?;
+
+            client.detect()?;
+            connecting.insert(client)
+        }
+    };
 
     // What goes to Jira goes only to the site the project came from.
     if let Some(came_from) = &sending {
@@ -346,7 +361,7 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
 
     announce(app, request, JiraJobStep::Structure)?;
 
-    let structure = mapping::fetch(&client, &request.project_key)?;
+    let structure = mapping::fetch(client, &request.project_key)?;
     let fields = client.fields()?;
     let known = app.read(|connection| stored(connection, request.admin.org, &structure.key))?.unwrap_or_default();
     let mut importer = Importer::prepare(app, request, &structure, known.mapping.as_ref(), fields.clone(), client.site(), true)?;
@@ -379,9 +394,9 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
 
                 importer.read.insert(key.clone());
 
-                match read(&client, value, &fields) {
+                match read(client, value, &fields) {
                     Some(mut issue) => {
-                        for problem in complete(&client, &mut issue) {
+                        for problem in complete(client, &mut issue) {
                             importer.note(format!("{key}: {problem}"));
                         }
 
@@ -395,7 +410,7 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
             importer.store_page(app, &issues)?;
         }
 
-        if !importer.reread(app, request, &client, &fields)? {
+        if !importer.reread(app, request, client, &fields)? {
             return Ok(End::Cancelled);
         }
 
@@ -1329,19 +1344,18 @@ impl Importer {
         sprints
             .sort_by_key(|sprint| (sprint.start.is_none() && sprint.state != "closed", sprint.start.clone(), sprint.id.parse::<i64>().unwrap_or(0)));
 
-        if self.merging {
-            let mut kept = Vec::new();
+        // Deleted here: not made again.
+        let mut kept = Vec::new();
 
-            for sprint in sprints {
-                if structure::is_deleted(tx, self.project_id, &format!("sprint:{}", sprint.id))? {
-                    self.cache.sprints.insert(sprint.id.clone(), None);
-                } else {
-                    kept.push(sprint);
-                }
+        for sprint in sprints {
+            if structure::is_deleted(tx, self.project_id, &format!("sprint:{}", sprint.id))? {
+                self.cache.sprints.insert(sprint.id.clone(), None);
+            } else {
+                kept.push(sprint);
             }
-
-            sprints = kept;
         }
+
+        let sprints = kept;
 
         let rows = self.sync_sprints(tx, &sprints)?;
 
@@ -1895,7 +1909,7 @@ impl Importer {
         )?;
         let found = match (mapped, self.sprint_info.get(remote_id).cloned()) {
             (Some(found), _) => Some(found),
-            (None, Some(info)) if self.merging && structure::is_deleted(tx, self.project_id, &format!("sprint:{}", info.id))? => None,
+            (None, Some(info)) if structure::is_deleted(tx, self.project_id, &format!("sprint:{}", info.id))? => None,
             // A sprint of another board that the issue has been in.
             (None, Some(info)) => Some(self.ensure_sprint(tx, &info)?),
             (None, None) => None,
@@ -2296,12 +2310,10 @@ impl Importer {
         let mut edited_since = false;
 
         match (local, &known) {
+            // Deleted here: it is kept in Jira, and nothing of it comes back, whether the project's
+            // changes go to Jira or it only reads Jira.
+            (None, _) if structure::is_deleted(tx, self.project_id, &issue.key)? => return Ok(Outcome::Waits),
             (None, _) if self.merging => {
-                // Deleted here: it is kept in Jira, and nothing of it comes back.
-                if structure::is_deleted(tx, self.project_id, &issue.key)? {
-                    return Ok(Outcome::Waits);
-                }
-
                 // Being created from here, or it may be: whoever creates it writes it down.
                 let creating: Option<i64> = query_one(
                     tx,
@@ -2411,7 +2423,7 @@ impl Importer {
                             issue.key
                         )),
                         // Deleted here: it has none here.
-                        None if self.merging && structure::is_deleted(tx, self.project_id, parent_key)? => {}
+                        None if structure::is_deleted(tx, self.project_id, parent_key)? => {}
                         None => waits_for_parent = true,
                     }
                 }

@@ -1357,10 +1357,13 @@ pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
 }
 
 /// Brings what changed in Jira since the last import into a project whose changes do not go there
-/// (TEAM-57), in the name of `reader`. Only read: nothing here is ever sent, and nothing is read
-/// from another site than the one it was imported from, whose project of that key is another one.
-pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
+/// (TEAM-57), in the name of `reader`, as an import of it would: what is edited here is kept, and
+/// so is the order of its issues. Only read: nothing here is ever sent, and nothing is read from
+/// another site than the one it was imported from, whose project of that key is another one.
+/// Whether it was read: not while an import of it waits or runs, nor once it was let go of.
+pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<bool> {
     // An import of it that waits or runs reads it anyway, and the two would write over each other.
+    // It may have read past what a delivery spoke of: the round after asks again.
     let importing: Option<i64> = app.read(|connection| {
         query_one(
             connection,
@@ -1372,7 +1375,9 @@ pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
     })?;
 
     if importing.is_some() {
-        return Ok(());
+        app.db.write(|tx| Ok(tx.execute("UPDATE jira_project SET pull_wanted = 1 WHERE project_id = ?1", [project_id])?))?;
+
+        return Ok(false);
     }
 
     // Let go of meanwhile: not tied to Jira again by this read.
@@ -1381,7 +1386,7 @@ pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
             Ok(query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1 AND write_back = 0", [project_id], |row| row.get::<_, i64>(0))?.is_some())
         })
     };
-    let Some(_reading) = write_back::start_reading(project_id, still_tied)? else { return Ok(()) };
+    let Some(_reading) = write_back::start_reading(project_id, still_tied)? else { return Ok(false) };
     let (admin, came_from) = app.read(|connection| Ok((reader(connection, project_id)?, write_back::came_from(connection, project_id)?)))?;
     let mut client = client::connect(app, admin.org)?;
 
@@ -1399,8 +1404,11 @@ pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
         return Err(ApiError::conflict(format!("This project came from {came_from}, and the organization's Jira is now {site}; it is not read from another site")));
     }
 
-    import::run_unattended(app, &request_as(admin, remote_key))?;
-    pull_rest(app, &client, project_id, remote_key)
+    // Through the client whose site was checked. Not the order of the issues, which an import
+    // leaves as it is here; the board and the backlog follow Jira only while changes go there.
+    import::run_unattended_on(app, &request_as(admin, remote_key), &client)?;
+
+    Ok(true)
 }
 
 /// What an import does not bring: the order of the issues, and the board and the backlog.
@@ -1435,7 +1443,12 @@ pub fn round(app: &App, sessions: &mut HashMap<Id, Option<Session>>, pulling: &d
     for (project_id, _, remote_key) in app.read(|connection| write_back::read_only(app, connection))? {
         if pulling(project_id) {
             sessions.remove(&project_id);
-            noted(app, project_id, pull_only(app, project_id, &remote_key))?;
+
+            // What was not read leaves what the last read came to as it is.
+            match pull_only(app, project_id, &remote_key) {
+                Ok(false) => {}
+                outcome => noted(app, project_id, outcome.map(|_| ()))?,
+            }
         }
     }
 

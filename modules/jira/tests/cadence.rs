@@ -15,7 +15,9 @@ use chrono::Utc;
 use common::{connected, other_company, small, Setup, CLOUD_ID, SITE};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::orgs::FIRST_ORG;
+use hub_app::services::issues::delete_issue;
 use hub_app::services::projects::{create_project, NewProject};
+use hub_app::services::sprints::delete_sprint;
 use hub_app::App;
 use hub_core::Id;
 use hub_mod_jira::{push, registration, webhook, write_back};
@@ -183,6 +185,17 @@ async fn while_webhooks_work_the_projects_are_read_hourly_and_otherwise_every_fi
     assert_eq!(due_after(&setup.app, an_hour), vec![web]);
     assert_eq!(shown(&setup).await, ("webhooks".to_string(), true));
 
+    // Just under an hour: not due yet.
+    assert_eq!(due_after(&setup.app, Duration::from_secs(59 * 60)), Vec::<Id>::new());
+
+    // Registered long ago and heard from 1 hour 50 minutes ago: they still work.
+    execute(
+        &setup.app,
+        "UPDATE jira_webhook SET registered_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day');
+         UPDATE jira_project SET webhook_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-110 minutes');",
+    );
+    assert_eq!(due_after(&setup.app, ten_minutes), Vec::<Id>::new());
+
     // Silent for over two hours: every 5 minutes again, until the next delivery.
     execute(&setup.app, "UPDATE jira_project SET webhook_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-3 hours')");
     assert_eq!(due_after(&setup.app, ten_minutes), vec![web]);
@@ -299,11 +312,8 @@ async fn an_organization_waiting_to_be_deleted_is_not_read() {
     assert_eq!(round_reading(&setup, vec![web]).await, Vec::<String>::new());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn another_organizations_projects_are_not_read_for_this_ones_delivery() {
-    let setup = registered().await;
-    let web = id_of(&setup.app, "WEB");
-    // Organization 2 is connected to its own site, and only reads its own Jira's WEB into THEIRS.
+/// Organization 2, connected to its own site, which only reads its own Jira's WEB into THEIRS.
+fn their_project(setup: &Setup) -> Id {
     let other = other_company(&setup.app, "Olga Other");
     let new = NewProject {
         key: "THEIRS".to_string(),
@@ -315,7 +325,8 @@ async fn another_organizations_projects_are_not_read_for_this_ones_delivery() {
         template: None,
         language: None,
     };
-    let theirs = setup
+
+    setup
         .app
         .write(other.user.actor(), |tx| {
             let id = create_project(tx, &other.user, &new)?.summary.id;
@@ -328,7 +339,14 @@ async fn another_organizations_projects_are_not_read_for_this_ones_delivery() {
 
             Ok(id)
         })
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_organizations_projects_are_not_read_for_this_ones_delivery() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+    let theirs = their_project(&setup);
 
     // Organization 1's site names its WEB: only its own project is marked and due.
     assert_eq!(deliver(&setup.app, CLOUD_ID, &issue_event("jira:issue_updated", "WEB-2")), vec![web]);
@@ -340,4 +358,214 @@ async fn another_organizations_projects_are_not_read_for_this_ones_delivery() {
     // And the other way round.
     assert_eq!(deliver(&setup.app, OTHER_CLOUD, &issue_event("jira:issue_updated", "WEB-2")), vec![theirs]);
     assert_eq!(write_back::due_now(&setup.app, &just_now), vec![theirs]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_organizations_deliveries_do_not_make_this_ones_silent_webhooks_work() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+    let theirs = their_project(&setup);
+
+    // Organization 1's webhooks are registered but were never heard from; organization 2's
+    // project was named just now.
+    execute(&setup.app, &format!("UPDATE jira_project SET webhook_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE project_id = {theirs}"));
+
+    assert!(due_after(&setup.app, Duration::from_secs(10 * 60)).contains(&web));
+    assert_eq!(shown(&setup).await, ("polling".to_string(), false));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_the_working_webhooks_do_not_cover_stays_on_the_five_minute_timer() {
+    let setup = registered().await;
+    // Tied after the webhooks were registered: their filter does not name it.
+    let ops = setup
+        .app
+        .write(setup.admin.user.actor(), |tx| {
+            let new = NewProject {
+                key: "OPS".to_string(),
+                name: "Operations".to_string(),
+                description: String::new(),
+                board_mode: None,
+                is_private: false,
+                lead_id: None,
+                template: None,
+                language: None,
+            };
+            let id = create_project(tx, &setup.admin.user, &new)?.summary.id;
+
+            tx.execute("INSERT INTO jira_project (project_id, remote_key, base_url) VALUES (?1, 'OPS', ?2)", (id, SITE))?;
+
+            Ok(id)
+        })
+        .unwrap();
+
+    heard(&setup);
+
+    assert_eq!(due_after(&setup.app, Duration::from_secs(10 * 60)), vec![ops]);
+    assert_eq!(shown(&setup).await, ("webhooks".to_string(), true));
+
+    let listed = setup.admin.get("/jira/write-back").await;
+    let ops_shown = listed.as_array().unwrap().iter().find(|project| project["projectKey"] == "OPS").cloned().unwrap();
+
+    assert_eq!(ops_shown["freshness"], "polling");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delivery_during_an_import_of_the_project_asks_again_for_the_round_after() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+
+    execute(
+        &setup.app,
+        &format!(
+            "INSERT INTO jira_job (kind, project_key, state, org_id, project_id, started_by, created_at)
+             VALUES ('api', 'WEB', 'running', {FIRST_ORG}, {web}, {}, '2026-01-01T00:00:00.000Z')",
+            setup.admin.user.id
+        ),
+    );
+
+    assert_eq!(deliver(&setup.app, CLOUD_ID, &issue_event("jira:issue_updated", "WEB-2")), vec![web]);
+
+    let due = due_after(&setup.app, Duration::ZERO);
+    assert_eq!(due, vec![web]);
+
+    // The import reads it anyway: not read alongside it, but asked for again.
+    let requests = round_reading(&setup, due).await;
+
+    assert!(!searched_for(&requests, "WEB"), "WEB was read during its import: {requests:?}");
+    assert_eq!(marked(&setup.app), vec!["WEB".to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_only_reads_jira_is_not_read_from_a_file_or_another_site() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+
+    for (base_url, refusal) in [("", "came from a file"), (OTHER_SITE, "is not read from another site")] {
+        execute(&setup.app, &format!("UPDATE jira_project SET base_url = '{base_url}', write_back_error = NULL"));
+
+        let requests = round_reading(&setup, vec![web]).await;
+
+        assert!(!searched_for(&requests, "WEB"), "WEB was read from {base_url:?}: {requests:?}");
+        assert!(
+            text(&setup.app, "SELECT write_back_error FROM jira_project").is_some_and(|error| error.contains(refusal)),
+            "{base_url:?}: {:?}",
+            text(&setup.app, "SELECT write_back_error FROM jira_project")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_is_not_read_does_not_show_why_its_last_read_failed() {
+    let setup = registered().await;
+
+    execute(&setup.app, &format!("UPDATE jira_project SET base_url = '{OTHER_SITE}', write_back_error = 'Jira answered with status 500'"));
+
+    let listed = setup.admin.get("/jira/write-back").await;
+
+    assert_eq!(listed[0]["freshness"], "never");
+    assert_eq!(listed[0]["error"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_a_project_that_only_reads_jira_keeps_its_order_here() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+    let order = |app: &App| -> Vec<String> {
+        app.read(|connection| {
+            query_all(
+                connection,
+                &format!("SELECT key FROM issue WHERE project_id = {web} ORDER BY rank, number"),
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+    };
+    let before = order(&setup.app);
+
+    // Jira's order is another one, and nothing here is waiting to be sent.
+    setup.fake.with(|upstream| upstream.order = before.iter().rev().cloned().collect());
+    assert_eq!(number(&setup.app, "SELECT count(*) FROM jira_dirty"), 0);
+
+    let requests = round_reading(&setup, vec![web]).await;
+
+    assert!(searched_for(&requests, "WEB"), "WEB was not read: {requests:?}");
+    assert_eq!(order(&setup.app), before);
+    assert_eq!(text(&setup.app, "SELECT write_back_error FROM jira_project"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_deleted_here_of_a_project_that_only_reads_jira_does_not_come_back() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+    let issue = number(&setup.app, "SELECT id FROM issue WHERE key = 'WEB-5'");
+    let sprint = number(&setup.app, &format!("SELECT id FROM sprint WHERE project_id = {web} AND name = 'Sprint 3'"));
+    let admin = setup.admin.user.clone();
+
+    setup
+        .app
+        .write(admin.actor(), |tx| {
+            delete_issue(tx, issue)?;
+            delete_sprint(tx, &admin, sprint)
+        })
+        .unwrap();
+    // And both changed in Jira since.
+    setup.fake.with(|upstream| {
+        let issue = upstream.issue("WEB-5");
+
+        issue.summary = "Changed in Jira".to_string();
+        issue.updated = common::local("04-02T10:00");
+        upstream.projects[0].sprints.iter_mut().find(|sprint| sprint.name == "Sprint 3").unwrap().goal = "Changed in Jira".to_string();
+    });
+
+    let requests = round_reading(&setup, vec![web]).await;
+
+    assert!(searched_for(&requests, "WEB"), "WEB was not read: {requests:?}");
+    assert_eq!(number(&setup.app, "SELECT count(*) FROM issue WHERE key = 'WEB-5'"), 0);
+    assert_eq!(number(&setup.app, &format!("SELECT count(*) FROM sprint WHERE project_id = {web} AND name = 'Sprint 3'")), 0);
+    assert_eq!(text(&setup.app, "SELECT write_back_error FROM jira_project"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_that_only_reads_jira_is_read_in_the_name_of_whoever_of_its_people_still_owns_the_organization() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+    let (admin, member) = (setup.admin.user.id, setup.member.user.id);
+
+    // Whoever switched its sending on once and whoever imported it last are members only now;
+    // whoever connected the organization owns it.
+    execute(
+        &setup.app,
+        &format!(
+            "UPDATE jira_project SET write_back_by = {member};
+             UPDATE jira_job SET started_by = {member};
+             UPDATE atlassian_connection SET connected_by = {admin};"
+        ),
+    );
+    // Something new in Jira, made here in the name of whoever the project is read as.
+    setup.fake.with(|upstream| {
+        upstream.projects[0].versions.push(common::fake::FakeVersion { name: "9.9".to_string(), ..Default::default() })
+    });
+
+    let requests = round_reading(&setup, vec![web]).await;
+
+    assert!(searched_for(&requests, "WEB"), "WEB was not read: {requests:?}");
+    assert_eq!(text(&setup.app, "SELECT write_back_error FROM jira_project"), None);
+    assert_eq!(
+        number(&setup.app, &format!("SELECT actor_id FROM event WHERE kind = 'version.created' AND project_id = {web} ORDER BY id DESC LIMIT 1")),
+        admin
+    );
+
+    // Nobody of them owns it any more: the read is refused, and says why.
+    execute(&setup.app, &format!("UPDATE org_member SET role = 'member' WHERE org_id = {FIRST_ORG}"));
+
+    let requests = round_reading(&setup, vec![web]).await;
+
+    assert!(!searched_for(&requests, "WEB"), "WEB was read: {requests:?}");
+    assert!(
+        text(&setup.app, "SELECT write_back_error FROM jira_project").is_some_and(|error| error.contains("owns it any more")),
+        "{:?}",
+        text(&setup.app, "SELECT write_back_error FROM jira_project")
+    );
 }
