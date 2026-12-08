@@ -315,6 +315,12 @@ async fn what_is_the_account_s_own_changes_while_its_organization_waits_and_the_
     let anonymous = || Client::new(router.clone());
     let declined = anonymous().post("/api/desktop/pairings", json!({ "name": "Mia's laptop" })).await;
     let approved = anonymous().post("/api/desktop/pairings", json!({ "name": "Mia's desktop" })).await;
+    let approved_before = anonymous().post("/api/desktop/pairings", json!({ "name": "Mia's tablet" })).await;
+    s.mia.post(&format!("/api/desktop/pairings/{}/approve", approved_before["code"].as_str().unwrap()), json!({})).await;
+    let github_link = "INSERT INTO gh_user_link (user_id, github_user_id, login, expires_at, refresh_expires_at, linked_at)
+                       VALUES (?1, 4242, 'mia-gh', '2030-01-01', '2030-01-01', '2026-01-01')";
+    exec(&s.app, github_link, [mia_id]);
+    exec(&s.app, "UPDATE user SET github_login = 'mia-gh' WHERE id = ?1", [mia_id]);
     freeze_other(&mut s).await;
 
     // Her personal keys: set and removed again.
@@ -347,9 +353,16 @@ async fn what_is_the_account_s_own_changes_while_its_organization_waits_and_the_
     refused_frozen(&mut s.mia, Method::POST, &format!("/api/desktop/pairings/{}/approve", approved["code"].as_str().unwrap()), Some(json!({}))).await;
     assert_eq!(count(&s.app, "SELECT count(*) FROM desktop_pairing WHERE name = 'Mia''s desktop' AND user_id IS NULL", []), 1);
     refused_frozen(&mut s.mia, Method::POST, "/api/me/tokens", Some(json!({ "name": "script" }))).await;
+    // Nor does the app she said yes to before the freeze collect one now.
+    let collect = format!("/api/desktop/pairings/{}/token", approved_before["id"].as_str().unwrap());
+    let (status, _) = anonymous().send(Method::POST, &collect, Some(json!({ "secret": approved_before["secret"] }))).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM api_token WHERE user_id = ?1", [mia_id]), 0);
 
     // Her GitHub account: unlinked, and linking gets past the freeze to the missing app.
     assert_eq!(s.mia.delete("/api/m/github/me/link").await["linked"], false);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM gh_user_link WHERE user_id = ?1", [mia_id]), 0);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM user WHERE id = ?1 AND github_login IS NULL", [mia_id]), 1);
     assert_eq!(s.mia.refused(Method::POST, "/api/m/github/me/link", Some(json!({}))).await, StatusCode::CONFLICT, "no app to link through");
 
     // What belongs to the organization stays as it is, her own saved filter as well.

@@ -31,8 +31,8 @@ export const exact: Record<string, string> = {
   'Only an owner of the organization or the administrator of this instance can read its audit log':
     'Dziennik zmian organizacji może czytać tylko jej właściciel albo administrator tej instancji',
   'That is not a kind of entry of the audit log': 'Nie ma takiego rodzaju wpisu w dzienniku zmian',
-  'This organization is to be deleted: until then it can only be read, and only an owner can take the deletion back':
-    'Ta organizacja ma zostać usunięta: do tego czasu można ją tylko przeglądać, a usunięcie może wycofać tylko właściciel',
+  'This organization is to be deleted: until then its data can only be read, and only an owner can take the deletion back':
+    'Ta organizacja ma zostać usunięta: do tego czasu jej dane można tylko przeglądać, a usunięcie może wycofać tylko właściciel',
   'The first organization of this instance cannot be deleted': 'Pierwszej organizacji tej instancji nie można usunąć',
   "Type the organization's name to delete it": 'Wpisz nazwę organizacji, aby ją usunąć',
   'The organization is to be deleted already': 'Ta organizacja już ma zostać usunięta',
