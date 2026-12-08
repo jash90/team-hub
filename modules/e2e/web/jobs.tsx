@@ -436,6 +436,20 @@ export function JobView({ id }: { id: number }) {
               <span className="mono">{job.appUrl}</span>
             </Fact>
           )}
+          {job.session && (
+            <Fact label={t('Signed in as')}>
+              <span className="mono">{job.session}</span>
+            </Fact>
+          )}
+          {job.kind === 'explore' && (
+            <Fact label={t('Model')}>
+              {job.modelProvider
+                ? t('{model}, with the organization’s key', { model: job.model ?? '' })
+                : job.model
+                  ? t('{model}, once a runner takes the job', { model: job.model })
+                  : t('the suite’s own')}
+            </Fact>
+          )}
           {job.kind !== 'list' && (
             <Fact label={t('Recording')}>
               {t('video: {video}', { video: job.video })} · {t('trace: {trace}', { trace: job.trace })}

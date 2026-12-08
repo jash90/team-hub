@@ -165,7 +165,7 @@ async fn post_run(
             let stored = store_run(tx, Some(&user), access.id, &run, query.or(in_body))?;
 
             if let Some(job_id) = of_job.job {
-                jobs::tie_run(tx, job_id, stored.run_id)?;
+                jobs::tie_run(tx, job_id, stored.run_id, &run)?;
             }
 
             Ok(stored)

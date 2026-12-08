@@ -12,7 +12,9 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX } = await import('../../web/explore-dialog.tsx');
+const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel, sessionProblem, SESSION_MAX } = await import(
+  '../../web/explore-dialog.tsx'
+);
 const { ENDED_TEXT, KIND_TEXT, SEVERITY_TEXT, STEP_STATUS_TEXT, canFileBug, evidenceOf, explorationOf, explorationsOnly, orderFindings, reportOf, sessionStepOf, stepsRun } = await import(
   '../../web/exploration.ts'
 );
@@ -54,6 +56,56 @@ test('a goal is some text, not longer than e2e takes, that e2e cannot take for a
   assert.equal(goalProblem('x'.repeat(GOAL_MAX)), null);
   assert.equal(goalProblem('x'.repeat(GOAL_MAX + 1)), 'At most 2000 characters.');
   assert.equal(goalProblem(' --max-steps 100'), 'The goal cannot start with -.');
+});
+
+type AgentSettings = NonNullable<Parameters<typeof modelWarning>[0]>;
+
+/** Settings → AI agents as everyone in the organization reads them: Anthropic chosen, with a key. */
+const agents: AgentSettings = {
+  keyConfigured: true,
+  keyHint: null,
+  apiUrl: 'https://api.anthropic.com',
+  defaultModel: 'claude-sonnet-5-5',
+  models: [
+    { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', inputPrice: 2, outputPrice: 10 },
+    { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', inputPrice: 0.1, outputPrice: 0.5 },
+  ],
+  provider: 'anthropic',
+  providers: [
+    { id: 'anthropic', name: 'Anthropic', keyConfigured: true, keyHint: null, apiUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-5-5', models: [] },
+    { id: 'openai', name: 'OpenAI', keyConfigured: false, keyHint: null, apiUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-6.2-sol', models: [] },
+  ],
+  serverKinds: [],
+  monthlyCapUsd: null,
+  spentThisMonthUsd: 0,
+  serverStatus: 'ready',
+};
+
+test('an exploration takes the organization’s model when an owner set a key, and warns when there is none or its budget is spent', () => {
+  // The provider by its name, its models, and its default.
+  assert.deepEqual(organizationModel(agents), { provider: 'Anthropic', models: agents.models, defaultModel: 'claude-sonnet-5-5' });
+  assert.equal(modelWarning(agents), null);
+
+  // No key, or AI agents switched off: no model to pick, and a warning that the suite needs its own.
+  for (const none of [{ ...agents, keyConfigured: false, serverStatus: 'no_key' }, null]) {
+    assert.equal(organizationModel(none), null);
+    assert.equal(
+      modelWarning(none),
+      'The organization has no model key: an owner sets it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.',
+    );
+  }
+
+  assert.match(modelWarning({ ...agents, serverStatus: 'cap_reached' }) ?? '', /spent this month’s budget for the model/);
+});
+
+test('a session is left out, or is a short name that e2e cannot take for an option', () => {
+  for (const fine of ['', '  ', 'owner', 'team.lead_2', 'a'.repeat(SESSION_MAX)]) {
+    assert.equal(sessionProblem(fine), null, fine);
+  }
+
+  for (const wrong of ['-owner', '--config=evil.ts', 'two words', '.hidden', 'a'.repeat(SESSION_MAX + 1)]) {
+    assert.match(sessionProblem(wrong) ?? '', /letters, digits/, wrong);
+  }
 });
 
 test('a member starts an exploration once the app is set; until then an administrator is sent to set it', () => {
@@ -506,6 +558,7 @@ test('every phrase of explorations has its Polish', () => {
     'settings.tsx': [
       'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.',
     ],
+    'jobs.tsx': ['Signed in as', 'Model', '{model}, with the organization’s key', '{model}, once a runner takes the job', 'the suite’s own'],
   };
   const ours = [
     ...phrases('explore-dialog.tsx'),

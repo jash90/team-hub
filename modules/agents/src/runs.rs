@@ -335,7 +335,7 @@ pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> 
     }
 
     // Only the server carries such a run out: it must be able to, or the run would wait forever.
-    let settings = settings::load(tx, hub_app::services::orgs::project_org(tx, access.id)?, false, Utc::now())?;
+    let settings = settings::load(tx.app(), tx, hub_app::services::orgs::project_org(tx, access.id)?, false, Utc::now())?;
 
     match settings.server_status.as_str() {
         "no_key" => return Err(ApiError::conflict("The server has no key for the model, so nothing would carry this run out")),

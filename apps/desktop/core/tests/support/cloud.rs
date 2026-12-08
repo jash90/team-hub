@@ -141,6 +141,8 @@ pub struct E2eState {
     pub claims: Vec<Value>,
     /// Job id → what a list job's runner sent: `e2e list --reporter json` as printed.
     pub lists: BTreeMap<i64, Value>,
+    /// The organization's model, handed with an exploration's claim (TEAM-27); null: no key is set.
+    pub model: Value,
 }
 
 fn job_index(state: &HubState, id: i64) -> Option<usize> {
@@ -187,6 +189,10 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
     settings["secrets"] = json!(state.e2e.secrets);
 
     let mut answer = json!({ "job": state.e2e.jobs[index], "settings": settings });
+
+    if state.e2e.jobs[index]["kind"] == "explore" {
+        answer["model"] = state.e2e.model.clone();
+    }
 
     if body["shared"] == true {
         answer["credentials"] = json!({ "githubToken": state.person_keys["githubToken"], "gitBase": state.git_base });

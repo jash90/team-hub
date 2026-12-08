@@ -49,12 +49,63 @@ pub struct ParsedResult {
     pub model_calls: i64,
     pub model_tokens: i64,
     pub cost_usd: Option<f64>,
+    /// The tokens its steps took, model by model.
+    pub model_usage: Vec<ModelUsage>,
     /// Annotation texts, read for issue keys beside the title.
     pub notes: Vec<String>,
     /// Issue keys the title, tags and annotations mention; filled by [`ParsedRun::find_issue_keys`].
     pub issue_keys: Vec<String>,
     /// What the report says happened, attempt by attempt; none for a report without steps (JUnit).
     pub session: Option<Session>,
+}
+
+/// The tokens steps took on one model, as the report counts them (`$defs/model` of the e2e
+/// package's `schema/report-v1.schema.json`): what was sent, what came back, and of what was sent,
+/// what was read from or written to the provider's prompt cache.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelUsage {
+    /// The model's id as the provider knows it (`claude-sonnet-5-5`).
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+}
+
+impl ModelUsage {
+    /// What these tokens cost at `prices` (US dollars per million tokens). The report's input
+    /// tokens are all that was sent, cache reads and writes among them, whatever the provider
+    /// counts them as (the AI SDK adds Anthropic's `cache_read_input_tokens` and
+    /// `cache_creation_input_tokens` to its `input_tokens`; OpenAI's `prompt_tokens` hold its
+    /// `cached_tokens`): seen with e2e 0.26.1 on both wires. So the rest is priced as plain input.
+    pub fn cost(&self, prices: &hub_app::ModelPrices) -> f64 {
+        let plain = (self.input_tokens - self.cache_read_tokens - self.cache_write_tokens).max(0);
+
+        (plain as f64 * prices.input
+            + self.output_tokens as f64 * prices.output
+            + self.cache_read_tokens as f64 * prices.cached_input
+            + self.cache_write_tokens as f64 * prices.cache_write)
+            / 1_000_000.0
+    }
+
+    /// Usages of the same model taken together, in the order the models first appear.
+    fn add_up<'a>(usages: impl IntoIterator<Item = &'a ModelUsage>) -> Vec<ModelUsage> {
+        let mut total: Vec<ModelUsage> = Vec::new();
+
+        for usage in usages {
+            match total.iter_mut().find(|known| known.model == usage.model) {
+                Some(known) => {
+                    known.input_tokens += usage.input_tokens;
+                    known.output_tokens += usage.output_tokens;
+                    known.cache_read_tokens += usage.cache_read_tokens;
+                    known.cache_write_tokens += usage.cache_write_tokens;
+                }
+                None => total.push(usage.clone()),
+            }
+        }
+
+        total
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +121,8 @@ pub struct ParsedRun {
     pub error: Option<String>,
     pub model_tokens: Option<i64>,
     pub cost_usd: Option<f64>,
+    /// The tokens of every test's steps, model by model.
+    pub model_usage: Vec<ModelUsage>,
     pub results: Vec<ParsedResult>,
     /// The report's `run.explore` as JSON, for a run of `e2e explore`; cut to `MAX_EXPLORE_BYTES`.
     pub explore: Option<String>,
@@ -379,9 +432,12 @@ struct DocMetrics {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct DocModel {
+    model: Option<String>,
     calls: Option<f64>,
     input_tokens: Option<f64>,
     output_tokens: Option<f64>,
+    cache_read_tokens: Option<f64>,
+    cache_write_tokens: Option<f64>,
     estimated_cost_usd: Option<f64>,
 }
 
@@ -607,6 +663,21 @@ fn read_result(result: &DocResult, groups: &HashMap<&str, &DocGroup>, variants: 
             .sum(),
         model_tokens: steps().filter_map(|step| step.model.as_ref()).map(|model| whole(model.input_tokens) + whole(model.output_tokens)).sum(),
         cost_usd: if costs.is_empty() { None } else { Some(costs.iter().sum()) },
+        model_usage: ModelUsage::add_up(
+            steps()
+                .filter_map(|step| step.model.as_ref())
+                .filter_map(|model| {
+                    Some(ModelUsage {
+                        model: clean(model.model.as_deref(), 200)?,
+                        input_tokens: whole(model.input_tokens),
+                        output_tokens: whole(model.output_tokens),
+                        cache_read_tokens: whole(model.cache_read_tokens),
+                        cache_write_tokens: whole(model.cache_write_tokens),
+                    })
+                })
+                .collect::<Vec<_>>()
+                .iter(),
+        ),
         notes,
         issue_keys: Vec::new(),
         session: Some(session::build(result.id.as_deref(), &views)),
@@ -663,6 +734,7 @@ pub fn parse_json(bytes: &[u8]) -> ApiResult<ParsedRun> {
         error: run.errors.first().map(run_error_text),
         model_tokens: run.usage.as_ref().and_then(|usage| usage.model_tokens).map(|tokens| whole(Some(tokens))),
         cost_usd: run.usage.as_ref().and_then(|usage| usage.estimated_cost_usd).filter(|cost| cost.is_finite() && *cost >= 0.0),
+        model_usage: ModelUsage::add_up(results.iter().flat_map(|result| &result.model_usage)),
         results,
         explore: run.explore.as_ref().and_then(kept_explore),
     })
@@ -923,6 +995,7 @@ pub fn parse_junit(bytes: &[u8]) -> ApiResult<ParsedRun> {
                 model_calls: 0,
                 model_tokens: 0,
                 cost_usd: None,
+                model_usage: Vec::new(),
                 notes: Vec::new(),
                 issue_keys: Vec::new(),
                 session: None,
@@ -954,6 +1027,7 @@ pub fn parse_junit(bytes: &[u8]) -> ApiResult<ParsedRun> {
         error: run_error,
         model_tokens: None,
         cost_usd: None,
+        model_usage: Vec::new(),
         results,
         explore: None,
     })

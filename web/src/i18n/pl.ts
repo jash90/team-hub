@@ -763,6 +763,7 @@ export const pl: Record<string, string> = {
   'Set a key: {target}': 'Ustawiono klucz: {target}',
   'Replaced a key: {target}': 'Wymieniono klucz: {target}',
   'Removed a key: {target}': 'Usunięto klucz: {target}',
+  'Handed a key to a runner: {target}': 'Przekazano klucz runnerowi: {target}',
   'Created an API token: {target}': 'Utworzono token API: {target}',
   'Revoked an API token: {target}': 'Unieważniono token API: {target}',
   'Connected the organization to Atlassian: {target}': 'Połączono organizację z Atlassianem: {target}',

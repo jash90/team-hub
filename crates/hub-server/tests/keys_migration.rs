@@ -103,8 +103,9 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     }
 
     // Explorations (TEAM-25): the app to explore, an exploration's goal and address, and the record
-    // of one a report brings, all empty for what was there.
-    for (table, added) in [("e2e_settings", 1), ("e2e_job", 2), ("e2e_run", 1)] {
+    // of one a report brings; and with the organization's model (TEAM-27), the job's model, whose
+    // key went with it, what it cost and its session: all empty for what was there.
+    for (table, added) in [("e2e_settings", 1), ("e2e_job", 6), ("e2e_run", 1)] {
         for row in dump.get_mut(table).into_iter().flatten() {
             for _ in 0..added {
                 assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: the added column is empty: {row:?}");

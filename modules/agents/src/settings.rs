@@ -4,13 +4,13 @@
 use chrono::{DateTime, Datelike, Utc};
 use hub_app::app::{clear_org_setting, get_org_setting, set_org_setting};
 use hub_app::secrets::{clear_org_secret, get_org_secret, org_secret_hint, set_org_secret};
-use hub_app::{ApiError, ApiResult, App};
+use hub_app::{ApiError, ApiResult, App, ModelPrices, OrgModel};
 use hub_core::{double_option, Id};
 use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::providers::openrouter::{self, Catalog};
-use crate::providers::{provider, Model, ProviderInfo, PROVIDERS};
+use crate::providers::{provider, Model, ProviderInfo, Wire, PROVIDERS};
 use crate::runs::SERVER_RUNNER;
 use crate::types::{AgentModel, AgentProvider, AgentProviderSettings, AgentRunKind, AgentSettings};
 
@@ -40,16 +40,19 @@ pub fn server_kinds(connection: &Connection, org_id: Id) -> ApiResult<Vec<AgentR
     })
 }
 
-/// What the server's own runs in the organization's projects have cost since the first of this month.
-fn spent_this_month(connection: &Connection, org_id: Id, now: DateTime<Utc>) -> ApiResult<f64> {
+/// What the organization's key has cost since the first of this month: the server's own runs in
+/// its projects, and what other modules did with the key (an exploration's model, TEAM-27,
+/// `Module::model_spend`).
+fn spent_this_month(app: &App, connection: &Connection, org_id: Id, now: DateTime<Utc>) -> ApiResult<f64> {
     let month = format!("{:04}-{:02}-01", now.year(), now.month());
-
-    Ok(connection.query_row(
+    let runs: f64 = connection.query_row(
         "SELECT coalesce(sum(r.cost_usd), 0) FROM agent_run r JOIN project p ON p.id = r.project_id
          WHERE p.org_id = ?1 AND r.runner_id = ?2 AND coalesce(r.started_at, r.created_at) >= ?3",
-        (org_id, SERVER_RUNNER, month),
+        (org_id, SERVER_RUNNER, &month),
         |row| row.get(0),
-    )?)
+    )?;
+
+    Ok(runs + app.model_spend(connection, org_id, &month)?)
 }
 
 fn chosen_provider(connection: &Connection, org_id: Id) -> ApiResult<AgentProvider> {
@@ -129,12 +132,12 @@ pub fn models(app: &App, org_id: Id, id: AgentProvider) -> ApiResult<Vec<AgentMo
 
 /// The settings of one organization: every organization brings its own keys and pays for its own
 /// runs. The server asks the provider the organization chose, with that provider's key alone.
-pub fn load(connection: &Connection, org_id: Id, owner: bool, now: DateTime<Utc>) -> ApiResult<AgentSettings> {
+pub fn load(app: &App, connection: &Connection, org_id: Id, owner: bool, now: DateTime<Utc>) -> ApiResult<AgentSettings> {
     let chosen = chosen_provider(connection, org_id)?;
     let providers = PROVIDERS.iter().map(|provider| provider_settings(connection, org_id, provider, owner)).collect::<ApiResult<Vec<_>>>()?;
     let active = providers.iter().find(|settings| settings.id == chosen).cloned().expect("every provider is listed");
     let monthly_cap_usd: Option<f64> = get_org_setting(connection, org_id, CAP_SETTING)?;
-    let spent_this_month_usd = spent_this_month(connection, org_id, now)?;
+    let spent_this_month_usd = spent_this_month(app, connection, org_id, now)?;
     let server_status = match (active.key_configured, monthly_cap_usd) {
         (false, _) => "no_key",
         (true, Some(cap)) if spent_this_month_usd >= cap => "cap_reached",
@@ -312,7 +315,7 @@ impl ServerSetup {
 
 pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Option<ServerSetup>> {
     let ready = app.read(|connection| {
-        let settings = load(connection, org_id, true, now)?;
+        let settings = load(app, connection, org_id, true, now)?;
         let provider = provider(settings.provider);
         let Some(api_key) = get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)? else { return Ok(None) };
 
@@ -340,6 +343,42 @@ pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Opti
         kinds: settings.server_kinds,
         referer: base.starts_with("https://").then(|| base.to_string()),
     }))
+}
+
+/// The model the organization chose for its AI work, as another module hands it on
+/// (`Module::org_model`, TEAM-27): the chosen provider, its address, models and default model, and
+/// its key when one is set.
+pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<OrgModel> {
+    let settings = load(app, connection, org_id, true, Utc::now())?;
+    let provider = provider(settings.provider);
+    let (system_role, max_tokens_field) = match &provider.wire {
+        Wire::Messages => (None, None),
+        Wire::ChatCompletions(dialect) => (Some(dialect.system_role), Some(dialect.max_tokens_field)),
+    };
+
+    Ok(OrgModel {
+        provider: provider.id.as_str().to_string(),
+        provider_name: provider.name.to_string(),
+        wire: match provider.wire {
+            Wire::Messages => "messages",
+            Wire::ChatCompletions(_) => "chat",
+        },
+        system_role,
+        max_tokens_field,
+        api_url: settings.api_url,
+        default_model: settings.default_model,
+        models: provider.models.iter().map(|model| model.id.to_string()).collect(),
+        api_key: get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
+        cap_reached: settings.server_status == "cap_reached",
+    })
+}
+
+/// What a model of one of the providers costs.
+pub fn model_prices(provider_id: &str, model: &str) -> Option<ModelPrices> {
+    let provider = PROVIDERS.iter().find(|provider| provider.id.as_str() == provider_id)?;
+    let prices = &provider.model(model)?.prices;
+
+    Some(ModelPrices { input: prices.input, cached_input: prices.cached_input, cache_write: prices.cache_write, output: prices.output })
 }
 
 #[cfg(test)]

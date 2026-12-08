@@ -492,6 +492,35 @@ impl App {
         Ok(None)
     }
 
+    /// The AI model the organization set up, with its key, from the first module switched on that
+    /// keeps it (`Module::org_model`); `None` when none does.
+    pub fn org_model(&self, connection: &Connection, org_id: Id) -> ApiResult<Option<crate::module::OrgModel>> {
+        for module in self.enabled_modules() {
+            if let Some(model) = module.org_model(self, connection, org_id) {
+                return model.map(Some);
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// What a model costs, from the first module that knows (`Module::model_prices`).
+    pub fn model_prices(&self, provider: &str, model: &str) -> Option<crate::module::ModelPrices> {
+        self.modules.iter().find_map(|module| module.model_prices(provider, model))
+    }
+
+    /// What every module's work spent of the organization's model key since `since`
+    /// (`Module::model_spend`). Switched-off modules count too: what they spent is spent.
+    pub fn model_spend(&self, connection: &Connection, org_id: Id, since: &str) -> ApiResult<f64> {
+        let mut spent = 0.0;
+
+        for module in &self.modules {
+            spent += module.model_spend(connection, org_id, since)?;
+        }
+
+        Ok(spent)
+    }
+
     /// A person's own token for the code host, from the first module switched on that has an
     /// account of theirs linked (`Module::user_token`); `None` when none has.
     pub fn user_token(&self, user_id: Id) -> ApiResult<Option<crate::module::UserToken>> {

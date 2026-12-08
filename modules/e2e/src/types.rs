@@ -552,6 +552,16 @@ pub struct E2eJob {
     pub goal: Option<String>,
     /// The address an exploration opens, as the settings had it when it was asked for; only for `explore`.
     pub app_url: Option<String>,
+    /// The model an exploration asks of the organization's provider (TEAM-27): the one named when
+    /// it was asked for, else, once its runner was handed the organization's key, the one it was
+    /// handed. None: the job leaves the model to the suite's own config.
+    pub model: Option<String>,
+    /// The provider whose key, the organization's, went to the runner with the job; none while
+    /// it has not (no key was set, or no runner has claimed the job yet).
+    pub model_provider: Option<String>,
+    /// The session an exploration starts signed in as (`e2e explore --session`): one the suite's
+    /// setup tests save.
+    pub session: Option<String>,
     /// The folder of the suite the run is for, relative to the repository's root ("" for the
     /// root); none: the runner finds the suite on the commit (`docs/e2e-jobs.md` → "Finding the
     /// suites").

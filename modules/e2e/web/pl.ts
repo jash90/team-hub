@@ -484,4 +484,21 @@ export const polish: Record<string, string> = {
   Screenshot: 'Zrzut ekranu',
   'Created {key}': 'Utworzono {key}',
   'An exploration is no test: the new issue is linked to none.': 'Eksploracja nie jest testem: nowe zadanie nie zostanie powiązane z żadnym testem.',
+  // ---- the organization's model for explorations (TEAM-27) ----
+  'A session’s name has letters, digits, “.”, “_” and “-”, at most {count}, and starts with a letter or a digit.':
+    'Nazwa sesji składa się z liter, cyfr, „.”, „_” i „-”, ma najwyżej {count} znaków i zaczyna się od litery albo cyfry.',
+  'The organization has no model key: an owner sets it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.':
+    'Organizacja nie ma klucza do modelu: ustawia go właściciel w Ustawienia → Agenci AI. Jeśli zestaw nie ustawia własnego modelu, eksploracja zatrzyma się przed pierwszym krokiem.',
+  'The organization has spent this month’s budget for the model: an exploration starts again once an owner raises the cap in Settings → AI agents.':
+    'Organizacja wydała już tegomiesięczny budżet na model: eksploracje ruszą znowu, gdy właściciel podniesie limit w Ustawienia → Agenci AI.',
+  'Start signed in as session': 'Zacznij zalogowany jako sesja',
+  'Optional: the name of a session your suite’s setup tests save, such as owner. Never type a password into the goal: the model reads it and the job list shows it.':
+    'Opcjonalne: nazwa sesji, którą zapisują testy przygotowawcze zestawu, na przykład owner. Nigdy nie wpisuj hasła w cel: czyta go model i widać go na liście zadań.',
+  Model: 'Model',
+  '{provider}, with the organization’s key. A model your suite sets itself is used instead.':
+    '{provider}, z kluczem organizacji. Jeśli zestaw sam ustawia model, używany jest ten model.',
+  'Signed in as': 'Zalogowany jako',
+  '{model}, with the organization’s key': '{model}, z kluczem organizacji',
+  '{model}, once a runner takes the job': '{model}, gdy runner podejmie zadanie',
+  'the suite’s own': 'własny model zestawu',
 };
