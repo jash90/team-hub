@@ -1,10 +1,9 @@
 //! The routes under `/api/m/confluence`. Settings, imports and two-way sync use the
 //! organization's token, or its Atlassian connection, so they are for its owners; the list of
-//! imports is for everyone who may see the spaces. An import or sync goes on to its end when the
-//! request that started it is dropped, and the space counts as being synced until then
-//! (`running`), so that nobody lets go of it meanwhile.
-
-use std::future::Future;
+//! imports, and the conflict of a page, are for everyone who may see the spaces, and resolving
+//! a conflict is for owners again. An import or sync goes on to its end when the request that
+//! started it is dropped, and the space counts as being synced until then (`running`), so that
+//! nobody lets go of it, or resolves a conflict of one of its pages, meanwhile.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
@@ -16,13 +15,14 @@ use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 
 use crate::client::{self, clean_base_url, load_settings, origin, Client, Reach, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
+use crate::conflicts;
 use crate::import::{self, ImportConfig};
 use crate::link::{self, Start};
 use crate::push;
-use crate::running::{self, Claim};
+use crate::running::{self, to_the_end};
 use crate::types::{
     ConfluenceImport, ConfluenceImportReport, ConfluenceImportRequest, ConfluenceRemoteSpace, ConfluenceSettings, ConfluenceSettingsUpdate,
-    ConfluenceTestResult, ConfluenceTwoWay,
+    ConfluenceConflict, ConfluenceResolution, ConfluenceResolved, ConfluenceTestResult, ConfluenceTwoWay,
 };
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -37,6 +37,7 @@ pub fn router() -> Router<App> {
         .route("/imports/{wiki_space_key}/sync", post(sync_import))
         .route("/imports/{wiki_space_key}/two-way", put(set_two_way))
         .route("/imports/{wiki_space_key}/release", post(release_import))
+        .route("/pages/{page_id}/conflict", get(get_conflict).post(resolve_conflict))
 }
 
 fn read_settings(app: &App, org_id: Id) -> ApiResult<ConfluenceSettings> {
@@ -112,18 +113,6 @@ async fn client(app: &App, org_id: Id) -> ApiResult<Client> {
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
     tokio::task::spawn_blocking(work).await.map_err(|error| ApiError::internal(format!("the request to Confluence stopped: {error}")))?
-}
-
-/// Runs an import or sync to its end, also when the request that started it is dropped, with the
-/// space claimed as being synced until then.
-async fn to_the_end<T: Send + 'static>(claim: Claim, work: impl Future<Output = ApiResult<T>> + Send + 'static) -> ApiResult<T> {
-    tokio::spawn(async move {
-        let _claim = claim;
-
-        work.await
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("the work with Confluence stopped: {error}")))?
 }
 
 /// Tries the stored address and token. A refusal by Confluence is an answer, not an error.
@@ -218,4 +207,20 @@ async fn set_two_way(
     })
     .await
     .map(Json)
+}
+
+/// The conflict of a page edited here and changed in Confluence too, with both versions; `null`
+/// when the page has none. For everyone who may see the page.
+async fn get_conflict(State(app): State<App>, user: AuthUser, Path(page_id): Path<Id>) -> Reply<Option<ConfluenceConflict>> {
+    app.run(move |app| app.read(|connection| conflicts::conflict(connection, &user, page_id))).await.map(Json)
+}
+
+/// Keeps one side of a page's conflict, for owners.
+async fn resolve_conflict(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(page_id): Path<Id>,
+    Json(resolution): Json<ConfluenceResolution>,
+) -> Reply<ConfluenceResolved> {
+    conflicts::resolve(&app, &user, page_id, resolution).await.map(Json)
 }

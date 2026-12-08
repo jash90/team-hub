@@ -789,3 +789,76 @@ span.wiki-node-fold:hover {
   margin-top: 4px;
   font-size: 13px;
 }
+
+/* A page changed both here and in Confluence: both versions, and an owner's choice. */
+.wiki-sync-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--amber-soft);
+  color: var(--ink);
+}
+
+.wiki-sync-conflict-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wiki-sync-conflict-head > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--amber);
+}
+
+.wiki-sync-conflict-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+}
+
+.wiki-sync-conflict-toggle,
+.wiki-sync-conflict-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wiki-sync-conflict-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.wiki-sync-conflict-side,
+.wiki-sync-conflict-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.wiki-sync-conflict-side h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.wiki-sync-conflict-note {
+  margin: 0;
+}
+
+/* Stacked where two columns would be too narrow to read. */
+@media (max-width: 1100px) {
+  .wiki-sync-conflict-sides {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

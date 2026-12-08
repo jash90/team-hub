@@ -1,11 +1,13 @@
 //! Imports Confluence spaces (Cloud and Server/Data Center) into the knowledge base as a
 //! mirror, and brings them up to date on request. A space an owner switches to two-way sync
 //! also sends the edits made in the wiki back to Confluence when it is synced (`push.rs`), with
-//! the pages made there and the deleted pages someone asked to move to Confluence's trash. A space
-//! created from Confluence is copied once or kept in sync, and an owner can let go of the tie of a
-//! mirrored space (`link.rs`). `README.md` lists the routes.
+//! the pages made there and the deleted pages someone asked to move to Confluence's trash; a page
+//! changed on both sides is shown with both versions, and an owner chooses which one stays
+//! (`conflicts.rs`). A space created from Confluence is copied once or kept in sync, and an owner
+//! can let go of the tie of a mirrored space (`link.rs`). `README.md` lists the routes.
 
 mod client;
+mod conflicts;
 pub mod convert;
 mod import;
 pub mod link;
@@ -91,6 +93,17 @@ CREATE TRIGGER confluence_create_queued AFTER INSERT ON wiki_page
 WHEN NEW.source_id IS NULL AND EXISTS (SELECT 1 FROM confluence_import WHERE space_id = NEW.space_id AND two_way = 1) BEGIN
     INSERT INTO confluence_create (page_id, since, by_user) VALUES (NEW.id, NEW.created_at, NEW.author_id);
 END;
+"#,
+    r#"
+-- Why the edits of a page held as a conflict could not go on top of Confluence's version either
+-- (TEAM-58): what the next sync would refuse them for, were they kept. Then only Confluence's
+-- version can be kept. NULL when they could go, and for a page refused rather than in conflict.
+ALTER TABLE confluence_push ADD COLUMN edits_refused TEXT;
+
+-- A conflict held before was never checked for that, and may sit next to the body of an older
+-- version than the one recorded: its body counts as not read, so nobody chooses until the next
+-- sync reads Confluence's version again and checks the edits against it.
+UPDATE confluence_push SET remote_body = NULL WHERE state = 'conflict';
 "#,
 ];
 

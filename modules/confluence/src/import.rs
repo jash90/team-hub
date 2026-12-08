@@ -173,7 +173,7 @@ pub(crate) fn require_same_site(connection: &Connection, space: &SpaceRecord, si
 
 /// Whether `base_url` is another site (scheme, host and port) than the one the space was last
 /// synced with, when that one was recorded.
-fn moved(space: &SpaceRecord, base_url: &str) -> bool {
+pub(crate) fn moved(space: &SpaceRecord, base_url: &str) -> bool {
     let recorded = ImportConfig::of(space).map(|config| config.base_url).unwrap_or_default();
 
     !recorded.is_empty() && origin(&recorded) != origin(base_url)
@@ -330,7 +330,9 @@ fn store_pages(
                         let (local_body, base_version): (String, i64) = tx
                             .query_row("SELECT body, coalesce(source_version, 0) FROM wiki_page WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))
                             .map_err(|error| error.to_string())?;
-                        push::hold(tx, id, "conflict", push::CONFLICT, base_version, Some(page.version), &local_body, Some(&body.markdown))
+                        let locked = locked::of_page(tx, id).map_err(|error| error.message)?;
+                        let refused = push::refused_on_top(&local_body, &locked, page);
+                        push::hold(tx, id, "conflict", push::CONFLICT, base_version, Some(page.version), &local_body, Some(&body.markdown), refused)
                             .map_err(|error| error.message)?;
                     }
                     ImportOutcome::Unsent { .. } | ImportOutcome::Detached => {}

@@ -15,6 +15,7 @@ import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { LinkIssueDialog, MoveDialog, TasksDialog } from './dialogs.tsx';
 import { Editor } from './editor.tsx';
+import { SyncConflict } from './conflict.tsx';
 import { HistoryView } from './history.tsx';
 import { BASE, openTasks, pagePath, useProjects } from './lib.ts';
 import { LockIcon, PageBody, useAuthorName } from './parts.tsx';
@@ -74,7 +75,7 @@ export function PageArea({ space, pageId, mode, nodes, titles, spaceKeys, onAdd,
     return <HistoryView page={data} titles={titles} spaceKeys={spaceKeys} onRestored={page.set} />;
   }
 
-  return <PageView page={data} nodes={nodes} titles={titles} spaceKeys={spaceKeys} onAdd={onAdd} onChanged={page.set} reloadTree={reloadTree} />;
+  return <PageView page={data} nodes={nodes} titles={titles} spaceKeys={spaceKeys} onAdd={onAdd} onChanged={page.set} reload={page.reload} reloadTree={reloadTree} />;
 }
 
 type Heading = { id: number; level: number; text: string; element: HTMLElement };
@@ -143,10 +144,11 @@ type ViewProps = {
   spaceKeys: Set<string>;
   onAdd: (parent: WikiTreeNode | null) => void;
   onChanged: (page: WikiPageDetail) => void;
+  reload: () => Promise<void>;
   reloadTree: () => void;
 };
 
-function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree }: ViewProps) {
+function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, reloadTree }: ViewProps) {
   const { boot } = useSession();
   const authorName = useAuthorName();
   const [dialog, setDialog] = useState<'move' | 'tasks' | 'link' | 'delete' | 'detach' | null>(null);
@@ -235,6 +237,21 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
           )}
           {editable && <Button onClick={() => setDialog('detach')}>{page.locked ? t('Detach to edit') : t('Detach')}</Button>}
         </div>
+      )}
+
+      {/* A page whose edits Confluence did not take may be in conflict with it: both versions, and an owner's choice. */}
+      {page.sourceId !== null && page.lockedReason !== null && (
+        <SyncConflict
+          pageId={page.id}
+          spaceKey={page.spaceKey}
+          version={page.version}
+          titles={titles}
+          spaceKeys={spaceKeys}
+          onResolved={() => {
+            void reload();
+            reloadTree();
+          }}
+        />
       )}
 
       <div className={headings.length >= 3 ? 'wiki-content wiki-content-toc' : 'wiki-content'}>

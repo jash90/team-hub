@@ -106,6 +106,34 @@ export const polish: Record<string, string> = {
   'Detach “{title}” from Confluence?': 'Odłączyć „{title}” od Confluence?',
   'The page becomes an ordinary page that can be edited here. From then on a sync no longer updates it, even when it changes in Confluence. This cannot be undone.':
     'Strona stanie się zwykłą stroną, którą można tutaj edytować. Od tej chwili synchronizacja już jej nie aktualizuje, nawet gdy zmieni się w Confluence. Tego nie da się cofnąć.',
+  // a page changed both here and in Confluence (TEAM-58)
+  'Changed here and in Confluence': 'Zmieniona tutaj i w Confluence',
+  '{names} edited this page here, starting from Confluence’s version {base}, while it changed in Confluence.':
+    'Tę stronę edytowano tutaj ({names}), zaczynając od wersji {base} z Confluence, a w tym czasie zmieniła się ona w Confluence.',
+  'Found by the sync {name} ran {when}.': 'Wykryła to synchronizacja uruchomiona przez: {name} ({when}).',
+  'Found by a sync {when}.': 'Wykryła to synchronizacja ({when}).',
+  'How to compare': 'Jak porównać',
+  'Side by side': 'Obok siebie',
+  'Lines that differ': 'Różniące się wiersze',
+  'Here (version {version})': 'Tutaj (wersja {version})',
+  'In Confluence (version {version})': 'W Confluence (wersja {version})',
+  'In Confluence': 'W Confluence',
+  'Confluence’s version could not be read. Sync the space again to compare both versions.':
+    'Nie udało się odczytać wersji z Confluence. Zsynchronizuj przestrzeń ponownie, aby porównać obie wersje.',
+  'Lines marked + are only here; lines marked − are only in Confluence.': 'Wiersze oznaczone + są tylko tutaj; wiersze oznaczone − są tylko w Confluence.',
+  'Keep Confluence’s version': 'Zachowaj wersję z Confluence',
+  'Keep the edits made here': 'Zachowaj zmiany wprowadzone tutaj',
+  'The space is not synced both ways with Confluence, so the edits made here cannot go there.':
+    'Przestrzeń nie jest synchronizowana z Confluence w obie strony, więc zmiany wprowadzone tutaj nie mogą tam trafić.',
+  'An owner of the organization chooses which version stays.': 'O tym, która wersja zostanie, decyduje właściciel organizacji.',
+  'Keep Confluence’s version?': 'Zachować wersję z Confluence?',
+  'Keep the edits made here?': 'Zachować zmiany wprowadzone tutaj?',
+  'Confluence’s version becomes the newest version of the page. The edits made here are not lost: they stay in the page’s history as version {version}.':
+    'Wersja z Confluence stanie się najnowszą wersją strony. Zmiany wprowadzone tutaj nie przepadną: zostaną w historii strony jako wersja {version}.',
+  'They go to Confluence with the next sync, on top of Confluence’s version {version}. If Confluence changes the page again before that, the sync holds it again and both versions can be compared once more.':
+    'Trafią do Confluence przy następnej synchronizacji, na wersję {version} z Confluence. Jeśli do tego czasu strona znów zmieni się w Confluence, synchronizacja ponownie ją wstrzyma i obie wersje będzie można porównać jeszcze raz.',
+  'Confluence’s version is kept; the edits made here are version {version} in the history': 'Zachowano wersję z Confluence; zmiany wprowadzone tutaj są w historii jako wersja {version}',
+  'The edits made here go to Confluence with the next sync': 'Zmiany wprowadzone tutaj trafią do Confluence przy następnej synchronizacji',
   Detach: 'Odłącz',
 
   // moving

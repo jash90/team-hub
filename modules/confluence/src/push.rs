@@ -122,6 +122,17 @@ pub fn prepare(base_version: i64, body: &str, locked: &BTreeMap<String, String>,
     Prepared::Write(exported.storage)
 }
 
+/// Why `body` could not go back on top of Confluence's version `remote` either, were that version
+/// its base: what the sync after an owner keeps the edits of a page held as a conflict would
+/// refuse them for. Then only Confluence's version can be kept (or the page detached). Locked
+/// elements removed here are no such reason: that refusal leaves the page open to put them back.
+pub(crate) fn refused_on_top(body: &str, locked: &BTreeMap<String, String>, remote: &RemotePage) -> Option<&'static str> {
+    match prepare(remote.version, body, locked, remote) {
+        Prepared::Refused(MISSING) | Prepared::Write(_) | Prepared::Conflict => None,
+        Prepared::Refused(reason) => Some(reason),
+    }
+}
+
 /// Whether the page as Confluence has it reads as `body` would once written back: both go
 /// through the same converter, so storage Confluence rewrote on save and Markdown not written
 /// the way the converter writes it still compare equal.
@@ -171,7 +182,7 @@ pub fn version_message(editors: &[String], fallback: &str) -> String {
 enum Outcome {
     /// Confluence has version `local` here as its version `remote`.
     Sent { local: i64, remote: i64 },
-    Held { state: &'static str, reason: &'static str, remote_version: Option<i64>, remote_body: Option<String> },
+    Held { state: &'static str, reason: &'static str, remote_version: Option<i64>, remote_body: Option<String>, edits_refused: Option<&'static str> },
     Failed(String),
 }
 
@@ -196,6 +207,7 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
         reason: CONFLICT,
         remote_version: Some(remote.version),
         remote_body: markdown_of(remote.storage.as_deref()),
+        edits_refused: refused_on_top(&page.body, locked, remote),
     };
 
     match prepare(page.source_version, &page.body, locked, &remote) {
@@ -203,7 +215,7 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
             Some(local) => Outcome::Sent { local, remote: remote.version },
             None => conflict(&remote),
         },
-        Prepared::Refused(reason) => Outcome::Held { state: "refused", reason, remote_version: Some(remote.version), remote_body: None },
+        Prepared::Refused(reason) => Outcome::Held { state: "refused", reason, remote_version: Some(remote.version), remote_body: None, edits_refused: None },
         Prepared::Write(storage) => match client.update_page(&page.source_id, &remote.title, page.source_version + 1, &storage, message) {
             Ok(Put::Saved(version)) => Outcome::Sent { local: page.version, remote: version },
             // Changed in Confluence between the read and the write, or an earlier try of this
@@ -213,7 +225,7 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
                     Some(local) => Outcome::Sent { local, remote: now.version },
                     None => conflict(&now),
                 },
-                Err(_) => Outcome::Held { state: "conflict", reason: CONFLICT, remote_version: None, remote_body: None },
+                Err(_) => Outcome::Held { state: "conflict", reason: CONFLICT, remote_version: None, remote_body: None, edits_refused: None },
             },
             Err(error) => Outcome::Failed(error.message),
         },
@@ -224,7 +236,9 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
 /// by whom while nothing about it changed. A page deleted or detached meanwhile has nothing to
 /// record. The page says so, with the reason, and is locked: more edits would only pile up
 /// unsent on top. Only a page whose locked elements were removed here stays open, since putting
-/// them back here is how it gets out.
+/// them back here is how it gets out. Confluence's body is kept from before only while its
+/// version is the one recorded: a body that could not be read is never shown as a newer
+/// version's. `edits_refused` is why the edits could not go on top of `remote_version` either.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hold(
     tx: &Tx,
@@ -235,15 +249,17 @@ pub(crate) fn hold(
     remote_version: Option<i64>,
     local_body: &str,
     remote_body: Option<&str>,
+    edits_refused: Option<&str>,
 ) -> ApiResult<()> {
     tx.execute(
-        "INSERT INTO confluence_push (page_id, state, reason, base_version, remote_version, local_body, remote_body, since, by_user)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM wiki_page WHERE id = ?1 AND source_id IS NOT NULL)
+        "INSERT INTO confluence_push (page_id, state, reason, base_version, remote_version, local_body, remote_body, since, by_user, edits_refused)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 WHERE EXISTS (SELECT 1 FROM wiki_page WHERE id = ?1 AND source_id IS NOT NULL)
          ON CONFLICT (page_id) DO UPDATE SET
              since = CASE WHEN state = ?2 AND base_version = ?4 AND remote_version IS ?5 AND local_body = ?6 THEN since ELSE ?8 END,
              by_user = CASE WHEN state = ?2 AND base_version = ?4 AND remote_version IS ?5 AND local_body = ?6 THEN by_user ELSE ?9 END,
-             state = ?2, reason = ?3, base_version = ?4, remote_version = ?5, local_body = ?6, remote_body = coalesce(?7, remote_body)",
-        rusqlite::params![page_id, state, reason, base_version, remote_version, local_body, remote_body, tx.now, tx.actor.user_id],
+             remote_body = CASE WHEN remote_version IS ?5 THEN coalesce(?7, remote_body) ELSE ?7 END,
+             state = ?2, reason = ?3, base_version = ?4, remote_version = ?5, local_body = ?6, edits_refused = ?10",
+        rusqlite::params![page_id, state, reason, base_version, remote_version, local_body, remote_body, tx.now, tx.actor.user_id, edits_refused],
     )?;
     store::set_lock(tx, page_id, reason != MISSING, Some(&held_reason(reason)))?;
 
@@ -273,8 +289,8 @@ fn record(tx: &Tx, page: &UnsentPage, outcome: Outcome, report: &mut ConfluenceI
             store::set_lock(tx, page.id, false, None)?;
             report.pushed += 1;
         }
-        Outcome::Held { state, reason, remote_version, remote_body } => {
-            hold(tx, page.id, state, reason, page.source_version, remote_version, &page.body, remote_body.as_deref())?;
+        Outcome::Held { state, reason, remote_version, remote_body, edits_refused } => {
+            hold(tx, page.id, state, reason, page.source_version, remote_version, &page.body, remote_body.as_deref(), edits_refused)?;
 
             let held = ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: reason.to_string() };
 

@@ -11,7 +11,9 @@
 //! when it was deleted here before the source answered). The importer never
 //! overwrites a page with edits that were not sent. A mirrored page deleted here from such a
 //! space is remembered (`deleted_sources`), and moved to the source's trash when the person
-//! deleting it asked for that (`trash_requests`, `trashed`).
+//! deleting it asked for that (`trash_requests`, `trashed`). When a page was changed on both
+//! sides, the module may store the source's version in place of the edits made here
+//! (`take_source_version`), which stay in the page's history.
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -25,6 +27,7 @@ use rusqlite::Connection;
 use crate::links::{self, Resolver};
 use crate::pages::{self, Source};
 use crate::spaces::{clean_key, create_space, NewSpace};
+pub use crate::pages::page_access;
 pub use crate::spaces::{access_to, space_access, space_by_key, spaces_by_source, SpaceAccess, SpaceRecord};
 
 const MAX_TITLE: usize = 255;
@@ -428,4 +431,29 @@ pub fn keep_deleted_here(tx: &Tx, space_id: Id) -> ApiResult<()> {
     tx.execute("UPDATE wiki_deleted SET trash = 0 WHERE space_id = ?1", [space_id])?;
 
     Ok(())
+}
+
+/// Stores the source's version `source_version` of a mirrored page as its newest version, in place
+/// of the edits made here, which stay in its history as the versions before: the page matches the
+/// source again, holds no edits to send, and the importer treats it as any page it stored. The
+/// revision is signed with the transaction's actor (`Actor::system("Confluence")`). Answers the
+/// new version, or none when the page no longer mirrors `source_id` (detached or deleted).
+pub fn take_source_version(tx: &Tx, page_id: Id, page: &ImportedPage, message: &str) -> ApiResult<Option<i64>> {
+    let Some(current) = hub_app::db::query_one(tx, "SELECT 1 FROM wiki_page WHERE id = ?1 AND source_id = ?2", (page_id, page.source_id), |row| {
+        row.get::<_, i64>(0)
+    })?
+    .map(|_| pages::load_page(tx, page_id))
+    .transpose()?
+    else {
+        return Ok(None);
+    };
+    let version = current.version + 1;
+
+    pages::write_version(tx, &current, &imported_title(page.title), page.body, message)?;
+    tx.execute(
+        "UPDATE wiki_page SET source_version = ?1, source_url = coalesce(?2, source_url), synced_version = ?3 WHERE id = ?4",
+        (page.source_version, page.source_url, version, page_id),
+    )?;
+
+    Ok(Some(version))
 }
