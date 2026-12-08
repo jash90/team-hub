@@ -2,6 +2,7 @@
 import type { ConfluenceFailure } from "./ConfluenceFailure";
 import type { ConfluenceGonePage } from "./ConfluenceGonePage";
 import type { ConfluenceHeldPage } from "./ConfluenceHeldPage";
+import type { ConfluenceTie } from "./ConfluenceTie";
 
 export type ConfluenceImportReport = { wikiSpaceKey: string, created: number, updated: number, unchanged: number, 
 /**
@@ -23,4 +24,8 @@ conflicts: Array<ConfluenceHeldPage>,
 /**
  * Pages edited here that cannot be written back as they are, with the reason.
  */
-refused: Array<ConfluenceHeldPage>, };
+refused: Array<ConfluenceHeldPage>, 
+/**
+ * What an import with a mode did with the tie to Confluence; absent for any other run.
+ */
+tie?: ConfluenceTie, };

@@ -1,0 +1,386 @@
+//! A space created from Confluence is copied once or kept in sync, and an owner can let go of the
+//! tie of a mirrored space (TEAM-65).
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use axum::http::{Method, StatusCode};
+use common::{person, person_in, test_app, Client, Fake};
+use hub_app::db::{query_all, query_one};
+use hub_app::services::orgs::FIRST_ORG;
+use hub_app::App;
+use hub_core::{Id, Role};
+use hub_mod_confluence::running;
+use serde_json::{json, Value};
+
+const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
+const EMAIL: &str = "anna@example.com";
+const TOKEN: &str = "api-token-1234";
+
+const FORMATTING: &str = "Confluence formats this page in ways the wiki cannot keep (such as underline, colour or alignment); edit it in Confluence";
+const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
+const TOC: &str = r#"<ac:structured-macro ac:name="toc" ac:schema-version="1" />"#;
+
+struct Setup {
+    app: App,
+    owner: Client,
+    member: Client,
+    fake: Fake,
+}
+
+/// An application with an owner and a member whose organization reaches a fake Confluence with the
+/// space DOC: Home (with a macro kept as a locked element), Guide under it, and Styled, which the
+/// wiki cannot write back.
+async fn setup() -> Setup {
+    let app = test_app();
+    let owner = person(&app, "Ada Admin", Role::Admin);
+    let member = person(&app, "Ewa Editor", Role::Member);
+    let fake = Fake::start(BASIC).await;
+    fake.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
+    fake.add("1", "Home", None, &format!("{TOC}<p>Welcome to the docs.</p>"));
+    fake.add("2", "Guide", Some("1"), "<p>Read me.</p>");
+    fake.add("3", "Styled", None, "<p><u>Underlined</u> text.</p>");
+    owner.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+
+    Setup { app, owner, member, fake }
+}
+
+async fn import(client: &Client, target: &str, mode: Option<&str>) -> Value {
+    let mut body = json!({ "spaceKey": "DOC", "targetSpaceKey": target });
+
+    if let Some(mode) = mode {
+        body["mode"] = json!(mode);
+    }
+
+    client.post("/confluence/import", body).await
+}
+
+async fn page(client: &Client, space: &str, title: &str) -> Value {
+    let nodes = client.get(&format!("/wiki/spaces/{space}/tree")).await;
+    let id = nodes.as_array().unwrap().iter().find(|node| node["title"] == title).unwrap_or_else(|| panic!("no page \"{title}\" in {nodes}"))["id"]
+        .as_i64()
+        .unwrap();
+
+    client.get(&format!("/wiki/pages/{id}")).await
+}
+
+async fn edit(client: &Client, space: &str, title: &str, body: &str) -> Value {
+    let current = page(client, space, title).await;
+
+    client.patch(&format!("/wiki/pages/{}", current["id"]), json!({ "body": body, "baseVersion": current["version"] })).await
+}
+
+fn space_id(app: &App, key: &str) -> Id {
+    app.read(|connection| query_one(connection, "SELECT id FROM wiki_space WHERE key = ?1 AND org_id = ?2", (key, FIRST_ORG), |row| row.get(0)))
+        .unwrap()
+        .unwrap_or_else(|| panic!("no space {key}"))
+}
+
+/// What ties the space to Confluence, as (import rows, locked elements, held pages, detached pages,
+/// mirrored pages, locked pages, source of the space).
+fn ties(app: &App, key: &str) -> (i64, i64, i64, i64, i64, i64, String) {
+    let id = space_id(app, key);
+    let count = |sql: &str| -> i64 { app.read(|connection| Ok(connection.query_row(sql, [id], |row| row.get(0))?)).unwrap() };
+    let source: String = app.read(|connection| Ok(connection.query_row("SELECT source FROM wiki_space WHERE id = ?1", [id], |row| row.get(0))?)).unwrap();
+
+    (
+        count("SELECT count(*) FROM confluence_import WHERE space_id = ?1"),
+        count("SELECT count(*) FROM confluence_locked WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id = ?1)"),
+        count("SELECT count(*) FROM confluence_push WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id = ?1)"),
+        count("SELECT count(*) FROM wiki_detached WHERE space_id = ?1"),
+        count("SELECT count(*) FROM wiki_page WHERE space_id = ?1 AND (source_id IS NOT NULL OR source_version IS NOT NULL OR source_url IS NOT NULL OR synced_version IS NOT NULL)"),
+        count("SELECT count(*) FROM wiki_page WHERE space_id = ?1 AND (locked = 1 OR locked_reason IS NOT NULL)"),
+        source,
+    )
+}
+
+/// The audit log entries about the organization's Confluence settings whose changes name `field`.
+fn audited(app: &App, field: &str) -> Vec<Value> {
+    app.read(|connection| {
+        query_all(
+            connection,
+            &format!(
+                "SELECT json_object('kind', kind, 'actorId', actor_id, 'target', target_type || '/' || target_label, 'detail', json(detail))
+                 FROM org_audit WHERE org_id = ?1 AND json_extract(detail, '$.changes.{field}') IS NOT NULL ORDER BY id"
+            ),
+            [FIRST_ORG],
+            |row| row.get::<_, String>(0),
+        )
+    })
+    .unwrap()
+    .into_iter()
+    .map(|text| serde_json::from_str(&text).unwrap())
+    .collect()
+}
+
+fn unsent_message(count: usize, title: &str) -> String {
+    format!("Pages with edits not sent to Confluence yet: {count} ({title} among them). Sync the space, or detach those pages, before letting go of Confluence")
+}
+
+fn held_message(count: usize, title: &str, reason: &str) -> String {
+    format!(
+        "Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right and sync the space, or detach those pages, before letting go of Confluence"
+    )
+}
+
+fn running_message(key: &str) -> String {
+    format!("The space {key} is being synced with Confluence; let go of Confluence once that is done")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_leaves_no_tie_and_nothing_goes_to_confluence_after_a_local_edit() {
+    let Setup { app, owner, member, fake } = setup().await;
+    // Another space mirrored from the same Confluence space, which the copy must leave as it is.
+    import(&owner, "MIR", None).await;
+    let mirror_before = ties(&app, "MIR");
+    assert_eq!((mirror_before.0, mirror_before.4, mirror_before.6.as_str()), (1, 3, "confluence"));
+    assert!(mirror_before.1 > 0, "the mirror keeps the macro of Home");
+
+    let report = import(&owner, "COPY", Some("copy")).await;
+    assert_eq!((report["created"].as_i64(), report["failed"].clone(), report["tie"].as_str()), (Some(3), json!([]), Some("released")), "{report}");
+    fake.take_requests();
+
+    // Nothing ties the space or its pages to Confluence any more, and every page is open.
+    assert_eq!(ties(&app, "COPY"), (0, 0, 0, 0, 0, 0, "local".to_string()));
+    assert_eq!(owner.get("/wiki/spaces/COPY").await["source"], "local");
+    let home = page(&member, "COPY", "Home").await;
+    assert_eq!((home["locked"].as_bool(), home["sourceId"].clone(), home["sourceUrl"].clone()), (Some(false), Value::Null, Value::Null));
+    assert_eq!(page(&member, "COPY", "Guide").await["parentId"], home["id"], "the tree is kept");
+    assert_eq!(page(&member, "COPY", "Styled").await["locked"], false);
+
+    // The other mirror keeps every tie.
+    assert_eq!(ties(&app, "MIR"), mirror_before);
+    let imports = owner.get("/confluence/imports").await;
+    assert_eq!(imports.as_array().unwrap().iter().map(|entry| entry["wikiSpaceKey"].as_str().unwrap()).collect::<Vec<_>>(), ["MIR"]);
+
+    // A local edit stays here: there is nothing to sync, switch or let go of, and Confluence hears nothing.
+    let edited = edit(&member, "COPY", "Home", "Welcome to **our** docs.").await;
+    assert_eq!(edited["version"], 2);
+    fake.edit("1", "<p>Changed in Confluence.</p>");
+
+    for (method, path, body) in [
+        (Method::POST, "/confluence/imports/COPY/sync", Some(json!({}))),
+        (Method::PUT, "/confluence/imports/COPY/two-way", Some(json!({ "twoWay": true }))),
+        (Method::POST, "/confluence/imports/COPY/release", None),
+    ] {
+        assert_eq!(owner.refused(method.clone(), path, body).await, (StatusCode::NOT_FOUND, "Import not found".to_string()), "{method} {path}");
+    }
+
+    // Nor is the space written into by a later import: it is no Confluence import any more.
+    let (status, _) = owner.refused(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "COPY" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(fake.take_writes().is_empty());
+    assert!(fake.take_requests().is_empty(), "nothing is read from Confluence either");
+    assert_eq!(page(&member, "COPY", "Home").await["body"], "Welcome to **our** docs.");
+
+    // Letting go is in the audit log, in the requester's name, with the space in Confluence.
+    let entries = audited(&app, "confluenceSpace");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["kind"], "settings.changed");
+    assert_eq!(entries[0]["actorId"], owner.user.id);
+    assert_eq!(entries[0]["target"], "settings/confluence");
+    assert_eq!(entries[0]["detail"], json!({ "space": "COPY", "changes": { "confluenceSpace": { "from": "DOC", "to": null } } }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_kept_in_sync_switches_two_way_sync_on_in_the_requesters_name_and_sends_a_local_edit() {
+    let Setup { app, owner, member, fake } = setup().await;
+
+    let report = import(&owner, "DOC", Some("sync")).await;
+    assert_eq!((report["created"].as_i64(), report["tie"].as_str()), (Some(3), Some("two_way")), "{report}");
+    assert_eq!(owner.get("/confluence/imports").await[0]["twoWay"], true);
+    assert_eq!(ties(&app, "DOC").6, "confluence", "the space stays tied");
+
+    // Open for editing at once, unless writing the page back would lose something.
+    assert_eq!(page(&member, "DOC", "Home").await["locked"], false);
+    let styled = page(&member, "DOC", "Styled").await;
+    assert_eq!((styled["locked"].as_bool(), styled["lockedReason"].as_str()), (Some(true), Some(FORMATTING)));
+
+    // In the audit log as the switch by hand writes it, in the requester's name, once.
+    let entries = audited(&app, "twoWay");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["kind"], "settings.changed");
+    assert_eq!(entries[0]["actorId"], owner.user.id);
+    assert_eq!(entries[0]["target"], "settings/confluence");
+    assert_eq!(entries[0]["detail"], json!({ "space": "DOC", "changes": { "twoWay": { "from": false, "to": true } } }));
+    assert!(fake.take_writes().is_empty());
+
+    // A local edit goes to Confluence on the next sync, on top of the version imported.
+    edit(&member, "DOC", "Home", &format!("{}\n\nAnd **more**.", page(&member, "DOC", "Home").await["body"].as_str().unwrap())).await;
+    let report = owner.post("/confluence/imports/DOC/sync", json!({})).await;
+    assert_eq!(report["pushed"], 1, "{report}");
+    assert!(report.get("tie").is_none(), "a sync says nothing about the tie: {report}");
+    let writes = fake.take_writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!((writes[0].0.as_str(), writes[0].1["version"]["number"].as_i64()), ("1", Some(2)));
+    assert!(writes[0].1["body"]["storage"]["value"].as_str().unwrap().contains("<strong>more</strong>"));
+    assert_eq!(audited(&app, "twoWay").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_with_a_mode_only_creates_a_new_space_and_one_without_keeps_the_mirror() {
+    let Setup { app, owner, fake, .. } = setup().await;
+    let report = import(&owner, "DOC", None).await;
+    assert!(report.get("tie").is_none(), "{report}");
+    owner.post("/wiki/spaces", json!({ "name": "Local", "key": "LOC" })).await;
+    let before = ties(&app, "DOC");
+    fake.take_requests();
+
+    for mode in ["copy", "sync"] {
+        let refused = owner.refused(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "doc", "mode": mode }))).await;
+        assert_eq!(refused, (StatusCode::CONFLICT, "The space DOC already exists; choose another key for the new space".to_string()), "{mode}");
+        let (status, _) = owner.refused(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "LOC", "mode": mode }))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{mode}");
+    }
+
+    assert!(fake.take_requests().is_empty(), "refused before anything is fetched");
+    assert_eq!(ties(&app, "DOC"), before);
+    assert_eq!(owner.get("/wiki/spaces/LOC").await["source"], "local");
+    assert!(audited(&app, "twoWay").is_empty() && audited(&app, "confluenceSpace").is_empty());
+
+    // An import without a mode brings the mirror up to date and leaves it tied, as before.
+    fake.edit("2", "<p>Read me again.</p>");
+    let report = import(&owner, "DOC", None).await;
+    assert_eq!((report["updated"].as_i64(), report.get("tie")), (Some(1), None), "{report}");
+    assert_eq!(ties(&app, "DOC").6, "confluence");
+    assert_eq!(owner.get("/confluence/imports").await[0]["twoWay"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_left_pages_out_stays_tied_until_an_owner_lets_go() {
+    let Setup { app, owner, fake, .. } = setup().await;
+    fake.with(|upstream| upstream.without_body.push("2".to_string()));
+
+    let report = import(&owner, "COPY", Some("copy")).await;
+    assert_eq!(report["tie"], "kept", "{report}");
+    assert_eq!(report["failed"], json!([{ "title": "Guide", "reason": "Confluence sent no body for this page" }]));
+    assert_eq!(ties(&app, "COPY").6, "confluence", "only a sync can bring the page left out");
+    assert!(audited(&app, "confluenceSpace").is_empty());
+
+    // A sync brings it, and the owner lets go by hand.
+    fake.with(|upstream| upstream.without_body.clear());
+    assert_eq!(owner.post("/confluence/imports/COPY/sync", json!({})).await["created"], 1);
+    let left = owner.post("/confluence/imports/COPY/release", json!({})).await;
+    assert_eq!(left, json!([]));
+    assert_eq!(ties(&app, "COPY"), (0, 0, 0, 0, 0, 0, "local".to_string()));
+    assert_eq!(audited(&app, "confluenceSpace").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letting_go_by_hand_is_refused_while_edits_wait_or_a_sync_runs_and_audited_once_done() {
+    let Setup { app, owner, member, fake } = setup().await;
+    import(&owner, "DOC", None).await;
+    import(&owner, "MIR", None).await;
+    owner.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
+    owner.post("/confluence/imports/DOC/sync", json!({})).await;
+    let mirror_before = ties(&app, "MIR");
+    let release = || owner.refused(Method::POST, "/confluence/imports/DOC/release", None);
+
+    // An edit not sent yet.
+    edit(&member, "DOC", "Guide", "Read me, edited.").await;
+    assert_eq!(release().await, (StatusCode::CONFLICT, unsent_message(1, "Guide")));
+
+    // A page held as a conflict, with the reason.
+    let guide = page(&member, "DOC", "Guide").await;
+    fake.edit("2", "<p>Changed in Confluence.</p>");
+    let report = owner.post("/confluence/imports/DOC/sync", json!({})).await;
+    assert_eq!(report["conflicts"].as_array().map(Vec::len), Some(1), "{report}");
+    assert_eq!(release().await, (StatusCode::CONFLICT, held_message(1, "Guide", CONFLICT)));
+    assert!(audited(&app, "confluenceSpace").is_empty(), "nothing is written when it is refused");
+    assert_eq!(owner.get("/confluence/imports").await.as_array().map(Vec::len), Some(2));
+
+    // Detached, the page keeps its edits here, and nothing is held any more; a sync under way
+    // still refuses.
+    owner.post(&format!("/wiki/pages/{}/detach", guide["id"]), json!({})).await;
+    let claim = running::claim(&app, FIRST_ORG, "doc");
+    assert_eq!(release().await, (StatusCode::CONFLICT, running_message("DOC")));
+    drop(claim);
+
+    let left = owner.post("/confluence/imports/DOC/release", json!({})).await;
+    assert_eq!(left.as_array().unwrap().iter().map(|entry| entry["wikiSpaceKey"].as_str().unwrap()).collect::<Vec<_>>(), ["MIR"]);
+    assert_eq!(ties(&app, "DOC"), (0, 0, 0, 0, 0, 0, "local".to_string()));
+    assert_eq!(page(&member, "DOC", "Guide").await["body"], "Read me, edited.");
+    assert_eq!(page(&member, "DOC", "Styled").await["locked"], false);
+    assert_eq!(ties(&app, "MIR"), mirror_before, "another mirror keeps every tie");
+
+    let entries = audited(&app, "confluenceSpace");
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["actorId"], owner.user.id);
+    assert_eq!(
+        entries[0]["detail"],
+        json!({ "space": "DOC", "changes": { "confluenceSpace": { "from": "DOC", "to": null }, "twoWay": { "from": true, "to": false } } })
+    );
+
+    // Gone for good: nothing is synced or sent.
+    edit(&member, "DOC", "Home", "Edited after letting go.").await;
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/release", None).await.0, StatusCode::NOT_FOUND);
+    assert!(fake.take_writes().is_empty(), "no edit ever went to Confluence");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_counts_as_running_until_its_work_is_done_even_when_its_request_is_dropped() {
+    let Setup { app, owner, member, fake } = setup().await;
+    import(&owner, "DOC", None).await;
+    owner.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
+    owner.post("/confluence/imports/DOC/sync", json!({})).await;
+    edit(&member, "DOC", "Guide", "Read me, edited.").await;
+
+    fake.with(|upstream| upstream.put_delay = Some(Duration::from_millis(500)));
+    assert!(tokio::time::timeout(Duration::from_millis(100), owner.post("/confluence/imports/DOC/sync", json!({}))).await.is_err());
+
+    // The push goes on, and so does the claim on the space.
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/release", None).await, (StatusCode::CONFLICT, running_message("DOC")));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    loop {
+        let (status, _) = owner.send(Method::POST, "/confluence/imports/DOC/release", None).await;
+
+        if status == StatusCode::OK {
+            break;
+        }
+
+        assert!(Instant::now() < deadline, "the space was never let go of");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(fake.page("2").0, 2, "the edit reached Confluence before the space was let go of");
+    assert_eq!(ties(&app, "DOC"), (0, 0, 0, 0, 0, 0, "local".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_cannot_and_another_organization_cannot() {
+    let Setup { app, owner, member, fake } = setup().await;
+    import(&owner, "DOC", None).await;
+    let before = ties(&app, "DOC");
+
+    assert_eq!(member.refused(Method::POST, "/confluence/imports/DOC/release", None).await.0, StatusCode::FORBIDDEN);
+
+    for mode in ["copy", "sync"] {
+        let body = json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": mode });
+        assert_eq!(member.refused(Method::POST, "/confluence/import", Some(body)).await.0, StatusCode::FORBIDDEN, "{mode}");
+    }
+
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let other = person_in(&app, 2, "Olga Other", Role::Admin);
+    other.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+
+    // The space is as missing to the other organization as one that never was.
+    assert_eq!(other.refused(Method::POST, "/confluence/imports/DOC/release", None).await.0, StatusCode::NOT_FOUND);
+
+    // A copy of its own under the same key is its own space, and lets go of nothing of this one.
+    let report = import(&other, "DOC", Some("copy")).await;
+    assert_eq!(report["tie"], "released", "{report}");
+
+    assert_eq!(ties(&app, "DOC"), before);
+    assert_eq!(owner.get("/confluence/imports").await[0]["wikiSpaceKey"], "DOC");
+    assert!(audited(&app, "confluenceSpace").is_empty(), "nothing in this organization's log");
+    assert!(app
+        .read(|connection| query_one(connection, "SELECT id FROM wiki_space WHERE key = 'NEW'", [], |row| row.get::<_, Id>(0)))
+        .unwrap()
+        .is_none());
+}

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::{query_all, query_one};
-use hub_app::services::audit::{self, Target};
+use hub_app::services::audit;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::fold;
 use hub_core::{AuditKind, Id};
@@ -17,9 +17,10 @@ use serde_json::json;
 
 use crate::client::{self, origin, RemotePage};
 use crate::convert::{convert_storage, Converted};
+use crate::link::{self, Start};
 use crate::locked;
 use crate::push::{self, NO_BODY};
-use crate::types::{ConfluenceFailure, ConfluenceGonePage, ConfluenceHeldPage, ConfluenceImport, ConfluenceImportReport};
+use crate::types::{ConfluenceFailure, ConfluenceGonePage, ConfluenceHeldPage, ConfluenceImport, ConfluenceImportMode, ConfluenceImportReport};
 
 pub const SOURCE: &str = "confluence";
 const LABEL: &str = "Confluence";
@@ -179,7 +180,9 @@ fn two_way_of(connection: &Connection, space: Option<&SpaceRecord>) -> ApiResult
 /// `pushed` is what the push before it did, which the report goes on from. In a two-way space,
 /// a page is open for editing here unless writing it back would lose something; a page with
 /// edits that were not sent is never overwritten, and when Confluence changed it too, it is
-/// held as a conflict.
+/// held as a conflict. An import from the New space dialog (`start`) creates the space and ends
+/// the way its mode asks, in the same transaction (`link`).
+#[allow(clippy::too_many_arguments)]
 fn store_pages(
     app: &App,
     org_id: Id,
@@ -188,12 +191,14 @@ fn store_pages(
     space_name: Option<String>,
     remote: Vec<RemotePage>,
     pushed: ConfluenceImportReport,
+    start: Option<&Start>,
 ) -> ApiResult<ConfluenceImportReport> {
     let plan = plan(config, remote)?;
+    let kept_in_sync = start.is_some_and(|start| start.mode == ConfluenceImportMode::Sync);
     let (before, two_way_before) = app.read(|connection| {
         let space = target_space(connection, org_id, target_key)?;
 
-        Ok((known(connection, space.as_ref())?, two_way_of(connection, space.as_ref())?))
+        Ok((known(connection, space.as_ref())?, kept_in_sync || two_way_of(connection, space.as_ref())?))
     })?;
     let mut converted: Vec<Option<Result<Converted, String>>> =
         plan.pages.par_iter().map(|planned| needs_body(&before, &planned.page).then(|| convert(&planned.page))).collect();
@@ -201,6 +206,10 @@ fn store_pages(
         plan.pages.par_iter().map(|planned| two_way_before.then(|| writable(&planned.page))).collect();
 
     app.write(Actor::system(LABEL), |tx| {
+        if let Some(start) = start {
+            link::check_start(tx, start, org_id, target_key)?;
+        }
+
         // Synced one way with another server: the versions stored are the first server's, and no
         // page may be taken as unchanged, or be written to later, because its number matches.
         if let Some(space) = target_space(tx, org_id, target_key)?.filter(|space| moved(space, &config.base_url)) {
@@ -219,6 +228,11 @@ fn store_pages(
                 source_ref: &serde_json::to_value(config)?,
             },
         )?;
+
+        if let Some(start) = start.filter(|_| kept_in_sync) {
+            link::begin_two_way(tx, &space, start)?;
+        }
+
         // Read again inside the transaction: this is what the pages are compared against.
         let now = known(tx, Some(&space))?;
         let two_way = push::is_two_way(tx, space.id)?;
@@ -342,6 +356,10 @@ fn store_pages(
             }),
         )?;
 
+        if let Some(start) = start {
+            link::finish(tx, &space, start, &mut report)?;
+        }
+
         Ok(report)
     })
 }
@@ -354,12 +372,23 @@ pub async fn run(app: &App, org_id: Id, config: ImportConfig, target_key: String
 }
 
 /// An import that goes on from what the push before it did (`pushed`), into one report.
-pub async fn run_after(
+pub async fn run_after(app: &App, org_id: Id, config: ImportConfig, target_key: String, pushed: ConfluenceImportReport) -> ApiResult<ConfluenceImportReport> {
+    run_with(app, org_id, config, target_key, pushed, None).await
+}
+
+/// An import from the New space dialog (TEAM-65): into a new space, copied once or kept in sync
+/// as `start` asks (`link`).
+pub async fn run_new(app: &App, org_id: Id, config: ImportConfig, target_key: String, start: Start) -> ApiResult<ConfluenceImportReport> {
+    run_with(app, org_id, config, target_key, ConfluenceImportReport::default(), Some(start)).await
+}
+
+async fn run_with(
     app: &App,
     org_id: Id,
     mut config: ImportConfig,
     target_key: String,
     pushed: ConfluenceImportReport,
+    start: Option<Start>,
 ) -> ApiResult<ConfluenceImportReport> {
     config.space_key = config.space_key.trim().to_string();
 
@@ -371,6 +400,11 @@ pub async fn run_after(
     let key = target_key.clone();
     let space = app.run(move |app| app.read(|connection| target_space(connection, org_id, &key))).await?;
     let exists = space.is_some();
+
+    // Into a new space only: said before anything is fetched, and again where it is written.
+    if let (Some(_), Some(space)) = (&start, &space) {
+        return Err(link::taken(&space.key));
+    }
     // Outside any read: through the Atlassian connection the token may be renewed first.
     let client = app.run_blocking(move |app| client::connect(app, org_id)).await?;
 
@@ -395,7 +429,7 @@ pub async fn run_after(
     .await
     .map_err(|error| ApiError::internal(format!("the import stopped: {error}")))??;
 
-    app.run(move |app| store_pages(app, org_id, &config, &target_key, space_name, remote, pushed)).await
+    app.run(move |app| store_pages(app, org_id, &config, &target_key, space_name, remote, pushed, start.as_ref())).await
 }
 
 /// The imports the viewer may see, with the outcome of their last run.
@@ -470,13 +504,21 @@ pub fn set_two_way(tx: &hub_app::Tx, org_id: Id, wiki_space_key: &str, two_way: 
     }
 
     if before != two_way {
-        tx.audit(
-            org_id,
-            AuditKind::SettingsChanged,
-            Target::new("settings", None, "confluence"),
-            json!({ "space": space.key, "changes": { "twoWay": audit::change(before, two_way) } }),
-        )?;
+        audit_two_way(tx, &tx.actor, org_id, &space.key, before, two_way)?;
     }
 
     Ok(())
+}
+
+/// The audit log entry of two-way sync of a space switched from `before` to `after` on behalf of
+/// `actor`: by an owner's switch, or by an import kept in sync (`link`).
+pub(crate) fn audit_two_way(connection: &Connection, actor: &Actor, org_id: Id, space_key: &str, before: bool, after: bool) -> ApiResult<()> {
+    audit::record(
+        connection,
+        actor,
+        org_id,
+        AuditKind::SettingsChanged,
+        link::audit_target(),
+        json!({ "space": space_key, "changes": { "twoWay": audit::change(before, after) } }),
+    )
 }

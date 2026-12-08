@@ -240,6 +240,22 @@ pub fn lock_all(tx: &Tx, space_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
+/// Lets go of the source of a mirrored space: the space and every page of it become ordinary ones
+/// here, open for editing, and the pages detached earlier are no longer remembered, since nothing
+/// will be imported into the space again. The source's own records of the space are the importing
+/// module's to delete, in the same transaction.
+pub fn release_space(tx: &Tx, space_id: Id) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE wiki_page SET locked = 0, locked_reason = NULL, source_id = NULL, source_version = NULL, source_url = NULL, synced_version = NULL
+         WHERE space_id = ?1 AND source_id IS NOT NULL",
+        [space_id],
+    )?;
+    tx.execute("DELETE FROM wiki_detached WHERE space_id = ?1", [space_id])?;
+    tx.execute("UPDATE wiki_space SET source = 'local', source_ref = NULL WHERE id = ?1", [space_id])?;
+
+    Ok(())
+}
+
 /// Forgets which version in the source each mirrored page of a space is, when the space is synced
 /// with another server whose pages of the same ids are other pages: each is stored again, and one
 /// with edits not sent is held, since its edits started from none of that server's versions.
