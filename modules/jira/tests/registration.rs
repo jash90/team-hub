@@ -7,6 +7,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use common::fake::FakeWebhook;
@@ -20,11 +21,14 @@ use hub_core::Id;
 use hub_mod_jira::registration::{self, DELIVERY_PATH, ISSUE_EVENTS, SITE_EVENTS};
 use hub_mod_jira::{write_back, JiraModule};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 const DELIVERIES: &str = "http://localhost/hooks/jira/events";
 /// The filters of WEB alone, and of OPS and WEB: keys always quoted.
 const WEB_ONLY: &str = r#"project IN ("WEB")"#;
 const OPS_AND_WEB: &str = r#"project IN ("OPS", "WEB")"#;
+/// The filter of organization 2's own project on the same site.
+const THEIRS_ONLY: &str = r#"project IN ("THR")"#;
 const CHOOSING: &str = "An owner still has to choose the Atlassian site of this organization";
 const REFUSED: &str = "Jira refused the change; the token's account may not be allowed to make it";
 const OWNER_LEFT: &str = "The owner who connected Atlassian is no longer in this organization, so Jira's webhooks stopped; an owner connects to Atlassian again";
@@ -578,11 +582,25 @@ async fn ids_of_another_site_are_never_sent_to_this_one() {
     let setup = imported().await;
     let olga = other_company(&setup.app, "Olga Other");
 
-    // Organization 2 has webhook X on this site.
+    // Organization 2 has webhook X on this site, for a project of its own.
     connect(&setup, 2, olga.user.id);
-    tie(&setup.app, &olga, "THEIRS", "WEB", SITE);
+    tie(&setup.app, &olga, "THEIRS", "THR", SITE);
     reconcile(&setup.app, 2).await;
     let theirs = stored(&setup.app, 2).unwrap().0;
+
+    // Each organization's filter names its own projects only.
+    reconcile(&setup.app, FIRST_ORG).await;
+    assert_eq!(stored(&setup.app, FIRST_ORG).unwrap().1, WEB_ONLY);
+    assert_eq!(stored(&setup.app, 2).unwrap().1, THEIRS_ONLY);
+    assert_eq!(setup.admin.get("/jira/settings").await["webhook"]["projects"], 1);
+
+    tie(&setup.app, &setup.admin, "OPS", "OPS", SITE);
+    reconcile(&setup.app, FIRST_ORG).await;
+    reconcile(&setup.app, 2).await;
+    assert_eq!(stored(&setup.app, FIRST_ORG).unwrap().1, OPS_AND_WEB);
+    assert_eq!(setup.admin.get("/jira/settings").await["webhook"]["projects"], 2);
+    assert_eq!(stored(&setup.app, 2), Some((theirs.clone(), THEIRS_ONLY.to_string(), None)));
+    setup.fake.with(|upstream| upstream.writes.clear());
 
     // Organization 1 registered on another site, where its webhook happens to have the same id;
     // then an owner connected it to this site.
@@ -622,4 +640,55 @@ async fn ids_of_another_site_are_never_sent_to_this_one() {
     assert!(webhooks(&setup).iter().any(|webhook| webhook.id == theirs[0]));
     assert_eq!(stored(&setup.app, 2).unwrap().0, theirs);
     assert_eq!(stored(&setup.app, FIRST_ORG), None);
+}
+
+#[tokio::test]
+async fn a_reconnect_to_another_site_while_the_token_is_renewed_sends_nothing_there() {
+    let setup = registered().await;
+    let id = webhooks(&setup)[0].id;
+
+    // A reason to register again, and an access token that is renewed first.
+    tie(&setup.app, &setup.admin, "OPS", "OPS", SITE);
+    execute(&setup.app, "UPDATE atlassian_connection SET expires_at = '2020-01-01T00:00:00Z'");
+    let gate = Arc::new(Notify::new());
+    setup.atlassian.state().refresh_gate = Some(gate.clone());
+
+    let app = setup.app.clone();
+    let looking = tokio::task::spawn_blocking(move || registration::reconcile(&app, FIRST_ORG, Utc::now()).unwrap());
+
+    // While the renewal is on its way, an owner connects the organization to another site; the
+    // fake Jira answers as that site from now on.
+    setup.atlassian.renewals_asked(1).await;
+    setup.connect_atlassian(FIRST_ORG, "cloud-other", "https://other.atlassian.net", "at-50");
+    gate.notify_one();
+    looking.await.unwrap();
+
+    // Nothing planned for this site is asked of the other one: no ids of this site deleted there,
+    // nothing registered there.
+    assert_eq!(webhook_calls(&setup), Vec::<String>::new());
+    assert_eq!(webhooks(&setup).iter().map(|webhook| webhook.id).collect::<Vec<_>>(), vec![id]);
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), None)));
+}
+
+#[tokio::test]
+async fn an_organization_waiting_to_be_deleted_is_left_alone_until_the_deletion_is_taken_back() {
+    let setup = registered().await;
+    let id = webhooks(&setup)[0].id;
+
+    // Its projects changed and its webhooks about to run out, while it waits to be deleted.
+    tie(&setup.app, &setup.admin, "OPS", "OPS", SITE);
+    execute(&setup.app, &format!("UPDATE jira_webhook SET expires_at = '{}'", (Utc::now() + Duration::days(2)).to_rfc3339()));
+    execute(&setup.app, "UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1");
+
+    let app = setup.app.clone();
+    tokio::task::spawn_blocking(move || registration::reconcile_all(&app, Utc::now())).await.unwrap();
+
+    assert_eq!(webhook_calls(&setup), Vec::<String>::new());
+    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), None)));
+    assert_eq!(logged(&setup.app, FIRST_ORG).len(), 1);
+
+    // Taken back: looked after again.
+    execute(&setup.app, "UPDATE organization SET delete_after = NULL WHERE id = 1");
+    reconcile(&setup.app, FIRST_ORG).await;
+    assert_eq!(stored(&setup.app, FIRST_ORG).unwrap().1, OPS_AND_WEB);
 }

@@ -33,6 +33,8 @@
 //!   other's webhooks.
 //! - A failure is stored in `jira_webhook.error`, tried again after [`RETRY_AFTER`] (at once when
 //!   an owner connects again), and never touches the pull of the projects.
+//! - An organization waiting to be deleted (TEAM-63) is left as it is: nothing is registered,
+//!   refreshed or deleted for it, and its row goes with it (`services::org_deletion`).
 //!
 //! [`reconcile`] does all of it for one organization from what is stored, so the worker only
 //! calls it for each, once a minute.
@@ -46,6 +48,7 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::atlassian::{self, WEBHOOK_SCOPE};
 use hub_app::services::audit::{self, Target};
+use hub_app::services::org_deletion;
 use hub_app::{Actor, ApiError, ApiResult, App};
 use hub_core::{AtlassianState, AuditKind, Id};
 use rusqlite::Connection;
@@ -366,16 +369,19 @@ fn forget(app: &App, org_id: Id, before: &Row) -> ApiResult<()> {
 
 // ---- Asking Jira ----
 
-/// A client through the organization's Atlassian connection, whatever Jira's settings say: the only
-/// one webhooks may be asked of. An error when the connection does not work.
-fn client(app: &App, org_id: Id) -> ApiResult<Client> {
-    let linked = app.read(|connection| atlassian::linked(connection, org_id))?;
+/// A client through the organization's Atlassian connection, whatever Jira's settings say (the only
+/// one webhooks may be asked of), for the site `cloud_id`; none when the connection reaches another
+/// site now. The access is read once and the client made from it, so every request it makes goes
+/// to the site compared here (a reconnect after this makes them fail, not go elsewhere). An error
+/// when the connection does not work.
+fn client_for(app: &App, org_id: Id, cloud_id: &str) -> ApiResult<Option<Client>> {
+    let access = atlassian::access(app, org_id)?;
 
-    if linked.is_none_or(|linked| linked.state != AtlassianState::Connected) {
-        return Err(ApiError::conflict(BROKEN));
+    if access.cloud_id != cloud_id {
+        return Ok(None);
     }
 
-    Client::through_atlassian(app, org_id, &atlassian::access(app, org_id)?)
+    Client::through_atlassian(app, org_id, &access).map(Some)
 }
 
 /// Deletes the webhooks of the organization's row at Jira, through its connection, when that still
@@ -386,13 +392,10 @@ fn delete_stored(app: &App, org_id: Id, row: &Row) -> ApiResult<()> {
         return Ok(());
     }
 
-    let access = atlassian::access(app, org_id)?;
-
-    if access.cloud_id != row.cloud_id {
-        return Ok(());
+    match client_for(app, org_id, &row.cloud_id)? {
+        Some(client) => client.delete_webhooks(&row.ids),
+        None => Ok(()),
     }
-
-    client(app, org_id)?.delete_webhooks(&row.ids)
 }
 
 fn delivery_url(app: &App) -> String {
@@ -511,7 +514,18 @@ fn turn(app: &App, org_id: Id) -> Turn {
 /// Call it from a thread that may block, outside any transaction.
 pub fn reconcile(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
     let _turn = turn(app, org_id);
-    let (plan, row) = app.read(|connection| Ok((plan(app, connection, org_id)?, row(connection, org_id)?)))?;
+    // An organization waiting to be deleted is not changed (TEAM-63): nothing is registered,
+    // refreshed or removed for it, and its row goes with it.
+    let Some((plan, row)) = app.read(|connection| {
+        if org_deletion::is_frozen(connection, org_id)? {
+            return Ok(None);
+        }
+
+        Ok(Some((plan(app, connection, org_id)?, row(connection, org_id)?)))
+    })?
+    else {
+        return Ok(());
+    };
 
     match plan {
         Plan::Nothing => {
@@ -562,8 +576,11 @@ pub fn reconcile(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
                 return Ok(());
             }
 
-            let client = match client(app, org_id) {
-                Ok(client) => client,
+            let client = match client_for(app, org_id, &wanted.cloud_id) {
+                Ok(Some(client)) => client,
+                // An owner connected another site since the plan was read: the next look plans
+                // for that one.
+                Ok(None) => return Ok(()),
                 Err(error) => return note_failure(app, org_id, &wanted, row.as_ref(), &error, now),
             };
             let done = match (&row, renew) {
