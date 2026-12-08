@@ -170,6 +170,12 @@ export const polish: Record<string, string> = {
     'Na serwerze do tego projektu nie podłączono repozytorium. Klon możesz przypisać mimo to; jego origin nie jest wtedy sprawdzany.',
   'origin is {url}, default branch {branch}': 'origin to {url}, gałąź domyślna {branch}',
   'Use this folder': 'Użyj tego folderu',
+  'Clone…': 'Sklonuj…',
+  'Cloning…': 'Klonowanie…',
+  'Clone the repository with your own git sign-in, then map the clone': 'Sklonuj repozytorium, korzystając z własnego logowania git, a potem przypisz klon',
+  'The folder to clone {repo} into (it gets a new folder named after the repository)': 'Folder, do którego sklonować {repo} (powstanie w nim nowy folder o nazwie repozytorium)',
+  'Cloned and mapped': 'Sklonowano i przypisano',
+  'Cloning {repo}; a large repository takes a while.': 'Klonowanie {repo}; duże repozytorium wymaga chwili.',
 
   // settings
   Connection: 'Połączenie',

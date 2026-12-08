@@ -152,10 +152,13 @@ impl Module for GithubModule {
         Some(routes::routes())
     }
 
-    /// The repositories connected in the project's GitHub settings, in the order they were.
+    /// The repositories connected in the project's GitHub settings, in the order they were,
+    /// with the address the app was made on (as `git_base` gives runners) when there is one.
     fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
+        let git_base = hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)?;
+
         query_all(connection, "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 ORDER BY id", [project_id], |row| {
-            Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)? })
+            Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)?, git_base: git_base.clone() })
         })
     }
 

@@ -514,6 +514,10 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     // It is told where the repository is cloned from: the GitHub the app was made on.
     let git_base = json!(hub.github.url.trim_end_matches('/'));
     assert_eq!(credentials["gitBase"], git_base);
+    // So is the desktop app's Clone…, through the project's repositories.
+    let repositories = hub.admin.get("/api/projects/WEB/repositories").await;
+    assert_eq!(repositories[0]["fullName"], "acme/web", "{repositories}");
+    assert_eq!(repositories[0]["gitBase"], git_base, "{repositories}");
     assert_eq!(hub.github.state().token_requests.last(), Some(&json!({ "repositories": ["web"], "permissions": { "contents": "write" } })));
 
     // Before it runs out, the runner holding the run asks for another; nobody else may.

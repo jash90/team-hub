@@ -758,8 +758,8 @@ async fn a_repository_connected_where_github_can_be_called_is_read_at_once() {
     assert_eq!(client.get("/api/issues/WEB-1").await["ext"]["github"]["prs"][0]["number"], 5);
     assert_eq!(
         client.get("/api/projects/WEB/repositories").await,
-        json!([{ "fullName": "acme/web", "defaultBranch": "trunk" }]),
-        "what forms offer to work in"
+        json!([{ "fullName": "acme/web", "defaultBranch": "trunk", "gitBase": hub.github.url.trim_end_matches('/') }]),
+        "what forms offer to work in, and where it is cloned from: the GitHub the app was made on"
     );
 }
 

@@ -610,11 +610,11 @@ pub fn push_as(repo: &Path, branch: &str, commit: &str, auth: Option<&RemoteAuth
     }
 
     let refspec = format!("{commit}:refs/heads/{branch}");
-    let mut command = match auth {
+    let mut remote = match auth {
         Some(auth) => remote_git(Some(auth)),
-        None => hardened_git(),
+        None => RemoteGit { command: hardened_git(), _system_helpers: None },
     };
-    let output = command.arg("-C").arg(repo).args(["push", "--porcelain", "origin", &refspec]).env_remove("GIT_OPTIONAL_LOCKS").output()?;
+    let output = remote.command().arg("-C").arg(repo).args(["push", "--porcelain", "origin", &refspec]).env_remove("GIT_OPTIONAL_LOCKS").output()?;
 
     finished(output, &["push"]).map(|_| ())
 }
@@ -643,7 +643,9 @@ pub enum RemoteAuth {
         token: Secret,
     },
     /// However the person at this computer has signed git in (a credential helper, the
-    /// GitHub CLI): the desktop app has no token of its own and leaves that as it is.
+    /// GitHub CLI): the desktop app has no token of its own and leaves that as it is. That
+    /// includes a credential helper set only in git's system-wide config (the default of
+    /// Homebrew's git and of Git for Windows); nothing else of that config is read.
     PersonsOwn,
 }
 
@@ -653,15 +655,36 @@ impl RemoteAuth {
     }
 }
 
+/// A git command that talks to the remote, with what it reads while it runs: keep it until
+/// the command has finished.
+struct RemoteGit {
+    command: Command,
+    _system_helpers: Option<SystemHelpers>,
+}
+
+impl RemoteGit {
+    fn command(&mut self) -> &mut Command {
+        &mut self.command
+    }
+}
+
 /// Git for a command that talks to the remote without a person: no credential helper of the
-/// machine sees the token or is asked to keep it, and nothing prompts.
-fn remote_git(auth: Option<&RemoteAuth>) -> Command {
+/// machine sees the token or is asked to keep it, and nothing prompts. With the person's own
+/// sign-in, the credential helpers of git's system-wide config are read too, and only those.
+fn remote_git(auth: Option<&RemoteAuth>) -> RemoteGit {
     let mut command = hardened_git();
+    let mut system_helpers = None;
 
     command.env_remove("GIT_OPTIONAL_LOCKS");
 
     match auth {
-        Some(RemoteAuth::PersonsOwn) => {}
+        Some(RemoteAuth::PersonsOwn) => {
+            system_helpers = SystemHelpers::copy();
+
+            if let Some(helpers) = &system_helpers {
+                command.env_remove("GIT_CONFIG_NOSYSTEM").env("GIT_CONFIG_SYSTEM", helpers.config());
+            }
+        }
         Some(RemoteAuth::Token { base, token }) => {
             command
                 .args(["-c", "credential.helper=", "-c", &format!("credential.{base}.helper={CREDENTIAL_HELPER}")])
@@ -672,24 +695,116 @@ fn remote_git(auth: Option<&RemoteAuth>) -> Command {
         }
     }
 
-    command
+    RemoteGit { command, _system_helpers: system_helpers }
+}
+
+/// The `credential.helper` and `credential.<url>.helper` entries of git's system-wide config,
+/// copied alone and in their order into a config file of their own, which git then reads in
+/// place of the system-wide one. Git reads the system-wide config before the person's global
+/// one, so their helpers keep their order and an empty value still clears the ones before it;
+/// a `-c` would come after everything. The folder goes when this is dropped.
+struct SystemHelpers {
+    folder: PathBuf,
+}
+
+impl SystemHelpers {
+    /// None when the system-wide config sets no helper (or the person told git not to read
+    /// that config), or when the copy could not be made: git then reads none of it, as before.
+    fn copy() -> Option<Self> {
+        let entries = system_helper_entries();
+
+        if entries.is_empty() {
+            return None;
+        }
+
+        let helpers = Self { folder: private_folder()? };
+
+        for (key, value) in &entries {
+            let written = Command::new("git").arg("config").arg("--file").arg(helpers.config()).args(["--add", "--", key, value]).env("LC_ALL", "C").output();
+
+            if !written.is_ok_and(|output| output.status.success()) {
+                tracing::warn!("git's system-wide credential helpers could not be copied; git signs in without them");
+                return None;
+            }
+        }
+
+        Some(helpers)
+    }
+
+    fn config(&self) -> PathBuf {
+        self.folder.join("config")
+    }
+}
+
+impl Drop for SystemHelpers {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Key and value of each credential helper entry of git's system-wide config, in the
+/// config's order. No config, or nothing in it, is no entry.
+fn system_helper_entries() -> Vec<(String, String)> {
+    if std::env::var("GIT_CONFIG_NOSYSTEM").is_ok_and(|value| !matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "no" | "off")) {
+        return Vec::new();
+    }
+
+    let Ok(output) = Command::new("git").args(["config", "--system", "--includes", "--null", "--get-regexp", r"^credential\.(.*\.)?helper$"]).env("LC_ALL", "C").output() else {
+        return Vec::new();
+    };
+
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    parse_config_entries(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `git config --null --get-regexp` output: `key\nvalue\0` for each entry. An entry without
+/// a value (`key\0`) is left out: it names no helper.
+fn parse_config_entries(output: &str) -> Vec<(String, String)> {
+    output.split('\0').filter_map(|entry| entry.split_once('\n')).map(|(key, value)| (key.to_string(), value.to_string())).collect()
+}
+
+/// A new folder in the temporary folder that only this user may enter: git runs what the
+/// config in it says.
+fn private_folder() -> Option<PathBuf> {
+    let folder = std::env::temp_dir().join(format!("hub-git-system-helpers-{}", crate::config::random_id()));
+    let mut builder = std::fs::DirBuilder::new();
+
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+
+    builder.create(&folder).ok().map(|()| folder)
 }
 
 /// Clones `url` into `path` without checking anything out: the clone only holds history, and
 /// every piece of work gets a tree of its own.
 pub fn clone(url: &str, path: &Path, auth: Option<&RemoteAuth>) -> CoreResult<()> {
+    clone_with(url, path, auth, &["--no-checkout"])
+}
+
+/// Clones `url` into `path` as a person's own working copy: the default branch is checked out,
+/// and nothing of the clone's configuration remembers how it was made.
+pub fn clone_working_copy(url: &str, path: &Path, auth: Option<&RemoteAuth>) -> CoreResult<()> {
+    clone_with(url, path, auth, &[])
+}
+
+fn clone_with(url: &str, path: &Path, auth: Option<&RemoteAuth>, options: &[&str]) -> CoreResult<()> {
     if url.starts_with('-') {
         return Err(CoreError::git("clone", "the repository's address is not usable"));
     }
 
-    let output = remote_git(auth).args(["clone", "--quiet", "--no-checkout", "--", url]).arg(path).output()?;
+    let mut remote = remote_git(auth);
+    let output = remote.command().args(["clone", "--quiet"]).args(options).args(["--", url]).arg(path).output()?;
 
     finished(output, &["clone"]).map(|_| ())
 }
 
 /// Brings the clone up to date with origin: branches, tags, and branches deleted there.
 pub fn fetch(repo: &Path, auth: Option<&RemoteAuth>) -> CoreResult<()> {
-    let output = remote_git(auth).arg("-C").arg(repo).args(["fetch", "--quiet", "--prune", "--tags", "origin"]).output()?;
+    let mut remote = remote_git(auth);
+    let output = remote.command().arg("-C").arg(repo).args(["fetch", "--quiet", "--prune", "--tags", "origin"]).output()?;
 
     finished(output, &["fetch"]).map(|_| ())
 }
@@ -772,6 +887,21 @@ pub fn on_remote(repo: &Path, branch: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_helper_entries_keep_their_order_and_values_as_written() {
+        let output = "credential.helper\nosxkeychain\0credential.https://github.com.helper\n\0credential.https://github.com.helper\n!gh auth git-credential \"x\"\nsecond line\0credential.helper\0";
+
+        assert_eq!(
+            parse_config_entries(output),
+            [
+                ("credential.helper".to_string(), "osxkeychain".to_string()),
+                ("credential.https://github.com.helper".to_string(), String::new()),
+                ("credential.https://github.com.helper".to_string(), "!gh auth git-credential \"x\"\nsecond line".to_string()),
+            ]
+        );
+        assert!(parse_config_entries("").is_empty());
+    }
 
     #[test]
     fn remotes_are_recognised_in_every_spelling() {

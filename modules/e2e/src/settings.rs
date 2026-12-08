@@ -406,8 +406,8 @@ mod tests {
     #[test]
     fn an_empty_ref_is_the_default_branch_of_the_project_repository_and_an_empty_install_command_stays_empty() {
         let known = [
-            ProjectRepository { full_name: "acme/shop".into(), default_branch: "trunk".into() },
-            ProjectRepository { full_name: "acme/admin".into(), default_branch: "develop".into() },
+            ProjectRepository { full_name: "acme/shop".into(), default_branch: "trunk".into(), git_base: None },
+            ProjectRepository { full_name: "acme/admin".into(), default_branch: "develop".into(), git_base: None },
         ];
         let current = E2eSettings { project_repo: Some("acme/shop".into()), ..defaults() };
         let empty = SettingsInput { git_ref: Some(" ".into()), install_command: Some(" ".into()), ..Default::default() };
