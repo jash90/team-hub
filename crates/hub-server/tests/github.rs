@@ -177,6 +177,13 @@ async fn code_moves_the_issue_through_the_workflow() {
     assert_eq!(dev["prs"][0]["review"], "changes_requested");
     assert_eq!(dev["prs"][0]["checks"], "failing");
     assert_eq!(dev["drift"], json!(["changes_requested", "checks_failing"]));
+
+    // The chip on cards and rows opens the pull request's page here: it carries the page's id and
+    // the key of the project its repository is in.
+    assert_eq!(dev["prs"][0]["projectKey"], "WEB");
+    let page = hub.admin.get(&format!("/api/m/github/pulls/{}", dev["prs"][0]["id"].as_i64().unwrap())).await;
+    assert_eq!((page["pr"]["number"].as_i64(), page["pr"]["projectKey"].as_str()), (Some(7), Some("WEB")), "{page}");
+    assert_eq!(page["pr"]["id"], dev["prs"][0]["id"]);
     assert_eq!(issue["panels"]["github"]["suggestedBranch"], "feature/WEB-1-card-payments");
     assert_eq!(issue["panels"]["github"]["commits"][0]["committedAt"], "2026-11-12T10:00:00.000Z");
 

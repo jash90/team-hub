@@ -29,6 +29,7 @@ import { useProject, useRemote, useSession, useStored } from '@/session.tsx';
 
 import { polish } from './pl.ts';
 import { ChecksTag, ReviewTag, STATE_ICON, checkMark, pullPath } from './pr-bits.tsx';
+import { chipLinks } from './pr-links.ts';
 import { PullView } from './pull.tsx';
 
 const DRIFT_TEXT: Record<DriftKind, string> = {
@@ -108,21 +109,38 @@ function Badges({ issue }: { issue: IssueRow }) {
 
   return (
     <>
-      {dev.prs.slice(0, 2).map((pr) => (
-        <a
-          key={`${pr.repo}#${pr.number}`}
-          className={`pr-chip pr-${pr.draft && pr.state === 'open' ? 'draft' : pr.state} ${pr.checks === 'failing' ? 'pr-failing' : ''}`}
-          href={pr.url}
-          target="_blank"
-          rel="noreferrer"
-          title={`${pr.repo} #${pr.number}: ${pr.title}`}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Icon name={STATE_ICON[pr.state]} size={12} />
-          {pr.number}
-          {pr.state === 'open' && <span className="pr-check">{checkMark(pr.checks)}</span>}
-        </a>
-      ))}
+      {dev.prs.slice(0, 2).map((pr) => {
+        const links = chipLinks(pr);
+        const onGithub = t('Open {pr} on GitHub', { pr: links.name });
+
+        // Board cards are buttons that open the issue: a click on either link is its own. `Link`
+        // keeps a plain left click in the app and leaves the others (new tab) to the browser.
+        return (
+          <span key={links.name} className="pr-pair">
+            <Link
+              href={links.page}
+              className={`pr-chip pr-${pr.draft && pr.state === 'open' ? 'draft' : pr.state} ${pr.checks === 'failing' ? 'pr-failing' : ''}`}
+              title={`${links.name}: ${pr.title}`}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Icon name={STATE_ICON[pr.state]} size={12} />
+              {pr.number}
+              {pr.state === 'open' && <span className="pr-check">{checkMark(pr.checks)}</span>}
+            </Link>
+            <a
+              href={links.github}
+              target="_blank"
+              rel="noreferrer"
+              className="pr-github"
+              title={onGithub}
+              aria-label={onGithub}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Icon name="github" size={12} />
+            </a>
+          </span>
+        );
+      })}
       {dev.prs.length === 0 && dev.branches > 0 && (
         <span className="pr-chip pr-branch" title={t('Has a branch')}>
           <Icon name="branch" size={12} />

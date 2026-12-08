@@ -5,6 +5,8 @@ import type { IconName } from '@/components/icon.tsx';
 import { Tag } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 
+export { pullPath } from './pr-links.ts';
+
 export const STATE_ICON: Record<PrState, IconName> = { open: 'pullRequest', merged: 'merge', closed: 'pullRequest' };
 
 export function checkMark(checks: CheckState | null): string {
@@ -25,9 +27,4 @@ export function ReviewTag({ review }: { review: ReviewState | null }) {
   }
 
   return <Tag tone={review === 'approved' ? 'green' : 'amber'}>{review === 'approved' ? t('approved') : t('changes requested')}</Tag>;
-}
-
-/** Where a pull request's own page is: under the project of its repository. */
-export function pullPath(pr: { projectKey: string; id: number }): string {
-  return `/p/${pr.projectKey}/code/pulls/${pr.id}`;
 }

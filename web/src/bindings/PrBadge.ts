@@ -6,7 +6,15 @@ import type { ReviewState } from "./ReviewState";
 /**
  * A pull request reduced to what board cards and drift detection need.
  */
-export type PrBadge = { repo: string, number: number, title: string, url: string, state: PrState, draft: boolean, review: ReviewState | null, checks: CheckState | null, updatedAt: string, 
+export type PrBadge = { 
+/**
+ * The pull request's own id here, which its page in Teamhub is under.
+ */
+id: number, repo: string, number: number, title: string, url: string, 
+/**
+ * The key of the project its repository is connected to, which its page in Teamhub is under.
+ */
+projectKey: string, state: PrState, draft: boolean, review: ReviewState | null, checks: CheckState | null, updatedAt: string, 
 /**
  * Set when the pull request says it delivers only part of this issue: what is left, maybe "".
  */
