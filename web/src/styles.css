@@ -4236,6 +4236,42 @@ td > .picker-field {
   width: 170px;
 }
 
+/* Beside the Epics panel (240px) the table fits a 1280px screen: narrower columns, and the
+   priority as its icon (the picker still names it). */
+.refine-narrow {
+  min-width: 720px;
+}
+
+.refine-narrow .refine-key {
+  width: 76px;
+}
+
+.refine-narrow .refine-epic {
+  width: 124px;
+}
+
+.refine-narrow .refine-priority {
+  width: 64px;
+}
+
+.refine-narrow .refine-points {
+  width: 96px;
+}
+
+.refine-narrow .refine-assignee {
+  width: 130px;
+}
+
+.refine-narrow th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.refine-narrow .refine-priority .picker-value .with-avatar {
+  gap: 0;
+  font-size: 0;
+}
+
 .refine-summary {
   overflow: hidden;
 }
@@ -4267,6 +4303,28 @@ td > .picker-field {
 .refine-table .picker-value {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A long epic or person name ends in an ellipsis inside its column. */
+.refine-table .picker-value .epic-chip {
+  max-width: 100%;
+}
+
+.refine-table .picker-value .with-avatar {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The block above drops the flex gap: the avatar or priority icon keeps its space by margin. */
+.refine-table .picker-value .with-avatar > :first-child {
+  margin-right: 7px;
+  vertical-align: middle;
+}
+
+.refine-narrow .refine-priority .picker-value .with-avatar > :first-child {
+  margin-right: 0;
 }
 
 .refine-missing {

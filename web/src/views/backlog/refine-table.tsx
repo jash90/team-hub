@@ -95,6 +95,8 @@ type TableProps = {
   /** The project's open epics, offered in the Epic column. */
   epics: IssueRow[];
   hasEpics: boolean;
+  /** Beside the Epics panel: narrower columns, the priority as its icon only. */
+  narrow?: boolean;
   editable: boolean;
   /** The section's name, for screen readers. */
   name: string;
@@ -103,7 +105,7 @@ type TableProps = {
   onChanged: () => Promise<void>;
 };
 
-export function RefineTable({ project, issues, epics, hasEpics, editable, name, selected, onToggle, onChanged }: TableProps) {
+export function RefineTable({ project, issues, epics, hasEpics, narrow, editable, name, selected, onToggle, onChanged }: TableProps) {
   // The row that Tab reaches; the arrows move it.
   const [active, setActive] = useState(0);
   const current = Math.min(active, Math.max(issues.length - 1, 0));
@@ -227,7 +229,7 @@ export function RefineTable({ project, issues, epics, hasEpics, editable, name, 
 
   return (
     <div className="refine-scroll">
-      <table className="refine-table" aria-label={t('Issues in {name}', { name })}>
+      <table className={narrow ? 'refine-table refine-narrow' : 'refine-table'} aria-label={t('Issues in {name}', { name })}>
         <thead>
           <tr>
             {editable && <th className="refine-check" aria-label={t('Select')} />}
@@ -235,7 +237,9 @@ export function RefineTable({ project, issues, epics, hasEpics, editable, name, 
             <th className="refine-key">{t('Key')}</th>
             <th>{t('Summary')}</th>
             {hasEpics && <th className="refine-epic">{t('Epic')}</th>}
-            <th className="refine-priority">{t('Priority')}</th>
+            <th className="refine-priority" title={t('Priority')}>
+              {t('Priority')}
+            </th>
             <th className="refine-points">{t('Estimate')}</th>
             <th className="refine-assignee">{t('Assignee')}</th>
           </tr>
