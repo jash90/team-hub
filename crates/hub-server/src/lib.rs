@@ -2,6 +2,7 @@
 
 pub mod api;
 mod landing;
+pub mod oauth;
 
 use std::sync::Arc;
 
@@ -81,7 +82,10 @@ pub fn build_router(app: App) -> Router {
     let index = app.config.web_dir.join("index.html");
     let web = ServeDir::new(&app.config.web_dir).fallback(ServeFile::new(index));
 
-    let mut router = Router::new().nest("/api", api.fallback(api::not_found)).nest("/hooks", hooks.fallback(api::not_found));
+    let mut router = Router::new()
+        .nest("/api", api.fallback(api::not_found))
+        .nest("/hooks", hooks.fallback(api::not_found))
+        .merge(oauth::routes());
 
     if let Some(directory) = landing::directory(&app) {
         router = router.merge(landing::routes(&app, directory));

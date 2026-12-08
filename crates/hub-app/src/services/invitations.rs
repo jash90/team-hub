@@ -42,7 +42,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
-use crate::services::{joining, orgs, signup};
+use crate::services::{joining, oauth, orgs, signup};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
@@ -966,6 +966,7 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
     }
 
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1", [user_id])?;
+    oauth::forget(tx, user_id, None)?;
     forget_password_link(tx, user_id)?;
     signup::forget_join_code(tx, user_id)?;
 

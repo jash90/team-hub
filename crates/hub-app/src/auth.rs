@@ -341,7 +341,7 @@ fn bearer_token(parts: &Parts) -> Option<String> {
 }
 
 /// Id, name, e-mail, role, organization and role in it, in this order.
-fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::Result<AuthUser> {
+pub(crate) fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::Result<AuthUser> {
     let role: String = row.get(3)?;
     let org_role: String = row.get(5)?;
 
@@ -555,6 +555,78 @@ impl FromRequestParts<App> for EvenFrozen {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
         member(app, parts).map(Self)
+    }
+}
+
+/// The caller of the one endpoint an app connected through OAuth may call (TEAM-83, `docs/oauth.md`):
+/// the MCP endpoint. An access token (`services::oauth::ACCESS_PREFIX`) acts only at the address it
+/// was given for; anything else is taken as [`EvenFrozen`] takes it. Every other endpoint refuses an
+/// access token, which is in no table of API tokens or sessions.
+///
+/// A refusal for want of a caller says where to learn how to become one (RFC 9728 §5.1), which is
+/// how ChatGPT or Claude.ai find out that they are to connect with OAuth.
+pub struct OAuthOrMember(pub AuthUser);
+
+/// The refusal of [`OAuthOrMember`]: an [`ApiError`], with `WWW-Authenticate` when it is a 401.
+pub struct Challenge {
+    pub error: ApiError,
+    /// The address of the endpoint's protected resource metadata.
+    pub metadata: String,
+    /// An access token was sent and is no good (RFC 6750 §3.1).
+    pub invalid_token: bool,
+}
+
+impl axum::response::IntoResponse for Challenge {
+    fn into_response(self) -> axum::response::Response {
+        let unauthorized = self.error.status == axum::http::StatusCode::UNAUTHORIZED;
+        let mut response = self.error.into_response();
+
+        if unauthorized {
+            let invalid = if self.invalid_token { ", error=\"invalid_token\"" } else { "" };
+            let value = format!("Bearer resource_metadata=\"{}\"{invalid}", self.metadata);
+
+            if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+                response.headers_mut().insert(axum::http::header::WWW_AUTHENTICATE, value);
+            }
+        }
+
+        response
+    }
+}
+
+/// The address a request was made to, as it is outside (`TEAM_HUB_BASE_URL` and the path): what an
+/// access token is given for, and what its protected resource metadata is named after.
+pub fn resource_of(app: &App, parts: &Parts) -> String {
+    let path = parts.extensions.get::<axum::extract::OriginalUri>().map_or_else(|| parts.uri.path().to_string(), |original| original.path().to_string());
+
+    format!("{}{}", app.config.base_url.trim_end_matches('/'), path.trim_end_matches('/'))
+}
+
+/// The address of the protected resource metadata of `resource` (RFC 9728 §3.1).
+pub fn metadata_of(app: &App, resource: &str) -> String {
+    let base = app.config.base_url.trim_end_matches('/');
+
+    format!("{base}/.well-known/oauth-protected-resource{}", resource.strip_prefix(base).unwrap_or_default())
+}
+
+impl FromRequestParts<App> for OAuthOrMember {
+    type Rejection = Challenge;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        let resource = resource_of(app, parts);
+        let challenge = |error: ApiError, invalid_token: bool| Challenge { error, metadata: metadata_of(app, &resource), invalid_token };
+
+        if let Some(token) = bearer_token(parts).filter(|token| token.starts_with(crate::services::oauth::ACCESS_PREFIX)) {
+            let user = crate::services::oauth::user_for_access_token(app, &token, &resource).map_err(|error| challenge(error, false))?;
+            let user = user.ok_or_else(|| challenge(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "invalid_token", "The access token is wrong, expired or revoked"), true))?;
+
+            return Ok(Self(match parts.extensions.get::<ModuleScope>() {
+                Some(ModuleScope(module_id)) => user.through(module_id),
+                None => user,
+            }));
+        }
+
+        member(app, parts).map(Self).map_err(|error| challenge(error, false))
     }
 }
 

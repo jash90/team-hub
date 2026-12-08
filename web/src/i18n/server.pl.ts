@@ -160,6 +160,11 @@ export const exact: Record<string, string> = {
   'The app needs a name of 1 to 80 characters': 'Aplikacja musi mieć nazwę o długości od 1 do 80 znaków',
   'Too many apps are waiting to be connected; try again in a few minutes': 'Zbyt wiele aplikacji czeka na połączenie; spróbuj ponownie za kilka minut',
   'An app is connected in the browser, signed in, not with an API token': 'Aplikację łączy się w przeglądarce, po zalogowaniu, a nie tokenem API',
+  // Apps connected through OAuth (TEAM-83).
+  'An app is connected in the browser, signed in, not with a token': 'Aplikację łączy się w przeglądarce, po zalogowaniu, a nie tokenem',
+  'This request to connect has expired or was answered already; start again in the app': 'Ta prośba o połączenie wygasła albo już na nią odpowiedziano; zacznij od nowa w aplikacji',
+  'The access token is wrong, expired or revoked': 'Token dostępu jest błędny, wygasł albo został odwołany',
+  App: 'aplikacja',
   'Somebody else has connected this app already': 'Tę aplikację połączył już ktoś inny',
   'This is not the app that asked to be connected': 'To nie ta aplikacja prosiła o połączenie',
   'This person can sign in already': 'Ta osoba może się już zalogować',

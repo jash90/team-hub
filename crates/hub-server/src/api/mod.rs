@@ -14,6 +14,7 @@ mod keys;
 mod links;
 mod mail;
 mod notifications;
+mod oauth;
 mod orgs;
 mod overview;
 mod pairing;
@@ -60,6 +61,7 @@ pub fn router() -> Router<App> {
         .merge(runners::routes())
         .merge(keys::routes())
         .merge(pairing::routes())
+        .merge(oauth::routes())
         .merge(tasks::routes())
         .merge(stream::routes())
         .merge(admin::routes())

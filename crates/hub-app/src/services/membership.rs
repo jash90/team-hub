@@ -17,7 +17,7 @@ use crate::app::Tx;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
-use crate::services::{invitations, orgs};
+use crate::services::{invitations, oauth, orgs};
 
 /// Whether the person `u` can sign in: an active account with a password, and an active
 /// membership in some organization for a session to act in.
@@ -163,6 +163,7 @@ pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     tx.execute("DELETE FROM notification WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM api_token WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
+    oauth::forget(tx, user_id, Some(org_id))?;
     tx.execute("DELETE FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     tx.execute(
         "INSERT INTO org_former_member (org_id, user_id, left_at) VALUES (?1, ?2, ?3) ON CONFLICT (org_id, user_id) DO UPDATE SET left_at = ?3",
