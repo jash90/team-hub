@@ -6,6 +6,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use hub_app::access::project_access;
 use hub_app::services::audit;
+use hub_app::auth::EvenFrozen;
 use hub_app::{Actor, ApiResult, App, AuthUser};
 use hub_core::Id;
 use serde::Deserialize;
@@ -75,7 +76,8 @@ async fn get_run(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> 
     .map(Json)
 }
 
-async fn cancel(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<AgentRun> {
+/// Also while the organization is to be deleted (TEAM-63): a run can always be stopped.
+async fn cancel(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id): Path<Id>) -> Reply<AgentRun> {
     app.run(move |app| app.write(user.actor(), |tx| runs::cancel(tx, &user, id))).await.map(Json)
 }
 

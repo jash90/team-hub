@@ -438,6 +438,9 @@ pub fn finish(app: &App, user: &AuthUser, session_hash: &str, query: &HashMap<St
     let site = (!choosing).then(|| sites[0].clone());
 
     app.db.write(|tx| {
+        // A GET from Atlassian, which the freeze of an organization that is to be deleted (TEAM-63)
+        // does not stop on its own.
+        crate::services::org_deletion::refuse_if_frozen(tx, user.org)?;
         store_tokens(app, tx, user.org, &grant)?;
         tx.execute(
             "INSERT INTO atlassian_connection (org_id, state, cloud_id, site_url, site_name, sites, scopes, expires_at, connected_by, connected_at,

@@ -142,7 +142,9 @@ pub fn ask(tx: &Tx, caller: &Account, code: &str) -> ApiResult<()> {
         return Ok(());
     };
 
-    if orgs::is_member(tx, org_id, caller.id())? {
+    // An organization that is to be deleted takes nobody in (TEAM-63); asking it does nothing, as
+    // asking with a wrong code does.
+    if orgs::is_member(tx, org_id, caller.id())? || super::org_deletion::is_frozen(tx, org_id)? {
         return Ok(());
     }
 

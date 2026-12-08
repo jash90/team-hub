@@ -86,7 +86,12 @@ fn artifacts_dir(app: &App) -> PathBuf {
 }
 
 fn run_dir(app: &App, run_id: Id) -> PathBuf {
-    artifacts_dir(app).join(run_id.to_string())
+    app.config.data_dir.join(run_folder(run_id))
+}
+
+/// The folder of the files of run `run_id`, relative to the data directory.
+pub fn run_folder(run_id: Id) -> PathBuf {
+    FilePath::new("e2e-artifacts").join(run_id.to_string())
 }
 
 fn too_large(message: impl Into<String>) -> ApiError {

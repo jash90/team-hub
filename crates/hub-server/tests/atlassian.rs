@@ -369,6 +369,18 @@ async fn an_owner_who_is_no_longer_one_when_atlassian_sends_them_back_connects_n
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_return_to_an_organization_that_is_now_to_be_deleted_connects_nothing() {
+    let mut hub = Hub::start().await;
+    let state = started(&mut hub.admin).await;
+    // The organization was asked to be deleted while the owner gave consent on Atlassian.
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1", [])?)).unwrap();
+
+    assert_eq!(back_with(&mut hub.admin, &state).await, "/settings/atlassian?error=failed");
+    assert_eq!(hub.count("SELECT count(*) FROM atlassian_connection"), 0);
+    assert_eq!(hub.count("SELECT count(*) FROM org_secret WHERE org_id = 1 AND name LIKE 'atlassian.%'"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_an_owner_in_the_browser_connects_and_another_organization_neither_sees_nor_uses_it() {
     let mut hub = Hub::start().await;
     let (mut mia, _) = hub.admin.member("Mia Member", "mia@example.com").await;

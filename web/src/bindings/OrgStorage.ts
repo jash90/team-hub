@@ -5,4 +5,10 @@
  * they may take (TEAM-63). `custom_quota` when the instance's operator gave it a quota of its own
  * rather than the instance's default.
  */
-export type OrgStorage = { orgId: number, name: string, usedBytes: number, quotaBytes: number, customQuota: boolean, };
+export type OrgStorage = { orgId: number, name: string, usedBytes: number, quotaBytes: number, customQuota: boolean, 
+/**
+ * When the organization is to be deleted, while its owners' request waits out its grace
+ * period; the instance's operator sees the pending deletions here. Absent otherwise, and
+ * from an older server.
+ */
+deleteAfter?: string, };

@@ -5,7 +5,7 @@ import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgStorage } from '../bindings/OrgStorage.ts';
 import { bytesToGb, changesQuota, gbToBytes, share } from '../bytes.ts';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
-import { formatSize, t } from '../i18n/index.ts';
+import { formatDateTime, formatSize, t } from '../i18n/index.ts';
 import { useRemote } from '../session.tsx';
 
 /** "1.2 GB of 5 GB", with the bar that shows it. */
@@ -53,7 +53,7 @@ export function InstanceStorageCard() {
   return (
     <SettingsCard
       title={t('Storage')}
-      lead={t('What each organization’s files take, and its quota. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.')}
+      lead={t('What each organization’s files take, and its quota; an organization its owners asked to delete says when it goes. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.')}
     >
       {storage.error && !data && <ErrorNote message={storage.error} />}
       {!data && !storage.error && <SkeletonRows rows={3} />}
@@ -114,7 +114,8 @@ function QuotaRow({ storage, onSaved }: { storage: OrgStorage; onSaved: () => vo
   return (
     <tr>
       <td>
-        {storage.name} {storage.customQuota ? <Tag tone="blue">{t('Own quota')}</Tag> : null}
+        {storage.name} {storage.customQuota ? <Tag tone="blue">{t('Own quota')}</Tag> : null}{' '}
+        {storage.deleteAfter ? <Tag tone="red">{t('Deleted after {date}', { date: formatDateTime(storage.deleteAfter) })}</Tag> : null}
       </td>
       <td>
         <Usage storage={storage} />

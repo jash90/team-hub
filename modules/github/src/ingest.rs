@@ -420,6 +420,11 @@ fn announce(tx: &Tx, issue_id: Id, action: &str, repo_name: &str, pr: &Value) ->
 /// through, or of the person whose action it repeats. Everything it stores is idempotent, so a
 /// redelivery changes nothing.
 pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<Ingested> {
+    // An organization that is to be deleted can only be read until then (TEAM-63).
+    if hub_app::services::org_deletion::is_frozen(tx, org_id)? {
+        return Ok(Ingested::ignored("the organization is to be deleted"));
+    }
+
     if event == "ping" {
         return Ok(Ingested { outcome: "pong".to_string(), ..Default::default() });
     }

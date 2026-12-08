@@ -14,6 +14,7 @@ use hub_app::auth::MaybeUser;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::services::audit::{self, Target};
+use hub_app::services::org_deletion;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::{AuditKind, Id};
 use rusqlite::{Connection, OptionalExtension};
@@ -406,6 +407,9 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Qu
             let state = app
                 .db
                 .write(|tx| {
+                    // A GET from GitHub, which the freeze of an organization that is to be deleted
+                    // (TEAM-63) does not stop on its own.
+                    org_deletion::refuse_if_frozen(tx, user.org)?;
                     // Noted for the organization until it is claimed, so that it can be finished later.
                     tx.execute(
                         "INSERT INTO gh_unfinished_installation (installation_id, org_id, started_by, started_at) VALUES (?1, ?2, ?3, ?4)
@@ -477,6 +481,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
             let repos = fetch_installation_repos(app, installation)?;
 
             app.db.write(|tx| {
+                org_deletion::refuse_if_frozen(tx, user.org)?;
                 // One installation serves one organization: another one keeps what it claimed, also
                 // while GitHub has it suspended, until it disconnects it. Whoever reaches the
                 // installation on GitHub knows it exists.

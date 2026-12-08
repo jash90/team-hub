@@ -267,15 +267,6 @@ pub fn delete_project(app: &App, tx: &Tx, access: &ProjectAccess, confirmed: &st
         return Err(ApiError::bad_request("Type the project's key to delete it"));
     }
 
-    for module in &app.modules {
-        module.project_deleting(tx, access.id)?;
-    }
-
-    let files: Vec<String> =
-        query_all(tx, "SELECT path FROM attachment WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)", [access.id], |row| row.get(0))?;
-    let last: Id = get_setting(tx, LAST_DELETED)?.unwrap_or(0);
-    set_setting(tx, LAST_DELETED, &last.max(access.id))?;
-
     // The numbers of the events must go on rising, so this one is there before the others go.
     // It is about no project: nobody may see this one any more, and everybody is to ask again.
     tx.emit_in(orgs::project_org(tx, access.id)?, "project.deleted", None, json!({}))?;
@@ -283,16 +274,37 @@ pub fn delete_project(app: &App, tx: &Tx, access: &ProjectAccess, confirmed: &st
     let name: String = tx.query_row("SELECT name FROM project WHERE id = ?1", [access.id], |row| row.get(0))?;
     tx.audit_project(access, AuditKind::ProjectDeleted, Target::project(access.id, &access.key), json!({ "name": name }))?;
 
+    let files = remove_project(app, tx, access.id)?;
+    tracing::info!("the project {} was deleted", access.key);
+
+    Ok(files)
+}
+
+/// Deletes project `project_id` with everything still in it, with nobody asked and nothing said:
+/// what `delete_project` does once it has checked, announced and logged the deletion, and what
+/// deleting an organization does to each of its projects (`org_deletion`), whose issues it has
+/// mostly deleted already, a few at a time. Each module hears of it first (`project_deleting`).
+/// Answers the files of the attachments that went, for the caller to remove once this has
+/// committed.
+pub fn remove_project(app: &App, tx: &Tx, project_id: Id) -> ApiResult<Vec<String>> {
+    for module in &app.modules {
+        module.project_deleting(tx, project_id)?;
+    }
+
+    let files: Vec<String> =
+        query_all(tx, "SELECT path FROM attachment WHERE issue_id IN (SELECT id FROM issue WHERE project_id = ?1)", [project_id], |row| row.get(0))?;
+    let last: Id = get_setting(tx, LAST_DELETED)?.unwrap_or(0);
+    set_setting(tx, LAST_DELETED, &last.max(project_id))?;
+
     let mine = "(SELECT id FROM issue WHERE project_id = ?1)";
     let mine_as_text = "(SELECT CAST(id AS TEXT) FROM issue WHERE project_id = ?1)";
 
-    tx.execute("DELETE FROM event WHERE project_id = ?1", [access.id])?;
-    tx.execute(&format!("UPDATE event SET issue_id = NULL WHERE issue_id IN {mine}"), [access.id])?;
-    tx.execute(&format!("DELETE FROM link WHERE from_kind = 'issue' AND from_id IN {mine_as_text}"), [access.id])?;
-    tx.execute(&format!("DELETE FROM link WHERE to_kind = 'issue' AND to_id IN {mine_as_text}"), [access.id])?;
-    tx.execute(&format!("DELETE FROM issue_fts WHERE rowid IN {mine}"), [access.id])?;
-    tx.execute("DELETE FROM project WHERE id = ?1", [access.id])?;
-    tracing::info!("the project {} was deleted", access.key);
+    tx.execute("DELETE FROM event WHERE project_id = ?1", [project_id])?;
+    tx.execute(&format!("UPDATE event SET issue_id = NULL WHERE issue_id IN {mine}"), [project_id])?;
+    tx.execute(&format!("DELETE FROM link WHERE from_kind = 'issue' AND from_id IN {mine_as_text}"), [project_id])?;
+    tx.execute(&format!("DELETE FROM link WHERE to_kind = 'issue' AND to_id IN {mine_as_text}"), [project_id])?;
+    tx.execute(&format!("DELETE FROM issue_fts WHERE rowid IN {mine}"), [project_id])?;
+    tx.execute("DELETE FROM project WHERE id = ?1", [project_id])?;
 
     Ok(files)
 }
@@ -796,7 +808,6 @@ pub struct TransitionInput {
     pub name: String,
 }
 
-/// Replaces the project's whole list of allowed transitions.
 /// A project's transitions, each as "From → To (name)", as the audit log compares them.
 fn transition_lines(connection: &Connection, project_id: Id) -> ApiResult<Vec<String>> {
     query_all(
@@ -809,6 +820,7 @@ fn transition_lines(connection: &Connection, project_id: Id) -> ApiResult<Vec<St
     )
 }
 
+/// Replaces the project's whole list of allowed transitions.
 pub fn replace_transitions(tx: &Tx, access: &ProjectAccess, transitions: &[TransitionInput]) -> ApiResult<()> {
     access.require_admin()?;
     let before = transition_lines(tx, access.id)?;

@@ -8,6 +8,7 @@ use hub_app::client::ClientIp;
 use hub_app::services::audit::Target;
 use hub_app::services::invitations::{self, AddressInput, Delivery};
 use hub_app::services::membership;
+use hub_app::services::org_deletion;
 use hub_app::services::orgs;
 use hub_app::services::signup;
 use hub_app::services::users::{self, NewUser, UserPatch};
@@ -164,7 +165,27 @@ async fn update_me(State(app): State<App>, caller: Account, client: ClientIp, he
     app.run(move |app| {
         app.write(caller.actor(), |tx| {
             let (before, changed) = match &caller {
-                Account::Member(user) => (user.email.clone(), users::update_user(tx, user, user.id, &patch)?),
+                Account::Member(user) => {
+                    // An owner changes their own role or activity here as well as by their id, and
+                    // the administrator of the instance their own role: the log says so either way.
+                    let member = users::get_member(tx, user.org, user.id)?;
+
+                    // Their role and whether they are active belong to the organization, which can
+                    // only be read while it is to be deleted (TEAM-63); their account does not. A
+                    // form that sends them as they are changes nothing of the organization.
+                    let changes_org = patch.org_role.is_some_and(|role| Some(role) != member.org_role)
+                        || patch.active.is_some_and(|active| active != member.active)
+                        || patch.role.is_some_and(|role| role != member.role);
+
+                    if changes_org {
+                        org_deletion::refuse_if_frozen(tx, user.org)?;
+                    }
+
+                    let changed = users::update_user(tx, user, user.id, &patch)?;
+                    users::audit_changes(tx, user, &member, &changed)?;
+
+                    (user.email.clone(), changed)
+                }
                 Account::Newcomer(newcomer) => (newcomer.email.clone(), users::change_newcomer(tx, newcomer.id, &patch)?),
             };
 

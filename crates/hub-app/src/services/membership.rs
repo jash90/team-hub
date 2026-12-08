@@ -46,6 +46,26 @@ pub fn other_operators(connection: &Connection, user_id: Id) -> ApiResult<i64> {
     Ok(connection.query_row(&sql, [user_id], |row| row.get(0))?)
 }
 
+/// Refuses to delete `org_id` (TEAM-63) when that would leave the instance without an
+/// administrator who can sign in: one of its people is one, and no administrator can sign in
+/// through another organization that is not to be deleted itself. Deleting it takes every
+/// membership in it at once, so this is `may_depart`'s check for all of its people.
+pub fn may_go(connection: &Connection, org_id: Id) -> ApiResult<()> {
+    let operator = "u.role = 'admin' AND u.active = 1 AND u.password_hash IS NOT NULL";
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = ?1 AND m.active = 1 AND {operator}),
+                EXISTS (SELECT 1 FROM org_member m JOIN user u ON u.id = m.user_id JOIN organization o ON o.id = m.org_id
+                        WHERE m.org_id != ?1 AND m.active = 1 AND o.delete_after IS NULL AND {operator})"
+    );
+    let (here, elsewhere): (bool, bool) = connection.query_row(&sql, [org_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+    if here && !elsewhere {
+        return Err(ApiError::conflict("The last administrator of this instance belongs to this organization alone"));
+    }
+
+    Ok(())
+}
+
 /// Another organization `user_id` is active in than `org_id`, the first of them.
 fn active_elsewhere(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<Option<Id>> {
     query_one(

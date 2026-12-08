@@ -56,12 +56,13 @@ impl Schedules {
     }
 }
 
-/// Every project that is not archived, with its organization and the day `slot` last ran for in it.
+/// Every project that is not archived, of an organization that is not to be deleted (TEAM-63: it
+/// can only be read until then), with its organization and the day `slot` last ran for in it.
 fn last_runs(connection: &Connection, slot: TaskSlot) -> ApiResult<Vec<(Id, String, Id, Option<NaiveDate>)>> {
     query_all(
         connection,
         "SELECT p.id, p.key, p.org_id, r.ran_for FROM project p LEFT JOIN schedule_slot_run r ON r.project_id = p.id AND r.slot = ?1
-         WHERE p.archived = 0 ORDER BY p.id",
+         WHERE p.archived = 0 AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL) ORDER BY p.id",
         [slot.as_str()],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?.and_then(|day| day.parse().ok()))),
     )

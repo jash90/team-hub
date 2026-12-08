@@ -191,6 +191,29 @@ pub trait Module: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Refuses, with the reason, to delete organization `org_id` now (TEAM-63): while it imports
+    /// from another system, say. Asked when an owner requests the deletion, and again before the
+    /// deletion starts, which then waits for the next round. Called for switched-off modules too,
+    /// which tell from `app` that they are off: an owner cannot reach a switched-off module to do
+    /// what it asks.
+    fn org_deletion_refused(&self, _app: &App, _connection: &Connection, _org_id: Id) -> ApiResult<()> {
+        Ok(())
+    }
+
+    /// Called while organization `org_id` is being deleted (TEAM-63, `services::org_deletion`),
+    /// for switched-off modules too, before its projects go. Deletes what the module keeps of the
+    /// organization, its projects' rows too where there are many (each project still goes through
+    /// `project_deleting` afterwards), in small batches (`org_deletion::in_batches`), each in a
+    /// transaction of its own, and notes the files they name in the same transaction
+    /// (`org_deletion::remove_file_later`): they are removed from disk once it has committed. The
+    /// organization's people are gone already. It may be called again after a restart, with part
+    /// of it done: running it again removes nothing more. Whatever the module leaves of the
+    /// organization in a column named `org_id` the core deletes afterwards, but what refers to it
+    /// some other way (a full-text index, a `link`, a file) is the module's to remove here.
+    fn org_deleting(&self, _app: &App, _org_id: Id) -> ApiResult<Vec<Removed>> {
+        Ok(Vec::new())
+    }
+
     /// Called by the cleanup of old data (`services::retention`), at most once an hour, for every
     /// organization and then once with `None` for rows that belong to none; for switched-off
     /// modules too. Deletes what the module keeps of that organization that is older than its

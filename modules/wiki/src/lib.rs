@@ -16,6 +16,8 @@ pub mod types;
 use axum::Router;
 use hub_app::db::query_all;
 use hub_app::access::ProjectAccess;
+use hub_app::services::org_deletion;
+use hub_app::services::retention::Removed;
 use hub_app::{ApiResult, App, AuthUser, Event, Module, ModuleMeta, ToolSpec, Tx};
 use hub_app::services::exports::OrgTable;
 use hub_core::templates::ProjectTemplate;
@@ -192,6 +194,36 @@ impl Module for WikiModule {
         }
 
         Ok(())
+    }
+
+    /// Every space of an organization that is being deleted (TEAM-63), its projects' too: the pages
+    /// a batch at a time, with their entries of the search index and the links that name them,
+    /// which no foreign key takes with them, then each space.
+    fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
+        let pages = org_deletion::in_batches(app, |tx| {
+            let batch = "SELECT p.id FROM wiki_page p JOIN wiki_space s ON s.id = p.space_id WHERE s.org_id = ?1 ORDER BY p.id LIMIT 200";
+            let ids: Vec<Id> = query_all(tx, batch, [org_id], |row| row.get(0))?;
+
+            if ids.is_empty() {
+                return Ok(0);
+            }
+
+            let ids_json = serde_json::to_string(&ids)?;
+            let pages = "SELECT value AS id FROM json_each(?1)";
+            links::forget_pages(tx, pages, [&ids_json])?;
+            tx.execute(&format!("DELETE FROM wiki_fts WHERE rowid IN ({pages})"), [&ids_json])?;
+            tx.execute(&format!("DELETE FROM wiki_page WHERE id IN ({pages})"), [&ids_json])?;
+
+            Ok(ids.len())
+        })?;
+        let spaces = org_deletion::in_batches(app, |tx| {
+            let Some(space) = spaces::of_org(tx, org_id)?.into_iter().next() else { return Ok(0) };
+            spaces::delete_space(tx, &space)?;
+
+            Ok(1)
+        })?;
+
+        Ok(vec![Removed::rows("wiki pages", pages), Removed::rows("wiki spaces", spaces)])
     }
 
     /// A project started from a template gets a space of its own with the template's pages.

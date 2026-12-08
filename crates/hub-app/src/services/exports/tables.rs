@@ -74,7 +74,11 @@ pub fn secret_looking(column: &str) -> bool {
 /// (`Module::org_link_ends`).
 pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
     vec![
-        OrgTable::rows("organization", "SELECT id, name, created_at, founded_by FROM organization WHERE id = ?1"),
+        // With its deletion, should one be asked for (TEAM-63): when, by whom and until when.
+        OrgTable::rows(
+            "organization",
+            "SELECT id, name, created_at, founded_by, deletion_requested_at, deletion_requested_by, delete_after, deleting_since FROM organization WHERE id = ?1",
+        ),
         // Its members and former members, whom its issues, comments and changes name; never a
         // password hash, nor what belongs to the account alone. Of a former member only what the
         // pages still show (`users::former_members`): their name and colour, not their address.
@@ -147,6 +151,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::left("secret", "the instance's sealed tokens and people's own keys"),
         OrgTable::left("setting", "the instance's settings"),
         OrgTable::left("org_export", "the archives themselves"),
+        OrgTable::left("org_deletion_file", "files of deleted organizations still to be removed from disk, of no organization that is left"),
         OrgTable::left("migration", "which migrations the database has had"),
         OrgTable::left("issue_fts", "the search index, made from the issues and comments"),
     ]

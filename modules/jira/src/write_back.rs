@@ -56,6 +56,41 @@ pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     Ok(on.unwrap_or(false))
 }
 
+/// Refuses to let organization `org_id` be deleted while one of its imports waits or runs, or to
+/// let it be asked for while the changes of one of its projects go to Jira (TEAM-63). Sending that
+/// is left on where the module is switched off, for the instance or the project, sends nothing, and
+/// its owners cannot reach it to switch it off; the deletion switches it off itself
+/// (`org_deleting`), so once asked for it does not wait for that either.
+pub fn org_let_go(app: &App, connection: &Connection, org_id: Id) -> ApiResult<()> {
+    let sending: Option<i64> = if app.module_enabled("jira") {
+        query_one(
+            connection,
+            &format!(
+                "SELECT 1 FROM jira_project j JOIN project p ON p.id = j.project_id JOIN organization o ON o.id = p.org_id
+                 WHERE j.write_back = 1 AND p.org_id = ?1 AND o.delete_after IS NULL AND {} LIMIT 1",
+                hub_app::services::project_modules::on_in_project("jira", "p.id")
+            ),
+            [org_id],
+            |row| row.get(0),
+        )?
+    } else {
+        None
+    };
+
+    if sending.is_some() {
+        return Err(ApiError::conflict("Changes in a project of this organization go to Jira; switch that off first"));
+    }
+
+    let importing: Option<i64> =
+        query_one(connection, "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running') AND org_id = ?1 LIMIT 1", [org_id], |row| row.get(0))?;
+
+    if importing.is_some() {
+        return Err(ApiError::conflict("A Jira import of this organization is running; wait until it is done or cancel it"));
+    }
+
+    Ok(())
+}
+
 /// Refuses to let a project be deleted that an import of its organization or the worker is busy
 /// with, or will be.
 pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
@@ -82,8 +117,11 @@ pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
 }
 
 /// Of `jira_project j` joined to `project p`: the projects the worker sends and pulls, those whose
-/// changes go to Jira and that have not switched the module off.
-const PULLED: &str = "j.write_back = 1 AND p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira')";
+/// changes go to Jira and that have not switched the module off. Not those of an organization that
+/// is to be deleted (TEAM-63), which nothing changes, from Jira either: neither the worker nor a
+/// delivery of Jira's webhooks touches them.
+const PULLED: &str = "j.write_back = 1 AND p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira')
+    AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)";
 
 /// The projects whose changes go to Jira: id, key here, and the same in Jira.
 pub fn projects(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String, String)>> {

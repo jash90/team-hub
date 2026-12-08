@@ -4641,3 +4641,8 @@ td > .picker-field {
   border-bottom: 1px solid var(--line);
   font-size: 13px;
 }
+
+/* An organization its owners asked to delete (TEAM-63): read-only until the date. */
+.org-deletion {
+  background: var(--amber-soft);
+}

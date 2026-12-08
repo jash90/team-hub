@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import type { OrgExport } from '../bindings/OrgExport.ts';
 import { Button, ErrorNote, SettingsCard, SkeletonRows, Spinner, useBusy } from '../components/ui.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
-import { useRemote } from '../session.tsx';
+import { useRemote, useSession } from '../session.tsx';
 
 /** How often the card asks again while an archive is being made, should a live update be missed. */
 const POLL_MS = 5000;
@@ -12,9 +12,11 @@ const POLL_MS = 5000;
 /**
  * The archive of the organization's data and files (TEAM-63), for its owners: they ask for one,
  * it is made in the background, and they download it for seven days. Only the newest ready one is
- * kept; it stays downloadable while a newer one is being made or after that one failed.
+ * kept; it stays downloadable while a newer one is being made or after that one failed. While the
+ * organization is to be deleted no new one is made, and the last one stays downloadable.
  */
 export function OrgExportCard() {
+  const frozen = Boolean(useSession().boot.org?.deletion);
   const remote = useRemote(() => api.get<OrgExport | null>('/api/org/export'), [], (event) => event.kind === 'org.export');
   const [busy, run] = useBusy();
   const exported = remote.data;
@@ -48,8 +50,9 @@ export function OrgExportCard() {
         <div className="form">
           {exported && <ExportStatus exported={exported} />}
           {exported?.earlier && <ExportLink exported={exported.earlier} />}
+          {frozen && <p className="muted">{t('While the organization is to be deleted no new archive is made; the last one can be downloaded until the deletion starts.')}</p>}
           <div>
-            <Button variant={exported?.downloadUrl ? 'default' : 'primary'} onClick={start} disabled={busy || running}>
+            <Button variant={exported?.downloadUrl ? 'default' : 'primary'} onClick={start} disabled={busy || running || frozen}>
               {exported ? t('Make a new archive') : t('Make an archive')}
             </Button>
           </div>

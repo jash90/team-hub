@@ -97,6 +97,13 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
+    // Deleting an organization (TEAM-63): none is to be deleted.
+    for row in dump.get_mut("organization").into_iter().flatten() {
+        for _ in 0..4 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "organization: nothing is to be deleted: {row:?}");
+        }
+    }
+
     // The storage quota (TEAM-63): every attachment and test run file gets its organization, through
     // its issue or run and project, and `org_storage` and `e2e_storage` are filled from them
     // (checked in the test itself).
@@ -479,6 +486,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // The archives of an organization's data (TEAM-63): one being made at a time, found by organization.
     expected.insert("org_export_running".to_string(), "CREATE UNIQUE INDEX org_export_running ON org_export (org_id) WHERE state = 'running'".to_string());
     expected.insert("org_export_by_org".to_string(), "CREATE INDEX org_export_by_org ON org_export (org_id, id)".to_string());
+    // Deleting an organization (TEAM-63): the cleanup finds the ones whose week is over.
+    expected.insert(
+        "organization_to_delete".to_string(),
+        "CREATE INDEX organization_to_delete ON organization (delete_after) WHERE delete_after IS NOT NULL".to_string(),
+    );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

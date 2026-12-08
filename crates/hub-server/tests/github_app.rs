@@ -475,6 +475,43 @@ async fn what_an_unfinished_installation_sends_is_shown_to_nobody_until_its_orga
     assert_eq!(unfinished_ids(second.get("/api/m/github/app").await), [9999]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_that_is_to_be_deleted_neither_starts_nor_finishes_an_installation() {
+    let mut hub = web().await;
+    hub.register().await;
+    let app = hub.app.clone();
+    let github = hub.github.clone();
+    github.state().user_installations = vec![7, 8];
+    let (mut second, _) = common::other_org(&app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+    let rows = |sql: &str| app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get::<_, i64>(0))?)).unwrap();
+    let freeze = |frozen: bool| {
+        let after = if frozen { Some("2099-01-01T00:00:00.000Z") } else { None };
+        app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = ?1 WHERE id = 2", [after])?)).unwrap();
+    };
+
+    // Olga links her GitHub account first: only a linked account starts an installation.
+    assert_eq!(Hub::link_with(&github, &mut second, json!({ "id": 1, "login": "hub-owner" })).await, "/settings/profile?github=linked");
+
+    // Started before the request to delete it, finished after.
+    let (_, location) = second.visit("/hooks/github/app/setup?installation_id=7&setup_action=install").await;
+    let state = parameter(&location.unwrap(), "state").unwrap();
+    freeze(true);
+    let (_, location) = second.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await;
+    assert!(location.as_deref().unwrap_or("").starts_with("/settings/github?error="), "{location:?}");
+
+    // Started after it.
+    let landed = Hub::install_as(&github, &mut second, 8).await;
+    assert!(landed.starts_with("/settings/github?error="), "{landed}");
+
+    assert_eq!(rows("SELECT count(*) FROM gh_installation WHERE org_id = 2"), 0);
+    assert_eq!(rows("SELECT count(*) FROM gh_unfinished_installation WHERE org_id = 2 AND installation_id = 8"), 0);
+    assert_eq!(rows("SELECT count(*) FROM org_audit WHERE org_id = 2 AND kind = 'github.connected'"), 0);
+
+    // Taken back, it connects as before.
+    freeze(false);
+    assert_eq!(Hub::install_as(&github, &mut second, 8).await, "/settings/github?installed=acme");
+}
+
 /// A client that sends the person's API token instead of their session.
 async fn with_token(person: &mut Client) -> Client {
     let token = person.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().expect("a token").to_string();

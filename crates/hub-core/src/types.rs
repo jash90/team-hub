@@ -669,6 +669,25 @@ pub struct OwnJoinRequest {
 pub struct Organization {
     pub id: Id,
     pub name: String,
+    /// Set while an owner's request to delete the organization waits out its grace period
+    /// (TEAM-63): the organization can then only be read, and its owners can still take the
+    /// request back. Absent otherwise, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deletion: Option<OrgDeletion>,
+}
+
+/// An owner's request to delete an organization with everything in it (TEAM-63). Until
+/// `delete_after` the organization is frozen, readable by its people and changed by nobody, and
+/// any of its owners can take the request back; then it is deleted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OrgDeletion {
+    pub requested_at: String,
+    /// The owner who asked, by name; none once their account is gone.
+    pub requested_by: Option<String>,
+    pub delete_after: String,
 }
 
 /// An organization the signed-in person is an active member of, with what they are in it: the
@@ -680,6 +699,11 @@ pub struct MyOrganization {
     pub id: Id,
     pub name: String,
     pub role: OrgRole,
+    /// When the organization is to be deleted, while an owner's request to delete it waits
+    /// (TEAM-63). Absent otherwise, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delete_after: Option<String>,
 }
 
 /// What an organization's files take on the server (attachments, test run files) against what
@@ -694,6 +718,12 @@ pub struct OrgStorage {
     pub used_bytes: i64,
     pub quota_bytes: i64,
     pub custom_quota: bool,
+    /// When the organization is to be deleted, while its owners' request waits out its grace
+    /// period; the instance's operator sees the pending deletions here. Absent otherwise, and
+    /// from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delete_after: Option<String>,
 }
 
 /// The storage of every organization, for the instance's operator, with what the instance itself
@@ -916,6 +946,8 @@ string_enum!(
         OrgFounded => "org.founded",
         OrgQuotaChanged => "org.quota_changed",
         OrgExported => "org.exported",
+        OrgDeletionRequested => "org.deletion_requested",
+        OrgDeletionCancelled => "org.deletion_cancelled",
         MemberAdded => "member.added",
         MemberRoleChanged => "member.role_changed",
         MemberInstanceRoleChanged => "member.instance_role_changed",

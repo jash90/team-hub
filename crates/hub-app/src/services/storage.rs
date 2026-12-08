@@ -63,20 +63,24 @@ pub fn used_bytes(connection: &Connection, app: &App, org_id: Id) -> ApiResult<i
     Ok(used)
 }
 
-fn storage_of(connection: &Connection, app: &App, (org_id, name, quota): (Id, String, Option<i64>)) -> ApiResult<OrgStorage> {
+/// An organization as `organizations` reads it: its id, name, own quota and when it is to be deleted.
+type Found = (Id, String, Option<i64>, Option<String>);
+
+fn storage_of(connection: &Connection, app: &App, (org_id, name, quota, delete_after): Found) -> ApiResult<OrgStorage> {
     Ok(OrgStorage {
         org_id,
         name,
         used_bytes: used_bytes(connection, app, org_id)?,
         quota_bytes: quota.unwrap_or(app.config.org_quota_bytes),
         custom_quota: quota.is_some(),
+        delete_after,
     })
 }
 
-const ORGANIZATIONS: &str = "SELECT o.id, o.name, s.quota_bytes FROM organization o LEFT JOIN org_storage s ON s.org_id = o.id";
+const ORGANIZATIONS: &str = "SELECT o.id, o.name, s.quota_bytes, o.delete_after FROM organization o LEFT JOIN org_storage s ON s.org_id = o.id";
 
-fn organizations(connection: &Connection, filter: &str, params: impl rusqlite::Params) -> ApiResult<Vec<(Id, String, Option<i64>)>> {
-    query_all(connection, &format!("{ORGANIZATIONS} {filter}"), params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+fn organizations(connection: &Connection, filter: &str, params: impl rusqlite::Params) -> ApiResult<Vec<Found>> {
+    query_all(connection, &format!("{ORGANIZATIONS} {filter}"), params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
 }
 
 /// What the files of `org_id` take, and its quota.

@@ -5,4 +5,9 @@ import type { OrgRole } from "./OrgRole";
  * An organization the signed-in person is an active member of, with what they are in it: the
  * ones a browser session can switch between.
  */
-export type MyOrganization = { id: number, name: string, role: OrgRole, };
+export type MyOrganization = { id: number, name: string, role: OrgRole, 
+/**
+ * When the organization is to be deleted, while an owner's request to delete it waits
+ * (TEAM-63). Absent otherwise, and from an older server.
+ */
+deleteAfter?: string, };

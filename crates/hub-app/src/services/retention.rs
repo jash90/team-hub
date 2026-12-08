@@ -208,6 +208,11 @@ impl Janitor {
             std::thread::sleep(FIRST_AFTER);
 
             loop {
+                // Organizations whose owners asked to delete them, once the week is over (TEAM-63).
+                if let Err(error) = super::org_deletion::run_due(&self.app, (self.clock)()) {
+                    tracing::warn!("deleting organizations: {}", error.message);
+                }
+
                 if let Err(error) = clean(&self.app, (self.clock)()) {
                     tracing::warn!("retention: {}", error.message);
                 }

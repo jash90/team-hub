@@ -172,6 +172,11 @@ pub fn list_spaces(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<Wi
     records.into_iter().map(|space| describe(connection, &access_to(connection, user, space)?)).collect()
 }
 
+/// The spaces of an organization, its projects' among them.
+pub fn of_org(connection: &Connection, org_id: Id) -> ApiResult<Vec<SpaceRecord>> {
+    query_all(connection, &format!("{SPACE_SELECT} WHERE s.org_id = ?1 ORDER BY s.id"), [org_id], map_space)
+}
+
 pub fn of_project(connection: &Connection, project_id: Id) -> ApiResult<Vec<SpaceRecord>> {
     query_all(connection, &format!("{SPACE_SELECT} WHERE s.project_id = ?1"), [project_id], map_space)
 }
