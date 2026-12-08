@@ -163,7 +163,10 @@ While the instance sends e-mail, the address must be confirmed through the link 
 (`/confirm#…`, opened signed in to that account) before the account founds or joins anything.
 The answer to registering is then the same whether the address had an account or not, nobody is
 signed in, and an address that has an account gets a mail saying so instead of a link; signing in
-afterwards with the password typed still tells whether a new account was made. Without
+afterwards with the password typed still tells whether a new account was made. When that account
+is in no organization yet, the mail carries a link to set a new password, which no owner could
+send it: whoever reads the address gets the account back, from a forgotten password or from
+somebody who registered with an address that is not theirs. Without
 e-mail nothing is confirmed, the new account is signed in at once, and an address in use is
 refused as before.
 
