@@ -228,7 +228,8 @@ fn test_issues(connection: &Connection, viewer: &AuthUser, tests: &str, mut para
 }
 
 /// Every test of a project with its latest result, recent history and issues: failing tests
-/// first, then flaky ones, then by file and title.
+/// first, then flaky ones, then by file and title. The result of an exploration is no test: it
+/// stays with its run, and is not listed here.
 pub fn project_tests(connection: &Connection, viewer: &AuthUser, project_id: Id) -> ApiResult<Vec<E2eTest>> {
     let tests = "SELECT id FROM e2e_test WHERE project_id = ?";
     let params = vec![Value::Integer(project_id)];
@@ -236,8 +237,9 @@ pub fn project_tests(connection: &Connection, viewer: &AuthUser, project_id: Id)
         connection,
         "SELECT t.id, t.file, t.title, t.tags, t.line, t.last_status, t.last_run_id, t.last_at, t.last_duration_ms, t.last_attempts, t.last_message,
                 t.last_error_code, r.branch, r.commit_sha
-         FROM e2e_test t LEFT JOIN e2e_run r ON r.id = t.last_run_id WHERE t.project_id = ?1",
-        [project_id],
+         FROM e2e_test t LEFT JOIN e2e_run r ON r.id = t.last_run_id
+         WHERE t.project_id = ?1 AND NOT (t.file = ?2 AND r.explore IS NOT NULL)",
+        (project_id, crate::report::EXPLORE_FILE),
         |row| {
             Ok(TestRow {
                 id: row.get(0)?,

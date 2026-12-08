@@ -325,10 +325,14 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   has no app to explore…" without `appUrl`, and 409 as for a run without a repository. The job keeps
   the goal and the address as they were then (`goal`, `appUrl`); `filter` and `suite` are null. An
   exploration is one attempt, so a `video` of `on-first-retry` records it (`on`). Sent to a runner by
-  name, that runner has to have said it explores (400 otherwise).
+  name, that runner has to have said it explores (400 otherwise). "Explore the app" picks where it
+  goes as "Run tests" does, from the runners that say they explore: inside the desktop app its own
+  runner first (it takes only what is sent to it), else one's own runners and connected services,
+  or the queue, with a warning when no connected runner that takes the queue explores.
 - **The runner** (steps `cloning`, `installing`, `exploring`, `uploading`) checks out and installs
   as for a run and finds the suite the same way, writes `e2e.team-hub-explore.config.ts` beside the
-  suite's config, and runs, in the suite's folder:
+  suite's config (through no link the repository or its install command put on the way: a runner
+  that is root writes it, and gives it to the job's user), and runs, in the suite's folder:
 
   ```
   npx --no -- e2e explore <goal> --config e2e.team-hub-explore.config.ts --output .e2e --video=<video> --trace=<trace>
@@ -345,7 +349,9 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   needs an `e2e` with the `explore` command.
 - **The report** is `.e2e/report.json`, sent with `POST /projects/{key}/runs?job={id}` as for a run.
   Its one result is under the virtual file `explore`, titled by the goal, and its files (the
-  recording, a finding's screenshot) are uploaded as for a run, so the session view shows it. The
+  recording, a finding's screenshot) are uploaded as for a run, so the session view shows it; it is
+  no test of the project's, so the project's tests, their counts and its failing tests leave it out
+  (a result under `explore` of a run that explored nothing is a test as any other). The
   report's `run.explore` (goal, budgets, why it ended, the agent's summary, steps and findings, each
   finding with its severity, expected and actual behaviour and the steps to reproduce it) is kept with
   the run as it came, at most 2 MB (past that the steps go first, then the least severe findings),

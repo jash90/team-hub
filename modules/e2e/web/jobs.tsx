@@ -9,6 +9,7 @@ import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Avatar, Button, Empty, ErrorNote, SkeletonDetail, Tag, attempt } from '@/components/ui.tsx';
+import { hereRunner } from '@/desktop.ts';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
@@ -106,6 +107,24 @@ export function useTestRunners(project: Project): Remote<Runner[]> {
     },
     [project.key],
     (event) => event.projectId === project.id && event.kind === 'e2e.job',
+  );
+}
+
+/** A runner a job can be sent to, as the dialogs that send one list it. */
+export function RunnerLine({ runner, owner }: { runner: Runner; owner: string | undefined }) {
+  const work = runner.work.find((entry) => entry.module === 'e2e');
+
+  return (
+    <span className="e2e-runner">
+      <span className="e2e-runner-name">
+        <span className={runner.online ? 'e2e-dot e2e-dot-on' : 'e2e-dot'} title={runner.online ? t('online') : t('offline')} />
+        <strong>{runner.name}</strong>
+        <span className="e2e-runner-kind">{runner.shared ? t('shared service') : runner.id === hereRunner() ? t('this computer') : runner.interactive ? t('computer') : t('service')}</span>
+      </span>
+      <span className="muted">
+        {[owner, work?.pinnedOnly ? t('only what is sent to it') : '', runner.online ? '' : t('last seen {when}', { when: timeAgo(runner.lastSeenAt) })].filter(Boolean).join(' · ')}
+      </span>
+    </span>
   );
 }
 

@@ -424,6 +424,9 @@ export const polish: Record<string, string> = {
     'Co i jak eksplorować, w jednym albo kilku zdaniach: strona, ścieżka albo cała aplikacja. Ograniczenia dopisz tutaj, na przykład „zatrzymaj się przed płatnością”.',
   'Explore the checkout like a first-time buyer and report anything off; stop before paying':
     'Przejdź przez zamówienie jak nowy klient i zgłoś wszystko, co nie gra; zatrzymaj się przed płatnością',
+  'The first connected runner that explores apps for this project takes the job.': 'Eksplorację podejmie pierwszy połączony runner, który eksploruje aplikacje tego projektu.',
+  'No connected runner that takes jobs from the queue can explore an app: an up-to-date desktop app or runner can. The job waits until one connects.':
+    'Żaden połączony runner biorący zadania z kolejki nie umie eksplorować aplikacji: potrafi to aktualna aplikacja desktopowa albo runner. Eksploracja poczeka, aż taki się połączy.',
   'The agent clicks freely and can change data: explore a test or staging copy, not production. The video is not masked.':
     'Agent klika swobodnie i może zmieniać dane: eksploruj kopię testową albo stagingową, nie produkcję. Nagranie wideo nie jest maskowane.',
   '{count} issues': 'błędy: {count}',

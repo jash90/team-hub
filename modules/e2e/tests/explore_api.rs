@@ -192,9 +192,27 @@ async fn a_member_starts_an_exploration_a_runner_that_explores_carries_it_out_an
     let links: i64 = app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM link WHERE to_kind = 'issue'", [], |row| row.get(0))?)).unwrap();
     assert_eq!(links, 0);
 
-    // A run of the suite keeps no such record.
-    let plain = dev.post("/projects/WEB/jobs", json!({})).await;
+    // Its result stays with the run, for the session view, but is no test of the project's: not
+    // in its tests, its counts, nor the tests "Run tests" offers when no runner lists them.
+    assert_eq!((detail["results"][0]["file"].as_str(), detail["results"][0]["title"].as_str()), (Some("explore"), Some(goal.as_str())));
+    let page = viewer.get("/projects/WEB").await;
+    assert_eq!((page["tests"].clone(), page["counts"]["total"].clone(), page["counts"]["failing"].clone()), (json!([]), json!(0), json!(0)));
+
+    // A run of the suite takes no goal and keeps no such record, whatever is posted with it.
+    let plain = dev.post("/projects/WEB/jobs", json!({ "goal": GOAL })).await;
     assert_eq!((plain["kind"].as_str(), plain["goal"].clone(), plain["appUrl"].clone()), (Some("run"), Value::Null, Value::Null));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_in_a_file_named_explore_from_a_run_of_the_suite_is_still_a_test() {
+    let Hub { runner, viewer, .. } = hub().await;
+    let mut report: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();
+    report["run"].as_object_mut().unwrap().remove("explore");
+
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    let page = viewer.get("/projects/WEB").await;
+    assert_eq!((page["tests"][0]["file"].as_str(), page["counts"]["failing"].clone()), (Some("explore"), json!(1)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -244,7 +262,10 @@ async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
     assert_eq!(recorded["video"], "on");
     dev.post(&format!("/jobs/{}/cancel", recorded["id"]), json!({})).await;
 
-    // Sent to a runner by name, that runner has to explore.
+    // Sent to a runner by name, that runner has to explore: this organization's runner of that
+    // name, not another organization's that explores.
+    let olga = other_organization(&app);
+    assert_eq!(olga.post("/jobs/claim", json!({ "runnerId": "robs-laptop", "kinds": ["run", "list", "suites", "explore"] })).await, Value::Null);
     assert_eq!(runner.post("/jobs/claim", json!({ "runnerId": "robs-laptop", "kinds": ["run", "list", "suites"] })).await, Value::Null);
     let (status, message) =
         runner.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL, "onRunner": "robs-laptop" }))).await;
@@ -259,7 +280,7 @@ async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
 
 // ---------- organizations ----------
 
-/// Organization 2 with its owner Olga, who has a project of her own and a runner that explores.
+/// Organization 2 with its owner Olga.
 fn other_organization(app: &App) -> Client {
     app.db
         .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))

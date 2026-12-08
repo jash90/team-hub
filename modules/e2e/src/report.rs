@@ -679,20 +679,36 @@ fn kept_explore(explore: &Value) -> Option<String> {
     let mut fields = fields.clone();
     fields.insert("steps".to_string(), Value::Array(Vec::new()));
 
-    loop {
-        let text = serde_json::to_string(&fields).ok()?;
+    // One pass: the record without findings, then each finding with the comma before it, so a
+    // record of millions of findings is not written out again for every finding it loses.
+    let mut findings = match fields.get_mut("findings") {
+        Some(Value::Array(findings)) => std::mem::take(findings),
+        _ => Vec::new(),
+    };
+    let mut size = serde_json::to_string(&fields).ok()?.len();
+    let mut kept = 0;
 
-        if text.len() <= MAX_EXPLORE_BYTES {
-            return Some(text);
+    for finding in &findings {
+        let next = size + serde_json::to_string(finding).ok()?.len() + usize::from(kept > 0);
+
+        if next > MAX_EXPLORE_BYTES {
+            break;
         }
 
-        match fields.get_mut("findings") {
-            Some(Value::Array(findings)) if !findings.is_empty() => {
-                findings.pop();
-            }
-            _ => return None,
-        }
+        (size, kept) = (next, kept + 1);
     }
+
+    if size > MAX_EXPLORE_BYTES {
+        return None;
+    }
+
+    findings.truncate(kept);
+
+    if let Some(Value::Array(slot)) = fields.get_mut("findings") {
+        *slot = findings;
+    }
+
+    serde_json::to_string(&fields).ok()
 }
 
 // ---------- JUnit XML ----------
@@ -1195,5 +1211,20 @@ mod tests {
         assert_eq!(findings, vec![0, 1, 2, 3, 4]);
 
         assert_eq!(kept_explore(&serde_json::json!("not a record")), None);
+    }
+
+    #[test]
+    fn a_record_of_very_many_findings_is_cut_in_one_pass_to_the_most_it_can_keep() {
+        // Written out again for every finding it loses, this record would take hours.
+        let finding = |index: usize| serde_json::json!({ "i": index });
+        let findings: Vec<Value> = (0..400_000).map(finding).collect();
+        let kept = kept_explore(&serde_json::json!({ "goal": "g", "findings": findings })).unwrap();
+        let indexes: Vec<i64> = serde_json::from_str::<Value>(&kept).unwrap()["findings"].as_array().unwrap().iter().map(|f| f["i"].as_i64().unwrap()).collect();
+
+        assert!(kept.len() <= MAX_EXPLORE_BYTES);
+        assert_eq!(indexes, (0..indexes.len() as i64).collect::<Vec<_>>(), "the first findings, in order");
+        // One more would not fit.
+        let next = serde_json::to_string(&finding(indexes.len())).unwrap().len() + 1;
+        assert!(kept.len() + next > MAX_EXPLORE_BYTES);
     }
 }

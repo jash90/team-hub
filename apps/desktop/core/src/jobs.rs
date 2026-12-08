@@ -771,10 +771,13 @@ impl JobRunner {
             self.step(session, "exploring", false).await?;
 
             let app_url = job.app_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| Failure::because("The job names no address of an app to explore."))?;
-            let config = suite.join(EXPLORE_CONFIG);
+            let owner = match &self.options.user {
+                JobUser::Other { uid, gid, .. } => Some((*uid, *gid)),
+                JobUser::Same | JobUser::Missing { .. } => None,
+            };
 
-            write_new(&config, explore_config(&picked.config, app_url, job.id).as_bytes())
-                .and_then(|()| self.hand_over_file(&config))
+            // Into `suite`, by way of the job's folder: `source` is its "src".
+            write_below(folder, &Path::new("src").join(&picked.dir), EXPLORE_CONFIG, explore_config(&picked.config, app_url, job.id).as_bytes(), owner)
                 .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
             session.push(&format!("[runner] Exploring {app_url} with {} (the suite's {} pointed at it)", EXPLORE_CONFIG, picked.config));
 
@@ -922,21 +925,6 @@ impl JobRunner {
 
     #[cfg(not(unix))]
     fn hand_over(&self, _folder: &Path) -> std::io::Result<()> {
-        Ok(())
-    }
-
-    /// Gives a file the runner wrote into the job's folder to the job's user.
-    #[cfg(unix)]
-    fn hand_over_file(&self, file: &Path) -> std::io::Result<()> {
-        if let JobUser::Other { uid, gid, .. } = &self.options.user {
-            give_to(file, *uid, *gid)?;
-        }
-
-        Ok(())
-    }
-
-    #[cfg(not(unix))]
-    fn hand_over_file(&self, _file: &Path) -> std::io::Result<()> {
         Ok(())
     }
 
@@ -1190,15 +1178,76 @@ pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64) -> String 
     )
 }
 
-/// Writes a file of the runner's into the job's folder, never through what is at its path: the
-/// repository and its install command, which ran as the job's user, may have put a link there to
-/// a file the runner may write and the job may not. What is there goes, and the file is made anew.
-fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Writes a file of the runner's, `name`, into the folder `below` the job's `folder`, and gives it
+/// to `owner` (the job's user, when that is another). Never through a link: everything below
+/// `folder` is the job's user's, and the repository or its install command may have put a link
+/// in place of any folder on the way, or of the file, to where the runner may write and the job
+/// may not. So each folder is opened as itself, from the one before it, and a link there is an
+/// error; what is at `name` goes (a folder of that name stays, and is an error), and the file is
+/// made anew there and given away as it is open.
+#[cfg(unix)]
+fn write_below(folder: &Path, below: &Path, name: &str, bytes: &[u8], owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    use std::ffi::{CString, OsStr};
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    fn open_at(dir: &OwnedFd, name: &OsStr, flags: libc::c_int) -> std::io::Result<OwnedFd> {
+        let name = CString::new(name.as_bytes())?;
+        // SAFETY: `dir` is an open folder and `name` a NUL-terminated name that live through the call.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
+
+        match fd {
+            -1 => Err(std::io::Error::last_os_error()),
+            // SAFETY: a descriptor `openat` just returned, owned by nothing else.
+            fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        }
+    }
+
+    let mut dir = OwnedFd::from(std::fs::File::open(folder)?);
+
+    for part in below.components() {
+        match part {
+            Component::Normal(part) => dir = open_at(&dir, part, libc::O_RDONLY | libc::O_DIRECTORY)?,
+            Component::CurDir => {}
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a folder inside the job's", below.display()))),
+        }
+    }
+
+    let file_name = CString::new(name)?;
+
+    // SAFETY: as for `openat`; a link at the name is taken away itself, never what it points at.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), file_name.as_ptr(), 0) } != 0 {
+        let error = std::io::Error::last_os_error();
+
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+
+    let file = open_at(&dir, OsStr::new(name), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+
+    if let Some((uid, gid)) = owner {
+        // SAFETY: `file` is the file just made, open through the call.
+        if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+
+    std::fs::File::from(file).write_all(bytes)
+}
+
+/// Where a job runs as the runner's own user, which is all there is without unix.
+#[cfg(not(unix))]
+fn write_below(folder: &Path, below: &Path, name: &str, bytes: &[u8], _owner: Option<(u32, u32)>) -> std::io::Result<()> {
     use std::io::Write;
 
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path)?,
-        Ok(_) => std::fs::remove_file(path)?,
+    let path = folder.join(below).join(name);
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path)?,
+        Ok(_) => std::fs::remove_file(&path)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
@@ -1373,6 +1422,41 @@ mod tests {
         // The address is a string of JavaScript, whatever it holds.
         assert!(config.contains(r#"const url = "https://staging.example.com/a?b=\"c\"";"#), "{config}");
         assert!(config.contains("\n  ...config,\n  targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n};\n"), "{config}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_runner_writes_into_the_jobs_folder_through_no_link_the_job_put_there() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-write-below-{}", std::process::id()));
+        let (job, outside) = (root.join("job"), root.join("outside"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(job.join("src/e2e")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("kept.txt"), "keep me").unwrap();
+
+        // A folder on the way that is a link: nothing is written where it leads.
+        std::os::unix::fs::symlink(&outside, job.join("src/linked")).unwrap();
+        assert!(write_below(&job, Path::new("src/linked"), "kept.txt", b"x", None).is_err());
+        std::fs::remove_dir_all(job.join("src")).unwrap();
+        std::os::unix::fs::symlink(&outside, job.join("src")).unwrap();
+        assert!(write_below(&job, Path::new("src"), "kept.txt", b"x", None).is_err());
+        assert_eq!(std::fs::read_to_string(outside.join("kept.txt")).unwrap(), "keep me");
+        assert!(write_below(&job, Path::new("../outside"), "kept.txt", b"x", None).is_err());
+
+        // A link at the name is taken away, not written through.
+        std::fs::remove_file(job.join("src")).unwrap();
+        std::fs::create_dir_all(job.join("src/e2e")).unwrap();
+        std::os::unix::fs::symlink(outside.join("kept.txt"), job.join("src/e2e/config.ts")).unwrap();
+        write_below(&job, Path::new("src/e2e"), "config.ts", b"written", None).unwrap();
+        assert_eq!(std::fs::read_to_string(job.join("src/e2e/config.ts")).unwrap(), "written");
+        assert!(!std::fs::symlink_metadata(job.join("src/e2e/config.ts")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(outside.join("kept.txt")).unwrap(), "keep me");
+
+        // The suite at the repository's root.
+        write_below(&job, &Path::new("src").join(""), "config.ts", b"at the root", None).unwrap();
+        assert_eq!(std::fs::read_to_string(job.join("src/config.ts")).unwrap(), "at the root");
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

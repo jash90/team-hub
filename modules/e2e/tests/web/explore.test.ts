@@ -11,12 +11,13 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { ExploreButton, exploreBlocker, goalProblem, GOAL_MAX } = await import('../../web/explore-dialog.tsx');
+const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX } = await import('../../web/explore-dialog.tsx');
 const { ENDED_TEXT, explorationOf } = await import('../../web/exploration.ts');
 const { polish } = await import('../../web/pl.ts');
 
 type Settings = Parameters<typeof exploreBlocker>[0];
 type Project = Parameters<typeof ExploreButton>[0]['project'];
+type Runner = Parameters<typeof explorers>[0][number];
 
 const settings: Settings = {
   repo: 'acme/shop',
@@ -63,6 +64,54 @@ test('a member starts an exploration once the app is set; until then an administ
   assert.equal(render(h(ExploreButton, { project: project('viewer'), settings })), '');
 });
 
+test('an exploration goes to a runner that explores: the desktop app’s own, or the queue only when a runner there explores', () => {
+  const runner = (id: string, fields: { userId?: number; interactive?: boolean; online?: boolean; pinnedOnly?: boolean; explores?: boolean }): Runner =>
+    ({
+      id,
+      name: id,
+      userId: fields.userId ?? 1,
+      interactive: fields.interactive ?? true,
+      shared: false,
+      online: fields.online ?? true,
+      lastSeenAt: '2026-12-08T10:00:00Z',
+      version: null,
+      work: [
+        {
+          module: 'e2e',
+          what: fields.explores === false ? ['tests', 'test lists'] : ['tests', 'test lists', 'explorations'],
+          projects: null,
+          pinnedOnly: fields.pinnedOnly ?? false,
+          online: fields.online ?? true,
+          lastSeenAt: '2026-12-08T10:00:00Z',
+          active: [],
+        },
+      ],
+    }) as Runner;
+  const names = (picked: { nameable: Runner[] }) => picked.nameable.map((entry) => entry.id);
+
+  // One's own desktop app takes only what is sent to it: it is offered, and the queue has nobody.
+  const desktop = explorers([runner('my-laptop', { pinnedOnly: true })], 1);
+  assert.deepEqual([names(desktop), desktop.queueExplores], [['my-laptop'], false]);
+
+  // A runner from before explorations is neither offered nor counted for the queue.
+  const old = explorers([runner('old-laptop', { explores: false }), runner('old-service', { userId: 2, interactive: false, explores: false })], 1);
+  assert.deepEqual([names(old), old.queueExplores], [[], false]);
+
+  // Somebody else's computer is not offered; a connected service is, and a connected one that
+  // takes the queue counts; an offline one neither.
+  const team = explorers(
+    [
+      runner('olas-laptop', { userId: 2 }),
+      runner('service', { userId: 2, interactive: false }),
+      runner('gone-service', { userId: 2, interactive: false, online: false }),
+      runner('my-offline-laptop', { online: false }),
+    ],
+    1,
+  );
+  assert.deepEqual([names(team), team.queueExplores], [['service', 'my-offline-laptop'], true]);
+  assert.equal(explorers([runner('olas-laptop', { userId: 2, online: false })], 1).queueExplores, false);
+});
+
 test('a run that explored keeps its goal, why it ended, its summary and how much it found', () => {
   assert.equal(explorationOf(null), null);
   assert.deepEqual(
@@ -82,7 +131,33 @@ test('a run that explored keeps its goal, why it ended, its summary and how much
 test('every phrase of explorations has its Polish', () => {
   const phrases = (file: string) =>
     [...readFileSync(new URL(`../../web/${file}`, import.meta.url), 'utf8').matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)].map((match) => match[1].replace(/\\'/g, "'"));
-  const ours = [...phrases('explore-dialog.tsx'), ...Object.values(ENDED_TEXT), 'App to explore', 'Exploring the app', 'Exploration #{id}', 'exploration', 'Goal', 'App', 'Exploration'];
+  // What a run's page says of an exploration, and the setting of its app.
+  const elsewhere: Record<string, string[]> = {
+    'run.tsx': ['{count} issues', '{count} warnings', '{count} steps', 'nothing found'],
+    'settings.tsx': [
+      'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.',
+    ],
+  };
+  const ours = [
+    ...phrases('explore-dialog.tsx'),
+    ...Object.values(ENDED_TEXT),
+    'App to explore',
+    'Exploring the app',
+    'Exploration #{id}',
+    'exploration',
+    'Goal',
+    'App',
+    'Exploration',
+    ...Object.values(elsewhere).flat(),
+  ];
+  // The phrases of explorations in pages that say more than that: still written there as listed.
+  for (const [file, listed] of Object.entries(elsewhere)) {
+    assert.deepEqual(
+      listed.filter((phrase) => !phrases(file).includes(phrase)),
+      [],
+      file,
+    );
+  }
   // What the core already translates.
   const core = ['Cancel', 'No repository is set for this project’s tests.'];
 

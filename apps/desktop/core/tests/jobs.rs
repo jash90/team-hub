@@ -656,17 +656,22 @@ async fn the_config_of_an_exploration_is_never_written_through_a_link_the_reposi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_exploration_without_a_goal_or_an_address_fails_before_anything_runs() {
+async fn an_exploration_without_a_goal_or_an_address_fails_before_e2e_explore_runs() {
     let (bench, hub, _host) = ready("explore-nothing", "pass").await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
     let no_address = hub.queue_explore_job("Explore the app", "", "on");
+    let no_goal = hub.queue_explore_job("  ", "http://127.0.0.1:4173", "on");
 
-    assert!(runner.run_next(&mut stopped).await.unwrap());
+    for (job, why) in [(no_address, "no address of an app to explore"), (no_goal, "no goal")] {
+        assert!(runner.run_next(&mut stopped).await.unwrap());
 
-    let ended = hub.job(no_address);
-    assert_eq!(ended["state"], "failed");
-    assert!(ended["error"].as_str().unwrap().contains("no address of an app to explore"), "{ended:#}");
-    assert!(ended["runId"].is_null());
+        let ended = hub.job(job);
+        assert_eq!(ended["state"], "failed");
+        assert!(ended["error"].as_str().unwrap().contains(why), "{ended:#}");
+        assert!(ended["runId"].is_null());
+        assert_eq!(steps(&hub, job), ["cloning", "installing", "exploring"]);
+        assert!(!hub.job_log(job).iter().any(|line| line.starts_with("e2e explore")), "{:?}", hub.job_log(job));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
