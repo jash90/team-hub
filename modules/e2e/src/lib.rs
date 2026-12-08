@@ -126,13 +126,13 @@ impl Module for E2eModule {
         settings::forget_secrets(tx, project_id)
     }
 
-    /// The files of the organization's runs, once uploaded longer ago than `TEST_FILE_DAYS`, from
-    /// disk too. The runs and their results stay.
+    /// The recordings of the organization's runs, once uploaded longer ago than `RECORDING_DAYS`,
+    /// from disk too. The runs, their results and their other files stay.
     fn clean_up(&self, app: &App, org_id: Option<Id>, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<Removed>> {
         let Some(org_id) = org_id else { return Ok(Vec::new()) };
         let (rows, files) = artifacts::expire(app, org_id, now)?;
 
-        Ok(vec![Removed { what: "test files", rows, files }])
+        Ok(vec![Removed { what: "test recordings", rows, files }])
     }
 
     /// A deleted issue takes its test links with it, and a deleted project the files of its runs.

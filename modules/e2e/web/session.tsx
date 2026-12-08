@@ -133,13 +133,13 @@ function shotsOf(attempt: E2eSessionAttempt): Shot[] {
     });
 }
 
-/** Why a file the report names cannot be shown: not sent yet, or removed with the run's old files. */
+/** Why a file the report names cannot be shown: not sent yet, or a recording removed once it was old. */
 function NotSent({ active, artifact }: { active: boolean; artifact?: E2eSessionArtifact | null }) {
   if (artifact?.removed) {
     return (
       <span className="e2e-not-sent">
         <Icon name="clock" size={14} />
-        {t('The file was removed: the files of test runs are kept for 30 days')}
+        {t('The recording was removed: recordings of test runs are kept for 30 days')}
       </span>
     );
   }

@@ -96,7 +96,7 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
     return found !== undefined && nextPlayable(found, -1) === null;
   }
 
-  /** Whether every recording of the test was there once, and was removed with the run's old files. */
+  /** Whether every recording of the test was there once, and was removed once it was old. */
   function removed(index: number): boolean {
     const found = flows[index] ? flowRecordings(flows[index], loaded) : undefined;
 
@@ -230,7 +230,7 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
                     </span>
                   )}
                   {missing && (
-                    <span className="muted" title={removed(index) ? t('The file was removed: the files of test runs are kept for 30 days') : t('The runner has not sent this file')}>
+                    <span className="muted" title={removed(index) ? t('The recording was removed: recordings of test runs are kept for 30 days') : t('The runner has not sent this file')}>
                       <Icon name="clock" size={12} />
                     </span>
                   )}

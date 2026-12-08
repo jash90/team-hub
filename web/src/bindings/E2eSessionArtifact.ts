@@ -25,7 +25,7 @@ startedAt: string | null,
  */
 artifactId: number | null, size: number | null, 
 /**
- * The runner sent the file, but it was removed with the other files of the run once they
- * were older than the period files of test runs are kept (TEAM-63).
+ * The runner sent the file, a recording, but it was removed once it was older than the
+ * period recordings of test runs are kept (TEAM-63).
  */
 removed: boolean, };

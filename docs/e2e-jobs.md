@@ -141,10 +141,11 @@ Artifacts: at most 200 MB each and 2 GB per run; kinds by extension (`.webm`/`.m
 `.png`/`.jpg` screenshot, `.md`/`.txt`/`.json`/`.log` text, anything else a download).
 `GET /artifacts/{id}` serves one to whoever can see the project, with `Range` support so a
 video can be seeked, `content-disposition: inline` for media and `attachment` plus
-`x-content-type-options: nosniff` for the rest. Deleting a run deletes its files. A file goes
-30 days after it was uploaded, from disk too (TEAM-63, `services::retention`); the run and its
-results stay, the run notes when (`e2e_run.files_removed_at`), and its sessions mark each file it
-no longer has `removed: true`.
+`x-content-type-options: nosniff` for the rest. Deleting a run deletes its files. A recording
+(`video`) goes 30 days after it was uploaded, from disk too (TEAM-63, `services::retention`);
+screenshots, text and downloads stay, and so do the run and its results. Each removed path is
+noted (`e2e_artifact_removed`), and the sessions mark those files `removed: true`; a file the
+runner never sent stays `removed: false`.
 
 - `path` is relative, with `/` between its parts: the report's artifact paths are, being
   relative to `<output>/results`. One that is absolute, has `..` or a `\` is refused (400);
@@ -182,7 +183,7 @@ type E2eSessionAttempt = {
   failure: { url, screenshot, screen, nodes, candidates } | null;   // screenshot and screen: an artifact's `ref`
   artifacts: { ref: string; kind: string; path: string | null; url: string | null; startedAt: string | null;
                artifactId: number | null; size: number | null;
-               removed: boolean }[];                    // sent, then removed after 30 days
+               removed: boolean }[];                    // a recording sent, then removed after 30 days
   environment: Record<string, string>;
 };
 type E2eSessionStep = {

@@ -1,7 +1,7 @@
 //! Old data goes after fixed periods, organization by organization (TEAM-63): read and unread
-//! notifications, the GitHub delivery log, the transcripts of finished agent runs and the files of
-//! test runs. Issue history and events stay forever, and files are only ever removed inside the
-//! data directory.
+//! notifications, the GitHub delivery log, the transcripts of finished agent runs and the
+//! recordings of test runs. Issue history and events stay forever, and files are only ever removed
+//! inside the data directory.
 
 mod common;
 
@@ -12,6 +12,7 @@ use common::{other_org, test_app, Client};
 use hub_app::db::query_one;
 use hub_app::services::retention::{self, Removed};
 use hub_app::App;
+use hub_mod_e2e::artifacts;
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
@@ -134,7 +135,27 @@ async fn notifications_go_after_their_period_in_the_organization_cleaned() {
     assert_eq!(notifications(&app, 2), Vec::<String>::new());
     assert_eq!(notifications(&app, 1), ["came long ago, read lately", "unread for under a year"]);
     let again = retention::clean(&app, now()).unwrap();
+    // Two organizations and the rows of none: every one had its round, and lost nothing.
+    assert_eq!(again.iter().map(|(org, _)| *org).collect::<Vec<_>>(), [Some(1), Some(2), None]);
     assert!(again.iter().all(|(_, removed)| removed.is_empty()), "{again:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_whose_cleanup_fails_does_not_stop_the_others() {
+    let Scene { app, admin, olga, .. } = scene().await;
+    notify(&app, 1, admin, "read long ago", &past(400), Some(&past(retention::READ_NOTIFICATION_DAYS)));
+    notify(&app, 2, olga, "theirs, read long ago", &past(400), Some(&past(retention::READ_NOTIFICATION_DAYS)));
+    exec(
+        &app,
+        "CREATE TRIGGER notification_kept BEFORE DELETE ON notification WHEN old.org_id = 1 BEGIN SELECT RAISE(ABORT, 'kept'); END",
+        [],
+    );
+
+    let report = retention::clean(&app, now()).unwrap();
+    // Organization 1 failed and is left out of the report; organization 2 and the rows of none went on.
+    assert_eq!(report.iter().map(|(org, _)| *org).collect::<Vec<_>>(), [Some(2), None]);
+    assert_eq!(notifications(&app, 1), ["read long ago"]);
+    assert_eq!(notifications(&app, 2), Vec::<String>::new());
 }
 
 fn deliver(app: &App, delivery: &str, org: Option<i64>, received_at: &str) {
@@ -166,7 +187,11 @@ async fn the_github_delivery_log_keeps_thirty_days_and_unclaimed_deliveries_go_t
     assert_eq!(removed(&report, "GitHub deliveries"), (1, 0));
     assert_eq!(deliveries(&app), ["first-young", "nobodys-young", "second-old"]);
 
-    retention::clean(&app, now()).unwrap();
+    // The round for everybody does the rows of nobody too.
+    deliver(&app, "nobodys-old-again", None, &past(retention::GITHUB_DELIVERY_DAYS));
+    let report = retention::clean(&app, now()).unwrap();
+    let nobodys = report.iter().find(|(org, _)| org.is_none()).map(|(_, removed)| removed.clone()).unwrap_or_default();
+    assert_eq!(removed(&nobodys, "GitHub deliveries"), (1, 0));
     assert_eq!(deliveries(&app), ["first-young", "nobodys-young"]);
 }
 
@@ -203,6 +228,9 @@ async fn a_finished_agent_runs_transcript_goes_ninety_days_after_it_ended_and_th
     let days = retention::AGENT_RUN_EVENT_DAYS;
     let ended_long_ago = agent_run(&app, web, web_issue, admin, "succeeded", Some(&past(days)));
     let failed_long_ago = agent_run(&app, web, web_issue, admin, "failed", Some(&past(days)));
+    let cancelled_long_ago = agent_run(&app, web, web_issue, admin, "cancelled", Some(&past(days)));
+    // Finished without an end time: counted from when it was made, long ago.
+    let no_end_time = agent_run(&app, web, web_issue, admin, "succeeded", None);
     // Its steps are as old, but the run ended lately: the transcript stays whole.
     let ended_lately = agent_run(&app, web, web_issue, admin, "succeeded", Some(&inside(days)));
     // Waiting for a person since long ago: never touched while it is not finished.
@@ -210,10 +238,10 @@ async fn a_finished_agent_runs_transcript_goes_ninety_days_after_it_ended_and_th
     let theirs = agent_run(&app, oth, oth_issue, olga, "succeeded", Some(&past(days)));
 
     let report = retention::clean_org(&app, Some(1), now()).unwrap();
-    assert_eq!(removed(&report, "agent run events"), (6, 0));
+    assert_eq!(removed(&report, "agent run events"), (12, 0));
     assert_eq!(
-        [ended_long_ago, failed_long_ago, ended_lately, waiting, theirs].map(|run| transcript(&app, run)),
-        [0, 0, 3, 3, 3]
+        [ended_long_ago, failed_long_ago, cancelled_long_ago, no_end_time, ended_lately, waiting, theirs].map(|run| transcript(&app, run)),
+        [0, 0, 0, 0, 3, 3, 3]
     );
     // The run itself, with its summary, stays.
     assert_eq!(count(&app, &format!("SELECT count(*) FROM agent_run WHERE id = {ended_long_ago} AND summary = 'What it found'")), 1);
@@ -240,13 +268,15 @@ fn test_run(app: &App, project: i64) -> i64 {
         .unwrap()
 }
 
-/// A file of the run, stored under `stored`, uploaded at `created_at`; the bytes are written
-/// into the run's folder when `stored` is a plain name.
+/// A file of the run, stored under `stored`, uploaded at `created_at`, a recording or a
+/// screenshot by its extension; the bytes are written into the run's folder when `stored` is a
+/// plain name.
 fn test_file(app: &App, run: i64, path: &str, stored: &str, created_at: &str) -> PathBuf {
+    let kind = if path.ends_with(".png") { "screenshot" } else { "video" };
     exec(
         app,
-        "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, ?2, 'video', 5, ?3, ?4)",
-        (run, path, stored, created_at),
+        "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, ?2, ?3, 5, ?4, ?5)",
+        (run, path, kind, stored, created_at),
     );
     let folder = artifacts_dir(app).join(run.to_string());
     std::fs::create_dir_all(&folder).unwrap();
@@ -264,49 +294,67 @@ fn stored_paths(app: &App, run: i64) -> Vec<String> {
         .unwrap()
 }
 
-fn files_removed_at(app: &App, run: i64) -> Option<String> {
-    app.read(|connection| query_one(connection, "SELECT files_removed_at FROM e2e_run WHERE id = ?1", [run], |row| row.get(0))).unwrap().flatten()
+/// The paths of the run noted as removed by the cleanup, with when.
+fn removed_paths(app: &App, run: i64) -> Vec<(String, String)> {
+    app.read(|connection| {
+        hub_app::db::query_all(connection, "SELECT path, removed_at FROM e2e_artifact_removed WHERE run_id = ?1 ORDER BY path", [run], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    })
+    .unwrap()
 }
 
+/// Makes `file` look written `age` ago, for `sweep`, which only removes what is older than an hour.
+fn backdate(file: &Path, age: std::time::Duration) {
+    let file = std::fs::File::options().write(true).open(file).unwrap();
+    file.set_modified(std::time::SystemTime::now() - age).unwrap();
+}
+
+const TWO_HOURS: std::time::Duration = std::time::Duration::from_secs(2 * 3600);
+
 #[tokio::test(flavor = "multi_thread")]
-async fn the_files_of_test_runs_go_after_thirty_days_from_disk_too_and_the_run_stays() {
+async fn the_recordings_of_test_runs_go_after_thirty_days_from_disk_too_and_the_run_stays() {
     let Scene { app, web, oth, .. } = scene().await;
-    let days = retention::TEST_FILE_DAYS;
+    let days = retention::RECORDING_DAYS;
     let ours = test_run(&app, web);
     let old = test_file(&app, ours, "a/old.webm", "0123456789abcdef01234567", &past(days));
     let young = test_file(&app, ours, "a/young.webm", "89abcdef0123456789abcdef", &inside(days));
+    // A screenshot as old as the recording that goes: only recordings go.
+    let old_shot = test_file(&app, ours, "a/old.png", "dddddddddddddddddddddddd", &past(days));
     let lately = test_run(&app, web);
     let lately_file = test_file(&app, lately, "b/young.webm", "aaaaaaaaaaaaaaaaaaaaaaaa", &inside(days));
     let theirs = test_run(&app, oth);
     let their_file = test_file(&app, theirs, "c/old.webm", "bbbbbbbbbbbbbbbbbbbbbbbb", &past(days));
 
     let report = retention::clean_org(&app, Some(1), now()).unwrap();
-    assert_eq!(removed(&report, "test files"), (1, 1));
-    assert!(!old.exists() && young.exists() && lately_file.exists() && their_file.exists());
-    assert_eq!(stored_paths(&app, ours), ["a/young.webm"]);
-    // The run stays, and says when it lost files; a run that lost none says nothing.
+    assert_eq!(removed(&report, "test recordings"), (1, 1));
+    assert!(!old.exists() && young.exists() && old_shot.exists() && lately_file.exists() && their_file.exists());
+    assert_eq!(stored_paths(&app, ours), ["a/old.png", "a/young.webm"]);
+    // The run stays, and notes which path it lost, and when; a run that lost none notes nothing.
     assert_eq!(count(&app, &format!("SELECT count(*) FROM e2e_run WHERE id IN ({ours}, {lately}, {theirs})")), 3);
-    assert_eq!(files_removed_at(&app, ours), Some(iso(now())));
-    assert_eq!(files_removed_at(&app, lately), None);
+    assert_eq!(removed_paths(&app, ours), [("a/old.webm".to_string(), iso(now()))]);
+    assert_eq!(removed_paths(&app, lately), Vec::<(String, String)>::new());
     assert_eq!(stored_paths(&app, theirs), ["c/old.webm"]);
 
     retention::clean(&app, now()).unwrap();
     assert!(!their_file.exists());
     assert_eq!(stored_paths(&app, theirs), Vec::<String>::new());
+    assert!(old_shot.exists());
     let again = retention::clean(&app, now()).unwrap();
+    assert_eq!(again.len(), 3, "{again:?}");
     assert!(again.iter().all(|(_, removed)| removed.is_empty()), "{again:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn more_old_test_files_than_one_batch_all_go() {
+async fn more_old_recordings_than_one_batch_all_go() {
     let Scene { app, web, .. } = scene().await;
     let run = test_run(&app, web);
     let many = retention::BATCH + 3;
     let files: Vec<PathBuf> =
-        (0..many).map(|n| test_file(&app, run, &format!("a/{n}.png"), &format!("{n:024x}"), &past(retention::TEST_FILE_DAYS))).collect();
+        (0..many).map(|n| test_file(&app, run, &format!("a/{n}.webm"), &format!("{n:024x}"), &past(retention::RECORDING_DAYS))).collect();
 
     let report = retention::clean_org(&app, Some(1), now()).unwrap();
-    assert_eq!(removed(&report, "test files"), (many as u64, many as u64));
+    assert_eq!(removed(&report, "test recordings"), (many as u64, many as u64));
     assert!(files.iter().all(|file| !file.exists()));
     assert_eq!(stored_paths(&app, run), Vec::<String>::new());
 }
@@ -332,7 +380,7 @@ fn relative_to(from: &Path, to: &Path) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn files_outside_the_data_directory_are_never_removed() {
     let Scene { app, web, .. } = scene().await;
-    let days = retention::TEST_FILE_DAYS;
+    let days = retention::RECORDING_DAYS;
     let run = test_run(&app, web);
     let folder = artifacts_dir(&app).join(run.to_string());
 
@@ -365,20 +413,49 @@ async fn files_outside_the_data_directory_are_never_removed() {
 
         let report = retention::clean_org(&app, Some(1), now()).unwrap();
         // The rows go; no file does.
-        assert_eq!(removed(&report, "test files"), (4, 0));
+        assert_eq!(removed(&report, "test recordings"), (4, 0));
         assert!(linked.exists() && precious.exists());
         assert!(std::fs::symlink_metadata(&link).is_ok());
         assert_eq!(stored_paths(&app, linked_run), Vec::<String>::new());
+
+        // Now no row names them; the sweep of abandoned files leaves them alone too, however old.
+        backdate(&precious, TWO_HOURS);
+        backdate(&linked, TWO_HOURS);
+        artifacts::sweep(&app).unwrap();
+        assert!(linked.exists() && precious.exists());
     }
 
     #[cfg(not(unix))]
     {
         let report = retention::clean_org(&app, Some(1), now()).unwrap();
-        assert_eq!(removed(&report, "test files"), (2, 0));
+        assert_eq!(removed(&report, "test recordings"), (2, 0));
     }
 
     assert!(climbing.exists() && absolute.exists());
     assert_eq!(stored_paths(&app, run), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_artifacts_outside_the_data_directory_is_never_touched() {
+    let Scene { app, web, .. } = scene().await;
+    // The folder of artifacts is a link to a folder outside the data directory.
+    let elsewhere = outside_file("root").parent().unwrap().to_path_buf();
+    assert!(std::fs::symlink_metadata(artifacts_dir(&app)).is_err());
+    std::os::unix::fs::symlink(&elsewhere, artifacts_dir(&app)).unwrap();
+    let run = test_run(&app, web);
+    let file = test_file(&app, run, "a/old.webm", "eeeeeeeeeeeeeeeeeeeeeeee", &past(retention::RECORDING_DAYS));
+    let file = elsewhere.join(run.to_string()).join(file.file_name().unwrap());
+    assert!(file.exists());
+
+    // The row goes; the file stays, and the sweep of abandoned files leaves it alone too.
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "test recordings"), (1, 0));
+    assert_eq!(stored_paths(&app, run), Vec::<String>::new());
+    assert!(file.exists());
+    backdate(&file, TWO_HOURS);
+    artifacts::sweep(&app).unwrap();
+    assert!(file.exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

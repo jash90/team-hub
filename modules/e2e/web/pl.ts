@@ -201,7 +201,7 @@ export const polish: Record<string, string> = {
   'Attempt {number} · skipped': 'Próba {number} · pominięta',
   'At failure': 'W chwili błędu',
   'The runner has not sent this file': 'Runner nie przysłał tego pliku',
-  'The file was removed: the files of test runs are kept for 30 days': 'Plik usunięto: pliki przebiegów testów są przechowywane przez 30 dni',
+  'The recording was removed: recordings of test runs are kept for 30 days': 'Nagranie usunięto: nagrania przebiegów testów są przechowywane przez 30 dni',
   'The job is still at work; it may yet arrive.': 'Uruchomienie jeszcze trwa; plik może dotrzeć.',
   'Open the picture in a new tab': 'Otwórz obraz w nowej karcie',
   'The recording has not arrived': 'Nagranie nie dotarło',

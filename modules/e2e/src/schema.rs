@@ -271,9 +271,15 @@ DROP TABLE e2e_runner;
 ALTER TABLE e2e_runner_next RENAME TO e2e_runner;
 "#,
     r#"
--- The files of old runs go after 30 days (TEAM-63): the cleanup finds them by when they came, and
--- a run says when it lost them, so that a page says they were removed rather than never sent.
-CREATE INDEX e2e_artifact_by_created ON e2e_artifact (created_at);
-ALTER TABLE e2e_run ADD COLUMN files_removed_at TEXT;
+-- The recordings of old runs go after 30 days (TEAM-63): the cleanup finds them by kind and by
+-- when they came, and notes each path it removed, so that a page says that file was removed
+-- rather than never sent.
+CREATE INDEX e2e_artifact_by_kind_created ON e2e_artifact (kind, created_at);
+CREATE TABLE e2e_artifact_removed (
+    run_id INTEGER NOT NULL REFERENCES e2e_run (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    removed_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, path)
+);
 "#,
 ];

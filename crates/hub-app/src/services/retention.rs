@@ -8,8 +8,8 @@
 //! - the GitHub delivery log, after 30 days (the github module);
 //! - the transcript of finished agent runs, after 90 days (the agents module); the run itself,
 //!   with its summary, stays;
-//! - the files of test runs (recordings, screenshots, traces), after 30 days, from disk too (the
-//!   e2e module); the run and its results stay.
+//! - the recordings of test runs, after 30 days, from disk too (the e2e module); the run, its
+//!   results, its screenshots and its other files stay.
 //!
 //! The job runs on a thread of its own, at most once an hour. It deletes in small batches, each in
 //! a transaction of its own, so it never holds the writing connection for long, and running it
@@ -33,8 +33,8 @@ pub const UNREAD_NOTIFICATION_DAYS: i64 = 365;
 pub const GITHUB_DELIVERY_DAYS: i64 = 30;
 /// What a finished agent run said and did, step by step (`agent_run_event`).
 pub const AGENT_RUN_EVENT_DAYS: i64 = 90;
-/// The files a test run uploaded (`e2e_artifact` and the bytes on disk).
-pub const TEST_FILE_DAYS: i64 = 30;
+/// The recordings a test run uploaded (`e2e_artifact` of kind `video`, and the bytes on disk).
+pub const RECORDING_DAYS: i64 = 30;
 
 /// At most this many rows go in one transaction.
 pub const BATCH: usize = 500;

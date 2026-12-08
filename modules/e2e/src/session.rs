@@ -3,7 +3,7 @@
 //! files the report names. It is kept as one JSON text on the result's row, bounded in size,
 //! and read back for the session view with each named file matched to its upload.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hub_app::access::project_access_by_id;
 use hub_app::db::{query_all, query_one};
@@ -309,15 +309,15 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
     .into_iter()
     .collect();
 
-    // A run whose old files were removed (TEAM-63) says so of the files it no longer has.
-    let files_removed: Option<String> =
-        query_one(connection, "SELECT files_removed_at FROM e2e_run WHERE id = ?1", [run_id], |row| row.get::<_, Option<String>>(0))?.flatten();
+    // The files the cleanup of old recordings removed (TEAM-63), as opposed to ones never sent.
+    let removed: HashSet<String> =
+        query_all(connection, "SELECT path FROM e2e_artifact_removed WHERE run_id = ?1", [run_id], |row| row.get(0))?.into_iter().collect();
 
     for artifact in session.attempts.iter_mut().flat_map(|attempt| attempt.artifacts.iter_mut()) {
         if let Some((id, size)) = artifact.path.as_ref().and_then(|path| uploaded.get(path)) {
             artifact.artifact_id = Some(*id);
             artifact.size = Some(*size);
-        } else if artifact.path.is_some() && files_removed.is_some() {
+        } else if artifact.path.as_ref().is_some_and(|path| removed.contains(path)) {
             artifact.removed = true;
         }
     }

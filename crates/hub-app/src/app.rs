@@ -584,7 +584,7 @@ impl App {
         crate::services::outbox::Postman::new(self, chrono::Utc::now).start();
     }
 
-    /// The cleanup of old notifications, deliveries, agent transcripts and test files
+    /// The cleanup of old notifications, deliveries, agent transcripts and test recordings
     /// (`services::retention`), on a thread of its own, on the real clock.
     pub fn start_retention(&self) {
         crate::services::retention::Janitor::new(self, chrono::Utc::now).start();
