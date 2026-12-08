@@ -253,23 +253,73 @@ async fn deleting_with_the_flag_moves_the_page_and_those_under_it_to_the_trash_o
     assert!(titled(&member, "Guide").await.is_empty() && titled(&member, "Step").await.is_empty());
     assert!(fake.take_deletes().is_empty(), "nothing goes before the sync");
 
+    // A new page with the title of the one deleted: the trash goes first, so the title is free.
+    let home = page(&member, "Home").await;
+    let new_guide = create(&member, "Guide", Some(&home), "Rewritten.").await;
+    fake.take_requests();
+
     let report = sync(&owner).await;
-    assert_eq!((report["trashed"].as_i64(), report["failed"].clone()), (Some(2), json!([])), "{report}");
+    assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64(), report["failed"].clone(), report["refused"].clone()), (Some(2), Some(2), json!([]), json!([])), "{report}");
     // Trashing a page in Confluence moves its children up rather than with it: each goes on its own.
     assert_eq!(fake.take_deletes(), [("2".to_string(), String::new()), ("3".to_string(), String::new())], "once each, never purged");
     assert!(fake.in_trash("2") && fake.in_trash("3"));
     assert_eq!(fake.page("1").0, 1, "the rest is not touched");
+    // Taken at once (204, no body): nothing is read back to find out what became of them.
+    let read_back: Vec<String> = fake.take_requests().into_iter().map(|(path, ..)| path).filter(|path| path == "/rest/api/content/2" || path == "/rest/api/content/3").collect();
+    assert!(read_back.is_empty(), "{read_back:?}");
 
     let report = sync(&owner).await;
     assert_eq!(report["trashed"], 0, "{report}");
     assert!(fake.take_deletes().is_empty());
-    assert!(titled(&member, "Guide").await.is_empty() && titled(&member, "Step").await.is_empty());
+    assert!(titled(&member, "Step").await.is_empty());
+    let guides = titled(&member, "Guide").await;
+    assert_eq!(guides.len(), 1, "the deleted one does not come back: {guides:?}");
+    assert_eq!(guides[0]["id"], new_guide["id"]);
+    assert_ne!(guides[0]["sourceId"], "2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_page_made_here_with_mirrored_pages_under_it_can_trash_those() {
+    let (_app, owner, member, fake) =
+        two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>"), ("3", "Step", Some("2"), "<p>First.</p>")]).await;
+
+    // Detached, the guide is a page of this wiki only; the step under it still mirrors Confluence.
+    let guide = page(&member, "Guide").await;
+    member.post(&format!("/wiki/pages/{}/detach", guide["id"]), json!({})).await;
+    assert_eq!(page(&member, "Guide").await["canTrashInSource"], true, "a page under it mirrors Confluence");
+
+    assert_eq!(delete(&member, &guide, true).await["deleted"], 2);
+    let report = sync(&owner).await;
+    assert_eq!(report["trashed"], 1, "{report}");
+    assert_eq!(fake.take_deletes(), [("3".to_string(), String::new())], "only the page that mirrors Confluence");
+    assert!(!fake.in_trash("2"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_made_here_like_one_already_mirrored_is_not_taken_for_it() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("7", "Notes", Some("1"), "<p>Theirs.</p>")]).await;
+    let home = page(&member, "Home").await;
+
+    // Same title, same parent, same text as the page here that mirrors Confluence's.
+    let copy = create(&member, "Notes", Some(&home), "Theirs.").await;
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), reasons(&report["refused"])), (Some(0), vec![("Notes".to_string(), TITLE_TAKEN.to_string())]), "{report}");
+    assert!(fake.take_creates().is_empty());
+
+    let copy = member.get(&format!("/wiki/pages/{}", copy["id"])).await;
+    assert_eq!(copy["sourceId"], Value::Null, "it does not mirror the other one's page");
+    assert_eq!(titled(&member, "Notes").await.iter().filter(|page| page["sourceId"] == "7").count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_without_the_flag_is_local_and_the_page_does_not_come_back() {
-    let (_app, owner, member, fake) =
-        two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>"), ("3", "Step", Some("2"), "<p>First.</p>")]).await;
+    let (_app, owner, member, fake) = two_way_space(&[
+        ("1", "Home", None, "<p>Welcome.</p>"),
+        ("2", "Guide", None, "<p>Read me.</p>"),
+        ("3", "Step", Some("2"), "<p>First.</p>"),
+        ("4", "Other", None, "<p>More.</p>"),
+    ])
+    .await;
 
     delete(&member, &page(&member, "Guide").await, false).await;
     let report = sync(&owner).await;
@@ -283,6 +333,13 @@ async fn deleting_without_the_flag_is_local_and_the_page_does_not_come_back() {
     let report = sync(&owner).await;
     assert_eq!((report["skipped"].as_i64(), report["created"].as_i64()), (Some(3), Some(0)), "{report}");
     assert!(titled(&member, "Late").await.is_empty());
+
+    // A page still mirrored here that Confluence moves under it goes on being synced.
+    fake.with(|upstream| upstream.pages.iter_mut().find(|page| page.id == "4").unwrap().parent = Some("2".to_string()));
+    fake.edit("4", "<p>Moved and changed.</p>");
+    let report = sync(&owner).await;
+    assert_eq!((report["skipped"].as_i64(), report["updated"].as_i64()), (Some(3), Some(1)), "{report}");
+    assert_eq!(page(&member, "Other").await["body"], "Moved and changed.");
 
     // Synced one way, the trash cannot be asked for, and a deleted page comes back as it always did;
     // the page deleted while the space was two-way stays deleted.

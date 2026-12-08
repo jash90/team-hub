@@ -78,6 +78,7 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | Query language fields | `fn query_fields` (for the editor) and `fn compile_field` (SQL on the issue aliased `i`). |
 | Global quick search | `fn quick_search` → `QuickHit`s. |
 | A section of "My work" | `fn dashboard`. |
+| A knowledge base space that sends its changes back to the system it mirrors (TEAM-58) | `fn writes_back(&Connection, space_id)` → true for a space the module syncs both ways (Confluence: two-way sync switched on). The wiki asks through `App::writes_back`: in such a space a mirrored page deleted here is remembered so that a sync does not bring it back, and its delete dialog offers to move it to that system's trash. |
 | Tools for AI agents (MCP) | `fn tools` + `fn call_tool`. |
 | Work on a schedule | `fn task_kinds` (what it can run, with the form for it) and `fn start_task` (run one). See below. |
 | Background work | `fn start(&App)`: spawn a plain thread; never block the Rayon pool on the network. |

@@ -254,8 +254,11 @@ fn store_pages(
         for ((planned, converted), checked) in plan.pages.iter().zip(converted.iter_mut()).zip(checked.iter_mut()) {
             let page = &planned.page;
 
-            // Deleted here: left out, with what is under it in Confluence, as an excluded page is.
-            if deleted.contains(&page.id) || page.ancestors.iter().any(|ancestor| deleted.contains(&ancestor.id)) {
+            // Deleted here: left out, with what Confluence adds under it, as an excluded page is.
+            // A page still mirrored here that Confluence moves under it goes on being synced.
+            let under_deleted = !local.contains_key(&page.id) && page.ancestors.iter().any(|ancestor| deleted.contains(&ancestor.id));
+
+            if deleted.contains(&page.id) || under_deleted {
                 report.skipped += 1;
                 continue;
             }

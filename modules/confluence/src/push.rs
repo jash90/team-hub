@@ -49,7 +49,6 @@ pub const CONFLICT: &str = "The page was changed in Confluence after the version
 pub const ROOTED: &str = "This space was imported from one Confluence page down, so a page at its top would land outside it in Confluence; move this page under another page to create it there";
 pub const NOT_ABOVE: &str = "The page above this one is not in Confluence and will not be sent there; move this page under a page that is to create it in Confluence";
 pub const TITLE_TAKEN: &str = "Confluence already has another page with this title in the space; rename this page to create it there";
-pub const ALREADY_MIRRORED: &str = "Confluence created this page, but another page here already mirrors the page it made";
 
 const MAX_MESSAGE: usize = 255;
 
@@ -448,9 +447,11 @@ fn record_creation(tx: &Tx, page: &NewPage, outcome: Creation, report: &mut Conf
         return Ok(Some(remote.id));
     }
 
-    // Deleted here meanwhile: the page Confluence made comes with the fetch.
+    // The page Confluence has with this title, under the same parent and reading the same, is
+    // already mirrored by another page here: this one is not it. A page deleted here meanwhile has
+    // nothing to say; the page Confluence made comes with the fetch.
     if query_one(tx, "SELECT 1 FROM wiki_page WHERE id = ?1", [page.id], |row| row.get::<_, i64>(0))?.is_some() {
-        report.failed.push(ConfluenceFailure { title: page.title.clone(), reason: ALREADY_MIRRORED.to_string() });
+        report.refused.push(ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: TITLE_TAKEN.to_string() });
     }
 
     Ok(None)

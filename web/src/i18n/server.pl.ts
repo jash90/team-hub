@@ -460,8 +460,6 @@ export const exact: Record<string, string> = {
     'Strony nadrzędnej nie ma w Confluence i nie zostanie tam wysłana; przenieś tę stronę pod stronę, która tam jest, aby utworzyć ją w Confluence',
   'Confluence already has another page with this title in the space; rename this page to create it there':
     'Confluence ma już w tej przestrzeni inną stronę o tym tytule; zmień tytuł tej strony, aby utworzyć ją tam',
-  'Confluence created this page, but another page here already mirrors the page it made':
-    'Confluence utworzyło tę stronę, ale inna strona tutaj jest już kopią strony, którą utworzyło',
   "Confluence refused to create the page; the token's account may not be allowed to add pages to this space":
     'Confluence odmówiło utworzenia strony; konto, do którego należy token, może nie mieć prawa dodawać stron w tej przestrzeni',
   "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it":
