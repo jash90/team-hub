@@ -1462,15 +1462,21 @@ impl<'c> Flow<'c> {
             "ul" | "ol" => self.block(Kind::List, ctx.list(element, name == "ol", self.cell)),
             "ac:task-list" => self.block(Kind::List, ctx.task_list(element, self.cell)),
             "blockquote" => {
-                let readable = ctx.readable(|| ctx.blocks_of(&element.children, self.cell));
-
                 // A quote that would read back as a panel is not one, and cannot be written as one.
-                if ctx.locking.get() && readable.first().is_some_and(|block| reads_as_panel(&block.text)) {
-                    self.lock_block(element, "quote", "quote".to_string(), |flow| flow.block(Kind::Other, quote(&join(&readable))));
-                } else {
-                    let blocks = ctx.blocks_of(&element.children, self.cell);
-                    self.block(Kind::Other, quote(&join(&blocks)));
+                // The readable rendering decides; it is only needed while locking, so that quotes
+                // inside quotes are not converted again at every level.
+                if ctx.locking.get() {
+                    let readable = ctx.readable(|| ctx.blocks_of(&element.children, self.cell));
+
+                    if readable.first().is_some_and(|block| reads_as_panel(&block.text)) {
+                        self.lock_block(element, "quote", "quote".to_string(), |flow| flow.block(Kind::Other, quote(&join(&readable))));
+
+                        return;
+                    }
                 }
+
+                let blocks = ctx.blocks_of(&element.children, self.cell);
+                self.block(Kind::Other, quote(&join(&blocks)));
             }
             "pre" => self.block(Kind::Other, fence(&raw_text(&element.children), "")),
             "table" => self.block(Kind::Other, ctx.table(element)),
@@ -2019,6 +2025,12 @@ mod tests {
 
         assert_eq!(md(quote), format!("```confluence-locked:quote:{}\n> **Note**\n>\n> x\n```", id(quote)));
         assert_eq!(md("<blockquote><p><strong>Notes</strong></p></blockquote>"), "> **Notes**");
+
+        // Quotes inside quotes are converted once per level, not twice.
+        let deep = format!("{}<p>deep</p>{}", "<blockquote>".repeat(90), "</blockquote>".repeat(90));
+        let started = std::time::Instant::now();
+        assert!(md(&deep).ends_with("> deep"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[test]

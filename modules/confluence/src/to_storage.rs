@@ -1239,6 +1239,9 @@ mod tests {
     fn write_back_losses_name_what_would_be_lost() {
         assert_eq!(write_back_losses("<h1>T</h1><p>x <ac:link><ri:page ri:content-title=\"P\"/></ac:link></p><ac:structured-macro ac:name=\"toc\"/>"), []);
         assert_eq!(write_back_losses("<p><u>under</u></p>"), [WriteBackLoss::Formatting]);
+        // Bold glued to the next word after punctuation does not read back as bold: it would
+        // go back as literal asterisks, so the page is not written back exactly.
+        assert_eq!(write_back_losses("<p><strong>Note:</strong>text</p>"), [WriteBackLoss::Inexact]);
         assert_eq!(
             write_back_losses("<table><tr><td><ul><li>x</li><li>y</li></ul></td></tr></table>"),
             [WriteBackLoss::CellStructure, WriteBackLoss::Inexact]
@@ -1323,7 +1326,8 @@ mod tests {
     /// Storage glued together at random: a page in which the converter finds nothing it drops
     /// comes back from one trip through Markdown reading exactly the same, with the same locked
     /// elements. (Emphasis is left out: nested at random around stray `*` and `_`, it can read
-    /// back differently from how the importer meant it, which a page from Confluence never does.)
+    /// back differently from how the importer meant it; such a page is reported `Inexact` by
+    /// `write_back_losses`.)
     #[test]
     fn random_storage_with_nothing_dropped_round_trips() {
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
