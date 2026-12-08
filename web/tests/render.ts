@@ -8,8 +8,31 @@ import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transformSync } from 'rolldown/experimental';
 
+const web = new URL('../', import.meta.url);
+const src = new URL('../src/', import.meta.url);
+
 registerHooks({
+  // As in Vite: `@/` is `src/`, and the screens of a module, which live outside this folder, take
+  // their packages (React above all) from this folder's copy.
+  resolve(specifier, context, next) {
+    if (specifier.startsWith('@/')) {
+      return next(new URL(specifier.slice(2), src).href, context);
+    }
+
+    const outside = context.parentURL?.startsWith('file:') && !context.parentURL.startsWith(web.href);
+
+    if (outside && !/^(?:\.|\/|[a-z]+:)/.test(specifier)) {
+      return next(specifier, { ...context, parentURL: new URL('package.json', web).href });
+    }
+
+    return next(specifier, context);
+  },
   load(url, context, next) {
+    // A stylesheet means nothing to markup.
+    if (url.startsWith('file:') && url.endsWith('.css')) {
+      return { format: 'module', source: '', shortCircuit: true };
+    }
+
     if (!url.startsWith('file:') || !url.endsWith('.tsx')) {
       return next(url, context);
     }

@@ -101,8 +101,9 @@ function Working({ text }: { text: string }) {
   );
 }
 
-function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSaved: (settings: ConfluenceSettings) => void }) {
+export function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSaved: (settings: ConfluenceSettings) => void }) {
   const [form, setForm] = useState({ baseUrl: settings.baseUrl, email: settings.email, token: '' });
+  const [server, setServer] = useState({ baseUrl: '', token: '' });
   const [result, setResult] = useState<ConfluenceTestResult | null>(null);
   const [testing, setTesting] = useState(false);
   const [busy, run] = useBusy();
@@ -116,6 +117,21 @@ function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSav
     void run(async () => {
       onSaved(await api.put<ConfluenceSettings>(`${BASE}/settings`, form));
       setForm({ ...form, token: '' });
+      setResult(null);
+    }, t('Saved'));
+  }
+
+  // Server and Data Center take an address and a personal access token without an e-mail; a Cloud
+  // e-mail still stored would keep Confluence on the Atlassian connection, so it is cleared.
+  function saveServer(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => {
+      const saved = await api.put<ConfluenceSettings>(`${BASE}/settings`, { baseUrl: server.baseUrl, email: '', token: server.token });
+
+      onSaved(saved);
+      setForm({ baseUrl: saved.baseUrl, email: saved.email, token: '' });
+      setServer({ baseUrl: '', token: '' });
       setResult(null);
     }, t('Saved'));
   }
@@ -136,7 +152,9 @@ function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSav
     </div>
   );
 
-  // Confluence Cloud goes through the organization's Atlassian connection: no address or token to enter.
+  // Confluence Cloud goes through the organization's Atlassian connection: no address or token to
+  // enter for it. Confluence Server or Data Center can still be set up (Jira Cloud with Confluence
+  // Data Center), and then takes precedence.
   if (note) {
     return (
       <SettingsCard title={t('Connection')}>
@@ -161,6 +179,23 @@ function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSav
           )}
         </div>
         {answer}
+        <details className="confluence-details">
+          <summary>{t('Use Confluence Server or Data Center instead')}</summary>
+          <form className="form" onSubmit={saveServer}>
+            <p className="muted">{t('Once an address and a personal access token are saved, Confluence is reached there, not through the Atlassian connection.')}</p>
+            <Field label={t('Confluence address')} hint={t('The address people open, with its context path.')}>
+              <input className="input input-mono" value={server.baseUrl} placeholder="https://confluence.example.com" onChange={(event) => setServer({ ...server, baseUrl: event.target.value })} />
+            </Field>
+            <Field label={t('Personal access token')}>
+              <input className="input input-mono" type="password" autoComplete="new-password" value={server.token} onChange={(event) => setServer({ ...server, token: event.target.value })} />
+            </Field>
+            <div className="inline-form confluence-actions">
+              <Button variant="primary" type="submit" disabled={busy || server.baseUrl.trim() === '' || server.token.trim() === ''}>
+                {t('Save')}
+              </Button>
+            </div>
+          </form>
+        </details>
       </SettingsCard>
     );
   }

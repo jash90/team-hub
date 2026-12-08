@@ -229,6 +229,23 @@ async fn a_token_confluence_rejects_again_is_renewed_only_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_token_rejected_again_after_a_pause_for_a_busy_confluence_is_not_renewed_a_second_time() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    // Rejected, renewed, then Confluence is busy; tried again after the pause, rejected once more.
+    setup.fake.with(|upstream| upstream.failures = vec![401, 503, 401]);
+
+    let (status, message) = setup.admin.refused(Method::POST, "/confluence/import", import()).await;
+    let (_, signed) = setup.calls();
+
+    assert_eq!((status, message.as_str()), (StatusCode::BAD_GATEWAY, "Confluence rejected the token"));
+    assert_eq!(setup.renewals(), 1);
+    assert_eq!(signed, ["Bearer at-1", "Bearer at-2", "Bearer at-2"]);
+    assert_eq!(setup.admin.get("/wiki/spaces").await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_broken_connection_or_one_waiting_for_its_site_stops_confluence_and_the_api_token_does_not_stand_in() {
     let setup = setup().await;
 
@@ -292,6 +309,32 @@ async fn an_import_stops_when_the_connection_moves_to_another_site_meanwhile() {
     assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, OTHER_SITE_NOW));
     // The first page came from the old site; nothing was asked of the new one with this client.
     assert_eq!(setup.calls().0.len(), 1);
+    assert_eq!(setup.admin.get("/wiki/spaces").await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_renewed_after_the_connection_moved_to_another_site_is_not_sent_to_the_old_one() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+
+    // While the first request is on its way an owner connects the organization to another site,
+    // and the old site rejects the token: the renewal is for the new site.
+    let app = setup.app.clone();
+
+    setup.take_bearers(Arc::new(move |_: &str| {
+        app.db.write(|tx| Ok(tx.execute("UPDATE atlassian_connection SET cloud_id = 'cloud-elsewhere' WHERE org_id = 1", [])?)).unwrap();
+
+        false
+    }));
+
+    let (status, message) = setup.admin.refused(Method::POST, "/confluence/import", import()).await;
+    let (addresses, signed) = setup.calls();
+
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, OTHER_SITE_NOW));
+    // Nothing was tried again at the old site with the renewed token.
+    assert_eq!(signed, ["Bearer at-1"]);
+    assert_eq!(addresses.len(), 1, "{addresses:?}");
     assert_eq!(setup.admin.get("/wiki/spaces").await, json!([]));
 }
 

@@ -21,6 +21,11 @@ export const polish: Record<string, string> = {
   'Token removed': 'Token usunięty',
   'Atlassian connection': 'Połączenie z Atlassianem',
   'Remove the unused token': 'Usuń nieużywany token',
+  'Use Confluence Server or Data Center instead': 'Użyj zamiast tego Confluence Server lub Data Center',
+  'Once an address and a personal access token are saved, Confluence is reached there, not through the Atlassian connection.':
+    'Po zapisaniu adresu i osobistego tokenu dostępu Confluence jest odczytywane spod tego adresu, a nie przez połączenie z Atlassianem.',
+  'The address people open, with its context path.': 'Adres, który otwierają ludzie, razem ze ścieżką kontekstu.',
+  'Personal access token': 'Osobisty token dostępu',
   "Confluence Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.":
     'Confluence Cloud może działać przez połączenie organizacji z Atlassianem zamiast tokenu API; po połączeniu token przestaje być używany.',
   "Confluence Cloud goes through the organization's Atlassian connection, to {site}. The address, e-mail and token are not used.":
