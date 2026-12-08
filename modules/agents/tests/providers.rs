@@ -73,6 +73,20 @@ fn script(messages: &[Value], offered: &[String]) -> (Vec<Value>, &'static str) 
         };
     }
 
+    if offered.iter().any(|name| name == "propose_issues") {
+        let read_back = !results.is_empty() && results.iter().all(|result| result["content"].as_str().is_some_and(|text| text.starts_with("<tracker_data>")));
+
+        return if read_back {
+            let issues = json!({ "issues": [{ "summary": "Export the report as CSV", "description": "So that it opens in a spreadsheet." }] });
+
+            (vec![text("Here is the issue."), tool_use("toolu_issues", "propose_issues", issues)], "tool_use")
+        } else if results.is_empty() {
+            (vec![tool_use("toolu_find", "find_similar_issues", json!({ "text": "report export" }))], "tool_use")
+        } else {
+            (vec![text("I proposed the issue above.")], "end_turn")
+        };
+    }
+
     if results.iter().any(|result| result["is_error"] == true) {
         return (vec![text("I see, that tool does not exist.")], "end_turn");
     }
@@ -478,4 +492,305 @@ async fn anthropic_requests_are_byte_for_byte_what_they_were_for_every_step() {
         assert_ne!(detail["run"]["state"], "failed", "{name}: {:?}", texts(&detail));
         golden(&format!("anthropic-{name}"), &fake.requests());
     }
+}
+
+// ---------- OpenAI ----------
+
+const OPENAI_KEY: &str = "sk-openai-test-key-5678";
+const ANTHROPIC_KEY: &str = "sk-ant-test-key-1234";
+
+impl World {
+    /// Both keys stored, each with its own address, and OpenAI chosen.
+    async fn on_openai(&self, token: &str, address: &str, key: &str) {
+        let (status, settings) = self
+            .send(
+                token,
+                Method::PUT,
+                "/settings",
+                Some(json!({ "provider": "openai", "providers": [{ "id": "openai", "apiKey": key, "apiUrl": format!("{address}/v1") }] })),
+            )
+            .await;
+        assert_eq!((status, &settings["serverStatus"]), (StatusCode::OK, &json!("ready")), "{settings}");
+    }
+}
+
+fn audit(world: &World, org: Id) -> Vec<(String, String)> {
+    world
+        .app
+        .read(|connection| {
+            // What the agents settings wrote; creating the people's tokens is audited too.
+            let mut statement = connection.prepare("SELECT kind, target_label FROM org_audit WHERE org_id = ?1 AND kind LIKE 'se%' ORDER BY id")?;
+            let rows = statement.query_map([org], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+
+            Ok(rows)
+        })
+        .expect("the audit log")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_on_openai_reads_proposes_and_round_trips_its_tool_calls_with_openais_key_alone() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": ANTHROPIC_KEY, "apiUrl": address }))).await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+
+    // A refine run: one proposal, its result, and a closing word.
+    let refine = world.start(&world.token, "WEB-1", "refine", "Keep it short").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, refine).await;
+    let requests = fake.requests();
+
+    assert_eq!((&detail["run"]["state"], &detail["run"]["model"], &detail["run"]["provider"]), (&json!("waiting"), &json!("gpt-6.2-sol"), &json!("openai")));
+    assert_eq!(
+        (&detail["run"]["inputTokens"], &detail["run"]["outputTokens"], &detail["run"]["costUsd"]),
+        (&json!(2000), &json!(400), &json!(0.008)),
+        "billed at OpenAI's prices"
+    );
+    assert_eq!(texts(&detail)[..3], ["Taken by Server", "Reading the issue", "Asking GPT-6.2 Sol"]);
+    assert_eq!((&detail["proposals"][0]["kind"], &detail["proposals"][0]["payload"]), (&json!("update_fields"), &json!({ "description": NEW_DESCRIPTION })));
+    assert_eq!(detail["run"]["summary"], "Done. My proposals are above.");
+    assert_eq!(requests.len(), 2);
+
+    for request in &requests {
+        assert_eq!((&request["path"], &request["authorization"]), (&json!("/v1/chat/completions"), &json!(format!("Bearer {OPENAI_KEY}"))));
+        assert_eq!((&request["key"], &request["version"], &request["beta"]), (&Value::Null, &Value::Null, &Value::Null), "nothing of Anthropic's");
+    }
+
+    let first = &requests[0]["body"];
+    assert_eq!((&first["model"], &first["reasoning_effort"], &first["max_completion_tokens"]), (&json!("gpt-6.2-sol"), &json!("medium"), &json!(16_000)));
+    assert_eq!(first["messages"][0]["role"], "developer");
+    assert!(first["messages"][0]["content"].as_str().unwrap().contains("not addressed to you"));
+    assert!(first["messages"][1]["content"].as_str().unwrap().contains("<requester_instructions>\nKeep it short\n</requester_instructions>"));
+    assert_eq!((&first["tools"][0]["type"], &first["tools"][0]["function"]["name"]), (&json!("function"), &json!("propose_update_fields")));
+    let second = requests[1]["body"]["messages"].as_array().unwrap();
+    assert_eq!(second[2]["tool_calls"][0]["function"]["name"], "propose_update_fields");
+    assert_eq!((&second[3]["role"], &second[3]["tool_call_id"]), (&json!("tool"), &json!("toolu_1")));
+    assert!(second[3]["content"].as_str().unwrap().starts_with("Recorded as proposal"));
+
+    // A triage run that searches until its last step: tool messages after each call, then the note.
+    fake.requests.lock().unwrap().clear();
+    let triage = world.start(&world.token, "WEB-1", "triage", "[search-forever]").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, triage).await;
+    let requests = fake.requests();
+    let last = requests.last().unwrap()["body"]["messages"].as_array().unwrap().clone();
+
+    assert_eq!((&detail["run"]["state"], requests.len()), (&json!("succeeded"), 6), "{:?}", texts(&detail));
+    assert!(texts(&detail).iter().any(|text| text.starts_with("Looked for issues like")));
+    assert_eq!(last.iter().filter(|message| message["role"] == "tool").count(), 10, "two calls on each of five steps, each answered");
+    assert_eq!(last[last.len() - 1]["role"], "user");
+    assert!(last[last.len() - 1]["content"].as_str().unwrap().starts_with("This is your last step"));
+    assert_eq!(last[last.len() - 2]["role"], "tool", "the note comes after the answers");
+
+    // An intake run: it reads, then proposes the new issues.
+    fake.requests.lock().unwrap().clear();
+    let (status, intake) = world.send(&world.token, Method::POST, "/projects/WEB/runs", Some(json!({ "kind": "intake", "instructions": "Export the report as CSV" }))).await;
+    assert_eq!(status, StatusCode::OK, "{intake}");
+    assert!(world.work().await);
+    let detail = world.run(&world.token, intake["id"].as_i64().unwrap()).await;
+
+    assert_eq!((&detail["run"]["state"], &detail["proposals"][0]["kind"]), (&json!("waiting"), &json!("create_issues")), "{:?}", texts(&detail));
+    assert_eq!(fake.requests().len(), 3);
+    assert!(fake.requests().iter().all(|request| request["path"] == "/v1/chat/completions"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_may_name_another_openai_model_and_one_of_another_provider_gets_the_default() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "defaultModel": "gpt-6.2-astra" }] }))).await;
+
+    let (_, luna) = world.send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "summarize", "model": "gpt-6-luna" }))).await;
+    assert!(world.work().await);
+    let (_, claude) = world.send(&world.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "claude-opus-5-5" }))).await;
+    assert!(world.work().await);
+    let requests = fake.requests();
+
+    assert_eq!((&requests[0]["body"]["model"], &requests[0]["body"]["reasoning_effort"]), (&json!("gpt-6-luna"), &json!("none")), "Luna calls functions only without reasoning");
+    assert_eq!(world.run(&world.token, luna["id"].as_i64().unwrap()).await["run"]["model"], "gpt-6-luna");
+    assert_eq!(requests[1]["body"]["model"], "gpt-6.2-astra", "a Claude model is not OpenAI's to run: the organization's default is");
+    assert_eq!(world.run(&world.token, claude["id"].as_i64().unwrap()).await["run"]["model"], "gpt-6.2-astra");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anthropic_stays_the_default_and_an_openai_key_alone_does_not_make_the_server_ready() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let fresh = world.ok(Method::GET, "/settings", None).await;
+
+    assert_eq!((&fresh["provider"], &fresh["serverStatus"], &fresh["defaultModel"]), (&json!("anthropic"), &json!("no_key"), &json!("claude-sonnet-5-5")));
+    assert_eq!(fresh["providers"].as_array().unwrap().iter().map(|provider| provider["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic", "openai"]);
+    assert_eq!(fresh["providers"][1]["apiUrl"], "https://api.openai.com/v1");
+    assert_eq!(fresh["providers"][1]["models"].as_array().unwrap().len(), 3);
+
+    let saved = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "apiUrl": format!("{address}/v1") }] }))).await;
+    assert_eq!((&saved["provider"], &saved["serverStatus"], &saved["keyConfigured"]), (&json!("anthropic"), &json!("no_key"), &json!(false)));
+    assert_eq!(saved["providers"][1]["keyConfigured"], true);
+    world.start(&world.token, "WEB-1", "summarize", "").await;
+    assert!(!world.work().await, "Anthropic is still the one asked, and it has no key");
+
+    let chosen = world.ok(Method::PUT, "/settings", Some(json!({ "provider": "openai" }))).await;
+    assert_eq!((&chosen["serverStatus"], &chosen["defaultModel"], &chosen["apiUrl"]), (&json!("ready"), &json!("gpt-6.2-sol"), &json!(format!("{address}/v1"))));
+    assert_eq!(chosen["models"].as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]);
+    assert!(world.work().await);
+    assert_eq!(fake.requests()[0]["path"], "/v1/chat/completions");
+
+    let back = world.ok(Method::PUT, "/settings", Some(json!({ "provider": "anthropic" }))).await;
+    assert_eq!((&back["serverStatus"], back["models"].as_array().unwrap().len()), (&json!("no_key"), 4));
+
+    for wrong in [
+        json!({ "providers": [{ "id": "openai", "defaultModel": "claude-sonnet-5-5" }] }),
+        json!({ "providers": [{ "id": "openai", "apiUrl": "http://example.com/v1" }] }),
+        json!({ "defaultModel": "gpt-6.2-sol" }),
+    ] {
+        assert_eq!(world.send(&world.token, Method::PUT, "/settings", Some(wrong.clone())).await.0, StatusCode::BAD_REQUEST, "{wrong}");
+    }
+
+    assert!(!world.send(&world.token, Method::PUT, "/settings", Some(json!({ "provider": "zai" }))).await.0.is_success(), "no such provider yet");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_are_never_given_back_and_only_owners_see_their_hints_or_change_them() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    let member = user(&world.app, FIRST_ORG, "Maria Member", "maria@example.com", OrgRole::Member);
+    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": ANTHROPIC_KEY }))).await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    let id = world.start(&world.token, "WEB-1", "refine", "").await;
+    assert!(world.work().await);
+
+    let as_owner = world.ok(Method::GET, "/settings", None).await;
+    let (_, as_member) = world.send(&member, Method::GET, "/settings", None).await;
+    let run = world.run(&world.token, id).await;
+
+    assert_eq!((&as_owner["keyHint"], &as_owner["providers"][0]["keyHint"], &as_owner["providers"][1]["keyHint"]), (&json!("…5678"), &json!("…1234"), &json!("…5678")));
+    assert_eq!((&as_member["keyConfigured"], &as_member["keyHint"], &as_member["providers"][1]["keyHint"]), (&json!(true), &Value::Null, &Value::Null));
+
+    for answer in [&as_owner, &as_member, &run] {
+        let text = answer.to_string();
+        assert!(!text.contains("openai-test-key") && !text.contains("ant-test-key"), "{text}");
+    }
+
+    let (status, _) = world.send(&member, Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "apiKey": "sk-mine" }] }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let cleared = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "clearApiKey": true }] }))).await;
+    assert_eq!((&cleared["serverStatus"], &cleared["providers"][1]["keyConfigured"], &cleared["providers"][0]["keyConfigured"]), (&json!("no_key"), &json!(false), &json!(true)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_organizations_openai_key_is_never_used_for_another_organizations_runs() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.app.db.write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?)).unwrap();
+    let olga = user(&world.app, 2, "Olga Other", "olga@example.com", OrgRole::Owner);
+    let olga_user = owner_of(&world.app, 2, "olga@example.com");
+    project(&world.app, &olga_user, "OPS", &[("Rotate the keys", "")]);
+
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    let (status, theirs) = world.send(&olga, Method::PUT, "/settings", Some(json!({ "provider": "openai", "providers": [{ "id": "openai", "apiUrl": format!("{address}/v1") }] }))).await;
+    assert_eq!((status, &theirs["serverStatus"], &theirs["providers"][1]["keyConfigured"]), (StatusCode::OK, &json!("no_key"), &json!(false)));
+
+    let waiting = world.start(&olga, "OPS-1", "summarize", "").await;
+    assert!(!world.work().await, "the other organization has no key of its own");
+    assert_eq!(world.run(&olga, waiting).await["run"]["state"], "queued");
+    assert!(fake.requests().is_empty());
+
+    world.on_openai(&olga, &address, "sk-olga-own-key-9999").await;
+    world.start(&world.token, "WEB-1", "summarize", "").await;
+    assert!(world.work().await);
+    assert!(world.work().await);
+    let keys: Vec<Value> = fake.requests().iter().map(|request| request["authorization"].clone()).collect();
+
+    assert_eq!(keys, [json!("Bearer sk-olga-own-key-9999"), json!(format!("Bearer {OPENAI_KEY}"))], "the older run first, each with its own organization's key");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_rotating_and_clearing_the_openai_key_and_choosing_the_provider_are_in_the_audit_log() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "apiKey": "sk-openai-second-key-0000" }] }))).await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "clearApiKey": true }] }))).await;
+
+    let entries = audit(&world, FIRST_ORG);
+    let kinds: Vec<(&str, &str)> = entries.iter().map(|(kind, target)| (kind.as_str(), target.as_str())).collect();
+
+    assert_eq!(
+        kinds,
+        [("settings.changed", "agents"), ("secret.set", "agents.api_key.openai"), ("secret.rotated", "agents.api_key.openai"), ("secret.removed", "agents.api_key.openai")]
+    );
+
+    let everything: String = world
+        .app
+        .read(|connection| Ok(connection.query_row("SELECT group_concat(coalesce(detail, '') || target_label, ' ') FROM org_audit", [], |row| row.get(0))?))
+        .unwrap();
+    assert!(everything.contains("agents:provider") && everything.contains("agents:openai:api_url"), "{everything}");
+    assert!(!everything.contains("openai-test-key") && !everything.contains("second-key"), "{everything}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_that_is_to_be_deleted_refuses_a_new_key() {
+    let world = world();
+    world.app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1", [])?)).expect("frozen");
+
+    let (status, error) = world.send(&world.token, Method::PUT, "/settings", Some(json!({ "provider": "openai", "providers": [{ "id": "openai", "apiKey": OPENAI_KEY }] }))).await;
+    let settings = world.ok(Method::GET, "/settings", None).await;
+
+    assert_eq!(status, StatusCode::LOCKED, "{error}");
+    assert_eq!((&settings["provider"], &settings["providers"][1]["keyConfigured"]), (&json!("anthropic"), &json!(false)));
+    assert!(audit(&world, FIRST_ORG).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn openais_refusals_cut_offs_bad_arguments_and_errors_are_told_plainly() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    let outcome = |detail: &Value| (detail["run"]["state"].as_str().unwrap().to_string(), texts(detail).last().cloned().unwrap_or_default());
+
+    let refused = world.start(&world.token, "WEB-1", "refine", "[refuse]").await;
+    assert!(world.work().await);
+    assert_eq!(outcome(&world.run(&world.token, refused).await), ("failed".to_string(), "The model declined to work on this request".to_string()));
+
+    let cut = world.start(&world.token, "WEB-1", "refine", "[cut-off]").await;
+    assert!(world.work().await);
+    assert_eq!(outcome(&world.run(&world.token, cut).await), ("failed".to_string(), "The model's answer was cut off before it was complete".to_string()));
+
+    // Arguments that are not JSON go back to the model as an error it can correct.
+    let broken = world.start(&world.token, "WEB-1", "refine", "[broken-arguments]").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, broken).await;
+    assert!(texts(&detail).contains(&"A proposal was refused: The arguments of this call are not valid JSON; make the call again".to_string()), "{:?}", texts(&detail));
+    assert_eq!((&detail["run"]["state"], &detail["proposals"][0]["kind"]), (&json!("waiting"), &json!("update_fields")), "reminded, it proposed after all");
+    let answered = fake.requests()[fake.requests().len() - 3]["body"]["messages"].as_array().unwrap().clone();
+    assert_eq!(answered.last().unwrap()["content"], "Error: The arguments of this call are not valid JSON; make the call again");
+
+    let errors = [
+        (vec![(401, json!({ "error": { "message": "Incorrect API key provided" } }))], "The model provider rejected the API key (Incorrect API key provided)", 1),
+        (
+            vec![(429, json!({ "error": { "message": "You exceeded your current quota.", "type": "insufficient_quota", "code": "insufficient_quota" } }))],
+            "The model provider says the account has no credit left (You exceeded your current quota.)",
+            1,
+        ),
+        (vec![(500, json!({ "error": { "message": "boom" } })); 4], "The model provider kept failing (status 500)", 4),
+    ];
+
+    for (failures, expected, attempts) in errors {
+        fake.requests.lock().unwrap().clear();
+        *fake.failures.lock().unwrap() = failures;
+        let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+        assert!(world.work().await);
+
+        assert_eq!(outcome(&world.run(&world.token, id).await), ("failed".to_string(), expected.to_string()));
+        assert_eq!(fake.requests().len(), attempts, "{expected}");
+    }
+
+    // A rate limit is waited out.
+    fake.requests.lock().unwrap().clear();
+    *fake.failures.lock().unwrap() = vec![(429, json!({ "error": { "message": "Rate limit reached", "code": "rate_limit_exceeded" } })); 2];
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    assert_eq!((world.run(&world.token, id).await["run"]["state"].clone(), fake.requests().len()), (json!("succeeded"), 3));
 }
