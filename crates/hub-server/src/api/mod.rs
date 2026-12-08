@@ -8,6 +8,7 @@ mod comments;
 mod filters;
 mod invitations;
 mod issues;
+mod joining;
 mod keys;
 mod links;
 mod mail;
@@ -37,6 +38,7 @@ pub fn router() -> Router<App> {
         .merge(session::routes())
         .merge(users::routes())
         .merge(invitations::routes())
+        .merge(joining::routes())
         .merge(projects::routes())
         .merge(project_config::routes())
         .merge(boards::routes())

@@ -34,7 +34,7 @@ use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::CAN_SIGN_IN;
-use crate::services::orgs;
+use crate::services::{joining, orgs};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
@@ -856,6 +856,7 @@ fn join(tx: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()
         (org_id, user_id, role.as_str(), now_iso()),
     )?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+    joining::joined_otherwise(tx, org_id, user_id, &now_iso())?;
 
     Ok(())
 }

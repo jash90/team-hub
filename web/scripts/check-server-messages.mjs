@@ -48,6 +48,7 @@ const ROOTS = [
   { owner: 'ApiError', fn: 'new', arg: 2, what: 'error' },
   { owner: 'QueryError', fn: 'new', arg: 0, what: 'error' },
   { owner: null, fn: 'notify', arg: 4, what: 'notification' },
+  { owner: null, fn: 'notify_in_org', arg: 4, what: 'notification' },
   { owner: null, fn: 'add_event', arg: 3, what: 'run event' },
   { owner: null, fn: 'note_problem', arg: 4, what: 'what Jira would not take' },
 ];

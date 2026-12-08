@@ -59,11 +59,18 @@ impl Module for Before {
 /// (TEAM-62), whose rows move to it and to `password_link`.
 const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 
-/// Takes off the column a core migration after the rebuild adds to `user`, `email_proven`
-/// (TEAM-62), which is 0 for every account: no address was proven before it.
+/// Takes off the columns core migrations after the rebuild add (TEAM-62): `user.email_proven`,
+/// which is 0 for every account, as no address was proven before it; `mail_outbox.request_id`
+/// and `org_join_request.asked_from`, empty for every row made before there were requests to join.
 fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
     for row in dump.get_mut("user").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");
+    }
+
+    for table in ["mail_outbox", "org_join_request"] {
+        for row in dump.get_mut(table).into_iter().flatten() {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: the added column is empty: {row:?}");
+        }
     }
 
     dump
@@ -329,8 +336,10 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
 
     let connection = Connection::open(config.database_path()).unwrap();
     let run: Vec<String> = migrations(&connection).into_iter().filter(|migration| !migrations_before.contains(migration)).collect();
-    // The core migrations after the rebuild run too; none of them touches what the filler wrote
-    // (TEAM-62's sets the memberships of organization 1, and no integer of the filler is 1).
+    // The core migrations after the rebuild run too; none of them changes a value the filler wrote
+    // (TEAM-62's set the memberships of organization 1, and no integer of the filler is 1; one
+    // makes `mail_outbox` again with its rows as they were and adds empty columns, taken off by
+    // `without_added_columns`).
     let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string()]).collect();
     assert_eq!(run, expected, "the two rebuilds, the core migrations after them, and nothing else, ran");
 
@@ -361,6 +370,12 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     expected.insert("issue_by_key".to_string(), "CREATE INDEX issue_by_key ON issue (key COLLATE NOCASE)".to_string());
     // Of the invitations made again (TEAM-62), found by the account too.
     expected.insert("invitation_by_user".to_string(), "CREATE INDEX invitation_by_user ON invitation (user_id)".to_string());
+    // Of the requests to join (TEAM-62): one waiting per person and organization, found by the person.
+    expected.insert(
+        "org_join_request_waiting".to_string(),
+        "CREATE UNIQUE INDEX org_join_request_waiting ON org_join_request (org_id, user_id) WHERE decision IS NULL".to_string(),
+    );
+    expected.insert("org_join_request_by_user".to_string(), "CREATE INDEX org_join_request_by_user ON org_join_request (user_id)".to_string());
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

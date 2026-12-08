@@ -39,6 +39,17 @@ pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> Api
     Ok(())
 }
 
+/// Tells `user_id` something about the organization `org_id` itself rather than about an issue
+/// (somebody asks to join it, the answer to such a request), among their notifications there.
+pub fn notify_in_org(tx: &Tx, user_id: Id, org_id: Id, kind: &str, text: &str) -> ApiResult<()> {
+    tx.execute(
+        "INSERT INTO notification (user_id, kind, issue_id, actor_id, text, created_at, org_id) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6)",
+        (user_id, kind, tx.actor.user_id, text, &tx.now, org_id),
+    )?;
+
+    Ok(())
+}
+
 /// [`notify`], and a mail about it queued for those who want news of `kind` mailed at once.
 pub fn notify_and_mail(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str, news: News) -> ApiResult<()> {
     notify(tx, user_id, kind, issue_id, text)?;
@@ -87,13 +98,15 @@ pub fn notify_mentions(tx: &Tx, issue_id: Id, text: &str, before: &str, notice: 
 }
 
 /// What `user` may still read of what they were told: one about an issue in a project they can
-/// no longer see is kept back, together with its text.
+/// no longer see is kept back, together with its text, and so is who asked to join the
+/// organization once they no longer own it.
 fn still_visible(user: &AuthUser) -> (String, Vec<Value>) {
     let (visible, project_params) = access::visible_projects(user, "i.project_id");
     let mut params = vec![Value::Integer(user.org)];
     params.extend(project_params);
+    let owners_only = if user.is_owner() { String::new() } else { format!(" AND n.kind != '{}'", outbox::JOIN_REQUEST) };
 
-    (format!("(n.org_id = ? AND (n.issue_id IS NULL OR {visible}))"), params)
+    (format!("(n.org_id = ? AND (n.issue_id IS NULL OR {visible}){owners_only})"), params)
 }
 
 pub fn list_notifications(connection: &Connection, user: &AuthUser, limit: i64) -> ApiResult<Vec<Notification>> {

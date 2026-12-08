@@ -208,3 +208,33 @@ async fn every_company_hears_that_a_module_of_the_instance_was_switched() {
     assert_eq!(first.heard().await, ["instance.modules"]);
     assert_eq!(second.heard().await, ["instance.modules"], "the switch is the instance's, so the other company's screens change too");
 }
+
+/// News of requests to join reaches the owners of the organization asked to join, and nobody
+/// else: not its members, not the owner of the organization the person asked from (TEAM-62).
+#[tokio::test(flavor = "multi_thread")]
+async fn requests_to_join_are_heard_by_the_owners_of_the_organization_asked_alone() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let (mia, _) = olga.member("Mia Member", "mia@other.example").await;
+    let (mut rita, _) = admin.member("Rita Requester", "rita@example.com").await;
+    let (mut ann, _) = admin.member("Ann Asker", "ann@example.com").await;
+
+    let mut owner = Listener::open(&olga).await;
+    let mut member = Listener::open(&mia).await;
+    let mut asked_from = Listener::open(&admin).await;
+    let mut requester = Listener::open(&rita).await;
+
+    rita.post("/api/org/join", json!({ "code": "other" })).await;
+    ann.post("/api/org/join", json!({ "code": "other" })).await;
+    let ritas = rita.get("/api/me/join-requests").await[0]["id"].as_i64().unwrap();
+    let anns = ann.get("/api/me/join-requests").await[0]["id"].as_i64().unwrap();
+    rita.delete(&format!("/api/me/join-requests/{ritas}")).await;
+    olga.post(&format!("/api/org/join-requests/{anns}/reject"), json!({})).await;
+
+    assert_eq!(owner.heard().await, ["org.join_requests"; 4], "asked twice, withdrawn, answered");
+    assert_eq!(member.heard().await, Vec::<String>::new());
+    assert_eq!(asked_from.heard().await, Vec::<String>::new());
+    assert_eq!(requester.heard().await, Vec::<String>::new());
+}

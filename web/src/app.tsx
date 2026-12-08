@@ -15,7 +15,7 @@ import { loadModules, useModules, type NavEntry, type WebModule } from './module
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
 import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
-import { InviteView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
+import { InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import {
   BacklogView,
   BoardView,
@@ -127,6 +127,16 @@ export function App() {
     return (
       <>
         <InviteView signedIn={boot.user} onSignedIn={refresh} />
+        <Toaster />
+      </>
+    );
+  }
+
+  // A link to ask to join an organization: whoever opens it signs in on the page itself.
+  if (path === '/join') {
+    return (
+      <>
+        <JoinView signedIn={boot.user} onSignedIn={refresh} />
         <Toaster />
       </>
     );
@@ -564,9 +574,10 @@ function Notifications() {
 
   useEffect(() => setUnread(boot.unreadNotifications), [boot.unreadNotifications]);
 
-  // Anything somebody else did to an issue may have produced a notification for me.
+  // Anything somebody else did to an issue may have produced a notification for me, and so may a
+  // request to join the organization, for its owners.
   useLive((event) => {
-    if (event.issueId !== null && event.actorId !== user.id) {
+    if ((event.issueId !== null || event.kind === 'org.join_requests') && event.actorId !== user.id) {
       void api.get<Bootstrap>('/api/bootstrap').then((fresh) => setUnread(fresh.unreadNotifications));
     }
   });
@@ -606,6 +617,11 @@ function Notifications() {
 
                   if (item.issueKey) {
                     setParam('issue', item.issueKey);
+                  } else if (item.kind === 'join_request') {
+                    // Somebody asks to join: the requests are answered on the People page.
+                    navigate('/settings/users');
+                  } else if (item.kind === 'join_answer') {
+                    navigate('/settings/profile');
                   }
                 }}
               >

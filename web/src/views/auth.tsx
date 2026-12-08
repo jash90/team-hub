@@ -275,3 +275,83 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
     </AuthFrame>
   );
 }
+
+/**
+ * Opened from the link to join an organization, which carries its code after the `#` (TEAM-62).
+ * Asking needs an account: whoever is signed out signs in here first, and stays on the page.
+ * Nothing is asked until the person says so, and the answer is the same whatever the code is.
+ */
+export function JoinView({ signedIn, onSignedIn }: { signedIn: User | null; onSignedIn: () => Promise<void> }) {
+  const [code] = useState(() => window.location.hash.slice(1).trim());
+  const [form, setForm] = useState({ email: '', password: '' });
+  const [asked, setAsked] = useState(false);
+  const [busy, run] = useBusy();
+
+  function signIn(event: FormEvent): void {
+    event.preventDefault();
+    void run(async () => {
+      await api.post('/api/login', form);
+      setForm({ ...form, password: '' });
+      // The page stays here, now with a session to ask with.
+      await onSignedIn();
+    });
+  }
+
+  if (!code) {
+    return (
+      <AuthFrame title={t('Join an organization')} lead={t('This link has no code. Ask an owner of the organization for the link again.')}>
+        <a href="/">{t('Go to TeamHub')}</a>
+      </AuthFrame>
+    );
+  }
+
+  if (!signedIn) {
+    return (
+      <AuthFrame title={t('Join an organization')} lead={t('Sign in to ask to join. An owner of the organization then accepts or declines your request.')}>
+        <form className="form" onSubmit={signIn}>
+          <Field label={t('E-mail')}>
+            <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
+          </Field>
+          <Field label={t('Password')}>
+            <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
+          </Field>
+          <Button variant="primary" type="submit" disabled={busy}>
+            {t('Sign in')}
+          </Button>
+        </form>
+      </AuthFrame>
+    );
+  }
+
+  if (asked) {
+    return (
+      <AuthFrame
+        title={t('Join an organization')}
+        lead={t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.')}
+      >
+        <a href="/settings/profile">{t('See your requests')}</a>
+      </AuthFrame>
+    );
+  }
+
+  return (
+    <AuthFrame
+      title={t('Join an organization')}
+      lead={t('You are signed in as {name}. Ask to join the organization of this link? Its owners see your name and e-mail address.', { name: signedIn.name })}
+    >
+      <Button
+        variant="primary"
+        disabled={busy}
+        onClick={() =>
+          void run(async () => {
+            await api.post('/api/org/join', { code });
+            setAsked(true);
+          })
+        }
+      >
+        {t('Ask to join')}
+      </Button>
+      <a href="/">{t('Go to TeamHub')}</a>
+    </AuthFrame>
+  );
+}
