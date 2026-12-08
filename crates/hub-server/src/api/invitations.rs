@@ -1,16 +1,19 @@
-//! Invitations to people whose accounts are already here, which an organization's owners send,
-//! and the settings of e-mail, which are the instance's and its administrator's.
+//! Invitations into an organization, which its owners send to its people or to an address and
+//! the invited accept, links to set a new password, and the settings of e-mail, which are the
+//! instance's and its administrator's.
 
 use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hub_app::services::invitations::{self, InvitationInput};
+use hub_app::auth::{self, MaybeUser};
+use hub_app::services::invitations::{self, Accepted, AddressInput, Delivery, InvitationInput};
 use hub_app::services::mail::{self, MailPatch};
 use hub_app::services::orgs;
 use hub_app::services::users;
-use hub_app::{ApiResult, App, AuthUser};
-use hub_core::{Id, Invitation, InvitationOffer, MailSettings, PersonAccess};
+use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_core::{Id, Invitation, InvitationOffer, MailSettings, PendingInvitation, PersonAccess, ReceivedInvitation};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -24,6 +27,11 @@ pub fn routes() -> Router<App> {
         .route("/admin/mail/suppressed/{email}", delete(lift_suppression))
         .route("/admin/access", get(list_access))
         .route("/invitations/ready", get(invitations_ready))
+        .route("/invitations", get(list_pending).post(invite_address))
+        .route("/invitations/pending/{email}", delete(withdraw_pending))
+        .route("/me/invitations", get(received))
+        .route("/me/invitations/{org_id}/accept", post(accept_received))
+        .route("/me/invitations/{org_id}", delete(decline_received))
         .route("/users/{id}/invitation", post(invite).delete(withdraw))
         .route("/users/{id}/password-link", post(password_link))
         .route("/invitations/offer", post(offer))
@@ -95,15 +103,67 @@ async fn password_link(State(app): State<App>, user: AuthUser, Path(id): Path<Id
     app.run(move |app| invitations::password_link(app, &user, id, &request.language)).await.map(Json)
 }
 
+/// Withdraws what the caller's organization sent one of its people: its invitation, or a link to
+/// set a new password one of its owners sent.
 async fn withdraw(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
     user.require_owner()?;
     app.run(move |app| {
         app.db.write(|tx| {
             orgs::require_member(tx, user.org, id)?;
-            invitations::forget(tx, id)
+            invitations::withdraw(tx, user.org, id)
         })
     })
     .await?;
+
+    Ok(OK)
+}
+
+/// The invitations the caller's organization sent to addresses, for its owners alone.
+async fn list_pending(State(app): State<App>, user: AuthUser) -> Reply<Vec<PendingInvitation>> {
+    user.require_owner()?;
+    app.run(move |app| app.read(|connection| invitations::pending(connection, user.org))).await.map(Json)
+}
+
+/// An owner invites an address into their organization; the answer is the same whoever the
+/// address belongs to (`invitations::invite_address`). Sent again, the link sent before stops working.
+async fn invite_address(State(app): State<App>, user: AuthUser, Json(input): Json<AddressInput>) -> Reply<PendingInvitation> {
+    user.require_owner()?;
+    // A letter goes out, so there is no link to hand over.
+    app.run(move |app| invitations::invite_address(app, &user, &input, Delivery::Mail)).await.map(|(pending, _)| Json(pending))
+}
+
+async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<Value> {
+    user.require_owner()?;
+    app.run(move |app| app.db.write(|tx| invitations::withdraw_pending(tx, user.org, &email))).await?;
+
+    Ok(OK)
+}
+
+/// The caller's own invitations into other organizations.
+async fn received(State(app): State<App>, user: AuthUser) -> Reply<Vec<ReceivedInvitation>> {
+    app.run(move |app| app.read(|connection| invitations::received(connection, user.id))).await.map(Json)
+}
+
+/// The caller accepts an invitation: they join the organization, and the browser session that
+/// accepted acts in it from now on, under the CSRF token the answer carries. Only in the browser,
+/// and only one sent to an address the account has proven (`invitations::accept_received`).
+async fn accept_received(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(org_id): Path<Id>) -> Reply<Value> {
+    let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+    let csrf = app
+        .run(move |app| {
+            app.write(user.actor(), |tx| {
+                let csrf = invitations::accept_received(tx, &user, org_id, session.as_deref())?;
+
+                Ok(csrf)
+            })
+        })
+        .await?;
+
+    Ok(Json(json!({ "csrf": csrf })))
+}
+
+async fn decline_received(State(app): State<App>, user: AuthUser, Path(org_id): Path<Id>) -> Reply<Value> {
+    app.run(move |app| app.db.write(|tx| invitations::decline_received(tx, &user, org_id))).await?;
 
     Ok(OK)
 }
@@ -113,26 +173,36 @@ struct OfferRequest {
     token: String,
 }
 
-async fn offer(State(app): State<App>, Json(request): Json<OfferRequest>) -> Reply<InvitationOffer> {
-    app.run(move |app| app.read(|connection| invitations::offer(connection, &request.token))).await.map(Json)
+/// Whom a link is for. A page whose session has gone stale reads it all the same, as somebody
+/// signed out.
+async fn offer(State(app): State<App>, caller: Result<MaybeUser, ApiError>, Json(request): Json<OfferRequest>) -> Reply<InvitationOffer> {
+    let caller = caller.ok().and_then(|caller| caller.user);
+
+    app.run(move |app| app.read(|connection| invitations::offer(connection, &request.token, caller.as_ref()))).await.map(Json)
 }
 
 #[derive(Deserialize)]
 struct AcceptRequest {
     token: String,
+    /// Needed when answering sets the account's password; an account that can sign in accepts
+    /// with its session instead.
+    #[serde(default)]
     password: String,
 }
 
-async fn accept(State(app): State<App>, Json(request): Json<AcceptRequest>) -> ApiResult<Response> {
-    let (user, session) = app
+async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, Json(request): Json<AcceptRequest>) -> ApiResult<Response> {
+    let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+    let accepted = app
         .run(move |app| {
-            app.db.write(|tx| {
-                let (id, session) = invitations::accept(tx, &request.token, &request.password)?;
-
-                Ok((users::get_user(tx, id)?, session))
+            app.db.write(|tx| match invitations::accept(tx, &request.token, &request.password, caller.user.as_ref(), session.as_deref())? {
+                Accepted::SignedIn(id, session) => Ok((users::get_user(tx, id)?, Some(session), None)),
+                Accepted::Joined { user_id, csrf } => Ok((users::get_user(tx, user_id)?, None, csrf)),
             })
         })
         .await?;
 
-    Ok(signed_in(&app, user, session))
+    Ok(match accepted {
+        (user, Some(session), _) => signed_in(&app, user, session),
+        (user, None, csrf) => Json(json!({ "user": user, "csrf": csrf })).into_response(),
+    })
 }

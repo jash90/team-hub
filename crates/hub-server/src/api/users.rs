@@ -4,6 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use hub_app::services::invitations::{self, AddressInput, Delivery};
 use hub_app::services::membership;
 use hub_app::services::orgs;
 use hub_app::services::users::{self, NewUser, UserPatch};
@@ -34,25 +35,57 @@ struct NewPerson {
     /// A member unless the owner makes them an owner.
     #[serde(default)]
     org_role: Option<OrgRole>,
+    /// The language of the message an invitation sends, when the address has an account already.
+    #[serde(default)]
+    language: String,
 }
 
 /// An owner adds somebody to their organization. Only the instance's administrator makes a new
-/// account an administrator of the instance. Somebody who left the organization or was removed
-/// from it is taken back by the address of their account, which stays as it is
-/// (`membership::take_back`); any other address in use is a conflict.
-async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<NewPerson>) -> Reply<User> {
+/// account an administrator of the instance.
+///
+/// An address an account has already, in another organization, in none, or of somebody who left
+/// this one, makes no account and is no conflict: the account is invited, joins once its owner
+/// accepts, and keeps its own name and password, so a typed one is not used
+/// (`invitations::invite_address`, which wins over taking a former member back as they were).
+/// The answer is then the pending invitation, what the owner typed and nothing of the account;
+/// it is not the account a new address gets, so this form does tell the owner that the address
+/// has one (a new address becomes one of the organization's people at once, which no answer could
+/// hide). The message goes out when e-mail is set up. Without it the person answers once signed in
+/// if their account has proven its address; the answer carries the link for the owner to hand
+/// over when the account is blank; anybody else answers through a link the operator prints
+/// (`invitations::Delivery::WhenPossible`). An address of somebody who is already one of the
+/// organization's people is a conflict.
+async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<NewPerson>) -> Reply<Value> {
     user.require_owner()?;
 
     if person.new.role.is_some_and(|role| role != Role::Member) {
         user.require_operator()?;
     }
 
+    // Checked whoever the address belongs to: a password refused for a new address alone would
+    // tell the owner which addresses have accounts.
+    if let Some(password) = person.new.password.as_deref() {
+        auth::check_password(password)?;
+    }
+
     let org_role = person.org_role.unwrap_or(OrgRole::Member);
     app.run(move |app| {
-        app.db.write(|tx| match membership::take_back(tx, &user, &person.new.email, person.new.password.as_deref(), org_role)? {
-            Some(id) => users::get_member(tx, user.org, id),
-            None => users::create_user(tx, user.org, org_role, &person.new),
-        })
+        if app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
+            let input = AddressInput { name: person.new.name.clone(), email: person.new.email.clone(), org_role: Some(org_role), language: person.language.clone() };
+
+            let (pending, link) = invitations::invite_address(app, &user, &input, Delivery::WhenPossible)?;
+            let mut answer = serde_json::to_value(pending)?;
+
+            if let (Some(link), Some(fields)) = (link, answer.as_object_mut()) {
+                fields.insert("link".to_string(), Value::String(link));
+            }
+
+            return Ok(answer);
+        }
+
+        let created = app.db.write(|tx| users::create_user(tx, user.org, org_role, &person.new))?;
+
+        Ok(serde_json::to_value(created)?)
     })
     .await
     .map(Json)

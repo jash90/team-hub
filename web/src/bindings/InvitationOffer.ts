@@ -4,4 +4,18 @@ import type { InvitationKind } from "./InvitationKind";
 /**
  * What somebody who opened an invitation sees before answering it.
  */
-export type InvitationOffer = { kind: InvitationKind, name: string, email: string, };
+export type InvitationOffer = { kind: InvitationKind, name: string, email: string, 
+/**
+ * The organization that invites, for an invitation; none for a link to set a new password.
+ * Absent from the answer of an older server.
+ */
+organization: string | null, 
+/**
+ * The account cannot sign in yet, so answering sets its password. Otherwise its owner signs
+ * in and accepts, and the password stays as it is. Absent from the answer of an older server.
+ */
+needsPassword: boolean, 
+/**
+ * Whoever opened the link is signed in to the invited account, and accepts with that session.
+ */
+yours: boolean, };

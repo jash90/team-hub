@@ -2393,6 +2393,15 @@ td > .picker-field {
   margin: 0 14px 10px;
 }
 
+.people-subtitle {
+  margin: 18px 14px 2px;
+  font-size: 14px;
+}
+
+.people-subtitle + .muted {
+  margin: 0 14px 8px;
+}
+
 @media (max-width: 760px) {
   .people-table tr {
     display: flex;

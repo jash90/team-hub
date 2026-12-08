@@ -125,7 +125,7 @@ export function App() {
   if (path === '/invite') {
     return (
       <>
-        <InviteView signedIn={boot.user} />
+        <InviteView signedIn={boot.user} onSignedIn={refresh} />
         <Toaster />
       </>
     );

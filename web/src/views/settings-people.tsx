@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { Invitation } from '../bindings/Invitation.ts';
+import type { PendingInvitation } from '../bindings/PendingInvitation.ts';
 import type { PersonAccess } from '../bindings/PersonAccess.ts';
 import type { User } from '../bindings/User.ts';
 import { Avatar, Button, Dialog, Field, Picker, SettingsCard, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
@@ -18,6 +19,8 @@ export function People() {
   const [inviting, setInviting] = useState<User | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
   const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), []);
+  // Invitations sent to addresses: what was typed, until the person accepts and joins.
+  const pending = useRemote(() => api.get<PendingInvitation[]>('/api/invitations'), []);
   // Whether invitations can go out; the mail settings themselves are the instance's administrator's.
   const mail = useRemote(() => api.get<{ ready: boolean }>('/api/invitations/ready'), []);
   const ready = mail.data?.ready ?? false;
@@ -144,7 +147,17 @@ export function People() {
           })}
         </tbody>
       </table>
-      {adding && <AddPersonDialog mailReady={ready} onClose={() => setAdding(false)} onAdded={access.reload} />}
+      {pending.data && pending.data.length > 0 && <PendingInvitations invitations={pending.data} mailReady={ready} onChanged={pending.reload} />}
+      {adding && (
+        <AddPersonDialog
+          mailReady={ready}
+          onClose={() => setAdding(false)}
+          onAdded={() => {
+            access.reload();
+            pending.reload();
+          }}
+        />
+      )}
       {inviting && (
         <InviteDialog
           user={inviting}
@@ -263,41 +276,116 @@ function PasswordLinkDialog({ user, onClose, onSent }: { user: User; onClose: ()
   );
 }
 
+/**
+ * Invitations to addresses that have not been accepted. They show what the owner typed: whether
+ * the address already has an account, here or in another organization, is not this page's to know.
+ */
+function PendingInvitations({ invitations, mailReady, onChanged }: { invitations: PendingInvitation[]; mailReady: boolean; onChanged: () => void }) {
+  async function again(invitation: PendingInvitation): Promise<void> {
+    await attempt(
+      () => api.post('/api/invitations', { name: invitation.name, email: invitation.email, orgRole: invitation.orgRole, language: currentLanguage() }),
+      t('Invitation sent to {email}', { email: invitation.email }),
+    );
+    onChanged();
+  }
+
+  async function withdraw(invitation: PendingInvitation): Promise<void> {
+    await attempt(() => api.del(`/api/invitations/pending/${encodeURIComponent(invitation.email)}`));
+    onChanged();
+  }
+
+  return (
+    <>
+      <h3 className="people-subtitle">{t('Invited')}</h3>
+      <p className="muted">{t('They join once they accept. Until then you see what you typed.')}</p>
+      <table className="table table-plain people-table">
+        <tbody>
+          {invitations.map((invitation) => {
+            const over = new Date(invitation.expiresAt).getTime() < Date.now();
+
+            return (
+              <tr key={invitation.email}>
+                <td>
+                  <strong>{invitation.name}</strong>
+                  <br />
+                  <span className="muted">{invitation.email}</span>
+                </td>
+                <td>{invitation.orgRole === 'owner' ? t('Owner') : t('Member')}</td>
+                <td>
+                  <span className="people-invitation">
+                    <Tag tone={over ? 'amber' : 'blue'}>{over ? t('invitation expired') : t('invited')}</Tag>
+                    <span className="muted">
+                      {timeAgo(invitation.sentAt)}
+                      {!over && <> · {t('until {date}', { date: formatDate(invitation.expiresAt) })}</>}
+                    </span>
+                  </span>
+                </td>
+                <td className="cell-actions">
+                  <Button size="sm" disabled={!mailReady} onClick={() => void again(invitation)}>
+                    {t('Invite again')}
+                  </Button>
+                  <Button size="sm" onClick={() => void withdraw(invitation)}>
+                    {t('Withdraw')}
+                  </Button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
 function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; onClose: () => void; onAdded: () => void }) {
-  const { boot, refresh } = useSession();
+  const { refresh } = useSession();
   const [form, setForm] = useState({ name: '', email: '', password: '', orgRole: 'member' });
+  // The link of an invitation no letter carried, for the owner to give the person themselves.
+  const [handover, setHandover] = useState<string | null>(null);
   const [busy, run] = useBusy();
   const invites = mailReady && form.password === '';
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      const user = await api.post<User>('/api/users', { ...form, password: form.password || null });
-      // Somebody who left the organization, or was removed from it, is taken back with the
-      // account they have: their name and password stay theirs, so one who can sign in already
-      // gets no invitation (the server would refuse it). Whether they can is the server's to say,
-      // since they may have left after this page loaded.
-      const returning = boot.formerUsers.some((former) => former.id === user.id);
-
-      // The account is there from here on, whatever becomes of the message.
+      let link: string | undefined;
       try {
-        const access = invites ? await api.get<PersonAccess[]>('/api/admin/access') : [];
-        const signsIn = user.active && (access.find((one) => one.userId === user.id)?.hasPassword ?? false);
-
-        if (invites && !signsIn) {
-          await api.post(`/api/users/${user.id}/invitation`, { email: form.email, language: currentLanguage() });
+        if (invites) {
+          // Whether the address has an account already, here or elsewhere, the answer is the
+          // same: the person joins once they accept.
+          await api.post<PendingInvitation>('/api/invitations', { name: form.name, email: form.email, orgRole: form.orgRole, language: currentLanguage() });
           toast(t('Invitation sent to {email}', { email: form.email }));
-        } else if (invites || returning) {
-          toast(t('{name} is back in this organization', { name: user.name }));
         } else {
-          toast(t('Account created'));
+          // An address that has an account already becomes an invitation, and the password typed
+          // here is not used: the account keeps its own.
+          // Without e-mail, an account that is still blank comes with the link of its invitation.
+          const added = await api.post<User | (PendingInvitation & { link?: string })>('/api/users', {
+            ...form,
+            password: form.password || null,
+            language: currentLanguage(),
+          });
+          toast('id' in added ? t('Account created') : t('{email} is invited and joins once they accept', { email: form.email }));
+          link = 'link' in added ? added.link : undefined;
         }
       } finally {
         await refresh();
         onAdded();
+      }
+      if (link) {
+        setHandover(link);
+      } else {
         onClose();
       }
     });
+  }
+
+  if (handover) {
+    return (
+      <Dialog title={t('Add person')} onClose={onClose} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
+        <p>{t('No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.', { email: form.email })}</p>
+        <input className="input" readOnly aria-label={t('Invitation link')} value={handover} onFocus={(event) => event.target.select()} />
+      </Dialog>
+    );
   }
 
   return (
@@ -308,7 +396,7 @@ function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; 
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" type="submit" form="add-person" disabled={busy}>
-            {invites ? t('Create account and invite') : t('Create account')}
+            {invites ? t('Send invitation') : t('Create account')}
           </Button>
         </>
       }
@@ -320,7 +408,10 @@ function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; 
         <Field label={t('E-mail')}>
           <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
         </Field>
-        <Field label={t('Initial password')} hint={mailReady ? t('Leave blank to send an invitation instead.') : t('Give it to them directly; they can change it in their profile.')}>
+        <Field
+          label={t('Initial password')}
+          hint={mailReady ? t('Leave blank to send an invitation instead; they join once they accept it.') : t('Give it to them directly; they can change it in their profile.')}
+        >
           <input className="input" required={!mailReady} minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
         </Field>
         <Field label={t('Role')}>

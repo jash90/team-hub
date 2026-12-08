@@ -4,6 +4,7 @@ import { api } from '../api.ts';
 import type { ApiToken } from '../bindings/ApiToken.ts';
 import type { ModuleInfo } from '../bindings/ModuleInfo.ts';
 import type { PersonalKeyState } from '../bindings/PersonalKeyState.ts';
+import type { ReceivedInvitation } from '../bindings/ReceivedInvitation.ts';
 import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
@@ -84,6 +85,7 @@ function Profile() {
 
   return (
     <>
+      <ReceivedInvitations />
       <SettingsCard title={t('Your account')}>
         <form className="form" onSubmit={save}>
           <div className="form-row">
@@ -163,6 +165,64 @@ function Profile() {
         </div>
       </SettingsCard>
     </>
+  );
+}
+
+/** Invitations into other organizations, which the person accepts or turns down here. */
+function ReceivedInvitations() {
+  const invitations = useRemote(() => api.get<ReceivedInvitation[]>('/api/me/invitations'), []);
+  const [busy, run] = useBusy();
+
+  if (!invitations.data || invitations.data.length === 0) {
+    return null;
+  }
+
+  return (
+    <SettingsCard title={t('Invitations')} lead={t('Organizations that invite you. Accepting adds you to one; your account, password and other organizations stay as they are.')}>
+      <table className="table table-plain">
+        <tbody>
+          {invitations.data.map((invitation) => (
+            <tr key={invitation.orgId}>
+              <td>
+                <strong>{invitation.organization}</strong>
+                <br />
+                <span className="muted">
+                  {invitation.invitedBy ? t('from {name}', { name: invitation.invitedBy }) : ''} {timeAgo(invitation.sentAt)} · {t('until {date}', { date: formatDate(invitation.expiresAt) })}
+                </span>
+              </td>
+              <td className="cell-actions">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await api.post(`/api/me/invitations/${invitation.orgId}/accept`, {});
+                      // This browser acts in the organization it joined from now on.
+                      window.location.assign('/');
+                    })
+                  }
+                >
+                  {t('Accept')}
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await api.del(`/api/me/invitations/${invitation.orgId}`);
+                      invitations.reload();
+                    })
+                  }
+                >
+                  {t('Decline')}
+                </Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </SettingsCard>
   );
 }
 

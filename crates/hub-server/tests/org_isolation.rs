@@ -148,18 +148,10 @@ async fn a_company_does_not_change_the_account_of_somebody_who_is_in_another_too
     let first = scene.first.get("/api/users").await;
     assert_eq!(first.as_array().unwrap().iter().find(|person| person["id"] == both_id).unwrap()["active"], true);
     scene.second.patch(&format!("/api/users/{both_id}"), json!({ "active": true })).await;
-    let elsewhere = |answer: (StatusCode, Value)| {
-        assert_eq!(answer.0, StatusCode::CONFLICT, "{}", answer.1);
-        answer.1["error"]["message"].as_str().unwrap_or("").contains("belongs to another organization too")
-    };
     let renamed = scene.second.send(Method::PATCH, &format!("/api/users/{both_id}"), Some(json!({ "name": "Renamed" }))).await;
     assert_eq!(renamed.0, StatusCode::FORBIDDEN, "the name is the account's, which only the person changes");
-    // Somebody who never signed in can be invited; accepting sets the account's address and
-    // password, in the first company too.
-    scene.app.db.write(|tx| Ok(tx.execute("UPDATE user SET password_hash = NULL WHERE id = ?1", [both_id])?)).unwrap();
-    let invitation = json!({ "email": "taken.over@example.com", "language": "en" });
-    let invited = scene.second.send(Method::POST, &format!("/api/users/{both_id}/invitation"), Some(invitation)).await;
-    assert!(elsewhere(invited), "only a company that has the person to itself invites them");
+    // Somebody who never signed in is invited from either company like anybody else (TEAM-62):
+    // this instance sends no mail, so `org_invitations` covers that.
     let unchanged = scene.second.patch(&format!("/api/users/{both_id}"), json!({ "name": "Bartosz Both" })).await;
     assert_eq!(unchanged["name"], "Bartosz Both", "a form sent back as it was changes nothing");
 

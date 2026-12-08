@@ -1,9 +1,30 @@
-//! Invitations: a message with a link, through which somebody whose account is already here
-//! (an administrator added it, an import made it) sets a password and comes in. The account
-//! stays the one it was, so what it wrote and did stays theirs.
+//! Invitations and links to set a new password, both sent as a message with a link.
+//!
+//! An invitation belongs to one organization (TEAM-62): it lets somebody into that organization.
+//! It goes to one of its people whose account cannot sign in yet (an owner added it, an import made
+//! it), who sets a password through it and finds what they wrote and did on the account; or to an
+//! address (`invite_address`), whether an account has it already or not. For an account that can
+//! sign in, accepting takes its owner's session: it adds the membership and nothing else, so the
+//! password, the name and what the account holds in its other organizations stay as they are.
+//!
+//! An organization learns nothing from an invitation by address (`POST /api/invitations`) about the
+//! account the address may have: the answer is the same for a new address, a person of another
+//! organization and somebody who left this one, and its owners see what they typed until the
+//! person accepts. Adding a person with a typed password answers with the account it made for a
+//! new address, so that one tells.
+//!
+//! Addresses are not verified when they are typed, so the link is what proves that the person
+//! reads the mail of the address an invitation went to. Accepting without it, once signed in,
+//! is for an account that has shown it already (`user.email_proven`), in its browser: an API
+//! token does not answer invitations. A link the operator prints (`team-hub reset-password`)
+//! proves the address too, since the operator vouches for whom they hand it to; a link an owner
+//! hands over themselves (`handed_over`) proves nothing.
+//!
+//! A link to set a new password is about the account and belongs to no organization: it has a
+//! table of its own (`password_link`), one link for each account.
 
 use chrono::{Duration, SecondsFormat, Utc};
-use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, PersonAccess, Role};
+use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, OrgRole, PendingInvitation, PersonAccess, ReceivedInvitation, Role};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -14,7 +35,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::CAN_SIGN_IN;
 use crate::services::orgs;
-use crate::services::users::{clean_email, get_user};
+use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
 
@@ -40,83 +61,163 @@ fn can_sign_in(connection: &Connection, user_id: Id) -> ApiResult<Option<bool>> 
     query_one(connection, &format!("SELECT {CAN_SIGN_IN} FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
 }
 
-/// Who may be invited: somebody who cannot sign in, because they have no password yet or are
-/// active in no organization.
-fn may_be_invited(connection: &Connection, user_id: Id) -> ApiResult<()> {
-    let has_access = can_sign_in(connection, user_id)?;
+/// Whether `user_id` signs in to `org_id`: an active account with a password, active in it.
+/// `None` when they are none of its people. Only what the organization knows decides: whether
+/// the person can sign in to another one stays unknown to it.
+fn signs_in_here(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<Option<bool>> {
+    query_one(
+        connection,
+        "SELECT u.active = 1 AND u.password_hash IS NOT NULL AND m.active = 1 FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1
+         WHERE u.id = ?2",
+        (org_id, user_id),
+        |row| row.get(0),
+    )
+}
 
-    match has_access {
+/// Who of the people of `org_id` may be invited into it: somebody who does not sign in to it,
+/// because they have no password yet or are switched off in it.
+fn may_be_invited(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    match signs_in_here(connection, org_id, user_id)? {
         None => Err(ApiError::not_found("User")),
         Some(true) => Err(ApiError::conflict("This person can sign in already")),
         Some(false) => Ok(()),
     }
 }
 
-/// Who of the people of `org_id` can sign in and who has an invitation, for its owners.
-pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonAccess>> {
-    query_all(
-        connection,
-        "SELECT u.id, u.password_hash IS NOT NULL, i.email, i.sent_at, i.expires_at, i.kind FROM user u LEFT JOIN invitation i ON i.user_id = u.id
-         WHERE u.id IN (SELECT user_id FROM org_member WHERE org_id = ?1) ORDER BY u.id",
-        [org_id],
-        |row| {
-            let email: Option<String> = row.get(2)?;
-
-            Ok(PersonAccess {
-                user_id: row.get(0)?,
-                has_password: row.get(1)?,
-                invitation: match email {
-                    Some(email) => Some(Invitation { kind: kind_of(row.get(5)?), email, sent_at: row.get(3)?, expires_at: row.get(4)? }),
-                    None => None,
-                },
-            })
-        },
-    )
-}
-
-fn kind_of(text: String) -> InvitationKind {
-    InvitationKind::parse(&text).unwrap_or(InvitationKind::Invite)
-}
-
-/// Somebody who has signed in to an account before keeps its address: an invitation to another
-/// one would let whoever reads that mailbox take the account over.
-fn keeps_address(connection: &Connection, user_id: Id, email: &str) -> ApiResult<()> {
-    let stored: Option<(String, bool)> =
-        query_one(connection, "SELECT email, password_hash IS NOT NULL FROM user WHERE id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-
-    match stored {
-        Some((stored, true)) if !stored.eq_ignore_ascii_case(email) => {
-            Err(ApiError::conflict("This person has signed in before, so the invitation can only go to the address of their account"))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Who may get a link to set a new password: somebody who can sign in now.
-fn may_reset(connection: &Connection, user_id: Id) -> ApiResult<()> {
-    match can_sign_in(connection, user_id)? {
+/// Who of the people of `org_id` may get a link to set a new password from it: somebody who signs
+/// in to it now.
+fn may_reset(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    match signs_in_here(connection, org_id, user_id)? {
         None => Err(ApiError::not_found("User")),
         Some(false) => Err(ApiError::conflict("Only somebody who can sign in gets a link to set a new password; invite the others")),
         Some(true) => Ok(()),
     }
 }
 
-pub fn forget(connection: &Connection, user_id: Id) -> ApiResult<()> {
-    connection.execute("DELETE FROM invitation WHERE user_id = ?1", [user_id])?;
+/// Who of the people of `org_id` can sign in, and the invitation or the link to set a new password
+/// it sent them, for its owners. What another organization sent stays its own.
+pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonAccess>> {
+    query_all(
+        connection,
+        "SELECT u.id, u.password_hash IS NOT NULL, i.email, i.sent_at, i.expires_at, p.email, p.sent_at, p.expires_at
+         FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1
+         LEFT JOIN invitation i ON i.user_id = u.id AND i.org_id = ?1
+         LEFT JOIN password_link p ON p.user_id = u.id AND p.org_id = ?1
+         ORDER BY u.id",
+        [org_id],
+        |row| {
+            let invited: Option<String> = row.get(2)?;
+            let reset: Option<String> = row.get(5)?;
+            let invitation = match (invited, reset) {
+                (Some(email), _) => Some(Invitation { kind: InvitationKind::Invite, email, sent_at: row.get(3)?, expires_at: row.get(4)? }),
+                (None, Some(email)) => Some(Invitation { kind: InvitationKind::Password, email, sent_at: row.get(6)?, expires_at: row.get(7)? }),
+                (None, None) => None,
+            };
+
+            Ok(PersonAccess { user_id: row.get(0)?, has_password: row.get(1)?, invitation })
+        },
+    )
+}
+
+/// The invitations of `org_id` sent to an address and not accepted yet: what its owners typed,
+/// nothing of the account behind the address.
+pub fn pending(connection: &Connection, org_id: Id) -> ApiResult<Vec<PendingInvitation>> {
+    query_all(
+        connection,
+        "SELECT i.email, i.name, i.role, i.sent_at, i.expires_at FROM invitation i
+         WHERE i.org_id = ?1 AND i.user_id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
+         ORDER BY i.sent_at DESC, i.email",
+        [org_id],
+        |row| {
+            let role: String = row.get(2)?;
+
+            Ok(PendingInvitation {
+                email: row.get(0)?,
+                name: row.get(1)?,
+                org_role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
+                sent_at: row.get(3)?,
+                expires_at: row.get(4)?,
+            })
+        },
+    )
+}
+
+/// Somebody who has signed in to an account before keeps its address: an invitation to another
+/// one would let whoever reads that mailbox take the account over. Nor does an organization move
+/// the address of an account that is another organization's person too (`org_id`, when it is
+/// known): that one is the other organization's way in as well. Checked only when the link is
+/// used, so that sending it tells the organization nothing about the others.
+fn keeps_address(connection: &Connection, org_id: Option<Id>, user_id: Id, email: &str) -> ApiResult<()> {
+    let stored: Option<(String, bool)> =
+        query_one(connection, "SELECT email, password_hash IS NOT NULL FROM user WHERE id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let refused = || ApiError::conflict("This person has signed in before, so the invitation can only go to the address of their account");
+
+    match stored {
+        Some((stored, _)) if stored.eq_ignore_ascii_case(email) => Ok(()),
+        Some((_, true)) => Err(refused()),
+        Some((_, false)) => match org_id {
+            Some(org_id) if orgs::belongs_elsewhere(connection, org_id, user_id)? => Err(refused()),
+            _ => Ok(()),
+        },
+        None => Ok(()),
+    }
+}
+
+pub fn forget_password_link(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM password_link WHERE user_id = ?1", [user_id])?;
 
     Ok(())
 }
 
-/// After `user_id` stopped being active in an organization (switched off, left, removed): an
-/// invitation to come in goes, since only an organization that has the person to itself sends
-/// one (`invite`), and that is the one they left. A link to set a new password stays while the
-/// person can still sign in to another organization, since it is about the account; once they can
-/// sign in nowhere it goes too.
-pub fn forget_on_departure(connection: &Connection, user_id: Id) -> ApiResult<()> {
-    connection.execute("DELETE FROM invitation WHERE user_id = ?1 AND kind = 'invite'", [user_id])?;
+/// Every link the account has, from every organization: after it became an administrator of the
+/// instance, which none of them was sent to hand over, or its address changed.
+pub fn forget_all(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM invitation WHERE user_id = ?1", [user_id])?;
+    forget_password_link(connection, user_id)
+}
+
+/// An owner of `org_id` withdraws what it sent `user_id`: its invitation, and a link to set a new
+/// password one of its owners sent. Another organization's stay.
+pub fn withdraw(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+    connection.execute("DELETE FROM password_link WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+
+    Ok(())
+}
+
+/// An owner of `org_id` withdraws the invitation it sent to an address. An account the
+/// invitation made, which nobody has claimed and nothing else waits for, goes with it
+/// (`users::drop_unclaimed`): it would keep the address from registering.
+pub fn withdraw_pending(connection: &Connection, org_id: Id, email: &str) -> ApiResult<()> {
+    let email = email.trim().to_lowercase();
+    let invited: Vec<Id> = query_all(
+        connection,
+        "SELECT user_id FROM invitation WHERE org_id = ?1 AND email = ?2 AND user_id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)",
+        (org_id, &email),
+        |row| row.get(0),
+    )?;
+
+    if invited.is_empty() {
+        return Err(ApiError::not_found("Invitation"));
+    }
+
+    for user_id in invited {
+        connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+        users::drop_unclaimed(connection, user_id)?;
+    }
+
+    Ok(())
+}
+
+/// After `user_id` stopped being active in `org_id` (switched off, left, removed): its invitation
+/// to come in goes. A link to set a new password stays while the person can still sign in to
+/// another organization, since it is about the account; once they can sign in nowhere it goes too.
+/// Other organizations' invitations stay theirs.
+pub fn forget_on_departure(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
 
     if can_sign_in(connection, user_id)? != Some(true) {
-        forget(connection, user_id)?;
+        forget_password_link(connection, user_id)?;
     }
 
     Ok(())
@@ -130,36 +231,75 @@ pub struct InvitationInput {
     pub language: String,
 }
 
-fn message(inviter: &str, name: &str, email: &str, link: &str, expires: &str, has_work: bool, polish: bool) -> Message {
+/// An invitation to an address: whom the owner means and what they become in the organization.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AddressInput {
+    pub name: String,
+    pub email: String,
+    pub org_role: Option<OrgRole>,
+    /// The language the message is written in: "pl" or "en".
+    pub language: String,
+}
+
+fn organization_name(connection: &Connection, org_id: Id) -> ApiResult<String> {
+    query_one(connection, "SELECT name FROM organization WHERE id = ?1", [org_id], |row| row.get(0))?.ok_or_else(|| ApiError::not_found("Organization"))
+}
+
+/// What the letter of an invitation says: set a password, or sign in and accept.
+struct Letter<'a> {
+    inviter: &'a str,
+    organization: &'a str,
+    name: &'a str,
+    email: &'a str,
+    has_work: bool,
+    /// The account can sign in already: its owner signs in and accepts.
+    joins: bool,
+    polish: bool,
+}
+
+fn message(letter: &Letter, link: &str, expires: &str) -> Message {
+    let Letter { inviter, organization, name, email, has_work, joins, polish } = *letter;
+
     if polish {
-        let mut lines = vec![format!("{inviter} zaprasza Cię do TeamHub. Masz już tam konto: wystarczy ustawić hasło.")];
+        let first = if joins {
+            format!("{inviter} zaprasza Cię do organizacji „{organization}” w TeamHub. Zaloguj się na swoje konto z adresem {email} i przyjmij zaproszenie; hasło zostaje takie, jak było.")
+        } else {
+            format!("{inviter} zaprasza Cię do organizacji „{organization}” w TeamHub. Masz już tam konto: wystarczy ustawić hasło.")
+        };
+        let mut lines = vec![first];
 
         if has_work {
             lines.push("Zadania i komentarze przeniesione tam pod Twoim nazwiskiem już są na tym koncie.".to_string());
         }
 
-        letter(
+        compose(
             email,
             format!("{inviter} zaprasza Cię do TeamHub"),
-            format!("Cześć, {name}!"),
+            if name.is_empty() { "Cześć!".to_string() } else { format!("Cześć, {name}!") },
             lines,
-            "Ustaw hasło i wejdź",
+            if joins { "Przyjmij zaproszenie" } else { "Ustaw hasło i wejdź" },
             format!("Link działa do {expires} (UTC) i tylko raz. Jeśli nie wiesz, o co chodzi, nic nie musisz robić."),
             link,
         )
     } else {
-        let mut lines = vec![format!("{inviter} invites you to TeamHub. Your account is there already: all it needs is a password.")];
+        let first = if joins {
+            format!("{inviter} invites you to the organization \u{201c}{organization}\u{201d} on TeamHub. Sign in to your account with {email} and accept; your password stays as it is.")
+        } else {
+            format!("{inviter} invites you to the organization \u{201c}{organization}\u{201d} on TeamHub. Your account is there already: all it needs is a password.")
+        };
+        let mut lines = vec![first];
 
         if has_work {
             lines.push("The issues and comments that were moved there under your name are already on it.".to_string());
         }
 
-        letter(
+        compose(
             email,
             format!("{inviter} invites you to TeamHub"),
-            format!("Hello {name},"),
+            if name.is_empty() { "Hello,".to_string() } else { format!("Hello {name},") },
             lines,
-            "Set a password and come in",
+            if joins { "Accept the invitation" } else { "Set a password and come in" },
             format!("The link works until {expires} (UTC), and once. If you were not expecting this, there is nothing you need to do."),
             link,
         )
@@ -168,7 +308,7 @@ fn message(inviter: &str, name: &str, email: &str, link: &str, expires: &str, ha
 
 fn password_message(sender: &str, name: &str, email: &str, link: &str, expires: &str, polish: bool) -> Message {
     if polish {
-        letter(
+        compose(
             email,
             "Ustaw nowe hasło do TeamHub".to_string(),
             format!("Cześć, {name}!"),
@@ -181,7 +321,7 @@ fn password_message(sender: &str, name: &str, email: &str, link: &str, expires: 
             link,
         )
     } else {
-        letter(
+        compose(
             email,
             "Set a new password for TeamHub".to_string(),
             format!("Hello {name},"),
@@ -196,7 +336,7 @@ fn password_message(sender: &str, name: &str, email: &str, link: &str, expires: 
     }
 }
 
-fn letter(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
+fn compose(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
     let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
 
     Message {
@@ -216,18 +356,23 @@ fn letter(email: &str, subject: String, hello: String, lines: Vec<String>, butto
     }
 }
 
-/// Sends somebody an invitation. One sent before stops working once this one has gone out.
+/// Whether issues or comments name `user_id`, for the letter to say so.
+fn has_work(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM issue WHERE assignee_id = ?1 OR reporter_id = ?1) OR EXISTS (SELECT 1 FROM comment WHERE author_id = ?1)",
+        [user_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Sends one of the people of the caller's organization an invitation into it. One sent before
+/// from it stops working once this one has gone out; another organization's stays.
 pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput) -> ApiResult<Invitation> {
+    let org_id = caller.org;
+
     app.read(|connection| {
         // A deactivated person is invited too, to come back.
-        orgs::require_member(connection, caller.org, user_id)?;
-
-        // Accepting sets the account's address and password, which are every organization's the
-        // person is in, and ends what the account holds anywhere: until invitations belong to one
-        // organization, only one that has the person to itself invites them.
-        if orgs::belongs_elsewhere(connection, caller.org, user_id)? {
-            return Err(ApiError::conflict("This person belongs to another organization too, so they cannot be invited from here"));
-        }
+        orgs::require_member(connection, org_id, user_id)?;
 
         // Whoever reads the mailbox the link goes to signs in as the account: one that
         // administers the instance is the instance administrator's to hand out.
@@ -243,32 +388,175 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
         return Err(ApiError::bad_request("No message can reach that address; type the one this person reads"));
     }
 
-    let (person, has_work) = app.read(|connection| {
-        may_be_invited(connection, user_id)?;
-        keeps_address(connection, user_id, &email)?;
-        taken(connection, &email, user_id)?;
+    let (person, role, work, joins, organization) = app.read(|connection| {
+        may_be_invited(connection, org_id, user_id)?;
+        keeps_address(connection, None, user_id, &email)?;
+        let role: String = connection.query_row("SELECT role FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| row.get(0))?;
 
-        let has_work: bool = connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM issue WHERE assignee_id = ?1 OR reporter_id = ?1) OR EXISTS (SELECT 1 FROM comment WHERE author_id = ?1)",
-            [user_id],
-            |row| row.get(0),
-        )?;
-
-        Ok((get_user(connection, user_id)?, has_work))
+        Ok((
+            get_user(connection, user_id)?,
+            OrgRole::parse(&role).unwrap_or(OrgRole::Member),
+            has_work(connection, user_id)?,
+            can_sign_in(connection, user_id)? == Some(true),
+            organization_name(connection, org_id)?,
+        ))
     })?;
-    let polish = input.language == "pl";
+    let letter =
+        Letter { inviter: &caller.name, organization: &organization, name: &person.name, email: &email, has_work: work, joins, polish: input.language == "pl" };
+    let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite)?;
 
-    send(app, Some(caller.id), user_id, &email, InvitationKind::Invite, may_be_invited, |link, shown| {
-        message(&caller.name, &person.name, &email, link, shown, has_work, polish)
-    })
+    mail::send(app, &message(&letter, &link, &shown(&invitation)))?;
+
+    app.db.write(|tx| {
+        may_be_invited(tx, org_id, user_id)?;
+        store_invitation(tx, org_id, user_id, &token, &invitation, "", role, Some(caller.id), true)
+    })?;
+
+    Ok(invitation)
 }
 
-/// Sends somebody who can sign in a link to set a new password: what an administrator does
-/// instead of typing one for them, so only whoever reads that person's mail can use it.
+/// How an invitation to an address reaches the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The message must go out: the request fails as it would for any address when it cannot.
+    Mail,
+    /// The message goes out when it can. Otherwise the person finds the invitation once signed in
+    /// when their account has shown it reads the mail of its address (`received`); the owner gets
+    /// its link to hand over when the account is blank (`handed_over`); and for anybody else the
+    /// operator prints a link (`password_link_for_operator`).
+    WhenPossible,
+}
+
+/// The caller invites whoever reads `input.email` into their organization, as `input.org_role`.
+/// For an address no account has yet, an account is made with the name the owner typed, without a
+/// password and in no organization until the invitation is accepted. An account the address has
+/// already, in another organization, in none or of somebody who left this one, joins once its owner
+/// accepts; its name, password and other organizations stay as they are.
+///
+/// The answer is made of what the owner typed and the times of the link, the same whoever the
+/// address belongs to; only somebody who is already one of the organization's people is a conflict,
+/// which tells it nothing it does not know. With the answer comes the link itself when no message
+/// went out and the account is blank (`handed_over`), for the owner to hand over; never with
+/// `Delivery::Mail`.
+pub fn invite_address(app: &App, caller: &AuthUser, input: &AddressInput, delivery: Delivery) -> ApiResult<(PendingInvitation, Option<String>)> {
+    let org_id = caller.org;
+    let name = users::clean_name(&input.name)?;
+    let email = clean_email(&input.email)?;
+    let role = input.org_role.unwrap_or(OrgRole::Member);
+    let reachable = !unreachable(&email);
+
+    if delivery == Delivery::Mail && !reachable {
+        return Err(ApiError::bad_request("No message can reach that address; type the one this person reads"));
+    }
+
+    let (existing, organization, ready) = app.read(|connection| {
+        let existing = account_of(connection, org_id, &email)?;
+        let joins = match existing {
+            Some(user_id) => can_sign_in(connection, user_id)? == Some(true),
+            None => false,
+        };
+        let work = match existing {
+            Some(user_id) => has_work(connection, user_id)?,
+            None => false,
+        };
+
+        Ok(((joins, work), organization_name(connection, org_id)?, mail::ready(connection)?))
+    })?;
+    let (joins, work) = existing;
+    let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite)?;
+    // The person's own name is theirs to see in the letter, which goes to them alone.
+    let greeting = if joins { String::new() } else { name.clone() };
+    let letter = Letter { inviter: &caller.name, organization: &organization, name: &greeting, email: &email, has_work: work, joins, polish: input.language == "pl" };
+    let letter = message(&letter, &link, &shown(&invitation));
+
+    let mailed = match delivery {
+        Delivery::Mail => {
+            mail::send(app, &letter)?;
+            true
+        }
+        Delivery::WhenPossible if ready && reachable => match mail::send(app, &letter) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("an invitation was kept without its message: {}", error.message);
+                false
+            }
+        },
+        Delivery::WhenPossible => false,
+    };
+
+    let handed = app.db.write(|tx| {
+        let user_id = match account_of(tx, org_id, &email)? {
+            Some(user_id) => user_id,
+            None => users::create_account(tx, &name, &email)?,
+        };
+
+        store_invitation(tx, org_id, user_id, &token, &invitation, &name, role, Some(caller.id), mailed)?;
+
+        Ok(!mailed && handed_over(tx, org_id, user_id)?)
+    })?;
+    let pending = PendingInvitation { email, name, org_role: role, sent_at: invitation.sent_at, expires_at: invitation.expires_at };
+
+    Ok((pending, handed.then_some(link)))
+}
+
+/// Whether an owner of `org_id` gets the link of an invitation that went out by no mail, to hand
+/// over themselves: only for an account that is blank, with no password, and of which nothing is
+/// another organization's (no membership, former membership, invitation still waiting or link).
+/// Whoever sets its password through the link then takes nothing from anybody, as with an account
+/// the owner makes with a typed password, and proves no address (`accept`). Somebody who left this
+/// organization without ever signing in comes back this way. Asked again when the link is used:
+/// the account may have been claimed through another organization's link meanwhile.
+fn handed_over(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<bool> {
+    Ok(connection.query_row(
+        "SELECT u.password_hash IS NULL AND u.role = 'member'
+           AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id AND m.org_id != ?1)
+           AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id AND f.org_id != ?1)
+           AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.org_id != ?1 AND i.expires_at > ?3)
+           AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
+         FROM user u WHERE u.id = ?2",
+        (org_id, user_id, now_iso()),
+        |row| row.get(0),
+    )?)
+}
+
+/// The account `email` belongs to, when it is none of the people of `org_id`; a conflict when it
+/// is one of them.
+fn account_of(connection: &Connection, org_id: Id, email: &str) -> ApiResult<Option<Id>> {
+    let found: Option<(Id, bool)> = query_one(
+        connection,
+        "SELECT u.id, EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = ?1 AND m.user_id = u.id) FROM user u WHERE u.email = ?2",
+        (org_id, email),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    match found {
+        Some((_, true)) => Err(ApiError::conflict("This person is already in this organization")),
+        Some((user_id, false)) => Ok(Some(user_id)),
+        None => Ok(None),
+    }
+}
+
+/// Whether an account with this address exists and is none of the people of `org_id`: then adding
+/// it is an invitation to it (`invite_address`). An account nobody has claimed, whose invitations
+/// have all expired (`users::UNCLAIMED`), does not count: it gives the address up to the account
+/// made now.
+pub fn belongs_to_a_stranger(connection: &Connection, org_id: Id, email: &str) -> ApiResult<bool> {
+    let sql = format!(
+        "SELECT NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = ?1 AND m.user_id = u.id) FROM user u WHERE u.email = ?3 AND NOT ({})",
+        users::UNCLAIMED
+    );
+    let found: Option<bool> = query_one(connection, &sql, (org_id, now_iso(), email.trim().to_lowercase()), |row| row.get(0))?;
+
+    Ok(found == Some(true))
+}
+
+/// Sends somebody who signs in to the caller's organization a link to set a new password: what an
+/// owner does instead of typing one for them, so only whoever reads that person's mail can use it.
 pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str) -> ApiResult<Invitation> {
+    let org_id = caller.org;
     let person = app.read(|connection| {
-        orgs::require_member(connection, caller.org, user_id)?;
-        may_reset(connection, user_id)?;
+        orgs::require_member(connection, org_id, user_id)?;
+        may_reset(connection, org_id, user_id)?;
         get_user(connection, user_id)
     })?;
 
@@ -276,11 +564,16 @@ pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str) 
         return Err(ApiError::bad_request("No message can reach this person's address; they can change their password themselves"));
     }
 
-    let polish = language == "pl";
+    let (token, link, invitation) = new_link(app, &person.email, InvitationKind::Password)?;
 
-    send(app, Some(caller.id), user_id, &person.email, InvitationKind::Password, may_reset, |link, shown| {
-        password_message(&caller.name, &person.name, &person.email, link, shown, polish)
-    })
+    mail::send(app, &password_message(&caller.name, &person.name, &person.email, &link, &shown(&invitation), language == "pl"))?;
+
+    app.db.write(|tx| {
+        may_reset(tx, org_id, user_id)?;
+        store_password_link(tx, user_id, &token, &invitation, Some(caller.id), Some(org_id))
+    })?;
+
+    Ok(invitation)
 }
 
 /// A link to set a new password for the account with this address, made without sending any
@@ -293,7 +586,7 @@ pub fn password_link_for_operator(app: &App, email: &str) -> ApiResult<String> {
         .ok_or_else(|| ApiError::not_found("User"))?;
     let (token, link, invitation) = new_link(app, &stored, InvitationKind::Password)?;
 
-    app.db.write(|tx| store(tx, None, user_id, &token, &invitation))?;
+    app.db.write(|tx| store_password_link(tx, user_id, &token, &invitation, None, None))?;
 
     Ok(link)
 }
@@ -314,46 +607,96 @@ fn new_link(app: &App, email: &str, kind: InvitationKind) -> ApiResult<(String, 
     Ok((token, link, invitation))
 }
 
-fn store(tx: &Connection, sender: Option<Id>, user_id: Id, token: &str, invitation: &Invitation) -> ApiResult<()> {
+/// When the link stops working, as the letter shows it.
+fn shown(invitation: &Invitation) -> String {
+    invitation.expires_at.get(..16).unwrap_or(&invitation.expires_at).replace('T', " ")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_invitation(
+    tx: &Connection,
+    org_id: Id,
+    user_id: Id,
+    token: &str,
+    invitation: &Invitation,
+    name: &str,
+    role: OrgRole,
+    sender: Option<Id>,
+    mailed: bool,
+) -> ApiResult<()> {
     tx.execute(
-        "INSERT INTO invitation (user_id, token_hash, email, invited_by, sent_at, expires_at, kind) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT (user_id) DO UPDATE SET token_hash = ?2, email = ?3, invited_by = ?4, sent_at = ?5, expires_at = ?6, kind = ?7",
-        (user_id, auth::digest(token), &invitation.email, sender, &invitation.sent_at, &invitation.expires_at, invitation.kind.as_str()),
+        "INSERT INTO invitation (org_id, user_id, token_hash, email, name, role, invited_by, sent_at, expires_at, mailed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (org_id, user_id) DO UPDATE SET token_hash = ?3, email = ?4, name = ?5, role = ?6, invited_by = ?7, sent_at = ?8, expires_at = ?9, mailed = ?10",
+        (org_id, user_id, auth::digest(token), &invitation.email, name, role.as_str(), sender, &invitation.sent_at, &invitation.expires_at, mailed),
     )?;
 
     Ok(())
 }
 
-/// Mails the link, then keeps its digest, if the account may still have one. The mail goes first
-/// and outside any transaction: a slow mail service must not hold the database.
-fn send(
-    app: &App,
-    sender: Option<Id>,
-    user_id: Id,
-    email: &str,
-    kind: InvitationKind,
-    still_allowed: fn(&Connection, Id) -> ApiResult<()>,
-    write: impl FnOnce(&str, &str) -> Message,
-) -> ApiResult<Invitation> {
-    let (token, link, invitation) = new_link(app, email, kind)?;
-    let shown = invitation.expires_at.get(..16).unwrap_or(&invitation.expires_at).replace('T', " ");
+fn store_password_link(tx: &Connection, user_id: Id, token: &str, invitation: &Invitation, sender: Option<Id>, org_id: Option<Id>) -> ApiResult<()> {
+    tx.execute(
+        "INSERT INTO password_link (user_id, token_hash, email, sent_by, org_id, sent_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT (user_id) DO UPDATE SET token_hash = ?2, email = ?3, sent_by = ?4, org_id = ?5, sent_at = ?6, expires_at = ?7",
+        (user_id, auth::digest(token), &invitation.email, sender, org_id, &invitation.sent_at, &invitation.expires_at),
+    )?;
 
-    mail::send(app, &write(&link, &shown))?;
-
-    app.db.write(|tx| {
-        still_allowed(tx, user_id)?;
-        store(tx, sender, user_id, &token, &invitation)
-    })?;
-
-    Ok(invitation)
+    Ok(())
 }
 
-fn find(connection: &Connection, token: &str) -> ApiResult<(Id, String, String, InvitationKind)> {
+/// What a link is, found by its token.
+enum Link {
+    Password { user_id: Id, email: String, name: String },
+    Invitation {
+        org_id: Id,
+        user_id: Id,
+        email: String,
+        name: String,
+        role: OrgRole,
+        organization: String,
+        /// The address is the account's own now.
+        to_account: bool,
+        /// Whoever sent it administers the instance.
+        by_operator: bool,
+        /// It went out by mail, so answering it proves the address; an owner handed it over otherwise.
+        mailed: bool,
+    },
+}
+
+fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
+    let digest = auth::digest(token.trim());
+    let now = now_iso();
+    let reset = query_one(
+        connection,
+        "SELECT p.user_id, p.email, u.name FROM password_link p JOIN user u ON u.id = p.user_id WHERE p.token_hash = ?1 AND p.expires_at > ?2",
+        (&digest, &now),
+        |row| Ok(Link::Password { user_id: row.get(0)?, email: row.get(1)?, name: row.get(2)? }),
+    )?;
+
+    if let Some(link) = reset {
+        return Ok(link);
+    }
+
     query_one(
         connection,
-        "SELECT i.user_id, i.email, u.name, i.kind FROM invitation i JOIN user u ON u.id = i.user_id WHERE i.token_hash = ?1 AND i.expires_at > ?2",
-        (auth::digest(token.trim()), now_iso()),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, kind_of(row.get(3)?))),
+        "SELECT i.org_id, i.user_id, i.email, u.name, i.role, o.name, i.email = u.email COLLATE NOCASE, COALESCE(s.role = 'admin', 0), i.mailed
+         FROM invitation i JOIN user u ON u.id = i.user_id JOIN organization o ON o.id = i.org_id LEFT JOIN user s ON s.id = i.invited_by
+         WHERE i.token_hash = ?1 AND i.expires_at > ?2",
+        (&digest, &now),
+        |row| {
+            let role: String = row.get(4)?;
+
+            Ok(Link::Invitation {
+                org_id: row.get(0)?,
+                user_id: row.get(1)?,
+                email: row.get(2)?,
+                name: row.get(3)?,
+                role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
+                organization: row.get(5)?,
+                to_account: row.get(6)?,
+                by_operator: row.get(7)?,
+                mailed: row.get(8)?,
+            })
+        },
     )?
     .ok_or_else(no_invitation)
 }
@@ -362,33 +705,242 @@ fn no_invitation() -> ApiError {
     ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_invitation", "This invitation does not work any more; ask for a new one")
 }
 
-/// Whom an invitation is for, for whoever opened its link.
-pub fn offer(connection: &Connection, token: &str) -> ApiResult<InvitationOffer> {
-    find(connection, token).map(|(_, email, name, kind)| InvitationOffer { kind, name, email })
+/// Whom a link is for, for whoever opened it (`caller`, when they are signed in): the account's
+/// name is shown to the reader of its mailbox, the organization that invites them, and whether
+/// answering sets a password or takes the account's own session.
+pub fn offer(connection: &Connection, token: &str, caller: Option<&AuthUser>) -> ApiResult<InvitationOffer> {
+    match find(connection, token)? {
+        Link::Password { email, name, .. } => {
+            Ok(InvitationOffer { kind: InvitationKind::Password, name, email, organization: None, needs_password: true, yours: false })
+        }
+        Link::Invitation { org_id, user_id, email, name, organization, to_account, mailed, .. } => {
+            let needs_password = can_sign_in(connection, user_id)? != Some(true);
+
+            if !needs_password && !to_account {
+                return Err(no_invitation());
+            }
+
+            // As `accept` refuses it: a handed-over link to an account that is not blank any more.
+            if needs_password && !mailed && !handed_over(connection, org_id, user_id)? {
+                return Err(no_invitation());
+            }
+
+            Ok(InvitationOffer {
+                kind: InvitationKind::Invite,
+                name,
+                email,
+                organization: Some(organization),
+                needs_password,
+                yours: !needs_password && caller.is_some_and(|caller| caller.id == user_id),
+            })
+        }
+    }
 }
 
-/// Sets the password, lets the account in and signs it in.
-pub fn accept(tx: &Connection, token: &str, password: &str) -> ApiResult<(Id, Session)> {
-    let (user_id, email, _, kind) = find(tx, token)?;
-    taken(tx, &email, user_id)?;
+/// What answering a link did.
+pub enum Accepted {
+    /// A password was set: the account is signed in with a new session.
+    SignedIn(Id, Session),
+    /// The signed-in owner of the account joined the organization; the session that accepted now
+    /// acts in it, under a new CSRF token when it is a browser's.
+    Joined { user_id: Id, csrf: Option<String> },
+}
+
+/// Answers a link. A link to set a new password, or an invitation for an account that cannot sign
+/// in, sets the password and signs the account in; what the account held before does not come back
+/// with it. An invitation for an account that can sign in takes the session of that account
+/// (`caller`, with the token of its browser session): it adds the membership in the organization
+/// that invited them and nothing else.
+pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&AuthUser>, session_token: Option<&str>) -> ApiResult<Accepted> {
+    match find(tx, token)? {
+        Link::Password { user_id, email, .. } => {
+            set_password(tx, None, user_id, &email, password, true)?;
+
+            // Somebody active in no organization (they left their only one) signs in nowhere, so
+            // they come back through the oldest invitation waiting at this address, from whichever
+            // organization, which the link has just proven they read: without mail, the operator's
+            // link is how they answer it. The others then wait in their profile.
+            if orgs::home_org(tx, user_id)?.is_none() {
+                if let Some((org_id, role)) = waiting(tx, user_id, None)? {
+                    join(tx, org_id, user_id, role)?;
+
+                    return Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?));
+                }
+            }
+
+            Ok(Accepted::SignedIn(user_id, auth::create_session(tx, user_id)?))
+        }
+        Link::Invitation { org_id, user_id, email, role, to_account, by_operator, mailed, .. } => {
+            if can_sign_in(tx, user_id)? == Some(true) {
+                // An invitation follows the address it went to: once the account has another,
+                // whoever reads the new one does not answer what was sent to the old.
+                if !to_account {
+                    return Err(no_invitation());
+                }
+
+                match caller {
+                    Some(caller) if caller.id == user_id => in_person(caller)?,
+                    Some(_) => return Err(ApiError::forbidden("This invitation is for another account")),
+                    None => {
+                        return Err(ApiError::new(
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            "sign_in_to_accept",
+                            "Sign in with the invited account to accept this invitation",
+                        ))
+                    }
+                }
+
+                join(tx, org_id, user_id, role)?;
+
+                if mailed {
+                    // The link went to the account's own address.
+                    tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [user_id])?;
+                }
+
+                return Ok(Accepted::Joined { user_id, csrf: move_session(tx, user_id, org_id, session_token)? });
+            }
+
+            // Whoever reads the mailbox the link went to gets the account: one that administers the
+            // instance is the instance administrator's to hand out, as switching one on is. Checked
+            // here rather than when the invitation went out, which tells the owner nothing.
+            let operator = get_user(tx, user_id)?.role == Role::Admin;
+
+            if operator && !by_operator {
+                return Err(no_invitation());
+            }
+
+            // A link no letter carried was the owner's to hand over while the account was blank;
+            // once anybody claimed it, through another organization's link, the owner who kept
+            // the link does not set its password.
+            if !mailed && !handed_over(tx, org_id, user_id)? {
+                return Err(no_invitation());
+            }
+
+            set_password(tx, Some(org_id), user_id, &email, password, mailed)?;
+            join(tx, org_id, user_id, role)?;
+
+            Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?))
+        }
+    }
+}
+
+/// Sets the account's address and password through a link to `email`, which proves the address
+/// when the link was sent there (`proves`) rather than handed over by an owner. What the account
+/// had before does not come back, nor does what a session somebody else held could still collect:
+/// an app it said yes to. Every link the account has goes with it.
+fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, password: &str, proves: bool) -> ApiResult<()> {
+    let hash = auth::hash_password(password)?;
+    taken(tx, email, user_id)?;
     // Checked again here, not only when the link was sent: the address may have changed while it
     // was on its way, and a link made before the rule existed must not get round it.
-    keeps_address(tx, user_id, &email).map_err(|_| no_invitation())?;
+    keeps_address(tx, org_id, user_id, email).map_err(|_| no_invitation())?;
 
-    tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1 WHERE id = ?3", (&email, auth::hash_password(password)?, user_id))?;
-
-    // Somebody switched off comes back as an active member of the organization that invited them.
-    // Only an organization that has the person to itself invites them (`invite`), so that is every
-    // membership they have. A link to set a new password changes no membership.
-    if kind == InvitationKind::Invite {
-        tx.execute("UPDATE org_member SET active = 1 WHERE user_id = ?1", [user_id])?;
-    }
-    // What an account had before it was switched off does not come back with it, nor does what
-    // a session somebody else held could still collect: an app it said yes to.
+    tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1, email_proven = ?4 WHERE id = ?3", (email, hash, user_id, proves))?;
     tx.execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;
     tx.execute("DELETE FROM api_token WHERE user_id = ?1", [user_id])?;
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1", [user_id])?;
-    forget(tx, user_id)?;
+    forget_password_link(tx, user_id)?;
 
-    Ok((user_id, auth::create_session(tx, user_id)?))
+    if let Some(org_id) = org_id {
+        tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+    }
+
+    Ok(())
+}
+
+/// Makes `user_id` an active member of `org_id`: with `role` when they were none of its people,
+/// switched on again with the role they had when they were.
+fn join(tx: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
+    tx.execute(
+        "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
+        (org_id, user_id, role.as_str(), now_iso()),
+    )?;
+    tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+
+    Ok(())
+}
+
+/// The browser session that accepted acts in the organization it joined from now on, under a new
+/// CSRF token: a page still open on the organization it acted in would otherwise send its writes
+/// there. Until organizations can be switched between (TEAM-62's switcher), that is how the person
+/// gets to the new one. Their other sessions and their API tokens stay where they were.
+fn move_session(tx: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+    let Some(session_token) = session_token else { return Ok(None) };
+    let csrf = auth::random_token()?;
+    let moved = tx.execute(
+        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4",
+        (org_id, &csrf, auth::digest(session_token), user_id),
+    )?;
+
+    Ok((moved > 0).then_some(csrf))
+}
+
+/// Which invitations an account answers without their link: those sent to the address it has
+/// now, once it has shown it reads that address's mail. An address typed for it proves nothing.
+const ANSWERABLE: &str = "i.expires_at > ?2 AND i.email = u.email COLLATE NOCASE AND u.email_proven = 1";
+
+/// The invitations `user_id` has into organizations they are not active in, for them to answer
+/// once signed in (`ANSWERABLE`).
+pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedInvitation>> {
+    let sql = format!(
+        "SELECT i.org_id, o.name, s.name, i.sent_at, i.expires_at FROM invitation i JOIN organization o ON o.id = i.org_id
+         LEFT JOIN user s ON s.id = i.invited_by JOIN user u ON u.id = i.user_id
+         WHERE i.user_id = ?1 AND {ANSWERABLE}
+           AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = i.org_id AND m.user_id = i.user_id AND m.active = 1)
+         ORDER BY i.sent_at"
+    );
+
+    query_all(
+        connection,
+        &sql,
+        (user_id, now_iso()),
+        |row| Ok(ReceivedInvitation { org_id: row.get(0)?, organization: row.get(1)?, invited_by: row.get(2)?, sent_at: row.get(3)?, expires_at: row.get(4)? }),
+    )
+}
+
+/// The oldest invitation `user_id` answers without its link (`ANSWERABLE`), into `org_id` when it
+/// is given: the organization and the role they join as.
+fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResult<Option<(Id, OrgRole)>> {
+    let sql = format!(
+        "SELECT i.org_id, i.role FROM invitation i JOIN user u ON u.id = i.user_id
+         WHERE i.user_id = ?1 AND {ANSWERABLE} AND (?3 IS NULL OR i.org_id = ?3) ORDER BY i.sent_at LIMIT 1"
+    );
+
+    query_one(connection, &sql, (user_id, now_iso(), org_id), |row| {
+        let role: String = row.get(1)?;
+
+        Ok((row.get(0)?, OrgRole::parse(&role).unwrap_or(OrgRole::Member)))
+    })
+}
+
+/// Invitations are answered by the person in their browser: a token that leaked must not take
+/// its account into another organization, nor turn an invitation down.
+fn in_person(caller: &AuthUser) -> ApiResult<()> {
+    if caller.via_token {
+        return Err(ApiError::forbidden("Invitations are answered in the browser, signed in, not with an API token"));
+    }
+
+    Ok(())
+}
+
+/// The signed-in `caller` accepts their invitation into `org_id` without its link, which only an
+/// account that has proven its address does (`ANSWERABLE`); see `accept`.
+pub fn accept_received(tx: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+    in_person(caller)?;
+    let (org_id, role) = waiting(tx, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
+
+    join(tx, org_id, caller.id, role)?;
+
+    move_session(tx, caller.id, org_id, session_token)
+}
+
+/// The signed-in `caller` turns their invitation into `org_id` down: only one they could accept
+/// (`ANSWERABLE`), or whoever made an account for somebody else's address would kill the link
+/// that went to its real owner.
+pub fn decline_received(connection: &Connection, caller: &AuthUser, org_id: Id) -> ApiResult<()> {
+    in_person(caller)?;
+    let (org_id, _) = waiting(connection, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
+    connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id))?;
+
+    Ok(())
 }

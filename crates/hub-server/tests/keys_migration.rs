@@ -55,6 +55,20 @@ impl Module for Before {
     }
 }
 
+/// Tables a core migration after the rebuild makes again with other columns: `invitation`
+/// (TEAM-62), whose rows move to it and to `password_link`.
+const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
+
+/// Takes off the column a core migration after the rebuild adds to `user`, `email_proven`
+/// (TEAM-62), which is 0 for every account: no address was proven before it.
+fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
+    for row in dump.get_mut("user").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");
+    }
+
+    dump
+}
+
 /// A database at the versions before the rebuild.
 fn old_database(config: &Config) {
     let old = Db::open(&config.database_path()).unwrap();
@@ -320,7 +334,7 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string()]).collect();
     assert_eq!(run, expected, "the two rebuilds, the core migrations after them, and nothing else, ran");
 
-    let after = dump(&connection);
+    let after = without_added_columns(dump(&connection));
     let changed: Vec<(&String, Option<&Vec<Vec<String>>>, Option<&Vec<Vec<String>>>)> = before
         .keys()
         .chain(after.keys())
@@ -329,15 +343,24 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         .filter(|table| before.get(*table) != after.get(*table))
         // A table a later core migration adds comes empty (org_former_member, TEAM-62).
         .filter(|table| before.contains_key(*table) || !after.get(*table).is_some_and(Vec::is_empty))
+        // A later core migration makes `invitation` again with other columns (TEAM-62), checked
+        // below and in `org_invitations`.
+        .filter(|table| !RESHAPED_LATER.contains(&table.as_str()))
         .map(|table| (table, before.get(table), after.get(table)))
         .collect();
     assert!(changed.is_empty(), "every row of every table is kept, every value as it was; changed (table, before, after): {changed:?}");
+    let digests = |connection: &Connection, sql: &str| strings(connection, sql).into_iter().collect::<BTreeSet<String>>();
+    let sent: BTreeSet<String> = before["invitation"].iter().map(|row| row[1].trim_matches('\'').to_string()).collect();
+    let kept = &digests(&connection, "SELECT token_hash FROM invitation") | &digests(&connection, "SELECT token_hash FROM password_link");
+    assert_eq!(kept, sent, "every link that went out is kept, in `invitation` or in `password_link`");
     assert!(violations(&connection).is_empty(), "{:?}", violations(&connection));
 
     let mut expected = attached_before.clone();
     expected.remove("project_needs_org").expect("the trigger the NOT NULL replaces");
     expected.remove("wiki_space_needs_org").expect("the trigger the NOT NULL replaces");
     expected.insert("issue_by_key".to_string(), "CREATE INDEX issue_by_key ON issue (key COLLATE NOCASE)".to_string());
+    // Of the invitations made again (TEAM-62), found by the account too.
+    expected.insert("invitation_by_user".to_string(), "CREATE INDEX invitation_by_user ON invitation (user_id)".to_string());
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));
@@ -362,9 +385,15 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     drop(connection);
     App::new(config.clone(), modules()).expect("the next start");
     let connection = Connection::open(config.database_path()).unwrap();
-    let mut again = dump(&connection);
+    let mut again = without_added_columns(dump(&connection));
     // Tables later core migrations add, which come empty (org_former_member, TEAM-62).
     again.retain(|table, rows| before.contains_key(table) || !rows.is_empty());
+    // Those a later core migration made again are as the first start left them.
+    for table in RESHAPED_LATER {
+        assert_eq!(again.remove(table).unwrap_or_default(), after.get(table).cloned().unwrap_or_default(), "{table} after a second start");
+    }
+    let mut before = before;
+    before.retain(|table, _| !RESHAPED_LATER.contains(&table.as_str()));
     assert_eq!((again, migrations(&connection)), (before, recorded), "a second start changes nothing");
 }
 

@@ -109,7 +109,7 @@ pub(crate) fn clean_email(email: &str) -> ApiResult<String> {
     }
 }
 
-fn clean_name(name: &str) -> ApiResult<String> {
+pub(crate) fn clean_name(name: &str) -> ApiResult<String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
 
     if name.is_empty() || name.chars().count() > 80 {
@@ -134,7 +134,43 @@ pub fn create_user(connection: &Connection, org_id: Id, org_role: OrgRole, new: 
     let name = clean_name(&new.name)?;
     let email = clean_email(&new.email)?;
     let hash = new.password.as_deref().map(auth::hash_password).transpose()?;
-    let taken: Option<Id> = query_one(connection, "SELECT id FROM user WHERE email = ?1", [&email], |row| row.get(0))?;
+    let id = insert_account(connection, &name, &email, hash, new.role.unwrap_or(Role::Member))?;
+    orgs::add_member(connection, org_id, id, org_role)?;
+
+    get_member(connection, org_id, id)
+}
+
+/// An account for an address an organization invites (`invitations::invite_address`): the name
+/// the owner typed, no password and no organization, so nobody signs in with it until the
+/// invitation is accepted.
+pub(crate) fn create_account(connection: &Connection, name: &str, email: &str) -> ApiResult<Id> {
+    insert_account(connection, name, email, None, Role::Member)
+}
+
+/// An account nobody has claimed: one an invitation made for an address (`create_account`) that
+/// never got a password, is in no organization and never was, has no work and no link, and that
+/// no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
+/// it exists; once that is withdrawn or has expired, the account would only keep the address from
+/// registering or being added afresh.
+pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member'
+    AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.expires_at > ?2)
+    AND NOT EXISTS (SELECT 1 FROM issue w WHERE w.assignee_id = u.id OR w.reporter_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM comment c WHERE c.author_id = u.id)";
+
+/// Deletes `user_id` when nobody has claimed it (`UNCLAIMED`), after its last invitation went.
+pub(crate) fn drop_unclaimed(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    connection.execute(&format!("DELETE FROM user WHERE id IN (SELECT u.id FROM user u WHERE u.id = ?1 AND {UNCLAIMED})"), (user_id, now_iso()))?;
+
+    Ok(())
+}
+
+fn insert_account(connection: &Connection, name: &str, email: &str, hash: Option<String>, role: Role) -> ApiResult<Id> {
+    // An account an invitation made, whose invitations have all expired, gives the address up.
+    connection.execute(&format!("DELETE FROM user WHERE id IN (SELECT u.id FROM user u WHERE u.email = ?1 AND {UNCLAIMED})"), (email, now_iso()))?;
+    let taken: Option<Id> = query_one(connection, "SELECT id FROM user WHERE email = ?1", [email], |row| row.get(0))?;
 
     if taken.is_some() {
         return Err(ApiError::conflict("Somebody already uses that e-mail address"));
@@ -142,16 +178,13 @@ pub fn create_user(connection: &Connection, org_id: Id, org_role: OrgRole, new: 
 
     let count: i64 = connection.query_row("SELECT count(*) FROM user", [], |row| row.get(0))?;
     let color = COLORS[count as usize % COLORS.len()];
-    let role = new.role.unwrap_or(Role::Member);
 
     connection.execute(
         "INSERT INTO user (email, name, password_hash, role, color, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (&email, &name, hash, role.as_str(), color, now_iso()),
+        (email, name, hash, role.as_str(), color, now_iso()),
     )?;
-    let id = connection.last_insert_rowid();
-    orgs::add_member(connection, org_id, id, org_role)?;
 
-    get_member(connection, org_id, id)
+    Ok(connection.last_insert_rowid())
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -258,8 +291,11 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
             return Err(ApiError::conflict("Somebody already uses that e-mail address"));
         }
 
-        tx.execute("UPDATE user SET email = ?1 WHERE id = ?2", (email, id))?;
-        invitations::forget(tx, id)?;
+        // A typed address proves nothing until a link sent there is used (`invitations::ANSWERABLE`).
+        tx.execute("UPDATE user SET email = ?1, email_proven = 0 WHERE id = ?2", (email, id))?;
+        // What was sent to the old address goes, from every organization: changed back, the
+        // address must not make an invitation answerable again.
+        invitations::forget_all(tx, id)?;
     }
 
     if let Some(role) = patch.role {
@@ -270,7 +306,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         // stays: it hands over less than it was sent for, and an owner who only acts in the
         // organization must not withdraw it by taking the role away and giving it back.
         if changes_role && role == Role::Admin {
-            invitations::forget(tx, id)?;
+            invitations::forget_all(tx, id)?;
         }
     }
 
@@ -286,7 +322,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
     if let Some(password) = &patch.password {
         tx.execute("UPDATE user SET password_hash = ?1 WHERE id = ?2", (auth::hash_password(password)?, id))?;
-        invitations::forget(tx, id)?;
+        invitations::forget_password_link(tx, id)?;
     }
 
     get_member(tx, caller.org, id)

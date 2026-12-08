@@ -4,15 +4,18 @@
 //!
 //! An organization keeps an active owner who can sign in, and the instance keeps an administrator
 //! who can: neither the last of one nor the last of the other leaves, is switched off or removed.
+//!
+//! Somebody who left, or was removed, comes back the way anybody with an account joins: an owner
+//! invites their address and they accept (`invitations::invite_address`). Nobody is put back into
+//! an organization without saying yes.
 
 use hub_core::Id;
 use rusqlite::Connection;
 
 use crate::app::Tx;
-use crate::auth::AuthUser;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
-use crate::services::{invitations, orgs, users};
+use crate::services::{invitations, orgs};
 
 /// Whether the person `u` can sign in: an active account with a password, and an active
 /// membership in some organization for a session to act in.
@@ -95,7 +98,7 @@ pub fn set_active(connection: &Connection, org_id: Id, user_id: Id, active: bool
 
     if !active {
         move_sessions(connection, org_id, user_id)?;
-        invitations::forget_on_departure(connection, user_id)?;
+        invitations::forget_on_departure(connection, org_id, user_id)?;
     }
 
     Ok(())
@@ -106,7 +109,7 @@ pub fn set_active(connection: &Connection, org_id: Id, user_id: Id, active: bool
 /// member. What let them act in the organization goes with the membership, in it alone: their
 /// places in its projects, its API tokens, their sessions there (moved to another organization
 /// they are active in, as `move_sessions` does), desktop apps they paired in it, the issues of
-/// it they watched and their notifications from it, a pending invitation, and what the modules
+/// it they watched and their notifications from it, its pending invitation, and what the modules
 /// keep of theirs there (`Module::member_removed`: their runners).
 pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     may_depart(tx, org_id, user_id)?;
@@ -129,42 +132,7 @@ pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
         (org_id, user_id, &tx.now),
     )?;
     move_sessions(tx, org_id, user_id)?;
-    invitations::forget_on_departure(tx, user_id)?;
+    invitations::forget_on_departure(tx, org_id, user_id)?;
 
     Ok(())
-}
-
-/// `caller` takes somebody who left their organization, or was removed from it, back in with
-/// `role`, found by the address of their account; None when no former member of it has that
-/// address. Only the membership is written: the account's name, password and role on the instance
-/// stay the person's, and what went with the membership (projects, tokens, runners) does not come
-/// back. An administrator of the instance is the instance administrator's to take back, as
-/// switching one on is.
-///
-/// A `password` the owner typed is refused for an account that has none: it would not be set (the
-/// account may be another organization's too, which is why such a person is not invited from here
-/// either), so the person would be back without being able to sign in while the owner believes
-/// otherwise. For an account with a password it is left unused, since that one is the person's.
-pub fn take_back(connection: &Connection, caller: &AuthUser, email: &str, password: Option<&str>, role: orgs::OrgRole) -> ApiResult<Option<Id>> {
-    let email = users::clean_email(email)?;
-    let found: Option<(Id, bool, bool)> = query_one(
-        connection,
-        "SELECT u.id, u.role = 'admin', u.password_hash IS NOT NULL FROM user u JOIN org_former_member f ON f.user_id = u.id AND f.org_id = ?1
-         WHERE u.email = ?2 AND u.id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)",
-        (caller.org, &email),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-    let Some((user_id, operator, has_password)) = found else { return Ok(None) };
-
-    if operator && !caller.is_operator() {
-        return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
-    }
-
-    if !has_password && password.is_some_and(|typed| !typed.is_empty()) {
-        return Err(ApiError::conflict("This person comes back with their own account, which has no password yet; leave the password blank and they set one through an invitation"));
-    }
-
-    orgs::add_member(connection, caller.org, user_id, role)?;
-
-    Ok(Some(user_id))
 }

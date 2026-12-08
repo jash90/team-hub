@@ -92,7 +92,10 @@ async fn an_imported_person_comes_in_through_an_invitation() {
 
     let mut guest = Client::new(build_router(app.clone()));
     let offer = guest.post("/api/invitations/offer", json!({ "token": token })).await;
-    assert_eq!(offer, json!({ "kind": "invite", "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev" }));
+    assert_eq!(
+        offer,
+        json!({ "kind": "invite", "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev", "organization": "team-hub", "needsPassword": true, "yours": false })
+    );
     assert_eq!(
         guest.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "short" }))).await,
         StatusCode::BAD_REQUEST
@@ -201,7 +204,6 @@ async fn who_may_invite_whom_and_where() {
         assert_eq!(admin.refused(Method::POST, &invite, Some(json!({ "email": email }))).await, StatusCode::BAD_REQUEST, "{email}");
     }
 
-    assert_eq!(admin.refused(Method::POST, &invite, Some(json!({ "email": "ANNA@hub.dev" }))).await, StatusCode::CONFLICT);
     assert_eq!(admin.refused(Method::PATCH, &format!("/api/users/{id}"), Some(json!({ "email": "anna@hub.dev" }))).await, StatusCode::FORBIDDEN);
     assert_eq!(
         admin.refused(Method::POST, &format!("/api/users/{member_id}/invitation"), Some(json!({ "email": "a@hub.dev" }))).await,
@@ -210,10 +212,18 @@ async fn who_may_invite_whom_and_where() {
     assert_eq!(admin.refused(Method::POST, "/api/users/9999/invitation", Some(json!({ "email": "a@hub.dev" }))).await, StatusCode::NOT_FOUND);
     assert_eq!(resend.count(), 0);
 
+    // An address another account has is sent to like any other (TEAM-62): the answer tells the
+    // owner nothing about that account. Its reader learns it when they use the link.
+    let sent = admin.post(&invite, json!({ "email": "ANNA@hub.dev" })).await;
+    assert_eq!((&sent["kind"], &sent["email"]), (&json!("invite"), &json!("anna@hub.dev")));
+    let mut guest = Client::new(build_router(app.clone()));
+    let body = json!({ "token": link_token(&resend), "password": "long enough" });
+    let (status, refused) = guest.send(Method::POST, "/api/invitations/accept", Some(body)).await;
+    assert_eq!((status, &refused["error"]["message"]), (StatusCode::CONFLICT, &json!("Somebody already uses that e-mail address")));
+
     // The address was taken after the message had gone out.
     admin.post(&invite, json!({ "email": "zofia@hub.dev" })).await;
     admin.member("Somebody Else", "zofia@hub.dev").await;
-    let mut guest = Client::new(build_router(app.clone()));
     let body = json!({ "token": link_token(&resend), "password": "long enough" });
     let (status, refused) = guest.send(Method::POST, "/api/invitations/accept", Some(body)).await;
     assert_eq!((status, &refused["error"]["message"]), (StatusCode::CONFLICT, &json!("Somebody already uses that e-mail address")));
@@ -350,7 +360,7 @@ async fn a_new_password_ends_what_an_old_session_left_behind_and_a_link_to_an_ol
     guest.patch(&format!("/api/users/{anna_id}"), json!({ "email": "anna@new.dev", "currentPassword": "a new password" })).await;
     let stale = hub_app::services::invitations::password_link_for_operator(&app, "anna@new.dev").unwrap();
     let stale = stale.rsplit('#').next().unwrap().to_string();
-    app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET email = 'anna@hub.dev' WHERE user_id = ?1", [anna_id])?)).unwrap();
+    app.db.write(|tx| Ok(tx.execute("UPDATE password_link SET email = 'anna@hub.dev' WHERE user_id = ?1", [anna_id])?)).unwrap();
     let refused =
         Client::new(router).refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": stale, "password": "taken over" }))).await;
     assert_eq!(refused, StatusCode::NOT_FOUND);
