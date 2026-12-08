@@ -352,9 +352,8 @@ fn sending_to(connection: &Connection, org_id: Id, key: &str) -> ApiResult<bool>
 async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<JiraWriteBack>> {
     user.require_owner()?;
 
+    // No need to wait for the worker: `let_go` refuses while it may be busy with this project.
     app.run(move |app| {
-        let _exclusive = write_back::exclusive();
-
         app.write(user.actor(), |tx| {
             let (project_id, tied): (Id, bool) = query_one(
                 tx,
