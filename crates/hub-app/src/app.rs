@@ -569,7 +569,8 @@ impl App {
         }
 
         self.db.write(|tx| {
-            let was = self.module_enabled(id);
+            // From the transaction, not the map, which a write committed just before has not yet updated.
+            let was = get_setting::<bool>(tx, &module_setting(id))?.unwrap_or(module.meta().default_enabled);
             set_setting(tx, &module_setting(id), &enabled)?;
 
             if was == enabled {

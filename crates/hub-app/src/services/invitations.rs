@@ -948,7 +948,17 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
 
     tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1, email_proven = ?4 WHERE id = ?3", (email, hash, user_id, proves))?;
     tx.execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;
+    // Each organization a token acted in reads that it went, as when it is revoked by hand.
+    let tokens = query_all(tx, "SELECT id, org_id, name FROM api_token WHERE user_id = ?1 ORDER BY id", [user_id], |row| {
+        Ok((row.get::<_, Id>(0)?, row.get::<_, Id>(1)?, row.get::<_, String>(2)?))
+    })?;
     tx.execute("DELETE FROM api_token WHERE user_id = ?1", [user_id])?;
+
+    for (token_id, token_org, name) in tokens {
+        let target = Target::new("token", Some(token_id), name);
+        audit::record(tx, &Actor::user(user_id), token_org, AuditKind::ApiTokenRevoked, target, json!({ "reason": "password_set" }))?;
+    }
+
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1", [user_id])?;
     forget_password_link(tx, user_id)?;
 
@@ -967,6 +977,8 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
         (org_id, user_id, role.as_str(), now_iso()),
     )?;
+    // The role they have now, which is the invitation's only when they were none of its people.
+    let role: String = tx.query_row("SELECT role FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| row.get(0))?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
     joining::joined_otherwise(tx, org_id, user_id)?;

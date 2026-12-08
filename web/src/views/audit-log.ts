@@ -60,6 +60,7 @@ export const AUDIT_GROUPS: { value: string; label: string }[] = [
   { value: 'member', label: 'People' },
   { value: 'invitation', label: 'Invitations' },
   { value: 'join_request', label: 'Requests to join' },
+  { value: 'join_code', label: 'Join code' },
   { value: 'org', label: 'Organization' },
   { value: 'settings', label: 'Settings' },
   { value: 'secret', label: 'Keys' },
@@ -121,7 +122,7 @@ function isChange(value: unknown): value is { from: unknown; to: unknown } {
 
 /**
  * What changed, one line per field: `role: member → owner`. The changes of a save (`changes`)
- * are listed field by field; a switch says on or off.
+ * are listed field by field, a field of names by what happened to them; a switch says on or off.
  */
 export function auditDetails(entry: AuditEntry): string[] {
   const lines: string[] = [];
@@ -129,7 +130,16 @@ export function auditDetails(entry: AuditEntry): string[] {
   for (const [key, value] of Object.entries(entry.detail ?? {})) {
     if (key === 'changes' && typeof value === 'object' && value !== null) {
       for (const [field, change] of Object.entries(value)) {
-        lines.push(isChange(change) ? `${field}: ${shown(change.from)} → ${shown(change.to)}` : `${field}: ${shown(change)}`);
+        if (isChange(change)) {
+          lines.push(`${field}: ${shown(change.from)} → ${shown(change.to)}`);
+        } else if (typeof change === 'object' && change !== null && !Array.isArray(change)) {
+          // Names grouped by what happened to them: the variables of a project's tests.
+          for (const [what, names] of Object.entries(change)) {
+            lines.push(`${field} ${what}: ${shown(names)}`);
+          }
+        } else {
+          lines.push(`${field}: ${shown(change)}`);
+        }
       }
     } else if (key === 'enabled' && typeof value === 'boolean') {
       lines.push(value ? t('switched on') : t('switched off'));

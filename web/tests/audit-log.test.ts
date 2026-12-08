@@ -33,6 +33,12 @@ test('every kind the server writes has words, and the words name the target', ()
   assert.equal(auditSummary(base), 'Changed the role in the organization: Kate Member');
 });
 
+test('every kind the server writes falls in a group the log can be narrowed to', () => {
+  const groups = new Set(AUDIT_GROUPS.map((group) => group.value));
+
+  assert.deepEqual(Object.keys(AUDIT_KINDS).filter((kind) => !groups.has(kind.split('.')[0])), []);
+});
+
 test('every phrase of the log has Polish', () => {
   const page = readFileSync(new URL('../src/views/settings-audit.tsx', import.meta.url), 'utf8');
   const logic = readFileSync(new URL('../src/views/audit-log.ts', import.meta.url), 'utf8');
@@ -51,6 +57,10 @@ test('what changed reads as before → after, field by field', () => {
   );
   assert.deepEqual(auditDetails({ ...base, kind: 'module.switched', detail: { enabled: false } }), ['switched off']);
   assert.deepEqual(auditDetails({ ...base, kind: 'secret.set', detail: {} }), []);
+  assert.deepEqual(
+    auditDetails({ ...base, kind: 'settings.changed', project: 'WEB', detail: { changes: { env: { added: ['BASE_URL'], removed: ['OLD', 'GONE'] } } } }),
+    ['Project: WEB', 'env added: BASE_URL', 'env removed: OLD, GONE'],
+  );
 });
 
 test('a system, the instance and an invited person are named without an account', () => {

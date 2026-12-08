@@ -237,7 +237,7 @@ pub fn list(connection: &Connection, org_id: Id, query: &AuditQuery) -> ApiResul
 
     let mut entries = query_all(
         connection,
-        "SELECT a.id, a.at, a.actor_id, coalesce(u.name, a.actor_name), a.actor_label, a.kind, a.target_type, a.target_id, a.target_label,
+        "SELECT a.id, a.at, a.actor_id, coalesce(a.actor_name, u.name), a.actor_label, a.kind, a.target_type, a.target_id, a.target_label,
                 a.project, a.detail
          FROM org_audit a LEFT JOIN user u ON u.id = a.actor_id
          WHERE a.org_id = ?1 AND (?2 IS NULL OR a.id < ?2)

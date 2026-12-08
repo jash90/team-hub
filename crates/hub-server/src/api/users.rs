@@ -103,7 +103,14 @@ async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, J
 
         let created = app.write(user.actor(), |tx| {
             let created = users::create_user(tx, user.org, org_role, &person.new)?;
-            tx.audit(user.org, AuditKind::MemberAdded, Target::new("user", Some(created.id), created.name.clone()), json!({ "role": org_role }))?;
+            let mut detail = json!({ "role": org_role });
+
+            // An account that administers the instance from the start says so, as a promotion does.
+            if created.role != Role::Member {
+                detail["instanceRole"] = json!(created.role);
+            }
+
+            tx.audit(user.org, AuditKind::MemberAdded, Target::new("user", Some(created.id), created.name.clone()), detail)?;
 
             Ok(created)
         })?;

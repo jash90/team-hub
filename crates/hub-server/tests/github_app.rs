@@ -719,10 +719,32 @@ async fn removing_the_app_disconnects_each_organizations_installation_in_its_aud
     let mut hub = web().await;
     hub.register().await;
     hub.claim(5).await;
+    let app = hub.app.clone();
+    let github = hub.github.clone();
+    let (mut second, _) = common::other_org(&app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+    hub.github.state().user_installations = vec![7];
+    assert_eq!(Hub::install_as(&github, &mut second, 7).await, "/settings/github?installed=acme");
 
     hub.admin.delete("/api/m/github/app").await;
 
     let entries = github_audit(&hub);
     assert_eq!(entries.last(), Some(&("github.disconnected".to_string(), "Bartek Admin".to_string(), "acme".to_string())));
     assert_eq!(entries.len(), 2);
+    // Organization 2, which the instance's administrator is not in, reads that the instance did it.
+    let theirs: Vec<(String, Option<i64>, Option<String>, Option<String>, i64, String)> = app
+        .read(|connection| {
+            hub_app::db::query_all(
+                connection,
+                "SELECT kind, actor_id, actor_name, actor_label, target_id, detail FROM org_audit WHERE org_id = 2 AND kind = 'github.disconnected'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!(theirs.len(), 1, "{theirs:?}");
+    let (kind, actor_id, actor_name, actor_label, target_id, detail) = theirs[0].clone();
+    assert_eq!((kind.as_str(), actor_id, actor_name, actor_label.as_deref(), target_id), ("github.disconnected", None, None, Some("instance"), 7));
+    assert_eq!(serde_json::from_str::<Value>(&detail).unwrap(), json!({ "appRemoved": true }));
+    let ours = app.read(|connection| Ok(connection.query_row("SELECT detail FROM org_audit WHERE org_id = 1 AND kind = 'github.disconnected'", [], |row| row.get::<_, String>(0))?)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&ours).unwrap(), json!({ "appRemoved": true }));
 }
