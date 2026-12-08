@@ -1,0 +1,425 @@
+// The report of an exploration (TEAM-28) on its run's page, and the list of a project's past
+// explorations on the Tests page. What the report says comes from the record the run keeps
+// (`E2eRunDetail.explore`, read by `reportOf`); its recording and the findings' screenshots from the
+// session of the exploration's one result (`GET /results/{id}`).
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { api } from '@/api.ts';
+import type { E2eExploration } from '@/bindings/E2eExploration.ts';
+import type { E2eExplorations } from '@/bindings/E2eExplorations.ts';
+import type { E2eProjectTests } from '@/bindings/E2eProjectTests.ts';
+import type { E2eRun } from '@/bindings/E2eRun.ts';
+import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
+import type { E2eSession } from '@/bindings/E2eSession.ts';
+import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
+import type { Project } from '@/bindings/Project.ts';
+import { Button, Empty, ErrorNote, SkeletonRows, Tag, useBusy } from '@/components/ui.tsx';
+import { formatDateTime, t } from '@/i18n/index.ts';
+import { Link } from '@/router.tsx';
+import { useRemote } from '@/session.tsx';
+
+import type { Acting } from './actions.tsx';
+import {
+  ENDED_TEXT,
+  KIND_TEXT,
+  SEVERITY_TEXT,
+  STEP_STATUS_TEXT,
+  evidenceOf,
+  orderFindings,
+  sessionStepOf,
+  stepsRun,
+  type Evidence,
+  type ExplorationReport,
+  type ExploreFinding,
+  type ExploreStep,
+} from './exploration.ts';
+import { Player, offsetIn, recordingFor, recordingsOf, stepAt } from './player.tsx';
+import { partsToWatch } from './recordings.ts';
+import { BASE, RunStatusTag, Stat, artifactUrl, duration, isOurs, runPath } from './shared.tsx';
+
+const STEP_TONE: Record<string, 'green' | 'red' | 'amber' | 'neutral'> = { passed: 'green', failed: 'red', blocked: 'amber', exhausted: 'amber' };
+
+/** A cost as the runs show one: four places under ten cents. */
+function cost(usd: number): string {
+  return `$${usd.toFixed(usd < 0.1 ? 4 : 2)}`;
+}
+
+/** How many issues and warnings, or that nothing was found. */
+function FoundTags({ issues, warnings }: { issues: number; warnings: number }) {
+  return (
+    <>
+      {issues > 0 && <Tag tone="red">{t('{count} issues', { count: issues })}</Tag>}
+      {warnings > 0 && <Tag tone="amber">{t('{count} warnings', { count: warnings })}</Tag>}
+      {issues + warnings === 0 && <Tag tone="green">{t('nothing found')}</Tag>}
+    </>
+  );
+}
+
+function endedText(ended: string | null): string | null {
+  return ended === null ? null : ENDED_TEXT[ended] ? t(ENDED_TEXT[ended]) : ended;
+}
+
+function stepAnchor(index: number): string {
+  return `e2e-explore-step-${index}`;
+}
+
+function StepRow({ step, current, onSeek }: { step: ExploreStep; current: boolean; onSeek: (() => void) | null }) {
+  const head = (
+    <>
+      <span className="e2e-explore-step-number">{step.index}</span>
+      <strong className="e2e-explore-step-title">{step.title || t('Step {index}', { index: step.index })}</strong>
+      {step.status && <Tag tone={STEP_TONE[step.status]}>{t(STEP_STATUS_TEXT[step.status])}</Tag>}
+      {step.durationMs !== null && <span className="muted">{duration(step.durationMs)}</span>}
+    </>
+  );
+
+  return (
+    <li id={stepAnchor(step.index)} className={current ? 'e2e-explore-step e2e-explore-step-now' : 'e2e-explore-step'}>
+      {onSeek ? (
+        <button type="button" className="e2e-explore-step-head" title={t('Show this step in the recording')} onClick={onSeek}>
+          {head}
+        </button>
+      ) : (
+        <div className="e2e-explore-step-head">{head}</div>
+      )}
+      {step.instruction && <p className="muted">{step.instruction}</p>}
+      {step.summary && <p>{step.summary}</p>}
+      {step.errorCode && <code className="e2e-explore-code">{step.errorCode}</code>}
+    </li>
+  );
+}
+
+function Screenshot({ evidence, title }: { evidence: Evidence; title: string }) {
+  if (evidence.state === 'shown') {
+    return (
+      <a className="e2e-explore-shot" href={evidence.url} target="_blank" rel="noreferrer" title={t('Open the screenshot')}>
+        <img src={evidence.url} alt={title} loading="lazy" />
+      </a>
+    );
+  }
+
+  if (evidence.state === 'removed') {
+    return <p className="muted">{t('The screenshot was removed.')}</p>;
+  }
+
+  if (evidence.state === 'not-sent') {
+    return <p className="muted">{t('The runner has not sent the screenshot.')}</p>;
+  }
+
+  return null;
+}
+
+function FindingCard({
+  finding,
+  evidence,
+  step,
+  onStep,
+  onBug,
+  bugLabel,
+}: {
+  finding: ExploreFinding;
+  evidence: Evidence;
+  step: ExploreStep | null;
+  onStep: (() => void) | null;
+  onBug: (() => void) | null;
+  bugLabel: string;
+}) {
+  const title = finding.title || t('Finding of an exploration');
+
+  return (
+    <li className={`e2e-finding e2e-finding-${finding.kind}`}>
+      <header className="e2e-finding-head">
+        <Tag tone={finding.kind === 'issue' ? 'red' : 'amber'}>{t(KIND_TEXT[finding.kind])}</Tag>
+        {finding.severity !== null && <Tag>{t(SEVERITY_TEXT[finding.severity])}</Tag>}
+        <strong>{title}</strong>
+        {onBug && (
+          <Button size="sm" icon="plus" onClick={onBug}>
+            {bugLabel}
+          </Button>
+        )}
+      </header>
+      <dl className="e2e-finding-facts">
+        <dt>{t('Expected')}</dt>
+        <dd>{finding.expected}</dd>
+        <dt>{t('Actual')}</dt>
+        <dd>{finding.actual}</dd>
+        {finding.path && (
+          <>
+            <dt>{t('Page')}</dt>
+            <dd>
+              <code className="e2e-explore-code">{finding.path}</code>
+            </dd>
+          </>
+        )}
+        {finding.step !== null && (
+          <>
+            <dt>{t('Step')}</dt>
+            <dd>
+              {onStep ? (
+                <button type="button" className="e2e-link-button" onClick={onStep}>
+                  {step?.title ? `${finding.step}. ${step.title}` : t('Step {index}', { index: finding.step })}
+                </button>
+              ) : (
+                <span>{step?.title ? `${finding.step}. ${step.title}` : t('Step {index}', { index: finding.step })}</span>
+              )}
+            </dd>
+          </>
+        )}
+      </dl>
+      {finding.reproduction.length > 0 && (
+        <>
+          <p className="e2e-finding-label">{t('Steps to reproduce')}</p>
+          <ol className="e2e-finding-repro">
+            {finding.reproduction.map((action, index) => (
+              <li key={index}>{action}</li>
+            ))}
+          </ol>
+        </>
+      )}
+      <Screenshot evidence={evidence} title={title} />
+    </li>
+  );
+}
+
+/**
+ * The report of an exploration: its goal, why it ended and the agent's summary with the budgets and
+ * the cost; the steps the agent ran, each of which seeks the recording to its moment; and the
+ * findings, issues before warnings and the most severe first, each with its evidence.
+ */
+export function ExplorationReportView({ report, run, results, project, data, act }: { report: ExplorationReport; run: E2eRun; results: E2eRunResult[]; project: Project; data: E2eProjectTests | undefined; act: (acting: Acting) => void }) {
+  const result = results.find((candidate) => candidate.exploration) ?? null;
+  const resultId = result?.id ?? null;
+  const session = useRemote<E2eSession | null>(
+    () => (resultId === null ? Promise.resolve(null) : api.get<E2eSession>(`${BASE}/results/${resultId}`)),
+    [resultId],
+    // A file that arrives (the recording, a screenshot) shows up.
+    (event) => event.projectId === project.id && event.kind === 'e2e.artifact' && event.payload.runId === run.id,
+  );
+  const attempts = useMemo(() => session.data?.attempts ?? [], [session.data]);
+  const recordings = useMemo(() => partsToWatch(attempts, recordingsOf), [attempts]);
+  const artifacts = useMemo(() => attempts.flatMap((attempt) => attempt.artifacts), [attempts]);
+  const playerSteps = useMemo(() => report.steps.map(sessionStepOf), [report.steps]);
+  const findings = useMemo(() => orderFindings(report.findings), [report.findings]);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const playable = recordings.findIndex((recording) => recording.url !== null);
+  const [recordingIndex, setRecordingIndex] = useState(Math.max(0, playable));
+  const [seconds, setSeconds] = useState(0);
+  const recording = playable === -1 ? null : (recordings[recordingIndex] ?? null);
+  const current: E2eSessionStep | null = recording && recording.url !== null ? stepAt(playerSteps, recording, seconds) : null;
+  const issues = report.findings.filter((finding) => finding.kind === 'issue').length;
+
+  // The recordings arrive after the report: the first that can play is shown once they do.
+  useEffect(() => {
+    setRecordingIndex(Math.max(0, playable));
+  }, [playable]);
+
+  /** Shows a step in the recording: the one it is best watched in, at its moment. */
+  const seek = useCallback(
+    (step: E2eSessionStep) => {
+      const wanted = recordingFor(step, recordings, recordingIndex);
+      const offset = recordings[wanted] ? offsetIn(step, recordings[wanted]) : null;
+
+      if (offset === null) {
+        return;
+      }
+
+      setRecordingIndex(wanted);
+      setSeconds(offset);
+      // Another recording loads first; the seek waits for its metadata.
+      requestAnimationFrame(() => {
+        const video = videoRef.current;
+
+        if (!video) {
+          return;
+        }
+
+        const go = () => {
+          video.currentTime = offset;
+        };
+
+        if (video.readyState >= 1) {
+          go();
+        } else {
+          video.addEventListener('loadedmetadata', go, { once: true });
+        }
+      });
+    },
+    [recordings, recordingIndex],
+  );
+
+  /** A step can be found in the recording when one can play and the step says when it started. */
+  const seekerOf = (step: ExploreStep): (() => void) | null => {
+    const shaped = sessionStepOf(step);
+
+    return playable !== -1 && recordings.some((candidate) => offsetIn(shaped, candidate) !== null) ? () => seek(shaped) : null;
+  };
+
+  const goToStep = (index: number): (() => void) | null => {
+    const step = report.steps.find((candidate) => candidate.index === index);
+
+    if (!step) {
+      return null;
+    }
+
+    const seeker = seekerOf(step);
+
+    return () => {
+      document.getElementById(stepAnchor(index))?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      seeker?.();
+    };
+  };
+
+  return (
+    <>
+      <section className="panel e2e-exploration" aria-label={t('Exploration')}>
+        <header className="panel-head">
+          <h2>{t('Exploration')}</h2>
+          <FoundTags issues={issues} warnings={report.findings.length - issues} />
+        </header>
+        <div className="e2e-exploration-body">
+          <p className="e2e-job-goal">{report.goal}</p>
+          {report.ended && <p className="muted">{endedText(report.ended)}</p>}
+          {report.summary && <p>{report.summary}</p>}
+          <div className="e2e-stats">
+            <Stat label={t('steps')} value={report.maxSteps !== null ? `${stepsRun(report)} / ${report.maxSteps}` : stepsRun(report)} />
+            <Stat label={t('time')} value={report.timeoutMs !== null ? `${duration(run.durationMs)} / ${duration(report.timeoutMs)}` : duration(run.durationMs)} />
+            {run.costUsd !== null && <Stat label={t('model cost')} value={cost(run.costUsd)} />}
+          </div>
+          {report.trimmed && (
+            <p className="muted">
+              {t('The report was over 2 MB, so the run did not keep {steps} steps and {findings} of the least severe findings.', { steps: report.trimmed.steps, findings: report.trimmed.findings })}
+            </p>
+          )}
+        </div>
+      </section>
+
+      <section className="panel" aria-label={t('Steps of the exploration')}>
+        <header className="panel-head">
+          <h2>{t('Steps of the exploration')}</h2>
+          <span className="tab-count">{stepsRun(report)}</span>
+        </header>
+        {session.error && <ErrorNote message={session.error} />}
+        {recording && recording.url !== null && (
+          <div className="e2e-explore-player">
+            <Player recordings={recordings} index={recordingIndex} onIndex={setRecordingIndex} videoRef={videoRef} steps={playerSteps} current={current} onTime={setSeconds} onStep={seek} />
+          </div>
+        )}
+        {report.steps.length === 0 ? (
+          <p className="muted panel-empty">{report.trimmed && report.trimmed.steps > 0 ? t('The steps were not kept: the report was over 2 MB.') : t('The agent ran no steps.')}</p>
+        ) : (
+          <ol className="e2e-explore-steps">
+            {report.steps.map((step) => (
+              <StepRow key={step.index} step={step} current={current?.index === step.index} onSeek={seekerOf(step)} />
+            ))}
+          </ol>
+        )}
+      </section>
+
+      <section className="panel" aria-label={t('Findings')}>
+        <header className="panel-head">
+          <h2>{t('Findings')}</h2>
+          <span className="tab-count">{findings.length}</span>
+        </header>
+        {findings.length === 0 ? (
+          <p className="muted panel-empty">{report.trimmed && report.trimmed.findings > 0 ? t('The findings were not kept: the report was over 2 MB.') : t('The agent found nothing to report.')}</p>
+        ) : (
+          <ol className="e2e-findings">
+            {findings.map((finding) => {
+              const evidence = evidenceOf(finding, artifacts, artifactUrl);
+              const step = finding.step === null ? null : (report.steps.find((candidate) => candidate.index === finding.step) ?? null);
+
+              return (
+                <FindingCard
+                  key={finding.index}
+                  finding={finding}
+                  evidence={evidence}
+                  step={step}
+                  onStep={finding.step === null ? null : goToStep(finding.step)}
+                  bugLabel={data?.bugTypeId ? t('Create bug') : t('Create issue')}
+                  onBug={
+                    data?.canEdit
+                      ? () => act({ kind: 'finding', bug: { finding, runId: run.id, stepTitle: step?.title || null, screenshotUrl: evidence.state === 'shown' ? evidence.url : null } })
+                      : null
+                  }
+                />
+              );
+            })}
+          </ol>
+        )}
+      </section>
+    </>
+  );
+}
+
+function ExplorationRow({ item, projectKey }: { item: E2eExploration; projectKey: string }) {
+  const ended = endedText(item.ended);
+
+  return (
+    <Link href={runPath(projectKey, item.id)} className="e2e-run">
+      <span className="e2e-run-name">
+        <RunStatusTag status={item.status} />
+        <strong className="e2e-explore-goal">{item.goal || t('Run {id}', { id: item.id })}</strong>
+      </span>
+      <span className="e2e-explore-found">
+        <FoundTags issues={item.issues} warnings={item.warnings} />
+        {item.findingsNotKept > 0 && <Tag title={t('The report was over 2 MB')}>{t('{count} not kept', { count: item.findingsNotKept })}</Tag>}
+      </span>
+      <span className="muted e2e-explore-line">
+        {[formatDateTime(item.startedAt), ended, t('{count} steps', { count: item.steps }), item.costUsd !== null ? cost(item.costUsd) : null].filter(Boolean).join(' · ')}
+      </span>
+    </Link>
+  );
+}
+
+/** A project's past explorations, newest first, each opening its report; older ones a page at a time. */
+export function ExplorationList({ project }: { project: Project }) {
+  const first = useRemote(() => api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations`), [project.key], isOurs(project));
+  const [older, setOlder] = useState<E2eExploration[]>([]);
+  const [moreOlder, setMoreOlder] = useState<boolean | null>(null);
+  const [busy, run] = useBusy();
+
+  // A new first page (a run arrived or went) starts the list again.
+  useEffect(() => {
+    setOlder([]);
+    setMoreOlder(null);
+  }, [first.data]);
+
+  if (!first.data) {
+    return first.error ? <ErrorNote message={first.error} /> : <SkeletonRows rows={4} />;
+  }
+
+  const items = [...first.data.explorations, ...older];
+  const more = moreOlder ?? first.data.more;
+
+  if (items.length === 0) {
+    return <Empty icon="search" title={t('No exploration yet')}>{t('Start one with “Explore the app”: its report is listed here.')}</Empty>;
+  }
+
+  return (
+    <section className="panel" aria-label={t('Explorations')}>
+      <div className="e2e-runs">
+        {items.map((item) => (
+          <ExplorationRow key={item.id} item={item} projectKey={project.key} />
+        ))}
+      </div>
+      {more && (
+        <div className="e2e-explore-more">
+          <Button
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const last = items[items.length - 1];
+                const page = await api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations?before=${last.id}`);
+
+                setOlder((earlier) => [...earlier, ...page.explorations]);
+                setMoreOlder(page.more);
+              })
+            }
+          >
+            {t('Show older explorations')}
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}

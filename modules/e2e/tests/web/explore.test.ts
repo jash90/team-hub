@@ -1,5 +1,6 @@
-// “Explore the app” (`modules/e2e/web/explore-dialog.tsx`) and what a run's page says of an
-// exploration (`modules/e2e/web/exploration.ts`), TEAM-25.
+// “Explore the app” (`modules/e2e/web/explore-dialog.tsx`), TEAM-25, and the report of an
+// exploration on its run's page with the list of past ones (`modules/e2e/web/exploration.ts`,
+// `exploration-report.tsx`), TEAM-28.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -12,8 +13,12 @@ Object.assign((globalThis as unknown as { window: object }).window, { addEventLi
 
 const { createElement: h } = await import('react');
 const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX } = await import('../../web/explore-dialog.tsx');
-const { ENDED_TEXT, canFileBug, explorationOf } = await import('../../web/exploration.ts');
-const { fileBug } = await import('../../web/actions.tsx');
+const { ENDED_TEXT, KIND_TEXT, SEVERITY_TEXT, STEP_STATUS_TEXT, canFileBug, evidenceOf, explorationOf, explorationsOnly, orderFindings, reportOf, sessionStepOf, stepsRun } = await import(
+  '../../web/exploration.ts'
+);
+const { fileBug, findingDescription } = await import('../../web/actions.tsx');
+const { offsetIn, recordingFor } = await import('../../web/player.tsx');
+const { ExplorationReportView } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
 
 type Settings = Parameters<typeof exploreBlocker>[0];
@@ -180,19 +185,244 @@ test('filing a bug makes the issue, then links the test; a result of an explorat
   assert.ok('Created {key}, but the test could not be linked to it: {reason}' in polish);
 });
 
+// ---------- the report of an exploration (TEAM-28) ----------
+
+/** What `e2e explore` 0.26.1 could write (`modules/e2e/tests/fixtures/report-explore-findings.json`, valid against its schema). */
+const fixture = JSON.parse(readFileSync(new URL('../fixtures/report-explore-findings.json', import.meta.url), 'utf8')) as {
+  run: { explore: Record<string, unknown>; results: { attempts: { artifacts: { id: string }[] }[] }[] };
+};
+const explored = fixture.run.explore;
+type Report = NonNullable<ReturnType<typeof reportOf>>;
+type Artifact = Parameters<typeof evidenceOf>[1][number];
+
+test('the report reads every step and finding of the record as the framework wrote it', () => {
+  const report = reportOf(explored) as Report;
+
+  assert.equal(report.goal, 'Explore the cart and checkout like a first-time buyer, stop before paying');
+  assert.deepEqual([report.ended, report.maxSteps, report.timeoutMs, report.trimmed], ['step-limit', 8, 600000, null]);
+  assert.deepEqual(
+    report.steps.map((step) => [step.index, step.status, step.errorCode]),
+    [
+      [1, 'passed', null],
+      [2, 'failed', 'ASSERTION_FAILED'],
+      [3, 'blocked', 'CREDENTIALS_MISSING'],
+      [4, 'passed', null],
+      [5, 'exhausted', null],
+    ],
+  );
+  assert.deepEqual(report.steps[1], {
+    index: 2,
+    title: 'Discount code',
+    instruction: 'Apply the code WELCOME10 at the cart',
+    status: 'failed',
+    summary: 'The code is refused as invalid.',
+    errorCode: 'ASSERTION_FAILED',
+    startedAt: '2026-12-08T10:00:30.000Z',
+    durationMs: 25000,
+  });
+  assert.deepEqual(report.findings[2], {
+    index: 2,
+    kind: 'issue',
+    severity: 5,
+    title: 'A valid discount code is refused',
+    expected: 'WELCOME10 takes 10% off',
+    actual: '"This code is not valid" and the total is unchanged',
+    reproduction: ['Open /cart', 'Type WELCOME10 into Discount code', 'Press Apply'],
+    path: '/cart',
+    step: 2,
+    artifactId: '019b0a3e-2f10-7c41-8a6e-5d7f3c2b1a00:artifact:2',
+  });
+  assert.equal(stepsRun(report), 5);
+  // Its screenshot is an artifact of the exploration's result.
+  assert.ok(fixture.run.results[0].attempts[0].artifacts.some((artifact) => artifact.id === report.findings[2].artifactId));
+});
+
+test('the report takes what is missing or of another shape as not said, and leaves out a step without an index and a finding without a kind', () => {
+  assert.equal(reportOf(null), null);
+  assert.deepEqual(
+    reportOf({
+      goal: 7,
+      ended: ['finished'],
+      budgets: 'eight',
+      steps: [{ index: 0, title: 'no index' }, { index: 2, title: 5, instruction: 'Go', status: 'weird', startedAt: 'not a time', durationMs: -1, errorCode: '' }, 'a step'],
+      findings: [{ kind: 'bug', title: 'unknown kind' }, { kind: 'issue', severity: 9, reproduction: ['Open /', 3, ' '], step: 0, artifactId: 12 }, null],
+      trimmed: { steps: 'some', findings: 2 },
+    }),
+    {
+      goal: '',
+      ended: null,
+      summary: null,
+      maxSteps: null,
+      timeoutMs: null,
+      steps: [{ index: 2, title: '', instruction: 'Go', status: null, summary: null, errorCode: null, startedAt: null, durationMs: null }],
+      findings: [{ index: 1, kind: 'issue', severity: null, title: '', expected: '', actual: '', reproduction: ['Open /'], path: null, step: null, artifactId: null }],
+      trimmed: { steps: 0, findings: 2 },
+    },
+  );
+  // The steps a record over 2 MB lost still count among those the agent ran.
+  assert.equal(stepsRun({ ...(reportOf({ goal: 'g', steps: [] }) as Report), trimmed: { steps: 7, findings: 0 } }), 7);
+});
+
+test('findings are listed issues first, the most severe first, then in the order reported', () => {
+  const report = reportOf(explored) as Report;
+
+  assert.deepEqual(
+    orderFindings(report.findings).map((finding) => [finding.kind, finding.severity, finding.index]),
+    [
+      ['issue', 5, 2],
+      ['issue', 4, 0],
+      ['issue', 3, 4],
+      ['issue', 1, 5],
+      ['warning', 2, 1],
+      ['warning', 1, 3],
+    ],
+  );
+  // A severity the record does not give puts a finding last among its kind; the list itself is left as it was.
+  const [first, second] = report.findings;
+  const unknown = { ...first, severity: null, index: 9 };
+  assert.deepEqual(orderFindings([unknown, second, first]).map((finding) => finding.index), [0, 9, 1]);
+  assert.deepEqual(report.findings.map((finding) => finding.index), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(Object.keys(SEVERITY_TEXT), ['1', '2', '3', '4', '5']);
+});
+
+test('a step is found in the recording by when it started, as the player finds the steps of a test', () => {
+  const report = reportOf(explored) as Report;
+  const recording = (startedAt: string, url: string | null = '/video') => ({
+    artifact: { ref: startedAt, kind: 'video', path: null, url: null, startedAt, artifactId: 1, size: 4, removed: false },
+    url,
+    startsAt: Date.parse(startedAt),
+  });
+  const shaped = report.steps.map(sessionStepOf);
+
+  assert.deepEqual(
+    shaped.map((step) => [step.index, step.label, step.status, step.durationMs]),
+    [
+      [1, 'Cart quantities', 'passed', 19000],
+      [2, 'Discount code', 'failed', 25000],
+      [3, 'Saved account', 'cancelled', 12000],
+      [4, 'Checkout', 'passed', 90000],
+      [5, 'Order history', 'cancelled', 60000],
+    ],
+  );
+  const whole = recording('2026-12-08T10:00:00.000Z');
+  assert.deepEqual(
+    shaped.map((step) => offsetIn(step, whole)),
+    [10, 30, 60, 75, 170],
+  );
+  // A second recording begun later is where the later steps are watched.
+  assert.equal(recordingFor(shaped[4], [whole, recording('2026-12-08T10:02:00.000Z')], 0), 0);
+  assert.equal(recordingFor(shaped[4], [recording('2026-12-08T09:00:00.000Z', null), recording('2026-12-08T10:02:00.000Z')], 0), 1);
+  // A step that does not say when it started has no place in it.
+  assert.equal(offsetIn(sessionStepOf({ ...report.steps[0], startedAt: null }), whole), null);
+});
+
+test('a finding shows its screenshot once the runner sent it, and says when it was removed or not sent', () => {
+  const artifact = (ref: string, fields: Partial<Artifact>): Artifact => ({ ref, kind: 'screenshot', path: `${ref}.png`, url: null, startedAt: null, artifactId: null, size: null, removed: false, ...fields });
+  const artifacts = [artifact('a:0', { artifactId: 41 }), artifact('a:1', { removed: true }), artifact('a:2', {})];
+  const url = (id: number) => `/files/${id}`;
+
+  assert.deepEqual(evidenceOf({ artifactId: 'a:0' }, artifacts, url), { state: 'shown', url: '/files/41' });
+  assert.deepEqual(evidenceOf({ artifactId: 'a:1' }, artifacts, url), { state: 'removed' });
+  assert.deepEqual(evidenceOf({ artifactId: 'a:2' }, artifacts, url), { state: 'not-sent' });
+  assert.deepEqual(evidenceOf({ artifactId: 'elsewhere' }, artifacts, url), { state: 'none' });
+  assert.deepEqual(evidenceOf({ artifactId: null }, artifacts, url), { state: 'none' });
+});
+
+test('a bug filed from a finding says what was expected and what happened, how to get there, where, and links the run and the screenshot', () => {
+  const report = reportOf(explored) as Report;
+  const finding = { ...report.findings[2], actual: 'Shows ```"invalid"```' };
+
+  assert.equal(
+    findingDescription(project('member'), { finding, runId: 9, stepTitle: 'Discount code', screenshotUrl: '/api/m/e2e/artifacts/41' }),
+    [
+      'An exploration of the app found this defect.',
+      '',
+      '- Severity: critical severity',
+      '- Page: `/cart`',
+      '- Run: [Run 9](/p/WEB/tests?run=9)',
+      '- Step: 2 (Discount code)',
+      '- Screenshot: /api/m/e2e/artifacts/41',
+      '',
+      '**Expected**',
+      '',
+      'WELCOME10 takes 10% off',
+      '',
+      '**Actual**',
+      '',
+      `Shows '''"invalid"'''`,
+      '',
+      '**Steps to reproduce**',
+      '',
+      '1. Open /cart',
+      '2. Type WELCOME10 into Discount code',
+      '3. Press Apply',
+    ].join('\n'),
+  );
+  // Without a page, a step, a screenshot or steps to reproduce, those lines are left out.
+  const bare = { ...report.findings[5], severity: null };
+  assert.equal(
+    findingDescription(project('member'), { finding: bare, runId: 9, stepTitle: null, screenshotUrl: null }),
+    ['An exploration of the app found this defect.', '', '- Run: [Run 9](/p/WEB/tests?run=9)', '', '**Expected**', '', 'Only digits can be typed', '', '**Actual**', '', '"abc" can be typed and is shown as 0'].join('\n'),
+  );
+});
+
+test('"Create bug" on a finding is offered to those who may edit the project, not to viewers', () => {
+  const report = reportOf(explored) as Report;
+  const run = { id: 9, durationMs: 240000, costUsd: 0.4213 } as unknown as Parameters<typeof ExplorationReportView>[0]['run'];
+  const page = (canEdit: boolean) =>
+    render(h(ExplorationReportView, { report, run, results: [], project: project(canEdit ? 'member' : 'viewer'), data: { canEdit, bugTypeId: canEdit ? 3 : null } as Parameters<typeof ExplorationReportView>[0]['data'], act: () => undefined }));
+  const editor = page(true);
+
+  assert.equal(editor.match(/>Create bug</g)?.length, 6);
+  assert.equal(page(false).match(/>Create bug</g), null);
+  // The header: why it ended, the budgets, the cost; the findings in their order, with severity in words.
+  assert.match(editor, /The agent used all its steps\./);
+  assert.match(editor, /5 \/ 8/);
+  assert.match(editor, /4 min 0 s \/ 10 min 0 s/);
+  assert.match(editor, /\$0\.42/);
+  assert.ok(editor.indexOf('A valid discount code is refused') < editor.indexOf('Cart total does not update'));
+  assert.ok(editor.indexOf('The quantity field accepts letters') < editor.indexOf('Cart badge overlaps the logo'));
+  assert.match(editor, /critical severity/);
+});
+
+test('a project with only explorations lists them under its empty state; one with a run of the suite has its tabs', () => {
+  const run = (explored: boolean) => ({ explored });
+
+  assert.equal(explorationsOnly({ latestRun: null, runs: [run(true)] }), true);
+  assert.equal(explorationsOnly({ latestRun: null, runs: [] }), false);
+  assert.equal(explorationsOnly({ latestRun: { id: 1 }, runs: [run(true), run(false)] }), false);
+});
+
 test('every phrase of explorations has its Polish', () => {
   const phrases = (file: string) =>
     [...readFileSync(new URL(`../../web/${file}`, import.meta.url), 'utf8').matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)].map((match) => match[1].replace(/\\'/g, "'"));
   // What a run's page says of an exploration, and the setting of its app.
   const elsewhere: Record<string, string[]> = {
-    'run.tsx': ['{count} issues', '{count} warnings', '{count} steps', 'nothing found'],
+    'actions.tsx': [
+      'An exploration of the app found this {kind}.',
+      'Severity',
+      'Page',
+      'Step',
+      'Screenshot',
+      'Expected',
+      'Actual',
+      'Steps to reproduce',
+      'Finding of an exploration',
+      'Created {key}',
+      'An exploration is no test: the new issue is linked to none.',
+    ],
+    'index.tsx': ['Explorations'],
     'settings.tsx': [
       'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.',
     ],
   };
   const ours = [
     ...phrases('explore-dialog.tsx'),
+    ...phrases('exploration-report.tsx'),
     ...Object.values(ENDED_TEXT),
+    ...Object.values(STEP_STATUS_TEXT),
+    ...Object.values(SEVERITY_TEXT),
+    ...Object.values(KIND_TEXT),
     'App to explore',
     'Exploring the app',
     'Exploration #{id}',
@@ -211,7 +441,7 @@ test('every phrase of explorations has its Polish', () => {
     );
   }
   // What the core already translates.
-  const core = ['Cancel', 'No repository is set for this project’s tests.'];
+  const core = ['Cancel', 'No repository is set for this project’s tests.', 'Page'];
 
   assert.deepEqual(
     ours.filter((phrase) => !core.includes(phrase) && !(phrase in polish)),

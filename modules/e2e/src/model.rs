@@ -12,7 +12,8 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
 
 use crate::types::{
-    E2eBadge, E2eCounts, E2eHistoryPoint, E2eIssueRef, E2eIssueState, E2eIssueTest, E2eRun, E2eRunResult, E2eRunStatus, E2eStatus, E2eTest,
+    E2eBadge, E2eCounts, E2eExploration, E2eHistoryPoint, E2eIssueRef, E2eIssueState, E2eIssueTest, E2eRun, E2eRunResult, E2eRunStatus, E2eStatus,
+    E2eTest,
 };
 
 /// Kind of a test in the shared `link` table.
@@ -150,6 +151,70 @@ pub fn latest_suite_run(connection: &Connection, project_id: Id) -> ApiResult<Op
         [project_id],
         map_run,
     )
+}
+
+/// How many findings of `kind` the record of the run aliased `r` keeps, as SQL. The record is the
+/// framework's as it came: anything in `findings` that is not an object counts as nothing, and is
+/// never read as one (a `CASE`, since SQL does not promise the order of an `AND`).
+fn findings_of_kind(kind: &str) -> String {
+    format!(
+        "(SELECT count(*) FROM json_each(r.explore, '$.findings') f
+          WHERE json_type(r.explore, '$.findings') = 'array'
+            AND (CASE WHEN f.type = 'object' THEN json_extract(f.value, '$.kind') END) = '{kind}')"
+    )
+}
+
+/// A whole number the record of the run aliased `r` holds at `path`, else 0, as SQL.
+fn count_at(path: &str) -> String {
+    format!("(CASE json_type(r.explore, '{path}') WHEN 'integer' THEN max(0, json_extract(r.explore, '{path}')) ELSE 0 END)")
+}
+
+/// A page of a project's explorations, as the runs list orders them (newest first): at most
+/// `limit`, those before the run `before` when one is given, and whether older ones are left.
+pub fn project_explorations(connection: &Connection, project_id: Id, before: Option<Id>, limit: i64) -> ApiResult<(Vec<E2eExploration>, bool)> {
+    let after = match before {
+        Some(_) => "AND (r.started_at, r.id) < (SELECT b.started_at, b.id FROM e2e_run b WHERE b.id = ?3 AND b.project_id = ?1)",
+        None => "AND ?3 IS NULL",
+    };
+    let mut rows = query_all(
+        connection,
+        &format!(
+            "SELECT r.id, r.started_at,
+                    CASE json_type(r.explore, '$.goal') WHEN 'text' THEN json_extract(r.explore, '$.goal') ELSE '' END,
+                    CASE json_type(r.explore, '$.ended') WHEN 'text' THEN json_extract(r.explore, '$.ended') END,
+                    {issues}, {warnings}, {lost_findings},
+                    (CASE json_type(r.explore, '$.steps') WHEN 'array' THEN json_array_length(r.explore, '$.steps') ELSE 0 END) + {lost_steps},
+                    r.status, r.cost_usd
+             FROM e2e_run r
+             WHERE r.project_id = ?1 AND {IS_EXPLORATION} {after}
+             ORDER BY r.started_at DESC, r.id DESC LIMIT ?2",
+            issues = findings_of_kind("issue"),
+            warnings = findings_of_kind("warning"),
+            lost_findings = count_at("$.trimmed.findings"),
+            lost_steps = count_at("$.trimmed.steps"),
+        ),
+        (project_id, limit + 1, before),
+        |row| {
+            let status: String = row.get(8)?;
+
+            Ok(E2eExploration {
+                id: row.get(0)?,
+                started_at: row.get(1)?,
+                goal: row.get(2)?,
+                ended: row.get(3)?,
+                issues: row.get(4)?,
+                warnings: row.get(5)?,
+                findings_not_kept: row.get(6)?,
+                steps: row.get(7)?,
+                status: E2eRunStatus::parse(&status).unwrap_or(E2eRunStatus::Failed),
+                cost_usd: row.get(9)?,
+            })
+        },
+    )?;
+    let more = rows.len() as i64 > limit;
+    rows.truncate(limit.max(0) as usize);
+
+    Ok((rows, more))
 }
 
 fn status_of(text: Option<String>) -> Option<E2eStatus> {
