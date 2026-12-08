@@ -40,6 +40,7 @@ export const exact: Record<string, string> = {
   'The deletion has started and can no longer be taken back': 'Usuwanie już się zaczęło i nie można go wycofać',
   'Changes in a project of this organization go to Jira; switch that off first': 'Zmiany w jednym z projektów tej organizacji trafiają do Jiry; najpierw to wyłącz',
   'A Jira import of this organization is running; wait until it is done or cancel it': 'Trwa import z Jiry do tej organizacji; poczekaj, aż się skończy, albo go anuluj',
+  'An archive of this organization is being made; wait until it is ready': 'Archiwum tej organizacji właśnie powstaje; poczekaj, aż będzie gotowe',
   'the organization is to be deleted': 'organizacja ma zostać usunięta',
   'Only the administrator of this instance can do that': 'To może zrobić tylko administrator tej instancji',
   'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',

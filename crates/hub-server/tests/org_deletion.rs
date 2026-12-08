@@ -4,6 +4,9 @@
 //! deleted, other organizations lose nothing, and people who belonged to it alone keep their
 //! accounts, in no organization.
 //!
+//! Its archives (`services::exports`) go with it, rows and files; none is made while it waits,
+//! and its deletion is not asked for while one is being made.
+//!
 //! Also the audit log's entries for a change of one's own role through `PATCH /api/me`, and for a
 //! change of the role on the instance, which every organization of the person logs.
 
@@ -19,7 +22,7 @@ use chrono::{DateTime, Duration, Utc};
 use common::{act_in, join_org, other_org, test_app, Client};
 use http_body_util::BodyExt;
 use hub_app::db::{query_all, query_one};
-use hub_app::services::org_deletion;
+use hub_app::services::{exports, org_deletion};
 use hub_app::services::retention::Removed;
 use hub_app::services::schedule::Ticker;
 use hub_app::{ApiError, ApiResult, App, Config, Module, ModuleMeta};
@@ -839,4 +842,116 @@ async fn the_first_organization_is_never_deleted_whatever_its_row_says() {
     assert!(org_deletion::purge(&s.app, 1, week_later()).is_err());
     assert_eq!(count(&s.app, "SELECT count(*) FROM project WHERE org_id = 1", []), 1);
     assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 1", []), 2);
+}
+
+/// The status of a GET as the browser sends it, whatever the body (an archive is no JSON).
+async fn status_of(client: &Client, path: &str) -> StatusCode {
+    let mut request = Request::builder().method(Method::GET).uri(path);
+
+    if let Some(cookie) = &client.cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+
+    client.router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
+}
+
+/// Waits until `done` holds, for 15 seconds at most.
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..600 {
+        if done() {
+            return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("{what} did not happen within 15 seconds");
+}
+
+/// Organization 2's archives: files and the folder they lie in.
+fn exports_folder(app: &App) -> PathBuf {
+    app.config.data_dir.join("exports").join("2")
+}
+
+#[tokio::test]
+async fn the_archives_go_with_their_organization_and_none_is_made_while_it_waits() {
+    let mut s = scene().await;
+    // A ready archive of organization 2 and one of organization 1, through the page.
+    s.olga.post("/api/org/export", json!({})).await;
+    s.admin.post("/api/org/export", json!({})).await;
+    let app = s.app.clone();
+    eventually("both archives being ready", || count(&app, "SELECT count(*) FROM org_export WHERE state = 'ready'", []) == 2).await;
+    let ready = s.olga.get("/api/org/export").await;
+    let url = ready["downloadUrl"].as_str().unwrap().to_string();
+    let file = |org: Id| s.app.config.data_dir.join("exports").join(app.read(|c| query_one(c, "SELECT file FROM org_export WHERE org_id = ?1", [org], |row| row.get::<_, String>(0))).unwrap().unwrap());
+    let (oth_archive, web_archive) = (file(2), file(1));
+    assert!(oth_archive.is_file() && web_archive.is_file());
+    // And an older one that failed, with what a crash left in the folder.
+    exec(&s.app, "INSERT INTO org_export (org_id, state, created_at, file) VALUES (2, 'failed', '2027-01-01T00:00:00.000Z', '2/failed.zip')", []);
+    std::fs::write(exports_folder(&s.app).join("failed.zip.part"), b"half").unwrap();
+    // Its registration of Jira's webhooks, and organization 1's.
+    for org in [1, 2] {
+        exec(&s.app, "INSERT INTO jira_webhook (org_id, cloud_id, registered_at) VALUES (?1, 'cloud', '2027-01-01T00:00:00.000Z')", [org]);
+    }
+    let projects = ids(&s.app, "SELECT id FROM project WHERE org_id = 2", []);
+    let issues = ids(&s.app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
+
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+
+    // While it waits no archive is asked for, and the ready one is still downloaded.
+    refused_frozen(&mut s.olga, Method::POST, "/api/org/export", Some(json!({}))).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_export WHERE org_id = 2 AND state = 'running'", []), 0);
+    // (Offered as the earlier archive: the failed one is newer.)
+    assert_eq!(s.olga.get("/api/org/export").await["earlier"]["downloadUrl"], url.as_str());
+    assert_eq!(status_of(&s.olga, &url).await, StatusCode::OK);
+    // The audit log says nothing of the refused ask.
+    let exported = count(&s.app, "SELECT count(*) FROM org_audit WHERE org_id = 2 AND kind = 'org.exported'", []);
+    assert_eq!(exported, 1);
+
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+
+    assert_eq!(leftovers(&s.app, 2, &projects, &issues), Vec::<String>::new());
+    assert!(!oth_archive.exists() && !exports_folder(&s.app).exists(), "its archives go from disk, with their folder");
+    assert!(web_archive.is_file(), "another organization's archive stays");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_export WHERE org_id = 1", []), 1);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM jira_webhook", []), 1, "organization 1's registration stays");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM jira_webhook WHERE org_id = 1", []), 1);
+}
+
+#[tokio::test]
+async fn no_deletion_is_asked_for_while_an_archive_is_made_and_one_made_when_it_starts_is_stopped() {
+    let mut s = scene().await;
+    let running = |app: &App| {
+        exec(app, "INSERT INTO org_export (org_id, state, created_at, file) VALUES (2, 'running', '2027-01-01T00:00:00.000Z', '2/making.zip')", []);
+        count(app, "SELECT max(id) FROM org_export", [])
+    };
+    running(&s.app);
+
+    let (status, answer) = s.olga.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": OTHER }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("archive of this organization is being made"), "{answer}");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM organization WHERE id = 2 AND delete_after IS NOT NULL", []), 0);
+
+    // Once it is no longer being made the deletion is asked for.
+    exec(&s.app, "UPDATE org_export SET state = 'failed' WHERE org_id = 2", []);
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+
+    // An archive still being made when the deletion has started (one that hung, say) does not
+    // finish: it fails, and leaves neither its file nor the folder it made.
+    exec(&s.app, "UPDATE organization SET deleting_since = '2027-01-01T00:00:00.000Z' WHERE id = 2", []);
+    let id = running(&s.app);
+    exports::spawn(&s.app, id);
+    let app = s.app.clone();
+    eventually("the archive stopping", || count(&app, "SELECT count(*) FROM org_export WHERE id = ?1 AND state = 'running'", [id]) == 0).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_export WHERE id = ?1 AND state = 'failed'", [id]), 1);
+    let folder = exports_folder(&s.app);
+    eventually("its folder going", || !folder.exists()).await;
+
+    // One left being made, with what it wrote, goes with the organization.
+    running(&s.app);
+    std::fs::create_dir_all(exports_folder(&s.app)).unwrap();
+    std::fs::write(exports_folder(&s.app).join("making.zip.part"), b"half").unwrap();
+    assert_eq!(org_deletion::run_due(&s.app, Utc::now()).unwrap(), vec![2]);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_export WHERE org_id = 2", []), 0);
+    assert!(!exports_folder(&s.app).exists());
 }

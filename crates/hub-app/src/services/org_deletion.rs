@@ -14,7 +14,13 @@
 //! (`Module::org_deleting`), then each project a few issues at a time, then every row left with
 //! its `org_id`, and the organization's row last. Its GitHub installations are forgotten here and
 //! stay installed on GitHub; its Atlassian connection and every key go with its settings, and
-//! nothing is said to Atlassian.
+//! nothing is said to Atlassian; its registration of Jira's webhooks (`jira_webhook`) goes with
+//! the rest of its rows, and nothing is said to Jira either.
+//!
+//! Its archives (`services::exports`) go right after its people, rows first and then their files
+//! and its folder of archives (`exports/<organization>`). The deletion is not asked for while an
+//! archive is being made, and none is started while the organization waits; one still being made
+//! when the deletion starts is stopped: it finds no row to finish and leaves no file.
 //!
 //! Every step is a series of short transactions, so the writing connection is never held for
 //! long, and every step can run again: a deletion that stopped half way (a restart) carries on in
@@ -37,7 +43,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::orgs::{self, FIRST_ORG};
 use crate::services::retention::BATCH;
-use crate::services::{membership, projects};
+use crate::services::{exports, membership, projects};
 
 /// How long an organization waits, frozen, between an owner's request and its deletion.
 pub const GRACE_DAYS: i64 = 7;
@@ -97,7 +103,8 @@ pub fn refuse_if_frozen(connection: &Connection, org_id: Id) -> ApiResult<()> {
 /// An owner of the caller's organization asks to delete it, typing its name as `confirmed`; it is
 /// deleted `GRACE_DAYS` after `now` unless an owner takes the request back. Refused for the first
 /// organization of the instance, while a module is busy with it (`Module::org_deletion_refused`),
-/// and while it holds the last administrator of the instance (`membership::may_go`).
+/// while an archive of it is being made (`exports::refuse_deletion_while_running`), and while it
+/// holds the last administrator of the instance (`membership::may_go`).
 pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) -> ApiResult<OrgDeletion> {
     caller.require_owner()?;
 
@@ -119,6 +126,7 @@ pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) 
         module.org_deletion_refused(tx.app(), tx, caller.org)?;
     }
 
+    exports::refuse_deletion_while_running(tx, caller.org)?;
     membership::may_go(tx, caller.org)?;
 
     let delete_after = stamp(now + Duration::days(GRACE_DAYS));
@@ -314,6 +322,8 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 
     tracing::info!("deleting organization {org_id} ({name})");
 
+    purge_exports(app, org_id)?;
+
     for module in &app.modules {
         for removed in module.org_deleting(app, org_id)? {
             if removed.rows > 0 || removed.files > 0 {
@@ -330,8 +340,8 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 
     sweep(app, org_id)?;
 
-    // An archive of its data an owner downloaded (`exports/<organization>`), if there is one.
-    app.db.write(|tx| remove_file_later(tx, org_id, &Path::new("exports").join(org_id.to_string())))?;
+    // Its folder of archives once more: an archive whose making was stopped may have made it again.
+    app.db.write(|tx| remove_file_later(tx, org_id, &exports_folder(org_id)))?;
     remove_noted_files(app)?;
 
     app.db.write(|tx| {
@@ -398,6 +408,39 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
     tx.execute("DELETE FROM org_join_request WHERE org_id = ?1", [org_id])?;
 
     Ok(true)
+}
+
+/// The organization's folder of archives, relative to the data directory.
+fn exports_folder(org_id: Id) -> std::path::PathBuf {
+    Path::new("exports").join(org_id.to_string())
+}
+
+/// Deletes the organization's archives (`services::exports`), a batch at a time, noting each one's
+/// file and the unfinished file of one being made, then whatever else lies in its folder of
+/// archives, the folder too. An archive still being made is stopped so: its thread finds no row to
+/// finish and removes what it wrote.
+fn purge_exports(app: &App, org_id: Id) -> ApiResult<()> {
+    in_batches(app, |tx| {
+        let files: Vec<String> = query_all(
+            tx,
+            "DELETE FROM org_export WHERE id IN (SELECT id FROM org_export WHERE org_id = ?1 ORDER BY id LIMIT ?2) RETURNING file",
+            (org_id, BATCH as i64),
+            |row| row.get(0),
+        )?;
+
+        for file in &files {
+            let path = Path::new("exports").join(file);
+            remove_file_later(tx, org_id, &path)?;
+            remove_file_later(tx, org_id, &path.with_extension("zip.part"))?;
+        }
+
+        Ok(files.len())
+    })?;
+
+    app.db.write(|tx| remove_file_later(tx, org_id, &exports_folder(org_id)))?;
+    remove_noted_files(app)?;
+
+    Ok(())
 }
 
 /// Deletes one project of the organization: its issues a batch at a time, with their attachments'

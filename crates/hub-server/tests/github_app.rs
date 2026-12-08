@@ -489,6 +489,9 @@ async fn an_organization_that_is_to_be_deleted_neither_starts_nor_finishes_an_in
         app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = ?1 WHERE id = 2", [after])?)).unwrap();
     };
 
+    // Olga links her GitHub account first: only a linked account starts an installation.
+    assert_eq!(Hub::link_with(&github, &mut second, json!({ "id": 1, "login": "hub-owner" })).await, "/settings/profile?github=linked");
+
     // Started before the request to delete it, finished after.
     let (_, location) = second.visit("/hooks/github/app/setup?installation_id=7&setup_action=install").await;
     let state = parameter(&location.unwrap(), "state").unwrap();

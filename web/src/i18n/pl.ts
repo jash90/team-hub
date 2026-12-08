@@ -807,6 +807,8 @@ export const pl: Record<string, string> = {
   'The archive could not be made. Try again; if it fails again, ask the instance’s operator.': 'Nie udało się utworzyć archiwum. Spróbuj ponownie, a jeśli znów się nie uda, zwróć się do operatora instancji.',
   'The last archive has expired.': 'Ostatnie archiwum wygasło.',
   'Download the archive': 'Pobierz archiwum',
+  'While the organization is to be deleted no new archive is made; the last one can be downloaded until the deletion starts.':
+    'Dopóki organizacja czeka na usunięcie, nie powstanie nowe archiwum; ostatnie można pobierać, dopóki usuwanie się nie zacznie.',
   '{size}, made {made}; the link works until {until}.': '{size}, utworzone {made}; link działa do {until}.',
   '{name} joined the organization': '{name} dołącza do organizacji',
   'Request declined': 'Prośba odrzucona',

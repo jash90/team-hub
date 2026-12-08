@@ -24,6 +24,12 @@
 //! data (`services::retention`) deletes it. Once a new archive is ready the organization's older
 //! ones go at once. An archive counts against no storage quota (`services::storage`), but one is
 //! not started while the disk holds less than the room kept for the database.
+//!
+//! While an organization is to be deleted (`services::org_deletion`) no archive of it is started
+//! (`org_deletion::FROZEN`), and its deletion is not asked for while one is being made; the ready
+//! one can still be downloaded until the deletion starts. The deletion takes the archives' rows
+//! with it and then their files; one whose making it stopped finds no row to finish, and what it
+//! wrote goes (`finish`, `build`).
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, Write};
@@ -39,7 +45,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use super::audit::Target;
 use super::retention::{self, Removed};
-use super::storage;
+use super::{org_deletion, storage};
 use crate::app::{Actor, App};
 use crate::auth::AuthUser;
 use crate::config::Config;
@@ -150,6 +156,19 @@ pub fn already_running() -> ApiError {
     ApiError::conflict("An archive of this organization is being made already; wait until it is ready")
 }
 
+/// Refuses to ask for the deletion of organization `org_id` while an archive of it is being made
+/// (TEAM-63): nothing changes a frozen organization, the making of its archive neither. Once the
+/// archive is ready the deletion can be asked for, and the archive downloaded until it starts.
+pub fn refuse_deletion_while_running(connection: &Connection, org_id: Id) -> ApiResult<()> {
+    let running: bool = connection.query_row("SELECT EXISTS (SELECT 1 FROM org_export WHERE org_id = ?1 AND state = 'running')", [org_id], |row| row.get(0))?;
+
+    if running {
+        Err(ApiError::conflict("An archive of this organization is being made; wait until it is ready"))
+    } else {
+        Ok(())
+    }
+}
+
 /// An owner asks for an archive of the organization they act in. Answers it as it starts; the
 /// caller hands it to `spawn`. Refused while another is being made, and while the disk holds
 /// less than the room kept for the database once the organization's attachments are copied.
@@ -167,6 +186,8 @@ pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
     let file = format!("{}/{}.zip", user.org, hex::encode(token));
 
     let id = app.write(user.actor(), |tx| {
+        // The route refuses it already (`AuthUser`); whoever else calls this, too.
+        org_deletion::refuse_if_frozen(tx, user.org)?;
         let running: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM org_export WHERE org_id = ?1 AND state = 'running')", [user.org], |row| row.get(0))?;
 
         if running {
@@ -234,6 +255,7 @@ fn build(app: &App, id: Id) -> ApiResult<()> {
     if made.is_err() {
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_file(&path);
+        remove_folder_of_deleted(app, row.org_id);
     }
 
     made
@@ -245,12 +267,18 @@ fn finish(app: &App, row: &Row, size: u64) -> ApiResult<()> {
     let expires = iso(now + chrono::Duration::days(KEPT_DAYS));
     let older = app.write_at(Actor::system("export"), iso(now), |tx| {
         let updated = tx.execute(
-            "UPDATE org_export SET state = 'ready', finished_at = ?2, expires_at = ?3, size_bytes = ?4 WHERE id = ?1 AND state = 'running'",
+            "UPDATE org_export SET state = 'ready', finished_at = ?2, expires_at = ?3, size_bytes = ?4 WHERE id = ?1 AND state = 'running'
+               AND org_id IN (SELECT id FROM organization WHERE deleting_since IS NULL)",
             (row.id, &tx.now, &expires, i64::try_from(size).unwrap_or(i64::MAX)),
         )?;
 
-        // It was given up meanwhile (the server started again): its file is nobody's.
+        // It was given up meanwhile (the server started again), or its organization is being
+        // deleted (TEAM-63), which stops it: its file is nobody's.
         if updated == 0 {
+            tx.execute(
+                "UPDATE org_export SET state = 'failed', finished_at = ?2, error = 'its organization is being deleted' WHERE id = ?1 AND state = 'running'",
+                (row.id, &tx.now),
+            )?;
             return Ok(None);
         }
 
@@ -265,6 +293,7 @@ fn finish(app: &App, row: &Row, size: u64) -> ApiResult<()> {
 
     let Some(older) = older else {
         remove(&app.config, &row.file);
+        remove_folder_of_deleted(app, row.org_id);
         return Ok(());
     };
 
@@ -328,6 +357,20 @@ pub fn download(app: &App, connection: &Connection, user: &AuthUser, id: Id, now
     let day = row.finished_at.as_deref().and_then(|at| at.get(..10)).unwrap_or("archive");
 
     Ok((path, format!("team-hub-organization-{}-{day}.zip", row.org_id)))
+}
+
+/// Removes the folder of archives of organization `org_id` when it is empty and the organization
+/// is being deleted or gone (TEAM-63): an archive whose making the deletion stopped may have made
+/// the folder again after the deletion removed it.
+fn remove_folder_of_deleted(app: &App, org_id: Id) {
+    let kept = app.read(|connection| {
+        Ok(connection.query_row("SELECT EXISTS (SELECT 1 FROM organization WHERE id = ?1 AND deleting_since IS NULL)", [org_id], |row| row.get::<_, bool>(0))?)
+    });
+
+    if matches!(kept, Ok(false)) {
+        // Only an empty folder goes; one with a file in it is the deletion's to remove.
+        let _ = std::fs::remove_dir(exports_dir(&app.config).join(org_id.to_string()));
+    }
 }
 
 /// Removes a file under the exports directory; one already gone is fine.
