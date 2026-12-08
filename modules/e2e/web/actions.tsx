@@ -167,7 +167,7 @@ export function findingDescription(project: Project, bug: FindingBug): string {
   }
 
   if (bug.screenshotUrl) {
-    lines.push(`- ${t('Screenshot')}: ${bug.screenshotUrl}`);
+    lines.push(`- ${t('Screenshot')}: [${t('Open the screenshot')}](${bug.screenshotUrl})`);
   }
 
   lines.push('', `**${t('Expected')}**`, '', plain(finding.expected), '', `**${t('Actual')}**`, '', plain(finding.actual));

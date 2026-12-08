@@ -498,6 +498,23 @@ async fn past_explorations_are_listed_newest_first_a_page_at_a_time_without_the_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_page_of_explorations_holds_forty_unless_more_are_asked_for() {
+    let Hub { runner, viewer, .. } = hub().await;
+
+    for n in 0..41 {
+        let report = exploration_at(&format!("explore-{n}"), &format!("2026-12-08T10:{n:02}:00.000Z"), &format!("Exploration {n}"));
+        let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+    }
+
+    let page = viewer.get("/projects/WEB/explorations").await;
+    assert_eq!((page["explorations"].as_array().map(Vec::len), page["more"].clone()), (Some(40), json!(true)));
+    assert_eq!(page["explorations"][0]["goal"], "Exploration 40");
+    let asked = viewer.get("/projects/WEB/explorations?limit=500").await;
+    assert_eq!((asked["explorations"].as_array().map(Vec::len), asked["more"].clone()), (Some(41), json!(false)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_whose_record_has_another_shape_is_still_listed() {
     let Hub { runner, viewer, .. } = hub().await;
     let mut report: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();

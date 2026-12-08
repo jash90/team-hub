@@ -2889,3 +2889,14 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   padding: 10px;
   border-top: 1px solid var(--line);
 }
+
+/* A goal is longer than a run's name: it takes the room. */
+.e2e-explore-row {
+  grid-template-columns: minmax(0, 2fr) auto minmax(0, 1.4fr);
+}
+
+@media (max-width: 640px) {
+  .e2e-explore-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

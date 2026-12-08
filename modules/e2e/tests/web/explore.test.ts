@@ -18,7 +18,7 @@ const { ENDED_TEXT, KIND_TEXT, SEVERITY_TEXT, STEP_STATUS_TEXT, canFileBug, evid
 );
 const { fileBug, findingDescription } = await import('../../web/actions.tsx');
 const { offsetIn, recordingFor } = await import('../../web/player.tsx');
-const { ExplorationReportView } = await import('../../web/exploration-report.tsx');
+const { ExplorationReportView, ExplorationRow } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
 
 type Settings = Parameters<typeof exploreBlocker>[0];
@@ -341,7 +341,7 @@ test('a bug filed from a finding says what was expected and what happened, how t
       '- Page: `/cart`',
       '- Run: [Run 9](/p/WEB/tests?run=9)',
       '- Step: 2 (Discount code)',
-      '- Screenshot: /api/m/e2e/artifacts/41',
+      '- Screenshot: [Open the screenshot](/api/m/e2e/artifacts/41)',
       '',
       '**Expected**',
       '',
@@ -385,6 +385,50 @@ test('"Create bug" on a finding is offered to those who may edit the project, no
   assert.match(editor, /critical severity/);
 });
 
+test('the report tells what the exploration took: the run, or its own result when the run also ran the suite', () => {
+  const report = reportOf(explored) as Report;
+  type Props = Parameters<typeof ExplorationReportView>[0];
+  const page = (run: Partial<Props['run']>, results: Partial<Props['results'][number]>[]) =>
+    render(h(ExplorationReportView, { report, run: run as Props['run'], results: results as Props['results'], project: project('viewer'), data: undefined, act: () => undefined }));
+
+  const alone = page({ id: 9, explored: true, durationMs: 240000, costUsd: 0.4213 }, []);
+  assert.match(alone, /4 min 0 s \/ 10 min 0 s/);
+  assert.match(alone, /\$0\.42/);
+
+  const beside = page({ id: 9, explored: false, durationMs: 900000, costUsd: 3.5 }, [{ id: 5, exploration: false, durationMs: 1000, costUsd: 1 }, { id: 6, exploration: true, durationMs: 60000, costUsd: 0.25 }]);
+  assert.match(beside, /1 min 0 s \/ 10 min 0 s/);
+  assert.match(beside, /\$0\.25/);
+  assert.doesNotMatch(beside, /15 min 0 s|\$3\.50/);
+});
+
+test('a report cut to 2 MB says what it did not keep', () => {
+  type Props = Parameters<typeof ExplorationReportView>[0];
+  const cut = { ...(reportOf(explored) as Report), steps: [], trimmed: { steps: 3, findings: 1 } };
+  const page = render(h(ExplorationReportView, { report: cut, run: { id: 9, explored: true, durationMs: 1000, costUsd: null } as Props['run'], results: [], project: project('viewer'), data: undefined, act: () => undefined }));
+
+  assert.match(page, /The report was over 2 MB, so the run did not keep 3 steps and 1 of the least severe findings\./);
+  assert.match(page, /The steps were not kept: the report was over 2 MB\./);
+  // The steps the agent ran still count: the three it lost of eight.
+  assert.match(page, /3 \/ 8/);
+  // A report kept whole says nothing of the kind.
+  assert.doesNotMatch(render(h(ExplorationReportView, { report: reportOf(explored) as Report, run: { id: 9, explored: true, durationMs: 1000, costUsd: null } as Props['run'], results: [], project: project('viewer'), data: undefined, act: () => undefined })), /over 2 MB/);
+});
+
+test('a past exploration in the list opens its report on its run’s page and says what it found', () => {
+  const row = render(
+    h(ExplorationRow, {
+      projectKey: 'WEB',
+      item: { id: 12, startedAt: '2026-12-08T10:00:00.000Z', goal: 'Explore the cart', ended: 'stuck', issues: 2, warnings: 0, findingsNotKept: 3, steps: 7, status: 'failed', costUsd: 0.5 },
+    }),
+  );
+
+  assert.match(row, /href="\/p\/WEB\/tests\?run=12"/);
+  assert.match(row, /Explore the cart/);
+  assert.match(row, /2 issues/);
+  assert.match(row, /3 not kept/);
+  assert.match(row, /The agent got stuck\. · 7 steps · \$0\.50/);
+});
+
 test('a project with only explorations lists them under its empty state; one with a run of the suite has its tabs', () => {
   const run = (explored: boolean) => ({ explored });
 
@@ -408,6 +452,7 @@ test('every phrase of explorations has its Polish', () => {
       'Actual',
       'Steps to reproduce',
       'Finding of an exploration',
+      'Open the screenshot',
       'Created {key}',
       'An exploration is no test: the new issue is linked to none.',
     ],

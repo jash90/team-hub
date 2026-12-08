@@ -207,6 +207,18 @@ export function ExplorationReportView({ report, run, results, project, data, act
   const recording = playable === -1 ? null : (recordings[recordingIndex] ?? null);
   const current: E2eSessionStep | null = recording && recording.url !== null ? stepAt(playerSteps, recording, seconds) : null;
   const issues = report.findings.filter((finding) => finding.kind === 'issue').length;
+  // What the exploration took: the run's, unless the run also ran the suite; then its result's own.
+  const spent = run.explored || !result ? { durationMs: run.durationMs, costUsd: run.costUsd } : { durationMs: result.durationMs, costUsd: result.costUsd };
+
+  /** The playhead moved. It is only taken up when another step is showing: this is told on every frame. */
+  const follow = useCallback(
+    (at: number) => {
+      if (recording) {
+        setSeconds((earlier) => (stepAt(playerSteps, recording, earlier)?.index === stepAt(playerSteps, recording, at)?.index ? earlier : at));
+      }
+    },
+    [playerSteps, recording],
+  );
 
   // The recordings arrive after the report: the first that can play is shown once they do.
   useEffect(() => {
@@ -282,8 +294,8 @@ export function ExplorationReportView({ report, run, results, project, data, act
           {report.summary && <p>{report.summary}</p>}
           <div className="e2e-stats">
             <Stat label={t('steps')} value={report.maxSteps !== null ? `${stepsRun(report)} / ${report.maxSteps}` : stepsRun(report)} />
-            <Stat label={t('time')} value={report.timeoutMs !== null ? `${duration(run.durationMs)} / ${duration(report.timeoutMs)}` : duration(run.durationMs)} />
-            {run.costUsd !== null && <Stat label={t('model cost')} value={cost(run.costUsd)} />}
+            <Stat label={t('time')} value={report.timeoutMs !== null ? `${duration(spent.durationMs)} / ${duration(report.timeoutMs)}` : duration(spent.durationMs)} />
+            {spent.costUsd !== null && <Stat label={t('model cost')} value={cost(spent.costUsd)} />}
           </div>
           {report.trimmed && (
             <p className="muted">
@@ -301,7 +313,7 @@ export function ExplorationReportView({ report, run, results, project, data, act
         {session.error && <ErrorNote message={session.error} />}
         {recording && recording.url !== null && (
           <div className="e2e-explore-player">
-            <Player recordings={recordings} index={recordingIndex} onIndex={setRecordingIndex} videoRef={videoRef} steps={playerSteps} current={current} onTime={setSeconds} onStep={seek} />
+            <Player recordings={recordings} index={recordingIndex} onIndex={setRecordingIndex} videoRef={videoRef} steps={playerSteps} current={current} onTime={follow} onStep={seek} />
           </div>
         )}
         {report.steps.length === 0 ? (
@@ -351,11 +363,12 @@ export function ExplorationReportView({ report, run, results, project, data, act
   );
 }
 
-function ExplorationRow({ item, projectKey }: { item: E2eExploration; projectKey: string }) {
+/** One past exploration in the list: it opens the report on its run's page. */
+export function ExplorationRow({ item, projectKey }: { item: E2eExploration; projectKey: string }) {
   const ended = endedText(item.ended);
 
   return (
-    <Link href={runPath(projectKey, item.id)} className="e2e-run">
+    <Link href={runPath(projectKey, item.id)} className="e2e-run e2e-explore-row">
       <span className="e2e-run-name">
         <RunStatusTag status={item.status} />
         <strong className="e2e-explore-goal">{item.goal || t('Run {id}', { id: item.id })}</strong>
