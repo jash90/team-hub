@@ -929,6 +929,21 @@ export const pl: Record<string, string> = {
   'It works as you from now on. You can take that back at any time: Settings → Profile and tokens lists it by its name.':
     'Od teraz działa jako Ty. Możesz to cofnąć w każdej chwili: Ustawienia → Profil i tokeny pokazują ją pod jej nazwą.',
   'Nothing was given to it. To connect it after all, start again in the app.': 'Niczego nie dostała. Żeby ją jednak połączyć, zacznij od nowa w aplikacji.',
+
+  // ---- connecting an app through OAuth (TEAM-83) ----
+  'Connect an app': 'Połącz aplikację',
+  'Connect “{name}” to your account, {user}, in the organization {org}? It will work as you there: read and change what you can, through the tools of the MCP server.':
+    'Połączyć „{name}” z Twoim kontem ({user}) w organizacji {org}? Będzie tam działać jako Ty: czytać i zmieniać to, co Ty możesz, narzędziami serwera MCP.',
+  'The answer goes to {host}. Go on only if you started connecting this app yourself, a moment ago, and that is its address.':
+    'Odpowiedź trafi do {host}. Kontynuuj tylko wtedy, gdy przed chwilą sam zacząłeś łączyć tę aplikację i to jest jej adres.',
+  'The app chose its own name, so the name proves nothing; the address does. You can disconnect it at any time under Settings → API tokens. This request ends {when}.':
+    'Nazwę aplikacja wybrała sama, więc nazwa niczego nie dowodzi; dowodzi adres. Możesz ją odłączyć w każdej chwili w Ustawienia → Tokeny API. Ta prośba wygasa {when}.',
+  'Connected apps': 'Połączone aplikacje',
+  'Apps such as ChatGPT or Claude.ai connect to the MCP server without a token: add the address below as a custom MCP server with OAuth, then say yes here. Each acts as you in this organization until you disconnect it.':
+    'Aplikacje takie jak ChatGPT czy Claude.ai łączą się z serwerem MCP bez tokena: dodaj poniższy adres jako własny serwer MCP z OAuth, a potem potwierdź tutaj. Każda działa jako Ty w tej organizacji, dopóki jej nie odłączysz.',
+  'connected {when}': 'połączona {when}',
+  'App disconnected': 'Aplikacja odłączona',
+  'No apps connected yet.': 'Nie połączono jeszcze żadnej aplikacji.',
   'To the start page': 'Do strony startowej',
   'The runner’s id: what a scheduled task names to send its work to this runner.': 'Identyfikator runnera: podaje się go w czynności harmonogramu, żeby wysłać jej pracę na ten runner.',
   'My keys': 'Moje klucze',

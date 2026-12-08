@@ -405,6 +405,8 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
     tx.execute("DELETE FROM session WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM api_token WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM desktop_pairing WHERE org_id = ?1", [org_id])?;
+    tx.execute("DELETE FROM oauth_grant WHERE org_id = ?1", [org_id])?;
+    tx.execute("DELETE FROM oauth_request WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM org_join_request WHERE org_id = ?1", [org_id])?;
 

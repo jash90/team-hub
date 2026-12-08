@@ -80,6 +80,10 @@ name = "keys_per_org"
 required-features = ["github", "wiki", "e2e", "agents"]
 
 [[test]]
+name = "oauth"
+required-features = ["agents"]
+
+[[test]]
 name = "retention"
 required-features = ["github", "e2e", "agents"]
 

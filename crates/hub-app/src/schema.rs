@@ -1008,4 +1008,52 @@ CREATE TABLE org_deletion_file (
     noted_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- Apps that act as a person through OAuth 2.1 (TEAM-83, `services::oauth`, docs/oauth.md): ChatGPT
+-- or Claude.ai connecting to the MCP endpoint. An app registers itself (`oauth_client`, RFC 7591)
+-- signed in as nobody; only the digest of its secret is kept, and a public app has none. A person
+-- signed in in a browser says yes to one request (`oauth_request`): until then the row has no
+-- `user_id`, after it a code whose digest is `code_hash`, which the app exchanges once. What the
+-- app holds then is a grant (`oauth_grant`): an access token and a refresh token of one person in
+-- one organization, kept as digests, replaced together on every refresh. Rolling back: the previous
+-- version reads none of these, so apps are disconnected; nothing needs undoing.
+CREATE TABLE oauth_client (
+    id TEXT PRIMARY KEY,
+    secret_hash TEXT,
+    name TEXT NOT NULL,
+    redirect_uris TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    client_ip TEXT
+);
+CREATE TABLE oauth_request (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_client (id) ON DELETE CASCADE,
+    redirect_uri TEXT NOT NULL,
+    state TEXT,
+    code_challenge TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    user_id INTEGER REFERENCES user (id) ON DELETE CASCADE,
+    org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE,
+    code_hash TEXT UNIQUE
+);
+CREATE TABLE oauth_grant (
+    id INTEGER PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES oauth_client (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    access_hash TEXT NOT NULL UNIQUE,
+    access_expires_at TEXT NOT NULL,
+    refresh_hash TEXT NOT NULL UNIQUE,
+    refresh_expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE INDEX oauth_grant_by_user ON oauth_grant (user_id, org_id);
+CREATE INDEX oauth_grant_by_client ON oauth_grant (client_id);
+"#,
 ];

@@ -22,6 +22,7 @@ import { ConfirmView, LobbyView } from './views/lobby.tsx';
 import {
   BacklogView,
   BoardView,
+  ConnectAppView,
   CreateIssueDialog,
   DashboardView,
   EpicsView,
@@ -265,6 +266,8 @@ const CORE: (Route & { view: { preload: () => Promise<void> } })[] = [
   { pattern: '/runners', view: RunnersView, render: () => <RunnersView /> },
   // Where the desktop app sends its person to say yes to it: docs/desktop-pairing.md.
   { pattern: '/desktop/pair', view: PairView, render: () => <PairView /> },
+  // Where /oauth/authorize sends a person to say yes to an app such as ChatGPT: docs/oauth.md.
+  { pattern: '/connect/app', view: ConnectAppView, render: () => <ConnectAppView /> },
   { pattern: '/settings/:tab?', view: SettingsView, render: (found) => <SettingsView tab={found.tab} /> },
   { pattern: '/p/:key/board', view: BoardView, render: inProject(<BoardView />, BoardView.fallback) },
   { pattern: '/p/:key/backlog', view: BacklogView, render: inProject(<BacklogView />, BacklogView.fallback) },

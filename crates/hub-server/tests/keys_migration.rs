@@ -509,6 +509,9 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "organization_to_delete".to_string(),
         "CREATE INDEX organization_to_delete ON organization (delete_after) WHERE delete_after IS NOT NULL".to_string(),
     );
+    // The grants of apps connected through OAuth (TEAM-83): found by person and by app.
+    expected.insert("oauth_grant_by_user".to_string(), "CREATE INDEX oauth_grant_by_user ON oauth_grant (user_id, org_id)".to_string());
+    expected.insert("oauth_grant_by_client".to_string(), "CREATE INDEX oauth_grant_by_client ON oauth_grant (client_id)".to_string());
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

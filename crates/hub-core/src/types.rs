@@ -785,6 +785,34 @@ pub struct DesktopPairing {
     pub approved: bool,
 }
 
+/// An app that asks, through OAuth (TEAM-83), to act as whoever reads this in their organization.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OAuthConsent {
+    /// What the app calls itself. It chose the name: it proves nothing.
+    pub client_name: String,
+    /// Where the answer goes: the host of the address the app registered, which it cannot fake.
+    pub redirect_host: String,
+    /// The organization the app will act in: the one the session acts in.
+    pub org_name: String,
+    pub expires_at: String,
+}
+
+/// An app a person connected through OAuth (TEAM-83), which acts as them until they disconnect it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConnectedApp {
+    pub id: Id,
+    /// What the app calls itself.
+    pub name: String,
+    /// The host the app's answers went to when it was connected.
+    pub redirect_host: String,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

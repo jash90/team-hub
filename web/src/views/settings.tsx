@@ -11,6 +11,7 @@ import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
 import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
+import { ConnectedAppsCard } from './settings-apps.tsx';
 import { AtlassianSettings } from './settings-atlassian.tsx';
 import { AuditLog } from './settings-audit.tsx';
 import { MailCard } from './settings-mail.tsx';
@@ -62,7 +63,12 @@ export function SettingsView({ tab }: { tab?: string }) {
       <div className="settings-body">
         {active === 'profile' && <Profile />}
         {active === 'notifications' && <NotificationsCard />}
-        {active === 'tokens' && <Tokens />}
+        {active === 'tokens' && (
+          <>
+            <Tokens />
+            <ConnectedAppsCard />
+          </>
+        )}
         {active === 'keys' && <Keys />}
         {active === 'organization' && <OrganizationSettings />}
         {active === 'audit' && (owner || operator) && <AuditLog />}

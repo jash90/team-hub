@@ -17,11 +17,12 @@ export const ReleasesView = lazyView(() => import('./releases.tsx').then((loaded
 export const ScheduleView = lazyView(() => import('./schedule.tsx').then((loaded) => loaded.ScheduleView));
 export const RunnersView = lazyView(() => import('./runners.tsx').then((loaded) => loaded.RunnersView));
 export const PairView = lazyView(() => import('./pair.tsx').then((loaded) => loaded.PairView));
+export const ConnectAppView = lazyView(() => import('./connect-app.tsx').then((loaded) => loaded.ConnectAppView));
 export const ProjectSettingsView = lazyView(() => import('./project-settings.tsx').then((loaded) => loaded.ProjectSettingsView), SETTINGS_PLACEHOLDER);
 // A dialog: nothing stands in for it while its code arrives.
 export const CreateIssueDialog = lazyView(() => import('./create-issue.tsx').then((loaded) => loaded.CreateIssueDialog), null);
 
-const ALL = [DashboardView, ProjectsView, SearchView, IssueView, SettingsView, BoardView, BacklogView, EpicsView, ReleasesView, ScheduleView, ProjectSettingsView, RunnersView, PairView, CreateIssueDialog];
+const ALL = [DashboardView, ProjectsView, SearchView, IssueView, SettingsView, BoardView, BacklogView, EpicsView, ReleasesView, ScheduleView, ProjectSettingsView, RunnersView, PairView, ConnectAppView, CreateIssueDialog];
 
 /** Fetches the code of every core view that is not here yet. A view that fails says so when it is shown. */
 export function preloadViews(): void {

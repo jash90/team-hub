@@ -1,7 +1,8 @@
 //! An MCP (Model Context Protocol) server, so coding agents can read and change issues from
 //! inside a repository. It speaks the Streamable HTTP transport in its stateless form: every
 //! POST carries one JSON-RPC message and is answered with one JSON body. No sessions, no
-//! streams. The caller is whoever the API token belongs to, and every tool acts as them.
+//! streams. The caller is whoever the API token belongs to, or the person who connected the app
+//! calling through OAuth (TEAM-83, `docs/oauth.md`), and every tool acts as them.
 //!
 //! On top of that: agent runs (`docs/agent-runs.md`). People hand work on an issue to an
 //! agent, runners carry it out (the server itself for work that needs no repository), and
@@ -33,7 +34,7 @@ use hub_app::access::{not_archived, visible_projects};
 use hub_app::db::{placeholders, query_all};
 use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
-use hub_app::auth::EvenFrozen;
+use hub_app::auth::OAuthOrMember;
 use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta, Tx};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
@@ -326,7 +327,7 @@ fn rejected(id: Value, error: &RpcError) -> Response {
 
 /// While the organization is to be deleted (TEAM-63) its tools that only read still answer; the
 /// others are refused (`catalog::call`).
-async fn mcp(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap, body: Bytes) -> Response {
+async fn mcp(State(app): State<App>, OAuthOrMember(user): OAuthOrMember, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
         return rejected(Value::Null, &RpcError::new(rpc::PARSE_ERROR, "Parse error: the request body is not JSON"));
     };

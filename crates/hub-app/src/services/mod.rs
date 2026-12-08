@@ -9,6 +9,7 @@ pub mod joining;
 pub mod mail;
 pub mod membership;
 pub mod notifications;
+pub mod oauth;
 pub mod org_deletion;
 pub mod orgs;
 pub mod outbox;
