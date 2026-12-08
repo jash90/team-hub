@@ -3,13 +3,16 @@
 //!
 //! A page goes back only on top of the version it was last imported or sent as. When Confluence
 //! has another version, nothing is written on either side: the page is held as a conflict with
-//! both bodies. A page is refused, and held with the reason, when writing it back would lose
-//! something: what `to_storage::write_back_losses` finds on the page as Confluence has it now,
+//! both bodies, unless that version already reads as the edits do (an edit Confluence took whose
+//! answer was lost), which counts as sent. A page is refused, and held with the reason, when
+//! writing it back would lose something: what `to_storage::write_back_losses` finds on the page as Confluence has it now,
 //! attachments (not handled here yet), elements Confluence has that the copy here does not keep,
 //! and locked elements removed in the wiki. Moves and renames are not sent; the title goes back
-//! as Confluence has it. Pushes run outside any transaction, one page at a time.
+//! as Confluence has it. Pushes run outside any transaction, one page at a time, each recorded as
+//! soon as it is done, in a task that goes on when the request that started it is dropped.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use hub_app::db::query_one;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
@@ -32,9 +35,10 @@ pub const MERGED_CELLS: &str = "This page has merged table cells, which the wiki
 pub const CELL_STRUCTURE: &str = "This page has table cells with several paragraphs, lists or blocks, which the wiki cannot keep; edit it in Confluence";
 pub const INLINE_COMMENTS: &str = "This page has inline comments, which writing it back from the wiki would resolve; edit it in Confluence";
 pub const INEXACT: &str = "This page does not come back from the wiki exactly as Confluence has it; edit it in Confluence";
-pub const NOT_KEPT: &str = "Confluence has elements on this page that the copy here does not keep; make these edits in Confluence, or detach the page";
-pub const MISSING: &str =
-    "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or remove them in Confluence";
+// Only remedies that get the page out: a change made in Confluence meanwhile makes it a conflict.
+pub const NOT_KEPT: &str = "Confluence has elements on this page that the copy here does not keep, so these edits cannot be sent; detach the page to keep them here";
+pub const MISSING: &str = "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or detach the page";
+pub const STOPPED: &str = "The push of this page to Confluence stopped unexpectedly; it goes with the next sync";
 pub const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
 
 const MAX_MESSAGE: usize = 255;
@@ -61,6 +65,8 @@ pub fn lock_reason(storage: &str) -> Option<&'static str> {
 pub enum Prepared {
     /// Write this storage as the next version.
     Write(String),
+    /// Confluence has another version than `base_version`, which already reads as the edits do.
+    Sent(i64),
     /// Confluence has another version than `base_version`.
     Conflict,
     Refused(&'static str),
@@ -71,7 +77,7 @@ pub enum Prepared {
 /// of the page's locked elements, the only place they are written back from.
 pub fn prepare(base_version: i64, body: &str, locked: &BTreeMap<String, String>, remote: &RemotePage) -> Prepared {
     if remote.version != base_version {
-        return Prepared::Conflict;
+        return if already_there(body, locked, remote) { Prepared::Sent(remote.version) } else { Prepared::Conflict };
     }
 
     let Some(storage) = remote.storage.as_deref() else {
@@ -99,6 +105,23 @@ pub fn prepare(base_version: i64, body: &str, locked: &BTreeMap<String, String>,
     }
 
     Prepared::Write(exported.storage)
+}
+
+/// Whether the page as Confluence has it reads as `body` would once written back: both go
+/// through the same converter, so storage Confluence rewrote on save and Markdown not written
+/// the way the converter writes it still compare equal.
+fn already_there(body: &str, locked: &BTreeMap<String, String>, remote: &RemotePage) -> bool {
+    let Some(storage) = remote.storage.as_deref() else {
+        return false;
+    };
+
+    std::panic::catch_unwind(|| {
+        let ours = convert_storage(&markdown_to_storage(body, locked).storage);
+        let theirs = convert_storage(storage);
+
+        ours.markdown == theirs.markdown && ours.locked == theirs.locked
+    })
+    .unwrap_or(false)
 }
 
 /// The version message Confluence shows: who edited the page here, by name only.
@@ -134,12 +157,15 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
     };
 
     match prepare(page.source_version, &page.body, locked, &remote) {
+        Prepared::Sent(version) => Outcome::Sent(version),
         Prepared::Conflict => conflict(&remote),
         Prepared::Refused(reason) => Outcome::Held { state: "refused", reason, remote_version: Some(remote.version), remote_body: None },
         Prepared::Write(storage) => match client.update_page(&page.source_id, &remote.title, page.source_version + 1, &storage, message) {
             Ok(Put::Saved(version)) => Outcome::Sent(version),
-            // Changed in Confluence between the read and the write: what it has now is unknown.
+            // Changed in Confluence between the read and the write, or an earlier try of this
+            // write was taken although its answer was lost: what it has now decides.
             Ok(Put::Stale) => match client.page(&page.source_id) {
+                Ok(now) if already_there(&page.body, locked, &now) => Outcome::Sent(now.version),
                 Ok(now) => conflict(&now),
                 Err(_) => Outcome::Held { state: "conflict", reason: CONFLICT, remote_version: None, remote_body: None },
             },
@@ -186,9 +212,34 @@ pub fn is_two_way(connection: &Connection, space_id: Id) -> ApiResult<bool> {
     Ok(query_one(connection, "SELECT two_way FROM confluence_import WHERE space_id = ?1", [space_id], |row| row.get::<_, bool>(0))?.unwrap_or(false))
 }
 
+/// Records what became of one page's edits, and adds it to the report.
+fn record(tx: &Tx, page: &UnsentPage, outcome: Outcome, report: &mut ConfluenceImportReport) -> ApiResult<()> {
+    match outcome {
+        Outcome::Sent(version) => {
+            store::mark_sent(tx, page.id, &page.source_id, page.version, version)?;
+            release(tx, page.id)?;
+            report.pushed += 1;
+        }
+        Outcome::Held { state, reason, remote_version, remote_body } => {
+            hold(tx, page.id, state, reason, page.source_version, remote_version, &page.body, remote_body.as_deref())?;
+
+            let held = ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: reason.to_string() };
+
+            if state == "conflict" {
+                report.conflicts.push(held);
+            } else {
+                report.refused.push(held);
+            }
+        }
+        Outcome::Failed(reason) => report.failed.push(ConfluenceFailure { title: page.title.clone(), reason }),
+    }
+
+    Ok(())
+}
+
 /// Sends the edits made in the wiki to the pages of the space `wiki_space_key` of the caller's
 /// organization to Confluence, and says what became of them. Nothing is sent unless the space
-/// is synced both ways.
+/// is synced both ways, with the server it was imported from.
 pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult<ConfluenceImportReport> {
     let org_id = user.org;
     let key = wiki_space_key.to_string();
@@ -212,56 +263,50 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
                     return Ok(None);
                 }
 
-                Ok(Some((Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?, work)))
+                let client = Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?;
+                import::require_same_server(connection, &space, &client)?;
+
+                Ok(Some((client, work)))
             })
         })
         .await?;
     let Some((client, work)) = read else {
         return Ok(ConfluenceImportReport::default());
     };
+    let client = Arc::new(client);
     let fallback = user.name.clone();
-    let outcomes = tokio::task::spawn_blocking(move || {
-        work.into_iter()
-            .map(|(page, locked)| {
-                let outcome = push_page(&client, &page, &locked, &version_message(&page.editors, &fallback));
-                (page, outcome)
-            })
-            .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("the push to Confluence stopped: {error}")))?;
     let actor = user.actor();
+    let app = app.clone();
 
-    app.run(move |app| {
-        app.write(actor, |tx| {
-            let mut report = ConfluenceImportReport::default();
+    // Spawned, so that once a page is written to Confluence, it is recorded here even when the
+    // request that started the push is dropped (a closed tab, a proxy's timeout).
+    tokio::spawn(async move {
+        let mut report = ConfluenceImportReport::default();
 
-            for (page, outcome) in outcomes {
-                match outcome {
-                    Outcome::Sent(version) => {
-                        store::mark_sent(tx, page.id, &page.source_id, page.version, version)?;
-                        release(tx, page.id)?;
-                        report.pushed += 1;
-                    }
-                    Outcome::Held { state, reason, remote_version, remote_body } => {
-                        hold(tx, page.id, state, reason, page.source_version, remote_version, &page.body, remote_body.as_deref())?;
+        for (page, locked) in work {
+            let message = version_message(&page.editors, &fallback);
+            let client = client.clone();
+            let sent = page.clone();
+            let outcome = tokio::task::spawn_blocking(move || push_page(&client, &sent, &locked, &message))
+                .await
+                .unwrap_or_else(|_| Outcome::Failed(STOPPED.to_string()));
+            let actor = actor.clone();
 
-                        let held = ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: reason.to_string() };
+            report = app
+                .run(move |app| {
+                    app.write(actor, |tx| {
+                        record(tx, &page, outcome, &mut report)?;
 
-                        if state == "conflict" {
-                            report.conflicts.push(held);
-                        } else {
-                            report.refused.push(held);
-                        }
-                    }
-                    Outcome::Failed(reason) => report.failed.push(ConfluenceFailure { title: page.title.clone(), reason }),
-                }
-            }
+                        Ok(report)
+                    })
+                })
+                .await?;
+        }
 
-            Ok(report)
-        })
+        Ok(report)
     })
     .await
+    .map_err(|error| ApiError::internal(format!("the push to Confluence stopped: {error}")))?
 }
 
 /// Pushes, then fetches: the sync an owner runs with "Sync with Confluence".
@@ -287,7 +332,21 @@ mod tests {
         let none = BTreeMap::new();
 
         assert!(matches!(prepare(3, "Hello **there**", &none, &remote(3, "<p>Hello</p>")), Prepared::Write(storage) if storage.contains("<strong>there</strong>")));
-        assert_eq!(prepare(3, "Hello", &none, &remote(4, "<p>Hello</p>")), Prepared::Conflict);
+        assert_eq!(prepare(3, "Hello", &none, &remote(4, "<p>Changed there</p>")), Prepared::Conflict);
+    }
+
+    #[test]
+    fn a_newer_version_that_already_reads_as_the_edits_counts_as_sent() {
+        let none = BTreeMap::new();
+        // Markdown not written the way the converter writes it, and storage Confluence rewrote.
+        let body = "* one\n* two\n\n__bold__ text";
+        let storage = markdown_to_storage(body, &none).storage;
+        assert_ne!(convert_storage(&storage).markdown, body, "the body is not in the converter's own form");
+
+        assert_eq!(prepare(3, body, &none, &remote(4, &storage)), Prepared::Sent(4));
+        assert_eq!(prepare(3, body, &none, &remote(4, &storage.replace("<strong>", "<b>").replace("</strong>", "</b>"))), Prepared::Sent(4));
+        assert_eq!(prepare(3, body, &none, &remote(4, &storage.replace("two", "three"))), Prepared::Conflict);
+        assert_eq!(prepare(3, body, &none, &RemotePage { storage: None, ..remote(4, "") }), Prepared::Conflict);
     }
 
     #[test]

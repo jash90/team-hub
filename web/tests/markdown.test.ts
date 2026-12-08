@@ -48,7 +48,8 @@ test('a fence of four backticks holds fences of three, and nothing inside it is 
 });
 
 test('a tilde fence is closed only by tildes, and a longer fence closes a shorter one', () => {
-  const tildes = '~~~\n```\nWEB-1\n```\n~~~\n';
+  // Nothing in it is in backticks of its own: only the tilde fence keeps WEB-1 and WEB-3 unlinked.
+  const tildes = '~~~\nWEB-1\n```\nWEB-3\n~~~\n';
   assert.equal(linkify(`${tildes}WEB-2`, ['WEB']), `${tildes}[WEB-2](/issue/WEB-2)`);
 
   const longer = '```\nWEB-1\n`````\n';
@@ -56,14 +57,15 @@ test('a tilde fence is closed only by tildes, and a longer fence closes a shorte
 });
 
 test('a fence never closed runs to the end', () => {
-  const text = 'Before WEB-1\n````\n```\nWEB-2 [[Guide]]\n```\n';
+  const text = 'Before WEB-1\n````\nWEB-2 [[Guide]]\n';
 
   assert.equal(linkify(text, ['WEB']), text.replace('Before WEB-1', 'Before [WEB-1](/issue/WEB-1)'));
 });
 
 test('fences in quotes and lists, code spans and links are left alone; the text around them is linked', () => {
-  const quoted = '> ````\n> ```\n> WEB-1\n> ```\n> ````\n';
-  assert.equal(linkify(`${quoted}WEB-2`, ['WEB']), `${quoted}[WEB-2](/issue/WEB-2)`);
+  for (const fenced of ['> ~~~\n> WEB-1\n> ~~~\n', '- ~~~\n  WEB-1\n  ~~~\n', '1. ~~~\n   WEB-1\n   ~~~\n']) {
+    assert.equal(linkify(`${fenced}WEB-2`, ['WEB']), `${fenced}[WEB-2](/issue/WEB-2)`, fenced);
+  }
 
   assert.equal(
     linkify('`WEB-1`, ``a ` WEB-2``, ```WEB-3```, [WEB-4](/x) and WEB-5 in [[Guide]]', ['WEB']),

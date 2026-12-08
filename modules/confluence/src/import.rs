@@ -14,7 +14,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::client::{load_settings, Client, RemotePage};
+use crate::client::{load_settings, origin, Client, RemotePage};
 use crate::convert::{convert_storage, Converted};
 use crate::locked;
 use crate::push::{self, NO_BODY};
@@ -22,6 +22,7 @@ use crate::types::{ConfluenceFailure, ConfluenceGonePage, ConfluenceHeldPage, Co
 
 pub const SOURCE: &str = "confluence";
 const LABEL: &str = "Confluence";
+pub const MOVED: &str = "The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off";
 
 /// What is stored on the knowledge base space (`source_ref`), enough to run the import again.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -136,6 +137,20 @@ fn writable(page: &RemotePage) -> Result<(), &'static str> {
         Some(storage) => push::lock_reason(storage).map_or(Ok(()), Err),
         None => Err(NO_BODY),
     }
+}
+
+/// Refuses to sync a two-way space with another server than the one it was imported from: its
+/// page ids are that server's, and the same id on another server is another page, which a push
+/// would overwrite. Checked before anything is fetched, since an import records the server it
+/// fetched from. A space whose server was never recorded is let through.
+pub(crate) fn require_same_server(connection: &Connection, space: &SpaceRecord, client: &Client) -> ApiResult<()> {
+    let recorded = ImportConfig::of(space).map(|config| config.base_url).unwrap_or_default();
+
+    if !recorded.is_empty() && origin(&recorded) != origin(client.base()) && push::is_two_way(connection, space.id)? {
+        return Err(ApiError::conflict(MOVED));
+    }
+
+    Ok(())
 }
 
 fn two_way_of(connection: &Connection, space: Option<&SpaceRecord>) -> ApiResult<bool> {
@@ -330,9 +345,14 @@ pub async fn run_after(
     let (client, exists) = app
         .run(move |app| {
             app.read(|connection| {
-                let exists = target_space(connection, org_id, &key)?.is_some();
+                let space = target_space(connection, org_id, &key)?;
+                let client = Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?;
 
-                Ok((Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?, exists))
+                if let Some(space) = &space {
+                    require_same_server(connection, space, &client)?;
+                }
+
+                Ok((client, space.is_some()))
             })
         })
         .await?;

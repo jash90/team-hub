@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::time::{Duration, Instant};
+
 use axum::http::{Method, StatusCode};
 use common::{person, person_in, test_app, Client, Fake};
 use hub_app::db::query_one;
@@ -17,9 +19,10 @@ const TOKEN: &str = "api-token-1234";
 
 const FORMATTING: &str = "Confluence formats this page in ways the wiki cannot keep (such as underline, colour or alignment); edit it in Confluence";
 const ATTACHMENTS: &str = "Pages with attachments can be edited only in Confluence for now";
-const MISSING: &str =
-    "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or remove them in Confluence";
+const MISSING: &str = "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or detach the page";
 const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
+const MOVED: &str = "The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off";
+const NO_WRITE: &str = "Confluence refused the change; the token's account may not be allowed to edit this page";
 const TOC: &str = r#"<ac:structured-macro ac:name="toc" ac:schema-version="1" />"#;
 
 /// An application with an owner, a member, and the space DOC imported from a fake Confluence.
@@ -288,11 +291,12 @@ async fn a_page_changed_in_confluence_between_the_read_and_the_write_is_a_confli
     assert_eq!(page(&member, "Home").await["body"], "Edited here.");
     assert_eq!(held(&app, id), Some(("conflict".to_string(), 1, Some(2), "Edited here.".to_string(), Some("Changed meanwhile.".to_string()))));
 
-    // Recorded once: a later sync keeps when and by whom it was found.
+    // Recorded once: a later sync, by another owner, keeps when and by whom it was found.
     let since = |app: &App| app.read(|connection| query_one(connection, "SELECT since, by_user FROM confluence_push WHERE page_id = ?1", [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)))).unwrap();
     let first = since(&app);
     assert_eq!(first.as_ref().map(|(_, by)| *by), Some(Some(owner.user.id)));
-    sync(&owner).await;
+    let other_owner = person(&app, "Bea Admin", Role::Admin);
+    assert_eq!(titles(&sync(&other_owner).await["conflicts"]), [("Home".to_string(), CONFLICT.to_string())]);
     assert_eq!(since(&app), first);
 }
 
@@ -311,7 +315,109 @@ async fn a_push_that_fails_is_reported_and_the_edit_goes_with_the_next_sync() {
     assert!(fake.take_writes().is_empty());
     assert_eq!(page(&member, "Home").await["body"], "Edited here.", "and the edit is kept");
 
+    // Confluence shows the page but does not take the change: nothing is sent either.
+    for (status, reason) in [(403, NO_WRITE), (400, "Confluence did not take the request: Not allowed")] {
+        fake.with(|upstream| upstream.put_failures.push((status, false)));
+        let report = sync(&owner).await;
+        assert_eq!((report["pushed"].as_i64(), titles(&report["failed"])), (Some(0), vec![("Home".to_string(), reason.to_string())]), "{status}: {report}");
+        assert!(fake.take_writes().is_empty());
+        assert_eq!(fake.page("1").0, 1);
+        assert_eq!(page(&member, "Home").await["body"], "Edited here.");
+    }
+
     let report = sync(&owner).await;
     assert_eq!((report["pushed"].as_i64(), report["failed"].clone()), (Some(1), json!([])), "{report}");
+    assert_eq!(fake.take_writes().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_confluence_took_without_answering_counts_as_sent_and_is_not_written_twice() {
+    let (app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    let id = edit(&member, "Home", "Welcome to **our** docs.").await["id"].as_i64().unwrap();
+
+    // Taken, but the answer is lost: the second try is refused as stale, with the edit in Confluence.
+    fake.with(|upstream| upstream.put_failures.push((500, true)));
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["conflicts"].clone()), (Some(1), json!([])), "{report}");
+    assert_eq!(fake.take_writes().len(), 1);
+    assert_eq!(fake.page("1").0, 2);
+    let home = page(&member, "Home").await;
+    assert_eq!((home["version"].as_i64(), home["sourceVersion"].as_i64()), (Some(2), Some(2)));
+    assert_eq!(held(&app, id), None);
+
+    // Taken, and answered with a refusal: the next sync finds the edit there and writes nothing.
+    edit(&member, "Home", "Welcome to *all* our docs.").await;
+    fake.with(|upstream| upstream.put_failures.push((400, true)));
+    let report = sync(&owner).await;
+    assert_eq!(titles(&report["failed"]), [("Home".to_string(), "Confluence did not take the request: Not allowed".to_string())], "{report}");
+    assert_eq!(fake.take_writes().len(), 1);
+
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["conflicts"].clone(), report["failed"].clone()), (Some(1), json!([]), json!([])), "{report}");
+    assert!(fake.take_writes().is_empty(), "nothing is written twice");
+    let home = page(&member, "Home").await;
+    assert_eq!((home["version"].as_i64(), home["sourceVersion"].as_i64(), home["body"].as_str()), (Some(3), Some(3), Some("Welcome to *all* our docs.")));
+    assert_eq!(held(&app, id), None);
+
+    // The next change in Confluence comes through again.
+    fake.edit("1", "<p>Changed in Confluence.</p>");
+    sync(&owner).await;
+    assert_eq!(page(&member, "Home").await["body"], "Changed in Confluence.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_confluence_took_is_recorded_even_when_the_sync_request_is_dropped() {
+    let (_app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    edit(&member, "Home", "Edited here.").await;
+
+    fake.with(|upstream| upstream.put_delay = Some(Duration::from_millis(500)));
+    assert!(tokio::time::timeout(Duration::from_millis(100), sync(&owner)).await.is_err(), "the request is dropped while the page is written");
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    while page(&member, "Home").await["sourceVersion"] != 2 {
+        assert!(Instant::now() < deadline, "the page Confluence took was never recorded as sent");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(fake.page("1").0, 2);
+    fake.with(|upstream| upstream.put_delay = None);
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["conflicts"].clone()), (Some(0), json!([])), "{report}");
+    assert_eq!(fake.take_writes().len(), 1, "only the write of the dropped sync");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_way_space_is_never_synced_with_another_server_than_the_one_it_came_from() {
+    let (_app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+
+    // Another server, with a page of the same id and version that is another page.
+    let other = Fake::start(BASIC).await;
+    other.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
+    other.add("1", "Unrelated", None, "<p>Someone else's page.</p>");
+    owner.put("/confluence/settings", json!({ "baseUrl": other.base_url, "email": EMAIL, "token": TOKEN })).await;
+
+    // Refused before anything is fetched from it, with nothing to send yet and with an edit.
+    let refusals = || async {
+        for (path, body) in [("/confluence/imports/DOC/sync", json!({})), ("/confluence/import", json!({ "spaceKey": "DOC" }))] {
+            assert_eq!(owner.refused(Method::POST, path, Some(body)).await, (StatusCode::CONFLICT, MOVED.to_string()), "{path}");
+        }
+    };
+    refusals().await;
+    edit(&member, "Home", "Edited here.").await;
+    refusals().await;
+    assert!(other.take_requests().is_empty(), "nothing is fetched from the other server, let alone written");
+    assert_eq!(other.page("1"), (1, "<p>Someone else's page.</p>".to_string()));
+    assert_eq!(page(&member, "Home").await["body"], "Edited here.");
+
+    // With the address set back, the edit goes where the page came from.
+    owner.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    assert_eq!(sync(&owner).await["pushed"], 1);
     assert_eq!(fake.take_writes().len(), 1);
 }

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -137,6 +138,11 @@ pub struct Upstream {
     pub without_body: Vec<String>,
     /// Statuses to answer the coming requests with, before answering properly again.
     pub failures: Vec<u16>,
+    /// Statuses to answer the coming changes of a page with, each after taking the change or not:
+    /// `(500, true)` is a change Confluence took whose answer was lost.
+    pub put_failures: Vec<(u16, bool)>,
+    /// How long a change of a page takes before it is taken.
+    pub put_delay: Option<Duration>,
     /// Every request as (path, start, limit, Authorization).
     pub requests: Vec<(String, usize, usize, String)>,
     /// Every change Confluence took, as (page id, the body of the PUT).
@@ -343,6 +349,11 @@ async fn one_page(
         return refusal;
     }
 
+    // Confluence leaves out what is not asked for, the body first of all.
+    if query.get("expand").map(String::as_str) != Some("body.storage,version,ancestors") {
+        return (StatusCode::BAD_REQUEST, "a page must be asked for with body, version and ancestors").into_response();
+    }
+
     let answer = match upstream.pages.iter().find(|page| page.id == id) {
         Some(page) => Json(listed(page)).into_response(),
         None => return (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response(),
@@ -360,12 +371,21 @@ async fn one_page(
 
 /// Takes a new version of a page as Confluence does: only the version after the one it has.
 async fn update_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<String>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    let mut upstream = state.lock().expect("the fake's state");
+    let delay = {
+        let mut upstream = state.lock().expect("the fake's state");
 
-    if let Some(refusal) = admit(&mut upstream, &format!("PUT /rest/api/content/{id}"), &HashMap::new(), &headers) {
-        return refusal;
+        if let Some(refusal) = admit(&mut upstream, &format!("PUT /rest/api/content/{id}"), &HashMap::new(), &headers) {
+            return refusal;
+        }
+
+        upstream.put_delay
+    };
+
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
     }
 
+    let mut upstream = state.lock().expect("the fake's state");
     let Some(index) = upstream.pages.iter().position(|page| page.id == id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response();
     };
@@ -378,6 +398,13 @@ async fn update_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<S
     let (Some(title), Some(storage)) = (body["title"].as_str(), body["body"]["storage"]["value"].as_str()) else {
         return (StatusCode::BAD_REQUEST, "a page needs a title and a body").into_response();
     };
+    let failure = (!upstream.put_failures.is_empty()).then(|| upstream.put_failures.remove(0));
+    let refusal = |status: u16| (StatusCode::from_u16(status).expect("a status"), Json(json!({ "message": "Not allowed" }))).into_response();
+
+    if let Some((status, false)) = failure {
+        return refusal(status);
+    }
+
     let page = &mut upstream.pages[index];
     page.version = current + 1;
     page.title = title.to_string();
@@ -385,5 +412,8 @@ async fn update_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<S
     let answer = listed(page);
     upstream.writes.push((id, body));
 
-    Json(answer).into_response()
+    match failure {
+        Some((status, _)) => refusal(status),
+        None => Json(answer).into_response(),
+    }
 }

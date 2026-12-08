@@ -425,10 +425,14 @@ export const exact: Record<string, string> = {
     'Ta strona ma komentarze w tekście, które zapis z bazy wiedzy by rozwiązał; edytuj ją w Confluence',
   'This page does not come back from the wiki exactly as Confluence has it; edit it in Confluence':
     'Ta strona nie wraca z bazy wiedzy dokładnie taka, jaką ma Confluence; edytuj ją w Confluence',
-  'Confluence has elements on this page that the copy here does not keep; make these edits in Confluence, or detach the page':
-    'Confluence ma na tej stronie elementy, których tutejsza kopia nie przechowuje; wprowadź te zmiany w Confluence albo odłącz stronę',
-  "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or remove them in Confluence":
-    'Elementy zachowane z Confluence (np. makra) zostały tutaj usunięte z tej strony; przywróć je z historii strony albo usuń je w Confluence',
+  'Confluence has elements on this page that the copy here does not keep, so these edits cannot be sent; detach the page to keep them here':
+    'Confluence ma na tej stronie elementy, których tutejsza kopia nie przechowuje, więc tych zmian nie da się wysłać; odłącz stronę, aby zachować je tutaj',
+  "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or detach the page":
+    'Elementy zachowane z Confluence (np. makra) zostały tutaj usunięte z tej strony; przywróć je z historii strony albo odłącz stronę',
+  'The push of this page to Confluence stopped unexpectedly; it goes with the next sync':
+    'Wysyłanie tej strony do Confluence nieoczekiwanie się przerwało; pójdzie przy następnej synchronizacji',
+  'The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off':
+    'Adres Confluence wskazuje teraz inny serwer niż ten, z którego zaimportowano tę przestrzeń, więc nie można jej synchronizować w obie strony; przywróć poprzedni adres albo wyłącz synchronizację w obie strony',
   'The page was changed in Confluence after the version these edits started from; neither side was overwritten':
     'Strona została zmieniona w Confluence po wersji, od której zaczęły się te zmiany; żadna ze stron nie została nadpisana',
   'The page could not be converted to Markdown': 'Nie udało się przekształcić strony na Markdown',
