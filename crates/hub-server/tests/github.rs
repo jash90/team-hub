@@ -1045,6 +1045,19 @@ async fn a_pull_requests_page_shows_its_comments_and_reviews_read_from_github() 
     assert_eq!(said(&viewer.get(&path).await).len(), 4, "a member of the private project still does");
     assert_eq!(hub.admin.refused(Method::GET, "/api/m/github/pulls/999999/conversation", None).await, StatusCode::NOT_FOUND);
 
+    // A review with a summary but no verdict is part of it.
+    let reviews = hub.github.state().repository.reviews.clone();
+    hub.github.state().repository.reviews = json!([{ "user": { "login": "b" }, "state": "COMMENTED", "body": "Looks fine overall", "submitted_at": "2026-11-12T09:30:00Z" }]);
+    assert_eq!(
+        said(&hub.admin.get(&path).await),
+        [
+            line("comment", "octocat", "Ready for a look."),
+            line("commented", "b", "Looks fine overall"),
+            line("comment", "octocat", "Cleared on **every** sync now."),
+        ]
+    );
+    hub.github.state().repository.reviews = reviews;
+
     // GitHub failing on the reviews: the comments are shown, and the page is told why the rest is not.
     hub.github.state().down.push("GET /repos/acme/web/pulls/5/reviews".to_string());
     let half = hub.admin.get(&path).await;
@@ -1061,6 +1074,56 @@ async fn a_pull_requests_page_shows_its_comments_and_reviews_read_from_github() 
         (json!([]), json!("No GitHub App installation of this organization reaches acme/web"))
     );
     assert!(hub.github.calls().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_conversation_is_read_page_by_page_up_to_300_comments() {
+    let mut hub = Hub::new().await;
+    hub.issue("Sync me").await;
+    hub.deliver("pull_request", pull(5, "WEB-1 Sync me", "feature/sync", "opened", json!({}))).await;
+    let id = hub.admin.get("/api/m/github/projects/WEB").await["pulls"][0]["id"].as_i64().unwrap();
+    let path = format!("/api/m/github/pulls/{id}/conversation");
+    // Comment n is written n × 20 s after 08:00, so comment 300 at 09:40 comes after the request for
+    // changes at 09:00 and before the approval at 11:00.
+    let comments = |count: usize| -> Value {
+        json!((1..=count)
+            .map(|n| {
+                let at = n * 20;
+                json!({ "user": { "login": "octocat" }, "body": format!("comment {n}"), "created_at": format!("2026-11-12T{:02}:{:02}:{:02}Z", 8 + at / 3600, at % 3600 / 60, at % 60) })
+            })
+            .collect::<Vec<_>>())
+    };
+    let comments_asked = |hub: &Hub| -> Vec<String> {
+        hub.github.calls().iter().filter(|call| call.path.ends_with("/comments")).map(|call| call.query.clone()).collect()
+    };
+    let kinds = |read: &Value| -> Vec<String> { read["entries"].as_array().unwrap().iter().map(|entry| entry["kind"].as_str().unwrap().to_string()).collect() };
+
+    // More than 300: three pages and one item past them; nothing said after comment 300 is shown.
+    hub.github.state().repository.issue_comments = comments(301);
+    hub.github.forget_calls();
+    let read = hub.admin.get(&path).await;
+    assert_eq!(comments_asked(&hub), ["per_page=100&page=1", "per_page=100&page=2", "per_page=100&page=3", "per_page=1&page=301"]);
+    assert_eq!(read["truncated"], json!(true));
+    let said = kinds(&read);
+    assert_eq!((said.len(), said.iter().filter(|kind| *kind == "comment").count()), (301, 300), "{said:?}");
+    assert!(said.contains(&"changes_requested".to_string()));
+    assert!(!said.contains(&"approved".to_string()), "the approval came after comments that were not read");
+    assert_eq!(read["entries"][300]["body"], "comment 300");
+
+    // Exactly 300: nothing past them, so all of it is shown.
+    hub.github.state().repository.issue_comments = comments(300);
+    hub.github.forget_calls();
+    let read = hub.admin.get(&path).await;
+    assert_eq!(comments_asked(&hub).len(), 4);
+    assert_eq!(read["truncated"], json!(false));
+    assert_eq!(kinds(&read).last().map(String::as_str), Some("approved"));
+
+    // 150: a full page and a half, then the reading stops.
+    hub.github.state().repository.issue_comments = comments(150);
+    hub.github.forget_calls();
+    let read = hub.admin.get(&path).await;
+    assert_eq!(comments_asked(&hub), ["per_page=100&page=1", "per_page=100&page=2"]);
+    assert_eq!((read["truncated"].clone(), kinds(&read).len()), (json!(false), 152));
 }
 
 #[tokio::test(flavor = "multi_thread")]

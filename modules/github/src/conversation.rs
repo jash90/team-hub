@@ -1,5 +1,6 @@
 //! A pull request's conversation: its comments and its reviews, read from GitHub when its page
-//! asks for them. Nothing of it is stored. Comments on lines of the diff are not part of it.
+//! asks for them. Nothing of it is stored. Comments on lines of the diff are not part of it, and
+//! neither are comments hidden on GitHub (as spam, abuse, off-topic, outdated and the like).
 
 use axum::extract::{Path, State};
 use axum::Json;
@@ -16,7 +17,7 @@ use crate::routes::pull_for_reading;
 const PAGES: u32 = 3;
 
 /// Every item of a list GitHub pages, oldest first, as far as `PAGES` reach; true when there
-/// may be more after them.
+/// is more after them.
 type Listed = (Vec<Value>, bool);
 
 impl GithubClient {
@@ -34,7 +35,10 @@ impl GithubClient {
             }
         }
 
-        Ok((items, true))
+        // Every page was full: the one item after them says whether there is more.
+        let after = self.get_conditional(&format!("{path}?per_page=1&page={}", PAGES * 100 + 1))?;
+
+        Ok((items, after.as_array().is_some_and(|after| !after.is_empty())))
     }
 
     /// The comments of pull request `number`'s conversation, which GitHub keeps as the comments
@@ -76,17 +80,33 @@ fn review_kind(review: &Value) -> Option<ConversationKind> {
     Some(kind)
 }
 
+/// When the last item of `items` that has one was written: of a list read only in part, what was
+/// said after it is not known.
+fn last_at(items: &[Value], field: &str) -> Option<String> {
+    items.iter().rev().find_map(|item| item[field].as_str()).map(normalize_time)
+}
+
 /// The comments and reviews as one conversation, oldest first. A list GitHub did not give is
-/// left out and `error` says why; the other one is shown anyway.
+/// left out and `error` says why; the other one is shown anyway. When a list was read only in
+/// part, what the other says after the last item read is left out too, so the conversation shown
+/// is its oldest part with no gap in it.
 pub fn conversation(comments: ApiResult<Listed>, reviews: ApiResult<Listed>) -> GithubPrConversation {
     let mut entries = Vec::new();
     let mut truncated = false;
     let mut error = None;
+    let mut read_up_to = Vec::new();
 
     match comments {
         Ok((comments, more)) => {
             truncated |= more;
-            entries.extend(comments.iter().filter_map(|comment| Some(entry(ConversationKind::Comment, comment, comment["created_at"].as_str()?))));
+            read_up_to.extend(last_at(&comments, "created_at").filter(|_| more));
+            // A comment hidden on GitHub has `minimized` set; one GitHub says nothing about is not hidden.
+            entries.extend(
+                comments
+                    .iter()
+                    .filter(|comment| comment["minimized"].is_null())
+                    .filter_map(|comment| Some(entry(ConversationKind::Comment, comment, comment["created_at"].as_str()?))),
+            );
         }
         Err(refused) => error = Some(refused.message),
     }
@@ -94,6 +114,7 @@ pub fn conversation(comments: ApiResult<Listed>, reviews: ApiResult<Listed>) -> 
     match reviews {
         Ok((reviews, more)) => {
             truncated |= more;
+            read_up_to.extend(last_at(&reviews, "submitted_at").filter(|_| more));
             entries.extend(reviews.iter().filter_map(|review| Some(entry(review_kind(review)?, review, review["submitted_at"].as_str()?))));
         }
         Err(refused) => error = error.or(Some(refused.message)),
@@ -101,6 +122,10 @@ pub fn conversation(comments: ApiResult<Listed>, reviews: ApiResult<Listed>) -> 
 
     // Stable: what GitHub lists at the same second keeps its order.
     entries.sort_by(|a, b| a.at.cmp(&b.at));
+
+    if let Some(up_to) = read_up_to.into_iter().min() {
+        entries.retain(|entry| entry.at <= up_to);
+    }
 
     GithubPrConversation { entries, truncated, error }
 }
@@ -142,6 +167,8 @@ mod tests {
             json!({ "user": { "login": "c" }, "state": "CHANGES_REQUESTED", "body": "second", "submitted_at": "2026-11-12T08:30:00Z" }),
             json!({ "user": { "login": "c" }, "state": "APPROVED", "body": "", "submitted_at": "2026-11-12T09:30:00Z" }),
             json!({ "user": { "login": "d" }, "state": "COMMENTED", "body": "", "submitted_at": "2026-11-12T09:40:00Z" }),
+            json!({ "user": { "login": "e" }, "state": "COMMENTED", "body": "Looks fine overall", "submitted_at": "2026-11-12T09:45:00Z" }),
+            json!({ "user": { "login": "e" }, "state": "COMMENTED", "body": "  \n", "submitted_at": "2026-11-12T09:50:00Z" }),
             json!({ "user": { "login": "d" }, "state": "PENDING", "body": "not sent yet" }),
             json!({ "user": null, "state": "DISMISSED", "body": "gone", "submitted_at": "2026-11-12T11:00:00Z" }),
         ];
@@ -154,12 +181,13 @@ mod tests {
                 (ConversationKind::ChangesRequested, "second"),
                 (ConversationKind::Comment, "third"),
                 (ConversationKind::Approved, ""),
+                (ConversationKind::Commented, "Looks fine overall"),
                 (ConversationKind::Dismissed, "gone"),
             ],
-            "a verdict without words stays, a review of only line comments and a pending one do not"
+            "a verdict without words stays, a summary without a verdict stays, a review of only line comments (or blanks) and a pending one do not"
         );
         assert_eq!(read.entries[2].at, "2026-11-12T09:00:00.000Z", "10:00 at +01:00 comes before 09:30 in UTC");
-        assert_eq!(read.entries[4].author, None, "a deleted account");
+        assert_eq!(read.entries[5].author, None, "a deleted account");
         assert_eq!((read.truncated, read.error), (false, None));
     }
 
@@ -170,5 +198,54 @@ mod tests {
 
         assert_eq!(kinds(&read), [(ConversationKind::Comment, "kept")]);
         assert_eq!((read.truncated, read.error.as_deref()), (true, Some("GitHub is unreachable")));
+    }
+
+    #[test]
+    fn a_comment_hidden_on_github_is_left_out() {
+        let comments = vec![
+            json!({ "user": { "login": "a" }, "body": "spam", "created_at": "2026-11-12T08:00:00Z", "minimized": { "reason": "spam" } }),
+            json!({ "user": { "login": "a" }, "body": "outdated", "created_at": "2026-11-12T08:10:00Z", "minimized": { "reason": null } }),
+            json!({ "user": { "login": "b" }, "body": "shown", "created_at": "2026-11-12T08:20:00Z", "minimized": null }),
+            json!({ "user": { "login": "c" }, "body": "also shown", "created_at": "2026-11-12T08:30:00Z" }),
+        ];
+        let read = conversation(Ok((comments, false)), Ok((Vec::new(), false)));
+
+        assert_eq!(kinds(&read), [(ConversationKind::Comment, "shown"), (ConversationKind::Comment, "also shown")]);
+    }
+
+    #[test]
+    fn of_a_list_read_in_part_nothing_said_after_its_last_item_is_shown() {
+        let comments = || {
+            vec![
+                json!({ "user": { "login": "a" }, "body": "early", "created_at": "2026-11-12T08:00:00Z" }),
+                json!({ "user": { "login": "a" }, "body": "last read", "created_at": "2026-11-12T10:00:00Z" }),
+            ]
+        };
+        let reviews = || {
+            vec![
+                json!({ "user": { "login": "c" }, "state": "CHANGES_REQUESTED", "body": "before", "submitted_at": "2026-11-12T09:00:00Z" }),
+                json!({ "user": { "login": "d" }, "state": "COMMENTED", "body": "", "submitted_at": "2026-11-12T09:30:00Z" }),
+                json!({ "user": { "login": "d" }, "state": "PENDING", "body": "not sent yet" }),
+                json!({ "user": { "login": "c" }, "state": "APPROVED", "body": "after", "submitted_at": "2026-11-12T11:00:00Z" }),
+            ]
+        };
+
+        let comments_cut = conversation(Ok((comments(), true)), Ok((reviews(), false)));
+        assert_eq!(
+            kinds(&comments_cut),
+            [(ConversationKind::Comment, "early"), (ConversationKind::ChangesRequested, "before"), (ConversationKind::Comment, "last read")],
+            "the approval may come after comments that were not read"
+        );
+        assert!(comments_cut.truncated);
+
+        let reviews_cut = conversation(Ok((comments(), false)), Ok((reviews()[..3].to_vec(), true)));
+        assert_eq!(
+            kinds(&reviews_cut),
+            [(ConversationKind::Comment, "early"), (ConversationKind::ChangesRequested, "before")],
+            "the last review read with a time counts, even one that is not shown"
+        );
+
+        let both_cut = conversation(Ok((comments(), true)), Ok((reviews()[..1].to_vec(), true)));
+        assert_eq!(kinds(&both_cut), [(ConversationKind::Comment, "early"), (ConversationKind::ChangesRequested, "before")], "the earlier of the two");
     }
 }

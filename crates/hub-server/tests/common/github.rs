@@ -285,11 +285,15 @@ fn router(github: FakeGithub) -> Router {
         .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(merge_pull))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/reviews",
-            get(|State(github): State<FakeGithub>| async move { Json(github.state().repository.reviews.clone()) }),
+            get(|State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>| async move {
+                Json(page(github.state().repository.reviews.as_array().map(Vec::as_slice).unwrap_or_default(), &query))
+            }),
         )
         .route(
             "/repos/{owner}/{repo}/issues/{number}/comments",
-            get(|State(github): State<FakeGithub>| async move { Json(github.state().repository.issue_comments.clone()) }),
+            get(|State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>| async move {
+                Json(page(github.state().repository.issue_comments.as_array().map(Vec::as_slice).unwrap_or_default(), &query))
+            }),
         )
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/commits",
