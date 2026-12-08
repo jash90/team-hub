@@ -891,6 +891,7 @@ async fn a_connection_not_granted_to_write_to_confluence_creates_and_trashes_not
 }
 
 const NOT_FOUND: &str = "Confluence has nothing at that address; check the address and the space key";
+const NO_DELETE: &str = "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connected_site_without_confluence_says_so_and_names_the_site_instead_of_asking_for_an_address() {
@@ -990,4 +991,26 @@ async fn a_page_gone_from_the_connected_site_is_said_without_an_address_and_one_
         )],
         "{report}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_to_the_trash_refused_as_not_found_through_atlassian_while_the_page_is_still_there_says_it_may_not_be_deleted() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_a_create_and_a_trash().await;
+
+    // Confluence Cloud answers 404 to a delete the connected account may not make, as it does 403.
+    for status in [403, 404] {
+        setup.fake.with(|upstream| upstream.delete_failures.push(status));
+
+        let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+        assert_eq!((report["trashed"].as_i64(), entries(&report["failed"])), (Some(0), vec![("Archive".to_string(), NO_DELETE.to_string())]), "{status}: {report}");
+        assert_eq!(setup.fake.take_deletes().len(), 1, "{status}");
+        assert!(!setup.fake.in_trash("5"), "{status}");
+    }
+
+    assert_eq!(setup.admin.post("/confluence/imports/DOC/sync", json!({})).await["trashed"], 1);
+    assert!(setup.fake.in_trash("5"));
 }

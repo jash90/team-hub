@@ -74,7 +74,7 @@ export function problemText(connection: AtlassianConnection): string {
 }
 
 const LEAD =
-  'One connection for Jira and Confluence: an owner gives consent on Atlassian, for one site. Once it is connected, imports, syncs and changes sent to Jira Cloud and Confluence Cloud go through it; the address and API token in the Jira and Confluence settings serve only until then, and for Server and Data Center.';
+  'One connection for Jira and Confluence: an owner gives consent on Atlassian, for one site. Once it is connected, imports, syncs and changes sent to Jira Cloud and Confluence Cloud go through it; the address and API token in the Jira and Confluence settings serve only until then, while the connection lacks a permission the app now needs, and for Server and Data Center.';
 
 function ConnectionCard() {
   const connection = useRemote(() => api.get<AtlassianConnection>('/api/atlassian'), []);

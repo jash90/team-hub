@@ -541,6 +541,8 @@ export const exact: Record<string, string> = {
   'Jira rejected the token': 'Jira odrzuciła token',
   "Jira refused access; the token's account may not be allowed to see this": 'Jira odmówiła dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
   'Jira has nothing at that address; check the address and the project key': 'Pod tym adresem Jira nic nie ma; sprawdź adres i klucz projektu',
+  'Jira on the connected Atlassian site does not have that project or issue, or does not show it to the account that connected':
+    'Jira na połączonej witrynie Atlassiana nie ma tego projektu ani zadania albo nie pokazuje go kontu, które się połączyło',
   'the request was not understood': 'żądanie nie zostało zrozumiane',
   'Jira did not send the whole backlog of the board': 'Jira nie przysłała całego backlogu tablicy',
   'Jira did not send the columns of the board': 'Jira nie przysłała kolumn tablicy',

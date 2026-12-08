@@ -655,3 +655,24 @@ async fn a_connected_site_without_jira_says_so_and_names_the_site_instead_of_ask
 
     assert!(!calls.is_empty() && calls.iter().all(|(request, _)| request.contains(&format!(" /ex/jira/{CLOUD_ID}/rest/api/2/serverInfo"))), "{calls:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_the_connected_site_does_not_have_is_said_without_an_address_to_check() {
+    let setup = through_atlassian().await;
+
+    assert_eq!(
+        setup.admin.refused(Method::GET, "/jira/projects/NOPE/preview", None).await,
+        (
+            StatusCode::BAD_GATEWAY,
+            "Jira on the connected Atlassian site does not have that project or issue, or does not show it to the account that connected".to_string()
+        )
+    );
+
+    // With the address and API token of the settings, the same project still asks to check them.
+    let setup = connected(small(true)).await;
+
+    assert_eq!(
+        setup.admin.refused(Method::GET, "/jira/projects/NOPE/preview", None).await,
+        (StatusCode::BAD_GATEWAY, "Jira has nothing at that address; check the address and the project key".to_string())
+    );
+}
