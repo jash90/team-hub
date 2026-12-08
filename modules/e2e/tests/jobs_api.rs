@@ -1087,6 +1087,84 @@ async fn a_result_remembers_its_session_from_a_real_report() {
     assert_eq!(dev.refused(Method::GET, "/results/99999", None).await.0, StatusCode::NOT_FOUND);
 }
 
+/// Every file the sessions of run `run` name, by path, with whether it says it was removed.
+async fn named_files(viewer: &Client, run: &Value) -> Vec<(String, Value)> {
+    let detail = viewer.get(&format!("/runs/{run}")).await;
+    let mut named = Vec::new();
+
+    for result in detail["results"].as_array().unwrap() {
+        let session = viewer.get(&format!("/results/{}", result["id"])).await;
+
+        for attempt in session["attempts"].as_array().into_iter().flatten() {
+            for artifact in attempt["artifacts"].as_array().unwrap() {
+                if let Some(path) = artifact["path"].as_str() {
+                    named.push((path.to_string(), artifact["removed"].clone()));
+                }
+            }
+        }
+    }
+
+    named
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_old_recordings_go_and_its_sessions_say_which_were_removed() {
+    let hub = hub().await;
+    let Hub { app, runner, viewer, .. } = &hub;
+    let id = claimed_job(&hub).await;
+    let sent = "web/tests_example.e2e.ts__opens_app/attempt-0/video/video.webm";
+    // The second test of the report names a recording of its own, which the runner never sends.
+    let never_sent = "web/tests_example.e2e.ts__switches_organizations/attempt-0/video/video.webm";
+    let mut report: Value = serde_json::from_str(SERIAL_REPORT).unwrap();
+    report["run"]["results"][1]["attempts"][0]["artifacts"][0]["path"] = json!(never_sent);
+    let run = post_report(runner, &format!("/projects/WEB/runs?job={id}"), &report.to_string()).await["run"]["id"].clone();
+    let (_, video) = upload(runner, &run, sent, b"webm bytes").await;
+    runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    let before = named_files(viewer, &run).await;
+    assert!(before.iter().any(|(path, _)| path == sent) && before.iter().any(|(path, _)| path == never_sent), "{before:?}");
+    assert!(before.iter().all(|(_, removed)| *removed == json!(false)), "{before:?}");
+
+    // A month and a day later, the recording is gone, from disk too.
+    let later = chrono::Utc::now() + chrono::Duration::days(hub_app::services::retention::RECORDING_DAYS + 1);
+    hub_app::services::retention::clean(app, later).unwrap();
+    assert_eq!(run_files(app, &run), Vec::<String>::new());
+    assert_eq!(viewer.request(Method::GET, &format!("/artifacts/{}", video["id"]), &[], Vec::new()).await.0, StatusCode::NOT_FOUND);
+
+    // The sessions say the sent one was removed; the one the runner never sent was not.
+    let after = named_files(viewer, &run).await;
+    assert_eq!(after.len(), before.len());
+    for (path, removed) in &after {
+        assert_eq!(*removed, json!(path == sent), "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runs_screenshots_stay_when_its_old_recordings_go() {
+    let hub = hub().await;
+    let Hub { app, runner, viewer, .. } = &hub;
+    let id = claimed_job(&hub).await;
+    let run = post_report(runner, &format!("/projects/WEB/runs?job={id}"), REAL_REPORT).await["run"]["id"].clone();
+    let failed = result_titled(&viewer.get(&format!("/runs/{run}")).await, "Backlog > WEB-4 the backlog lists the sprint and its issues").clone();
+    let shot_path = "checkout-backlog-web-4-the-backlog-lists-132be6b506b3b9cb/attempt-2/screenshots/003-failure.png";
+    let (_, shot) = upload(runner, &run, shot_path, b"png bytes").await;
+    // A recording the report does not name, so that the run does lose a file.
+    upload(runner, &run, "checkout-backlog-web-4-the-backlog-lists-132be6b506b3b9cb/attempt-2/video/video.webm", b"webm bytes").await;
+    runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    assert_eq!(run_files(app, &run).len(), 2);
+
+    let later = chrono::Utc::now() + chrono::Duration::days(hub_app::services::retention::RECORDING_DAYS + 1);
+    hub_app::services::retention::clean(app, later).unwrap();
+
+    // The screenshot is still there and served; no file of the session reads as removed.
+    assert_eq!(run_files(app, &run).len(), 1);
+    assert_eq!(viewer.request(Method::GET, &format!("/artifacts/{}", shot["id"]), &[], Vec::new()).await.0, StatusCode::OK);
+    let session = viewer.get(&format!("/results/{}", failed["id"])).await;
+    let named = session["attempts"][1]["artifacts"].as_array().unwrap();
+    assert_eq!(named[3]["artifactId"], shot["id"]);
+    assert!(named.iter().all(|artifact| artifact["removed"] == json!(false)), "{named:?}");
+    assert_eq!(session["result"]["id"], failed["id"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn serial_groups_and_junit_runs_have_what_their_reports_hold() {
     let Hub { runner, viewer, .. } = hub().await;

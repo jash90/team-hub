@@ -30,6 +30,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::access::{not_archived, visible_projects};
 use hub_app::db::{placeholders, query_all};
+use hub_app::services::retention::{self, Removed};
 use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta, Tx};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
 use hub_core::{DemoLanguage, Id, IssueRow};
@@ -108,6 +109,25 @@ impl Module for AgentsModule {
 
     fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
         proposals::forget_trust(tx, project_id)
+    }
+
+    /// The transcript of the organization's finished runs, once the run ended longer ago than
+    /// `AGENT_RUN_EVENT_DAYS`: the whole transcript of a run at once. The run, its summary and its
+    /// proposals stay. A run still at work or waiting for a person keeps everything.
+    fn clean_up(&self, app: &App, org_id: Option<Id>, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<Removed>> {
+        let Some(org_id) = org_id else { return Ok(Vec::new()) };
+        let before = retention::cutoff(now, retention::AGENT_RUN_EVENT_DAYS);
+        let rows = retention::in_batches(app, |tx| {
+            Ok(tx.execute(
+                "DELETE FROM agent_run_event WHERE id IN (
+                     SELECT e.id FROM agent_run r JOIN project p ON p.id = r.project_id JOIN agent_run_event e ON e.run_id = r.id
+                     WHERE p.org_id = ?1 AND r.state IN ('succeeded', 'failed', 'cancelled') AND coalesce(r.finished_at, r.created_at) < ?2
+                     LIMIT ?3)",
+                (org_id, &before, retention::BATCH as i64),
+            )?)
+        })?;
+
+        Ok(vec![Removed::rows("agent run events", rows)])
     }
 
     /// The issue's runs, newest first.

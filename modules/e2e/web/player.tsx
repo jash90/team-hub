@@ -283,7 +283,13 @@ export function Player({
                   className="e2e-player-button"
                   aria-pressed={partIndex === index}
                   disabled={part.url === null}
-                  title={part.url === null ? t('The runner has not sent this file') : t('Recording {number} of {count}', { number: partIndex + 1, count: recordings.length })}
+                  title={
+                    part.url === null
+                      ? part.artifact.removed
+                        ? t('The recording was removed: recordings of test runs are kept for 30 days')
+                        : t('The runner has not sent this file')
+                      : t('Recording {number} of {count}', { number: partIndex + 1, count: recordings.length })
+                  }
                   onClick={() => onIndex(partIndex)}
                 >
                   {partIndex + 1}

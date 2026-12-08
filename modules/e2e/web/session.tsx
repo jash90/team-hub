@@ -133,7 +133,17 @@ function shotsOf(attempt: E2eSessionAttempt): Shot[] {
     });
 }
 
-function NotSent({ active }: { active: boolean }) {
+/** Why a file the report names cannot be shown: not sent yet, or a recording removed once it was old. */
+function NotSent({ active, artifact }: { active: boolean; artifact?: E2eSessionArtifact | null }) {
+  if (artifact?.removed) {
+    return (
+      <span className="e2e-not-sent">
+        <Icon name="clock" size={14} />
+        {t('The recording was removed: recordings of test runs are kept for 30 days')}
+      </span>
+    );
+  }
+
   return (
     <span className="e2e-not-sent">
       <Icon name="clock" size={14} />
@@ -163,7 +173,7 @@ function ShotTile({ shot, active, selected, onSelect }: { shot: Shot; active: bo
 
   return (
     <button type="button" className="e2e-shot" aria-current={selected} disabled={id === null} title={shot.label} onClick={onSelect}>
-      {id !== null ? <img src={artifactUrl(id)} alt={shot.label} loading="lazy" /> : <NotSent active={active} />}
+      {id !== null ? <img src={artifactUrl(id)} alt={shot.label} loading="lazy" /> : <NotSent active={active} artifact={shot.artifact} />}
       <span className="e2e-shot-label">{shot.label}</span>
     </button>
   );
@@ -175,16 +185,16 @@ function ShotTile({ shot, active, selected, onSelect }: { shot: Shot; active: bo
  */
 function Stills({ attempt, shots, chosen, onChoose, active }: { attempt: E2eSessionAttempt; shots: Shot[]; chosen: Shot | null; onChoose: (shot: Shot) => void; active: boolean }) {
   const [enlarged, setEnlarged] = useState(false);
-  const named = attempt.artifacts.some((artifact) => artifact.kind === 'video');
+  const video = attempt.artifacts.find((artifact) => artifact.kind === 'video') ?? null;
 
   if (!chosen) {
     return (
       <div className="e2e-stage-empty">
         <VideoIcon size={26} />
-        {named ? (
+        {video ? (
           <>
-            <strong>{t('The recording has not arrived')}</strong>
-            <NotSent active={active} />
+            <strong>{video.removed ? t('The recording was removed') : t('The recording has not arrived')}</strong>
+            <NotSent active={active} artifact={video} />
           </>
         ) : (
           <>
@@ -207,13 +217,13 @@ function Stills({ attempt, shots, chosen, onChoose, active }: { attempt: E2eSess
           </button>
         ) : (
           <div className="e2e-stage-empty">
-            <NotSent active={active} />
+            <NotSent active={active} artifact={chosen.artifact} />
           </div>
         )}
         <figcaption>
           <CameraIcon size={14} />
           <span>{chosen.label}</span>
-          {named ? <span className="muted">{t('The recording has not arrived; these are the screenshots.')}</span> : <span className="muted">{t('No recording; these are the screenshots the test took.')}</span>}
+          {video ? <span className="muted">{video.removed ? t('The recording was removed; these are the screenshots.') : t('The recording has not arrived; these are the screenshots.')}</span> : <span className="muted">{t('No recording; these are the screenshots the test took.')}</span>}
         </figcaption>
       </figure>
       <div className="e2e-strip e2e-strip-stills" aria-label={t('Screenshots')}>
@@ -402,7 +412,7 @@ function AtFailure({ attempt, active }: { attempt: E2eSessionAttempt; active: bo
             {failure.nodes !== null && <span className="muted"> · {t('{count} elements', { count: failure.nodes })}</span>}
           </span>
           {screen.artifactId === null ? (
-            <NotSent active={active} />
+            <NotSent active={active} artifact={screen} />
           ) : open ? (
             text.text === null ? (
               text.error ? <span className="muted">{text.error}</span> : <SkeletonText lines={6} />
@@ -490,7 +500,7 @@ function Files({ attempt, active }: { attempt: E2eSessionAttempt; active: boolea
               <span title={artifact.path ?? undefined}>{nameOf(artifact)}</span>
             )}
             <span className="muted">{size(artifact.size)}</span>
-            {artifact.artifactId === null && !artifact.url && <NotSent active={active} />}
+            {artifact.artifactId === null && !artifact.url && <NotSent active={active} artifact={artifact} />}
           </li>
         ))}
       </ul>

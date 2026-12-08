@@ -98,6 +98,19 @@ name) and as the id behind it, which reports use. Relations between kinds of thi
 core does not know about (page ↔ issue) live in one `link` table, so a new kind of relation
 needs no new table.
 
+### What is kept, and for how long
+
+Issue history (`change`) and the journal of events (`event`) are kept forever. What only piles
+up is removed once it is older than a fixed period, set in one place
+(`crates/hub-app/src/services/retention.rs`) and the same for every organization: read
+notifications 90 days after they were read, unread ones after a year, the GitHub delivery log
+after 30 days, the transcript of a finished agent run 90 days after it ended (the run and its
+summary stay), and the recordings of test runs 30 days after they were uploaded, from disk too
+(the run, its results, screenshots and other files stay; its page says the recording was
+removed). A thread of its own looks once an hour, organization by organization, and deletes in
+batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
+for long. It logs what it removed. Mail in the outbox goes 30 days after it was sent or given up.
+
 ## Sign-in and safety
 
 - Browser sessions are an HttpOnly cookie plus a CSRF token required on every write; API

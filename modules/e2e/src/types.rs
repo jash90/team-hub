@@ -756,6 +756,10 @@ pub struct E2eSessionArtifact {
     pub artifact_id: Option<Id>,
     #[serde(skip_deserializing)]
     pub size: Option<i64>,
+    /// The runner sent the file, a recording, but it was removed once it was older than the
+    /// period recordings of test runs are kept (TEAM-63).
+    #[serde(skip_deserializing)]
+    pub removed: bool,
 }
 
 /// What the runner saw when the failure landed.

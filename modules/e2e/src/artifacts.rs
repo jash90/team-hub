@@ -15,10 +15,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use hub_app::access::project_access_by_id;
 use hub_app::auth::random_token;
 use hub_app::db::{query_all, query_one};
+use hub_app::services::retention;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -325,6 +327,102 @@ pub fn remove_run_files(app: &App, run_id: Id) {
     }
 }
 
+/// Removes the recordings the runs of organization `org_id` uploaded more than `RECORDING_DAYS`
+/// before `now` (TEAM-63); screenshots, text and downloads stay. Their rows go in small batches,
+/// each path noted as removed (`e2e_artifact_removed`) in the same transaction, and after each
+/// batch has committed the bytes, only ever right inside a run's folder under the data directory.
+/// Answers the rows and the files removed. A file left behind (the process stopped between the
+/// two) is one no row names, which `sweep` removes.
+pub fn expire(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<(u64, u64)> {
+    let before = retention::cutoff(now, retention::RECORDING_DAYS);
+    let marked = now_text(now);
+    let (mut rows, mut files) = (0, 0);
+
+    loop {
+        let gone: Vec<(Id, Id, String, String)> = app.db.write(|tx| {
+            let gone: Vec<(Id, Id, String, String)> = query_all(
+                tx,
+                "SELECT a.id, a.run_id, a.path, a.stored FROM e2e_artifact a JOIN e2e_run r ON r.id = a.run_id JOIN project p ON p.id = r.project_id
+                 WHERE p.org_id = ?1 AND a.kind = ?2 AND a.created_at < ?3 ORDER BY a.id LIMIT ?4",
+                (org_id, Kind::Video.as_str(), &before, retention::BATCH as i64),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+
+            for (id, run_id, path, _) in &gone {
+                tx.execute("DELETE FROM e2e_artifact WHERE id = ?1", [id])?;
+                tx.execute(
+                    "INSERT INTO e2e_artifact_removed (run_id, path, removed_at) VALUES (?1, ?2, ?3) ON CONFLICT (run_id, path) DO NOTHING",
+                    (run_id, path, &marked),
+                )?;
+            }
+
+            Ok(gone)
+        })?;
+
+        for (_, run_id, _, stored) in &gone {
+            if remove_stored(app, *run_id, stored) {
+                files += 1;
+            }
+        }
+
+        rows += gone.len() as u64;
+
+        if gone.len() < retention::BATCH {
+            return Ok((rows, files));
+        }
+
+        std::thread::yield_now();
+    }
+}
+
+fn now_text(now: DateTime<Utc>) -> String {
+    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// The folder of run `run_id`, canonical, when it is right inside the folder of artifacts and
+/// that folder is inside the data directory. A run folder that is a link elsewhere, or a folder
+/// of artifacts outside the data directory, answers `None`: nothing in it is ever removed.
+fn safe_run_dir(app: &App, run_id: Id) -> Option<PathBuf> {
+    let data = app.config.data_dir.canonicalize().ok()?;
+    let root = artifacts_dir(app).canonicalize().ok()?;
+    let folder = run_dir(app, run_id).canonicalize().ok()?;
+
+    if !root.starts_with(&data) || root == data || folder != root.join(run_id.to_string()) {
+        tracing::warn!("the files of run {run_id} lead outside the data directory; they are left alone");
+        return None;
+    }
+
+    Some(folder)
+}
+
+/// Removes `file` when it is a plain file (not a link, not a folder). Answers whether it went.
+fn remove_plain_file(run_id: Id, file: &FilePath) -> bool {
+    match std::fs::symlink_metadata(file) {
+        Ok(metadata) if metadata.file_type().is_file() => match std::fs::remove_file(file) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("could not remove a file of run {run_id}: {error}");
+                false
+            }
+        },
+        _ => false,
+    }
+}
+
+/// Removes the file `stored` of run `run_id`, only when it is a plain file right inside the run's
+/// folder, under the data directory (see `safe_run_dir`). A name that is not a plain name or a
+/// link is left alone. Answers whether a file went.
+fn remove_stored(app: &App, run_id: Id, stored: &str) -> bool {
+    let plain = !stored.is_empty() && stored.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+
+    if !plain {
+        tracing::warn!("run {run_id} names a stored file that is not a plain name; it is left alone");
+        return false;
+    }
+
+    safe_run_dir(app, run_id).is_some_and(|folder| remove_plain_file(run_id, &folder.join(stored)))
+}
+
 fn older_than(file: &FilePath, age: Duration) -> bool {
     let modified = std::fs::metadata(file).and_then(|metadata| metadata.modified()).ok();
 
@@ -348,11 +446,14 @@ pub fn sweep(app: &App) -> ApiResult<()> {
             continue;
         }
 
-        for file in std::fs::read_dir(folder.path())?.flatten() {
+        // Only inside the data directory, and never through a link.
+        let Some(folder) = safe_run_dir(app, run_id) else { continue };
+
+        for file in std::fs::read_dir(&folder)?.flatten() {
             let named = file.file_name().to_str().is_some_and(|name| known.iter().any(|stored| stored == name));
 
             if !named && older_than(&file.path(), ABANDONED_AFTER) {
-                let _ = std::fs::remove_file(file.path());
+                remove_plain_file(run_id, &file.path());
             }
         }
     }

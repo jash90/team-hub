@@ -384,6 +384,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         );
         expected.insert(name, sql);
     }
+    // The cleanup of old notifications finds an organization's by when they were read or came (TEAM-63).
+    expected.insert(
+        "notification_by_org".to_string(),
+        "CREATE INDEX notification_by_org ON notification (org_id, read_at, created_at)".to_string(),
+    );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

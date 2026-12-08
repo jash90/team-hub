@@ -32,6 +32,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     app.start_modules();
     app.start_schedule();
     app.start_mail();
+    app.start_retention();
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
 
