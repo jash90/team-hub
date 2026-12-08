@@ -34,6 +34,7 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'secret.set': 'Set a key: {target}',
   'secret.rotated': 'Replaced a key: {target}',
   'secret.removed': 'Removed a key: {target}',
+  'secret.handed': 'Handed a key to a runner: {target}',
   'api_token.created': 'Created an API token: {target}',
   'api_token.revoked': 'Revoked an API token: {target}',
   'atlassian.connected': 'Connected the organization to Atlassian: {target}',

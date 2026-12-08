@@ -113,6 +113,11 @@ impl Module for E2eModule {
         schema::MIGRATIONS
     }
 
+    /// What explorations spent of the organization's model key: it counts toward its monthly cap (TEAM-27).
+    fn model_spend(&self, connection: &Connection, org_id: Id, since: &str) -> ApiResult<f64> {
+        jobs::model_spend(connection, org_id, since)
+    }
+
     fn org_tables(&self) -> Vec<OrgTable> {
         let runs = format!("SELECT id FROM e2e_run WHERE project_id IN ({ORG_PROJECTS})");
 

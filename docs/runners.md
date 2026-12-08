@@ -171,6 +171,21 @@ For such a runner:
 
 `Runner.shared` says so in the list, and the pages show it.
 
+**The organization's model key** (TEAM-27). An exploration (`docs/e2e-jobs.md` → "Exploring the
+app") is handed the model and key an owner set in Settings → AI agents, for the provider chosen
+there, in the claim's `model`, once an owner turned on "Hand this key to the runners of
+explorations" there (off until then, also for a key set before), and only to a runner that names
+`"org-model"` in its claim's `kinds`: a shared one, somebody's own, or the desktop app. Any runner
+whose person can edit the project, in its organization, is offered the job, so any such member can
+receive the organization's key in plain text with their own token and use it outside team-hub and
+its cap: the setting says so, the owner who turns it on accepts that, the audit log names every
+handover (`secret.handed`: job, runner,
+provider, model), and what the model cost counts toward the organization's monthly cap. The runner
+puts the key in the environment of `e2e explore` alone, never in a file, and masks it in the log.
+That process runs the repository's code (the suite's config, setup tests and fixtures), which can
+read the key and send it anywhere: an exploration with the organization's key belongs on a ref whose
+code the organization trusts.
+
 Not built: a runner identity of its own. A shared runner signs in with a person's API token
 (an owner's for test jobs only, the instance administrator's for agent runs too), so that token
 should be one made for it and for nothing else.

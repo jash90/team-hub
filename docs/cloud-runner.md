@@ -11,7 +11,8 @@ team-hub instance, the two kinds of work that need code on disk.
 
 It is the desktop app's core (`apps/desktop/core`) run headless, packaged by
 `apps/runner/Dockerfile`. It connects outwards only: to the team-hub server, to GitHub, to
-the model provider.
+the model provider, and to the npm registry (a suite's install, and once the AI SDK packages an
+exploration with the organization's model needs, kept in `RUNNER_DATA_DIR/model-packages`).
 
 ## Configuration (environment)
 

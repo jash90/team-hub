@@ -327,4 +327,17 @@ ALTER TABLE e2e_job ADD COLUMN app_url TEXT;
 -- JSON; NULL for a run that explored nothing.
 ALTER TABLE e2e_run ADD COLUMN explore TEXT;
 "#,
+    // An exploration with the organization's model (TEAM-27, `docs/e2e-jobs.md` → "Exploring the
+    // app"): the runner is handed the model and key an owner set in the agents settings, and what
+    // the model cost counts toward the organization's monthly cap.
+    r#"
+-- The model the job asked for, or the one its runner was handed; NULL: the suite's own.
+ALTER TABLE e2e_job ADD COLUMN model TEXT;
+-- The provider whose key (the organization's) went to the runner with the job; NULL: none went.
+ALTER TABLE e2e_job ADD COLUMN model_provider TEXT;
+-- What the job's model cost the organization's key, from the report's tokens, once it arrived.
+ALTER TABLE e2e_job ADD COLUMN model_cost_usd REAL;
+-- The session the exploration starts signed in as (`e2e explore --session`); NULL: none.
+ALTER TABLE e2e_job ADD COLUMN session TEXT;
+"#,
 ];

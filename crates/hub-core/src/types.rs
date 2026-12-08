@@ -969,6 +969,9 @@ string_enum!(
         SecretSet => "secret.set",
         SecretRotated => "secret.rotated",
         SecretRemoved => "secret.removed",
+        /// A key went to a runner for one piece of work: the organization's model key to the runner
+        /// of an exploration (TEAM-27). Named, never its value.
+        SecretHanded => "secret.handed",
         ApiTokenCreated => "api_token.created",
         ApiTokenRevoked => "api_token.revoked",
         AtlassianConnected => "atlassian.connected",

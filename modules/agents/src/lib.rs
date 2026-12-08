@@ -74,6 +74,15 @@ impl Module for AgentsModule {
         schema::MIGRATIONS
     }
 
+    /// The model and key an owner set for the organization's AI work, for an exploration's runner (TEAM-27).
+    fn org_model(&self, app: &App, connection: &Connection, org_id: Id) -> Option<ApiResult<hub_app::OrgModel>> {
+        Some(settings::org_model(app, connection, org_id))
+    }
+
+    fn model_prices(&self, app: &App, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<hub_app::ModelPrices>> {
+        settings::model_prices(app, connection, org_id, provider, model)
+    }
+
     fn org_tables(&self) -> Vec<OrgTable> {
         let runs = format!("SELECT id FROM agent_run WHERE project_id IN ({ORG_PROJECTS})");
 

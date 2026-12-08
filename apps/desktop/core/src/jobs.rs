@@ -47,6 +47,19 @@ const TRACE_PAGE: &str = "trace.md";
 /// The config an exploration runs with, written beside the suite's own (docs/e2e-jobs.md →
 /// "Exploring the app").
 pub const EXPLORE_CONFIG: &str = "e2e.team-hub-explore.config.ts";
+/// The environment variable of `e2e explore` that holds the organization's model key, and only
+/// that process's (docs/e2e-jobs.md → "Exploring the app").
+pub const MODEL_KEY_VARIABLE: &str = "TEAM_HUB_MODEL_KEY";
+/// The AI SDK packages an exploration with the organization's model needs: `ai`, which e2e itself
+/// loads for its built-in agent, and a provider package for each wire format. Pinned to the
+/// versions e2e 0.26.1 is built and tested with (the devDependencies of its package.json), which
+/// fit each other and e2e's optional peer ranges (`ai` ^7, `@ai-sdk/anthropic` ^4,
+/// `@ai-sdk/openai-compatible` ^3).
+pub const MODEL_PACKAGES: [(&str, &str); 3] = [("ai", "7.0.186"), ("@ai-sdk/anthropic", "4.0.112"), ("@ai-sdk/openai-compatible", "3.0.97")];
+/// How long installing them may take.
+const MODEL_PACKAGES_TIMEOUT: Duration = Duration::from_secs(600);
+/// What an exploration's config prints when the suite's own model wins over the organization's.
+const SUITE_MODEL_SAID: &str = "[runner] Model: the suite's own model";
 /// Set by a suite that brings its own browser: nothing is downloaded then.
 const OWN_BROWSER_VARIABLE: &str = "CHROMIUM_EXECUTABLE";
 const BROWSERS_VARIABLE: &str = "PLAYWRIGHT_BROWSERS_PATH";
@@ -76,6 +89,9 @@ pub struct TestJob {
     /// The address an exploration opens.
     #[serde(default)]
     pub app_url: Option<String>,
+    /// The session an exploration starts signed in as (`e2e explore --session`).
+    #[serde(default)]
+    pub session: Option<String>,
     /// The suite's folder for a run of tests picked from a listing (docs/e2e-jobs.md →
     /// "Finding the suites"); none: the suite is found on the commit.
     #[serde(default)]
@@ -167,6 +183,70 @@ pub struct ClaimedJob {
     /// For a shared runner: the keys of the person the job runs for.
     #[serde(default)]
     pub credentials: Option<WorkKeys>,
+    /// For an exploration: the organization's model and key, when an owner set one in team-hub
+    /// (a server from before TEAM-27 sends none).
+    #[serde(default)]
+    pub model: Option<JobModel>,
+}
+
+/// The model an organization's owner set in team-hub (Settings → AI agents: the provider chosen,
+/// its address, the model, and its key), as the claim of an exploration hands it over. The key
+/// goes into the environment of `e2e explore` alone (`MODEL_KEY_VARIABLE`), never into a file,
+/// and never shows in the log.
+#[derive(Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobModel {
+    pub provider: String,
+    #[serde(default)]
+    pub provider_name: String,
+    /// "messages": the Anthropic Messages API at `{apiUrl}/v1/messages`; "chat": OpenAI Chat
+    /// Completions at `{apiUrl}/chat/completions`.
+    pub wire: String,
+    pub api_url: String,
+    pub model: String,
+    pub api_key: String,
+    /// For "chat": the role of the instructions and the field that caps an answer, where the
+    /// provider differs from a plain Chat Completions request (`system`, `max_tokens`).
+    #[serde(default)]
+    pub system_role: Option<String>,
+    #[serde(default)]
+    pub max_tokens_field: Option<String>,
+}
+
+impl std::fmt::Debug for JobModel {
+    /// The key is never shown.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("JobModel")
+            .field("provider", &self.provider)
+            .field("wire", &self.wire)
+            .field("api_url", &self.api_url)
+            .field("model", &self.model)
+            .field("api_key", &"***")
+            .finish()
+    }
+}
+
+impl JobModel {
+    /// Whether this runner can build the model: it knows the wire format.
+    pub fn is_known(&self) -> bool {
+        matches!(self.wire.as_str(), "messages" | "chat")
+    }
+
+    /// The provider package the model is built with.
+    fn package(&self) -> &'static str {
+        match self.wire.as_str() {
+            "messages" => "@ai-sdk/anthropic",
+            _ => "@ai-sdk/openai-compatible",
+        }
+    }
+
+    /// How the log names it.
+    fn shown(&self) -> String {
+        let name = if self.provider_name.is_empty() { &self.provider } else { &self.provider_name };
+
+        format!("{name} / {}", self.model)
+    }
 }
 
 /// `PATCH /jobs/{id}`: only what is set is sent.
@@ -178,6 +258,9 @@ pub struct JobPatch {
     pub step: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The organization's model went with an exploration, but the suite's own runs instead.
+    #[serde(rename = "suiteModel", skip_serializing_if = "std::ops::Not::not")]
+    pub suite_model: bool,
 }
 
 /// Who a job's processes run as.
@@ -306,7 +389,21 @@ struct Session {
     waiting: Vec<String>,
     /// The process groups this job started, for what they leave behind.
     groups: Vec<u32>,
+    /// Set while `e2e explore` runs: its error lines are noted (`said`, `unknown_command`).
+    watching: bool,
+    /// The last line `e2e explore` printed that starts with one of e2e's error codes
+    /// (`MODEL_UNAVAILABLE: …`), for the reason the job failed when no report came.
+    said: Option<String>,
+    /// `e2e explore` was not a command the suite's e2e knows.
+    unknown_command: bool,
+    /// The organization's model went with the job, but the suite's own runs: its model could not
+    /// be added, or the config said the suite brings one. Every word to the server says so, so
+    /// that the job costs the key nothing.
+    suite_model: bool,
 }
+
+/// A line of e2e's that names an error by its code: `MODEL_UNAVAILABLE: explore runs …`.
+static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+: \S").expect("valid regex"));
 
 impl Session {
     fn push(&mut self, line: &str) {
@@ -314,6 +411,22 @@ impl Session {
 
         for secret in &self.masked {
             text = text.replace(secret.as_str(), "***");
+        }
+
+        if self.watching {
+            let said = text.trim();
+
+            if ERROR_LINE.is_match(said) {
+                self.said = Some(said.chars().take(MAX_LINE).collect());
+            }
+
+            if said.to_lowercase().contains("unknown command") {
+                self.unknown_command = true;
+            }
+
+            if said == SUITE_MODEL_SAID {
+                self.suite_model = true;
+            }
         }
 
         if text.chars().count() > MAX_LINE {
@@ -573,7 +686,7 @@ impl JobRunner {
     pub async fn run_next(&self, stop: &mut watch::Receiver<bool>) -> CoreResult<bool> {
         let identity = self.core.job_identity()?;
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
-        let Some(ClaimedJob { job, settings, credentials }) = claimed else { return Ok(false) };
+        let Some(ClaimedJob { job, settings, credentials, model }) = claimed else { return Ok(false) };
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
@@ -581,16 +694,20 @@ impl JobRunner {
             id: job.id,
             step: "cloning",
             env: BTreeMap::new(),
-            masked: settings.secrets.values().filter(|value| value.len() >= 4).cloned().collect(),
+            masked: settings.secrets.values().chain(model.iter().map(|model| &model.api_key)).filter(|value| value.len() >= 4).cloned().collect(),
             timeout_minutes: settings.timeout_minutes.clamp(1, MAX_TIMEOUT_MINUTES),
             deadline: Instant::now() + self.options.minute * settings.timeout_minutes.clamp(1, MAX_TIMEOUT_MINUTES) as u32,
             waiting: Vec::new(),
             groups: Vec::new(),
+            watching: false,
+            said: None,
+            unknown_command: false,
+            suite_model: false,
         };
 
         say(&format!("Test job {} for {}: {} at {}", job.id, job.project_key, job.repo, job.reference));
 
-        let outcome = self.carry_out(&job, &settings, work, &folder, &mut session, stop).await;
+        let outcome = self.carry_out(&job, &settings, work, model.as_ref(), &folder, &mut session, stop).await;
         let error = outcome.as_ref().err().map(Failure::text);
 
         if let Some(error) = &error {
@@ -624,7 +741,7 @@ impl JobRunner {
     async fn step(&self, session: &mut Session, step: &'static str, starting: bool) -> Result<(), Failure> {
         session.step = step;
 
-        let (id, patch) = (session.id, JobPatch { state: starting.then_some("running"), step: Some(step), commit: None });
+        let (id, patch) = (session.id, JobPatch { state: starting.then_some("running"), step: Some(step), commit: None, suite_model: session.suite_model });
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) if job.is_called_off() => Err(Failure::Cancelled),
             Ok(_) => Ok(()),
@@ -650,7 +767,7 @@ impl JobRunner {
 
     /// Whether a person cancelled the job. A server that cannot be asked right now has not said so.
     async fn cancelled(&self, session: &Session) -> bool {
-        let (id, patch) = (session.id, JobPatch { step: Some(session.step), ..Default::default() });
+        let (id, patch) = (session.id, JobPatch { step: Some(session.step), suite_model: session.suite_model, ..Default::default() });
 
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) => job.is_called_off(),
@@ -658,11 +775,13 @@ impl JobRunner {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn carry_out(
         &self,
         job: &TestJob,
         settings: &JobSettings,
         work: Option<WorkGit>,
+        model: Option<&JobModel>,
         folder: &Path,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
@@ -767,21 +886,35 @@ impl JobRunner {
 
         // 3. The suite, recording as the job asks; or the exploration, with a config of its own
         // that opens the address it was asked for.
+        // What only the command of the job gets in its environment: an exploration's model key.
+        let mut only_for_it: BTreeMap<String, String> = BTreeMap::new();
+        let owner = match &self.options.user {
+            JobUser::Other { uid, gid, .. } => Some((*uid, *gid)),
+            JobUser::Same | JobUser::Missing { .. } => None,
+        };
+        // An exploration's model is made ready before the job is said to be exploring: adding its
+        // packages is part of installing, and the server hears with that step when the suite's own
+        // model is used instead.
+        let model = match job.explores() {
+            true => self.organization_model(session, stop, folder, &picked.dir, model, owner).await?,
+            false => None,
+        };
         let (command, output, arguments) = if job.explores() {
             self.step(session, "exploring", false).await?;
 
             let app_url = job.app_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| Failure::because("The job names no address of an app to explore."))?;
-            let owner = match &self.options.user {
-                JobUser::Other { uid, gid, .. } => Some((*uid, *gid)),
-                JobUser::Same | JobUser::Missing { .. } => None,
-            };
+            let arguments = explore_arguments(job).map_err(Failure::Because)?;
+
+            if let Some(model) = model {
+                only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
+            }
 
             // Into `suite`, by way of the job's folder: `source` is its "src".
-            write_below(folder, &Path::new("src").join(&picked.dir), EXPLORE_CONFIG, explore_config(&picked.config, app_url, job.id).as_bytes(), owner)
+            write_below(folder, &Path::new("src").join(&picked.dir), EXPLORE_CONFIG, explore_config(&picked.config, app_url, job.id, model).as_bytes(), owner)
                 .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
             session.push(&format!("[runner] Exploring {app_url} with {} (the suite's {} pointed at it)", EXPLORE_CONFIG, picked.config));
 
-            ("e2e explore", DEFAULT_OUTPUT.to_string(), explore_arguments(job).map_err(Failure::Because)?)
+            ("e2e explore", DEFAULT_OUTPUT.to_string(), arguments)
         } else {
             self.step(session, "running", false).await?;
 
@@ -804,14 +937,25 @@ impl JobRunner {
         // A report that came with the repository must not pass for this run's.
         let report = suite.join(&output).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);
-        let ended = self.exec(session, stop, "npx", &arguments, &suite).await?;
+        session.watching = job.explores();
+        let ended = self.exec_with(session, stop, "npx", &arguments, &suite, None, &only_for_it).await;
+        session.watching = false;
+
+        // Stopped after the config said the suite's own model runs: the server hears that before
+        // the job ends, as it would have with the next step.
+        if ended.is_err() && session.suite_model {
+            let _ = self.cancelled(session).await;
+        }
+
+        let ended = ended?;
 
         // 4. The report, then the files it names.
         self.step(session, "uploading", false).await?;
 
         let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
         let shown = Path::new(&picked.dir).join(&output).join(REPORT_FILE).display().to_string();
-        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended)).await;
+        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command };
+        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended, &said)).await;
 
         match sent {
             Ok(Ok(lines)) => lines.iter().for_each(|line| session.push(line)),
@@ -846,7 +990,7 @@ impl JobRunner {
 
             let mut listing = Vec::new();
             let arguments = owned(&["--no", "--", "e2e", "list", "--reporter", "json"]);
-            let ended = self.exec_with(session, stop, "npx", &arguments, &source.join(&suite.dir), Some(&mut listing)).await?;
+            let ended = self.exec_with(session, stop, "npx", &arguments, &source.join(&suite.dir), Some(&mut listing), &BTreeMap::new()).await?;
 
             if ended != Some(0) {
                 return Err(Failure::because(format!(
@@ -954,11 +1098,174 @@ impl JobRunner {
         arguments: &[String],
         folder: &Path,
     ) -> Result<Option<i32>, Failure> {
-        self.exec_with(session, stop, program, arguments, folder, None).await
+        self.exec_with(session, stop, program, arguments, folder, None, &BTreeMap::new()).await
+    }
+
+    /// The organization's `model` for an exploration, when it went with the job and this runner can
+    /// build it in the suite of `suite_dir`. Otherwise the suite's own model is used, and when the
+    /// organization's went with the job, the server is told so (`Session::suite_model`).
+    async fn organization_model<'a>(
+        &self,
+        session: &mut Session,
+        stop: &mut watch::Receiver<bool>,
+        folder: &Path,
+        suite_dir: &str,
+        model: Option<&'a JobModel>,
+        owner: Option<(u32, u32)>,
+    ) -> Result<Option<&'a JobModel>, Failure> {
+        let Some(model) = model else {
+            session.push("[runner] Model: the suite's own model (team-hub handed no model key of the organization)");
+
+            return Ok(None);
+        };
+        // Built in the config from packages the suite may not have: the runner's own, linked into
+        // the suite's node_modules for this job.
+        let unusable = match model.is_known() {
+            false => format!("The organization's model speaks \"{}\", which this runner does not know; update it.", model.wire),
+            true => match self.add_model_packages(session, stop, folder, suite_dir, model, owner).await? {
+                Ok(()) => return Ok(Some(model)),
+                Err(reason) => format!("The organization's model could not be added: {reason}"),
+            },
+        };
+
+        session.push(&format!("[runner] {unusable} The suite's own model is used."));
+        session.suite_model = true;
+
+        Ok(None)
+    }
+
+    /// The packages the organization's `model` is built with, in the suite of `suite_dir`: the
+    /// runner's own, installed once, linked where the suite and e2e lack them. Why they could not
+    /// be added, as the inner error; the job cancelled, out of time or the runner stopping, as the
+    /// outer one.
+    async fn add_model_packages(
+        &self,
+        session: &mut Session,
+        stop: &mut watch::Receiver<bool>,
+        folder: &Path,
+        suite_dir: &str,
+        model: &JobModel,
+        owner: Option<(u32, u32)>,
+    ) -> Result<Result<(), String>, Failure> {
+        let packages = match self.model_packages(session, stop).await? {
+            Ok(packages) => packages,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let (place, dir, wanted) = (folder.to_path_buf(), suite_dir.to_string(), vec!["ai", model.package()]);
+        let linked = match tokio::task::spawn_blocking(move || link_model_packages(&place, &dir, &packages, &wanted, owner)).await {
+            Ok(Ok(linked)) => linked,
+            Ok(Err(reason)) => return Ok(Err(reason)),
+            Err(error) => return Ok(Err(format!("adding the model's packages failed: {error}."))),
+        };
+
+        if !linked.is_empty() {
+            session.push(&format!("[runner] Added {} for the organization's model: the runner's own, not the suite's, for this job only", linked.join(", ")));
+        }
+
+        Ok(Ok(()))
+    }
+
+    /// The AI SDK packages of `MODEL_PACKAGES` in the runner's folder for them, installed there
+    /// once (with npm, its scripts not run) and kept for the jobs after: the `node_modules`
+    /// folder that holds them. Where jobs run as another user, a job reads them and cannot change
+    /// them: a repository's code must not leave something there for the next job, which has a
+    /// key. Where they run as the runner's own user (the desktop app, a runner that is not root),
+    /// any job can change them, as it can everything else of the runner's.
+    async fn model_packages(&self, session: &mut Session, stop: &mut watch::Receiver<bool>) -> Result<Result<PathBuf, String>, Failure> {
+        let folder = model_packages_folder(&self.options.folders.model_packages);
+        let modules = folder.join("node_modules");
+
+        if folder.join(".complete").is_file() {
+            return Ok(Ok(modules));
+        }
+
+        let names = MODEL_PACKAGES.iter().map(|(name, version)| format!("{name} {version}")).collect::<Vec<_>>().join(", ");
+        session.push(&format!("[runner] Installing {names} for the organization's model, once for this runner"));
+        self.send_log(session).await;
+
+        let installing = self.options.folders.model_packages.join(format!(".installing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&installing);
+
+        if let Err(error) = std::fs::create_dir_all(&installing) {
+            return Ok(Err(format!("the folder for the model's packages could not be made: {error}.")));
+        }
+
+        let dependencies: serde_json::Map<String, Value> =
+            MODEL_PACKAGES.iter().map(|(name, version)| ((*name).to_string(), Value::String((*version).to_string()))).collect();
+        let manifest = serde_json::json!({ "name": "team-hub-model-packages", "private": true, "dependencies": dependencies });
+
+        if let Err(error) = std::fs::write(installing.join("package.json"), manifest.to_string()) {
+            return Ok(Err(format!("the model's packages could not be listed: {error}.")));
+        }
+
+        let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+        let mut command = tokio::process::Command::new(npm);
+        command
+            .args(["install", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev", "--loglevel=error"])
+            .current_dir(&installing)
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+
+        // npm is killed when it is given up on (`kill_on_drop`), and what it left goes.
+        // Why npm did not install them, or why the job stops.
+        let ran: Result<std::process::Output, Result<String, Failure>> = match self.within_job(session, stop, MODEL_PACKAGES_TIMEOUT, command.output()).await {
+            Ok(Some(Ok(output))) => Ok(output),
+            Ok(Some(Err(error))) => Err(Ok(format!("npm could not be started to install the model's packages: {error}."))),
+            Ok(None) => Err(Ok(format!("installing the model's packages took longer than {} minutes.", MODEL_PACKAGES_TIMEOUT.as_secs() / 60))),
+            Err(failure) => Err(Err(failure)),
+        };
+        let output = match ran {
+            Ok(output) => output,
+            Err(why) => {
+                let _ = std::fs::remove_dir_all(&installing);
+
+                return why.map(Err);
+            }
+        };
+
+        if !output.status.success() {
+            String::from_utf8_lossy(&output.stderr).lines().rev().take(10).collect::<Vec<_>>().into_iter().rev().for_each(|line| session.push(line));
+            let _ = std::fs::remove_dir_all(&installing);
+
+            return Ok(Err(format!("npm could not install the model's packages ({names}); its output is above.")));
+        }
+
+        Ok(put_model_packages_in_place(&installing, &folder, &names).map(|()| modules))
+    }
+
+    /// `work`, or `None` once `limit` has passed; given up on as a command of the job is
+    /// (`exec_with`) when the job is cancelled, runs out of time or the runner stops.
+    async fn within_job<T>(
+        &self,
+        session: &Session,
+        stop: &mut watch::Receiver<bool>,
+        limit: Duration,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<Option<T>, Failure> {
+        tokio::pin!(work);
+        let limit = tokio::time::sleep(limit);
+        tokio::pin!(limit);
+        let mut look = tokio::time::interval_at(Instant::now() + self.options.look_every, self.options.look_every);
+
+        loop {
+            tokio::select! {
+                done = &mut work => return Ok(Some(done)),
+                () = &mut limit => return Ok(None),
+                _ = look.tick() => {
+                    if self.cancelled(session).await {
+                        return Err(Failure::Cancelled);
+                    }
+                }
+                () = tokio::time::sleep_until(session.deadline) => return Err(over_time(session)),
+                _ = stop.changed() => return Err(Failure::RunnerStopped),
+            }
+        }
     }
 
     /// `exec`, with what the command prints on stdout kept in `captured` (up to
     /// `MAX_LISTING_BYTES`) instead of sent to the log. Its stderr still goes to the log.
+    /// `only_for_it` is added to the job's environment for this command alone.
+    #[allow(clippy::too_many_arguments)]
     async fn exec_with(
         &self,
         session: &mut Session,
@@ -967,6 +1274,7 @@ impl JobRunner {
         arguments: &[String],
         folder: &Path,
         captured: Option<&mut Vec<u8>>,
+        only_for_it: &BTreeMap<String, String>,
     ) -> Result<Option<i32>, Failure> {
         session.push(&format!("$ {program} {}", arguments.join(" ")));
 
@@ -982,6 +1290,7 @@ impl JobRunner {
             .current_dir(folder)
             .env_clear()
             .envs(&session.env)
+            .envs(only_for_it)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1050,9 +1359,7 @@ impl JobRunner {
                         break Err(Failure::Cancelled);
                     }
                 }
-                () = tokio::time::sleep_until(session.deadline) => {
-                    break Err(Failure::because(format!("Stopped after {} minutes, the project's limit for a job.", session.timeout_minutes)));
-                }
+                () = tokio::time::sleep_until(session.deadline) => break Err(over_time(session)),
                 _ = stop.changed() => break Err(Failure::RunnerStopped),
             }
         };
@@ -1081,6 +1388,11 @@ impl JobRunner {
 
         ended
     }
+}
+
+/// A job stopped at the project's limit for one.
+fn over_time(session: &Session) -> Failure {
+    Failure::because(format!("Stopped after {} minutes, the project's limit for a job.", session.timeout_minutes))
 }
 
 /// What a listing may print: more is not read.
@@ -1145,6 +1457,19 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
 
     arguments.push(goal.to_string());
     arguments.extend(owned(&["--config", EXPLORE_CONFIG, "--output", DEFAULT_OUTPUT]));
+
+    // Signed in as a session a setup test of the suite saves (`docs/explore.mdx` → "Start signed in").
+    if let Some(session) = job.session.as_deref().map(str::trim).filter(|session| !session.is_empty()) {
+        let fits = session.len() <= 64
+            && session.chars().next().is_some_and(|first| first.is_ascii_alphanumeric())
+            && session.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'));
+
+        if !fits {
+            return Err(format!("\"{session}\" is not the name of a session: letters, digits, '.', '_' and '-', starting with a letter or a digit."));
+        }
+
+        arguments.extend(["--session".to_string(), session.to_string()]);
+    }
     // An exploration is one attempt: a retry mode would record nothing.
     arguments.push(format!("--video={}", match mode(&job.video, "on") {
         "on-first-retry" => "on",
@@ -1159,23 +1484,290 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
 /// with its first target, the one `e2e explore` opens, pointed at `app_url` and starting no app
 /// command of its own. So the exploration opens the address the job was asked for, whatever the
 /// suite's config says, and the suite keeps its agents, models, secrets and sessions.
-pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64) -> String {
-    let url = serde_json::to_string(app_url).unwrap_or_else(|_| "\"\"".to_string());
-    let base = serde_json::to_string(&format!("./{suite_config}")).unwrap_or_else(|_| "\"./e2e.config.ts\"".to_string());
-
-    format!(
+///
+/// With `model`, the organization's model from team-hub becomes `agents.default.model` unless the
+/// suite's own `agents.default` has a model or an executor of its own, which is decided when the
+/// config loads: the suite's own wins. It is built with the AI SDK provider package of its wire
+/// format (`createAnthropic` for "messages", `createOpenAICompatible` for "chat"), with the key
+/// from `MODEL_KEY_VARIABLE`: the key itself is never in the file. The config says in the log
+/// which model it took.
+pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64, model: Option<&JobModel>) -> String {
+    let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    let url = text(app_url);
+    let base = text(&format!("./{suite_config}"));
+    let mut config = format!(
         "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
          // target opening the address the exploration was asked for instead of starting the app itself.\n\
          import config from {base};\n\
          \n\
          const url = {url};\n\
-         const [first, ...others] = config.targets;\n\
+         const [first, ...others] = config.targets;\n"
+    );
+
+    let Some(model) = model.filter(|model| model.is_known()) else {
+        config.push_str(
+            "\n\
+             export default {\n\
+             \x20 ...config,\n\
+             \x20 targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n\
+             };\n",
+        );
+
+        return config;
+    };
+
+    let id = text(&model.model);
+    let built = match model.wire.as_str() {
+        "messages" => format!(
+            "\x20 const {{ createAnthropic }} = await import(\"@ai-sdk/anthropic\");\n\
+             \n\
+             \x20 return createAnthropic({{ apiKey: process.env.{MODEL_KEY_VARIABLE}, baseURL: {} }})({id});\n",
+            text(&format!("{}/v1", model.api_url.trim_end_matches('/')))
+        ),
+        _ => {
+            let system_role = model.system_role.as_deref().filter(|role| *role != "system");
+            let max_tokens_field = model.max_tokens_field.as_deref().filter(|field| *field != "max_tokens");
+            // The request as the provider wants it, where it differs from a plain Chat Completions one.
+            let transform = match (system_role, max_tokens_field) {
+                (None, None) => String::new(),
+                (role, field) => format!(
+                    ",\n\
+                     \x20   transformRequestBody: (body) => {{\n\
+                     \x20     const {{ max_tokens, messages, ...rest }} = body;\n\
+                     \n\
+                     \x20     return {{\n\
+                     \x20       ...rest,\n\
+                     \x20       ...(max_tokens === undefined ? {{}} : {{ [{}]: max_tokens }}),\n\
+                     \x20       ...(messages === undefined ? {{}} : {{ messages: messages.map((message) => (message.role === \"system\" ? {{ ...message, role: {} }} : message)) }}),\n\
+                     \x20     }};\n\
+                     \x20   }}",
+                    text(field.unwrap_or("max_tokens")),
+                    text(role.unwrap_or("system"))
+                ),
+            };
+
+            format!(
+                "\x20 const {{ createOpenAICompatible }} = await import(\"@ai-sdk/openai-compatible\");\n\
+                 \x20 const provider = createOpenAICompatible({{\n\
+                 \x20   name: {},\n\
+                 \x20   apiKey: process.env.{MODEL_KEY_VARIABLE},\n\
+                 \x20   baseURL: {}{transform},\n\
+                 \x20 }});\n\
+                 \n\
+                 \x20 return provider.chatModel({id});\n",
+                text(&model.provider),
+                text(model.api_url.trim_end_matches('/'))
+            )
+        }
+    };
+    let said = text(&format!("[runner] Model: {} (the organization's key)", model.shown()));
+    let own = text(SUITE_MODEL_SAID);
+
+    config.push_str(&format!(
+        "\n\
+         // The organization's model from team-hub, for a suite that brings none: its own model or executor wins.\n\
+         const own = config.agents?.default;\n\
+         const suiteHasModel = own?.model !== undefined || own?.executor !== undefined;\n\
+         \n\
+         async function organizationModel() {{\n\
+         {built}\
+         }}\n\
+         \n\
+         const agents = suiteHasModel ? config.agents : {{ ...config.agents, default: {{ ...own, model: await organizationModel() }} }};\n\
+         \n\
+         // Once, though every process of the run loads the config.\n\
+         if (process.env.TEAM_HUB_MODEL_SAID === undefined) {{\n\
+         \x20 process.env.TEAM_HUB_MODEL_SAID = \"1\";\n\
+         \x20 console.log(suiteHasModel ? {own} : {said});\n\
+         }}\n\
          \n\
          export default {{\n\
          \x20 ...config,\n\
+         \x20 agents,\n\
          \x20 targets: [{{ ...first, app: {{ ...first.app, url, command: undefined, readyUrl: undefined }} }}, ...others],\n\
          }};\n"
-    )
+    ));
+
+    config
+}
+
+/// The folder of `MODEL_PACKAGES` in the runner's folder for them, named after their versions, so
+/// that other pins install beside the old ones instead of over them.
+pub fn model_packages_folder(cache: &Path) -> PathBuf {
+    cache.join(MODEL_PACKAGES.iter().map(|(name, version)| format!("{}-{version}", name.trim_start_matches("@ai-sdk/"))).collect::<Vec<_>>().join("_"))
+}
+
+/// The model's packages, installed in `installing`, put in place as `folder` for the jobs after
+/// (`model_packages`): readable by everyone and writable by the runner alone, as is the folder of
+/// all versions above, marked complete (`names`), and moved there in one rename.
+pub fn put_model_packages_in_place(installing: &Path, folder: &Path, names: &str) -> Result<(), String> {
+    if let Some(versions) = folder.parent() {
+        readable_by_all_folder(versions);
+    }
+
+    std::fs::write(installing.join(".complete"), names).map_err(|error| format!("the model's packages could not be marked as installed: {error}."))?;
+    readable_by_all(installing);
+    let _ = std::fs::remove_dir_all(folder);
+
+    std::fs::rename(installing, folder).map_err(|error| format!("the model's packages could not be put in place: {error}."))
+}
+
+/// Lets everyone list `folder` and pass through it, and nobody but its owner write to it.
+fn readable_by_all_folder(folder: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755));
+    }
+
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
+/// Lets everyone read what is in `folder` and pass through its folders: the job's user reads the
+/// model's packages, which are the runner's.
+fn readable_by_all(folder: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        fn walk(path: &Path) {
+            let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+
+            if meta.file_type().is_symlink() {
+                return;
+            }
+
+            let mode = meta.permissions().mode();
+            let wanted = if meta.is_dir() { mode | 0o555 } else { mode | 0o444 | if mode & 0o100 != 0 { 0o111 } else { 0 } };
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted & 0o7755));
+
+            if meta.is_dir() {
+                std::fs::read_dir(path).into_iter().flatten().flatten().for_each(|entry| walk(&entry.path()));
+            }
+        }
+
+        walk(folder);
+    }
+
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
+/// Makes `wanted` packages (of `MODEL_PACKAGES`) resolvable where they are imported, in the job's
+/// checkout, by a link to each in the runner's `packages` folder where nothing of that name is
+/// found. Node resolves a package from the real path of the file that imports it (links followed)
+/// upward through every `node_modules` (ESM takes no `NODE_PATH`). The provider's package is
+/// imported by the config, in the suite's folder: it goes in the `node_modules` of the nearest
+/// folder from the suite up that has e2e. `ai` is imported by e2e's core (`@e2e-dev/core`, else
+/// `e2e` itself), which pnpm and bun's isolated linker keep in a store of their own
+/// (`node_modules/.pnpm/…`, `node_modules/.bun/…`) that the suite's folders are not above: it goes
+/// in the `node_modules` that holds core's real folder, which with npm's hoisted layout is the
+/// same one. A link that leads out of the checkout is an error. What the suite has of them is its
+/// own and is left alone; nothing else in the checkout changes, and the links go with the job's
+/// folder. The names linked.
+fn link_model_packages(folder: &Path, suite_dir: &str, packages: &Path, wanted: &[&str], owner: Option<(u32, u32)>) -> Result<Vec<String>, String> {
+    let source = folder.join("src");
+    let checkout = source.canonicalize().map_err(|error| format!("the checkout could not be read: {error}."))?;
+    let mut upward: Vec<PathBuf> = Vec::new();
+    let mut dir = Path::new(suite_dir.trim_matches('/')).to_path_buf();
+
+    loop {
+        upward.push(dir.clone());
+
+        if !dir.pop() {
+            break;
+        }
+    }
+
+    let has = |dir: &Path, name: &str| std::fs::symlink_metadata(source.join(dir).join("node_modules").join(name)).is_ok();
+    let Some(root) = upward.iter().position(|dir| has(dir, "e2e")) else {
+        return Err("the suite has no e2e in a node_modules folder.".to_string());
+    };
+    let shown = |path: &Path| path.strip_prefix(&checkout).or_else(|_| path.strip_prefix(&source)).unwrap_or(path).display().to_string();
+    // Where e2e and its core really are, inside the checkout.
+    let real = |path: &Path| match path.canonicalize() {
+        Ok(real) if real.starts_with(&checkout) => Ok(real),
+        Ok(_) => Err(format!("{} leads out of the checkout.", shown(path))),
+        Err(error) => Err(format!("{} could not be followed: {error}.", shown(path))),
+    };
+    let e2e = real(&source.join(&upward[root]).join("node_modules/e2e"))?;
+    let core = match resolve_from(&checkout, &e2e, "@e2e-dev/core") {
+        Some(core) => real(&core)?,
+        None => e2e,
+    };
+    let mut linked = Vec::new();
+
+    for name in wanted {
+        let below = if *name == "ai" {
+            if resolve_from(&checkout, &core, name).is_some() {
+                continue;
+            }
+
+            let holder = core.ancestors().find(|dir| dir.file_name() == Some(std::ffi::OsStr::new("node_modules")));
+            let holder = holder.ok_or_else(|| format!("e2e's core, {}, is in no node_modules folder.", shown(&core)))?;
+
+            Path::new("src").join(holder.strip_prefix(&checkout).unwrap_or(holder))
+        } else {
+            if upward[..=root].iter().any(|dir| has(dir, name)) {
+                continue;
+            }
+
+            Path::new("src").join(&upward[root]).join("node_modules")
+        };
+
+        link_below(folder, &below, name, &packages.join(name), owner).map_err(|error| format!("{name} could not be added to {}: {error}.", below.display()))?;
+        linked.push((*name).to_string());
+    }
+
+    Ok(linked)
+}
+
+/// Where Node finds package `name` for a file of the package whose real folder is `from`: in the
+/// `node_modules` of each folder from there up (but those that are one), as far as the
+/// `checkout` goes. A link there counts only when it leads somewhere.
+fn resolve_from(checkout: &Path, from: &Path, name: &str) -> Option<PathBuf> {
+    from.ancestors()
+        .take_while(|dir| dir.starts_with(checkout))
+        .filter(|dir| dir.file_name() != Some(std::ffi::OsStr::new("node_modules")))
+        .map(|dir| dir.join("node_modules").join(name))
+        .find(|path| path.exists())
+}
+
+/// Opens `name` in the folder `dir`, as itself: a link there is an error.
+#[cfg(unix)]
+fn open_at(dir: &std::os::fd::OwnedFd, name: &std::ffi::OsStr, flags: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::CString::new(name.as_bytes())?;
+    // SAFETY: `dir` is an open folder and `name` a NUL-terminated name that live through the call.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
+
+    match fd {
+        -1 => Err(std::io::Error::last_os_error()),
+        // SAFETY: a descriptor `openat` just returned, owned by nothing else.
+        fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+    }
+}
+
+/// The folder `below` the job's `folder`, opened folder by folder, each as itself.
+#[cfg(unix)]
+fn open_below(folder: &Path, below: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::path::Component;
+
+    let mut dir = std::os::fd::OwnedFd::from(std::fs::File::open(folder)?);
+
+    for part in below.components() {
+        match part {
+            Component::Normal(part) => dir = open_at(&dir, part, libc::O_RDONLY | libc::O_DIRECTORY)?,
+            Component::CurDir => {}
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a folder inside the job's", below.display()))),
+        }
+    }
+
+    Ok(dir)
 }
 
 /// Writes a file of the runner's, `name`, into the folder `below` the job's `folder`, and gives it
@@ -1189,32 +1781,9 @@ pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64) -> String 
 fn write_below(folder: &Path, below: &Path, name: &str, bytes: &[u8], owner: Option<(u32, u32)>) -> std::io::Result<()> {
     use std::ffi::{CString, OsStr};
     use std::io::Write;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-    use std::path::Component;
+    use std::os::fd::AsRawFd;
 
-    fn open_at(dir: &OwnedFd, name: &OsStr, flags: libc::c_int) -> std::io::Result<OwnedFd> {
-        let name = CString::new(name.as_bytes())?;
-        // SAFETY: `dir` is an open folder and `name` a NUL-terminated name that live through the call.
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
-
-        match fd {
-            -1 => Err(std::io::Error::last_os_error()),
-            // SAFETY: a descriptor `openat` just returned, owned by nothing else.
-            fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
-        }
-    }
-
-    let mut dir = OwnedFd::from(std::fs::File::open(folder)?);
-
-    for part in below.components() {
-        match part {
-            Component::Normal(part) => dir = open_at(&dir, part, libc::O_RDONLY | libc::O_DIRECTORY)?,
-            Component::CurDir => {}
-            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a folder inside the job's", below.display()))),
-        }
-    }
-
+    let dir = open_below(folder, below)?;
     let file_name = CString::new(name)?;
 
     // SAFETY: as for `openat`; a link at the name is taken away itself, never what it points at.
@@ -1236,6 +1805,74 @@ fn write_below(folder: &Path, below: &Path, name: &str, bytes: &[u8], owner: Opt
     }
 
     std::fs::File::from(file).write_all(bytes)
+}
+
+/// Puts a link to `target` at `name` (`ai`, or a scoped `@ai-sdk/anthropic`) in the folder `below`
+/// the job's `folder`, which the job's user owns: with the same care as `write_below`, so that a
+/// link the repository or its install put on the way cannot send the runner elsewhere. A scope's
+/// folder that is not there is made; whatever is at the name goes first (never what it points
+/// at). What is made is given to `owner`.
+#[cfg(unix)]
+fn link_below(folder: &Path, below: &Path, name: &str, target: &Path, owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    use std::ffi::{CString, OsStr};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut dir = open_below(folder, below)?;
+    let parts: Vec<&str> = name.split('/').collect();
+    let (last, scopes) = parts.split_last().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no name"))?;
+    let given = |dir: &std::os::fd::OwnedFd, name: &CString| -> std::io::Result<()> {
+        if let Some((uid, gid)) = owner {
+            // SAFETY: `dir` is open and `name` NUL-terminated; a link is changed itself, never what it points at.
+            if unsafe { libc::fchownat(dir.as_raw_fd(), name.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+
+        Ok(())
+    };
+
+    for scope in scopes {
+        let scope_name = CString::new(*scope)?;
+
+        // SAFETY: as for `openat`.
+        if unsafe { libc::mkdirat(dir.as_raw_fd(), scope_name.as_ptr(), 0o755) } == 0 {
+            given(&dir, &scope_name)?;
+        } else {
+            let error = std::io::Error::last_os_error();
+
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+
+        dir = open_at(&dir, OsStr::new(scope), libc::O_RDONLY | libc::O_DIRECTORY)?;
+    }
+
+    let link_name = CString::new(*last)?;
+    let target = CString::new(target.as_os_str().as_bytes())?;
+
+    // SAFETY: as for `openat`; a link at the name is taken away itself.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), link_name.as_ptr(), 0) } != 0 {
+        let error = std::io::Error::last_os_error();
+
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+
+    // SAFETY: `target` and `link_name` are NUL-terminated and `dir` is open through the call.
+    if unsafe { libc::symlinkat(target.as_ptr(), dir.as_raw_fd(), link_name.as_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    given(&dir, &link_name)
+}
+
+/// Without unix there are no links a runner makes for a job.
+#[cfg(not(unix))]
+fn link_below(_folder: &Path, _below: &Path, _name: &str, _target: &Path, _owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a runner adds the model's packages on Linux and macOS only; add ai and the provider's package to the suite"))
 }
 
 /// Where a job runs as the runner's own user, which is all there is without unix.
@@ -1325,14 +1962,43 @@ fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, comm
     }
 }
 
-/// Sends the report and every file it names that is on disk, then the trace pages. Returns
-/// lines for the job's log; an error when there is no report to send.
-fn send_results(core: &Core, job: &TestJob, report: &Path, results: &Path, shown: &str, command: &str, ended: Option<i32>) -> Result<Vec<String>, String> {
-    let no_report = || match job.explores() {
-        true => format!(
+/// What the command of an exploration said that tells why it left no report.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    /// The last line naming one of e2e's error codes (`MODEL_UNAVAILABLE: …`).
+    pub error_line: Option<String>,
+    /// e2e did not know the command.
+    pub unknown_command: bool,
+}
+
+/// Why an exploration left no report, from what its command said: e2e's own error line when it
+/// printed one, that the suite's e2e has no explore command when it said so, else the log.
+pub fn no_exploration_report(shown: &str, command: &str, ended: Option<i32>, said: &Said) -> String {
+    match (&said.error_line, said.unknown_command) {
+        (Some(line), _) => format!("The exploration left no report at {shown} ({command} ended with {}): {line}", exit_text(ended)),
+        (None, true) => format!(
             "The exploration left no report at {shown} ({command} ended with {}). Its output is in the log; exploring needs an e2e in the suite that has the explore command.",
             exit_text(ended)
         ),
+        (None, false) => format!("The exploration left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
+    }
+}
+
+/// Sends the report and every file it names that is on disk, then the trace pages. Returns
+/// lines for the job's log; an error when there is no report to send.
+#[allow(clippy::too_many_arguments)]
+fn send_results(
+    core: &Core,
+    job: &TestJob,
+    report: &Path,
+    results: &Path,
+    shown: &str,
+    command: &str,
+    ended: Option<i32>,
+    said: &Said,
+) -> Result<Vec<String>, String> {
+    let no_report = || match job.explores() {
+        true => no_exploration_report(shown, command, ended, said),
         false => format!("The suite left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
     };
     let meta = std::fs::symlink_metadata(report).map_err(|_| no_report())?;
@@ -1415,13 +2081,273 @@ mod tests {
 
     #[test]
     fn the_config_of_an_exploration_points_the_suites_first_target_at_the_address() {
-        let config = explore_config("e2e.config.mjs", "https://staging.example.com/a?b=\"c\"", 7);
+        let config = explore_config("e2e.config.mjs", "https://staging.example.com/a?b=\"c\"", 7, None);
 
         assert!(config.starts_with("// Written by the team-hub runner for exploration job 7"), "{config}");
         assert!(config.contains("import config from \"./e2e.config.mjs\";\n"), "{config}");
         // The address is a string of JavaScript, whatever it holds.
         assert!(config.contains(r#"const url = "https://staging.example.com/a?b=\"c\"";"#), "{config}");
         assert!(config.contains("\n  ...config,\n  targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n};\n"), "{config}");
+        // Without the organization's model the suite keeps its own agents.
+        assert!(!config.contains("agents") && !config.contains(MODEL_KEY_VARIABLE), "{config}");
+    }
+
+    fn model(wire: &str) -> JobModel {
+        serde_json::from_value(json!({
+            "provider": if wire == "messages" { "anthropic" } else { "openai" },
+            "providerName": if wire == "messages" { "Anthropic" } else { "OpenAI" },
+            "wire": wire,
+            "apiUrl": if wire == "messages" { "https://api.anthropic.com/" } else { "https://api.openai.com/v1" },
+            "model": if wire == "messages" { "claude-sonnet-5-5" } else { "gpt-6.2-sol" },
+            "apiKey": "sk-org-secret-1234",
+            "systemRole": if wire == "messages" { Value::Null } else { json!("developer") },
+            "maxTokensField": if wire == "messages" { Value::Null } else { json!("max_completion_tokens") },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_organizations_model_is_built_in_the_config_for_its_wire_unless_the_suite_has_its_own() {
+        let anthropic = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("messages")));
+
+        assert!(anthropic.contains("const { createAnthropic } = await import(\"@ai-sdk/anthropic\");"), "{anthropic}");
+        assert!(
+            anthropic.contains("return createAnthropic({ apiKey: process.env.TEAM_HUB_MODEL_KEY, baseURL: \"https://api.anthropic.com/v1\" })(\"claude-sonnet-5-5\");"),
+            "{anthropic}"
+        );
+        // The suite's own model or executor wins, decided when the config loads.
+        assert!(anthropic.contains("const suiteHasModel = own?.model !== undefined || own?.executor !== undefined;"), "{anthropic}");
+        assert!(
+            anthropic.contains("const agents = suiteHasModel ? config.agents : { ...config.agents, default: { ...own, model: await organizationModel() } };"),
+            "{anthropic}"
+        );
+        assert!(anthropic.contains("\n  ...config,\n  agents,\n  targets: ["), "{anthropic}");
+        assert!(anthropic.contains("\"[runner] Model: the suite's own model\" : \"[runner] Model: Anthropic / claude-sonnet-5-5 (the organization's key)\""), "{anthropic}");
+        assert!(!anthropic.contains("openai-compatible"), "{anthropic}");
+
+        let openai = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("chat")));
+
+        assert!(openai.contains("const { createOpenAICompatible } = await import(\"@ai-sdk/openai-compatible\");"), "{openai}");
+        assert!(openai.contains("    name: \"openai\",\n    apiKey: process.env.TEAM_HUB_MODEL_KEY,\n    baseURL: \"https://api.openai.com/v1\","), "{openai}");
+        assert!(openai.contains("return provider.chatModel(\"gpt-6.2-sol\");"), "{openai}");
+        // OpenAI's own request: its instructions as the developer's, its cap on the answer by its name.
+        assert!(openai.contains("{ [\"max_completion_tokens\"]: max_tokens }") && openai.contains("role: \"developer\""), "{openai}");
+        assert!(openai.contains("OpenAI / gpt-6.2-sol (the organization's key)"), "{openai}");
+
+        // A provider that takes a plain Chat Completions request gets it unchanged.
+        let mut plain = model("chat");
+        (plain.system_role, plain.max_tokens_field, plain.provider) = (Some("system".to_string()), Some("max_tokens".to_string()), "openrouter".to_string());
+        let plain = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&plain));
+        assert!(plain.contains("name: \"openrouter\"") && !plain.contains("transformRequestBody"), "{plain}");
+
+        // The key itself is in no file; a wire this runner does not know adds no model.
+        for config in [&anthropic, &openai] {
+            assert!(!config.contains("sk-org-secret-1234"), "{config}");
+        }
+        let mut unknown = model("chat");
+        unknown.wire = "responses".to_string();
+        assert!(!explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&unknown)).contains("agents"));
+    }
+
+    #[test]
+    fn the_model_key_shows_in_no_debug_output() {
+        let claimed: ClaimedJob = serde_json::from_value(json!({
+            "job": { "id": 7, "projectKey": "WEB", "repo": "acme/web", "ref": "main", "kind": "explore", "goal": "g" },
+            "settings": {},
+            "model": { "provider": "anthropic", "wire": "messages", "apiUrl": "https://api.anthropic.com", "model": "claude-sonnet-5-5", "apiKey": "sk-org-secret-1234" },
+        }))
+        .unwrap();
+
+        assert_eq!(claimed.model.as_ref().unwrap().api_key, "sk-org-secret-1234");
+        assert!(!format!("{claimed:?}").contains("sk-org-secret-1234"));
+        // A server from before sends no model.
+        let older: ClaimedJob = serde_json::from_value(json!({ "job": { "id": 7, "projectKey": "WEB", "repo": "acme/web", "ref": "main" }, "settings": {} })).unwrap();
+        assert_eq!(older.model, None);
+    }
+
+    #[test]
+    fn an_exploration_starts_signed_in_as_the_session_it_names() {
+        let mut job = exploration(Some("Explore the admin settings"), "on");
+        job.session = Some("admin".to_string());
+
+        let arguments = explore_arguments(&job).unwrap();
+        assert_eq!(&arguments[5..9], &owned(&["--config", EXPLORE_CONFIG, "--output", ".e2e"]));
+        assert_eq!(&arguments[9..11], &owned(&["--session", "admin"]));
+
+        for wrong in ["-x", "--config=evil.ts", "a b", "admin;rm"] {
+            job.session = Some(wrong.to_string());
+            assert!(explore_arguments(&job).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn an_exploration_without_a_report_says_what_e2e_said() {
+        let unavailable = "MODEL_UNAVAILABLE: explore runs the built-in agent, which requires a model, and agents.default has none";
+        let mut session = Session {
+            id: 1,
+            step: "exploring",
+            env: BTreeMap::new(),
+            masked: Vec::new(),
+            deadline: Instant::now(),
+            timeout_minutes: 1,
+            waiting: Vec::new(),
+            groups: Vec::new(),
+            watching: false,
+            said: None,
+            unknown_command: false,
+            suite_model: false,
+        };
+
+        // Only the command of the exploration is listened to.
+        session.push("NPM_CONFIG_ERROR: not from e2e");
+        assert_eq!(session.said, None);
+
+        session.watching = true;
+        session.push(" RUN  e2e v0.26.1");
+        session.push(&format!("\u{1b}[31m{unavailable}\u{1b}[39m"));
+        session.push("CI: true");
+        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command };
+
+        assert_eq!(said.error_line.as_deref(), Some(unavailable));
+        assert_eq!(
+            no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
+            format!("The exploration left no report at e2e/.e2e/report.json (e2e explore ended with exit code 1): {unavailable}")
+        );
+
+        // An e2e without the command: the sentence about the explore command stays.
+        let mut older = Session { said: None, ..session };
+        older.push("error: unknown command 'explore'");
+        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command };
+        assert!(no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said).contains("has the explore command"));
+        assert!(!no_exploration_report("x", "e2e explore", Some(1), &Said::default()).contains("explore command"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_pnpm_ai_is_linked_beside_e2es_core_in_the_store_and_the_provider_where_the_config_is() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-link-pnpm-{}", std::process::id()));
+        let (job, packages, outside) = (root.join("job"), root.join("packages/node_modules"), root.join("outside"));
+        let store = job.join("src/node_modules/.pnpm");
+        let _ = std::fs::remove_dir_all(&root);
+        // pnpm's layout: the suite's e2e and e2e's core are links into the store, where each
+        // package's dependencies are beside it, and the suite's folders are not above them.
+        std::fs::create_dir_all(store.join("e2e@0.26.1/node_modules/e2e")).unwrap();
+        std::fs::create_dir_all(store.join("e2e@0.26.1/node_modules/@e2e-dev")).unwrap();
+        std::fs::create_dir_all(store.join("@e2e-dev+core@0.26.1/node_modules/@e2e-dev/core/dist")).unwrap();
+        std::os::unix::fs::symlink("../../../@e2e-dev+core@0.26.1/node_modules/@e2e-dev/core", store.join("e2e@0.26.1/node_modules/@e2e-dev/core")).unwrap();
+        std::fs::create_dir_all(job.join("src/apps/e2e/node_modules")).unwrap();
+        std::os::unix::fs::symlink("../../../node_modules/.pnpm/e2e@0.26.1/node_modules/e2e", job.join("src/apps/e2e/node_modules/e2e")).unwrap();
+        std::fs::create_dir_all(packages.join("@ai-sdk/anthropic")).unwrap();
+        std::fs::create_dir_all(packages.join("ai")).unwrap();
+        std::fs::create_dir_all(outside.join("node_modules/@e2e-dev/core")).unwrap();
+
+        let linked = link_model_packages(&job, "apps/e2e", &packages, &["ai", "@ai-sdk/anthropic"], None).unwrap();
+        assert_eq!(linked, vec!["ai", "@ai-sdk/anthropic"]);
+        // `ai` where core's own import finds it; the provider's package where the config's does.
+        assert_eq!(std::fs::read_link(store.join("@e2e-dev+core@0.26.1/node_modules/ai")).unwrap(), packages.join("ai"));
+        assert_eq!(std::fs::read_link(job.join("src/apps/e2e/node_modules/@ai-sdk/anthropic")).unwrap(), packages.join("@ai-sdk/anthropic"));
+        assert!(std::fs::symlink_metadata(job.join("src/apps/e2e/node_modules/ai")).is_err());
+        let core = store.join("@e2e-dev+core@0.26.1/node_modules/@e2e-dev/core").canonicalize().unwrap();
+        assert!(resolve_from(&job.join("src").canonicalize().unwrap(), &core, "ai").is_some());
+
+        // An `ai` that pnpm put where core finds it is left alone.
+        std::fs::remove_file(store.join("@e2e-dev+core@0.26.1/node_modules/ai")).unwrap();
+        std::fs::create_dir_all(store.join("node_modules/ai")).unwrap();
+        assert!(link_model_packages(&job, "apps/e2e", &packages, &["ai"], None).unwrap().is_empty());
+        std::fs::remove_dir_all(store.join("node_modules")).unwrap();
+
+        // A core that leads out of the checkout: nothing is made where it leads.
+        std::fs::remove_file(store.join("e2e@0.26.1/node_modules/@e2e-dev/core")).unwrap();
+        std::os::unix::fs::symlink(outside.join("node_modules/@e2e-dev/core"), store.join("e2e@0.26.1/node_modules/@e2e-dev/core")).unwrap();
+        assert!(link_model_packages(&job, "apps/e2e", &packages, &["ai"], None).unwrap_err().contains("leads out of the checkout"));
+        assert!(std::fs::symlink_metadata(outside.join("node_modules/ai")).is_err());
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What an install leaves is made the runner's alone before any job sees it, whoever runs the
+    /// tests: the job's user (another, where the runner is root) must not leave something there
+    /// for the next job, which has a key.
+    #[cfg(unix)]
+    #[test]
+    fn the_models_packages_are_put_in_place_readable_by_all_and_writable_by_the_runner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("hub-desktop-model-modes-{}", std::process::id()));
+        let versions = root.join("model-packages");
+        let (installing, folder) = (versions.join(".installing-1"), model_packages_folder(&versions));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(installing.join("node_modules/ai/dist")).unwrap();
+        std::fs::create_dir_all(installing.join("node_modules/.bin")).unwrap();
+        std::fs::write(installing.join("node_modules/ai/dist/index.js"), "export {};").unwrap();
+        std::fs::write(installing.join("node_modules/ai/private.json"), "{}").unwrap();
+        std::fs::write(installing.join("node_modules/.bin/tool"), "#!/bin/sh").unwrap();
+        // As loose as an install could leave them, and one file nobody else could read.
+        let set = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        for dir in [&versions, &installing, &installing.join("node_modules"), &installing.join("node_modules/ai"), &installing.join("node_modules/ai/dist")] {
+            set(dir, 0o777);
+        }
+        set(&installing.join("node_modules/ai/dist/index.js"), 0o666);
+        set(&installing.join("node_modules/ai/private.json"), 0o600);
+        set(&installing.join("node_modules/.bin/tool"), 0o777);
+
+        put_model_packages_in_place(&installing, &folder, "ai 7.0.186").unwrap();
+
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert!(!installing.exists());
+        assert_eq!(std::fs::read_to_string(folder.join(".complete")).unwrap(), "ai 7.0.186");
+        for (path, wanted) in [
+            (versions.clone(), 0o755),
+            (folder.clone(), 0o755),
+            (folder.join(".complete"), 0o644),
+            (folder.join("node_modules/ai"), 0o755),
+            (folder.join("node_modules/ai/dist/index.js"), 0o644),
+            (folder.join("node_modules/ai/private.json"), 0o644),
+            (folder.join("node_modules/.bin/tool"), 0o755),
+        ] {
+            assert_eq!(mode(&path), wanted, "{}", path.display());
+        }
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_models_packages_are_linked_where_e2e_is_installed_and_never_through_a_link() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-link-models-{}", std::process::id()));
+        let (job, packages, outside) = (root.join("job"), root.join("packages/node_modules"), root.join("outside"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(job.join("src/node_modules/e2e")).unwrap();
+        std::fs::create_dir_all(job.join("src/e2e")).unwrap();
+        std::fs::create_dir_all(packages.join("@ai-sdk/anthropic")).unwrap();
+        std::fs::create_dir_all(packages.join("ai")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // e2e is installed at the repository's root, the suite is in e2e/: the links go to the root's node_modules.
+        let linked = link_model_packages(&job, "e2e", &packages, &["ai", "@ai-sdk/anthropic"], None).unwrap();
+        assert_eq!(linked, vec!["ai", "@ai-sdk/anthropic"]);
+        assert_eq!(std::fs::read_link(job.join("src/node_modules/ai")).unwrap(), packages.join("ai"));
+        assert_eq!(std::fs::read_link(job.join("src/node_modules/@ai-sdk/anthropic")).unwrap(), packages.join("@ai-sdk/anthropic"));
+
+        // What the suite has itself is left alone.
+        std::fs::create_dir_all(job.join("src/e2e/node_modules/e2e")).unwrap();
+        std::fs::create_dir_all(job.join("src/e2e/node_modules/ai")).unwrap();
+        assert_eq!(link_model_packages(&job, "e2e", &packages, &["ai", "@ai-sdk/anthropic"], None).unwrap(), vec!["@ai-sdk/anthropic"]);
+        assert!(std::fs::symlink_metadata(job.join("src/e2e/node_modules/ai")).unwrap().is_dir());
+
+        // A node_modules that is a link the repository put there: nothing is made where it leads.
+        std::fs::remove_dir_all(job.join("src/e2e/node_modules")).unwrap();
+        std::fs::create_dir_all(outside.join("e2e")).unwrap();
+        std::os::unix::fs::symlink(&outside, job.join("src/e2e/node_modules")).unwrap();
+        assert!(link_model_packages(&job, "e2e", &packages, &["ai"], None).is_err());
+        assert!(std::fs::symlink_metadata(outside.join("ai")).is_err());
+
+        // A suite without e2e installed gets nothing.
+        std::fs::remove_file(job.join("src/e2e/node_modules")).unwrap();
+        std::fs::remove_dir_all(job.join("src/node_modules")).unwrap();
+        assert!(link_model_packages(&job, "e2e", &packages, &["ai"], None).unwrap_err().contains("no e2e"));
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]
@@ -1507,6 +2433,10 @@ mod tests {
             timeout_minutes: 1,
             waiting: Vec::new(),
             groups: Vec::new(),
+            watching: false,
+            said: None,
+            unknown_command: false,
+            suite_model: false,
         };
 
         session.push("\u{1b}[32m✓\u{1b}[0m signed in with hunter2hunter2");

@@ -1,11 +1,14 @@
 // “Explore the app”: a member types a goal, and a runner explores the app at the project's address
 // toward it with `e2e explore`, then sends the report back to the project (`docs/e2e-jobs.md` →
 // "Exploring the app"). The address is the project's setting; the goal is what a member types, and
-// where it is carried out what a member picks, as for a run.
+// where it is carried out what a member picks, as for a run. The model is the organization's, as
+// an owner set it in Settings → AI agents (TEAM-27): its runner is handed the provider, the model
+// and the key, unless the suite's own config sets a model of its own.
 
 import { useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
+import type { AgentSettings } from '@/bindings/AgentSettings.ts';
 import type { E2eJob } from '@/bindings/E2eJob.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
@@ -15,7 +18,7 @@ import { Button, Dialog, Field, SkeletonRows, useBusy } from '@/components/ui.ts
 import { hereRunner } from '@/desktop.ts';
 import { t } from '@/i18n/index.ts';
 import { Link, navigate } from '@/router.tsx';
-import { useSession } from '@/session.tsx';
+import { useRemote, useSession } from '@/session.tsx';
 
 import { RunnerLine, canEdit, useTestRunners } from './jobs.tsx';
 import { BASE, jobPath } from './shared.tsx';
@@ -55,6 +58,59 @@ export function goalProblem(goal: string): string | null {
   return null;
 }
 
+/** As long as a session's name may be (`e2e explore --session`). */
+export const SESSION_MAX = 64;
+
+/**
+ * Whether a typed session can be sent: none, or the name a setup test of the suite saves it under,
+ * which no option can pass for.
+ */
+export function sessionProblem(session: string): string | null {
+  const name = session.trim();
+
+  if (name === '') {
+    return null;
+  }
+
+  if (name.length > SESSION_MAX || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+    return t('A session’s name has letters, digits, “.”, “_” and “-”, at most {count}, and starts with a letter or a digit.', { count: SESSION_MAX });
+  }
+
+  return null;
+}
+
+/**
+ * The organization's model for explorations: its provider, the models a job may name and the
+ * default, when an owner set a key and lets explorations' runners have it. Null otherwise (or when
+ * AI agents are switched off): the runner then leaves the model to the suite.
+ */
+export function organizationModel(settings: AgentSettings | null): { provider: string; models: AgentSettings['models']; defaultModel: string } | null {
+  if (!settings?.keyConfigured || !settings.exploreKeyToRunners) {
+    return null;
+  }
+
+  const provider = settings.providers.find((entry) => entry.id === settings.provider)?.name ?? settings.provider;
+
+  return { provider, models: settings.models, defaultModel: settings.defaultModel };
+}
+
+/** What the dialog warns of about the model, or null when the organization's model is ready. */
+export function modelWarning(settings: AgentSettings | null): string | null {
+  if (!settings?.keyConfigured) {
+    return t('The organization has no model key: an owner sets it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.');
+  }
+
+  if (!settings.exploreKeyToRunners) {
+    return t('The organization’s model key is not handed to runners: an owner allows it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.');
+  }
+
+  if (settings.serverStatus === 'cap_reached') {
+    return t('The organization has spent this month’s budget for the model: an exploration starts again once an owner raises the cap in Settings → AI agents.');
+  }
+
+  return null;
+}
+
 /** Whether a runner said it explores an app: a desktop app or runner from explorations on. */
 function explores(runner: Runner): boolean {
   return runner.work.some((work) => work.module === 'e2e' && work.what.includes('explorations'));
@@ -79,13 +135,23 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const { user, userById } = useSession();
   const runners = useTestRunners(project);
   const [goal, setGoal] = useState('');
+  const [session, setSession] = useState('');
+  // The model a member picked; null: the provider's default.
+  const [model, setModel] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  // Everyone in the organization may read it; a 404 is an instance with AI agents switched off.
+  const agents = useRemote(() => api.get<AgentSettings>('/api/m/agents/settings').catch(() => null), []);
+  const orgModel = organizationModel(agents.data ?? null);
+  const warning = agents.data === undefined ? null : modelWarning(agents.data);
+  const capReached = orgModel !== null && agents.data?.serverStatus === 'cap_reached';
   // A runner's id when the job is sent to that one; null leaves it to the queue. Inside the
   // desktop app the computer it runs on comes first, when it explores this project: its runner
   // takes only what is sent to it by default.
   const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
   const [busy, run] = useBusy();
-  const problem = goalProblem(goal);
+  const goalIssue = goalProblem(goal);
+  const sessionIssue = sessionProblem(session);
+  const problem = goalIssue ?? sessionIssue;
   const { nameable, queueExplores } = explorers(runners.data ?? [], user.id);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
   // Sent once the runners are known, so the job goes where the dialog says it goes.
@@ -100,7 +166,15 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
     }
 
     void run(async () => {
-      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, { kind: 'explore', goal: goal.trim(), onRunner: pinned?.id ?? null });
+      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, {
+        kind: 'explore',
+        goal: goal.trim(),
+        onRunner: pinned?.id ?? null,
+        // Only one a member picked, and only with a key to ask it with: left out, the provider's
+        // default when a runner takes the job, or the suite's own model without a key.
+        model: orgModel ? model : null,
+        session: session.trim() === '' ? null : session.trim(),
+      });
 
       onClose();
       navigate(jobPath(project.key, job.id));
@@ -114,7 +188,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" type="submit" form="e2e-explore-form" disabled={busy || !runnersKnown || (touched && problem !== null)}>
+          <Button variant="primary" icon="play" type="submit" form="e2e-explore-form" disabled={busy || !runnersKnown || capReached || (touched && problem !== null)}>
             {t('Start exploring')}
           </Button>
         </>
@@ -124,7 +198,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
         <p className="muted">
           {t('A runner opens {url} and an AI agent explores it toward your goal, then reports what it found, with the steps to reproduce each finding.', { url: settings.appUrl ?? '' })}
         </p>
-        <Field label={t('Goal')} hint={touched && problem ? problem : t('What to explore and how, in a sentence or a few: a page, a flow, or the whole app. Add limits right here, such as “stop before paying”.')}>
+        <Field label={t('Goal')} hint={touched && goalIssue ? goalIssue : t('What to explore and how, in a sentence or a few: a page, a flow, or the whole app. Add limits right here, such as “stop before paying”.')}>
           <textarea
             className="input"
             rows={4}
@@ -136,6 +210,33 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
             onChange={(event) => setGoal(event.target.value)}
           />
         </Field>
+        <Field
+          label={t('Start signed in as session')}
+          hint={
+            touched && sessionIssue
+              ? sessionIssue
+              : t('Optional: the name of a session your suite’s setup tests save, such as owner. Never type a password into the goal: the model reads it and the job list shows it.')
+          }
+        >
+          <input className="input mono" maxLength={SESSION_MAX} value={session} placeholder="owner" aria-label={t('Start signed in as session')} onChange={(event) => setSession(event.target.value)} />
+        </Field>
+        {orgModel && orgModel.models.length > 0 && (
+          <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>
+            <select className="input" value={model ?? orgModel.defaultModel} aria-label={t('Model')} onChange={(event) => setModel(event.target.value)}>
+              {orgModel.models.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {warning && (
+          <p className="e2e-hold">
+            <Icon name="alert" size={14} />
+            {warning}
+          </p>
+        )}
         <p className="e2e-hold">
           <Icon name="alert" size={14} />
           {t('The agent clicks freely and can change data: explore a test or staging copy, not production. The video is not masked.')}

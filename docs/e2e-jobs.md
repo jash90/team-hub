@@ -96,8 +96,8 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string } }`; `null` when there is none |
-| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error? }` | `E2eJob`; read `cancelRequested` from it |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null }` (`model` only for an `explore` job: "Exploring the app"); `null` when there is none |
+| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
@@ -119,7 +119,12 @@ take it for a run of the whole suite. A `list` job is handed only to a runner th
 `"list"` and `"suites"`, and a `run` job with a `suite` only to one that names `"suites"`: a
 runner from before list jobs would take a list job for a run of the whole suite, and one from
 before suites were found would list or run the folder of `directory` instead. A run without a
-`suite` goes to any runner that runs.
+`suite` goes to any runner that runs. `"org-model"` says an exploring runner builds the
+organization's model it is handed and starts signed in as the job's `session` (TEAM-27): an
+exploration that names a `session` or a `model` is handed only to such a runner, and sending one
+to an older runner by name is refused (400 "That runner is from an older desktop app or runner: it
+cannot start signed in or use the organization's model…"), since an older one would drop both and
+explore signed out with the suite's own model. Only such a runner is handed the organization's key.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -318,7 +323,7 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   change is `settings.changed` on `e2e` like every other test setting. Sign-in data belongs in the
   project's secrets, which the suite reads as for a run. The agent clicks freely and can change data,
   and the video is not masked: point it at a test or staging copy, not production.
-- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, video?, trace?, onRunner? }`
+- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, model?, session?, video?, trace?, onRunner? }`
   by a member who can edit the project (403 for a viewer). The goal is some text (400 when blank),
   at most 2000 characters as `e2e explore` takes it (400), and cannot start with `-`, which `e2e`
   would read as an option (400); lines are kept, other control characters dropped. 409 "This project
@@ -329,13 +334,63 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   goes as "Run tests" does, from the runners that say they explore: inside the desktop app its own
   runner first (it takes only what is sent to it), else one's own runners and connected services,
   or the queue, with a warning when no connected runner that takes the queue explores.
+- **The model and its key** (TEAM-27) are the organization's: the provider an owner chose in
+  Settings → AI agents (the agents module's settings, `docs/agent-runs.md`), its key, its API
+  address, and the model. The suite needs no model of its own, nor the `ai` package; a suite that
+  sets one keeps it.
+  - The key goes to runners only once an owner turns on "Hand this key to the runners of
+    explorations" in Settings → AI agents (`exploreKeyToRunners` of the agents settings), which is
+    off until then, also for a key set before explorations took it: the key then reaches, in plain
+    text, the computer of any member who can edit a project (`docs/runners.md`), and the setting
+    says so. While it is off the organization has no key for explorations, as if none were set.
+  - `model` names one of the chosen provider's models (400 for any other, or for one of another
+    provider); left out, the provider's default model. Naming one when the organization has no key
+    for explorations is refused (400): leave it out, and the suite's own model is used.
+  - When a runner claims the exploration, the claim carries
+    `model: { provider, providerName, wire, apiUrl, model, apiKey, systemRole?, maxTokensField? }`:
+    `wire` is `messages` (the Anthropic Messages API) or `chat` (OpenAI Chat Completions), and for
+    `chat` the provider's role of the instructions and field that caps an answer where they differ
+    from a plain request (OpenAI: `developer`, `max_completion_tokens`). Without a key for
+    explorations, or for a runner that does not name `"org-model"` (it would drop the key, and its
+    job would be charged for a model that never ran), `model` is `null`, nothing is in the audit
+    log, nothing is charged, and the runner leaves the model to the suite. Only an exploration's claim carries it, so
+    only a runner whose person can edit the project, in its organization, gets it; it is in no other
+    answer (the job, the list, events, the log) and stored nowhere but as the organization's sealed
+    secret. The job then shows the model it went with (`model`) and whose key (`modelProvider`, the
+    provider's id; `null` while no key went with it, and once the runner said the suite's own model
+    ran instead). A model named before an owner chose another provider is that provider's default
+    by then.
+  - Each handover is in the organization's audit log: `secret.handed` on the job, in its project,
+    naming the provider, the model, the job and the runner, never the key.
+  - What the model cost counts toward the organization's monthly cap, with the server's own runs:
+    the tokens the report gives for the steps on the model that went with the job (input, output,
+    cache reads and writes), at the provider's prices. e2e prices only what a gateway or OpenRouter
+    bills, never a direct call with a key, so the report's own estimate counts only for a provider
+    whose prices team-hub does not know; steps on another model (the suite's own) count nothing. The
+    run shows that cost where its report gave none. An exploration that ends with no report after
+    it got to `exploring` (cancelled, stopped at the project's limit, its runner gone, e2e or the
+    browser crashed) used the key all the same, and nothing says how much: it counts as an estimate,
+    400,000 tokens in and 20,000 out at the model's prices (`e2e explore` has a budget of steps, not
+    of tokens), and nothing for a model whose prices team-hub does not know. When the runner says the
+    suite's own model ran instead (`suiteModel`: the organization's could not be added, or the
+    suite's config has one), the job counts nothing and shows the suite's own, `modelProvider`
+    `null`: the runner has the key in plain text, so the cap holds against honest runners, not
+    against one that means to get around it. Once the cap is reached, starting an exploration
+    is refused (409 "The organization has spent this month's budget for the model…") while the
+    organization has a key, and a runner claiming one that was asked for before is refused the same
+    way, which fails the job with that reason.
+- **Starting signed in**: `session` names a session a setup test of the suite saves (e2e's
+  `--session`, [authentication](https://e2e.com/docs/authentication)): letters, digits, `.`, `_`
+  and `-`, at most 64, starting with a letter or a digit (400 otherwise), so no option can pass for
+  it. The job keeps it (`session`); only an exploration takes one. A password belongs in the
+  project's secrets, never in the goal: the model reads the goal, and the job list shows it.
 - **The runner** (steps `cloning`, `installing`, `exploring`, `uploading`) checks out and installs
   as for a run and finds the suite the same way, writes `e2e.team-hub-explore.config.ts` beside the
   suite's config (through no link the repository or its install command put on the way: a runner
   that is root writes it, and gives it to the job's user), and runs, in the suite's folder:
 
   ```
-  npx --no -- e2e explore <goal> --config e2e.team-hub-explore.config.ts --output .e2e --video=<video> --trace=<trace>
+  npx --no -- e2e explore <goal> --config e2e.team-hub-explore.config.ts --output .e2e [--session <session>] --video=<video> --trace=<trace>
   ```
 
   The goal is one argument, before the options. `runArgs` are `e2e run`'s and are not passed. That
@@ -345,8 +400,44 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   and secrets. (`e2e explore` has no option for the address: it opens the first target's `app.url`,
   `docs/reference/cli.mdx` → `e2e explore` in the `e2e` package.) Its budgets are `e2e explore`'s
   defaults: 8 steps, 10 minutes. It exits 1 when it found an issue; the report is sent all the same,
-  and the job succeeds when it arrived. No report: the job fails, and the log says that exploring
-  needs an `e2e` with the `explore` command.
+  and the job succeeds when it arrived. No report: the job fails with the last line `e2e explore`
+  printed that names one of e2e's error codes (`MODEL_UNAVAILABLE: …`), or, when e2e did not know
+  the command, the reason that exploring needs an `e2e` with the `explore` command.
+
+  With the organization's model, that config also sets `agents.default.model`, unless the suite's own
+  `agents.default` has a model or an executor (decided when the config loads; the suite's own wins):
+  `createAnthropic({ apiKey, baseURL: "<apiUrl>/v1" })(model)` from `@ai-sdk/anthropic` for
+  `messages`, `createOpenAICompatible({ name: <provider>, apiKey, baseURL: "<apiUrl>" }).chatModel(model)`
+  from `@ai-sdk/openai-compatible` for `chat` (with `transformRequestBody` renaming the role and the
+  cap where the provider's differ). The key is read from `TEAM_HUB_MODEL_KEY`, which only the
+  `e2e explore` process has in its environment (not the install command, not the browser's install),
+  never from a file; the log masks it, and the config prints which model it took:
+  `[runner] Model: <provider> / <model> (the organization's key)` or `(the suite's own model)`, which
+  the runner passes on to the server (`suiteModel`). That process runs the repository's own code:
+  the suite's config (imported by the runner's), its setup tests and fixtures, and whatever e2e
+  starts for it. That code can read the key, and send it anywhere, also when the suite brings its
+  own model (the key is in the environment before the config decides). Masking covers the log, not
+  the network or the files the suite writes. So an exploration with the organization's key belongs
+  on a ref whose code the organization trusts: the requester picks the ref, and anyone who can push
+  to the repository can put code on one. The packages it needs the suite may not have: the runner
+  installs `ai`, `@ai-sdk/anthropic` and `@ai-sdk/openai-compatible`, pinned to the versions e2e
+  0.26.1 is built with, once into a folder of its own (`<data>/model-packages`, with npm, without
+  running their scripts; while that install runs the job is `installing`, and a cancel, the job's
+  time limit and the runner stopping end it). Where jobs run as another user (a runner that is root,
+  with `RUNNER_JOB_USER`, as the cloud runner image does), that folder is readable by the job's user
+  and not writable by it; where they run as the runner's own user (the desktop app, a runner that is
+  not root), a job can change it, as it can everything else of the runner's. The runner links the
+  packages where Node finds them for the file that imports each, following links to real paths as
+  Node does: the provider's package, which the config imports, into the `node_modules` of the
+  nearest folder from the suite up that has `e2e`; `ai`, which e2e's core imports
+  (`@e2e-dev/core/dist/agent/ai-sdk.js`), into the `node_modules` that holds core's real folder.
+  With npm's hoisted layout that is the same folder; with pnpm and bun's isolated linker it is the
+  folder beside core in their store (`node_modules/.pnpm/@e2e-dev+core@…/node_modules`,
+  `node_modules/.bun/…`), which the suite's folders are not above. Where the suite or e2e already
+  finds one of them, it is left alone; a link that leads out of the checkout (a global store) is an
+  error, and the suite's own model is used (not Yarn Plug'n'Play either). The suite's package.json
+  and lockfile are not touched; the links go with the job's folder. The runner needs the npm
+  registry for that first install.
 - **The report** is `.e2e/report.json`, sent with `POST /projects/{key}/runs?job={id}` as for a run.
   Its one result is under the virtual file `explore`, titled by the goal, and its files (the
   recording, a finding's screenshot) are uploaded as for a run, so the session view shows it; it is

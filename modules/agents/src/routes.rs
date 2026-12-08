@@ -102,7 +102,7 @@ async fn runners(State(app): State<App>, user: AuthUser) -> Reply<Vec<AgentRunne
 /// Never asks OpenRouter: a provider with a catalog lists the one kept, or its default alone.
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<AgentSettings> {
     app.run(move |app| {
-        let loaded = app.read(|connection| settings::load(connection, user.org, user.is_owner(), Utc::now()))?;
+        let loaded = app.read(|connection| settings::load(app, connection, user.org, user.is_owner(), Utc::now()))?;
 
         Ok(settings::with_cached_catalogs(app, loaded))
     })
@@ -120,7 +120,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
             settings::save(app, tx, user.org, &input, catalog.as_ref())?;
             audit::settings_changed(tx, &user.actor(), user.org, before)?;
 
-            settings::load(tx, user.org, true, Utc::now())
+            settings::load(app, tx, user.org, true, Utc::now())
         })?;
 
         Ok(settings::with_cached_catalogs(app, saved))

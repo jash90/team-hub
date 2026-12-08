@@ -1,0 +1,413 @@
+//! An exploration with the organization's model (TEAM-27, `docs/e2e-jobs.md` → "Exploring the
+//! app"): the model and key an owner set in Settings → AI agents go to the runner that claims an
+//! exploration, and nowhere else; what the model cost counts toward the organization's monthly
+//! cap. The agents module keeps the setting, the e2e module hands it on: both are switched on here.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{other_org, test_app, Client};
+use hub_app::App;
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+
+const KEY: &str = "sk-ant-org-model-key-0123456789";
+const OPENAI_KEY: &str = "sk-openai-org-model-key-0123456789";
+const GOAL: &str = "Explore the cart like a first-time buyer and stop before paying";
+
+struct Scene {
+    app: App,
+    admin: Client,
+    /// A member who asks for explorations.
+    dev: Client,
+    /// The member's own runner, signed in with their API token.
+    runner: Client,
+}
+
+async fn scene() -> Scene {
+    let app = test_app(modules());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "appUrl": "http://127.0.0.1:4173/shop" })).await;
+    // A member of the organization, so of its open project.
+    let (mut dev, _) = admin.member("Daria Dev", "daria@example.com").await;
+    let token = dev.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
+    let mut runner = Client::new(admin.router.clone());
+    runner.bearer = Some(token);
+
+    Scene { app, admin, dev, runner }
+}
+
+/// A claim from the runner on somebody's computer, which explores with the organization's model.
+fn claim(runner_id: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model"] })
+}
+
+/// A claim from a runner from before the organization's model (TEAM-25): it explores, but drops a
+/// model, a key and a session it is handed.
+fn older_claim(runner_id: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Daria's old laptop", "kinds": ["run", "list", "suites", "explore"] })
+}
+
+async fn explore(who: &mut Client, extra: Value) -> Value {
+    let mut body = json!({ "kind": "explore", "goal": GOAL });
+    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+
+    who.post("/api/m/e2e/projects/WEB/jobs", body).await
+}
+
+async fn refused(who: &mut Client, body: Value) -> (StatusCode, String) {
+    let (status, answer) = who.send(Method::POST, "/api/m/e2e/projects/WEB/jobs", Some(body)).await;
+
+    (status, answer["error"]["message"].as_str().unwrap_or_default().to_string())
+}
+
+/// Every text the database holds, in every table: where a key that was handed out must not be.
+fn every_text(app: &App) -> Vec<String> {
+    app.read(|connection| {
+        let tables: Vec<String> = hub_app::db::query_all(connection, "SELECT name FROM sqlite_master WHERE type = 'table'", [], |row| row.get(0))?;
+        let mut texts = Vec::new();
+
+        for table in tables {
+            let mut statement = connection.prepare(&format!("SELECT * FROM \"{table}\""))?;
+            let columns = statement.column_count();
+            let mut rows = statement.query([])?;
+
+            while let Some(row) = rows.next()? {
+                for column in 0..columns {
+                    if let Ok(rusqlite::types::ValueRef::Text(text)) = row.get_ref(column) {
+                        texts.push(format!("{table}: {}", String::from_utf8_lossy(text)));
+                    }
+                }
+            }
+        }
+
+        Ok(texts)
+    })
+    .unwrap()
+}
+
+fn audited(app: &App, kind: &str) -> Vec<(String, Option<String>, Value)> {
+    app.read(|connection| {
+        hub_app::db::query_all(connection, "SELECT target_label, project, detail FROM org_audit WHERE kind = ?1 ORDER BY id", [kind], |row| {
+            Ok((row.get(0)?, row.get(1)?, serde_json::from_str(&row.get::<_, String>(2)?).unwrap_or(Value::Null)))
+        })
+    })
+    .unwrap()
+}
+
+/// What `e2e explore` writes (`schema/report-v1.schema.json` of the e2e package), in the shape an
+/// exploration on a direct provider really reports (seen with e2e 0.26.1 and `createAnthropic`):
+/// the steps' model with its tokens, cache reads among the input tokens, and no estimated cost,
+/// which e2e reads only from a gateway's or OpenRouter's answer.
+fn report(steps: &[(&str, i64, i64, i64)]) -> String {
+    let steps: Vec<Value> = steps
+        .iter()
+        .enumerate()
+        .map(|(index, (model, input, output, cached))| {
+            json!({ "index": index, "kind": "agent", "label": "Survey the app", "status": "passed",
+                    "model": { "provider": "anthropic.messages", "model": model, "endpoint": "provider-default", "adapterVersion": "executor/e2e-default-agent@2",
+                               "policyVersion": "e2e-default-agent/2", "calls": 4, "tokenAccounting": "adapter-upper-bound",
+                               "inputTokens": input, "outputTokens": output, "peakTokensPerCall": 1050, "cacheReadTokens": cached, "cacheWriteTokens": 0 } })
+        })
+        .collect();
+
+    json!({ "schemaVersion": "report-1", "run": {
+        "id": "explore-1", "status": "passed", "startedAt": "2026-12-08T10:00:00.000Z", "finishedAt": "2026-12-08T10:04:00.000Z",
+        "runner": { "name": "e2e", "version": "0.26.1" }, "serialGroups": [], "errors": [],
+        "usage": { "modelTokens": 41000, "modelCachedTokens": 0 },
+        "results": [{ "id": "0123456789abcdef0123456789abcdef", "titlePath": [GOAL], "file": "explore", "targetId": "web", "status": "passed",
+                      "attempts": [{ "index": 0, "status": "passed", "steps": steps }] }],
+        "explore": { "goal": GOAL, "budgets": { "maxSteps": 8, "timeoutMs": 600000 }, "ended": "finished", "steps": [], "findings": [] },
+    } })
+    .to_string()
+}
+
+/// The runner posts the report of job `id` and finishes it.
+async fn deliver(runner: &mut Client, id: i64, report: &str) -> Value {
+    let (status, stored) =
+        runner.send_raw(&format!("/api/m/e2e/projects/WEB/runs?job={id}"), &[("content-type", "application/json".to_string())], report.as_bytes().to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({})).await;
+
+    stored
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_runner_that_claims_an_exploration_gets_the_organizations_model_and_key_and_nothing_else_shows_the_key() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "defaultModel": "claude-haiku-5-5", "exploreKeyToRunners": true })).await;
+
+    let job = explore(&mut dev, json!({})).await;
+    let id = job["id"].as_i64().unwrap();
+    assert_eq!((&job["model"], &job["modelProvider"]), (&Value::Null, &Value::Null), "nothing is handed before a runner claims it");
+
+    // Another organization's runner is offered nothing of this one's.
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let olgas = olga.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
+    let mut olgas_runner = Client::new(admin.router.clone());
+    olgas_runner.bearer = Some(olgas);
+    assert_eq!(olgas_runner.post("/api/m/e2e/jobs/claim", claim("olgas-laptop")).await, Value::Null);
+
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(claimed["job"]["id"], id);
+    assert_eq!(
+        claimed["model"],
+        json!({ "provider": "anthropic", "providerName": "Anthropic", "wire": "messages", "apiUrl": "https://api.anthropic.com",
+                "model": "claude-haiku-5-5", "apiKey": KEY })
+    );
+    // The job shows which model went with it, and whose key.
+    assert_eq!((&claimed["job"]["model"], &claimed["job"]["modelProvider"]), (&json!("claude-haiku-5-5"), &json!("anthropic")));
+
+    // Handing it out is in the audit log, with the job and the runner: the key named, never shown.
+    let handed = audited(&app, "secret.handed");
+    assert_eq!(handed.len(), 1, "{handed:#?}");
+    let (label, project, detail) = &handed[0];
+    assert_eq!((label.as_str(), project.as_deref()), ("Anthropic model key → Daria's laptop", Some("WEB")));
+    assert_eq!((&detail["jobId"], &detail["runner"], &detail["model"]), (&json!(id), &json!("Daria's laptop"), &json!("claude-haiku-5-5")));
+
+    // The key is in no answer but the claim's, and stored nowhere as it is.
+    runner.post(&format!("/api/m/e2e/jobs/{id}/log"), json!({ "lines": ["[runner] Model: Anthropic / claude-haiku-5-5 (the organization's key)"] })).await;
+    let shown = [
+        dev.get(&format!("/api/m/e2e/jobs/{id}")).await,
+        dev.get("/api/m/e2e/projects/WEB/jobs").await,
+        admin.get("/api/org/audit").await,
+        dev.get("/api/m/agents/settings").await,
+    ];
+    for answer in shown {
+        assert!(!answer.to_string().contains(KEY), "{answer}");
+    }
+    let stored: Vec<String> = every_text(&app).into_iter().filter(|text| text.contains(KEY)).collect();
+    assert!(stored.is_empty(), "{stored:#?}");
+
+    // A run job is handed no model at all.
+    dev.post("/api/m/e2e/projects/WEB/jobs", json!({})).await;
+    let run = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(run["job"]["kind"], "run");
+    assert!(run.get("model").is_none(), "{run}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_key_the_runner_gets_no_model_and_a_job_cannot_name_one() {
+    let Scene { app, mut dev, mut runner, .. } = scene().await;
+
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "model": "claude-sonnet-5-5" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("has no model key for explorations in Settings → AI agents"), "{message}");
+
+    let id = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(claimed["job"]["id"], id);
+    // Present and null: the runner leaves the model to the suite.
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+    assert_eq!(claimed["job"]["modelProvider"], Value::Null);
+    assert!(audited(&app, "secret.handed").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_goes_to_runners_only_once_an_owner_lets_it() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    // A key set for the server's own runs, as before explorations took it.
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY })).await;
+    assert_eq!(dev.get("/api/m/agents/settings").await["exploreKeyToRunners"], false);
+
+    // A member who can edit the project asks for an exploration and claims it with their own
+    // token: they get no key, and cannot name a model it would be asked with.
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "model": "claude-sonnet-5-5" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("has no model key for explorations"), "{message}");
+    explore(&mut dev, json!({})).await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+    assert_eq!(claimed["job"]["modelProvider"], Value::Null);
+    assert!(!claimed.to_string().contains(KEY), "{claimed}");
+    assert!(audited(&app, "secret.handed").is_empty());
+
+    // Once an owner lets it, the next exploration's runner gets it; the change is in the audit log.
+    let changes = audited(&app, "settings.changed").len();
+    let saved = admin.put("/api/m/agents/settings", json!({ "exploreKeyToRunners": true })).await;
+    assert_eq!(saved["exploreKeyToRunners"], true);
+    assert_eq!(audited(&app, "settings.changed").len(), changes + 1);
+    explore(&mut dev, json!({})).await;
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["model"]["apiKey"], KEY);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_from_before_the_organizations_model_gets_no_key_is_charged_nothing_and_no_session() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "monthlyCapUsd": 100.0, "exploreKeyToRunners": true })).await;
+
+    // An exploration that names a session or a model waits for a runner that takes them, and
+    // cannot be sent to an older one by name.
+    let signed_in = explore(&mut dev, json!({ "session": "owner" })).await["id"].as_i64().unwrap();
+    let named = explore(&mut dev, json!({ "model": "claude-opus-5-5" })).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", older_claim("darias-old-laptop")).await, Value::Null);
+    for extra in [json!({ "session": "owner" }), json!({ "model": "claude-opus-5-5" })] {
+        let mut body = json!({ "kind": "explore", "goal": GOAL, "onRunner": "darias-old-laptop" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let (status, message) = refused(&mut dev, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{extra}");
+        assert!(message.contains("it cannot start signed in or use the organization's model"), "{message}");
+    }
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], signed_in);
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], named);
+
+    // One that names neither is the older runner's, with the suite's own model: no key goes, so
+    // nothing is in the audit log, and failing while exploring charges nothing.
+    let id = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", older_claim("darias-old-laptop")).await;
+    assert_eq!(claimed["job"]["id"], id);
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+    assert_eq!((&claimed["job"]["model"], &claimed["job"]["modelProvider"]), (&Value::Null, &Value::Null));
+    assert!(audited(&app, "secret.handed").iter().all(|(_, _, detail)| detail["jobId"] != json!(id)));
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({ "error": "MODEL_UNAVAILABLE: agents.default has none" })).await;
+    assert_eq!(admin.get("/api/m/agents/settings").await["spentThisMonthUsd"], 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_names_a_model_of_the_chosen_provider_and_the_runner_speaks_that_providers_wire() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+
+    // A model of another provider than the one the organization chose is refused.
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "model": "gpt-6.2-sol" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.starts_with("gpt-6.2-sol is not one of the models of Anthropic, the organization's provider"), "{message}");
+
+    let opus = explore(&mut dev, json!({ "model": "claude-opus-5-5" })).await;
+    assert_eq!(opus["model"], "claude-opus-5-5");
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!((&claimed["model"]["model"], &claimed["model"]["wire"]), (&json!("claude-opus-5-5"), &json!("messages")));
+
+    // A job asked for before the owner chose another provider gets that provider's default.
+    let before = explore(&mut dev, json!({ "model": "claude-opus-5-5" })).await;
+    admin
+        .put("/api/m/agents/settings", json!({ "provider": "openai", "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "defaultModel": "gpt-6-luna" }] }))
+        .await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(claimed["job"]["id"], before["id"]);
+    assert_eq!(
+        claimed["model"],
+        json!({ "provider": "openai", "providerName": "OpenAI", "wire": "chat", "apiUrl": "https://api.openai.com/v1", "model": "gpt-6-luna",
+                "apiKey": OPENAI_KEY, "systemRole": "developer", "maxTokensField": "max_completion_tokens" })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_starts_signed_in_as_a_session_it_names() {
+    let Scene { mut dev, mut runner, .. } = scene().await;
+
+    let job = explore(&mut dev, json!({ "session": " owner " })).await;
+    assert_eq!(job["session"], "owner");
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["session"], "owner");
+
+    for wrong in ["-owner", "--config=evil.ts", "two words", "owner;rm", ".hidden"] {
+        let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "session": wrong })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+        assert!(message.starts_with("A session is the name a setup test of the suite saves it under"), "{wrong}: {message}");
+    }
+
+    // Only an exploration takes one.
+    assert_eq!(dev.post("/api/m/e2e/projects/WEB/jobs", json!({ "session": "owner" })).await["session"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_organizations_model_cost_an_exploration_counts_toward_the_monthly_cap() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "monthlyCapUsd": 0.05, "exploreKeyToRunners": true })).await;
+
+    let first = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    // Asked for while there is budget left; claimed once there is none.
+    let waiting = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], first);
+
+    // Claude Sonnet 5.5 at $2 in, $10 out, $0.20 cached in, per million tokens: 30,000 in, of them
+    // 10,000 read from the cache, and 1,000 out are $0.052 (the report counts what was read from the
+    // cache among the input tokens). The steps on a model of the suite's own cost the
+    // organization's key nothing.
+    let stored = deliver(&mut runner, first, &report(&[("claude-sonnet-5-5", 30_000, 1_000, 10_000), ("suites-own-model", 500_000, 50_000, 0)])).await;
+    let spent = admin.get("/api/m/agents/settings").await;
+    assert!((spent["spentThisMonthUsd"].as_f64().unwrap() - 0.052).abs() < 1e-9, "{spent}");
+    assert_eq!(spent["serverStatus"], "cap_reached");
+    // The run shows the cost its report did not give.
+    let run = dev.get(&format!("/api/m/e2e/runs/{}", stored["run"]["id"])).await;
+    assert!((run["run"]["costUsd"].as_f64().unwrap() - 0.052).abs() < 1e-9, "{}", run["run"]);
+
+    // No new exploration starts with the key, and the one that waited fails with why.
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(message, "The organization has spent this month's budget for the model, so an exploration cannot use its key: an owner raises the monthly cap in Settings → AI agents");
+    let (status, _) = runner.send(Method::POST, "/api/m/e2e/jobs/claim", Some(claim("darias-laptop"))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let ended = dev.get(&format!("/api/m/e2e/jobs/{waiting}")).await;
+    assert_eq!(ended["job"]["state"], "failed");
+    assert!(ended["job"]["error"].as_str().unwrap().contains("spent this month's budget"), "{ended}");
+    assert_eq!(audited(&app, "secret.handed").len(), 1, "only the key that went out is in the log");
+
+    // Raising the cap lets explorations start again.
+    admin.put("/api/m/agents/settings", json!({ "monthlyCapUsd": 10.0 })).await;
+    let next = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], next);
+
+    // A run on the suite's own model, which won over the organization's, costs the key nothing.
+    deliver(&mut runner, next, &report(&[("suites-own-model", 900_000, 90_000, 0)])).await;
+    let spent = admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap();
+    assert!((spent - 0.052).abs() < 1e-9, "{spent}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_ends_without_a_report_is_charged_an_estimate_and_one_on_the_suites_own_model_costs_nothing() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "monthlyCapUsd": 100.0, "exploreKeyToRunners": true })).await;
+
+    async fn next(dev: &mut Client, runner: &mut Client) -> i64 {
+        let id = explore(dev, json!({})).await["id"].as_i64().unwrap();
+        assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], id);
+
+        id
+    }
+    async fn spent(admin: &mut Client) -> f64 {
+        admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap()
+    }
+    async fn cancelled(dev: &mut Client, runner: &mut Client, id: i64) {
+        dev.post(&format!("/api/m/e2e/jobs/{id}/cancel"), json!({})).await;
+        // The runner learns of it with its next word, which ends the job.
+        assert_eq!(runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "step": "exploring" })).await["state"], "cancelled");
+    }
+
+    // A job that failed before exploring never ran the model.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "cloning" })).await;
+    runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({ "error": "acme/shop could not be checked out" })).await;
+    assert_eq!(spent(&mut admin).await, 0.0);
+
+    // Cancelled while exploring, with no report: 400,000 tokens in and 20,000 out of Claude Sonnet
+    // 5.5, at $2 and $10 per million, are $1.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    cancelled(&mut dev, &mut runner, id).await;
+    assert!((spent(&mut admin).await - 1.0).abs() < 1e-9);
+
+    // One that sent its report is charged for that alone ($0.052), not the estimate as well.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "step": "uploading" })).await;
+    deliver(&mut runner, id, &report(&[("claude-sonnet-5-5", 30_000, 1_000, 10_000)])).await;
+    assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
+
+    // The runner says the suite's own model ran: its steps cost the key nothing, though the
+    // suite's model has the same id, and the job shows the suite's own.
+    let id = next(&mut dev, &mut runner).await;
+    let told = runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring", "suiteModel": true })).await;
+    assert_eq!(told["modelProvider"], Value::Null, "{told}");
+    deliver(&mut runner, id, &report(&[("claude-sonnet-5-5", 30_000, 1_000, 10_000)])).await;
+    assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
+
+    // Nor when it is cancelled.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring", "suiteModel": true })).await;
+    cancelled(&mut dev, &mut runner, id).await;
+    assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
+}

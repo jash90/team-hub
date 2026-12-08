@@ -15,6 +15,7 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
+import { modelFact } from './exploration.ts';
 import { BackIcon } from './icons.tsx';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
 
@@ -435,6 +436,14 @@ export function JobView({ id }: { id: number }) {
             <Fact label={t('App')}>
               <span className="mono">{job.appUrl}</span>
             </Fact>
+          )}
+          {job.session && (
+            <Fact label={t('Signed in as')}>
+              <span className="mono">{job.session}</span>
+            </Fact>
+          )}
+          {job.kind === 'explore' && (
+            <Fact label={t('Model')}>{t(...modelFact(job))}</Fact>
           )}
           {job.kind !== 'list' && (
             <Fact label={t('Recording')}>

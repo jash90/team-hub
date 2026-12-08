@@ -269,3 +269,21 @@ export function evidenceOf(finding: Pick<ExploreFinding, 'artifactId'>, artifact
 export function explorationsOnly(page: { latestRun: unknown; runs: { explored: boolean }[] }): boolean {
   return page.latestRun === null && page.runs.some((run) => run.explored);
 }
+
+/**
+ * What a job's page says of an exploration's model, as a text to translate and its values
+ * (`E2eJob.model`, `modelProvider`): the organization's key once a runner was handed it. Until a
+ * runner takes the job nothing is decided, since the key goes with the claim; after that, a job
+ * with no key went with the suite's own model (or its runner said the suite's own ran instead).
+ */
+export function modelFact(job: { state: string; model: string | null; modelProvider: string | null }): [string, Record<string, string>] {
+  if (job.modelProvider) {
+    return ['{model}, with the organization’s key', { model: job.model ?? '' }];
+  }
+
+  if (job.state === 'queued') {
+    return job.model ? ['{model}, once a runner takes the job', { model: job.model }] : ['decided when a runner takes the job', {}];
+  }
+
+  return ['the suite’s own', {}];
+}

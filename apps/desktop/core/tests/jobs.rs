@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
 
@@ -29,6 +29,8 @@ const output = flag('output') || (args.includes('--output') ? args[args.indexOf(
 const results = path.join(output, 'results');
 const attempt = path.join(results, 'login-signs-in-0123456789abcdef', 'attempt-1');
 const probe = (file) => { try { fs.readFileSync(file); return 'read'; } catch (error) { return error.code; } };
+const plant = (file) => { try { fs.writeFileSync(file, 'planted'); return 'written'; } catch (error) { return error.code; } };
+const owner = (file) => { try { return fs.lstatSync(file).uid; } catch (error) { return error.code; } };
 
 if (args[0] === 'list') {
   // An e2e from before `list` does not know the command.
@@ -49,9 +51,20 @@ console.log(`pid ${process.pid}`);
 console.error('a line on standard error');
 console.log(`signing in with ${process.env.SUITE_PASSWORD}`);
 
+if (args[0] === 'explore') {
+  console.log(`model key ${process.env.TEAM_HUB_MODEL_KEY}`);
+  // What the runner's config prints when the suite's own model wins.
+  if (process.env.SUITE_OWN_MODEL) console.log("[runner] Model: the suite's own model");
+}
+
 if (mode === 'no-report') {
   console.error('COLLECTION_ERROR: tests/login.e2e.ts does not compile');
   process.exit(3);
+}
+
+if (mode === 'no-model') {
+  console.error("MODEL_UNAVAILABLE: explore runs the built-in agent, which requires a model, and agents.default has none: set model on it to an AI SDK model instance");
+  process.exit(1);
 }
 
 if (mode === 'slow') {
@@ -71,6 +84,8 @@ if (mode === 'slow') {
   const config = args.includes('--config') ? fs.readFileSync(args[args.indexOf('--config') + 1], 'utf8') : null;
   fs.writeFileSync(path.join(attempt, 'downloads', 'env.json'), JSON.stringify({
     env: process.env, args, cwd: process.cwd(), uid: process.getuid(), config,
+    // What a job's own code can do with the model's packages the runner linked in.
+    packages: args[0] === 'explore' ? { read: probe('node_modules/ai/package.json'), linkOwner: owner('node_modules/ai'), planted: plant('node_modules/ai/planted.js') } : null,
     probes: Object.fromEntries((process.env.SUITE_PROBE || '').split(',').filter(Boolean).map((file) => [file, probe(file)])),
   }));
   const artifacts = [
@@ -113,20 +128,28 @@ const folder = process.env.PLAYWRIGHT_BROWSERS_PATH;
 const marker = path.join(folder, 'installs.txt');
 fs.mkdirSync(folder, { recursive: true });
 fs.appendFileSync(marker, `${process.argv.slice(2).join(' ')}\n`);
+fs.appendFileSync(path.join(folder, 'model-key-seen.txt'), `browser install: ${process.env.TEAM_HUB_MODEL_KEY ?? 'none'}\n`);
 console.log(`browser ready in ${folder}`);
 "#;
 
 /// Makes `npx e2e` and `npx e2e-web` the two scripts above, without asking a registry.
-const INSTALL: &str = "set -e\nmkdir -p node_modules/.bin\nln -sf ../../tools/e2e.js node_modules/.bin/e2e\nln -sf ../../tools/e2e-web.js node_modules/.bin/e2e-web\necho installed\n";
+const INSTALL: &str = "set -e\nmkdir -p node_modules/.bin\n[ -n \"$SUITE_WITHOUT_E2E_PACKAGE\" ] || mkdir -p node_modules/e2e\nln -sf ../../tools/e2e.js node_modules/.bin/e2e\nln -sf ../../tools/e2e-web.js node_modules/.bin/e2e-web\n\
+     mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH\"\necho \"install: ${TEAM_HUB_MODEL_KEY:-none}\" >> \"$PLAYWRIGHT_BROWSERS_PATH/model-key-seen.txt\"\necho installed\n";
 
 static TOKENS: Once = Once::new();
 
-/// The runner's own secrets, in the test process's environment as they are in a container's.
+/// The tests whose jobs run as `nobody` take turns: at its end a job's runner ends whatever that
+/// user still runs (`kill -9 -1` as it), which would take the other test's job along.
+static AS_NOBODY: std::sync::LazyLock<tokio::sync::Mutex<()>> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// The runner's own secrets, in the test process's environment as they are in a container's; and
+/// the fake npm first on its PATH (`fake_npm`), set at the same moment, before any runner starts.
 fn tokens_in_the_environment() {
     TOKENS.call_once(|| {
         std::env::set_var("TEAM_HUB_TOKEN", TOKEN);
         std::env::set_var("GITHUB_TOKEN", GITHUB_TOKEN);
         std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-not-for-test-suites");
+        fake_npm();
     });
 }
 
@@ -462,6 +485,7 @@ async fn a_job_that_cannot_be_prepared_fails_with_what_went_wrong() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn as_root_a_job_runs_as_another_user_who_cannot_read_the_runners_state_or_clones() {
+    let _turn = AS_NOBODY.lock().await;
     let user = JobUser::for_runner("nobody");
     let JobUser::Other { uid, .. } = user.clone() else {
         eprintln!("skipped: not root, or there is no user called nobody ({user:?})");
@@ -676,13 +700,347 @@ async fn an_exploration_without_a_goal_or_an_address_fails_before_e2e_explore_ru
     }
 }
 
+/// The organization's model as a claim hands it (TEAM-27), and the runner's folder of the model's
+/// packages filled as an install would, so that no registry is asked: as loose as npm could leave
+/// them, put in place by the runner's own code, which makes them the runner's alone.
+fn organization_model(hub: &FakeHub, bench: &Bench, wire: &str) {
+    let versions = hub_desktop_core::headless::Folders::under(bench.data.path()).model_packages;
+    let (installing, packages) = (versions.join(".installing-fixture"), hub_desktop_core::jobs::model_packages_folder(&versions));
+    for (name, _) in hub_desktop_core::jobs::MODEL_PACKAGES {
+        write(&installing.join("node_modules").join(name), "package.json", "{}");
+    }
+    loosen(&versions);
+    hub_desktop_core::jobs::put_model_packages_in_place(&installing, &packages, "installed").unwrap();
+
+    handed_model(hub, wire);
+}
+
+/// The organization's model as a claim hands it, with nothing installed for it yet.
+fn handed_model(hub: &FakeHub, wire: &str) {
+    hub.state().e2e.model = if wire == "messages" {
+        json!({ "provider": "anthropic", "providerName": "Anthropic", "wire": "messages", "apiUrl": "http://127.0.0.1:4010",
+                "model": "claude-sonnet-5-5", "apiKey": "sk-org-model-key-0001" })
+    } else {
+        json!({ "provider": "openai", "providerName": "OpenAI", "wire": "chat", "apiUrl": "http://127.0.0.1:4010/v1", "model": "gpt-6.2-sol",
+                "apiKey": "sk-org-model-key-0001", "systemRole": "developer", "maxTokensField": "max_completion_tokens" })
+    };
+}
+
+/// Everything below `path` writable and readable by everybody.
+fn loosen(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = if path.is_dir() { 0o777 } else { 0o666 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        if path.is_dir() {
+            std::fs::read_dir(path).unwrap().for_each(|entry| loosen(&entry.unwrap().path()));
+        }
+    }
+}
+
+/// The bodies of the job's writes that said the suite's own model ran instead of the organization's.
+fn said_suite_model(hub: &FakeHub, job: i64) -> Vec<Value> {
+    let path = format!("/jobs/{job}");
+
+    hub.state().writes.iter().filter(|(method, to, body)| method == "PATCH" && *to == path && body["suiteModel"] == true).map(|(_, _, body)| body.clone()).collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_claim_says_the_runner_can_list_and_explore() {
+async fn an_exploration_takes_the_organizations_model_with_its_key_in_the_explore_command_alone() {
+    let (bench, hub, _host) = ready("explore-model", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    organization_model(&hub, &bench, "messages");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    {
+        let mut state = hub.state();
+        let index = state.e2e.jobs.iter().position(|queued| queued["id"] == job).unwrap();
+        state.e2e.jobs[index]["session"] = json!("admin");
+    }
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+
+    // Signed in as the session the job names.
+    assert_eq!(
+        seen["args"],
+        json!(["explore", "Explore the cart", "--config", "e2e.team-hub-explore.config.ts", "--output", ".e2e", "--session", "admin", "--video=on", "--trace=on"])
+    );
+    // The model is built in the config, from the key in the environment of e2e explore.
+    let config = seen["config"].as_str().unwrap();
+    assert!(config.contains("createAnthropic({ apiKey: process.env.TEAM_HUB_MODEL_KEY, baseURL: \"http://127.0.0.1:4010/v1\" })(\"claude-sonnet-5-5\")"), "{config}");
+    assert!(!config.contains("sk-org-model-key-0001"), "the key is in no file: {config}");
+    assert_eq!(seen["env"]["TEAM_HUB_MODEL_KEY"], "sk-org-model-key-0001");
+
+    // Not in the install command's environment, nor the browser's install.
+    let browsers = hub_desktop_core::headless::Folders::under(bench.data.path()).browsers;
+    let seen_elsewhere = std::fs::read_to_string(browsers.join("model-key-seen.txt")).unwrap();
+    assert_eq!(seen_elsewhere, "install: none\nbrowser install: none\n");
+
+    // The packages the suite lacks are linked into its node_modules for the job; the log names
+    // them, and never shows the key.
+    let log = hub.job_log(job);
+    assert!(log.iter().any(|line| line.contains("Added ai, @ai-sdk/anthropic for the organization's model")), "{log:#?}");
+    assert!(log.iter().any(|line| line == "model key ***"), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains("sk-org-model-key-0001")), "{log:#?}");
+    assert!(said_suite_model(&hub, job).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_config_says_the_suite_brings_its_own_model_the_server_hears_it() {
+    let (bench, hub, _host) = ready("explore-own-model", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    organization_model(&hub, &bench, "messages");
+    // The suite's config has a model of its own, so the generated config says so.
+    hub.state().e2e.settings["env"]["SUITE_OWN_MODEL"] = json!("1");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    assert_eq!(hub.job(job)["state"], "succeeded");
+    // Once e2e said it, with the words after: the step to uploading at the latest.
+    let told = said_suite_model(&hub, job);
+    assert_eq!(told.last().map(|body| body["step"].clone()), Some(json!("uploading")), "{told:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_with_a_chat_model_builds_it_for_the_providers_request() {
+    let (bench, hub, _host) = ready("explore-chat", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    organization_model(&hub, &bench, "chat");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    let config = seen["config"].as_str().unwrap();
+
+    assert!(config.contains("await import(\"@ai-sdk/openai-compatible\")") && config.contains("provider.chatModel(\"gpt-6.2-sol\")"), "{config}");
+    assert!(config.contains("[\"max_completion_tokens\"]: max_tokens"), "{config}");
+    assert!(hub.job_log(job).iter().any(|line| line.contains("Added ai, @ai-sdk/openai-compatible")), "{:#?}", hub.job_log(job));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_the_organizations_model_an_exploration_leaves_it_to_the_suite_and_quotes_e2e_when_none_is_there() {
+    let (bench, hub, _host) = ready("explore-no-model", "no-model").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let ended = hub.job(job);
+    let error = ended["error"].as_str().unwrap();
+    assert_eq!(ended["state"], "failed");
+    // e2e's own line, not a guess at why.
+    assert!(error.ends_with("(e2e explore ended with exit code 1): MODEL_UNAVAILABLE: explore runs the built-in agent, which requires a model, and agents.default has none: set model on it to an AI SDK model instance"), "{error}");
+    assert!(!error.contains("explore command"), "{error}");
+    let log = hub.job_log(job);
+    assert!(log.iter().any(|line| line.contains("Model: the suite's own model (team-hub handed no model key of the organization)")), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains("for the organization's model")), "{log:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_models_packages_cannot_be_added_the_suites_own_model_is_used() {
+    let (bench, hub, _host) = ready("explore-no-package", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    organization_model(&hub, &bench, "messages");
+    // A suite whose e2e is not in a node_modules folder the runner can find.
+    hub.state().e2e.settings["env"]["SUITE_WITHOUT_E2E_PACKAGE"] = json!("1");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    assert!(!seen["config"].as_str().unwrap().contains("agents"), "{seen:#}");
+    assert!(seen["env"].get("TEAM_HUB_MODEL_KEY").is_none(), "no key without its model: {seen:#}");
+    let log = hub.job_log(job);
+    assert!(
+        log.iter().any(|line| line == "[runner] The organization's model could not be added: the suite has no e2e in a node_modules folder. The suite's own model is used."),
+        "{log:#?}"
+    );
+    // The server hears it with the step to exploring, before the model could have run.
+    assert_eq!(said_suite_model(&hub, job).first().map(|body| body["step"].clone()), Some(json!("exploring")));
+}
+
+/// A fake `npm` first on the runner's PATH, for the one-time install of the model's packages: what
+/// it does is said by the file `npm-mode` beside the folder it installs in (the runner's folder of
+/// the model's packages): "fill" installs them, "fail" fails as a registry that refuses would,
+/// "hang" waits. Anywhere else it is the real npm.
+fn fake_npm() {
+    let bin = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fake-npm");
+    write(
+        &bin,
+        "npm",
+        "#!/bin/sh\nhere=\"$(dirname \"$PWD\")\"\n[ -f \"$here/npm-mode\" ] || { PATH=\"${PATH#*:}\" exec npm \"$@\"; }\n\
+         echo \"$*\" >> \"$here/npm-calls.txt\"\n\
+         case \"$(cat \"$here/npm-mode\")\" in\n\
+           fill) for name in ai @ai-sdk/anthropic @ai-sdk/openai-compatible; do mkdir -p \"node_modules/$name\"; echo '{}' > \"node_modules/$name/package.json\"; done ;;\n\
+           fail) echo 'npm error code E404' >&2; echo 'npm error 404 Not Found - GET https://registry.npmjs.org/ai' >&2; exit 1 ;;\n\
+           hang) echo $$ > \"$here/npm.pid\"; exec sleep 600 ;;\n\
+         esac\n",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(bin.join("npm"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+}
+
+/// The runner's folder of the model's packages, with the fake npm told what to do there.
+fn npm_does(bench: &Bench, mode: &str) -> PathBuf {
+    let versions = hub_desktop_core::headless::Folders::under(bench.data.path()).model_packages;
+    write(&versions, "npm-mode", mode);
+
+    versions
+}
+
+/// What is left of installs that did not finish.
+fn unfinished_installs(versions: &Path) -> Vec<String> {
+    std::fs::read_dir(versions)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".installing-"))
+        .collect()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_models_packages_are_installed_once_for_the_runner_and_kept_for_the_jobs_after() {
+    let (bench, hub, _host) = ready("explore-install", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let versions = npm_does(&bench, "fill");
+    handed_model(&hub, "messages");
+
+    let first = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    assert_eq!(hub.job(first)["state"], "succeeded", "{:#?}", hub.job_log(first));
+    let log = hub.job_log(first);
+    assert!(
+        log.iter().any(|line| line == "[runner] Installing ai 7.0.186, @ai-sdk/anthropic 4.0.112, @ai-sdk/openai-compatible 3.0.97 for the organization's model, once for this runner"),
+        "{log:#?}"
+    );
+    assert!(log.iter().any(|line| line.contains("Added ai, @ai-sdk/anthropic for the organization's model")), "{log:#?}");
+    assert!(hub_desktop_core::jobs::model_packages_folder(&versions).join(".complete").is_file());
+    assert!(unfinished_installs(&versions).is_empty());
+    assert!(said_suite_model(&hub, first).is_empty());
+
+    // The next exploration takes them as they are: npm ran once, without the packages' scripts.
+    let second = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(second)["state"], "succeeded");
+    assert!(!hub.job_log(second).iter().any(|line| line.contains("Installing ai")));
+    let calls = std::fs::read_to_string(versions.join("npm-calls.txt")).unwrap();
+    assert_eq!(calls, "install --ignore-scripts --no-audit --no-fund --omit=dev --loglevel=error\n");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn when_npm_cannot_install_the_models_packages_the_suites_own_model_is_used_and_nothing_half_installed_stays() {
+    let (bench, hub, _host) = ready("explore-npm-fails", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let versions = npm_does(&bench, "fail");
+    handed_model(&hub, "messages");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let log = hub.job_log(job);
+    // npm's own last lines, then why the suite's own model is used.
+    assert!(log.iter().any(|line| line == "npm error 404 Not Found - GET https://registry.npmjs.org/ai"), "{log:#?}");
+    assert!(
+        log.iter().any(|line| line.starts_with("[runner] The organization's model could not be added: npm could not install the model's packages (ai 7.0.186")
+            && line.ends_with("The suite's own model is used.")),
+        "{log:#?}"
+    );
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    assert!(seen["env"].get("TEAM_HUB_MODEL_KEY").is_none(), "no key without its model: {seen:#}");
+    assert_eq!(said_suite_model(&hub, job).first().map(|body| body["step"].clone()), Some(json!("exploring")));
+    assert!(unfinished_installs(&versions).is_empty());
+    assert!(!hub_desktop_core::jobs::model_packages_folder(&versions).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_during_the_install_of_the_models_packages_ends_npm_and_the_job() {
+    let (bench, hub, _host) = ready("explore-npm-hangs", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let versions = npm_does(&bench, "hang");
+    handed_model(&hub, "messages");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    let running = tokio::spawn(async move { runner.run_next(&mut stopped).await });
+
+    eventually("npm installing", || versions.join("npm.pid").is_file() && !std::fs::read_to_string(versions.join("npm.pid")).unwrap().trim().is_empty()).await;
+    let pid: u32 = std::fs::read_to_string(versions.join("npm.pid")).unwrap().trim().parse().unwrap();
+    hub.cancel_job(job);
+    assert!(tokio::time::timeout(Duration::from_secs(10), running).await.unwrap().unwrap().unwrap());
+
+    assert_eq!(hub.job(job)["state"], "cancelled", "{:#?}", hub.job_log(job));
+    let alive = || {
+        let state = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+        let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
+
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    eventually("npm gone", || !alive()).await;
+    assert!(unfinished_installs(&versions).is_empty());
+    assert!(!hub_desktop_core::jobs::model_packages_folder(&versions).exists());
+}
+
+/// Only where the tests themselves run as root (a container), as the cloud runner does: the job
+/// runs as `nobody`, reads the model's packages the runner linked in, and cannot change them.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn as_root_the_model_packages_are_linked_for_the_jobs_user_who_reads_them_and_cannot_change_them() {
+    let _turn = AS_NOBODY.lock().await;
+    let user = JobUser::for_runner("nobody");
+    let JobUser::Other { uid, .. } = user.clone() else {
+        eprintln!("skipped: not root, or there is no user called nobody ({user:?})");
+
+        return;
+    };
+    let (bench, hub, _host) = ready("explore-as-root", "pass").await;
+    organization_model(&hub, &bench, "messages");
+    let (runner, _stop, mut stopped) = job_runner(&bench, user);
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{:#?}", hub.job_log(job));
+    let files = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&files[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+
+    assert_eq!(seen["uid"], uid);
+    // The link is the job's user's; what it leads to is the runner's.
+    assert_eq!(seen["packages"], json!({ "read": "read", "linkOwner": uid, "planted": "EACCES" }));
+    let packages = hub_desktop_core::jobs::model_packages_folder(&hub_desktop_core::headless::Folders::under(bench.data.path()).model_packages);
+    assert!(!packages.join("node_modules/ai/planted.js").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_says_the_runner_can_list_explore_and_take_the_organizations_model() {
     let (bench, hub, _host) = ready("kinds", "pass").await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore"]));
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model"]));
 }
 
 /// A monorepo shaped like accounting-app: the framework declared in the root package.json and

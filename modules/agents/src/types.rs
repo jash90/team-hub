@@ -375,6 +375,9 @@ pub struct AgentSettings {
     pub spent_this_month_usd: f64,
     /// "ready", "no_key" or "cap_reached": why the server does or does not take runs.
     pub server_status: String,
+    /// An owner lets an exploration's runner have the organization's key (TEAM-27): it then goes,
+    /// in plain text, to the computer of whoever runs the job. Off until an owner turns it on.
+    pub explore_key_to_runners: bool,
 }
 
 /// The proposal kinds a project applies without waiting for a person.

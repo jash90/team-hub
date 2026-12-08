@@ -39,13 +39,23 @@ pub struct Folders {
     pub jobs: PathBuf,
     /// The browsers test suites install, kept between jobs.
     pub browsers: PathBuf,
+    /// The AI SDK packages an exploration with the organization's model needs and the suite may
+    /// lack (docs/e2e-jobs.md → "Exploring the app"): the runner's own, kept between jobs, which
+    /// a job run as another user reads and cannot change.
+    pub model_packages: PathBuf,
     /// The home of the agent helper: its sessions, so a thread can be resumed.
     pub helper_home: PathBuf,
 }
 
 impl Folders {
     pub fn under(root: &Path) -> Self {
-        Self { repos: root.join("repos"), jobs: root.join("jobs"), browsers: root.join("browsers"), helper_home: root.join("agent-home") }
+        Self {
+            repos: root.join("repos"),
+            jobs: root.join("jobs"),
+            browsers: root.join("browsers"),
+            model_packages: root.join("model-packages"),
+            helper_home: root.join("agent-home"),
+        }
     }
 
     /// Makes the folders. The clones and the helper's home are the runner's alone; the jobs

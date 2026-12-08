@@ -141,6 +141,8 @@ pub struct E2eState {
     pub claims: Vec<Value>,
     /// Job id → what a list job's runner sent: `e2e list --reporter json` as printed.
     pub lists: BTreeMap<i64, Value>,
+    /// The organization's model, handed with an exploration's claim (TEAM-27); null: no key is set.
+    pub model: Value,
 }
 
 fn job_index(state: &HubState, id: i64) -> Option<usize> {
@@ -188,6 +190,10 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
     let mut answer = json!({ "job": state.e2e.jobs[index], "settings": settings });
 
+    if state.e2e.jobs[index]["kind"] == "explore" {
+        answer["model"] = state.e2e.model.clone();
+    }
+
     if body["shared"] == true {
         answer["credentials"] = json!({ "githubToken": state.person_keys["githubToken"], "gitBase": state.git_base });
     } else if body["interactive"] == false && !state.owner_token.is_null() {
@@ -213,8 +219,8 @@ async fn patch_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPat
         return Json(state.e2e.jobs[index].clone()).into_response();
     }
 
-    if !body.as_object().is_some_and(|fields| fields.keys().all(|name| ["state", "step", "commit", "error"].contains(&name.as_str()))) {
-        return error(StatusCode::BAD_REQUEST, "A job takes state, step, commit and error");
+    if !body.as_object().is_some_and(|fields| fields.keys().all(|name| ["state", "step", "commit", "error", "suiteModel"].contains(&name.as_str()))) {
+        return error(StatusCode::BAD_REQUEST, "A job takes state, step, commit, error and suiteModel");
     }
 
     if !body["state"].is_null() && body["state"] != "running" && body["state"] != "failed" {

@@ -139,6 +139,66 @@ pub struct RepositoryBranches {
     pub truncated: bool,
 }
 
+/// The AI model an organization's owner set up in team-hub for its AI work (the agents module's
+/// settings: the provider chosen, its key, address and models), as another module hands it on:
+/// to the runner of an exploration, which needs a model and may find none in the suite (TEAM-27).
+#[derive(Clone, PartialEq)]
+pub struct OrgModel {
+    /// The provider's id (`anthropic`, `openai`).
+    pub provider: String,
+    /// Its name as people read it (`Anthropic`).
+    pub provider_name: String,
+    /// How it is spoken to: `messages` (the Anthropic Messages API, `{api_url}/v1/messages`) or
+    /// `chat` (OpenAI Chat Completions, `{api_url}/chat/completions`).
+    pub wire: &'static str,
+    /// For `chat`: the role of the instructions and the field that caps an answer, where the
+    /// provider differs from the plain Chat Completions request (`system`, `max_tokens`).
+    pub system_role: Option<&'static str>,
+    pub max_tokens_field: Option<&'static str>,
+    pub api_url: String,
+    /// The model a request takes unless it names one of `models`.
+    pub default_model: String,
+    /// The models a request may name; empty where the provider's list is not known ahead.
+    pub models: Vec<String>,
+    /// The organization's key for the provider; none while nobody has set one, or while an owner
+    /// has not let explorations' runners have it.
+    pub api_key: Option<String>,
+    /// The organization has spent this month's budget for the model.
+    pub cap_reached: bool,
+}
+
+impl std::fmt::Debug for OrgModel {
+    /// The key is never shown, only whether there is one.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OrgModel")
+            .field("provider", &self.provider)
+            .field("wire", &self.wire)
+            .field("api_url", &self.api_url)
+            .field("default_model", &self.default_model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "***"))
+            .field("cap_reached", &self.cap_reached)
+            .finish()
+    }
+}
+
+impl OrgModel {
+    /// The model a request takes: `named` when it is one of the provider's (or the provider's list
+    /// is not known ahead), else the default.
+    pub fn model_for(&self, named: Option<&str>) -> String {
+        named.filter(|named| self.models.is_empty() || self.models.iter().any(|model| model == named)).unwrap_or(&self.default_model).to_string()
+    }
+}
+
+/// What a model costs, in US dollars per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModelPrices {
+    pub input: f64,
+    pub cached_input: f64,
+    pub cache_write: f64,
+    pub output: f64,
+}
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -316,6 +376,27 @@ pub trait Module: Send + Sync + 'static {
     /// `App::repository_branches`. It asks the code host, so it is never called inside a write.
     fn repository_branches(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryBranches>> {
         None
+    }
+
+    /// The AI model organization `org_id` set up for its AI work, with its key, when this module
+    /// keeps that setting (the agents module); other modules ask through `App::org_model`.
+    fn org_model(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<OrgModel>> {
+        None
+    }
+
+    /// What model `model` of provider `provider` costs organization `org_id`, when this module
+    /// knows it (a provider whose models are fetched, OpenRouter, is priced from the catalog kept
+    /// for the organization's address, never fetched here); other modules ask through
+    /// `App::model_prices`.
+    fn model_prices(&self, _app: &App, _connection: &Connection, _org_id: Id, _provider: &str, _model: &str) -> ApiResult<Option<ModelPrices>> {
+        Ok(None)
+    }
+
+    /// What this module's work spent of organization `org_id`'s model key (`org_model`) since
+    /// `since` (RFC 3339), in US dollars: it counts toward the organization's monthly cap, which
+    /// the module that keeps the setting adds up through `App::model_spend`.
+    fn model_spend(&self, _connection: &Connection, _org_id: Id, _since: &str) -> ApiResult<f64> {
+        Ok(0.0)
     }
 
     /// Fields this module adds to the query language.
