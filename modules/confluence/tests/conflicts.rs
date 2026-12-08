@@ -6,9 +6,10 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::{person, person_in, test_app, Client, Fake};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::orgs::FIRST_ORG;
 use hub_app::{App, Module};
 use hub_core::Role;
-use hub_mod_confluence::ConfluenceModule;
+use hub_mod_confluence::{running, ConfluenceModule};
 use serde_json::{json, Value};
 
 const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
@@ -25,6 +26,8 @@ const MISSING: &str = "Elements kept from Confluence (such as macros) were remov
 const OTHER_SITE: &str = "The organization now reaches another Confluence site than the one this page came from; sync the space first";
 const ONE_WAY: &str =
     "This space is not synced both ways with Confluence, so the edits made here cannot go there; switch two-way sync on first, or keep Confluence's version";
+const SYNCING: &str = "The space DOC is being synced with Confluence; resolve the conflict once that is done";
+const RESOLVING: &str = "Someone is resolving a conflict of a page in the space DOC with Confluence; try again once that is done";
 const TOC: &str = r#"<ac:structured-macro ac:name="toc" ac:schema-version="1" />"#;
 
 /// An application with an owner, a member, and the space DOC imported from a fake Confluence and
@@ -440,4 +443,43 @@ async fn a_conflict_the_import_finds_says_too_when_the_edits_cannot_be_kept() {
     assert_eq!(held(&app, home), Some(("conflict".to_string(), 1, Some(2))));
     let shown = member.get(&conflict_path(home)).await;
     assert_eq!((shown["editsRefused"].as_str(), shown["remoteVersion"].as_i64()), (Some(NOT_KEPT), Some(2)), "{shown}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_is_not_resolved_while_its_space_is_synced_and_nothing_syncs_it_while_one_is_resolved() {
+    let (app, owner, member, fake) = two_way_space(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    let home = conflict_on(&owner, &member, &fake, ("1", "Home"), "Edited here.", "<p>Changed there.</p>").await;
+    let body = |keep: &str| Some(json!({ "keep": keep, "remoteVersion": 2 }));
+    fake.take_requests();
+
+    // While a sync of the space is under way (it holds the pages it read when it began), neither
+    // side is kept, and Confluence is not even read.
+    let sync_under_way = running::claim(&app, FIRST_ORG, "DOC").unwrap();
+    for keep in ["confluence", "team-hub"] {
+        assert_eq!(owner.refused(Method::POST, &conflict_path(home), body(keep)).await, (StatusCode::CONFLICT, SYNCING.to_string()));
+    }
+    assert_eq!(held(&app, home), Some(("conflict".to_string(), 1, Some(2))));
+    assert!(fake.take_requests().is_empty());
+    assert!(fake.take_writes().is_empty());
+    assert!(resolutions(&app).is_empty(), "nothing was resolved");
+    drop(sync_under_way);
+
+    // While a conflict in the space is being resolved, no import, sync or letting go of it starts;
+    // another space, and another resolution, go ahead.
+    let resolving = running::resolving(&app, FIRST_ORG, "doc").unwrap();
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await, (StatusCode::CONFLICT, RESOLVING.to_string()));
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/release", None).await, (StatusCode::CONFLICT, RESOLVING.to_string()));
+    assert_eq!(running::claim(&app, FIRST_ORG, "DOC").err().map(|error| error.message), Some(RESOLVING.to_string()));
+    drop(running::claim(&app, FIRST_ORG, "MIR").unwrap());
+    drop(running::resolving(&app, FIRST_ORG, "DOC").unwrap());
+    assert!(fake.take_requests().is_empty());
+
+    // Done, the owner keeps Confluence's version, and the space syncs again.
+    drop(resolving);
+    let resolved = resolve(&owner, home, "confluence", 2).await;
+    assert_eq!((resolved["kept"].as_str(), resolved["sourceVersion"].as_i64()), (Some("confluence"), Some(2)), "{resolved}");
+    assert_eq!(held(&app, home), None);
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["conflicts"].as_array().map(Vec::len)), (Some(0), Some(0)), "{report}");
+    assert_eq!(page(&member, "Home").await["locked"], false);
 }

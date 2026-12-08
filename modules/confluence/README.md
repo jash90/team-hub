@@ -22,9 +22,9 @@ synced (409).
 | `POST /import` | `ConfluenceImportRequest` `{ spaceKey, rootPageId?, targetSpaceKey?, exclude?, mode? }` | `ConfluenceImportReport`. With `mode` (`copy` or `sync`, `ConfluenceImportMode`) the import creates a new space and its report says what became of the tie (`tie`, see "Copied once or kept in sync"); a target key that is taken is a 409 before anything is fetched ("The space … already exists; choose another key for the new space") |
 | `GET /imports` | | `ConfluenceImport[]` `{ wikiSpaceKey, wikiSpaceName, spaceKey, rootPageId, exclude, baseUrl, lastRunAt, lastReport, twoWay }`, for every signed-in user, limited to the spaces they may see |
 | `POST /imports/{wikiSpaceKey}/sync` | | `ConfluenceImportReport`; in a two-way space first moves the pages deleted here with the trash asked for to Confluence's trash, creates the pages made here, and sends the edits made here, then runs the stored import again. 404 when the space is not a Confluence import of the organization |
-| `POST /imports/{wikiSpaceKey}/release` | | `ConfluenceImport[]`, the imports left. Lets go of the tie between the space and Confluence (see below). 409 while a page holds edits not sent to Confluence, waits to be created in Confluence or to be moved to its trash, or the space is being imported or synced, each with the reason; 404 as for a sync |
+| `POST /imports/{wikiSpaceKey}/release` | | `ConfluenceImport[]`, the imports left. Lets go of the tie between the space and Confluence (see below). 409 while a page holds edits not sent to Confluence, waits to be created in Confluence or to be moved to its trash, or the space is being imported or synced, or a conflict of one of its pages is being resolved, each with the reason; 404 as for a sync |
 | `GET /pages/{pageId}/conflict` | | `ConfluenceConflict` `{ pageId, title, wikiSpaceKey, baseVersion, localVersion, localBody, remoteVersion, remoteBody, lines, editors, since, foundBy, sourceUrl, twoWay, editsRefused, canResolve }`, or `null` when the page is not held as a conflict (see "Conflicts"). For everyone who may see the page; 404 for a page they may not see, of another organization, or of a project that switched the wiki off |
-| `POST /pages/{pageId}/conflict` | `ConfluenceResolution` `{ keep: "confluence" \| "team-hub", remoteVersion }` | `ConfluenceResolved` `{ pageId, kept, version, editsVersion, sourceVersion }`. Resolves the conflict (see "Conflicts"), for owners: 404 as for the comparison, 403 for anyone else, 423 while the organization waits to be deleted. 409 when the page holds no conflict, when `remoteVersion` is not the version of Confluence's side recorded now (a sync read it again: look again), when that version could not be read, and for `team-hub` in a space not synced both ways or when `editsRefused` says why the edits cannot go on top of that version (the reason is the message) |
+| `POST /pages/{pageId}/conflict` | `ConfluenceResolution` `{ keep: "confluence" \| "team-hub", remoteVersion }` | `ConfluenceResolved` `{ pageId, kept, version, editsVersion, sourceVersion }`. Resolves the conflict (see "Conflicts"), for owners: 404 as for the comparison, 403 for anyone else, 423 while the organization waits to be deleted. 409 while the space is being imported or synced ("The space … is being synced with Confluence; resolve the conflict once that is done") or let go of, when the page holds no conflict, when `remoteVersion` is not the version of Confluence's side recorded now (a sync read it again: look again), when that version could not be read, and for `team-hub` in a space not synced both ways or when `editsRefused` says why the edits cannot go on top of that version (the reason is the message) |
 | `PUT /imports/{wikiSpaceKey}/two-way` | `ConfluenceTwoWay` `{ twoWay }` | `ConfluenceImport`. Switches two-way sync on or off (off by default). On: the pages open for editing at the next sync. Off: they are locked again at once; edits not sent yet are kept. A switch that changes something is written to the organization's audit log. 404 as for a sync |
 
 `ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[], pushed, conflicts, refused, createdRemote, trashed, tie? }`.
@@ -268,6 +268,17 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   to the organization's audit log as `settings.changed` on `confluence` (`{ space, page,
   conflictKept: "Confluence" | "team-hub", confluenceVersion }`), under the owner's name. Pages
   refused for another reason have no choice to make: they are put right here, or detached.
+  A sync sends and holds the pages it read when it began, so one under way would hold the page
+  again over a resolution: resolving is refused while the space is being imported or synced, and
+  an import, sync or letting go of the space is refused while a conflict of one of its pages is
+  being resolved ("Someone is resolving a conflict of a page in the space … with Confluence; try
+  again once that is done"), until the resolution is written, also when its request was dropped
+  (`running.rs`). Two resolutions do not wait for each other: the comparison shown decides. An
+  organization that is to be deleted resolves nothing: 423 from the request's extractor, and
+  checked again where the resolution is written (after Confluence was read, for its version). The
+  edits kept go to Confluence only with a sync, which checks the organization before each page it
+  sends. Letting go of the space is refused while a page of it is held, and a space let go of (or
+  copied once) has no conflict left to resolve.
 
 ## Copied once or kept in sync (`link.rs`, TEAM-65)
 
@@ -302,7 +313,8 @@ the sync does not create, or delete those pages here),
 and, with two-way sync on, while a page deleted here waits to be moved to Confluence's trash
 (`wiki_deleted` with `trash`; sync, or switch two-way sync off to keep them deleted here only), and while the
 space is being imported or synced: an import or sync claims its space (`running.rs`, a count kept
-in this process) until its work is done, also when the request that started it was dropped. The
+in this process) until its work is done, also when the request that started it was dropped; and
+while a conflict of one of its pages is being resolved. The
 audit log gets `settings.changed`, target `confluence`, `{ space, changes: { confluenceSpace: KEY →
 null, twoWay: true → false (when it was on) } }` in the name of whoever let go; nothing is written
 when it is refused. The live stream gets `confluence.released`.

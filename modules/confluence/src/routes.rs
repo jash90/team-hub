@@ -5,8 +5,6 @@
 //! started it is dropped, and the space counts as being synced until then (`running`), so that
 //! nobody lets go of it, or resolves a conflict of one of its pages, meanwhile.
 
-use std::future::Future;
-
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -21,7 +19,7 @@ use crate::conflicts;
 use crate::import::{self, ImportConfig};
 use crate::link::{self, Start};
 use crate::push;
-use crate::running::{self, Claim};
+use crate::running::{self, to_the_end};
 use crate::types::{
     ConfluenceImport, ConfluenceImportReport, ConfluenceImportRequest, ConfluenceRemoteSpace, ConfluenceSettings, ConfluenceSettingsUpdate,
     ConfluenceConflict, ConfluenceResolution, ConfluenceResolved, ConfluenceTestResult, ConfluenceTwoWay,
@@ -115,18 +113,6 @@ async fn client(app: &App, org_id: Id) -> ApiResult<Client> {
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
     tokio::task::spawn_blocking(work).await.map_err(|error| ApiError::internal(format!("the request to Confluence stopped: {error}")))?
-}
-
-/// Runs an import or sync to its end, also when the request that started it is dropped, with the
-/// space claimed as being synced until then.
-async fn to_the_end<T: Send + 'static>(claim: Claim, work: impl Future<Output = ApiResult<T>> + Send + 'static) -> ApiResult<T> {
-    tokio::spawn(async move {
-        let _claim = claim;
-
-        work.await
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("the work with Confluence stopped: {error}")))?
 }
 
 /// Tries the stored address and token. A refusal by Confluence is an answer, not an error.

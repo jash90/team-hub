@@ -947,6 +947,11 @@ export const patterns: Record<string, string> = {
     'Strony usunięte tutaj, które czekają na przeniesienie do kosza Confluence: {count} (w tym {title}). Zsynchronizuj przestrzeń albo wyłącz synchronizację w obie strony, aby zostały usunięte tylko tutaj, zanim zerwiesz powiązanie z Confluence',
   'Someone is letting go of Confluence for the space {space}; try again once that is done':
     'Ktoś właśnie zrywa powiązanie przestrzeni {space} z Confluence; spróbuj ponownie, gdy to się skończy',
+  // resolving conflicts while a space is synced (TEAM-58)
+  'The space {space} is being synced with Confluence; resolve the conflict once that is done':
+    'Przestrzeń {space} jest właśnie synchronizowana z Confluence; rozwiąż konflikt, gdy synchronizacja się skończy',
+  'Someone is resolving a conflict of a page in the space {space} with Confluence; try again once that is done':
+    'Ktoś właśnie rozwiązuje konflikt strony z Confluence w przestrzeni {space}; spróbuj ponownie, gdy to się skończy',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
 
   // ---- Jira: sending changes ----

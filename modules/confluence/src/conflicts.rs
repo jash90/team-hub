@@ -14,10 +14,16 @@
 //!   as found when the conflict was recorded: the conflict then stays, for Confluence's version.
 //!
 //! Either needs the comparison that was shown to be the one still recorded, and each is written to
-//! the organization's audit log (TEAM-63) under the name of the owner who resolved it.
+//! the organization's audit log (TEAM-63) under the name of the owner who resolved it. Neither is
+//! done while the space is being imported or synced, and none of those starts while a conflict in
+//! it is being resolved (`running.rs`): a sync holds the pages it read when it began, and would
+//! hold the page again over the resolution. An organization that is to be deleted resolves nothing
+//! (423, by the request's extractor and again where the resolution is written). Letting go of the
+//! space is refused anyway while a page of it is held (`link.rs`), and takes the conflicts with it.
 
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
+use hub_app::services::org_deletion;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::diff::diff_lines;
 use hub_core::{AuditKind, Id};
@@ -31,6 +37,7 @@ use crate::convert::convert_storage;
 use crate::import::{self, SOURCE};
 use crate::locked;
 use crate::push::{self, NO_BODY};
+use crate::running;
 use crate::types::{ConfluenceConflict, ConfluenceKeep, ConfluenceResolution, ConfluenceResolved};
 
 pub const NO_CONFLICT: &str = "This page has no conflict with Confluence to resolve";
@@ -173,6 +180,9 @@ fn announce(tx: &Tx, space: &SpaceRecord, page_id: Id, title: &str) -> ApiResult
 /// version `shown`. Nothing is sent now, so nothing can be overwritten: the sync checks the version.
 fn keep_team_hub(app: &App, user: &AuthUser, page_id: Id, shown: i64) -> ApiResult<ConfluenceResolved> {
     app.write(user.actor(), |tx| {
+        // The organization may have become frozen since the request came (TEAM-63).
+        org_deletion::refuse_if_frozen(tx, user.org)?;
+
         let (page, space, held) = page_and_conflict(tx, user, page_id)?;
         let held = require_shown(held, shown)?;
 
@@ -243,6 +253,9 @@ async fn keep_confluence(app: &App, user: &AuthUser, page_id: Id, shown: i64) ->
 
     app.run(move |app| {
         app.write(Actor::system(LABEL), |tx| {
+            // The organization may have become frozen while Confluence was read (TEAM-63).
+            org_deletion::refuse_if_frozen(tx, user.org)?;
+
             let (_, _, held) = page_and_conflict(tx, &user, page_id)?;
             require_shown(held, shown)?;
 
@@ -276,20 +289,25 @@ async fn keep_confluence(app: &App, user: &AuthUser, page_id: Id, shown: i64) ->
     .await
 }
 
-/// Resolves the conflict of a page, for an owner of the organization the page is in.
+/// Resolves the conflict of a page, for an owner of the organization the page is in, unless its
+/// space is being imported or synced. Goes on to its end when the request is dropped, with the
+/// space noted as being resolved in until then.
 pub async fn resolve(app: &App, user: &AuthUser, page_id: Id, resolution: ConfluenceResolution) -> ApiResult<ConfluenceResolved> {
     let viewer = user.clone();
 
     // A page the caller may not see is missing for them, whatever their role.
-    app.run(move |app| app.read(|connection| visible_page(connection, &viewer, page_id).map(|_| ()))).await?;
+    let space_key = app.run(move |app| app.read(|connection| visible_page(connection, &viewer, page_id).map(|(_, access)| access.space.key))).await?;
     user.require_owner()?;
 
-    match resolution.keep {
-        ConfluenceKeep::TeamHub => {
-            let user = user.clone();
+    let resolving = running::resolving(app, user.org, &space_key)?;
+    let app = app.clone();
+    let user = user.clone();
 
-            app.run(move |app| keep_team_hub(app, &user, page_id, resolution.remote_version)).await
+    running::to_the_end(resolving, async move {
+        match resolution.keep {
+            ConfluenceKeep::TeamHub => app.run(move |app| keep_team_hub(app, &user, page_id, resolution.remote_version)).await,
+            ConfluenceKeep::Confluence => keep_confluence(&app, &user, page_id, resolution.remote_version).await,
         }
-        ConfluenceKeep::Confluence => keep_confluence(app, user, page_id, resolution.remote_version).await,
-    }
+    })
+    .await
 }
