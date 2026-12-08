@@ -365,7 +365,7 @@ async fn an_agent_creates_reads_changes_moves_comments_on_and_finds_an_issue() {
 
     let issue = agent.ok("get_issue", json!({ "key": "WEB-1" })).await;
 
-    assert_eq!(issue["url"], "http://localhost/issue/WEB-1");
+    assert_eq!(issue["url"], "http://localhost/issue/WEB-1?org=1", "the link names the issue's organization");
     assert_eq!((&issue["type"], &issue["status"], &issue["statusCategory"]), (&json!("Bug"), &json!("Done"), &json!("done")));
     assert_eq!((&issue["assignee"], &issue["reporter"]), (&Value::Null, &json!("Bartek Admin")));
     assert_eq!((&issue["sprint"], &issue["version"], &issue["dueDate"]), (&json!("Sprint 1"), &json!("1.0"), &json!("2026-12-01")));

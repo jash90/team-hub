@@ -13,6 +13,7 @@ mod keys;
 mod links;
 mod mail;
 mod notifications;
+mod orgs;
 mod overview;
 mod pairing;
 mod project_config;
@@ -39,6 +40,7 @@ pub fn router() -> Router<App> {
         .merge(users::routes())
         .merge(invitations::routes())
         .merge(joining::routes())
+        .merge(orgs::routes())
         .merge(projects::routes())
         .merge(project_config::routes())
         .merge(boards::routes())

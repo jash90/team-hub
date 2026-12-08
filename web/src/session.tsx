@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type DependencyList, type ReactNode } from 'react';
 
-import { api, errorMessage, setCsrf } from './api.ts';
+import { api, errorMessage, setCsrf, setShownOrg } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
@@ -111,8 +111,19 @@ export async function loadBootstrap(): Promise<Bootstrap> {
 
   loadedCsrf = boot.csrf;
   setCsrf(boot.csrf);
+  setShownOrg(boot.org?.id ?? null);
 
   return boot;
+}
+
+/**
+ * Moves this browser's session to the organization `orgId`, of which the person is an active
+ * member, and loads `to` there: the whole page, its live stream too, starts again in it. Other
+ * tabs of this browser still showing the old one load again on their next request (`X-Org`).
+ */
+export async function switchOrg(orgId: number, to = '/'): Promise<void> {
+  await api.post('/api/session/org', { orgId });
+  window.location.replace(to);
 }
 
 // ---------- live changes ----------

@@ -13,7 +13,7 @@ import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
 import { loadModules, useModules, type NavEntry, type WebModule } from './modules.ts';
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
-import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
+import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, switchOrg, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
 import { InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import {
@@ -66,12 +66,13 @@ export function App() {
     refresh().catch((caught) => setError(errorMessage(caught)));
   }, [refresh]);
 
-  // The bootstrap lists the projects and what is switched off in each. When somebody else
-  // changes a project, this browser asks again instead of waiting for its next reload.
+  // The bootstrap lists the projects and what is switched off in each, and names the
+  // organization. When somebody else changes a project or renames the organization, this
+  // browser asks again instead of waiting for its next reload.
   const again = useRef<number | undefined>(undefined);
 
   useLive((event) => {
-    if (event.kind.startsWith('project.') || event.kind === 'instance.modules') {
+    if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed') {
       window.clearTimeout(again.current);
       again.current = window.setTimeout(() => void refresh().catch(() => undefined), 300);
     }
@@ -284,7 +285,9 @@ function Shell() {
   const modules = useModules();
   const path = usePath();
   const params = useSearchParams();
-  const openKey = params.get('issue');
+  // A link from outside (a mail, an agent) names the organization of what it leads to.
+  const linkedOrg = useLinkedOrg(params.get('org'));
+  const openKey = linkedOrg === 'here' ? params.get('issue') : null;
   const [creating, setCreating] = useState(false);
   const [lastProject, setLastProject] = useStored<string | null>('last-project', null);
   const [collapsed, setCollapsed] = useStored('nav-collapsed', false);
@@ -351,7 +354,7 @@ function Shell() {
 
   let view: ReactNode = null;
 
-  for (const route of routes) {
+  for (const route of linkedOrg === 'here' ? routes : []) {
     const found = matchRoute(route.pattern, path);
 
     if (found) {
@@ -389,6 +392,7 @@ function Shell() {
           <span className="brand-name">TeamHub</span>
           <Button variant="ghost" icon="menu" onClick={() => setCollapsed(!collapsed)} aria-label={t('Toggle navigation')} />
         </div>
+        <OrgSwitcher />
         <nav className="nav">
           {mainNav.map((entry) => (
             <NavLink key={entry.id} entry={entry} path={path} />
@@ -444,7 +448,7 @@ function Shell() {
           </Menu>
         </header>
         {archived && <ArchivedBar project={archived} pages={pagesOf(archived.key, archivedModules)} />}
-        <main className="content">{view ?? <Empty icon="search" title={t('Page not found')} />}</main>
+        <main className="content">{linkedOrg === 'switching' ? <Spinner /> : (view ?? <Empty icon="search" title={t('Page not found')} />)}</main>
       </div>
       {openKey && (
         <Drawer onClose={() => setParam('issue', null)} label={openKey}>
@@ -452,6 +456,77 @@ function Shell() {
         </Drawer>
       )}
       {creating && <CreateIssueDialog projectKey={project?.key ?? null} onClose={() => setCreating(false)} />}
+    </div>
+  );
+}
+
+/**
+ * What to do with the organization a link names (`?org=N`, see `orgs::issue_path` on the server).
+ * Issue keys are unique only within an organization, so a page of another one is never shown in
+ * this one: the session switches to it when the person is an active member of it ('switching'),
+ * and otherwise the page is not found ('elsewhere'), saying nothing of what is there. A link to the
+ * organization the tab shows already just loses the parameter ('here').
+ */
+function useLinkedOrg(param: string | null): 'here' | 'switching' | 'elsewhere' {
+  const { boot } = useSession();
+  const wanted = param === null ? null : Number(param);
+  const current = boot.org?.id ?? null;
+  const known = wanted !== null && boot.orgs.some((org) => org.id === wanted);
+  const [failed, setFailed] = useState(false);
+  const started = useRef(false);
+
+  useEffect(() => {
+    if (wanted === null) {
+      return;
+    }
+
+    if (wanted === current) {
+      setParam('org', null, { replace: true });
+    } else if (known && !started.current) {
+      started.current = true;
+      const search = new URLSearchParams(window.location.search);
+      search.delete('org');
+      const rest = search.toString();
+
+      switchOrg(wanted, window.location.pathname + (rest ? `?${rest}` : '')).catch(() => setFailed(true));
+    }
+  }, [wanted, current, known]);
+
+  if (wanted === null || wanted === current) {
+    return 'here';
+  }
+
+  return known && !failed ? 'switching' : 'elsewhere';
+}
+
+/** The organizations the person can act in, for one who has more than one. */
+function OrgSwitcher() {
+  const { boot } = useSession();
+  const [busy, setBusy] = useState(false);
+
+  if (boot.orgs.length < 2 || !boot.org) {
+    return null;
+  }
+
+  return (
+    <div className="nav-org">
+      <Icon name="users" />
+      <select
+        className="org-select"
+        value={boot.org.id}
+        disabled={busy}
+        aria-label={t('Organization')}
+        onChange={(event) => {
+          setBusy(true);
+          void attempt(() => switchOrg(Number(event.target.value))).finally(() => setBusy(false));
+        }}
+      >
+        {boot.orgs.map((org) => (
+          <option key={org.id} value={org.id}>
+            {org.name}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }
@@ -618,8 +693,8 @@ function Notifications() {
                   if (item.issueKey) {
                     setParam('issue', item.issueKey);
                   } else if (item.kind === 'join_request') {
-                    // Somebody asks to join: the requests are answered on the People page.
-                    navigate('/settings/users');
+                    // Somebody asks to join: the requests are answered on the organization's page.
+                    navigate('/settings/organization');
                   } else if (item.kind === 'join_answer') {
                     navigate('/settings/profile');
                   }

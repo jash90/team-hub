@@ -13,6 +13,7 @@ use crate::auth::AuthUser;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::issues::load_rows;
+use crate::services::orgs;
 use crate::services::search::fts_match;
 use crate::services::sprints::get_sprint;
 
@@ -176,7 +177,7 @@ pub fn quick_search(app: &App, connection: &Connection, user: &AuthUser, text: &
     let hit = |row: &rusqlite::Row| -> rusqlite::Result<QuickHit> {
         let key: String = row.get(0)?;
 
-        Ok(QuickHit { kind: "issue".to_string(), url: format!("/issue/{key}"), id: key.clone(), title: row.get(1)?, subtitle: key })
+        Ok(QuickHit { kind: "issue".to_string(), url: orgs::issue_path(&key, user.org), id: key.clone(), title: row.get(1)?, subtitle: key })
     };
     let mut hits = Vec::new();
 

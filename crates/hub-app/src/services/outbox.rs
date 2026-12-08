@@ -18,6 +18,7 @@ use crate::app::{App, Tx};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message, Refusal};
+use crate::services::orgs;
 
 /// The kinds of news that are mailed. `watching` (comments and status changes of issues one
 /// watches, and the status of issues one reported) waits a few minutes, so that the changes
@@ -568,10 +569,10 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
         return Ok(Err("The person no longer wants this mail at once"));
     }
 
-    let issue = query_one(connection, "SELECT key, summary, project_id FROM issue WHERE id = ?1", [queued.issue_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Id>(2)?))
+    let issue = query_one(connection, "SELECT i.key, i.summary, i.project_id, p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?1", [queued.issue_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Id>(2)?, row.get::<_, Id>(3)?))
     })?;
-    let Some((key, summary, project_id)) = issue else {
+    let Some((key, summary, project_id, org_id)) = issue else {
         return Ok(Err("The issue is gone"));
     };
 
@@ -593,7 +594,7 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
     };
     let words = Words::of(&language);
     let unsubscribe = unsubscribe_url(app, queued.user_id, &queued.kind);
-    let link = format!("{base}/issue/{key}");
+    let link = orgs::issue_url(base, &key, org_id);
     let mut lines = Vec::new();
 
     if queued.kind == GROUPED {
@@ -671,7 +672,7 @@ fn about_request(app: &App, connection: &Connection, queued: &Queued, request_id
             }
 
             let (subject, lines, button) = words.asks_to_join(&name, &address, &organization);
-            (subject, lines, button, format!("{base}/settings/users"))
+            (subject, lines, button, format!("{base}/settings/organization?org={org_id}"))
         }
         (JOIN_REQUEST, Some(_)) => return Ok(Err("The request was answered or withdrawn meanwhile")),
         (JOIN_ANSWER, Some("approved")) => {
@@ -755,14 +756,15 @@ fn digest(app: &App, connection: &Connection, user_id: Id, since: &str, now: &st
     for (issue_id, counts) in issues {
         let issue = query_one(
             connection,
-            "SELECT i.key, i.summary, i.project_id, s.name FROM issue i JOIN status s ON s.id = i.status_id WHERE i.id = ?1",
+            "SELECT i.key, i.summary, i.project_id, s.name, p.org_id FROM issue i JOIN status s ON s.id = i.status_id JOIN project p ON p.id = i.project_id WHERE i.id = ?1",
             [issue_id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Id>(2)?, row.get::<_, String>(3)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Id>(2)?, row.get::<_, String>(3)?, row.get::<_, Id>(4)?)),
         )?;
-        let Some((key, summary, project_id, status)) = issue else { continue };
+        let Some((key, summary, project_id, status, org_id)) = issue else { continue };
 
+        // One summary covers every organization of the person: each issue's link names its own.
         if access::user_sees_project(connection, user_id, project_id)? {
-            entries.push((key, summary, words.counts(&counts, &status)));
+            entries.push((orgs::issue_url(base, &key, org_id), key, summary, words.counts(&counts, &status)));
         }
     }
 
@@ -776,12 +778,12 @@ fn digest(app: &App, connection: &Connection, user_id: Id, since: &str, now: &st
     };
     let unsubscribe = unsubscribe_url(app, user_id, DIGEST);
     let headline = words.digest_headline();
-    let text_entries: Vec<String> = entries.iter().map(|(key, summary, counts)| format!("{key} {summary}\n{counts}\n{base}/issue/{key}")).collect();
+    let text_entries: Vec<String> = entries.iter().map(|(link, key, summary, counts)| format!("{key} {summary}\n{counts}\n{link}")).collect();
     let html_entries: String = entries
         .iter()
-        .map(|(key, summary, counts)| {
+        .map(|(link, key, summary, counts)| {
             format!(
-                "<p><a href=\"{base}/issue/{key}\" style=\"color:#4f46e5;text-decoration:none;font-weight:600\">{}</a> {}<br><span style=\"color:#667085\">{}</span></p>",
+                "<p><a href=\"{link}\" style=\"color:#4f46e5;text-decoration:none;font-weight:600\">{}</a> {}<br><span style=\"color:#667085\">{}</span></p>",
                 escape(key),
                 escape(summary),
                 escape(counts)

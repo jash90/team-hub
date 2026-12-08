@@ -302,14 +302,25 @@ pub fn withdraw(tx: &Tx, caller: &AuthUser, request_id: Id) -> ApiResult<()> {
 }
 
 /// Closes the request of `user_id` waiting in `org_id`, if any, once they have become one of its
-/// people another way (an invitation they accepted): there is nothing left to answer.
-pub fn joined_otherwise(connection: &Connection, org_id: Id, user_id: Id, now: &str) -> ApiResult<()> {
-    connection.execute(
+/// people another way (an invitation they accepted): there is nothing left to answer. As when the
+/// person withdraws it, what the owners were told of it and have not read yet is taken back, and
+/// their list of requests is told it changed.
+pub fn joined_otherwise(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
+    let closed = tx.execute(
         "UPDATE org_join_request SET decision = 'joined', decided_at = ?3 WHERE org_id = ?1 AND user_id = ?2 AND decision IS NULL",
-        (org_id, user_id, now),
+        (org_id, user_id, &tx.now),
     )?;
 
-    Ok(())
+    if closed == 0 {
+        return Ok(());
+    }
+
+    tx.execute(
+        "DELETE FROM notification WHERE org_id = ?1 AND kind = ?2 AND actor_id = ?3 AND read_at IS NULL",
+        (org_id, ASKED, user_id),
+    )?;
+
+    tx.emit_to_owners(org_id, CHANGED, json!({}))
 }
 
 #[cfg(test)]

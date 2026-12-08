@@ -28,7 +28,7 @@ use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, OrgRole, Pending
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use crate::app::App;
+use crate::app::{App, Tx};
 use crate::auth::{self, AuthUser, Session};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
@@ -751,7 +751,7 @@ pub enum Accepted {
 /// with it. An invitation for an account that can sign in takes the session of that account
 /// (`caller`, with the token of its browser session): it adds the membership in the organization
 /// that invited them and nothing else.
-pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&AuthUser>, session_token: Option<&str>) -> ApiResult<Accepted> {
+pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&AuthUser>, session_token: Option<&str>) -> ApiResult<Accepted> {
     match find(tx, token)? {
         Link::Password { user_id, email, .. } => {
             set_password(tx, None, user_id, &email, password, true)?;
@@ -850,30 +850,21 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
 
 /// Makes `user_id` an active member of `org_id`: with `role` when they were none of its people,
 /// switched on again with the role they had when they were.
-fn join(tx: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
+fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     tx.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
         (org_id, user_id, role.as_str(), now_iso()),
     )?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
-    joining::joined_otherwise(tx, org_id, user_id, &now_iso())?;
+    joining::joined_otherwise(tx, org_id, user_id)?;
 
     Ok(())
 }
 
 /// The browser session that accepted acts in the organization it joined from now on, under a new
-/// CSRF token: a page still open on the organization it acted in would otherwise send its writes
-/// there. Until organizations can be switched between (TEAM-62's switcher), that is how the person
-/// gets to the new one. Their other sessions and their API tokens stay where they were.
+/// CSRF token (`orgs::move_session`). Their other sessions and their API tokens stay where they were.
 fn move_session(tx: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
-    let Some(session_token) = session_token else { return Ok(None) };
-    let csrf = auth::random_token()?;
-    let moved = tx.execute(
-        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4",
-        (org_id, &csrf, auth::digest(session_token), user_id),
-    )?;
-
-    Ok((moved > 0).then_some(csrf))
+    orgs::move_session(tx, user_id, org_id, session_token)
 }
 
 /// Which invitations an account answers without their link: those sent to the address it has
@@ -926,7 +917,7 @@ fn in_person(caller: &AuthUser) -> ApiResult<()> {
 
 /// The signed-in `caller` accepts their invitation into `org_id` without its link, which only an
 /// account that has proven its address does (`ANSWERABLE`); see `accept`.
-pub fn accept_received(tx: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     in_person(caller)?;
     let (org_id, role) = waiting(tx, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
 

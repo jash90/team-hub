@@ -12,7 +12,7 @@ use hub_app::services::invitations::{self, Accepted, AddressInput, Delivery, Inv
 use hub_app::services::mail::{self, MailPatch};
 use hub_app::services::orgs;
 use hub_app::services::users;
-use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::{Id, Invitation, InvitationOffer, MailSettings, PendingInvitation, PersonAccess, ReceivedInvitation};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -192,9 +192,11 @@ struct AcceptRequest {
 
 async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, Json(request): Json<AcceptRequest>) -> ApiResult<Response> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+    // Whoever answers without a session is nobody yet: the link speaks for them.
+    let actor = caller.user.as_ref().map_or_else(|| Actor::system("Invitation"), AuthUser::actor);
     let accepted = app
         .run(move |app| {
-            app.db.write(|tx| match invitations::accept(tx, &request.token, &request.password, caller.user.as_ref(), session.as_deref())? {
+            app.write(actor, |tx| match invitations::accept(tx, &request.token, &request.password, caller.user.as_ref(), session.as_deref())? {
                 Accepted::SignedIn(id, session) => Ok((users::get_user(tx, id)?, Some(session), None)),
                 Accepted::Joined { user_id, csrf } => Ok((users::get_user(tx, user_id)?, None, csrf)),
             })

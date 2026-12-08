@@ -3,7 +3,7 @@
 //! and history, notifications and events come out the same.
 
 use hub_app::access::{not_archived, project_access, visible_projects};
-use hub_app::services::{issues, projects, search, users};
+use hub_app::services::{issues, orgs, projects, search, users};
 use hub_app::{ApiError, ApiResult, App, AuthUser, ToolSpec};
 use hub_core::text::{format_duration, parse_duration};
 use hub_core::{
@@ -259,7 +259,7 @@ fn relation(link: &IssueLink) -> &'static str {
     }
 }
 
-fn issue_json(app: &App, names: &Names, issue: &Issue) -> Value {
+fn issue_json(app: &App, names: &Names, issue: &Issue, org_id: Id) -> Value {
     let row = &issue.row;
     let duration = |minutes: Option<i64>| minutes.filter(|minutes| *minutes > 0).map(format_duration);
     let parent = row.parent_key.as_ref().map(|key| json!({ "key": key, "summary": row.parent_summary }));
@@ -281,7 +281,7 @@ fn issue_json(app: &App, names: &Names, issue: &Issue) -> Value {
 
     json!({
         "key": row.key,
-        "url": format!("{}/issue/{}", app.config.base_url.trim_end_matches('/'), row.key),
+        "url": orgs::issue_url(&app.config.base_url, &row.key, org_id),
         "summary": row.summary,
         "type": names.issue_type(row.type_id),
         "status": names.status(row.status_id),
@@ -313,7 +313,7 @@ fn get_issue(app: &App, user: &AuthUser, input: KeyInput) -> ApiResult<Value> {
     let issue = issues::issue_detail(app, user, &input.key)?;
     let names = app.read(Names::load)?;
 
-    Ok(issue_json(app, &names, &issue))
+    Ok(issue_json(app, &names, &issue, user.org))
 }
 
 /// The issue as a list row, read inside the transaction that changed it.

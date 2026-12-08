@@ -99,7 +99,7 @@ async fn an_assignment_is_mailed_once_in_the_persons_language_with_a_way_out() {
     assert_eq!(mail["to"], json!(["ola@example.com"]));
     assert_eq!(mail["subject"], format!("[Acme Works] WEB-1: {summary}"));
     assert!(text.starts_with("Przypisano Ci zadanie WEB-1."), "{text}");
-    assert!(text.contains("Od: Bartek Admin") && text.contains("https://hub.example/issue/WEB-1"), "{text}");
+    assert!(text.contains("Od: Bartek Admin") && text.contains("https://hub.example/issue/WEB-1?org=1\n"), "the link names the organization: {text}");
     assert!(header(mail, "List-Unsubscribe").starts_with(&format!("<https://hub.example/api/mail/unsubscribe?user={ola_id}&kind=assigned&sig=")));
     assert_eq!(header(mail, "List-Unsubscribe-Post"), "List-Unsubscribe=One-Click");
     let head = world.resend.sent.lock().unwrap()[0].0.clone();
@@ -579,6 +579,8 @@ async fn a_daily_summary_counts_the_days_unread_news_of_the_kinds_chosen_for_it(
     assert_eq!(sent[0]["subject"], "[Acme Works] Daily summary: 1 issue");
     assert!(text.contains(&format!("WEB-1 ")) && text.contains(&format!("assigned to you · comments: 2 · status now: {done}")), "{text}");
     assert!(!text.contains("WEB-2"), "{text}");
+    assert!(text.contains("https://hub.example/issue/WEB-1?org=1\n"), "each link names the issue's organization: {text}");
+    assert!(sent[0]["html"].as_str().unwrap().contains("href=\"https://hub.example/issue/WEB-1?org=1\""), "{}", sent[0]["html"]);
     assert!(sent[0]["headers"]["List-Unsubscribe"].as_str().unwrap().contains("kind=digest"));
 
     // The next day's summary tells only what came since; a day with nothing sends nothing.

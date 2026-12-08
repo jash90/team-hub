@@ -625,6 +625,10 @@ export const pl: Record<string, string> = {
   'Sign in with {email} to accept. Your password stays as it is.': 'Zaloguj się adresem {email}, aby przyjąć zaproszenie. Hasło zostaje bez zmian.',
   '{organization} invites you. Set a password for your account; from then on you sign in with it and this address.':
     '{organization} zaprasza Cię. Ustaw hasło do swojego konta; od tej pory logujesz się nim i tym adresem.',
+  // the organization page and the switcher (TEAM-62)
+  Organization: 'Organizacja',
+  'The name everybody in the organization sees, and that invitations and requests to join show.': 'Nazwa, którą widzą wszyscy w organizacji i którą pokazują zaproszenia oraz prośby o dołączenie.',
+  'Everyone in this organization. Owners run it: its people, settings and every project.': 'Wszyscy w tej organizacji. Właściciele nią zarządzają: jej osobami, ustawieniami i każdym projektem.',
   // joining an organization with its code (TEAM-62)
   'If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.': 'Jeśli kod jest prawidłowy, właściciele jego organizacji dostają Twoją prośbę. Odezwą się, gdy któryś z nich odpowie; do tego czasu prośba nie daje Ci żadnego dostępu.',
   'Make a new code? The old code and every link with it stop working. Requests already made stay.': 'Utworzyć nowy kod? Stary kod i każdy link z nim przestaną działać. Prośby już wysłane zostają.',

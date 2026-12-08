@@ -19,6 +19,19 @@ export function setCsrf(token: string | null): void {
   csrfToken = token;
 }
 
+/**
+ * The organization this tab shows, from its bootstrap, sent with every request (`X-Org`). Kept in
+ * memory only: a tab that loads again learns it anew, so it never names one its session has left.
+ */
+let shownOrg: number | null = null;
+
+export function setShownOrg(id: number | null): void {
+  shownOrg = id;
+}
+
+/** The refusal of a request from a tab whose session acts in another organization now. */
+export const ORG_CHANGED = 'org_changed';
+
 type ErrorBody = { error?: { code?: string; message?: string } };
 
 function parse(text: string): unknown {
@@ -34,12 +47,22 @@ async function send<T>(method: string, path: string, body?: BodyInit, headers: R
     headers['x-csrf-token'] = csrfToken;
   }
 
+  if (shownOrg !== null) {
+    headers['x-org'] = String(shownOrg);
+  }
+
   const response = await fetch(path, { method, headers, body, credentials: 'same-origin' });
   const text = await response.text();
   const data = text ? parse(text) : null;
 
   if (!response.ok) {
     const error = (data as ErrorBody | null)?.error;
+
+    // The session was switched to another organization (in another tab): what this one shows,
+    // its live stream too, belongs to the old one, so the whole page loads again.
+    if (response.status === 409 && error?.code === ORG_CHANGED) {
+      window.location.reload();
+    }
 
     // The server's own messages are English; this is the one place they all come through.
     const message = error?.message ? translateServer(error.message) : typeof data === 'string' && data ? data : response.statusText;
