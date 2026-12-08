@@ -3,7 +3,7 @@
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET/PUT /settings` | address, e-mail, token (only its hint is ever returned), and whether Jira Cloud goes through the organization's Atlassian connection |
+//! | `GET/PUT /settings` | address, e-mail, token (only its hint is ever returned), whether Jira Cloud goes through the organization's Atlassian connection, and where its webhooks stand |
 //! | `POST /test` | tries the stored connection and says which Jira answered |
 //! | `GET /projects` | Jira's projects with their issue counts |
 //! | `GET /projects/{key}/preview` | what the project consists of, and the proposed mapping |
@@ -90,6 +90,7 @@ fn read_settings(app: &App, org_id: Id) -> ApiResult<JiraSettings> {
             atlassian_state,
             site_url,
             missing_scopes: missing.into_iter().map(String::from).collect(),
+            webhook: crate::registration::status(app, connection, org_id)?,
         })
     })
 }
@@ -372,6 +373,8 @@ async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path
             write_back::let_go(tx, project_id)?;
             link::release(tx, project_id)
         })?;
+        // Jira's webhooks no longer cover it.
+        crate::registration::wake();
 
         app.read(|connection| describe_write_back(connection, user.org))
     })

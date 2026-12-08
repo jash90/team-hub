@@ -30,7 +30,7 @@ import type { WebModule } from '@/modules.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useLive, useRemote, useSession } from '@/session.tsx';
 
-import { atlassianNote, reconnectNote } from './connection.ts';
+import { atlassianNote, reconnectNote, webhookNote } from './connection.ts';
 import { polish } from './pl.ts';
 import { canKeepInSync, importRequest, leftOut, needsConsent, NO_OPTIONS, type ImportOptions } from './request.ts';
 import './styles.css';
@@ -332,6 +332,7 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
             </Button>
           )}
         </div>
+        <Webhooks settings={settings} />
         {result && <TestResult result={result} />}
       </SettingsCard>
     );
@@ -421,8 +422,34 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
           )}
         </div>
       </form>
+      <Webhooks settings={settings} />
       {result && <TestResult result={result} />}
     </SettingsCard>
+  );
+}
+
+/** Whether Jira's changes come as they happen or on a timer (TEAM-57). */
+function Webhooks({ settings }: { settings: JiraSettings }) {
+  const note = webhookNote(settings);
+
+  if (!note) {
+    return null;
+  }
+
+  const values = { ...note.values, ...(note.values.expires ? { expires: formatDateTime(note.values.expires) } : {}), ...(note.reason !== null ? { reason: translateServer(note.reason) } : {}) };
+  const delivered = settings.webhook.lastDeliveryAt;
+
+  return (
+    <>
+      <p className={note.ok ? 'muted' : 'jira-result jira-result-bad'} role="status">
+        {!note.ok && <Icon name="alert" />}
+        <span>
+          {t(note.phrase, values)} {!note.ok && <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>}
+        </span>
+      </p>
+      {note.leftOut && <p className="muted">{t(note.leftOut.phrase, note.leftOut.values)}</p>}
+      {delivered && <p className="muted">{t('Jira last sent a change {when}.', { when: timeAgo(delivered) })}</p>}
+    </>
   );
 }
 

@@ -46,3 +46,43 @@ export function reconnectNote(settings: JiraSettings): AtlassianNote | null {
     values: { scopes: settings.missingScopes.join(', ') },
   };
 }
+
+/** What the settings say of Jira's webhooks (TEAM-57): a note, and what it says of a project count or a reason. */
+export type WebhookNote = AtlassianNote & {
+  /** The server's own words for what went wrong, to be put in the interface's language where it is shown. */
+  reason: string | null;
+  /** Another note, for projects Jira took no webhook for. */
+  leftOut: AtlassianNote | null;
+};
+
+/** Whether Jira's changes come as they happen (its webhooks) or on a timer, and why. */
+export function webhookNote(settings: JiraSettings): WebhookNote | null {
+  const webhook = settings.webhook;
+  const leftOut: AtlassianNote | null =
+    webhook.leftOut > 0
+      ? { ok: false, phrase: 'Tied projects left out of the webhooks: {count}. Jira takes no more webhooks from one person; they are read on a timer.', values: { count: String(webhook.leftOut) } }
+      : null;
+  const note = (ok: boolean, phrase: string, values: Record<string, string> = {}, reason: string | null = null): WebhookNote => ({ ok, phrase, values, reason, leftOut });
+
+  if (settings.source === 'server') {
+    return note(true, 'Jira Server and Data Center send no webhooks here: projects that send their changes to Jira read it every 5 minutes.');
+  }
+
+  if (settings.source !== 'atlassian') {
+    return null;
+  }
+
+  switch (webhook.state) {
+    case 'registered':
+      return note(true, "Jira's webhooks are registered: Jira says at once what changes in the tied projects ({projects}). They are refreshed a week before they run out on {expires}.", {
+        projects: String(webhook.projects),
+        expires: webhook.expiresAt ?? '',
+      });
+    case 'pending':
+      return note(true, "Jira's webhooks are registered within a minute. Until then, projects that send their changes to Jira read it every 5 minutes.");
+    case 'failed':
+      return note(false, "Jira's webhooks are not working: {reason}. Until then, projects that send their changes to Jira read it every 5 minutes.", {}, webhook.error ?? '');
+    default:
+      return note(true, 'No project here is tied to a project of the Atlassian site, so no webhook is registered.');
+  }
+}

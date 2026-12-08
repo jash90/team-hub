@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { atlassianNote, reconnectNote } from '../../web/connection.ts';
+import { atlassianNote, reconnectNote, webhookNote } from '../../web/connection.ts';
 import { polish } from '../../web/pl.ts';
 
 type Settings = Parameters<typeof atlassianNote>[0];
@@ -17,6 +17,16 @@ const base: Settings = {
   atlassianState: 'connected',
   siteUrl: 'https://acme.atlassian.net',
   missingScopes: [],
+  webhook: {
+    state: 'registered',
+    error: null,
+    projects: 2,
+    leftOut: 0,
+    expiresAt: '2027-01-07T12:00:00.000Z',
+    registeredAt: '2026-12-08T12:00:00.000Z',
+    registeredBy: 'Ada Admin',
+    lastDeliveryAt: null,
+  },
 };
 
 test('a working connection names the site Jira Cloud goes to, and says the token is not used', () => {
@@ -63,4 +73,43 @@ test('every phrase about the connection has Polish', () => {
 
   assert.ok(shown.length >= 2);
   assert.deepEqual([...notes, ...shown].filter((phrase) => !(phrase in polish)), []);
+});
+
+// Jira's webhooks (TEAM-57).
+
+test('registered webhooks say how many projects they cover and when they run out', () => {
+  const note = webhookNote(base);
+
+  assert.equal(note?.ok, true);
+  assert.deepEqual(note?.values, { projects: '2', expires: '2027-01-07T12:00:00.000Z' });
+  assert.equal(note?.leftOut, null);
+  assert.match(note?.phrase ?? '', /^Jira's webhooks are registered/);
+});
+
+test('failed webhooks are a problem that carries the server\'s reason, and the timer goes on', () => {
+  const failed = webhookNote({ ...base, webhook: { ...base.webhook, state: 'failed', error: 'Jira refused the change' } });
+
+  assert.equal(failed?.ok, false);
+  assert.equal(failed?.reason, 'Jira refused the change');
+  assert.match(failed?.phrase ?? '', /\{reason\}.*every 5 minutes\.$/);
+});
+
+test('projects Jira took no webhook for are named, and Data Center or a token say what they get instead', () => {
+  assert.deepEqual(webhookNote({ ...base, webhook: { ...base.webhook, leftOut: 3 } })?.leftOut?.values, { count: '3' });
+  assert.match(webhookNote({ ...base, source: 'server', atlassianState: null })?.phrase ?? '', /^Jira Server and Data Center send no webhooks/);
+  assert.equal(webhookNote({ ...base, source: 'token', atlassianState: null }), null);
+  assert.equal(webhookNote({ ...base, webhook: { ...base.webhook, state: 'pending' } })?.ok, true);
+  assert.match(webhookNote({ ...base, webhook: { ...base.webhook, state: 'polling' } })?.phrase ?? '', /no webhook is registered/);
+});
+
+test('every phrase about the webhooks has Polish', () => {
+  const states = ['registered', 'pending', 'failed', 'polling'] as const;
+  const notes = [
+    ...states.map((state) => webhookNote({ ...base, webhook: { ...base.webhook, state, leftOut: 1 } })),
+    webhookNote({ ...base, source: 'server' }),
+  ].flatMap((note) => [note?.phrase ?? '', note?.leftOut?.phrase ?? ''].filter(Boolean));
+  const page = readFileSync(new URL('../../web/index.tsx', import.meta.url), 'utf8');
+
+  assert.ok(page.includes("t('Jira last sent a change {when}.'"));
+  assert.deepEqual([...notes, 'Jira last sent a change {when}.'].filter((phrase) => !(phrase in polish)), []);
 });

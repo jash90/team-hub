@@ -124,6 +124,33 @@ pub struct RemoteTransition {
     pub to: String,
 }
 
+/// One of the app's dynamic webhooks as Jira lists it (TEAM-57).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteWebhook {
+    pub id: i64,
+    pub url: String,
+    pub jql: String,
+    /// When it runs out; none when Jira does not say in a way that can be read.
+    pub expires: Option<DateTime<Utc>>,
+}
+
+/// A dynamic webhook to register: the JQL filter of its issue events, and the events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebhookSpec {
+    pub jql: String,
+    pub events: Vec<&'static str>,
+}
+
+/// When a webhook runs out, as Jira writes it: `2019-06-01T12:42:30.000+0000` in its reference,
+/// and milliseconds since the epoch in places.
+pub fn webhook_expiry(value: &Value) -> Option<DateTime<Utc>> {
+    match value {
+        Value::String(text) => remote::moment(text),
+        Value::Number(number) => number.as_i64().and_then(DateTime::from_timestamp_millis),
+        _ => None,
+    }
+}
+
 /// The name of the property an issue created from here carries in Jira.
 pub const REFERENCE: &str = "teamhub.ref";
 
@@ -1165,6 +1192,84 @@ impl Client {
         items(&answer).first().and_then(|file| text_of(&file["id"])).ok_or_else(|| ambiguous("Jira did not say which file it attached"))
     }
 
+    // ---------- dynamic webhooks (TEAM-57) ----------
+    //
+    // Only Connect and OAuth 2.0 apps may use these, so only a client through the organization's
+    // Atlassian connection does; on Jira Cloud, REST v3 alone. The reference:
+    // https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-webhooks/ and the
+    // guide: https://developer.atlassian.com/cloud/jira/platform/webhooks/ ("Registering a webhook
+    // using the REST API (for Connect and OAuth 2.0 apps)").
+
+    /// The app's webhooks Jira knows, registered through this connection
+    /// (`GET /rest/api/3/webhook`, paged with `startAt` and `maxResults`, entries under `values`).
+    pub fn webhooks(&self) -> ApiResult<Vec<RemoteWebhook>> {
+        let mut found = Vec::new();
+
+        self.paged("/rest/api/3/webhook", &[], "values", |webhook| {
+            if let Some(id) = webhook["id"].as_i64() {
+                found.push(RemoteWebhook {
+                    id,
+                    url: webhook["url"].as_str().unwrap_or_default().to_string(),
+                    jql: webhook["jqlFilter"].as_str().unwrap_or_default().to_string(),
+                    expires: webhook_expiry(&webhook["expirationDate"]),
+                });
+            }
+        })?;
+
+        Ok(found)
+    }
+
+    /// Registers webhooks that send their deliveries to `url` (`POST /rest/api/3/webhook` with
+    /// `{ url, webhooks: [{ jqlFilter, events }] }`). Jira answers each in the order asked, under
+    /// `webhookRegistrationResult` (the guide shows the bare list), with `createdWebhookId` or the
+    /// `errors` that kept it from being made. A create: an answer that does not come is `AMBIGUOUS`.
+    pub fn register_webhooks(&self, url: &str, specs: &[WebhookSpec]) -> ApiResult<Vec<Result<i64, String>>> {
+        let body = json!({
+            "url": url,
+            "webhooks": specs.iter().map(|spec| json!({ "jqlFilter": spec.jql, "events": spec.events })).collect::<Vec<_>>(),
+        });
+        let answer = self.post("/rest/api/3/webhook", &body)?;
+        let results = match &answer {
+            Value::Array(_) => items(&answer),
+            other => items(&other["webhookRegistrationResult"]),
+        };
+
+        if results.len() != specs.len() {
+            return Err(ambiguous("Jira did not say which webhooks it registered"));
+        }
+
+        Ok(results
+            .iter()
+            .map(|result| match result["createdWebhookId"].as_i64() {
+                Some(id) => Ok(id),
+                None => {
+                    let errors: Vec<&str> = items(&result["errors"]).iter().filter_map(Value::as_str).collect();
+
+                    Err(if errors.is_empty() { "no reason given".to_string() } else { errors.join("; ") })
+                }
+            })
+            .collect())
+    }
+
+    /// Extends the life of the webhooks by 30 days (`PUT /rest/api/3/webhook/refresh` with
+    /// `{ webhookIds }`): when they run out now, as Jira says under `expirationDate`. Jira ignores
+    /// ids it does not know, so this says nothing about whether they are still there.
+    pub fn refresh_webhooks(&self, ids: &[i64]) -> ApiResult<Option<DateTime<Utc>>> {
+        let answer = self.change("PUT", "/rest/api/3/webhook/refresh", Payload::Json(&json!({ "webhookIds": ids })), false)?;
+
+        Ok(webhook_expiry(&answer["expirationDate"]))
+    }
+
+    /// Deletes webhooks (`DELETE /rest/api/3/webhook` with `{ webhookIds }`). Jira removes only
+    /// those the calling app registered and ignores the rest.
+    pub fn delete_webhooks(&self, ids: &[i64]) -> ApiResult<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+
+        self.change("DELETE", "/rest/api/3/webhook", Payload::Json(&json!({ "webhookIds": ids })), false).map(|_| ())
+    }
+
     /// The account of the person with this e-mail address, when Jira shows it.
     pub fn account_of(&self, project: &str, email: &str) -> ApiResult<Option<String>> {
         let people = self.get("/rest/api/3/user/assignable/search", &[("project", project.to_string()), ("query", email.to_string())])?;
@@ -1180,6 +1285,16 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_webhooks_expiry_is_read_as_jira_writes_it() {
+        let at = DateTime::parse_from_rfc3339("2019-06-01T12:42:30Z").unwrap().with_timezone(&Utc);
+
+        assert_eq!(webhook_expiry(&json!("2019-06-01T12:42:30.000+0000")), Some(at));
+        assert_eq!(webhook_expiry(&json!(at.timestamp_millis())), Some(at));
+        assert_eq!(webhook_expiry(&json!("next month")), None);
+        assert_eq!(webhook_expiry(&Value::Null), None);
+    }
 
     #[test]
     fn only_https_addresses_are_accepted_except_on_this_machine() {

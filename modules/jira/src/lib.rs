@@ -14,6 +14,7 @@ mod md;
 mod order;
 mod placement;
 pub mod push;
+pub mod registration;
 mod remote;
 pub mod roundtrip;
 mod routes;
@@ -431,6 +432,8 @@ UPDATE jira_job SET project_id = coalesce(
 );
 "#,
     WEBHOOKS,
+    WEBHOOK_TRIES,
+    WEBHOOK_URL,
 ];
 
 /// Jira's webhooks (TEAM-57). An organization's one dynamic registration, made through its
@@ -453,6 +456,14 @@ CREATE TABLE jira_webhook (
 ALTER TABLE jira_project ADD COLUMN webhook_at TEXT;
 ALTER TABLE jira_project ADD COLUMN pull_wanted INTEGER NOT NULL DEFAULT 0;
 ";
+
+/// When Jira was last asked to register or refresh an organization's webhooks (registration.rs):
+/// a failure is tried again an hour after it.
+const WEBHOOK_TRIES: &str = "ALTER TABLE jira_webhook ADD COLUMN tried_at TEXT;";
+
+/// Where an organization's webhooks send their deliveries (registration.rs): when the instance's
+/// address changes, they are registered again.
+const WEBHOOK_URL: &str = "ALTER TABLE jira_webhook ADD COLUMN url TEXT NOT NULL DEFAULT '';";
 
 impl Module for JiraModule {
     fn meta(&self) -> ModuleMeta {
@@ -588,5 +599,11 @@ impl Module for JiraModule {
         }
 
         write_back::start(app);
+        registration::start(app);
+    }
+
+    /// The organization's webhooks go from Jira while the connection still works.
+    fn atlassian_disconnecting(&self, app: &App, org_id: Id) -> Option<Box<dyn std::any::Any>> {
+        Some(Box::new(registration::disconnecting(app, org_id)))
     }
 }

@@ -137,7 +137,11 @@ pub fn progress(tx: &Tx, id: Id, step: JiraJobStep, total: Option<i64>, processe
 
 /// Ends a job: done, failed with a reason, or cancelled.
 pub fn finish(app: &App, id: Id, state: JiraJobState, error: Option<&str>) -> ApiResult<()> {
-    app.write(hub_app::Actor::system("Jira"), |tx| finish_in(tx, id, state, error))
+    app.write(hub_app::Actor::system("Jira"), |tx| finish_in(tx, id, state, error))?;
+    // An import may have tied a project to Jira: its webhooks cover it now rather than in a minute.
+    crate::registration::wake();
+
+    Ok(())
 }
 
 /// Ends a job within a transaction that does more, so that whoever sees it end sees the rest too.

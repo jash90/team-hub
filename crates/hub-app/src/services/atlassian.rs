@@ -54,12 +54,16 @@ pub const SETTINGS_PAGE: &str = "/settings/atlassian";
 /// `read:confluence-content.all`) and a new version of a page (`write:confluence-content`). The
 /// developer console has to grant the same; a scope added later takes every organization
 /// connecting again, and until it does [`Linked::missing`] names what its grant lacks.
+///
+/// [`WEBHOOK_SCOPE`] is asked for too, but a grant without it still reaches Jira: only Jira's
+/// webhooks need it (TEAM-57), and until an owner connects again Jira is read on a timer.
 pub const SCOPES: &[&str] = &[
     "offline_access",
     "read:jira-work",
     "write:jira-work",
     "read:jira-user",
     "manage:jira-project",
+    WEBHOOK_SCOPE,
     "read:board-scope:jira-software",
     "read:board-scope.admin:jira-software",
     "write:board-scope:jira-software",
@@ -76,6 +80,15 @@ pub const SCOPES: &[&str] = &[
     "search:confluence",
     "write:confluence-content",
 ];
+
+/// What registering, refreshing and deleting Jira's dynamic webhooks takes, besides
+/// `read:jira-work`: "OAuth 2.0 scopes required: classic `read:jira-work`, `manage:jira-webhook`"
+/// (https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-webhooks/).
+pub const WEBHOOK_SCOPE: &str = "manage:jira-webhook";
+
+/// Asked for, but not needed to reach the product: a grant without them works as before, and what
+/// needs them asks [`Linked::grants`] itself.
+const OPTIONAL_SCOPES: &[&str] = &[WEBHOOK_SCOPE];
 
 /// A trip to Atlassian and back is good for this long.
 const STATE_MINUTES: i64 = 15;
@@ -595,14 +608,17 @@ impl Linked {
     /// The scopes of `product` (`jira`, `confluence`) the app asks for now that the connection was
     /// not granted, in the order the app asks for them. One made before a scope was added lacks it
     /// until an owner connects again; one whose grant named no scopes is taken to have them all.
+    /// Scopes only some feature needs (Jira's webhooks) are not counted: see [`Linked::grants`].
     pub fn missing(&self, product: &str) -> Vec<&'static str> {
-        let granted: Vec<&str> = self.scopes.split_whitespace().collect();
+        SCOPES.iter().copied().filter(|scope| scope.contains(product) && !OPTIONAL_SCOPES.contains(scope) && !self.grants(scope)).collect()
+    }
 
-        if granted.is_empty() {
-            return Vec::new();
-        }
+    /// Whether the connection was granted `scope`; one whose grant named no scopes is taken to have
+    /// them all.
+    pub fn grants(&self, scope: &str) -> bool {
+        let mut granted = self.scopes.split_whitespace().peekable();
 
-        SCOPES.iter().copied().filter(|scope| scope.contains(product) && !granted.contains(scope)).collect()
+        granted.peek().is_none() || granted.any(|granted| granted == scope)
     }
 
     /// Whether the connection was granted every Jira scope the app asks for now.
@@ -1106,6 +1122,20 @@ mod tests {
         // Everything granted, or a grant that named nothing: nothing lacks.
         assert!(linked(&SCOPES.join(" ")).missing("confluence").is_empty());
         assert!(linked("").missing("jira").is_empty() && linked("").grants_confluence());
+    }
+
+    #[test]
+    fn a_grant_made_before_jiras_webhooks_still_reaches_jira() {
+        let linked = |scopes: &str| Linked { state: AtlassianState::Connected, cloud_id: None, site_url: None, scopes: scopes.to_string() };
+        let before_webhooks = linked(&SCOPES.iter().filter(|scope| **scope != WEBHOOK_SCOPE).copied().collect::<Vec<_>>().join(" "));
+
+        // The consent asks for it ...
+        assert!(SCOPES.contains(&WEBHOOK_SCOPE));
+        // ... but a grant without it lacks nothing Jira needs: only the webhooks wait for a reconnect.
+        assert!(before_webhooks.missing("jira").is_empty() && before_webhooks.grants_jira());
+        assert!(!before_webhooks.grants(WEBHOOK_SCOPE));
+        assert!(linked(&SCOPES.join(" ")).grants(WEBHOOK_SCOPE));
+        assert!(linked("").grants(WEBHOOK_SCOPE));
     }
 
     #[test]

@@ -31,6 +31,20 @@ export const polish: Record<string, string> = {
   'The connection to Atlassian has stopped working. Until an owner connects it again, nothing is read from Jira or sent to it; the API token is not used instead.':
     'Połączenie z Atlassianem przestało działać. Dopóki właściciel nie połączy go ponownie, nic nie jest odczytywane z Jiry ani do niej wysyłane; token API nie jest używany zamiast niego.',
   'Atlassian connection': 'Połączenie z Atlassianem',
+  // Jira's webhooks (TEAM-57).
+  'Jira Server and Data Center send no webhooks here: projects that send their changes to Jira read it every 5 minutes.':
+    'Jira Server i Data Center nie wysyłają tu webhooków: projekty, które wysyłają zmiany do Jiry, odczytują ją co 5 minut.',
+  "Jira's webhooks are registered: Jira says at once what changes in the tied projects ({projects}). They are refreshed a week before they run out on {expires}.":
+    'Webhooki Jiry są zarejestrowane: Jira od razu informuje o zmianach w powiązanych projektach ({projects}). Są odnawiane na tydzień przed wygaśnięciem, które nastąpi {expires}.',
+  "Jira's webhooks are registered within a minute. Until then, projects that send their changes to Jira read it every 5 minutes.":
+    'Webhooki Jiry zostaną zarejestrowane w ciągu minuty. Do tego czasu projekty, które wysyłają zmiany do Jiry, odczytują ją co 5 minut.',
+  "Jira's webhooks are not working: {reason}. Until then, projects that send their changes to Jira read it every 5 minutes.":
+    'Webhooki Jiry nie działają: {reason}. Do tego czasu projekty, które wysyłają zmiany do Jiry, odczytują ją co 5 minut.',
+  'No project here is tied to a project of the Atlassian site, so no webhook is registered.':
+    'Żaden projekt nie jest tu powiązany z projektem witryny Atlassiana, więc nie zarejestrowano żadnego webhooka.',
+  'Tied projects left out of the webhooks: {count}. Jira takes no more webhooks from one person; they are read on a timer.':
+    'Powiązane projekty pominięte w webhookach: {count}. Jira nie przyjmie więcej webhooków od jednej osoby; są odczytywane okresowo.',
+  'Jira last sent a change {when}.': 'Jira ostatnio przysłała zmianę {when}.',
   "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Jira needed them. Until then Jira Cloud uses the address, e-mail and token below.":
     'Połącz się ponownie z Atlassianem, aby przyznać {scopes}: połączenie organizacji powstało, zanim Jira ich potrzebowała. Do tego czasu Jira Cloud używa adresu, e-maila i tokenu poniżej.',
   "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Jira needed them. Until then nothing is read from Jira or sent to it.":

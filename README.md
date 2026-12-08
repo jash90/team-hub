@@ -345,9 +345,22 @@ added) leaves Jira, or Confluence, on its address and API token, and their setti
 permissions an owner grants by connecting again; without a token, every call to that product
 answers "Reconnect to Atlassian to grant …" with those permissions.
 
-Jira's webhooks for such an organization arrive at `<TEAM_HUB_BASE_URL>/hooks/jira/events`
-(registering them comes in a later step). A delivery is read only when its `Authorization` bearer
-token is an HS256 JWT signed with the app's client secret, issued for its client ID and not
+Jira's webhooks for such an organization arrive at `<TEAM_HUB_BASE_URL>/hooks/jira/events`.
+They are registered through the organization's connection, with the grant of the owner who
+connected it, so the app also asks for `manage:jira-webhook` (a connection made before that keeps
+reaching Jira; its Jira settings ask an owner to connect again for the webhooks). Grant that scope
+to the Atlassian app under Permissions (Jira API) before an instance with this version is deployed:
+until then, every Connect and reconnect fails for Jira and Confluence alike. They cover every
+project tied to a project of the connected site, with `project IN (…)` and the issue, comment,
+sprint and version events, split over up to five webhooks (Jira's limit per person and site) when
+the filter grows long. A background check, once a minute, registers them again when the tied
+projects, the site, the connecting person or `TEAM_HUB_BASE_URL` change, refreshes them a week
+before Jira lets them run out after 30 days (registering again those Jira no longer has), and
+deletes them when an owner disconnects. When the connecting owner left the organization, the
+connection broke, waits for its site or lacks the permission, nothing is asked of Jira and the Jira
+settings say why; a refusal by Jira is shown there too and tried again an hour later. Jira Server
+and Data Center, and Jira Cloud with an API token, get no webhooks. A delivery is read only when its
+`Authorization` bearer token is an HS256 JWT signed with the app's client secret, issued for its client ID and not
 expired; anything else gets 401. The site is taken from the token (`context.cloudId`), never from
 the body. A delivery only wakes the pull of the project it names, among those of the organizations
 connected to that site that send their changes to Jira and came from that site; sprint and version

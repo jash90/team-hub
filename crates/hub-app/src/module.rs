@@ -214,6 +214,17 @@ pub trait Module: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// Called before an owner ends the organization's connection to Atlassian
+    /// (`services::atlassian::disconnect`), outside any transaction, while its access still works,
+    /// for switched-off modules too: what the module registered at Atlassian through that
+    /// connection (Jira's webhooks) goes there now, as nothing can remove it once the tokens are
+    /// gone. What it answers is held until the connection is gone (a lock), so that none of the
+    /// module's own work slips in between. Failing to remove something does not stop the
+    /// disconnect: the module logs it, and Atlassian lets it run out.
+    fn atlassian_disconnecting(&self, _app: &App, _org_id: Id) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
     /// Called by the cleanup of old data (`services::retention`), at most once an hour, for every
     /// organization and then once with `None` for rows that belong to none; for switched-off
     /// modules too. Deletes what the module keeps of that organization that is older than its
