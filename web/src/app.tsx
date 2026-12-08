@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { api, errorMessage } from './api.ts';
+import { api, errorMessage, onOrgChanged } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Notification } from './bindings/Notification.ts';
 import type { ProjectSummary } from './bindings/ProjectSummary.ts';
@@ -154,9 +154,37 @@ export function App() {
 
   return (
     <SessionProvider boot={boot} refresh={refresh}>
+      <OrgChangedNotice />
       <Shell />
       <Toaster />
     </SessionProvider>
+  );
+}
+
+/**
+ * Shown once a request of this tab was refused because its session acts in another organization
+ * now. Nothing reloads by itself, so a draft can still be copied; the person reloads when ready.
+ */
+function OrgChangedNotice() {
+  const [stale, setStale] = useState(false);
+
+  useEffect(() => {
+    onOrgChanged(() => setStale(true));
+
+    return () => onOrgChanged(null);
+  }, []);
+
+  if (!stale) {
+    return null;
+  }
+
+  return (
+    <div className="org-changed" role="alert">
+      <span>{t('This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.')}</span>
+      <Button variant="primary" onClick={() => window.location.reload()}>
+        {t('Reload')}
+      </Button>
+    </div>
   );
 }
 

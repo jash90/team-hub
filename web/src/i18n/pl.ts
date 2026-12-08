@@ -807,6 +807,8 @@ export const pl: Record<string, string> = {
   'added to the schedule:': 'dodał(a) do harmonogramu:',
   'changed in the schedule:': 'zmienił(a) w harmonogramie:',
   'removed from the schedule:': 'usunął(-ęła) z harmonogramu:',
+  'This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.': 'Ta karta pokazuje inną organizację niż ta, w której teraz pracujesz. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
+  Reload: 'Odśwież',
 };
 
 /** Polish plural forms (one, few, many), keyed by the English singular. */

@@ -4404,3 +4404,18 @@ td > .picker-field {
     justify-content: flex-start;
   }
 }
+
+/* A tab whose session moved to another organization: it says so and waits for the person. */
+.org-changed {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}

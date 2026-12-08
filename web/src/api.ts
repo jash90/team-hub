@@ -32,6 +32,17 @@ export function setShownOrg(id: number | null): void {
 /** The refusal of a request from a tab whose session acts in another organization now. */
 export const ORG_CHANGED = 'org_changed';
 
+let orgChanged: (() => void) | null = null;
+
+/**
+ * Who is told that this tab's session moved to another organization (in another tab, or by a
+ * link). The tab does not load again by itself: whatever someone typed and has not saved stays
+ * on screen until they choose to reload. Without anyone listening, the page loads again.
+ */
+export function onOrgChanged(listener: (() => void) | null): void {
+  orgChanged = listener;
+}
+
 type ErrorBody = { error?: { code?: string; message?: string } };
 
 function parse(text: string): unknown {
@@ -59,9 +70,14 @@ async function send<T>(method: string, path: string, body?: BodyInit, headers: R
     const error = (data as ErrorBody | null)?.error;
 
     // The session was switched to another organization (in another tab): what this one shows,
-    // its live stream too, belongs to the old one, so the whole page loads again.
+    // its live stream too, belongs to the old one. The request is refused either way; the
+    // person is told, and reloads once they have kept what they typed.
     if (response.status === 409 && error?.code === ORG_CHANGED) {
-      window.location.reload();
+      if (orgChanged) {
+        orgChanged();
+      } else {
+        window.location.reload();
+      }
     }
 
     // The server's own messages are English; this is the one place they all come through.
