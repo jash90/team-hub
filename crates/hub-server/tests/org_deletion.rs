@@ -751,7 +751,8 @@ async fn changes_sent_to_jira_hold_the_request_back() {
 
 /// Sending left on where Jira is switched off for the instance sends nothing, and its owners
 /// cannot reach it to switch it off: it holds nothing back, not even when Jira is switched on again
-/// in the week, and the deletion switches it off.
+/// in the week, while nothing goes to or comes from Jira for the organization; the deletion
+/// switches it off.
 #[tokio::test]
 async fn sending_to_jira_left_on_while_jira_is_switched_off_for_the_instance_holds_nothing_back() {
     let mut s = scene().await;
@@ -759,6 +760,8 @@ async fn sending_to_jira_left_on_while_jira_is_switched_off_for_the_instance_hol
     s.admin.put("/api/admin/modules/jira", json!({ "enabled": false })).await;
     s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
     s.admin.put("/api/admin/modules/jira", json!({ "enabled": true })).await;
+    let synced = s.app.read(|connection| hub_mod_jira::write_back::projects(&s.app, connection)).unwrap();
+    assert!(synced.is_empty(), "the write-back worker leaves an organization that is to be deleted alone: {synced:?}");
     assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
     assert_eq!(count(&s.app, "SELECT count(*) FROM jira_project WHERE write_back = 1", []), 0);
 }
