@@ -224,8 +224,8 @@ function SpaceSearch({ spaceKey }: { spaceKey: string }) {
 /** A space: its page tree beside the page that is open. */
 export function SpaceView({ spaceKey, pageId, mode }: { spaceKey: string; pageId: number | null; mode: PageMode }) {
   const key = spaceKey.toUpperCase();
-  const space = useRemote(() => api.get<WikiSpace>(`${BASE}/spaces/${encodeURIComponent(key)}`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported');
-  const tree = useRemote(() => api.get<WikiTreeNode[]>(`${BASE}/spaces/${encodeURIComponent(key)}/tree`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported');
+  const space = useRemote(() => api.get<WikiSpace>(`${BASE}/spaces/${encodeURIComponent(key)}`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported' || event.kind === 'confluence.released');
+  const tree = useRemote(() => api.get<WikiTreeNode[]>(`${BASE}/spaces/${encodeURIComponent(key)}/tree`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported' || event.kind === 'confluence.released');
   const spaces = useSpaces();
   const [treeHidden, setTreeHidden] = useStored('wiki-tree-hidden', false);
   const [adding, setAdding] = useState<{ parent: WikiTreeNode | null } | null>(null);

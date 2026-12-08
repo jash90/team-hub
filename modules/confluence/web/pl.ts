@@ -100,4 +100,33 @@ export const polish: Record<string, string> = {
     'Synchronizacja pobiera przestrzeń ponownie: nowe strony są dodawane, zmienione dostają nową wersję, niezmienione i odłączone zostają nietknięte. Przy synchronizacji dwustronnej najpierw do Confluence trafiają zmiany wprowadzone tutaj, i to tylko na wersję, od której się zaczęły.',
   'Two-way sync: pages can be edited here, and a sync sends the edits to Confluence. Pages Confluence formats in ways the wiki cannot keep, or with attachments, stay read-only. Moves and renames are not sent.':
     'Synchronizacja dwustronna: strony można edytować tutaj, a synchronizacja wysyła zmiany do Confluence. Strony z formatowaniem, którego baza wiedzy nie zachowa, albo z załącznikami pozostają tylko do odczytu. Przeniesienia i zmiany tytułów nie są wysyłane.',
+  // letting go of Confluence, and the New space dialog (TEAM-65)
+  'Let go of Confluence': 'Zerwij powiązanie z Confluence',
+  'Let go of Confluence for {key}?': 'Zerwać powiązanie {key} z Confluence?',
+  'The space and its pages stay here as ordinary ones that anybody who may edit them can edit, and nothing is read from Confluence or sent there again. This cannot be undone.':
+    'Przestrzeń i jej strony zostają tutaj jako zwykłe, które może edytować każdy, kto ma do tego prawo, a z Confluence nic już nie jest pobierane ani tam wysyłane. Tego nie da się cofnąć.',
+  '{key} no longer has any tie to Confluence': '{key} nie jest już powiązana z Confluence',
+  'Keep the space as an ordinary one, with no tie to Confluence': 'Zachowaj przestrzeń jako zwykłą, bez powiązania z Confluence',
+  'From Confluence': 'Z Confluence',
+  'A space of Confluence’s with its page tree, copied once or kept in sync.': 'Przestrzeń z Confluence z drzewem stron, skopiowana jednorazowo albo synchronizowana.',
+  'Asking Confluence…': 'Pytam Confluence…',
+  'Confluence is not connected yet: connect the organization to Atlassian, or store an address and a token in the Confluence settings first.':
+    'Confluence nie jest jeszcze połączone: najpierw połącz organizację z Atlassianem albo zapisz adres i token w ustawieniach Confluence.',
+  'Connect Confluence': 'Połącz Confluence',
+  Key: 'Klucz',
+  'Of the new space: 2–10 letters and digits, starting with a letter.': 'Nowej przestrzeni: od 2 do 10 liter i cyfr, zaczyna się od litery.',
+  Afterwards: 'Co potem',
+  'Copy once': 'Skopiuj jednorazowo',
+  'When the pages are copied, the space has no tie to Confluence: its pages are ordinary ones, and nothing is read from there or sent there again.':
+    'Po skopiowaniu stron przestrzeń nie jest powiązana z Confluence: jej strony są zwykłymi stronami, a z Confluence nic już nie jest pobierane ani tam wysyłane.',
+  'Keep in sync': 'Synchronizuj',
+  'Two-way sync: pages can be edited here, and a sync in the Confluence settings sends the edits there and brings its changes here. Pages Confluence formats in ways the wiki cannot keep stay read-only.':
+    'Synchronizacja dwustronna: strony można edytować tutaj, a synchronizacja w ustawieniach Confluence wysyła tam zmiany i przynosi tutaj zmiany z Confluence. Strony z formatowaniem, którego baza wiedzy nie zachowa, pozostają tylko do odczytu.',
+  'Copy {key} from Confluence': 'Skopiuj {key} z Confluence',
+  'Import {key} and keep it in sync': 'Zaimportuj {key} i synchronizuj',
+  '{key} is copied from Confluence': '{key} skopiowano z Confluence',
+  '{key} is kept in sync with Confluence': '{key} jest synchronizowana z Confluence',
+  'Some pages could not be copied, so the space stays tied to Confluence: sync it in the Confluence settings to bring them, then let go of Confluence there.':
+    'Części stron nie udało się skopiować, więc przestrzeń pozostaje powiązana z Confluence: zsynchronizuj ją w ustawieniach Confluence, żeby je pobrać, a potem zerwij tam powiązanie z Confluence.',
+  'Open the space': 'Otwórz przestrzeń',
 };

@@ -3,24 +3,25 @@ import { useState, type FormEvent } from 'react';
 import { api } from '@/api.ts';
 import type { ConfluenceHeldPage } from '@/bindings/ConfluenceHeldPage.ts';
 import type { ConfluenceImport } from '@/bindings/ConfluenceImport.ts';
+import type { ConfluenceImportMode } from '@/bindings/ConfluenceImportMode.ts';
 import type { ConfluenceImportReport } from '@/bindings/ConfluenceImportReport.ts';
 import type { ConfluenceRemoteSpace } from '@/bindings/ConfluenceRemoteSpace.ts';
 import type { ConfluenceSettings } from '@/bindings/ConfluenceSettings.ts';
 import type { ConfluenceTestResult } from '@/bindings/ConfluenceTestResult.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Spinner, Tag, attempt, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Spinner, Tag, attempt, toast, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
-import { Link } from '@/router.tsx';
+import { Link, navigate } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
 import { atlassianNote, reconnectNote } from './connection.ts';
 import { polish } from './pl.ts';
+import { importRequest, opensAtOnce, SPACE_KEY, suggestedKey } from './request.ts';
 import './styles.css';
 
 const BASE = '/api/m/confluence';
-const SPACE_KEY = /^[A-Z][A-Z0-9]{1,9}$/;
 
 /** Pages whose edits made here were not sent, each with why. */
 function Held({ title, pages, spaceKey, open }: { title: string; pages: ConfluenceHeldPage[]; spaceKey: string; open?: boolean }) {
@@ -259,8 +260,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
   const [exclude, setExclude] = useState('');
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<ConfluenceImportReport | null>(null);
-  const suggested = spaceKey && SPACE_KEY.test(spaceKey.toUpperCase()) ? spaceKey.toUpperCase() : '';
-  const targetKey = target || suggested;
+  const targetKey = target || suggestedKey(spaceKey);
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
@@ -268,15 +268,16 @@ function ImportForm({ onDone }: { onDone: () => void }) {
     setReport(null);
 
     const done = await attempt(() =>
-      api.post<ConfluenceImportReport>(`${BASE}/import`, {
-        spaceKey,
-        targetSpaceKey: targetKey,
-        ...(rootPageId.trim() ? { rootPageId: rootPageId.trim() } : {}),
-        exclude: exclude
-          .split('\n')
-          .map((line) => line.trim())
-          .filter(Boolean),
-      }),
+      api.post<ConfluenceImportReport>(
+        `${BASE}/import`,
+        importRequest(spaceKey ?? '', targetKey, null, {
+          rootPageId,
+          exclude: exclude
+            .split('\n')
+            .map((line) => line.trim())
+            .filter(Boolean),
+        }),
+      ),
     );
 
     setRunning(false);
@@ -350,6 +351,8 @@ function ImportForm({ onDone }: { onDone: () => void }) {
 function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () => Promise<void> }) {
   const [syncing, setSyncing] = useState<string | null>(null);
   const [switching, setSwitching] = useState<string | null>(null);
+  // The space whose tie to Confluence an owner is about to let go of.
+  const [releasing, setReleasing] = useState<ConfluenceImport | null>(null);
 
   async function setTwoWay(key: string, twoWay: boolean): Promise<void> {
     setSwitching(key);
@@ -383,6 +386,27 @@ function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () 
       lead={t('A sync fetches the space again: new pages are added, changed ones get a new version, unchanged and detached ones are left alone. With two-way sync, edits made here go to Confluence first, only on top of the version they started from.')}
     >
       {imports.length === 0 && <p className="muted">{t('Nothing has been imported yet.')}</p>}
+      {releasing && (
+        <ConfirmDialog
+          title={t('Let go of Confluence for {key}?', { key: releasing.wikiSpaceKey })}
+          body={t('The space and its pages stay here as ordinary ones that anybody who may edit them can edit, and nothing is read from Confluence or sent there again. This cannot be undone.')}
+          confirm={t('Let go of Confluence')}
+          danger
+          onClose={() => setReleasing(null)}
+          onConfirm={async () => {
+            const key = releasing.wikiSpaceKey;
+            const left = await attempt(() => api.post<ConfluenceImport[]>(`${BASE}/imports/${key}/release`, {}));
+
+            setReleasing(null);
+
+            if (left) {
+              toast(t('{key} no longer has any tie to Confluence', { key }));
+            }
+
+            await reload();
+          }}
+        />
+      )}
       {syncing && <Working text={t('Syncing {key}…', { key: syncing })} />}
       {imports.map((entry) => (
         <div key={entry.wikiSpaceKey} className="confluence-import">
@@ -399,6 +423,9 @@ function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () 
             <span className="filter-spacer" />
             <Button size="sm" icon="refresh" disabled={syncing !== null} onClick={() => void sync(entry.wikiSpaceKey)}>
               {syncing === entry.wikiSpaceKey ? t('Syncing…') : t('Sync now')}
+            </Button>
+            <Button size="sm" disabled={syncing !== null || switching !== null} title={t('Keep the space as an ordinary one, with no tie to Confluence')} onClick={() => setReleasing(entry)}>
+              {t('Let go of Confluence')}
             </Button>
           </div>
           <p className="muted confluence-import-when">
@@ -422,7 +449,7 @@ function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () 
 
 function AdminSettings() {
   const settings = useRemote(() => api.get<ConfluenceSettings>(`${BASE}/settings`), []);
-  const imports = useRemote(() => api.get<ConfluenceImport[]>(`${BASE}/imports`), [], (event) => event.kind === 'confluence.imported');
+  const imports = useRemote(() => api.get<ConfluenceImport[]>(`${BASE}/imports`), [], (event) => event.kind === 'confluence.imported' || event.kind === 'confluence.released');
 
   if (!settings.data) {
     return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={4} />;
@@ -447,9 +474,149 @@ function AdminSettings() {
   );
 }
 
+/** The New space dialog's way from Confluence: the connection is checked first. */
+function NewFromConfluence({ onClose }: { onClose: () => void }) {
+  const settings = useRemote(() => api.get<ConfluenceSettings>(`${BASE}/settings`), []);
+
+  if (!settings.data) {
+    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner label={t('Asking Confluence…')} />;
+  }
+
+  if (!settings.data.configured) {
+    return (
+      <div className="confluence-new">
+        <p>{t('Confluence is not connected yet: connect the organization to Atlassian, or store an address and a token in the Confluence settings first.')}</p>
+        <Button
+          onClick={() => {
+            onClose();
+            navigate('/settings/confluence');
+          }}
+        >
+          {t('Connect Confluence')}
+        </Button>
+      </div>
+    );
+  }
+
+  return <NewFromConfluenceSpace onClose={onClose} />;
+}
+
+function NewFromConfluenceSpace({ onClose }: { onClose: () => void }) {
+  const remote = useRemote(() => api.get<ConfluenceRemoteSpace[]>(`${BASE}/spaces`), []);
+  const [spaceKey, setSpaceKey] = useState<string | null>(null);
+  const [target, setTarget] = useState('');
+  const [mode, setMode] = useState<ConfluenceImportMode>('copy');
+  const [running, setRunning] = useState(false);
+  // What an import that left pages out did, shown before the space opens.
+  const [report, setReport] = useState<ConfluenceImportReport | null>(null);
+  const targetKey = target || suggestedKey(spaceKey);
+
+  function open(key: string): void {
+    onClose();
+    navigate(`/wiki/${key}`);
+  }
+
+  async function submit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    setRunning(true);
+
+    const done = await attempt(() => api.post<ConfluenceImportReport>(`${BASE}/import`, importRequest(spaceKey ?? '', targetKey, mode)));
+
+    setRunning(false);
+
+    if (!done) {
+      return;
+    }
+
+    if (opensAtOnce(done)) {
+      toast(done.tie === 'released' ? t('{key} is copied from Confluence', { key: done.wikiSpaceKey }) : t('{key} is kept in sync with Confluence', { key: done.wikiSpaceKey }));
+      open(done.wikiSpaceKey);
+
+      return;
+    }
+
+    setReport(done);
+  }
+
+  if (report) {
+    return (
+      <div className="confluence-new">
+        {report.tie === 'kept' && (
+          <p>{t('Some pages could not be copied, so the space stays tied to Confluence: sync it in the Confluence settings to bring them, then let go of Confluence there.')}</p>
+        )}
+        <Report report={report} />
+        <div className="inline-form">
+          <Button variant="primary" onClick={() => open(report.wikiSpaceKey)}>
+            {t('Open the space')}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form className="form confluence-new" onSubmit={(event) => void submit(event)}>
+      {remote.error && <ErrorNote message={remote.error} />}
+      {!remote.data && !remote.error && <Spinner label={t('Asking Confluence for its spaces…')} />}
+      {remote.data && (
+        <fieldset className="confluence-fields" disabled={running}>
+          <div className="form-row">
+            <Field label={t('Confluence space')}>
+              <Picker
+                value={spaceKey}
+                disabled={running}
+                placeholder={t('Choose a space…')}
+                options={remote.data.map((space) => ({ value: space.key as string | null, label: `${space.name} (${space.key})` }))}
+                onChange={(key) => {
+                  setSpaceKey(key);
+                  setTarget('');
+                }}
+              />
+            </Field>
+            <Field label={t('Key')} hint={t('Of the new space: 2–10 letters and digits, starting with a letter.')}>
+              <input className="input input-mono" maxLength={10} value={targetKey} placeholder="DOCS" onChange={(event) => setTarget(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+            </Field>
+          </div>
+          <div className="template-choices" role="radiogroup" aria-label={t('Afterwards')}>
+            <strong>{t('Afterwards')}</strong>
+            <label className="template-choice">
+              <input type="radio" name="confluence-mode" checked={mode === 'copy'} onChange={() => setMode('copy')} />
+              <span>
+                <strong>{t('Copy once')}</strong>
+                <span className="muted">{t('When the pages are copied, the space has no tie to Confluence: its pages are ordinary ones, and nothing is read from there or sent there again.')}</span>
+              </span>
+            </label>
+            <label className="template-choice">
+              <input type="radio" name="confluence-mode" checked={mode === 'sync'} onChange={() => setMode('sync')} />
+              <span>
+                <strong>{t('Keep in sync')}</strong>
+                <span className="muted">
+                  {t('Two-way sync: pages can be edited here, and a sync in the Confluence settings sends the edits there and brings its changes here. Pages Confluence formats in ways the wiki cannot keep stay read-only.')}
+                </span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
+      )}
+      <div className="inline-form">
+        <Button variant="primary" type="submit" icon="download" disabled={running || !spaceKey || !SPACE_KEY.test(targetKey)}>
+          {mode === 'copy' ? t('Copy {key} from Confluence', { key: spaceKey ?? '' }) : t('Import {key} and keep it in sync', { key: spaceKey ?? '' })}
+        </Button>
+      </div>
+      {running && <Working text={t('Importing {key}…', { key: spaceKey ?? '' })} />}
+    </form>
+  );
+}
+
 const confluenceModule: WebModule = {
   id: 'confluence',
   settings: [{ id: 'confluence', label: () => 'Confluence', adminOnly: true, render: () => <AdminSettings /> }],
+  newSpace: {
+    label: () => t('From Confluence'),
+    description: () => t('A space of Confluence’s with its page tree, copied once or kept in sync.'),
+    adminOnly: true,
+    render: ({ onClose }) => <NewFromConfluence onClose={onClose} />,
+  },
   polish,
 };
 

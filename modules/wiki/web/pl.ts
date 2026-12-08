@@ -7,6 +7,8 @@ export const polish: Record<string, string> = {
     'Strony, które zespół pisze i utrzymuje: decyzje, notatki, procedury. Łączą się z zadaniami, o których mówią.',
   'New space': 'Nowa przestrzeń',
   'Create space': 'Utwórz przestrzeń',
+  'Empty space': 'Pusta przestrzeń',
+  'No pages yet; write the first one.': 'Bez stron; napiszesz pierwszą.',
   'No spaces yet': 'Nie ma jeszcze żadnej przestrzeni',
   'A space holds the pages of one project or one subject.': 'Przestrzeń zbiera strony jednego projektu albo jednego tematu.',
   'The project this space belongs to': 'Projekt, do którego należy ta przestrzeń',

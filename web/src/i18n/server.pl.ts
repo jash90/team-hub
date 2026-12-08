@@ -902,6 +902,20 @@ export const patterns: Record<string, string> = {
   'Reconnect to Atlassian to grant what Confluence needs now: {scopes}': 'Połącz się ponownie z Atlassianem, aby przyznać to, czego Confluence teraz potrzebuje: {scopes}',
   "The space {space} was imported from {address}, and the organization's Confluence is now {site}, so it cannot be synced both ways; reach {same} again, or switch two-way sync off":
     'Przestrzeń {space} zaimportowano z {address}, a Confluence organizacji to teraz {site}, więc nie można jej synchronizować w obie strony; połącz się ponownie z {same} albo wyłącz synchronizację w obie strony',
+  // copied once or kept in sync (TEAM-65)
+  'The space {space} already exists; choose another key for the new space': 'Przestrzeń {space} już istnieje; wybierz inny klucz dla nowej przestrzeni',
+  'The space {space} is being synced with Confluence; let go of Confluence once that is done':
+    'Przestrzeń {space} jest właśnie synchronizowana z Confluence; zerwij powiązanie z Confluence, gdy synchronizacja się skończy',
+  'Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right and sync the space, or detach those pages, before letting go of Confluence':
+    'Strony ze zmianami, których Confluence nie przyjęło: {count} (w tym {title}: {t:reason}). Popraw je i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Pages with edits not sent to Confluence yet: {count} ({title} among them). Sync the space, or detach those pages, before letting go of Confluence':
+    'Strony ze zmianami jeszcze niewysłanymi do Confluence: {count} (w tym {title}). Zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right, switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence':
+    'Strony ze zmianami, których Confluence nie przyjęło: {count} (w tym {title}: {t:reason}). Popraw je, włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Pages with edits not sent to Confluence yet: {count} ({title} among them). Switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence':
+    'Strony ze zmianami jeszcze niewysłanymi do Confluence: {count} (w tym {title}). Włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Someone is letting go of Confluence for the space {space}; try again once that is done':
+    'Ktoś właśnie zrywa powiązanie przestrzeni {space} z Confluence; spróbuj ponownie, gdy to się skończy',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
 
   // ---- Jira: sending changes ----

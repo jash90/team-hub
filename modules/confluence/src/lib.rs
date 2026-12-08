@@ -1,14 +1,17 @@
 //! Imports Confluence spaces (Cloud and Server/Data Center) into the knowledge base as a
 //! mirror, and brings them up to date on request. A space an owner switches to two-way sync
-//! also sends the edits made in the wiki back to Confluence when it is synced (`push.rs`).
-//! `README.md` lists the routes.
+//! also sends the edits made in the wiki back to Confluence when it is synced (`push.rs`). A space
+//! created from Confluence is copied once or kept in sync, and an owner can let go of the tie of a
+//! mirrored space (`link.rs`). `README.md` lists the routes.
 
 mod client;
 pub mod convert;
 mod import;
+pub mod link;
 pub mod locked;
 mod push;
 mod routes;
+pub mod running;
 pub mod to_storage;
 pub mod types;
 

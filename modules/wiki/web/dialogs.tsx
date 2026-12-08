@@ -11,6 +11,7 @@ import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { IssueKey } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, Dialog, Field, Picker, Skeleton, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
+import { useModules } from '@/modules.ts';
 import { navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
@@ -48,8 +49,17 @@ function ProjectField({ value, onChange, disabled }: { value: string | null; onC
   );
 }
 
-/** Creates a space; `forProject` starts it as the knowledge base of that project. */
+/** Creates a space; `forProject` starts it as the knowledge base of that project. Other ways to
+ *  start one come from the modules (from Confluence: for the organization's owners only); a space
+ *  started for a project is always an empty one, since they create spaces of no project. */
 export function NewSpaceDialog({ forProject, onClose }: { forProject?: { key: string; name: string } | null; onClose: () => void }) {
+  const { user } = useSession();
+  const sources = useModules().flatMap((module) =>
+    !forProject && module.newSpace && (!module.newSpace.adminOnly || user.orgRole === 'owner') ? [{ id: module.id, ...module.newSpace }] : [],
+  );
+  // The module whose way was chosen; none: an empty space.
+  const [sourceId, setSourceId] = useState<string | null>(null);
+  const source = sources.find((candidate) => candidate.id === sourceId) ?? null;
   const [form, setForm] = useState({ name: forProject ? forProject.name : '', key: forProject ? forProject.key : '', description: '', projectKey: forProject?.key ?? null });
   const [keyTouched, setKeyTouched] = useState(Boolean(forProject));
   const [busy, run] = useBusy();
@@ -62,6 +72,39 @@ export function NewSpaceDialog({ forProject, onClose }: { forProject?: { key: st
       onClose();
       navigate(`/wiki/${space.key}`);
     });
+  }
+
+  const choices = sources.length > 0 && (
+    <div className="template-choices" role="radiogroup" aria-label={t('Start from')}>
+      <strong>{t('Start from')}</strong>
+      <label className="template-choice">
+        <input type="radio" name="wiki-space-source" checked={!source} onChange={() => setSourceId(null)} />
+        <span>
+          <strong>{t('Empty space')}</strong>
+          <span className="muted">{t('No pages yet; write the first one.')}</span>
+        </span>
+      </label>
+      {sources.map((candidate) => (
+        <label key={candidate.id} className="template-choice">
+          <input type="radio" name="wiki-space-source" checked={source?.id === candidate.id} onChange={() => setSourceId(candidate.id)} />
+          <span>
+            <strong>{candidate.label()}</strong>
+            <span className="muted">{candidate.description()}</span>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+
+  if (source) {
+    return (
+      <Dialog title={t('New space')} onClose={onClose} wide footer={<Button onClick={onClose}>{t('Cancel')}</Button>}>
+        <div className="form">
+          {choices}
+          {source.render({ onClose })}
+        </div>
+      </Dialog>
+    );
   }
 
   return (
@@ -78,6 +121,7 @@ export function NewSpaceDialog({ forProject, onClose }: { forProject?: { key: st
       }
     >
       <form id="wiki-new-space" className="form" onSubmit={submit}>
+        {choices}
         <Field label={t('Name')}>
           <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value, key: keyTouched ? form.key : suggestKey(event.target.value) })} />
         </Field>

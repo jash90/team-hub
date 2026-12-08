@@ -70,6 +70,38 @@ pub struct ConfluenceImportRequest {
     pub target_space_key: Option<String>,
     /// Titles or ids of pages to leave out, together with everything under them.
     pub exclude: Option<Vec<String>>,
+    /// What becomes of the tie to Confluence once the import is done (the New space dialog). With
+    /// a mode the import creates a new space; without one (the Confluence settings) the space stays
+    /// a mirror, as it always did.
+    pub mode: Option<ConfluenceImportMode>,
+}
+
+/// What an import into a new space leaves of the tie between the space and its space in Confluence
+/// (TEAM-65).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConfluenceImportMode {
+    /// Copied once: when the import is done, the space and its pages are ordinary ones here, and
+    /// nothing is ever read from Confluence or sent there again.
+    Copy,
+    /// Kept in sync: the space is synced both ways from the start, switched on in the name of
+    /// whoever asked for it.
+    Sync,
+}
+
+/// What an import with a mode did with the tie to Confluence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ConfluenceTie {
+    /// Copied once: the space no longer has any tie to Confluence.
+    Released,
+    /// A copy that left pages out (`failed`): the space stays a mirror, since only a sync can bring
+    /// them; an owner lets go of Confluence by hand afterwards.
+    Kept,
+    /// Kept in sync: two-way sync is on.
+    TwoWay,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -117,6 +149,10 @@ pub struct ConfluenceImportReport {
     pub conflicts: Vec<ConfluenceHeldPage>,
     /// Pages edited here that cannot be written back as they are, with the reason.
     pub refused: Vec<ConfluenceHeldPage>,
+    /// What an import with a mode did with the tie to Confluence; absent for any other run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tie: Option<ConfluenceTie>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

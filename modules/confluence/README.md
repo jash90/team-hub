@@ -19,12 +19,13 @@ synced (409).
 | `PUT /settings` | `ConfluenceSettingsUpdate` `{ baseUrl, email?, token?, clearToken? }` | `ConfluenceSettings`. A blank or absent `token` keeps the stored one; `clearToken: true` removes it. 400 for an address that is not `https://…` (plain `http://` only for `127.0.0.1` and `localhost`), and when the address moves to another server (scheme, host or port) without a token for it: a stored token is never sent somewhere new |
 | `POST /test` | | `ConfluenceTestResult` `{ ok, message }`. Calls `GET {base}/rest/api/space?limit=1`. A refusal by Confluence is `ok: false` with the reason, not an HTTP error. 409 when nothing is configured, when the Atlassian connection stopped working or waits for its site, and when it lacks scopes and no token is stored ("Reconnect to Atlassian to grant what Confluence needs now: …") |
 | `GET /spaces` | | `ConfluenceRemoteSpace[]` `{ key, name }`, all spaces the token can see |
-| `POST /import` | `ConfluenceImportRequest` `{ spaceKey, rootPageId?, targetSpaceKey?, exclude? }` | `ConfluenceImportReport` |
+| `POST /import` | `ConfluenceImportRequest` `{ spaceKey, rootPageId?, targetSpaceKey?, exclude?, mode? }` | `ConfluenceImportReport`. With `mode` (`copy` or `sync`, `ConfluenceImportMode`) the import creates a new space and its report says what became of the tie (`tie`, see "Copied once or kept in sync"); a target key that is taken is a 409 before anything is fetched ("The space … already exists; choose another key for the new space") |
 | `GET /imports` | | `ConfluenceImport[]` `{ wikiSpaceKey, wikiSpaceName, spaceKey, rootPageId, exclude, baseUrl, lastRunAt, lastReport, twoWay }`, for every signed-in user, limited to the spaces they may see |
 | `POST /imports/{wikiSpaceKey}/sync` | | `ConfluenceImportReport`; in a two-way space sends the edits made here first, then runs the stored import again. 404 when the space is not a Confluence import of the organization |
+| `POST /imports/{wikiSpaceKey}/release` | | `ConfluenceImport[]`, the imports left. Lets go of the tie between the space and Confluence (see below). 409 while a page holds edits not sent to Confluence, or the space is being imported or synced, each with the reason; 404 as for a sync |
 | `PUT /imports/{wikiSpaceKey}/two-way` | `ConfluenceTwoWay` `{ twoWay }` | `ConfluenceImport`. Switches two-way sync on or off (off by default). On: the pages open for editing at the next sync. Off: they are locked again at once; edits not sent yet are kept. A switch that changes something is written to the organization's audit log. 404 as for a sync |
 
-`ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[], pushed, conflicts, refused }`.
+`ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[], pushed, conflicts, refused, tie? }`.
 `skipped` counts excluded pages (with their subtrees) and pages detached here; `gone` lists
 mirrored pages Confluence no longer has (they are left alone). `pushed` counts pages whose edits
 went to Confluence; `conflicts` and `refused` (`ConfluenceHeldPage` `{ pageId, title, reason }`)
@@ -188,6 +189,46 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   ordinary page. A push Confluence takes opens the page again; switching two-way sync off
   locks it with the reason kept. Taking Confluence's version in place of the edits comes later.
 
+## Copied once or kept in sync (`link.rs`, TEAM-65)
+
+An owner starts a knowledge base space from Confluence in the New space dialog of the wiki, and
+chooses what happens afterwards (`POST /import` with `mode`, into a new space only):
+
+- **Copy once** (`copy`): once the pages are stored, the tie is let go of in the same transaction
+  (`tie: "released"`). A copy that left pages out (`failed`) keeps the tie (`tie: "kept"`), since
+  only a sync can bring them; the owner syncs and then lets go by hand.
+- **Keep in sync** (`sync`): two-way sync is on from the start (`tie: "two_way"`), so the pages open
+  for editing as soon as they are stored, switched on in the name of whoever asked, with the same
+  audit log entry as the switch by hand (`settings.changed`, target `confluence`,
+  `{ space, changes: { twoWay: false → true } }`).
+
+Both end in the transaction that stores the pages, which first checks that whoever asked still
+owns the organization and that the space is still new. An import without a mode (the Confluence
+settings) leaves the space a mirror as before, and spaces imported earlier stay mirrors.
+
+**Letting go** (`POST /imports/{key}/release`, "Let go of Confluence" in the settings, and the end
+of a copy) turns the space and its pages into ordinary ones, open for editing: `wiki_space.source`
+back to `local` and `source_ref` cleared (`hub_mod_wiki::store::release_space`), the pages' source,
+versions and locks cleared, the space's `wiki_detached`, `confluence_import` and `confluence_locked`
+rows deleted. Before that storage goes, each page that names locked elements gets a new version
+in which they read as ordinary text (`convert::unlock`): a locked block as the readable rendering
+it holds, a locked link as the readable rendering of its storage on one line (its text when that
+is empty), so nothing on the page says "edit it there" any more. The version before stays in the
+history. It is refused while a page holds edits Confluence did not take (`confluence_push`)
+or edits not sent yet, naming a page and the way out (sync, or detach those pages), and while the
+space is being imported or synced: an import or sync claims its space (`running.rs`, a count kept
+in this process) until its work is done, also when the request that started it was dropped. The
+audit log gets `settings.changed`, target `confluence`, `{ space, changes: { confluenceSpace: KEY →
+null, twoWay: true → false (when it was on) } }` in the name of whoever let go; nothing is written
+when it is refused. The live stream gets `confluence.released`.
+
+**An organization that is to be deleted** (TEAM-63) can only be read: imports (with a mode or
+without), syncs, two-way switches and letting go are refused with 423 `org_frozen` by the request's
+extractor, and letting go checks again where it writes. An import or sync that was under way when
+the deletion was asked for stores nothing (the transaction that stores the pages checks first, so a
+copy neither creates its space nor lets go of anything) and sends no more pages to Confluence. The
+claims of `running.rs` live in this process only, so they never hold up the deletion.
+
 ## Web (`web/`)
 
 The default export of `index.tsx` is `confluenceModule`: the tab "Confluence" in the instance settings
@@ -195,7 +236,9 @@ The default export of `index.tsx` is `confluenceModule`: the tab "Confluence" in
 Confluence goes through the organization's Atlassian connection, its state and site instead of the
 address and token, and a "Reconnect to Atlassian" note when the connection lacks scopes, from
 `connection.ts`),
-the import form, and the imported spaces with their last report, "Sync now" and the two-way
-sync switch. An import or
+the import form, and the imported spaces with their last report, "Sync now", "Let go of
+Confluence" and the two-way sync switch. `newSpace` adds "From Confluence" to the wiki's New
+space dialog, for owners: a Confluence space, the key of the new space, and Copy once or Keep in
+sync (`request.ts` builds the request). An import or
 sync runs inside one request; the screen says so and keeps its buttons disabled meanwhile.
 Polish is in `pl.ts`, styles in `styles.css` (classes prefixed `confluence-`).

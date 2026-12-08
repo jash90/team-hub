@@ -61,7 +61,7 @@ export function useSpaces(): Remote<WikiSpace[]> {
       return spaces;
     },
     [],
-    (event) => event.kind === 'page.created' || event.kind === 'page.deleted' || event.kind === 'confluence.imported',
+    (event) => event.kind === 'page.created' || event.kind === 'page.deleted' || event.kind === 'confluence.imported' || event.kind === 'confluence.released',
   );
 }
 

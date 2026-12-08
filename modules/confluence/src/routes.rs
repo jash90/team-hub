@@ -1,6 +1,10 @@
 //! The routes under `/api/m/confluence`. Settings, imports and two-way sync use the
 //! organization's token, or its Atlassian connection, so they are for its owners; the list of
-//! imports is for everyone who may see the spaces.
+//! imports is for everyone who may see the spaces. An import or sync goes on to its end when the
+//! request that started it is dropped, and the space counts as being synced until then
+//! (`running`), so that nobody lets go of it meanwhile.
+
+use std::future::Future;
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
@@ -13,7 +17,9 @@ use hub_core::Id;
 
 use crate::client::{self, clean_base_url, load_settings, origin, Client, Reach, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
 use crate::import::{self, ImportConfig};
+use crate::link::{self, Start};
 use crate::push;
+use crate::running::{self, Claim};
 use crate::types::{
     ConfluenceImport, ConfluenceImportReport, ConfluenceImportRequest, ConfluenceRemoteSpace, ConfluenceSettings, ConfluenceSettingsUpdate,
     ConfluenceTestResult, ConfluenceTwoWay,
@@ -30,6 +36,7 @@ pub fn router() -> Router<App> {
         .route("/imports", get(list_imports))
         .route("/imports/{wiki_space_key}/sync", post(sync_import))
         .route("/imports/{wiki_space_key}/two-way", put(set_two_way))
+        .route("/imports/{wiki_space_key}/release", post(release_import))
 }
 
 fn read_settings(app: &App, org_id: Id) -> ApiResult<ConfluenceSettings> {
@@ -107,6 +114,18 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send 
     tokio::task::spawn_blocking(work).await.map_err(|error| ApiError::internal(format!("the request to Confluence stopped: {error}")))?
 }
 
+/// Runs an import or sync to its end, also when the request that started it is dropped, with the
+/// space claimed as being synced until then.
+async fn to_the_end<T: Send + 'static>(claim: Claim, work: impl Future<Output = ApiResult<T>> + Send + 'static) -> ApiResult<T> {
+    tokio::spawn(async move {
+        let _claim = claim;
+
+        work.await
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("the work with Confluence stopped: {error}")))?
+}
+
 /// Tries the stored address and token. A refusal by Confluence is an answer, not an error.
 async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<ConfluenceTestResult> {
     user.require_owner()?;
@@ -140,8 +159,17 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
         exclude: request.exclude.unwrap_or_default().iter().map(|entry| entry.trim().to_string()).filter(|entry| !entry.is_empty()).collect(),
         base_url: String::new(),
     };
+    let claim = running::claim(&app, user.org, &target)?;
+    let start = request.mode.map(|mode| Start { mode, requester: user.clone() });
 
-    import::run(&app, user.org, config, target).await.map(Json)
+    to_the_end(claim, async move {
+        match start {
+            Some(start) => import::run_new(&app, user.org, config, target, start).await,
+            None => import::run(&app, user.org, config, target).await,
+        }
+    })
+    .await
+    .map(Json)
 }
 
 async fn list_imports(State(app): State<App>, user: AuthUser) -> Reply<Vec<ConfluenceImport>> {
@@ -152,7 +180,23 @@ async fn list_imports(State(app): State<App>, user: AuthUser) -> Reply<Vec<Confl
 async fn sync_import(State(app): State<App>, user: AuthUser, Path(wiki_space_key): Path<String>) -> Reply<ConfluenceImportReport> {
     user.require_owner()?;
 
-    push::sync(&app, &user, wiki_space_key).await.map(Json)
+    let claim = running::claim(&app, user.org, &wiki_space_key)?;
+
+    to_the_end(claim, async move { push::sync(&app, &user, wiki_space_key).await }).await.map(Json)
+}
+
+/// Lets go of the tie between a space of the organization and Confluence (`link::release_by_owner`),
+/// and lists the imports left.
+async fn release_import(State(app): State<App>, user: AuthUser, Path(wiki_space_key): Path<String>) -> Reply<Vec<ConfluenceImport>> {
+    user.require_owner()?;
+
+    app.run(move |app| {
+        link::release_by_owner(app, &user, &wiki_space_key)?;
+
+        app.read(|connection| import::list(connection, &user))
+    })
+    .await
+    .map(Json)
 }
 
 async fn set_two_way(

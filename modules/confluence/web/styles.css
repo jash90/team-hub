@@ -117,3 +117,9 @@
 .confluence-two-way {
   margin: 0 0 8px;
 }
+
+/* The New space dialog's way from Confluence (TEAM-65). */
+.confluence-new {
+  display: grid;
+  gap: 12px;
+}

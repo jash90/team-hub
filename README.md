@@ -113,6 +113,14 @@ project tied to Jira as before, so it can be brought up to date again; projects 
 stay tied. An owner lets go of such a tie with `POST /api/m/jira/projects/{key}/release` (**Let go
 of Jira** in the Jira settings), refused while changes go to Jira or an import of the project runs.
 
+The wiki's **New space** dialog offers the same for a Confluence space, to owners: **Copy once**
+(`POST /api/m/confluence/import` with `"mode": "copy"`) leaves an ordinary space with no tie to
+Confluence (unless pages were left out, which only a sync can bring), and **Keep in sync**
+(`"mode": "sync"`) switches two-way sync on from the start, in the name of whoever asked. An owner
+lets go of a mirrored space with `POST /api/m/confluence/imports/{key}/release` (**Let go of
+Confluence** in the Confluence settings), refused while edits wait to go to Confluence or the space
+is being synced.
+
 Every module is in that build. To leave some out, name the ones to keep (`confluence` needs
 `wiki`); the interface is built the same way either way and fetches only the screens of the
 modules the server has:

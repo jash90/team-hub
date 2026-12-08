@@ -113,7 +113,9 @@ unchanged, had been detached, or holds edits that were not sent (`Unsent`, see b
 
 Two-way sync: `set_lock` opens a mirrored page for editing or locks it with a reason
 (`lockedReason`; on a page left open, why its edits did not go back), `lock_all` locks a
-space's mirrored pages again. `wiki_page.synced_version`
+space's mirrored pages again. `release_space` lets go of the source of a mirrored space (TEAM-65): the space
+(`source` back to `local`) and its pages become ordinary ones, open for editing, and its
+`wiki_detached` rows go; the importing module deletes its own records in the same transaction. `wiki_page.synced_version`
 is the version here that matches `source_version`; the importer sets it whenever it stores a
 version. A mirrored page whose `version` is newer holds edits that were not sent:
 `upsert_imported_page` never overwrites it (`Unsent { changed }`, `changed` when the source has
