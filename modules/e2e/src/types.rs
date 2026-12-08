@@ -144,7 +144,8 @@ pub struct E2eRun {
     pub created_by: Option<Id>,
     pub created_at: String,
     /// The run explored the app toward a goal (`e2e explore`) rather than running the suite: it
-    /// is listed with the project's runs, but is never its latest run.
+    /// is listed with the project's runs, but is never its latest run. A run of the suite that
+    /// also carries a record of an exploration is not one.
     pub explored: bool,
 }
 

@@ -148,6 +148,9 @@ async fn takes_the_frameworks_report_as_it_is_and_only_once() {
     let page = ci.get("/projects/WEB").await;
     assert_eq!(page["runs"].as_array().unwrap().len(), 1);
     assert_eq!(page["latestRun"]["id"], run["id"]);
+    // The sample carries a record of an exploration (`run.explore`, of what a change affects) beside
+    // its tests: it is a run of the suite all the same.
+    assert_eq!((run["explored"].clone(), page["latestRun"]["explored"].clone()), (json!(false), json!(false)));
     assert_eq!(page["ingestUrl"], "http://localhost/api/m/e2e/projects/WEB/runs");
     assert_eq!(page["counts"], json!({ "total": 3, "passing": 1, "failing": 1, "flaky": 0, "skipped": 1, "unlinked": 3 }));
     // Failing tests come first.

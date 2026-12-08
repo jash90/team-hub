@@ -359,9 +359,12 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   that carries `run.explore` keeps it, posted by a runner or by CI. An issue key in the goal does not
   link the exploration's result to that issue: the goal names what was explored, not what a test
   verifies; nor can it be linked by hand (400), so it never counts among an issue's tests.
-- **Among the runs**: the project's runs list it, with `explored: true` (an "exploration" tag), but
+- **Among the runs**: a run is an exploration when its report carries `run.explore` and none of its
+  results is outside the virtual file `explore`; a run of the suite whose report also carries
+  `run.explore` (the framework explored what a change affects beside the tests) stays a run of the
+  suite. The project's runs list an exploration, with `explored: true` (an "exploration" tag), but
   it is never the project's `latestRun` (the Tests page, `list_failing_tests`): that is the newest
-  run that explored nothing, and a project with only explorations has none. A test's history is
+  run of the suite, and a project with only explorations has none. A test's history is
   read from the runs of the suite alone, and an issue shows the tests panel only once its project
   has received one.
 - **Organizations**: an exploration is a job of its project; another organization neither sees nor

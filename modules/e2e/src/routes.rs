@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ingest::{delete_run, delete_test, project_keys, set_manual_link, store_run, RunMeta};
-use crate::model::{bug_type_id, count_tests, latest_suite_run, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues};
+use crate::model::{bug_type_id, count_tests, latest_suite_run, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION};
 use crate::types::{E2eDashboard, E2eDashboardIssue, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
 use crate::{artifacts, branches, catalog, jobs, report, session, settings};
 
@@ -272,8 +272,12 @@ pub fn issue_panel(connection: &Connection, issue: &IssueRow, viewer: &AuthUser)
         tests_of_issues(connection, viewer, "i.id = ?", vec![SqlValue::Integer(issue.id)])?.into_iter().map(|(_, test)| test).collect();
 
     if tests.is_empty() {
-        let in_use: Option<Id> =
-            query_one(connection, "SELECT id FROM e2e_run WHERE project_id = ?1 AND explore IS NULL LIMIT 1", [issue.project_id], |row| row.get(0))?;
+        let in_use: Option<Id> = query_one(
+            connection,
+            &format!("SELECT r.id FROM e2e_run r WHERE r.project_id = ?1 AND NOT {IS_EXPLORATION} LIMIT 1"),
+            [issue.project_id],
+            |row| row.get(0),
+        )?;
 
         if in_use.is_none() {
             return Ok(None);

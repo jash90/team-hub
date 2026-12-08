@@ -43,9 +43,26 @@ pub fn issue_state_sql() -> String {
     )
 }
 
-const RUN_COLUMNS: &str = "r.id, p.key, r.name, r.format, r.status, r.branch, r.commit_sha, r.pr_number, r.ci_url, r.runner, r.error, r.started_at,
-    r.duration_ms, r.total, r.passed, r.failed, r.flaky, r.skipped, r.agent_steps, r.model_calls, r.model_tokens, r.cost_usd, r.created_by, r.created_at,
-    r.explore IS NOT NULL";
+/// Whether the run aliased `r` was an exploration of the app, as SQL: it carries a record of one
+/// (`run.explore`) and none of its results is outside the virtual file `explore` (`report::EXPLORE_FILE`).
+/// A run of the suite can carry such a record too, when the framework explored what a change
+/// affects beside its tests; that run stays a run of the suite. A macro, so `RUN_COLUMNS` can
+/// hold it; a lookup by `run_id` is served by the index of `UNIQUE (run_id, test_id, variant)`.
+macro_rules! is_exploration {
+    () => {
+        "(r.explore IS NOT NULL AND NOT EXISTS (SELECT 1 FROM e2e_result xe JOIN e2e_test xt ON xt.id = xe.test_id
+                                                WHERE xe.run_id = r.id AND xt.file != 'explore'))"
+    };
+}
+
+/// `is_exploration!` for queries: the run aliased `r` was an exploration of the app.
+pub const IS_EXPLORATION: &str = is_exploration!();
+
+const RUN_COLUMNS: &str = concat!(
+    "r.id, p.key, r.name, r.format, r.status, r.branch, r.commit_sha, r.pr_number, r.ci_url, r.runner, r.error, r.started_at,
+    r.duration_ms, r.total, r.passed, r.failed, r.flaky, r.skipped, r.agent_steps, r.model_calls, r.model_tokens, r.cost_usd, r.created_by, r.created_at, ",
+    is_exploration!()
+);
 
 fn map_run(row: &Row) -> rusqlite::Result<E2eRun> {
     let status: String = row.get(4)?;
@@ -114,7 +131,7 @@ pub fn latest_suite_run(connection: &Connection, project_id: Id) -> ApiResult<Op
     query_one(
         connection,
         &format!(
-            "SELECT {RUN_COLUMNS} FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.project_id = ?1 AND r.explore IS NULL
+            "SELECT {RUN_COLUMNS} FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.project_id = ?1 AND NOT {IS_EXPLORATION}
              ORDER BY r.started_at DESC, r.id DESC LIMIT 1"
         ),
         [project_id],
@@ -148,9 +165,9 @@ fn recent_results(connection: &Connection, tests: &str, params: Vec<Value>) -> A
                              max(CASE e.status WHEN 'failed' THEN 3 WHEN 'flaky' THEN 2 WHEN 'passed' THEN 1 ELSE 0 END) AS worst
                       FROM e2e_result e
                       WHERE e.test_id IN ({tests})
-                        AND e.run_id IN (SELECT id FROM e2e_run WHERE project_id IN (SELECT project_id FROM e2e_test WHERE id IN ({tests}))
-                                           AND explore IS NULL
-                                         ORDER BY started_at DESC, id DESC LIMIT {HISTORY_RUNS})
+                        AND e.run_id IN (SELECT r.id FROM e2e_run r WHERE r.project_id IN (SELECT project_id FROM e2e_test WHERE id IN ({tests}))
+                                           AND NOT {IS_EXPLORATION}
+                                         ORDER BY r.started_at DESC, r.id DESC LIMIT {HISTORY_RUNS})
                       GROUP BY e.test_id, e.run_id) x
                 JOIN e2e_run r ON r.id = x.run_id)
              WHERE position <= {HISTORY} ORDER BY test_id, position"
@@ -504,6 +521,12 @@ mod tests {
 
     fn point(status: E2eStatus, branch: &str) -> E2eHistoryPoint {
         E2eHistoryPoint { run_id: 1, status, at: String::new(), branch: Some(branch.to_string()) }
+    }
+
+    #[test]
+    fn an_exploration_is_told_by_the_virtual_file_of_its_results() {
+        assert!(IS_EXPLORATION.contains(&format!("xt.file != '{}'", crate::report::EXPLORE_FILE)));
+        assert!(RUN_COLUMNS.ends_with(IS_EXPLORATION));
     }
 
     #[test]

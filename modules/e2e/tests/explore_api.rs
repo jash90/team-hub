@@ -271,6 +271,25 @@ async fn an_exploration_is_listed_with_the_runs_but_is_never_the_latest_run_of_t
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_of_the_suite_that_also_explored_stays_a_run_of_the_suite_without_its_exploration_among_the_tests() {
+    let Hub { runner, viewer, .. } = hub().await;
+    // The suite's tests and, beside them, what the framework explored of a change: a record of
+    // it and a result under the virtual file `explore`.
+    let mut report: Value = serde_json::from_str(&suite_report()).unwrap();
+    let explored: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();
+    report["run"]["explore"] = explored["run"]["explore"].clone();
+    report["run"]["results"].as_array_mut().unwrap().push(explored["run"]["results"][0].clone());
+
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    assert_eq!(posted["run"]["explored"], json!(false));
+    let page = viewer.get("/projects/WEB").await;
+    assert_eq!((page["latestRun"]["id"].clone(), page["latestRun"]["explored"].clone()), (posted["run"]["id"].clone(), json!(false)));
+    assert_eq!((page["runs"][0]["explored"].clone(), page["counts"]["total"].clone()), (json!(false), json!(1)));
+    assert_eq!(page["tests"][0]["file"], "tests/cart.e2e.ts");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_test_in_a_file_named_explore_from_a_run_of_the_suite_is_still_a_test() {
     let Hub { runner, viewer, .. } = hub().await;
     let mut report: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();
