@@ -42,7 +42,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
-use crate::services::{joining, orgs};
+use crate::services::{joining, orgs, signup};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
@@ -943,7 +943,8 @@ pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&Account>, se
 /// Sets the account's address and password through a link to `email`, which proves the address
 /// when the link was sent there (`proves`) rather than handed over by an owner. What the account
 /// had before does not come back, nor does what a session somebody else held could still collect:
-/// an app it said yes to. Every link the account has goes with it.
+/// an app it said yes to, or the code of an organization to ask to join once the address was
+/// confirmed (`signup::ask_pending`). Every link the account has goes with it.
 fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, password: &str, proves: bool) -> ApiResult<()> {
     let hash = auth::hash_password(password)?;
     taken(tx, email, user_id)?;
@@ -966,6 +967,7 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
 
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1", [user_id])?;
     forget_password_link(tx, user_id)?;
+    signup::forget_join_code(tx, user_id)?;
 
     if let Some(org_id) = org_id {
         tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;

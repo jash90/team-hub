@@ -3358,6 +3358,33 @@ td > .picker-field {
   margin-top: 6px;
 }
 
+/* The two ways into an organization the sign-up page offers (TEAM-64). */
+.signup-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.signup-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.signup-choice:hover,
+.signup-choice:focus-visible {
+  border-color: var(--accent);
+}
+
 /* ---------- GitHub module ---------- */
 
 .pr-chip {

@@ -50,6 +50,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                     Ok(Lobby {
                         user: users::get_user(connection, newcomer.id)?,
                         needs_confirmation: signup::needs_confirmation(connection, newcomer.id)?,
+                        pending_join: signup::has_pending_join(connection, newcomer.id)?,
                         can_found: signup::can_found(app, connection, newcomer.id)?,
                         join_requests: joining::own(connection, newcomer.id)?,
                         declined_requests: joining::declined(connection, newcomer.id)?,
@@ -155,6 +156,9 @@ struct RegisterRequest {
     /// The language of the mail registering sends: "pl", or English.
     #[serde(default)]
     language: String,
+    /// The code, or the link, of an organization to ask to join once the account is ready.
+    #[serde(default, rename = "joinCode")]
+    join_code: String,
 }
 
 /// Anybody creates an account of their own, in no organization until they found one or are let
@@ -163,6 +167,10 @@ struct RegisterRequest {
 /// account comes from the setup. Without mail the account is signed in at once; with mail the
 /// answer is `{ "confirmationSent": true }` whether the address had an account or not, and nobody
 /// is signed in.
+///
+/// With `joinCode`, the request to join that organization goes out by itself once the new account
+/// may ask (`signup::ask_pending`): at once without mail, otherwise when its address is confirmed.
+/// The answer is the same with a code or without, and whatever the code is.
 async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
     if !app.config.registration {
         return Err(ApiError::new(
@@ -176,7 +184,13 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
 
     // An account somebody added or imported without a password keeps its address: it is claimed
     // through an invitation, and here it is taken like any other.
-    let registration = Registration { name: request.name, email: request.email, password: request.password, language: request.language };
+    let registration = Registration {
+        name: request.name,
+        email: request.email,
+        password: request.password,
+        language: request.language,
+        join_code: request.join_code,
+    };
 
     match app.run(move |app| signup::register(app, &registration)).await? {
         Registered::SignedIn(user, session) => Ok(signed_in(&app, user, session)),
@@ -192,10 +206,19 @@ struct ConfirmRequest {
 
 /// The caller confirms their address with the link mailed to it (`signup::confirm`): signed in
 /// to the account it was made for, a newcomer or a member. The link signs nobody in.
+///
+/// A request to join they asked for while registering goes out now (`signup::ask_pending`):
+/// `joinAsked` says that one was waiting, not whether its code is anybody's.
 async fn confirm_address(State(app): State<App>, caller: Account, Json(request): Json<ConfirmRequest>) -> Reply<Value> {
-    app.run(move |app| app.db.write(|tx| signup::confirm(tx, &request.token, caller.id()))).await?;
+    let asked = app
+        .run(move |app| {
+            app.db.write(|tx| signup::confirm(tx, &request.token, caller.id()))?;
 
-    Ok(Json(json!({ "confirmed": true })))
+            signup::ask_pending(app, &caller)
+        })
+        .await?;
+
+    Ok(Json(json!({ "confirmed": true, "joinAsked": asked })))
 }
 
 #[derive(Deserialize)]

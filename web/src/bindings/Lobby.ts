@@ -13,6 +13,11 @@ export type Lobby = { user: User,
  */
 needsConfirmation: boolean, 
 /**
+ * It registered through an organization's link to join it: the request goes out by itself
+ * once the address is confirmed.
+ */
+pendingJoin: boolean, 
+/**
  * The account may found an organization: the instance takes new ones, and it has founded
  * none yet.
  */

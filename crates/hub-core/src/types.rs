@@ -772,6 +772,9 @@ pub struct Lobby {
     /// The address must be confirmed through the link mailed to it before the account founds or
     /// joins an organization. Never while the instance sends no mail.
     pub needs_confirmation: bool,
+    /// It registered through an organization's link to join it: the request goes out by itself
+    /// once the address is confirmed.
+    pub pending_join: bool,
     /// The account may found an organization: the instance takes new ones, and it has founded
     /// none yet.
     pub can_found: bool,

@@ -135,12 +135,12 @@ export function App() {
     );
   }
 
-  // A link to ask to join an organization: whoever opens it signs in on the page itself. An
-  // account in no organization yet asks with it too.
+  // A link to ask to join an organization: whoever opens it signs in on the page itself, or
+  // creates an account there that asks with it. An account in no organization yet asks with it too.
   if (path === '/join') {
     return (
       <>
-        <JoinView signedIn={boot.user ?? boot.lobby?.user ?? null} onSignedIn={refresh} />
+        <JoinView signedIn={boot.user ?? boot.lobby?.user ?? null} registrationOpen={boot.registrationOpen} onSignedIn={refresh} />
         <Toaster />
       </>
     );
@@ -169,7 +169,8 @@ export function App() {
   if (!boot.user) {
     return (
       <>
-        {path === '/register' && boot.registrationOpen ? <RegisterView onDone={refresh} /> : <LoginView onDone={refresh} registrationOpen={boot.registrationOpen} />}
+        {/* The sign-up page says so itself when the instance takes no new accounts. */}
+        {path === '/register' ? <RegisterView open={boot.registrationOpen} onDone={refresh} /> : <LoginView onDone={refresh} registrationOpen={boot.registrationOpen} />}
         <Toaster />
       </>
     );

@@ -1,0 +1,151 @@
+// Signing up (TEAM-64): what the sign-up page, the page of a link to join, the lobby of an account
+// in no organization and the form that adds people show and send in each state (`src/signup.ts`,
+// `src/views/auth.tsx`, `src/views/lobby.tsx`).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { createElement as h } from 'react';
+
+import { render } from './render.ts';
+
+// The views pull in the shared controls and the router, which listen to the browser when they
+// load; the page of a link to join reads its code after the `#`.
+Object.assign((globalThis as unknown as { window: object }).window, {
+  addEventListener: () => undefined,
+  removeEventListener: () => undefined,
+  location: { hash: '#a1b2c3', pathname: '/join', search: '' },
+});
+
+const { addPersonMode, joinCode, lobbyScreen, registration, signedOutJoin, signUpStep } = await import('../src/signup.ts');
+const { JoinView, RegisterView } = await import('../src/views/auth.tsx');
+const { ConfirmedNote, LobbyView } = await import('../src/views/lobby.tsx');
+const { pl } = await import('../src/i18n/pl.ts');
+
+type Lobby = Parameters<typeof lobbyScreen>[0];
+
+const nothing = async () => undefined;
+const user = { id: 7, name: 'Nina Newcomer', email: 'nina@newco.dev', role: 'member' as const, active: true, color: '#888', githubLogin: null };
+const base: Lobby = { user, needsConfirmation: false, pendingJoin: false, canFound: true, joinRequests: [], declinedRequests: [] };
+const request = { id: 3, organization: 'Acme', createdAt: '2026-12-08T10:00:00.000Z' };
+const form = { name: 'Nina', email: 'nina@newco.dev', password: 'long enough' };
+
+test('the code is read out of a pasted link or taken as typed', () => {
+  assert.equal(joinCode('https://hub.example/join#AbC123'), 'AbC123');
+  assert.equal(joinCode('  abc123 '), 'abc123');
+  assert.equal(joinCode('/join# abc '), 'abc');
+  assert.equal(joinCode(''), '');
+});
+
+test('registering carries the code to join only for somebody who joins', () => {
+  assert.deepEqual(registration(form, 'join', 'https://hub.example/join#abc123', 'pl'), { ...form, language: 'pl', joinCode: 'abc123' });
+  assert.deepEqual(registration(form, 'found', 'abc123', 'en'), { ...form, language: 'en' }, 'founding asks nobody');
+  assert.deepEqual(registration(form, 'join', '  ', 'en'), { ...form, language: 'en' }, 'an empty code is no code');
+});
+
+test('the sign-up page says the instance takes no accounts, then asks how to start, then shows the form', () => {
+  assert.equal(signUpStep(false, null), 'closed');
+  assert.equal(signUpStep(false, 'join'), 'closed', 'a link to join opens no registration that is closed');
+  assert.equal(signUpStep(true, null), 'choose');
+  assert.equal(signUpStep(true, 'found'), 'form');
+  assert.equal(signedOutJoin(true), 'choose');
+  assert.equal(signedOutJoin(false), 'sign-in');
+});
+
+test('the lobby shows waiting requests, a request waiting on the address, or the choice', () => {
+  assert.equal(lobbyScreen({ ...base, joinRequests: [request] }), 'waiting');
+  assert.equal(lobbyScreen({ ...base, needsConfirmation: true, pendingJoin: true }), 'pending');
+  assert.equal(lobbyScreen({ ...base, needsConfirmation: true }), 'choose', 'without a code from a link the forms show, waiting for the address');
+  assert.equal(lobbyScreen({ ...base, pendingJoin: true }), 'choose', 'nothing to confirm: the forms show');
+  assert.equal(lobbyScreen(base), 'choose');
+});
+
+test('the form that adds people invites everybody where its owners type no password', () => {
+  assert.deepEqual(addPersonMode(true, true, 'typed anyway'), { invites: true, passwordField: 'hidden' });
+  assert.deepEqual(addPersonMode(true, false, ''), { invites: true, passwordField: 'optional' });
+  assert.deepEqual(addPersonMode(true, false, 'long enough'), { invites: false, passwordField: 'optional' });
+  assert.deepEqual(addPersonMode(false, false, ''), { invites: false, passwordField: 'required' });
+});
+
+test('the sign-up page offers founding an organization or joining one', () => {
+  const html = render(h(RegisterView, { open: true, onDone: nothing }));
+
+  assert.match(html, /Found an organization/);
+  assert.match(html, /Join with a code or link/);
+  assert.doesNotMatch(html, /type="password"/, 'the form comes after the choice');
+});
+
+test('while the instance takes no accounts the sign-up page says so and offers signing in', () => {
+  const html = render(h(RegisterView, { open: false, onDone: nothing }));
+
+  assert.match(html, /does not take new accounts/);
+  assert.match(html, /Sign in/);
+  assert.doesNotMatch(html, /<form/);
+});
+
+test('opened from a link to join, the sign-up page asks for the account alone and keeps the code', () => {
+  const html = render(h(RegisterView, { open: true, code: 'a1b2c3', onDone: nothing }));
+
+  assert.match(html, /Join an organization/);
+  assert.match(html, /link you opened/);
+  assert.match(html, /type="password"/);
+  assert.doesNotMatch(html, /Code or link/, 'the code comes from the link');
+  assert.doesNotMatch(html, /Choose another way/);
+});
+
+test('somebody signed out on a link to join creates an account there or signs in', () => {
+  const html = render(h(JoinView, { signedIn: null, registrationOpen: true, onSignedIn: nothing }));
+
+  assert.match(html, /Create an account and ask to join/);
+  assert.match(html, /I have an account/);
+});
+
+test('while the instance takes no accounts, the link to join offers signing in alone', () => {
+  const html = render(h(JoinView, { signedIn: null, registrationOpen: false, onSignedIn: nothing }));
+
+  assert.match(html, /does not take new accounts/);
+  assert.match(html, /type="password"/);
+  assert.doesNotMatch(html, /Create one|Create an account/);
+});
+
+test('a lobby whose request waits names the organization and offers withdrawing and founding instead', () => {
+  const html = render(h(LobbyView, { lobby: { ...base, joinRequests: [request] }, onChange: nothing }));
+
+  assert.match(html, /Waiting for an answer/);
+  assert.match(html, /Acme/);
+  assert.match(html, /Withdraw/);
+  assert.match(html, /Found my own instead/);
+  assert.doesNotMatch(html, /Organization name/, 'founding is a click away, not on the page');
+
+  const founded = render(h(LobbyView, { lobby: { ...base, canFound: false, joinRequests: [request] }, onChange: nothing }));
+  assert.doesNotMatch(founded, /Found my own instead/, 'an account founds one organization');
+});
+
+test('a lobby that registered through a link says the request goes out once the address is confirmed', () => {
+  const html = render(h(LobbyView, { lobby: { ...base, needsConfirmation: true, pendingJoin: true }, onChange: nothing }));
+
+  assert.match(html, /goes to its owners by itself/);
+  assert.match(html, /Confirm your e-mail address first/);
+  assert.doesNotMatch(html, /Ask to join/);
+  assert.doesNotMatch(html, /Organization name/);
+});
+
+test('a lobby that may not found an organization offers joining alone', () => {
+  const html = render(h(LobbyView, { lobby: { ...base, canFound: false }, onChange: nothing }));
+
+  assert.doesNotMatch(html, /Found one of your own|Organization name/);
+  assert.match(html, /Join with a code or link/);
+  assert.match(render(h(LobbyView, { lobby: base, onChange: nothing })), /Organization name/);
+});
+
+test('a confirmed address tells whether the request to join of the link went out with it', () => {
+  assert.match(render(h(ConfirmedNote, { asked: true })), /now have your request to join/);
+  assert.match(render(h(ConfirmedNote, { asked: false })), /found an organization or ask to join one now/);
+});
+
+test('every phrase of the sign-up screens has its Polish', () => {
+  const files = ['../src/views/auth.tsx', '../src/views/lobby.tsx', '../src/views/settings-people.tsx'];
+  const phrases = files.flatMap((file) => [...readFileSync(new URL(file, import.meta.url), 'utf8').matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)].map((found) => found[1].replace(/\\'/g, "'")));
+
+  assert.ok(phrases.length > 50, `${phrases.length} phrases read`);
+  assert.deepEqual(phrases.filter((phrase) => !(phrase in pl)), []);
+});

@@ -1084,3 +1084,308 @@ async fn one_recipient_gets_three_mails_an_hour_from_registering_and_the_answer_
     let (status, offer) = nina.send(Method::POST, "/api/invitations/offer", Some(json!({ "token": token }))).await;
     assert_eq!((status, offer["kind"].clone()), (StatusCode::OK, json!("password")), "{offer}");
 }
+
+async fn register_to_join(client: &mut Client, email: &str, join_code: &str) -> (StatusCode, Value) {
+    let body = json!({ "name": "Nina Newcomer", "email": email, "password": "long enough", "language": "en", "joinCode": join_code });
+
+    client.send(Method::POST, "/api/register", Some(body)).await
+}
+
+fn requests_of(app: &App, user_id: i64) -> i64 {
+    count(app, "SELECT count(*) FROM org_join_request WHERE user_id = ?1", [user_id])
+}
+
+#[tokio::test]
+async fn with_mail_a_join_link_registers_and_asks_to_join_once_the_address_is_confirmed() {
+    let mut scene = scene(true, true, false).await;
+    let code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+
+    let mut plain = browser(&scene.router, "203.0.113.40");
+    let without = register(&mut plain, "plain@newco.dev").await;
+    let mut nina = browser(&scene.router, "203.0.113.40");
+    let with = register_to_join(&mut nina, "nina@newco.dev", &format!("https://hub.example/join#{code}")).await;
+    assert_eq!(with, without, "the answer is the same with a code or without");
+    let token = confirmation_token(&scene.resend);
+    let id = user_id(&scene.app, "nina@newco.dev");
+
+    // Nothing reaches the owners before the address is confirmed.
+    assert_eq!(requests_of(&scene.app, id), 0);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM notification WHERE kind = 'join_request'", []), 0);
+    assert_eq!(login(&mut nina, "nina@newco.dev", "long enough").await, StatusCode::OK);
+    let lobby = nina.get("/api/bootstrap").await["lobby"].clone();
+    assert_eq!((lobby["needsConfirmation"].clone(), lobby["pendingJoin"].clone(), lobby["joinRequests"].clone()), (json!(true), json!(true), json!([])));
+    assert_eq!(plain_lobby(&scene.router, "plain@newco.dev").await["pendingJoin"], false, "who gave no code waits for nothing");
+
+    // Confirming sends the request she would have made: it waits for an owner, and lets her in nowhere.
+    let logged = count(&scene.app, "SELECT count(*) FROM org_audit", []);
+    let (status, answer) = nina.send(Method::POST, "/api/confirm-address", Some(json!({ "token": token }))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({ "confirmed": true, "joinAsked": true }));
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND org_id = 1 AND decision IS NULL", [id]), 1);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_member WHERE user_id = ?1", [id]), 0);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code", []), 0, "the code is used once");
+    let lobby = nina.get("/api/bootstrap").await["lobby"].clone();
+    assert_eq!(lobby["pendingJoin"], false);
+    assert_eq!(lobby["joinRequests"].as_array().unwrap().len(), 1, "{lobby}");
+    assert_eq!(nina.send(Method::GET, "/api/projects", None).await.0, StatusCode::FORBIDDEN);
+    // As a request made by hand (TEAM-63): asking writes nothing to the audit log, the owner's answer does.
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged, "asking is not in the log");
+    let waiting = scene.admin.get("/api/org/join-requests").await;
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "the owner answers it");
+    let request = waiting[0]["id"].as_i64().unwrap();
+    scene.admin.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged + 1);
+    assert_eq!(
+        count(&scene.app, "SELECT count(*) FROM org_audit WHERE org_id = 1 AND kind = 'join_request.approved' AND target_id = ?1", [id]),
+        1,
+        "the answer is in the log"
+    );
+}
+
+/// The lobby of the account with `email` (password "long enough"), signed in from a new browser.
+async fn plain_lobby(router: &axum::Router, email: &str) -> Value {
+    let mut client = browser(router, "198.51.100.40");
+    assert_eq!(login(&mut client, email, "long enough").await, StatusCode::OK);
+
+    client.get("/api/bootstrap").await["lobby"].clone()
+}
+
+#[tokio::test]
+async fn a_join_code_registered_with_an_address_in_use_is_kept_for_nobody() {
+    let mut scene = scene(true, true, false).await;
+    let mut olga = confirmed(&scene, "198.51.100.41", "olga@otherco.dev").await;
+    assert_eq!(found(&mut olga, "OtherCo").await.0, StatusCode::OK);
+    let code = olga.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+    let (_, marta) = scene.admin.member("Marta Member", "marta@newco.dev").await;
+
+    // Olaf registers and has not confirmed his address yet.
+    let mut olaf = browser(&scene.router, "203.0.113.41");
+    register(&mut olaf, "olaf@newco.dev").await;
+    let olaf_token = confirmation_token(&scene.resend);
+    let olaf_id = user_id(&scene.app, "olaf@newco.dev");
+
+    // Somebody registers with each address and Olga's code: the same answer as a new address gets.
+    let mut fresh = browser(&scene.router, "192.0.2.41");
+    let new = register_to_join(&mut fresh, "fresh@newco.dev", &code).await;
+    for email in ["MARTA@newco.dev", "olaf@newco.dev"] {
+        let mut impostor = browser(&scene.router, "192.0.2.41");
+        assert_eq!(register_to_join(&mut impostor, email, &code).await, new, "{email}");
+    }
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code", []), 1, "only the new account keeps a code");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code WHERE user_id = ?1", [user_id(&scene.app, "fresh@newco.dev")]), 1);
+
+    // Olaf confirms his address: no request goes out in his name, nor in Marta's.
+    assert_eq!(login(&mut olaf, "olaf@newco.dev", "long enough").await, StatusCode::OK);
+    let (status, answer) = olaf.send(Method::POST, "/api/confirm-address", Some(json!({ "token": olaf_token }))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["joinAsked"], false);
+    assert_eq!(requests_of(&scene.app, olaf_id) + requests_of(&scene.app, marta), 0);
+    assert_eq!(olga.get("/api/org/join-requests").await, json!([]));
+}
+
+#[tokio::test]
+async fn a_code_its_owners_replace_before_the_confirmation_asks_nobody() {
+    let mut scene = scene(true, true, false).await;
+    let code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+    let mut nina = browser(&scene.router, "203.0.113.42");
+    register_to_join(&mut nina, "nina@newco.dev", &code).await;
+    let token = confirmation_token(&scene.resend);
+    scene.admin.post("/api/org/join-code", json!({})).await;
+
+    assert_eq!(login(&mut nina, "nina@newco.dev", "long enough").await, StatusCode::OK);
+    let answer = nina.post("/api/confirm-address", json!({ "token": token })).await;
+    assert_eq!(answer["joinAsked"], true, "a code was waiting, whosever it was: {answer}");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_join_request", []), 0);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code", []), 0);
+    assert_eq!(nina.get("/api/bootstrap").await["lobby"]["needsConfirmation"], false);
+}
+
+#[tokio::test]
+async fn a_join_code_waits_through_a_change_of_address_and_goes_out_once() {
+    let mut scene = scene(true, true, false).await;
+    let code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+    let mut nina = browser(&scene.router, "203.0.113.43");
+    register_to_join(&mut nina, "nina@nwco.dev", &code).await;
+    assert_eq!(login(&mut nina, "nina@nwco.dev", "long enough").await, StatusCode::OK);
+    let id = user_id(&scene.app, "nina@nwco.dev");
+
+    // She mistyped the address: the right one gets a new link, and the code still waits.
+    nina.patch("/api/me", json!({ "email": "nina@newco.dev", "currentPassword": "long enough" })).await;
+    assert_eq!(nina.post("/api/me/confirm-address", json!({ "language": "en" })).await["sent"], true);
+    assert_eq!(nina.get("/api/bootstrap").await["lobby"]["pendingJoin"], true);
+    let answer = nina.post("/api/confirm-address", json!({ "token": confirmation_token(&scene.resend) })).await;
+    assert_eq!(answer["joinAsked"], true);
+    let requests = nina.get("/api/me/join-requests").await;
+    assert_eq!(requests.as_array().unwrap().len(), 1, "{requests}");
+
+    // Withdrawn, it stays withdrawn: the next confirmation asks nothing in her name.
+    nina.delete(&format!("/api/me/join-requests/{}", requests[0]["id"])).await;
+    nina.patch("/api/me", json!({ "email": "nina@new-co.dev", "currentPassword": "long enough" })).await;
+    assert_eq!(nina.post("/api/me/confirm-address", json!({ "language": "en" })).await["sent"], true);
+    let answer = nina.post("/api/confirm-address", json!({ "token": confirmation_token(&scene.resend) })).await;
+    assert_eq!(answer, json!({ "confirmed": true, "joinAsked": false }));
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [id]), 0);
+    assert_eq!(requests_of(&scene.app, id), 1);
+}
+
+#[tokio::test]
+async fn a_join_code_goes_with_the_account_to_whoever_takes_it_back_through_its_mail() {
+    let mut scene = scene(true, true, false).await;
+    let mut olga = confirmed(&scene, "198.51.100.49", "olga@otherco.dev").await;
+    assert_eq!(found(&mut olga, "OtherCo").await.0, StatusCode::OK);
+    let code = olga.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+
+    // Somebody registers with Nina's address and OtherCo's code, and cannot confirm it.
+    let mut squatter = browser(&scene.router, "192.0.2.49");
+    register_to_join(&mut squatter, "nina@newco.dev", &code).await;
+    let id = user_id(&scene.app, "nina@newco.dev");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code WHERE user_id = ?1", [id]), 1);
+
+    // Nina takes the account back through the link to set a new password: the code is not hers,
+    // and it neither goes out nor waits.
+    let mut nina = browser(&scene.router, "203.0.113.49");
+    register_with(&mut nina, "nina@newco.dev", "nina's own", "en").await;
+    let token = link_token(&scene.resend, "/invite#");
+    let (status, answer) = nina.send(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "nina's own" }))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code", []), 0);
+    assert_eq!(nina.get("/api/bootstrap").await["lobby"]["pendingJoin"], false);
+    assert_eq!(requests_of(&scene.app, id), 0);
+
+    // Nor later, when she confirms another address of hers.
+    nina.patch("/api/me", json!({ "email": "nina@mine.dev", "currentPassword": "nina's own" })).await;
+    assert_eq!(nina.post("/api/me/confirm-address", json!({ "language": "en" })).await["sent"], true);
+    let answer = nina.post("/api/confirm-address", json!({ "token": confirmation_token(&scene.resend) })).await;
+    assert_eq!(answer, json!({ "confirmed": true, "joinAsked": false }));
+    assert_eq!(requests_of(&scene.app, id), 0);
+    assert_eq!(olga.get("/api/org/join-requests").await, json!([]));
+}
+
+#[tokio::test]
+async fn a_join_code_is_not_sent_once_the_account_has_joined_an_organization_another_way() {
+    let mut scene = scene(true, true, false).await;
+    let mut olga = confirmed(&scene, "198.51.100.50", "olga@otherco.dev").await;
+    assert_eq!(found(&mut olga, "OtherCo").await.0, StatusCode::OK);
+    let code = olga.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+
+    // Nina registers with OtherCo's code and, before confirming, accepts a mailed invitation.
+    let mut nina = browser(&scene.router, "203.0.113.50");
+    register_to_join(&mut nina, "nina@newco.dev", &code).await;
+    assert_eq!(login(&mut nina, "nina@newco.dev", "long enough").await, StatusCode::OK);
+    let id = user_id(&scene.app, "nina@newco.dev");
+    scene.admin.post("/api/invitations", json!({ "name": "Nina", "email": "nina@newco.dev", "orgRole": "member", "language": "en" })).await;
+    let token = link_token(&scene.resend, "/invite#");
+    let (status, answer) = nina.send(Method::POST, "/api/invitations/accept", Some(json!({ "token": token }))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(nina.get("/api/bootstrap").await["org"]["id"], 1);
+
+    // Months later, a member, she confirms a new address: nothing asks OtherCo in her name.
+    nina.patch("/api/me", json!({ "email": "nina@mine.dev", "currentPassword": "long enough" })).await;
+    assert_eq!(nina.post("/api/me/confirm-address", json!({ "language": "en" })).await["sent"], true);
+    let answer = nina.post("/api/confirm-address", json!({ "token": confirmation_token(&scene.resend) })).await;
+    assert_eq!(answer, json!({ "confirmed": true, "joinAsked": false }));
+    assert_eq!(requests_of(&scene.app, id), 0);
+    assert_eq!(olga.get("/api/org/join-requests").await, json!([]));
+}
+
+#[tokio::test]
+async fn without_mail_a_join_link_registers_and_asks_to_join_at_once() {
+    let mut scene = scene(true, false, false).await;
+    let code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+
+    let logged = count(&scene.app, "SELECT count(*) FROM org_audit", []);
+    let mut nina = browser(&scene.router, "203.0.113.44");
+    let (status, answer) = register_to_join(&mut nina, "nina@newco.dev", &format!("https://hub.example/join#{code}")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(nina.cookie.is_some(), "signed in at once, as without a code");
+    let mut keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["csrf", "user"], "{answer}");
+    let id = user_id(&scene.app, "nina@newco.dev");
+
+    let boot = nina.get("/api/bootstrap").await;
+    assert!(boot["user"].is_null() && boot["org"].is_null(), "still in no organization: {boot}");
+    assert_eq!(boot["lobby"]["pendingJoin"], false);
+    assert_eq!(boot["lobby"]["joinRequests"].as_array().unwrap().len(), 1, "{boot}");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_member WHERE user_id = ?1", [id]), 0);
+    assert_eq!(nina.send(Method::GET, "/api/projects", None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code", []), 0);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged, "asking is not in the audit log, as when asked by hand");
+
+    // A code nobody has: the same answer, and no request.
+    let mut olaf = browser(&scene.router, "203.0.113.44");
+    let (status, _) = register_to_join(&mut olaf, "olaf@newco.dev", "no-such-code").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(requests_of(&scene.app, user_id(&scene.app, "olaf@newco.dev")), 0);
+}
+
+#[tokio::test]
+async fn the_form_that_adds_people_knows_whether_its_owner_types_a_password() {
+    let mut scene = scene(true, true, false).await;
+    let mut nina = confirmed(&scene, "203.0.113.45", "nina@newco.dev").await;
+    assert_eq!(found(&mut nina, "NewCo").await.0, StatusCode::OK);
+    assert_eq!(nina.get("/api/invitations/ready").await, json!({ "ready": true, "invitesOnly": true }));
+    assert_eq!(scene.admin.get("/api/invitations/ready").await, json!({ "ready": true, "invitesOnly": false }), "the instance's own organization");
+
+    // The administrator, made an owner of NewCo, still types a password there.
+    let admin_id = scene.admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    scene.app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [admin_id])?)).unwrap();
+    let code = nina.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+    scene.admin.post("/api/org/join", json!({ "code": code })).await;
+    let request = nina.get("/api/org/join-requests").await[0]["id"].clone();
+    nina.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+    nina.patch(&format!("/api/users/{admin_id}"), json!({ "orgRole": "owner" })).await;
+    let newco = nina.get("/api/bootstrap").await["org"]["id"].clone();
+    scene.admin.post("/api/session/org", json!({ "orgId": newco })).await;
+    assert_eq!(scene.admin.get("/api/bootstrap").await["org"]["id"], newco);
+    assert_eq!(scene.admin.get("/api/invitations/ready").await, json!({ "ready": true, "invitesOnly": false }), "an administrator owning NewCo");
+    let (status, answer) = scene.admin.send(Method::POST, "/api/users", Some(json!({ "name": "Bo", "email": "bo@newco.dev", "password": "long enough" }))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["id"].is_i64(), "an account, not an invitation: {answer}");
+
+    let quiet = self::scene(true, false, false).await;
+    let mut olaf = newcomer(&quiet.router, "203.0.113.46", "olaf@newco.dev").await;
+    assert_eq!(found(&mut olaf, "QuietCo").await.0, StatusCode::OK);
+    assert_eq!(olaf.get("/api/invitations/ready").await, json!({ "ready": false, "invitesOnly": false }), "without mail its owner types one");
+}
+
+#[tokio::test]
+async fn founding_ones_own_instead_withdraws_the_requests_that_wait() {
+    let mut scene = scene(true, false, false).await;
+    let code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+
+    // Olaf founds his own besides: what he asked for still waits.
+    let mut olaf = newcomer(&scene.router, "203.0.113.47", "olaf@newco.dev").await;
+    olaf.post("/api/org/join", json!({ "code": code })).await;
+    assert_eq!(found(&mut olaf, "OlafCo").await.0, StatusCode::OK);
+    assert_eq!(olaf.get("/api/me/join-requests").await.as_array().unwrap().len(), 1);
+
+    // Nina founds hers instead: her request is withdrawn, and the owners' word of it goes.
+    let mut nina = newcomer(&scene.router, "203.0.113.47", "nina@newco.dev").await;
+    let id = user_id(&scene.app, "nina@newco.dev");
+    nina.post("/api/org/join", json!({ "code": code })).await;
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM notification WHERE kind = 'join_request' AND actor_id = ?1", [id]), 1);
+    let logged = count(&scene.app, "SELECT count(*) FROM org_audit", []);
+    let (status, answer) = nina.send(Method::POST, "/api/orgs", Some(json!({ "name": "NinaCo", "withdrawRequests": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    // The founding is the one entry it writes (TEAM-63): a person withdrawing their own request is
+    // not in the log, as when they withdraw it by hand.
+    let org = answer["organization"]["id"].as_i64().unwrap();
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged + 1);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit WHERE org_id = ?1 AND kind = 'org.founded' AND actor_id = ?2", [org, id]), 1);
+    assert_eq!(nina.get("/api/me/join-requests").await, json!([]));
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision = 'withdrawn'", [id]), 1);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM notification WHERE kind = 'join_request' AND actor_id = ?1", [id]), 0);
+
+    // A founding that fails withdraws nothing: one refused after its name passed,
+    let (status, answer) = olaf.send(Method::POST, "/api/orgs", Some(json!({ "name": "Second", "withdrawRequests": true }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(olaf.get("/api/me/join-requests").await.as_array().unwrap().len(), 1);
+    // and one whose name is refused.
+    let mut ola = newcomer(&scene.router, "203.0.113.48", "ola@newco.dev").await;
+    ola.post("/api/org/join", json!({ "code": code })).await;
+    let (status, _) = ola.send(Method::POST, "/api/orgs", Some(json!({ "name": "", "withdrawRequests": true }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(ola.get("/api/me/join-requests").await.as_array().unwrap().len(), 1);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged + 1, "a founding that fails writes nothing to any log");
+}

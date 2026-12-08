@@ -177,7 +177,21 @@ session reaches the start screen, its own profile, its requests to join and sign
 other request answers `403 no_organization`. From there the person either founds an organization
 (`POST /api/orgs`), becomes its owner and finds it empty, with no example data, or asks to join one
 with the code or link its owners share (`POST /api/org/join`); an owner's yes moves the waiting
-session into that organization. One account founds one organization at most.
+session into that organization. One account founds one organization at most. The page at
+`/register` asks first which of the two the person means: founding an organization, or joining one
+with a code or link, which it then asks for with the account. While registration is off, the page
+says so and leads to signing in.
+
+Somebody who opens an organization's link (`/join#<code>`) without an account creates one on that
+page, and the request to join goes out by itself once the account may ask: at once without e-mail,
+or when the address is confirmed with it (`joinCode` of `POST /api/register`, kept for the new
+account alone; never for an address that had one). It is the request they would have made
+themselves: the owners still accept or decline it, the answer to registering is the same with a
+code or without, and a code replaced in the meantime asks nobody. The code is not sent once the
+account has joined or founded an organization another way, nor after the address's holder takes
+the account back through a link mailed to it (they did not type it). While a request waits, the start
+screen names the organization, and the person withdraws it there or founds their own instead,
+which withdraws what waits.
 
 While the instance sends e-mail, the address must be confirmed through the link mailed to it
 (`/confirm#…`, opened signed in to that account) before the account founds or joins anything.
@@ -193,7 +207,8 @@ refused as before.
 While the instance sends e-mail, a member asks to join another organization only with a confirmed
 address as well: whoever changes their address confirms the new one before asking again, through
 the link the profile mails when asking is refused. The owners of an organization founded this way
-add people by invitation, which proves the address, and type no password for anybody. Changing
+add people by invitation, which proves the address, and type no password for anybody: their Add
+person form has no password field. Changing
 one's own address is limited to 10 tries an hour per account and per address, since the refusal of
 an address in use tells that somebody has it.
 
@@ -237,7 +252,8 @@ e-mail, nobody gets a letter, so:
 Each organization has a join code. Its owners find it, as a link `/join#<code>` to copy, under
 Settings → Organization, and can make a new one: the old code and every link with it stop working, while
 requests already made with it stay. Somebody signed in pastes the code or the link under
-Settings → Profile → Join another organization, or opens the link (it signs them in first). That
+Settings → Profile → Join another organization, or opens the link (it signs them in first, or,
+while registration is on, creates their account there; see [Signing up](#signing-up)). That
 only asks: every active owner of the organization gets a notification and a mail, and the request
 gives no access until one of them accepts it on the organization's page. Accepting makes the person a
 member, a former member included, and changes nothing else about them; declining tells them so.
