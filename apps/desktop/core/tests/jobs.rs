@@ -625,6 +625,8 @@ async fn an_exploration_opens_the_address_it_was_asked_for_toward_its_goal_and_i
     let log = hub.job_log(job);
     assert!(log.iter().any(|line| line.contains("Exploring http://127.0.0.1:4173/shop")), "{log:#?}");
     assert!(log.iter().any(|line| line.contains("e2e explore ended with exit code 1")), "{log:#?}");
+    // The form the test of an exploration that never starts looks for.
+    assert!(log.iter().any(|line| line.starts_with("$ npx --no -- e2e explore ")), "{log:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -670,7 +672,7 @@ async fn an_exploration_without_a_goal_or_an_address_fails_before_e2e_explore_ru
         assert!(ended["error"].as_str().unwrap().contains(why), "{ended:#}");
         assert!(ended["runId"].is_null());
         assert_eq!(steps(&hub, job), ["cloning", "installing", "exploring"]);
-        assert!(!hub.job_log(job).iter().any(|line| line.starts_with("e2e explore")), "{:?}", hub.job_log(job));
+        assert!(!hub.job_log(job).iter().any(|line| line.starts_with("$ npx --no -- e2e explore")), "{:?}", hub.job_log(job));
     }
 }
 
