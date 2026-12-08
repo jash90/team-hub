@@ -799,4 +799,26 @@ DROP TABLE mail_outbox;
 ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
 CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
 "#,
+    r#"
+-- The examples a project started from a template holds (TEAM-65): its sample issues, sprints and
+-- versions, `kind` saying which table `item_id` is in. "Remove examples" deletes these and nothing
+-- else, so the tables of issues, sprints and versions are left as they are. A row goes with its
+-- project and with the item it names: SQLite gives the id of a deleted row to the next one, and an
+-- issue somebody writes later must never count as an example.
+CREATE TABLE project_example (
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    PRIMARY KEY (project_id, kind, item_id)
+);
+CREATE TRIGGER project_example_issue_gone AFTER DELETE ON issue BEGIN
+    DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = 'issue' AND item_id = OLD.id;
+END;
+CREATE TRIGGER project_example_sprint_gone AFTER DELETE ON sprint BEGIN
+    DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = 'sprint' AND item_id = OLD.id;
+END;
+CREATE TRIGGER project_example_version_gone AFTER DELETE ON version BEGIN
+    DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = 'version' AND item_id = OLD.id;
+END;
+"#,
 ];

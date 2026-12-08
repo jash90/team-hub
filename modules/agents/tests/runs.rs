@@ -427,7 +427,7 @@ fn issue(world: &World, project: &str, summary: &str, description: &str) {
 
 fn project(world: &World, key: &str, is_private: bool) {
     let new =
-        NewProject { key: key.to_string(), name: format!("Project {key}"), description: String::new(), board_mode: None, is_private, lead_id: None };
+        NewProject { key: key.to_string(), name: format!("Project {key}"), description: String::new(), board_mode: None, is_private, lead_id: None, template: None, language: None };
 
     world.app.write(world.admin.actor(), |tx| create_project(tx, &world.admin, &new)).expect("a project");
 }
@@ -898,6 +898,8 @@ fn other_organization(world: &World) -> String {
         board_mode: None,
         is_private: false,
         lead_id: None,
+        template: None,
+        language: None,
     };
     world.app.write(olga.actor(), |tx| create_project(tx, &olga, &other)).unwrap();
     for summary in ["Rotate the keys", "Renew the certificate"] {
@@ -1740,6 +1742,8 @@ async fn proposals_are_applied_with_the_role_the_requester_has_in_the_organizati
         board_mode: None,
         is_private: true,
         lead_id: Some(piotr.id),
+        template: None,
+        language: None,
     };
     world.app.write(world.admin.actor(), |tx| create_project(tx, &world.admin, &new)).expect("a project led by somebody else");
     // The owner is not one of its people: only owning the organization lets them in.

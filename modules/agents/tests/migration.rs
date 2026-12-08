@@ -75,6 +75,8 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_run_may_then_have_no_is
             board_mode: None,
             is_private: false,
             lead_id: None,
+            template: None,
+            language: None,
         };
 
         app.write(admin.actor(), |tx| {

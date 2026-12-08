@@ -30,6 +30,8 @@ fn setup() -> (App, AuthUser, Project) {
         board_mode: None,
         is_private: false,
         lead_id: None,
+        template: None,
+        language: None,
     };
     let project = app.write(admin.actor(), |tx| create_project(tx, &admin, &project)).unwrap();
 
@@ -136,6 +138,8 @@ fn an_imported_issue_must_fit_its_project() {
         board_mode: None,
         is_private: false,
         lead_id: None,
+        template: None,
+        language: None,
     };
     let other = app.write(admin.actor(), |tx| create_project(tx, &admin, &other)).unwrap();
     let story = |number: i64| imported(&project, number, "Story", "To Do", "A story");

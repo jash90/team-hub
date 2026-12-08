@@ -751,6 +751,8 @@ fn seed_web(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id]) 
                 board_mode: Some(BoardMode::Scrum),
                 is_private: false,
                 lead_id: None,
+                template: None,
+                language: None,
             },
         )
     })?;
@@ -787,6 +789,8 @@ fn seed_api(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id]) 
                 board_mode: Some(BoardMode::Kanban),
                 is_private: false,
                 lead_id: Some(people[4]),
+                template: None,
+                language: None,
             },
         )
     })?;

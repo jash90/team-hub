@@ -13,7 +13,7 @@ use crate::auth::AuthUser;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::history::{record_change, FieldChange};
-use crate::services::{orgs, sprints, versions};
+use crate::services::{orgs, sprints, templates, versions};
 
 fn map_summary(row: &rusqlite::Row) -> rusqlite::Result<ProjectSummary> {
     let mode: String = row.get(5)?;
@@ -171,6 +171,34 @@ pub struct NewProject {
     #[serde(default)]
     pub is_private: bool,
     pub lead_id: Option<Id>,
+    /// A built-in template to start from (`hub_core::templates`): its types, statuses and board
+    /// mode instead of the defaults and of `board_mode`, and its sample issues. None: an empty project.
+    #[serde(default)]
+    pub template: Option<String>,
+    /// `en` or `pl`, the language the template is written out in; none: the person's own.
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+/// The issue types and statuses of an empty project.
+fn add_default_workflow(tx: &Tx, project_id: Id, mode: BoardMode) -> ApiResult<()> {
+    for (position, template) in DEFAULT_TYPES.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO issue_type (project_id, name, level, icon, position) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (project_id, template.name, template.level.as_str(), template.icon, position as i64),
+        )?;
+    }
+
+    let statuses: &[_] = if mode == BoardMode::Kanban { &KANBAN_STATUSES } else { &SCRUM_STATUSES };
+
+    for (position, template) in statuses.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO status (project_id, name, category, position, on_board, review_after_merge) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (project_id, template.name, template.category.as_str(), position as i64, template.on_board, looks_like_review(template.name)),
+        )?;
+    }
+
+    Ok(())
 }
 
 /// The highest id a deleted project had.
@@ -194,7 +222,9 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
         return Err(ApiError::conflict(format!("The key {key} is already taken")));
     }
 
-    let mode = new.board_mode.unwrap_or(BoardMode::Scrum);
+    let template = new.template.as_deref().filter(|id| !id.trim().is_empty()).map(templates::template_by_id).transpose()?;
+    let language = templates::template_language(tx, user.id, new.language.as_deref())?;
+    let mode = template.map(|template| template.board_mode).unwrap_or(new.board_mode.unwrap_or(BoardMode::Scrum));
 
     if let Some(lead_id) = new.lead_id {
         orgs::require_member(tx, user.org, lead_id)?;
@@ -209,24 +239,17 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
         (project_id, &key, name, new.description.trim(), new.lead_id.unwrap_or(user.id), mode.as_str(), new.is_private, &tx.now, user.org),
     )?;
 
-    for (position, template) in DEFAULT_TYPES.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO issue_type (project_id, name, level, icon, position) VALUES (?1, ?2, ?3, ?4, ?5)",
-            (project_id, template.name, template.level.as_str(), template.icon, position as i64),
-        )?;
-    }
-
-    let statuses: &[_] = if mode == BoardMode::Kanban { &KANBAN_STATUSES } else { &SCRUM_STATUSES };
-
-    for (position, template) in statuses.iter().enumerate() {
-        tx.execute(
-            "INSERT INTO status (project_id, name, category, position, on_board, review_after_merge) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            (project_id, template.name, template.category.as_str(), position as i64, template.on_board, looks_like_review(template.name)),
-        )?;
+    match template {
+        Some(template) => templates::add_workflow(tx, project_id, template, language)?,
+        None => add_default_workflow(tx, project_id, mode)?,
     }
 
     tx.execute("INSERT INTO project_member (project_id, user_id, role) VALUES (?1, ?2, 'admin')", (project_id, user.id))?;
     tx.emit("project.created", Some(project_id), None, json!({ "key": key, "name": name }))?;
+
+    if let Some(template) = template {
+        templates::add_samples(tx, user, &key, template, language)?;
+    }
 
     get_project(tx, user, &key)
 }

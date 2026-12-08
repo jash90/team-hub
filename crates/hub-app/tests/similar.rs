@@ -130,7 +130,7 @@ fn tracker() -> Tracker {
     app.write(admin.actor(), |tx| {
         for (key, is_private) in [("WEB", false), ("PRV", true)] {
             let project =
-                NewProject { key: key.to_string(), name: key.to_string(), description: String::new(), board_mode: None, is_private, lead_id: None };
+                NewProject { key: key.to_string(), name: key.to_string(), description: String::new(), board_mode: None, is_private, lead_id: None, template: None, language: None };
 
             create_project(tx, &admin, &project)?;
         }

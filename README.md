@@ -85,6 +85,14 @@ comes in English and in Polish: it is written in the language the setup form is 
 (the form follows the browser and has a switch). Over the API, `POST /api/setup` takes
 `"demo": true` and `"demoLanguage": "en"` or `"pl"`; without a language the data is Polish.
 
+A new project starts empty or from a built-in template: a web application or a mobile app
+(Scrum), support and maintenance or marketing campaigns (Kanban). A template brings its issue
+types, statuses and board mode, a few sample issues with nobody assigned, and a sample sprint and
+release where it works in sprints, all written in the language of the interface.
+`GET /api/project-templates?language=en` lists them; `POST /api/projects` takes `"template"`
+(`web`, `mobile`, `kanban`, `marketing`) and `"language"` (`en` or `pl`; without it, the person's
+own). The samples are written down in `project_example`.
+
 Every module is in that build. To leave some out, name the ones to keep (`confluence` needs
 `wiki`); the interface is built the same way either way and fetches only the screens of the
 modules the server has:

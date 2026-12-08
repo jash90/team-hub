@@ -1200,6 +1200,8 @@ impl Importer {
                     board_mode: mapping.board_mode,
                     is_private: false,
                     lead_id: lead,
+                    template: None,
+                    language: None,
                 };
 
                 self.report.project_created = true;

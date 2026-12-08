@@ -51,6 +51,13 @@ impl DemoText {
             DemoLanguage::Pl => self.pl,
         }
     }
+
+    /// Whether `name` is the text in either language, whatever its case.
+    pub fn names(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+
+        name == self.en.to_lowercase() || name == self.pl.to_lowercase()
+    }
 }
 
 #[cfg(test)]
