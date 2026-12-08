@@ -148,8 +148,8 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
     }
 }
 
-/// Records why a page's edits were not sent; replaces what was recorded before. A page deleted
-/// meanwhile has nothing to record.
+/// Records why a page's edits were not sent; replaces what was recorded before, keeping when and
+/// by whom while nothing about it changed. A page deleted meanwhile has nothing to record.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hold(
     tx: &Tx,
@@ -164,8 +164,10 @@ pub(crate) fn hold(
     tx.execute(
         "INSERT INTO confluence_push (page_id, state, reason, base_version, remote_version, local_body, remote_body, since, by_user)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM wiki_page WHERE id = ?1)
-         ON CONFLICT (page_id) DO UPDATE SET state = ?2, reason = ?3, base_version = ?4, remote_version = ?5, local_body = ?6,
-             remote_body = coalesce(?7, remote_body), since = ?8, by_user = ?9",
+         ON CONFLICT (page_id) DO UPDATE SET
+             since = CASE WHEN state = ?2 AND base_version = ?4 AND remote_version IS ?5 AND local_body = ?6 THEN since ELSE ?8 END,
+             by_user = CASE WHEN state = ?2 AND base_version = ?4 AND remote_version IS ?5 AND local_body = ?6 THEN by_user ELSE ?9 END,
+             state = ?2, reason = ?3, base_version = ?4, remote_version = ?5, local_body = ?6, remote_body = coalesce(?7, remote_body)",
         rusqlite::params![page_id, state, reason, base_version, remote_version, local_body, remote_body, tx.now, tx.actor.user_id],
     )?;
 

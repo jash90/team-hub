@@ -11,7 +11,8 @@ import { useSession } from '../session.tsx';
 const FENCE = /^([ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?[ \t>]*)(`{3,}|~{3,})(.*)$/;
 /** A line that could close one: the same marks, a run of fence characters, and nothing else. */
 const CLOSING = /^[ \t>]*(`+|~+)[ \t]*$/;
-const LINK = /^\[[^\]]*\]\([^)]*\)/;
+const LINK = /\[[^\]]*\]\([^)]*\)/y;
+const SPECIAL = /[`[]/g;
 
 type Fence = { mark: string; length: number };
 
@@ -46,9 +47,26 @@ function runAt(text: string, index: number, mark: string): number {
 
 /** Splits prose into text and code spans or links, appended to `parts` (which ends with text). */
 function splitInline(text: string, parts: string[]): void {
+  let plain = 0;
   let index = 0;
 
+  const token = (end: number) => {
+    parts[parts.length - 1] += text.slice(plain, index);
+    parts.push(text.slice(index, end), '');
+    index = end;
+    plain = end;
+  };
+
   while (index < text.length) {
+    SPECIAL.lastIndex = index;
+    const next = SPECIAL.exec(text);
+
+    if (!next) {
+      break;
+    }
+
+    index = next.index;
+
     if (text[index] === '`') {
       const length = runAt(text, index, '`');
       let cursor = index + length;
@@ -71,27 +89,25 @@ function splitInline(text: string, parts: string[]): void {
       }
 
       if (end >= 0) {
-        parts.push(text.slice(index, end), '');
-        index = end;
+        token(end);
       } else {
-        parts[parts.length - 1] += text.slice(index, index + length);
         index += length;
       }
 
       continue;
     }
 
-    const link = text[index] === '[' ? LINK.exec(text.slice(index)) : null;
+    LINK.lastIndex = index;
+    const link = LINK.exec(text);
 
     if (link) {
-      parts.push(link[0], '');
-      index += link[0].length;
-      continue;
+      token(index + link[0].length);
+    } else {
+      index += 1;
     }
-
-    parts[parts.length - 1] += text[index];
-    index += 1;
   }
+
+  parts[parts.length - 1] += text.slice(plain);
 }
 
 /**

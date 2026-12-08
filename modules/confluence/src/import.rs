@@ -189,6 +189,8 @@ fn store_pages(
         let now = known(tx, Some(&space))?;
         let two_way = push::is_two_way(tx, space.id)?;
         let mut report = ConfluenceImportReport { wiki_space_key: space.key.clone(), skipped: plan.excluded, ..pushed };
+        // Conflicts the push just recorded, with what Confluence has now: recorded once.
+        let held_by_push: HashSet<Id> = report.conflicts.iter().map(|held| held.page_id).collect();
         // Pages already here keep their place even if they cannot be stored this time.
         let mut local: HashMap<String, Id> = store::imported_pages(tx, space.id)?.into_iter().map(|(id, source_id, _)| (source_id, id)).collect();
         let mut written: Vec<Id> = Vec::new();
@@ -232,14 +234,14 @@ fn store_pages(
                         store::set_lock(tx, id, reason.is_some(), reason.flatten()).map_err(|error| error.message)?;
                     }
                     // Edited here, and changed in Confluence too: neither side is overwritten.
-                    ImportOutcome::Unsent { changed: true } => {
+                    ImportOutcome::Unsent { changed: true } if !held_by_push.contains(&id) => {
                         let (local_body, base_version): (String, i64) = tx
                             .query_row("SELECT body, coalesce(source_version, 0) FROM wiki_page WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))
                             .map_err(|error| error.to_string())?;
                         push::hold(tx, id, "conflict", push::CONFLICT, base_version, Some(page.version), &local_body, Some(&body.markdown))
                             .map_err(|error| error.message)?;
                     }
-                    ImportOutcome::Unsent { changed: false } | ImportOutcome::Detached => {}
+                    ImportOutcome::Unsent { .. } | ImportOutcome::Detached => {}
                 }
 
                 Ok((id, outcome))

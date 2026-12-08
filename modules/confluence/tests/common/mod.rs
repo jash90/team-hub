@@ -141,6 +141,9 @@ pub struct Upstream {
     pub requests: Vec<(String, usize, usize, String)>,
     /// Every change Confluence took, as (page id, the body of the PUT).
     pub writes: Vec<(String, Value)>,
+    /// Pages someone edits in Confluence right after they are read one by one, once each, with
+    /// the storage they then have.
+    pub edited_after_read: Vec<(String, String)>,
 }
 
 /// A stand-in for Confluence on a port of this machine, serving `/wiki/rest/api`.
@@ -340,10 +343,19 @@ async fn one_page(
         return refusal;
     }
 
-    match upstream.pages.iter().find(|page| page.id == id) {
+    let answer = match upstream.pages.iter().find(|page| page.id == id) {
         Some(page) => Json(listed(page)).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response(),
+        None => return (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response(),
+    };
+
+    if let Some(index) = upstream.edited_after_read.iter().position(|(edited, _)| *edited == id) {
+        let (_, storage) = upstream.edited_after_read.remove(index);
+        let page = upstream.pages.iter_mut().find(|page| page.id == id).expect("the page");
+        page.version += 1;
+        page.storage = storage;
     }
+
+    answer
 }
 
 /// Takes a new version of a page as Confluence does: only the version after the one it has.

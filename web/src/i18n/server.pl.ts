@@ -845,6 +845,7 @@ export const patterns: Record<string, string> = {
   // ---- Confluence import ----
   'Could not reach Confluence: {error}': 'Nie udało się połączyć z Confluence: {error}',
   '"{id}" is not the id of a Confluence page': '„{id}” nie jest identyfikatorem strony Confluence',
+  'Confluence did not take the request: {message}': 'Confluence nie przyjęło żądania: {message}',
   'Confluence sent an answer that is not JSON ({error}); check the address': 'Confluence przysłało odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
   'Confluence answered with status {status}': 'Confluence odpowiedziało kodem {status}',
   'Confluence kept answering with status {status}; try again later': 'Confluence wciąż odpowiadało kodem {status}; spróbuj ponownie później',

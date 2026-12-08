@@ -271,3 +271,47 @@ async fn only_an_owner_switches_two_way_sync_and_another_organization_cannot_pus
     // Its owner's sync sends the edit.
     assert_eq!(sync(&owner).await["pushed"], 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_changed_in_confluence_between_the_read_and_the_write_is_a_conflict() {
+    let (app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    let id = edit(&member, "Home", "Edited here.").await["id"].as_i64().unwrap();
+    fake.with(|upstream| upstream.edited_after_read.push(("1".to_string(), "<p>Changed meanwhile.</p>".to_string())));
+
+    // The write names version 2, which Confluence already has: it is refused, and nothing is lost.
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), titles(&report["conflicts"])), (Some(0), vec![("Home".to_string(), CONFLICT.to_string())]), "{report}");
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(fake.page("1"), (2, "<p>Changed meanwhile.</p>".to_string()));
+    assert_eq!(page(&member, "Home").await["body"], "Edited here.");
+    assert_eq!(held(&app, id), Some(("conflict".to_string(), 1, Some(2), "Edited here.".to_string(), Some("Changed meanwhile.".to_string()))));
+
+    // Recorded once: a later sync keeps when and by whom it was found.
+    let since = |app: &App| app.read(|connection| query_one(connection, "SELECT since, by_user FROM confluence_push WHERE page_id = ?1", [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)))).unwrap();
+    let first = since(&app);
+    assert_eq!(first.as_ref().map(|(_, by)| *by), Some(Some(owner.user.id)));
+    sync(&owner).await;
+    assert_eq!(since(&app), first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_that_fails_is_reported_and_the_edit_goes_with_the_next_sync() {
+    let (_app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    edit(&member, "Home", "Edited here.").await;
+
+    // Confluence refuses to show the page to the token's account: nothing is sent.
+    fake.with(|upstream| upstream.failures.push(403));
+    let report = sync(&owner).await;
+    assert_eq!(report["pushed"], 0, "{report}");
+    assert_eq!(titles(&report["failed"]), [("Home".to_string(), "Confluence refused access; the token's account may not be allowed to see this".to_string())]);
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(page(&member, "Home").await["body"], "Edited here.", "and the edit is kept");
+
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["failed"].clone()), (Some(1), json!([])), "{report}");
+    assert_eq!(fake.take_writes().len(), 1);
+}

@@ -198,6 +198,14 @@ impl Client {
                         .map_err(|error| ApiError::upstream(format!("Confluence sent an answer that is not JSON ({error}); check the address")));
                 }
                 409 => return Ok((status, Value::Null)),
+                400 => {
+                    let answer = response.body_mut().with_config().limit(MAX_ANSWER_BYTES).read_json::<Value>().unwrap_or(Value::Null);
+
+                    return Err(match answer["message"].as_str().map(str::trim).filter(|message| !message.is_empty()) {
+                        Some(message) => ApiError::upstream(format!("Confluence did not take the request: {message}")),
+                        None => ApiError::upstream(format!("Confluence answered with status {status}")),
+                    });
+                }
                 401 => return Err(ApiError::upstream(REJECTED)),
                 403 => return Err(ApiError::upstream(FORBIDDEN)),
                 404 => return Err(ApiError::upstream("Confluence has nothing at that address; check the address and the space key")),
