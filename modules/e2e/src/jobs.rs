@@ -1047,7 +1047,7 @@ pub fn check_report_job(tx: &Tx, user: &AuthUser, job_id: Id, project_id: Id) ->
 pub fn tie_run(tx: &Tx, job_id: Id, run_id: Id, run: &ParsedRun) -> ApiResult<()> {
     let held = held(tx, job_id)?;
 
-    charge_model(tx, &held.job, run_id, run)?;
+    charge_model(tx, &held, run_id, run)?;
 
     tx.execute("UPDATE e2e_job SET run_id = ?1, heard_at = ?2 WHERE id = ?3", (run_id, &tx.now, job_id))?;
     tx.execute(
@@ -1065,10 +1065,12 @@ pub fn tie_run(tx: &Tx, job_id: Id, run_id: Id, run: &ParsedRun) -> ApiResult<()
 /// model cost the organization nothing, and so does a job whose runner said the suite's own model
 /// ran (`Patch::suite_model`, which clears `model_provider`). The run shows the cost where its
 /// report gave none.
-fn charge_model(tx: &Tx, job: &E2eJob, run_id: Id, run: &ParsedRun) -> ApiResult<()> {
+fn charge_model(tx: &Tx, held: &Held, run_id: Id, run: &ParsedRun) -> ApiResult<()> {
+    let job = &held.job;
     let (Some(provider), Some(model)) = (job.model_provider.as_deref(), job.model.as_deref()) else { return Ok(()) };
     let used: Vec<&ModelUsage> = run.model_usage.iter().filter(|usage| usage.model == model).collect();
-    let cost = match tx.app().model_prices(provider, model) {
+    let org_id = hub_app::services::orgs::project_org(tx, held.project_id)?;
+    let cost = match tx.app().model_prices(tx, org_id, provider, model)? {
         Some(prices) => used.iter().map(|usage| usage.cost(&prices)).sum::<f64>(),
         None if used.is_empty() => 0.0,
         None => run.cost_usd.unwrap_or(0.0),
@@ -1096,15 +1098,16 @@ const UNREPORTED_OUTPUT_TOKENS: i64 = 20_000;
 /// cancelling one does not get around the monthly cap. A model whose prices are not known costs
 /// nothing; a job that was charged for its report (`charge_model`) is not charged again.
 fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
-    let unreported: Option<(String, String)> = query_one(
+    let unreported: Option<(Id, String, String)> = query_one(
         tx,
-        "SELECT model_provider, model FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
+        "SELECT project_id, model_provider, model FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
          AND model_cost_usd IS NULL AND run_id IS NULL AND step IN ('exploring', 'uploading')",
         [job_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    let Some((provider, model)) = unreported else { return Ok(()) };
-    let cost = tx.app().model_prices(&provider, &model).map_or(0.0, |prices| {
+    let Some((project_id, provider, model)) = unreported else { return Ok(()) };
+    let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
+    let cost = tx.app().model_prices(tx, org_id, &provider, &model)?.map_or(0.0, |prices| {
         ModelUsage { model, input_tokens: UNREPORTED_INPUT_TOKENS, output_tokens: UNREPORTED_OUTPUT_TOKENS, ..Default::default() }.cost(&prices)
     });
 

@@ -368,6 +368,7 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Or
         Wire::Messages => (None, None),
         Wire::ChatCompletions(dialect) => (Some(dialect.system_role), Some(dialect.max_tokens_field)),
     };
+    let models = org_models(app, provider, &settings.api_url);
 
     Ok(OrgModel {
         provider: provider.id.as_str().to_string(),
@@ -380,7 +381,7 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Or
         max_tokens_field,
         api_url: settings.api_url,
         default_model: settings.default_model,
-        models: provider.models.iter().map(|model| model.id.to_string()).collect(),
+        models,
         api_key: match key_to_runners(connection, org_id)? {
             true => get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
             false => None,
@@ -389,12 +390,32 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Or
     })
 }
 
-/// What a model of one of the providers costs.
-pub fn model_prices(provider_id: &str, model: &str) -> Option<ModelPrices> {
-    let provider = PROVIDERS.iter().find(|provider| provider.id.as_str() == provider_id)?;
-    let prices = &provider.model(model)?.prices;
+/// The models a request may name: the provider's own list, or for a provider with a catalog
+/// (OpenRouter) the one kept for the address, never fetched here. Empty while none is kept, which
+/// [`OrgModel`] reads as any model.
+fn org_models(app: &App, provider: &ProviderInfo, api_url: &str) -> Vec<String> {
+    if !provider.catalog {
+        return provider.models.iter().map(|model| model.id.to_string()).collect();
+    }
 
-    Some(ModelPrices { input: prices.input, cached_input: prices.cached_input, cache_write: prices.cache_write, output: prices.output })
+    openrouter::cached(app, api_url).map(|catalog| catalog.iter().map(|model| model.id.clone()).collect()).unwrap_or_default()
+}
+
+/// What a model of one of the providers costs organization `org_id`: from the provider's own list,
+/// or for a provider with a catalog (OpenRouter) from the one kept for the organization's address.
+/// None while that catalog is not kept or does not have the model: e2e then takes the report's own
+/// cost, which for OpenRouter is what OpenRouter billed.
+pub fn model_prices(app: &App, connection: &Connection, org_id: Id, provider_id: &str, model: &str) -> ApiResult<Option<ModelPrices>> {
+    let Some(provider) = PROVIDERS.iter().find(|provider| provider.id.as_str() == provider_id) else { return Ok(None) };
+    let prices = if provider.catalog {
+        let url = api_url(connection, org_id, provider)?;
+
+        openrouter::cached(app, &url).and_then(|catalog| catalog.iter().find(|known| known.id == model).and_then(|known| known.prices))
+    } else {
+        provider.model(model).map(|known| known.prices)
+    };
+
+    Ok(prices.map(|prices| ModelPrices { input: prices.input, cached_input: prices.cached_input, cache_write: prices.cache_write, output: prices.output }))
 }
 
 #[cfg(test)]

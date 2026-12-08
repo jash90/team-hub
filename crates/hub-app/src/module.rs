@@ -384,10 +384,12 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
-    /// What model `model` of provider `provider` costs, when this module knows it; other modules
-    /// ask through `App::model_prices`.
-    fn model_prices(&self, _provider: &str, _model: &str) -> Option<ModelPrices> {
-        None
+    /// What model `model` of provider `provider` costs organization `org_id`, when this module
+    /// knows it (a provider whose models are fetched, OpenRouter, is priced from the catalog kept
+    /// for the organization's address, never fetched here); other modules ask through
+    /// `App::model_prices`.
+    fn model_prices(&self, _app: &App, _connection: &Connection, _org_id: Id, _provider: &str, _model: &str) -> ApiResult<Option<ModelPrices>> {
+        Ok(None)
     }
 
     /// What this module's work spent of organization `org_id`'s model key (`org_model`) since

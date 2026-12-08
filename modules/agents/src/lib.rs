@@ -79,8 +79,8 @@ impl Module for AgentsModule {
         Some(settings::org_model(app, connection, org_id))
     }
 
-    fn model_prices(&self, provider: &str, model: &str) -> Option<hub_app::ModelPrices> {
-        settings::model_prices(provider, model)
+    fn model_prices(&self, app: &App, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<hub_app::ModelPrices>> {
+        settings::model_prices(app, connection, org_id, provider, model)
     }
 
     fn org_tables(&self) -> Vec<OrgTable> {

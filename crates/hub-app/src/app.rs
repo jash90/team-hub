@@ -504,9 +504,15 @@ impl App {
         Ok(None)
     }
 
-    /// What a model costs, from the first module that knows (`Module::model_prices`).
-    pub fn model_prices(&self, provider: &str, model: &str) -> Option<crate::module::ModelPrices> {
-        self.modules.iter().find_map(|module| module.model_prices(provider, model))
+    /// What a model costs organization `org_id`, from the first module that knows (`Module::model_prices`).
+    pub fn model_prices(&self, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<crate::module::ModelPrices>> {
+        for module in &self.modules {
+            if let Some(prices) = module.model_prices(self, connection, org_id, provider, model)? {
+                return Ok(Some(prices));
+            }
+        }
+
+        Ok(None)
     }
 
     /// What every module's work spent of the organization's model key since `since`
