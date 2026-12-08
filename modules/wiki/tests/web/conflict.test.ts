@@ -110,10 +110,13 @@ test('anybody else sees the comparison and is told who chooses, with no button t
 });
 
 test('when Confluence’s version could not be read there is nothing to choose against yet', () => {
-  const html = view({ ...conflict, remoteVersion: null, remoteBody: null });
+  // A newer version sent without its body, and no version at all.
+  for (const remoteVersion of [3, null]) {
+    const html = view({ ...conflict, remoteVersion, remoteBody: null });
 
-  assert.match(html, /Confluence’s version could not be read\. Sync the space again to compare both versions\./);
-  assert.doesNotMatch(html, /Keep Confluence’s version|Keep the edits made here/);
+    assert.match(html, /Confluence’s version could not be read\. Sync the space again to compare both versions\./);
+    assert.doesNotMatch(html, /Keep Confluence’s version|Keep the edits made here/);
+  }
 });
 
 test('every text of the comparison has its Polish', () => {

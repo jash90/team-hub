@@ -99,6 +99,11 @@ END;
 -- (TEAM-58): what the next sync would refuse them for, were they kept. Then only Confluence's
 -- version can be kept. NULL when they could go, and for a page refused rather than in conflict.
 ALTER TABLE confluence_push ADD COLUMN edits_refused TEXT;
+
+-- A conflict held before was never checked for that, and may sit next to the body of an older
+-- version than the one recorded: its body counts as not read, so nobody chooses until the next
+-- sync reads Confluence's version again and checks the edits against it.
+UPDATE confluence_push SET remote_body = NULL WHERE state = 'conflict';
 "#,
 ];
 

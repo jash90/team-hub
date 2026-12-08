@@ -6,8 +6,9 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::{person, person_in, test_app, Client, Fake};
 use hub_app::db::{query_all, query_one};
-use hub_app::App;
+use hub_app::{App, Module};
 use hub_core::Role;
+use hub_mod_confluence::ConfluenceModule;
 use serde_json::{json, Value};
 
 const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
@@ -353,6 +354,41 @@ async fn a_newer_version_of_confluences_that_could_not_be_read_is_never_shown_wi
     for keep in ["confluence", "team-hub"] {
         assert_eq!(owner.refused(Method::POST, &conflict_path(home), Some(json!({ "keep": keep, "remoteVersion": 3 }))).await, (StatusCode::CONFLICT, UNREAD.to_string()));
     }
+    assert!(fake.take_writes().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_held_before_the_edits_were_checked_against_confluences_version_is_read_again_before_anyone_chooses() {
+    let (app, owner, member, fake) = two_way_space(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    let home = conflict_on(&owner, &member, &fake, ("1", "Home"), "Edited here.", &format!("{TOC}<p>Changed there.</p>")).await;
+    assert_eq!(member.get(&conflict_path(home)).await["editsRefused"], NOT_KEPT);
+
+    // The conflict as it was held before the migration that checks the edits: nothing says they
+    // could not go on top, and the body is an older version's, next to Confluence's version 2.
+    let migration = ConfluenceModule.migrations().iter().find(|sql| sql.contains("ADD COLUMN edits_refused")).expect("the migration");
+    app.db
+        .write(|tx| {
+            tx.execute_batch("ALTER TABLE confluence_push DROP COLUMN edits_refused")?;
+            tx.execute("UPDATE confluence_push SET remote_body = 'Welcome to the docs.' WHERE page_id = ?1", [home])?;
+            tx.execute_batch(migration)?;
+            Ok(())
+        })
+        .unwrap();
+
+    let shown = member.get(&conflict_path(home)).await;
+    assert_eq!((shown["remoteVersion"].as_i64(), shown["remoteBody"].clone()), (Some(2), Value::Null), "{shown}");
+    for keep in ["confluence", "team-hub"] {
+        assert_eq!(owner.refused(Method::POST, &conflict_path(home), Some(json!({ "keep": keep, "remoteVersion": 2 }))).await, (StatusCode::CONFLICT, UNREAD.to_string()));
+    }
+    assert_eq!(held(&app, home), Some(("conflict".to_string(), 1, Some(2))));
+
+    // The next sync reads Confluence's version again, and the edits cannot be kept on top of it.
+    sync(&owner).await;
+    let shown = member.get(&conflict_path(home)).await;
+    let body = shown["remoteBody"].as_str().unwrap_or_else(|| panic!("no body in {shown}"));
+    assert!(body.contains("Changed there.") && !body.contains("Welcome"), "{shown}");
+    assert_eq!(shown["editsRefused"], NOT_KEPT, "{shown}");
+    assert_eq!(owner.refused(Method::POST, &conflict_path(home), Some(json!({ "keep": "team-hub", "remoteVersion": 2 }))).await, (StatusCode::CONFLICT, NOT_KEPT.to_string()));
     assert!(fake.take_writes().is_empty());
 }
 
