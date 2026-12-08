@@ -152,7 +152,7 @@ pub(crate) fn create_account(connection: &Connection, name: &str, email: &str) -
 /// no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
 /// it exists; once that is withdrawn or has expired, the account would only keep the address from
 /// registering or being added afresh.
-const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member'
+pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member'
     AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)

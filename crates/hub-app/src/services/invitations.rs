@@ -501,19 +501,20 @@ pub fn invite_address(app: &App, caller: &AuthUser, input: &AddressInput, delive
 
 /// Whether an owner of `org_id` gets the link of an invitation that went out by no mail, to hand
 /// over themselves: only for an account that is blank, with no password, and of which nothing is
-/// another organization's (no membership, former membership, invitation or link). Whoever sets
-/// its password through the link then takes nothing from anybody, as with an account the owner
-/// makes with a typed password, and proves no address (`accept`). Somebody who left this
-/// organization without ever signing in comes back this way.
+/// another organization's (no membership, former membership, invitation still waiting or link).
+/// Whoever sets its password through the link then takes nothing from anybody, as with an account
+/// the owner makes with a typed password, and proves no address (`accept`). Somebody who left this
+/// organization without ever signing in comes back this way. Asked again when the link is used:
+/// the account may have been claimed through another organization's link meanwhile.
 fn handed_over(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<bool> {
     Ok(connection.query_row(
         "SELECT u.password_hash IS NULL AND u.role = 'member'
            AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id AND m.org_id != ?1)
            AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id AND f.org_id != ?1)
-           AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.org_id != ?1)
+           AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.org_id != ?1 AND i.expires_at > ?3)
            AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
          FROM user u WHERE u.id = ?2",
-        (org_id, user_id),
+        (org_id, user_id, now_iso()),
         |row| row.get(0),
     )?)
 }
@@ -536,14 +537,15 @@ fn account_of(connection: &Connection, org_id: Id, email: &str) -> ApiResult<Opt
 }
 
 /// Whether an account with this address exists and is none of the people of `org_id`: then adding
-/// it is an invitation to it (`invite_address`).
+/// it is an invitation to it (`invite_address`). An account nobody has claimed, whose invitations
+/// have all expired (`users::UNCLAIMED`), does not count: it gives the address up to the account
+/// made now.
 pub fn belongs_to_a_stranger(connection: &Connection, org_id: Id, email: &str) -> ApiResult<bool> {
-    let found: Option<bool> = query_one(
-        connection,
-        "SELECT NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = ?1 AND m.user_id = u.id) FROM user u WHERE u.email = ?2",
-        (org_id, email.trim().to_lowercase()),
-        |row| row.get(0),
-    )?;
+    let sql = format!(
+        "SELECT NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = ?1 AND m.user_id = u.id) FROM user u WHERE u.email = ?3 AND NOT ({})",
+        users::UNCLAIMED
+    );
+    let found: Option<bool> = query_one(connection, &sql, (org_id, now_iso(), email.trim().to_lowercase()), |row| row.get(0))?;
 
     Ok(found == Some(true))
 }
@@ -711,10 +713,15 @@ pub fn offer(connection: &Connection, token: &str, caller: Option<&AuthUser>) ->
         Link::Password { email, name, .. } => {
             Ok(InvitationOffer { kind: InvitationKind::Password, name, email, organization: None, needs_password: true, yours: false })
         }
-        Link::Invitation { user_id, email, name, organization, to_account, .. } => {
+        Link::Invitation { org_id, user_id, email, name, organization, to_account, mailed, .. } => {
             let needs_password = can_sign_in(connection, user_id)? != Some(true);
 
             if !needs_password && !to_account {
+                return Err(no_invitation());
+            }
+
+            // As `accept` refuses it: a handed-over link to an account that is not blank any more.
+            if needs_password && !mailed && !handed_over(connection, org_id, user_id)? {
                 return Err(no_invitation());
             }
 
@@ -799,6 +806,13 @@ pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&Auth
             let operator = get_user(tx, user_id)?.role == Role::Admin;
 
             if operator && !by_operator {
+                return Err(no_invitation());
+            }
+
+            // A link no letter carried was the owner's to hand over while the account was blank;
+            // once anybody claimed it, through another organization's link, the owner who kept
+            // the link does not set its password.
+            if !mailed && !handed_over(tx, org_id, user_id)? {
                 return Err(no_invitation());
             }
 

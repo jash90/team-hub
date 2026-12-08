@@ -553,7 +553,6 @@ export const pl: Record<string, string> = {
   'You are signed in as {name}. This invitation is for the account with {email}: sign in with it to accept.':
     'Jesteś zalogowany jako {name}. To zaproszenie jest dla konta z adresem {email}: zaloguj się na nie, aby je przyjąć.',
   'Sign in with {email} to accept. Your password stays as it is.': 'Zaloguj się adresem {email}, aby przyjąć zaproszenie. Hasło zostaje bez zmian.',
-  'Once signed in, you also find the invitation in your profile.': 'Po zalogowaniu zaproszenie znajdziesz też w swoim profilu.',
   '{organization} invites you. Set a password for your account; from then on you sign in with it and this address.':
     '{organization} zaprasza Cię. Ustaw hasło do swojego konta; od tej pory logujesz się nim i tym adresem.',
   Invitations: 'Zaproszenia',

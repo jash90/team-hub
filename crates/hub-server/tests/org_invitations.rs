@@ -612,6 +612,64 @@ async fn without_mail_the_owner_hands_over_the_link_of_a_blank_account() {
     assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", pat_id), 1);
 }
 
+/// A link the owner was handed for a blank account, because the letter did not go out, stops
+/// working once the person claims the account through another organization's letter: though they
+/// later sign in nowhere, whoever kept the link does not set their password.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handed_over_link_stops_working_once_the_account_is_claimed_elsewhere() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let zed_id = admin.post("/api/users", json!({ "name": "Zed Paperless", "email": "zed@hub.dev" })).await["id"].as_i64().unwrap();
+    admin.delete(&format!("/api/users/{zed_id}/membership")).await;
+    // Refused for good: a busy server would be asked once more.
+    resend.answer(403, json!({ "message": "The hub.dev domain is not verified" }));
+    let added = admin.post("/api/users", json!({ "name": "Zed", "email": "zed@hub.dev", "password": "typed by the owner" })).await;
+    let kept = added["link"].as_str().expect("a link to hand over").split('#').nth(1).unwrap().to_string();
+
+    olga.post("/api/invitations", json!({ "name": "Zed", "email": "zed@hub.dev" })).await;
+    let mut zed = Client::new(admin.router.clone());
+    let accepted = zed.post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "zed's own one" })).await;
+    assert_eq!(accepted["user"]["id"], zed_id);
+    zed.post("/api/org/leave", json!({})).await;
+
+    let mut holder = Client::new(admin.router.clone());
+    assert_eq!(holder.refused(Method::POST, "/api/invitations/offer", Some(json!({ "token": kept }))).await, StatusCode::NOT_FOUND);
+    let taken = json!({ "token": kept, "password": "the owner's choice" });
+    assert_eq!(holder.refused(Method::POST, "/api/invitations/accept", Some(taken)).await, StatusCode::NOT_FOUND);
+    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND email_proven = 1", zed_id), 1, "the password Zed set stays");
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND active = 1", zed_id), 0);
+}
+
+/// An account another organization's invitation made, which expired unanswered, gives the address
+/// up: an owner adding it with a typed password makes the account they mean, as for a new address.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_whose_invitation_expired_is_added_afresh() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    olga.post("/api/invitations", json!({ "name": "New", "email": "new@hub.dev" })).await;
+    let placeholder = user_id(&app, "new@hub.dev").expect("the account the invitation made");
+    // An account made after it, so the one made afresh cannot take the placeholder's id again.
+    olga.post("/api/invitations", json!({ "name": "Later", "email": "later@hub.dev" })).await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE user_id = ?1", [placeholder])?)).unwrap();
+
+    let added = admin.post("/api/users", json!({ "name": "New Person", "email": "new@hub.dev", "password": "typed by the owner" })).await;
+    let new_id = added["id"].as_i64().unwrap_or_else(|| panic!("an account, not an invitation: {added}"));
+    assert_ne!(new_id, placeholder);
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE user_id = ?1", placeholder), 0);
+    let mut new = Client::new(admin.router.clone());
+    new.post("/api/login", json!({ "email": "new@hub.dev", "password": "typed by the owner" })).await;
+    assert_eq!(new.get("/api/bootstrap").await["user"]["id"], new_id);
+
+    // A former member another organization's invitation waited for, until it expired, is blank
+    // again: the owner is handed the link when the letter does not go out.
+    let zed_id = admin.post("/api/users", json!({ "name": "Zed Paperless", "email": "zed@hub.dev" })).await["id"].as_i64().unwrap();
+    admin.delete(&format!("/api/users/{zed_id}/membership")).await;
+    olga.post("/api/invitations", json!({ "name": "Zed", "email": "zed@hub.dev" })).await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE org_id = 2 AND user_id = ?1", [zed_id])?)).unwrap();
+    // Refused for good: a busy server would be asked once more.
+    resend.answer(403, json!({ "message": "The hub.dev domain is not verified" }));
+    let added = admin.post("/api/users", json!({ "name": "Zed", "email": "zed@hub.dev", "password": "typed by the owner" })).await;
+    assert!(added["link"].is_string(), "a link to hand over: {added}");
+}
+
 /// Organization 1 and organization 2 (Olga's), on an instance that cannot send mail.
 async fn scene_without_mail() -> (App, Client, Client) {
     let app = App::new(config("http://127.0.0.1:9".to_string(), directory()), modules()).unwrap();
@@ -660,6 +718,7 @@ async fn without_mail_a_former_member_comes_back_through_the_operators_link() {
     kate.post("/api/org/leave", json!({})).await;
     let added = admin.post("/api/users", json!({ "name": "Kate", "email": "kate@hub.dev", "password": "chosen by the owner", "orgRole": "owner" })).await;
     assert!(added["id"].is_null(), "an invitation: {added}");
+    assert!(added.get("link").is_none(), "Kate has a password, so the owner is handed no link: {added}");
     let login = json!({ "email": "kate@hub.dev", "password": "long enough" });
     assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/login", Some(login)).await, StatusCode::UNAUTHORIZED);
 

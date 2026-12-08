@@ -148,19 +148,32 @@ export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
 }
 
 /** Opened from the link of an invitation, which carries its token after the `#`. */
-export function InviteView({ signedIn }: { signedIn: User | null }) {
+export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; onSignedIn: () => Promise<void> }) {
   const [token] = useState(() => window.location.hash.slice(1));
   const [offer, setOffer] = useState<InvitationOffer | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [password, setPassword] = useState('');
   const [busy, run] = useBusy();
 
+  // Asked again once somebody signs in on this page: the invitation is then theirs to accept.
   useEffect(() => {
+    // The offer asked for before the sign-in was for nobody's session; it is not shown meanwhile.
+    setOffer(null);
     api
       .post<InvitationOffer>('/api/invitations/offer', { token })
       .then(setOffer)
       .catch((caught) => setFailure(errorMessage(caught)));
-  }, [token]);
+  }, [token, signedIn?.id]);
+
+  function signIn(event: FormEvent): void {
+    event.preventDefault();
+    void run(async () => {
+      await api.post('/api/login', { email: offer?.email ?? '', password });
+      setPassword('');
+      // The page stays here, with the session's token, and the offer is asked for again.
+      await onSignedIn();
+    });
+  }
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -217,11 +230,18 @@ export function InviteView({ signedIn }: { signedIn: User | null }) {
                 ? t('You are signed in as {name}. This invitation is for the account with {email}: sign in with it to accept.', { name: signedIn.name, email: offer.email })
                 : t('Sign in with {email} to accept. Your password stays as it is.', { email: offer.email })}
             </p>
-            <p className="muted">{t('Once signed in, you also find the invitation in your profile.')}</p>
             {!signedIn && (
-              <Button variant="primary" onClick={() => navigate('/login')}>
-                {t('Sign in')}
-              </Button>
+              <form className="form" onSubmit={signIn}>
+                <Field label={t('E-mail')}>
+                  <input className="input" type="email" readOnly value={offer.email} autoComplete="username" />
+                </Field>
+                <Field label={t('Password')}>
+                  <input className="input" type="password" autoFocus required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+                </Field>
+                <Button variant="primary" type="submit" disabled={busy}>
+                  {t('Sign in')}
+                </Button>
+              </form>
             )}
           </>
         )}
