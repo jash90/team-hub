@@ -21,7 +21,7 @@ use hub_core::Id;
 use hub_mod_wiki::store::{self, UnsentPage};
 use rusqlite::Connection;
 
-use crate::client::{load_settings, Client, Put, RemotePage};
+use crate::client::{self, Client, Put, RemotePage};
 use crate::convert::{convert_storage, WriteBackLoss};
 use crate::import::{self, SOURCE};
 use crate::locked;
@@ -283,7 +283,7 @@ fn record(tx: &Tx, page: &UnsentPage, outcome: Outcome, report: &mut ConfluenceI
 
 /// Sends the edits made in the wiki to the pages of the space `wiki_space_key` of the caller's
 /// organization to Confluence, and says what became of them. Nothing is sent unless the space
-/// is synced both ways, with the server it was imported from.
+/// is synced both ways, with the site it was imported from.
 pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult<ConfluenceImportReport> {
     let org_id = user.org;
     let key = wiki_space_key.to_string();
@@ -307,16 +307,18 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
                     return Ok(None);
                 }
 
-                let client = Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?;
-                import::require_same_server(connection, &space, &client)?;
-
-                Ok(Some((client, work)))
+                Ok(Some((space, work)))
             })
         })
         .await?;
-    let Some((client, work)) = read else {
+    let Some((space, work)) = read else {
         return Ok(ConfluenceImportReport::default());
     };
+    // Outside any read: through the Atlassian connection the token may be renewed first.
+    let client = app.run_blocking(move |app| client::connect(app, org_id)).await?;
+    let site = client.site().to_string();
+
+    app.run(move |app| app.read(|connection| import::require_same_site(connection, &space, &site))).await?;
     let client = Arc::new(client);
     let fallback = user.name.clone();
     let actor = user.actor();

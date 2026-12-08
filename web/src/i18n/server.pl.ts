@@ -403,7 +403,8 @@ export const exact: Record<string, string> = {
   Import: 'import',
   'The Confluence address must start with https://': 'Adres Confluence musi zaczynać się od https://',
   'That does not look like a Confluence address, e.g. https://example.atlassian.net/wiki': 'To nie wygląda na adres Confluence, np. https://example.atlassian.net/wiki',
-  'Set the Confluence address and token first': 'Najpierw ustaw adres i token Confluence',
+  'Connect the organization to Atlassian Cloud, or set the Confluence address and token first':
+    'Połącz organizację z Atlassian Cloud albo najpierw ustaw adres i token Confluence',
   'Confluence rejected the token': 'Confluence odrzuciło token',
   "Confluence refused access; the token's account may not be allowed to see this": 'Confluence odmówiło dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
   'Confluence has nothing at that address; check the address and the space key': 'Pod tym adresem Confluence nic nie ma; sprawdź adres i klucz przestrzeni',
@@ -431,8 +432,6 @@ export const exact: Record<string, string> = {
     'Elementy zachowane z Confluence (np. makra) zostały tutaj usunięte z tej strony; przywróć je z historii strony albo odłącz stronę',
   'The push of this page to Confluence stopped unexpectedly; it goes with the next sync':
     'Wysyłanie tej strony do Confluence nieoczekiwanie się przerwało; pójdzie przy następnej synchronizacji',
-  'The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off':
-    'Adres Confluence wskazuje teraz inny serwer niż ten, z którego zaimportowano tę przestrzeń, więc nie można jej synchronizować w obie strony; przywróć poprzedni adres albo wyłącz synchronizację w obie strony',
   'The page was changed in Confluence after the version these edits started from; neither side was overwritten':
     'Strona została zmieniona w Confluence po wersji, od której zaczęły się te zmiany; żadna ze stron nie została nadpisana',
   'The page could not be converted to Markdown': 'Nie udało się przekształcić strony na Markdown',
@@ -865,6 +864,9 @@ export const patterns: Record<string, string> = {
   'These edits were not sent to Confluence. {reason}. Until they are, changes made in Confluence do not arrive here; detaching the page keeps the edits here as an ordinary page':
     'Tych zmian nie wysłano do Confluence. {t:reason}. Dopóki nie zostaną wysłane, zmiany wprowadzone w Confluence tu nie docierają; odłączenie strony zachowa te zmiany tutaj jako zwykłą stronę',
   'Connected to {address}': 'Połączono z {address}',
+  'Reconnect to Atlassian to grant what Confluence needs now: {scopes}': 'Połącz się ponownie z Atlassianem, aby przyznać to, czego Confluence teraz potrzebuje: {scopes}',
+  "The space {space} was imported from {address}, and the organization's Confluence is now {site}, so it cannot be synced both ways; reach {same} again, or switch two-way sync off":
+    'Przestrzeń {space} zaimportowano z {address}, a Confluence organizacji to teraz {site}, więc nie można jej synchronizować w obie strony; połącz się ponownie z {same} albo wyłącz synchronizację w obie strony',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
 
   // ---- Jira: sending changes ----
@@ -913,6 +915,7 @@ export const patterns: Record<string, string> = {
   'An import of {projectKey} is still running; wait for it or cancel it': 'Import projektu {projectKey} jeszcze trwa; poczekaj na jego koniec albo go anuluj',
   'The file has no issues of {projectKey}': 'W pliku nie ma zadań projektu {projectKey}',
   'Connected to {title} at {address}': 'Połączono: {title} ({address})',
+  'Reconnect to Atlassian to grant what Jira needs now: {scopes}': 'Połącz się ponownie z Atlassianem, aby przyznać to, czego Jira teraz potrzebuje: {scopes}',
   "This project came from {address}, and the organization's Jira is now {site}; its changes are not sent to another site. Connect the organization to {same} again, or switch sending off":
     'Ten projekt pochodzi z {address}, a Jira organizacji to teraz {site}; jego zmiany nie są wysyłane do innej witryny. Połącz organizację ponownie z {same} albo wyłącz wysyłanie',
 

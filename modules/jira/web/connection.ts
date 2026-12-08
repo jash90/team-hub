@@ -27,3 +27,22 @@ export function atlassianNote(settings: JiraSettings): AtlassianNote | null {
       };
   }
 }
+
+/**
+ * What an owner connects to Atlassian again for, when the organization's connection was granted
+ * less of Jira than the app asks for now (it was made before a permission was added).
+ */
+export function reconnectNote(settings: JiraSettings): AtlassianNote | null {
+  if (settings.missingScopes.length === 0) {
+    return null;
+  }
+
+  return {
+    ok: false,
+    phrase:
+      settings.source === 'token'
+        ? "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Jira needed them. Until then Jira Cloud uses the address, e-mail and token below."
+        : "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Jira needed them. Until then nothing is read from Jira or sent to it.",
+    values: { scopes: settings.missingScopes.join(', ') },
+  };
+}

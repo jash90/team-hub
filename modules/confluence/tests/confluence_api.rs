@@ -92,7 +92,10 @@ async fn settings_are_for_administrators_and_never_show_the_token() {
     }
 
     assert_eq!(member.get("/confluence/imports").await, json!([]));
-    assert_eq!(admin.get("/confluence/settings").await, json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false }));
+    assert_eq!(
+        admin.get("/confluence/settings").await,
+        json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false, "source": "none", "atlassianState": null, "siteUrl": null, "missingScopes": [] })
+    );
 
     // Nothing can be asked of Confluence before it is configured.
     for (method, path, body) in [
@@ -122,7 +125,10 @@ async fn settings_are_for_administrators_and_never_show_the_token() {
         .await;
     assert_eq!(
         saved,
-        json!({ "baseUrl": "https://example.atlassian.net/wiki", "email": "anna@example.com", "tokenHint": "…9876", "configured": true })
+        json!({
+            "baseUrl": "https://example.atlassian.net/wiki", "email": "anna@example.com", "tokenHint": "…9876", "configured": true,
+            "source": "token", "atlassianState": null, "siteUrl": null, "missingScopes": []
+        })
     );
     assert!(!admin.get("/confluence/settings").await.to_string().contains("secret-token"));
 
@@ -133,7 +139,13 @@ async fn settings_are_for_administrators_and_never_show_the_token() {
 
     // A blank token keeps the stored one; clearing it is said out loud.
     let kept = admin.put("/confluence/settings", json!({ "baseUrl": "https://example.atlassian.net", "email": "", "token": "  " })).await;
-    assert_eq!(kept, json!({ "baseUrl": "https://example.atlassian.net", "email": "", "tokenHint": "…9876", "configured": true }));
+    assert_eq!(
+        kept,
+        json!({
+            "baseUrl": "https://example.atlassian.net", "email": "", "tokenHint": "…9876", "configured": true,
+            "source": "server", "atlassianState": null, "siteUrl": null, "missingScopes": []
+        })
+    );
     assert_eq!(admin.put("/confluence/settings", json!({ "baseUrl": "https://example.atlassian.net/wiki" })).await["tokenHint"], "…9876");
 
     // The stored token is not sent to another server just because the address changed.

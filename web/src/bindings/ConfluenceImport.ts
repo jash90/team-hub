@@ -3,7 +3,8 @@ import type { ConfluenceImportReport } from "./ConfluenceImportReport";
 
 export type ConfluenceImport = { wikiSpaceKey: string, wikiSpaceName: string, spaceKey: string, rootPageId: string | null, exclude: Array<string>, 
 /**
- * The Confluence address the import last ran against.
+ * The address of the Confluence the import last ran against, as people open it (through the
+ * organization's Atlassian connection the site's `/wiki`, not where its API is).
  */
 baseUrl: string, lastRunAt: string | null, lastReport: ConfluenceImportReport | null, 
 /**

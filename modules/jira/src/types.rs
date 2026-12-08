@@ -25,6 +25,10 @@ pub struct JiraSettings {
     pub atlassian_state: Option<AtlassianState>,
     /// The address of the site the connection reaches, as people open it.
     pub site_url: Option<String>,
+    /// The Jira scopes the app asks for that the organization's Atlassian connection was not
+    /// granted (it was made before they were added): until an owner connects again, Jira stays on
+    /// the address and token. Empty otherwise.
+    pub missing_scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, TS)]

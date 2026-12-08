@@ -2,13 +2,19 @@
 //! Everything here blocks on the network: call it from `spawn_blocking`, never from the
 //! worker pool. The only write is `update_page`, which Confluence takes only on top of the
 //! version it names.
+//!
+//! Confluence Cloud goes through the organization's Atlassian connection once it is connected
+//! (TEAM-56): the API at `…/ex/confluence/{cloud id}/wiki` with the connection's access token,
+//! links to the site. Until then, and for Server and Data Center, the address and token of the
+//! settings.
 
 use std::time::Duration;
 
 use base64::Engine;
 use hub_app::app::get_org_setting;
 use hub_app::secrets::get_org_secret;
-use hub_app::{ApiError, ApiResult};
+use hub_app::services::atlassian::{self, CloudAccess};
+use hub_app::{ApiError, ApiResult, App};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -30,6 +36,12 @@ pub const REJECTED: &str = "Confluence rejected the token";
 const FORBIDDEN: &str = "Confluence refused access; the token's account may not be allowed to see this";
 const NO_WRITE: &str = "Confluence refused the change; the token's account may not be allowed to edit this page";
 
+pub const NOT_SET_UP: &str = "Connect the organization to Atlassian Cloud, or set the Confluence address and token first";
+
+/// The organization's Atlassian connection was made again, to another site, while a client of the
+/// old one was at work.
+const OTHER_SITE_NOW: &str = "The organization's Atlassian connection now reaches another site; start again";
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
     pub base_url: String,
@@ -44,6 +56,67 @@ pub fn load_settings(connection: &Connection, key: &[u8; 32], org_id: Id) -> Api
         email: get_org_setting::<String>(connection, org_id, EMAIL_SETTING)?.unwrap_or_default(),
         token: get_org_secret(connection, key, org_id, TOKEN_SECRET)?,
     })
+}
+
+impl Settings {
+    /// An address and a personal access token without an e-mail: Confluence Server or Data
+    /// Center, which keeps its own address and token whatever the organization's Atlassian
+    /// connection.
+    pub fn is_server(&self) -> bool {
+        !self.base_url.trim().is_empty() && self.email.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
+    }
+
+    fn has_token(&self) -> bool {
+        !self.base_url.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
+    }
+}
+
+/// How an organization's Confluence is reached (TEAM-56).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reach {
+    /// Confluence Server or Data Center: its address and a personal access token.
+    Server(Settings),
+    /// Confluence Cloud through the organization's Atlassian connection, whatever its state: one
+    /// that stopped working, or waits for an owner to pick a site, is an error, never the token.
+    Atlassian(atlassian::Linked),
+    /// Confluence Cloud with its address, an e-mail and an API token, as long as the organization
+    /// is not connected to Atlassian, or its connection was granted less of Confluence than the
+    /// app asks for now (`missing`: an owner connects again to grant it); or nothing set up yet.
+    Token { settings: Settings, missing: Vec<&'static str> },
+}
+
+pub fn reach(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Reach> {
+    let settings = load_settings(connection, key, org_id)?;
+
+    if settings.is_server() {
+        return Ok(Reach::Server(settings));
+    }
+
+    Ok(match atlassian::linked(connection, org_id)? {
+        Some(linked) if linked.grants_confluence() => Reach::Atlassian(linked),
+        Some(linked) => Reach::Token { settings, missing: linked.missing("confluence") },
+        None => Reach::Token { settings, missing: Vec::new() },
+    })
+}
+
+/// What a connection granted less of Confluence than the app asks for now answers instead of
+/// going through: the scopes an owner grants by connecting again.
+pub fn reconnect_to_grant(missing: &[&str]) -> ApiError {
+    ApiError::conflict(format!("Reconnect to Atlassian to grant what Confluence needs now: {}", missing.join(", ")))
+}
+
+/// A client for the organization's Confluence. Through its Atlassian connection the access token
+/// is read (and renewed when it is about to run out) here, outside any transaction: call it from
+/// a thread that may block, never inside `app.read` or a write.
+pub fn connect(app: &App, org_id: Id) -> ApiResult<Client> {
+    match app.read(|connection| reach(connection, &app.config.secret_key, org_id))? {
+        Reach::Server(settings) => Client::new(&settings),
+        // Without a token of its own, a connection that lacks scopes says so rather than "set
+        // the address and token".
+        Reach::Token { settings, missing } if !settings.has_token() && !missing.is_empty() => Err(reconnect_to_grant(&missing)),
+        Reach::Token { settings, .. } => Client::new(&settings),
+        Reach::Atlassian(_) => Client::through_atlassian(app, org_id, &atlassian::access(app, org_id)?),
+    }
 }
 
 fn host_of(authority: &str) -> &str {
@@ -140,19 +213,47 @@ fn text_of(value: &Value) -> Option<String> {
     }
 }
 
+/// How a client signs its requests.
+enum Auth {
+    /// The header made of the address's token from the Confluence settings.
+    Fixed(String),
+    /// The organization's Atlassian connection: its access token, asked for before each request
+    /// (renewed when it is about to run out) and renewed once when Confluence rejects it.
+    Atlassian { app: App, org_id: Id, cloud_id: String },
+}
+
 pub struct Client {
     agent: ureq::Agent,
+    /// Where the API is: the address of the settings, or `…/ex/confluence/{cloud id}/wiki`
+    /// through Atlassian.
     base: String,
-    authorization: String,
+    /// Where people open Confluence (`…/wiki` on Cloud), for links: what a page's `webui` path
+    /// hangs under.
+    site: String,
+    auth: Auth,
 }
 
 impl Client {
     pub fn new(settings: &Settings) -> ApiResult<Self> {
         let token = settings.token.as_deref().filter(|token| !token.is_empty());
         let (false, Some(token)) = (settings.base_url.is_empty(), token) else {
-            return Err(ApiError::conflict("Set the Confluence address and token first"));
+            return Err(ApiError::conflict(NOT_SET_UP));
         };
         let base = clean_base_url(&settings.base_url)?;
+
+        Ok(Self::at(base.clone(), base, Auth::Fixed(authorization(&settings.email, token))))
+    }
+
+    /// Confluence Cloud through the organization's Atlassian connection: the API at
+    /// `…/ex/confluence/{cloud id}/wiki` with the connection's token, links to the site's `/wiki`.
+    pub fn through_atlassian(app: &App, org_id: Id, access: &CloudAccess) -> ApiResult<Self> {
+        let base = clean_base_url(&format!("{}/wiki", atlassian::api_base(app, "confluence", &access.cloud_id)))?;
+        let site = format!("{}/wiki", access.site_url.trim().trim_end_matches('/'));
+
+        Ok(Self::at(base, site, Auth::Atlassian { app: app.clone(), org_id, cloud_id: access.cloud_id.clone() }))
+    }
+
+    fn at(base: String, site: String, auth: Auth) -> Self {
         let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .https_only(base.starts_with("https://"))
@@ -163,20 +264,58 @@ impl Client {
             config = config.proxy(None);
         }
 
-        Ok(Self { agent: config.build().new_agent(), authorization: authorization(&settings.email, token), base })
+        Self { agent: config.build().new_agent(), base, site, auth }
     }
 
-    pub fn base(&self) -> &str {
-        &self.base
+    /// Where people open Confluence: what page links and an import's stored address are made of.
+    /// Through Atlassian it is not where the API is.
+    pub fn site(&self) -> &str {
+        &self.site
     }
 
-    /// One request, answered with JSON. 429 and 5xx are tried again after a pause; a 401 is
-    /// final. A 409 is returned as an answer, for the caller to say what it means. Sending a
-    /// change again is safe only because a change names the version it goes on top of: a
-    /// second copy of one Confluence already took is refused as stale, never stored twice.
-    fn exchange(&self, send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> ApiResult<(u16, Value)> {
+    /// The `Authorization` header of the next request.
+    fn authorization(&self) -> ApiResult<String> {
+        match &self.auth {
+            Auth::Fixed(header) => Ok(header.clone()),
+            Auth::Atlassian { app, org_id, cloud_id } => Ok(format!("Bearer {}", Self::same_site(atlassian::access(app, *org_id), cloud_id)?.token)),
+        }
+    }
+
+    /// The header to try once more with after Confluence rejected `rejected`; none when there is
+    /// nothing to renew.
+    fn renewed(&self, rejected: &str) -> ApiResult<Option<String>> {
+        let Auth::Atlassian { app, org_id, cloud_id } = &self.auth else { return Ok(None) };
+        let token = rejected.strip_prefix("Bearer ").unwrap_or(rejected);
+        let access = Self::same_site(atlassian::access_after_rejection(app, *org_id, token), cloud_id)?;
+
+        Ok(Some(format!("Bearer {}", access.token)))
+    }
+
+    /// The connection's access, as long as it still reaches the site this client was made for:
+    /// a client never carries one organization's site over to another.
+    fn same_site(found: ApiResult<CloudAccess>, cloud_id: &str) -> ApiResult<CloudAccess> {
+        let access = found?;
+
+        if access.cloud_id != cloud_id {
+            return Err(ApiError::conflict(OTHER_SITE_NOW));
+        }
+
+        Ok(access)
+    }
+
+    /// One request, answered with JSON; `send` sends it signed with the `Authorization` header it
+    /// is given. 429 and 5xx are tried again after a pause. A 401 is final, except that through
+    /// Atlassian the token is renewed once a call and the request sent again: a token that has
+    /// just run out does not end a long import, and one rejected again is not renewed in circles.
+    /// A 409 is returned as an answer, for the caller to say what it means; it is never taken for
+    /// a rejected token. Sending a change again is safe only because a change names the version it
+    /// goes on top of: a second copy of one Confluence already took is refused as stale, never
+    /// stored twice.
+    fn exchange(&self, send: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> ApiResult<(u16, Value)> {
+        let call = |authorization: &str| send(authorization).map_err(|error| ApiError::upstream(format!("Could not reach Confluence: {error}")));
         let mut pause = BACKOFF;
         let mut last_status = 0;
+        let mut renewed = false;
 
         for attempt in 0..TRIES {
             if attempt > 0 {
@@ -184,7 +323,16 @@ impl Client {
                 pause = BACKOFF * 2u32.pow(attempt);
             }
 
-            let mut response = send().map_err(|error| ApiError::upstream(format!("Could not reach Confluence: {error}")))?;
+            let authorization = self.authorization()?;
+            let mut response = call(&authorization)?;
+
+            if response.status().as_u16() == 401 && !renewed {
+                if let Some(fresh) = self.renewed(&authorization)? {
+                    renewed = true;
+                    response = call(&fresh)?;
+                }
+            }
+
             let status = response.status().as_u16();
 
             match status {
@@ -231,8 +379,8 @@ impl Client {
 
     /// One GET, answered with JSON.
     fn get(&self, url: &str, query: &[(&str, String)]) -> ApiResult<Value> {
-        let (status, answer) = self.exchange(|| {
-            let mut request = self.agent.get(url).header("Authorization", &self.authorization).header("Accept", "application/json");
+        let (status, answer) = self.exchange(|authorization| {
+            let mut request = self.agent.get(url).header("Authorization", authorization).header("Accept", "application/json");
 
             for (name, value) in query {
                 request = request.query(*name, value);
@@ -336,8 +484,8 @@ impl Client {
             .filter_map(|ancestor| Some(RemoteAncestor { id: text_of(&ancestor["id"])?, title: ancestor["title"].as_str().unwrap_or("").to_string() }))
             .collect();
         let url = match page["_links"]["webui"].as_str() {
-            Some(path) if path.starts_with('/') => format!("{}{path}", self.base),
-            _ => format!("{}/pages/viewpage.action?pageId={id}", self.base),
+            Some(path) if path.starts_with('/') => format!("{}{path}", self.site),
+            _ => format!("{}/pages/viewpage.action?pageId={id}", self.site),
         };
 
         Some(RemotePage {
@@ -378,8 +526,8 @@ impl Client {
             "version": { "number": version, "message": message, "minorEdit": false },
             "body": { "storage": { "value": storage, "representation": "storage" } },
         });
-        let answer = self.exchange(|| {
-            self.agent.put(url.as_str()).header("Authorization", &self.authorization).header("Accept", "application/json").send_json(&body)
+        let answer = self.exchange(|authorization| {
+            self.agent.put(url.as_str()).header("Authorization", authorization).header("Accept", "application/json").send_json(&body)
         });
 
         match answer {

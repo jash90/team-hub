@@ -31,6 +31,10 @@ export const polish: Record<string, string> = {
   'The connection to Atlassian has stopped working. Until an owner connects it again, nothing is read from Jira or sent to it; the API token is not used instead.':
     'Połączenie z Atlassianem przestało działać. Dopóki właściciel nie połączy go ponownie, nic nie jest odczytywane z Jiry ani do niej wysyłane; token API nie jest używany zamiast niego.',
   'Atlassian connection': 'Połączenie z Atlassianem',
+  "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Jira needed them. Until then Jira Cloud uses the address, e-mail and token below.":
+    'Połącz się ponownie z Atlassianem, aby przyznać {scopes}: połączenie organizacji powstało, zanim Jira ich potrzebowała. Do tego czasu Jira Cloud używa adresu, e-maila i tokenu poniżej.',
+  "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Jira needed them. Until then nothing is read from Jira or sent to it.":
+    'Połącz się ponownie z Atlassianem, aby przyznać {scopes}: połączenie organizacji powstało, zanim Jira ich potrzebowała. Do tego czasu nic nie jest odczytywane z Jiry ani do niej wysyłane.',
   'Remove the unused token': 'Usuń nieużywany token',
   "Jira Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.":
     'Jira Cloud może działać przez połączenie organizacji z Atlassianem zamiast tokenu API; po połączeniu token przestaje być używany.',

@@ -74,11 +74,11 @@ fn read_settings(app: &App, org_id: Id) -> ApiResult<JiraSettings> {
     app.read(|connection| {
         let settings = load_settings(connection, &app.config.secret_key, org_id)?;
         let with_token = !settings.base_url.is_empty() && settings.token.is_some();
-        let (source, atlassian_state, site_url) = match client::reach(connection, &app.config.secret_key, org_id)? {
-            Reach::Server(_) => ("server", None, None),
-            Reach::Atlassian(linked) => ("atlassian", Some(linked.state), linked.site_url),
-            Reach::Token(_) if with_token => ("token", None, None),
-            Reach::Token(_) => ("none", None, None),
+        let (source, atlassian_state, site_url, missing) = match client::reach(connection, &app.config.secret_key, org_id)? {
+            Reach::Server(_) => ("server", None, None, Vec::new()),
+            Reach::Atlassian(linked) => ("atlassian", Some(linked.state), linked.site_url, Vec::new()),
+            Reach::Token { missing, .. } if with_token => ("token", None, None, missing),
+            Reach::Token { missing, .. } => ("none", None, None, missing),
         };
 
         Ok(JiraSettings {
@@ -89,6 +89,7 @@ fn read_settings(app: &App, org_id: Id) -> ApiResult<JiraSettings> {
             source: source.to_string(),
             atlassian_state,
             site_url,
+            missing_scopes: missing.into_iter().map(String::from).collect(),
         })
     })
 }

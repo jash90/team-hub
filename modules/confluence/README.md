@@ -7,17 +7,17 @@ Crate `hub-mod-confluence`, module id `confluence`, depends on `wiki`, enabled b
 
 All routes are under `/api/m/confluence`. JSON is camelCase; the types named below are
 generated into `web/src/bindings/` (`ConfluenceSettings.ts`, …). Everything except
-`GET /imports` is for administrators (403 otherwise): the import works with one token for the
-whole organization. A space that belongs to another organization cannot be imported into or
+`GET /imports` is for owners (403 otherwise): the import works with one token, or the
+organization's Atlassian connection, for the whole organization. A space that belongs to another organization cannot be imported into or
 synced (409).
 
 ## Routes
 
 | Route | Request | Response |
 |---|---|---|
-| `GET /settings` | | `ConfluenceSettings` `{ baseUrl, email, tokenHint, configured }`. The token is never returned; `tokenHint` is its ending or `null` |
+| `GET /settings` | | `ConfluenceSettings` `{ baseUrl, email, tokenHint, configured, source, atlassianState, siteUrl, missingScopes }`. The token is never returned; `tokenHint` is its ending or `null`. `source` says how Confluence is reached (see Settings); `atlassianState` and `siteUrl` describe the organization's Atlassian connection when Confluence goes through it; `missingScopes` lists the Confluence scopes a connection made before they were added lacks (an owner connects again to grant them) |
 | `PUT /settings` | `ConfluenceSettingsUpdate` `{ baseUrl, email?, token?, clearToken? }` | `ConfluenceSettings`. A blank or absent `token` keeps the stored one; `clearToken: true` removes it. 400 for an address that is not `https://…` (plain `http://` only for `127.0.0.1` and `localhost`), and when the address moves to another server (scheme, host or port) without a token for it: a stored token is never sent somewhere new |
-| `POST /test` | | `ConfluenceTestResult` `{ ok, message }`. Calls `GET {base}/rest/api/space?limit=1`. A refusal by Confluence is `ok: false` with the reason, not an HTTP error. 409 when nothing is configured |
+| `POST /test` | | `ConfluenceTestResult` `{ ok, message }`. Calls `GET {base}/rest/api/space?limit=1`. A refusal by Confluence is `ok: false` with the reason, not an HTTP error. 409 when nothing is configured, when the Atlassian connection stopped working or waits for its site, and when it lacks scopes and no token is stored ("Reconnect to Atlassian to grant what Confluence needs now: …") |
 | `GET /spaces` | | `ConfluenceRemoteSpace[]` `{ key, name }`, all spaces the token can see |
 | `POST /import` | `ConfluenceImportRequest` `{ spaceKey, rootPageId?, targetSpaceKey?, exclude? }` | `ConfluenceImportReport` |
 | `GET /imports` | | `ConfluenceImport[]` `{ wikiSpaceKey, wikiSpaceName, spaceKey, rootPageId, exclude, baseUrl, lastRunAt, lastReport, twoWay }`, for every signed-in user, limited to the spaces they may see |
@@ -34,6 +34,31 @@ Errors from Confluence come back as 502 `upstream` with a message that can be sh
 e.g. "Confluence rejected the token" for a 401.
 
 ## Settings
+
+How Confluence is reached (`client::reach`, `source` in the settings):
+
+- `server`: an address and a token without an e-mail, Confluence Server or Data Center. It keeps
+  its own address and personal access token whatever the organization's Atlassian connection.
+- `atlassian`: the organization is connected to Atlassian Cloud (TEAM-56, see the root README) and
+  the connection was granted every Confluence scope the app asks for. Calls go to
+  `{TEAM_HUB_ATLASSIAN_API_URL}/ex/confluence/{cloud id}/wiki/rest/api/…` with
+  `Authorization: Bearer {access token}`; the token is asked for before each request (renewed
+  when less than five minutes are left) and renewed once a call when Confluence answers 401.
+  Page links and an import's `baseUrl` are the site's own `https://<site>/wiki`. A connection
+  that stopped working, or waits for an owner to choose its site, is a 409 with that reason, and
+  the address and token are not used instead; a connection moved to another site while an
+  import runs stops it ("…now reaches another site; start again"). Another organization's
+  connection is never used.
+- `token`: Confluence Cloud with the address, e-mail and API token below, until the organization
+  is connected, or while its connection lacks Confluence scopes (`missingScopes`).
+- `none`: nothing to reach Confluence with.
+
+Whichever way Confluence is reached, an import, sync or push into an existing two-way space whose
+`baseUrl` has another origin (scheme, host and port) than the site reached now (`Client::site`,
+never the API's address) is a 409 before anything is fetched or sent ("The space … was imported
+from …, so it cannot be synced both ways"): its pages are matched by their Confluence ids, which
+another site gives to other pages, and a push would overwrite them. A space synced one way follows
+the site reached now, its stored versions forgotten (`import::require_same_site`).
 
 - `baseUrl`: for Cloud include `/wiki` (`https://example.atlassian.net/wiki`); for Server and
   Data Center the address with its context path.
@@ -166,7 +191,10 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
 ## Web (`web/`)
 
 The default export of `index.tsx` is `confluenceModule`: the tab "Confluence" in the instance settings
-(`/settings/confluence`, administrators only) with the connection (and "Test connection"),
+(`/settings/confluence`, administrators only) with the connection (and "Test connection"; when
+Confluence goes through the organization's Atlassian connection, its state and site instead of the
+address and token, and a "Reconnect to Atlassian" note when the connection lacks scopes, from
+`connection.ts`),
 the import form, and the imported spaces with their last report, "Sync now" and the two-way
 sync switch. An import or
 sync runs inside one request; the screen says so and keeps its buttons disabled meanwhile.
