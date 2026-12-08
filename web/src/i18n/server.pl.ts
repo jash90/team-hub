@@ -905,6 +905,12 @@ export const patterns: Record<string, string> = {
     'Strony ze zmianami, których Confluence nie przyjęło: {count} (w tym {title}: {t:reason}). Popraw je i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
   'Pages with edits not sent to Confluence yet: {count} ({title} among them). Sync the space, or detach those pages, before letting go of Confluence':
     'Strony ze zmianami jeszcze niewysłanymi do Confluence: {count} (w tym {title}). Zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right, switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence':
+    'Strony ze zmianami, których Confluence nie przyjęło: {count} (w tym {title}: {t:reason}). Popraw je, włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Pages with edits not sent to Confluence yet: {count} ({title} among them). Switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence':
+    'Strony ze zmianami jeszcze niewysłanymi do Confluence: {count} (w tym {title}). Włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  'Someone is letting go of Confluence for the space {space}; try again once that is done':
+    'Ktoś właśnie zrywa powiązanie przestrzeni {space} z Confluence; spróbuj ponownie, gdy to się skończy',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
 
   // ---- Jira: sending changes ----

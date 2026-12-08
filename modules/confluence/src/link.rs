@@ -96,10 +96,19 @@ fn require_nothing_unsent(connection: &Connection, space: &SpaceRecord) -> ApiRe
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
 
+    // With two-way sync off a sync sends nothing, so it clears neither kind of page.
+    let two_way = push::is_two_way(connection, space.id)?;
+
     if let Some((count, title, reason)) = held {
-        return Err(ApiError::conflict(format!(
-            "Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right and sync the space, or detach those pages, before letting go of Confluence"
-        )));
+        return Err(ApiError::conflict(if two_way {
+            format!(
+                "Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right and sync the space, or detach those pages, before letting go of Confluence"
+            )
+        } else {
+            format!(
+                "Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right, switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence"
+            )
+        }));
     }
 
     let unsent = store::unsent_pages(connection, space.id)?;
@@ -107,9 +116,13 @@ fn require_nothing_unsent(connection: &Connection, space: &SpaceRecord) -> ApiRe
     if let Some(first) = unsent.iter().min_by_key(|page| (page.title.to_lowercase(), page.id)) {
         let (count, title) = (unsent.len(), &first.title);
 
-        return Err(ApiError::conflict(format!(
-            "Pages with edits not sent to Confluence yet: {count} ({title} among them). Sync the space, or detach those pages, before letting go of Confluence"
-        )));
+        return Err(ApiError::conflict(if two_way {
+            format!("Pages with edits not sent to Confluence yet: {count} ({title} among them). Sync the space, or detach those pages, before letting go of Confluence")
+        } else {
+            format!(
+                "Pages with edits not sent to Confluence yet: {count} ({title} among them). Switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence"
+            )
+        }));
     }
 
     Ok(())

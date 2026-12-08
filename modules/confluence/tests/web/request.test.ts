@@ -51,4 +51,20 @@ test('letting go of Confluence says in Polish why it is refused, with the reason
     'Strony ze zmianami jeszcze niewysłanymi do Confluence: 1 (w tym Guide). Zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
   );
   assert.match(translate('The space DOC is being synced with Confluence; let go of Confluence once that is done'), /^Przestrzeń DOC jest właśnie synchronizowana/);
+  assert.match(translate('Someone is letting go of Confluence for the space DOC; try again once that is done'), /^Ktoś właśnie zrywa powiązanie przestrzeni DOC/);
+});
+
+test('with two-way sync off, the refusal says to switch it on before syncing', () => {
+  const conflict = 'The page was changed in Confluence after the version these edits started from; neither side was overwritten';
+
+  assert.match(
+    translate(
+      `Pages whose edits Confluence did not take: 1 (Guide among them: ${conflict}). Put them right, switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence`,
+    ),
+    /^Strony ze zmianami, których Confluence nie przyjęło: 1 \(w tym Guide: Strona została zmieniona w Confluence.*Popraw je, włącz synchronizację w obie strony/,
+  );
+  assert.equal(
+    translate('Pages with edits not sent to Confluence yet: 1 (Guide among them). Switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence'),
+    'Strony ze zmianami jeszcze niewysłanymi do Confluence: 1 (w tym Guide). Włącz synchronizację w obie strony i zsynchronizuj przestrzeń albo odłącz te strony, zanim zerwiesz powiązanie z Confluence',
+  );
 });

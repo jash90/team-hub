@@ -159,7 +159,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
         exclude: request.exclude.unwrap_or_default().iter().map(|entry| entry.trim().to_string()).filter(|entry| !entry.is_empty()).collect(),
         base_url: String::new(),
     };
-    let claim = running::claim(&app, user.org, &target);
+    let claim = running::claim(&app, user.org, &target)?;
     let start = request.mode.map(|mode| Start { mode, requester: user.clone() });
 
     to_the_end(claim, async move {
@@ -180,7 +180,7 @@ async fn list_imports(State(app): State<App>, user: AuthUser) -> Reply<Vec<Confl
 async fn sync_import(State(app): State<App>, user: AuthUser, Path(wiki_space_key): Path<String>) -> Reply<ConfluenceImportReport> {
     user.require_owner()?;
 
-    let claim = running::claim(&app, user.org, &wiki_space_key);
+    let claim = running::claim(&app, user.org, &wiki_space_key)?;
 
     to_the_end(claim, async move { push::sync(&app, &user, wiki_space_key).await }).await.map(Json)
 }

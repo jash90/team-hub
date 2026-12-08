@@ -3,13 +3,14 @@
 
 mod common;
 
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use common::{person, person_in, test_app, Client, Fake};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::orgs::FIRST_ORG;
-use hub_app::App;
+use hub_app::{ApiResult, App};
 use hub_core::{Id, Role};
 use hub_mod_confluence::running;
 use serde_json::{json, Value};
@@ -124,8 +125,29 @@ fn held_message(count: usize, title: &str, reason: &str) -> String {
     )
 }
 
+/// The refusals of a space whose two-way sync is off, where a sync sends nothing.
+fn one_way_unsent_message(count: usize, title: &str) -> String {
+    format!(
+        "Pages with edits not sent to Confluence yet: {count} ({title} among them). Switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence"
+    )
+}
+
+fn one_way_held_message(count: usize, title: &str, reason: &str) -> String {
+    format!(
+        "Pages whose edits Confluence did not take: {count} ({title} among them: {reason}). Put them right, switch two-way sync on and sync the space, or detach those pages, before letting go of Confluence"
+    )
+}
+
 fn running_message(key: &str) -> String {
     format!("The space {key} is being synced with Confluence; let go of Confluence once that is done")
+}
+
+fn releasing_message(key: &str) -> String {
+    format!("Someone is letting go of Confluence for the space {key}; try again once that is done")
+}
+
+fn taken_message(key: &str) -> String {
+    format!("The space {key} already exists; choose another key for the new space")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -272,32 +294,51 @@ async fn letting_go_by_hand_is_refused_while_edits_wait_or_a_sync_runs_and_audit
     let Setup { app, owner, member, fake } = setup().await;
     import(&owner, "DOC", None).await;
     import(&owner, "MIR", None).await;
-    owner.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
-    owner.post("/confluence/imports/DOC/sync", json!({})).await;
-    let mirror_before = ties(&app, "MIR");
+
+    for key in ["DOC", "MIR"] {
+        owner.put(&format!("/confluence/imports/{key}/two-way"), json!({ "twoWay": true })).await;
+        owner.post(&format!("/confluence/imports/{key}/sync"), json!({})).await;
+    }
+
     let release = || owner.refused(Method::POST, "/confluence/imports/DOC/release", None);
+    let (home, guide) = (page(&member, "DOC", "Home").await, page(&member, "DOC", "Guide").await);
+    assert!(home["id"].as_i64() < guide["id"].as_i64(), "Home is stored first, though Guide comes first by title");
 
-    // An edit not sent yet.
+    // Edits not sent yet, on two pages: all counted, the first by title named. An edit waiting in
+    // another space is not counted.
     edit(&member, "DOC", "Guide", "Read me, edited.").await;
-    assert_eq!(release().await, (StatusCode::CONFLICT, unsent_message(1, "Guide")));
+    edit(&member, "DOC", "Home", &format!("{}\n\nEdited.", home["body"].as_str().unwrap())).await;
+    edit(&member, "MIR", "Guide", "Read me, edited in MIR.").await;
+    assert_eq!(release().await, (StatusCode::CONFLICT, unsent_message(2, "Guide")));
 
-    // A page held as a conflict, with the reason.
-    let guide = page(&member, "DOC", "Guide").await;
+    // Both held as conflicts, with the reason of the first by title. A page held in another space
+    // is not counted.
+    fake.edit("1", "<p>Home changed in Confluence.</p>");
     fake.edit("2", "<p>Changed in Confluence.</p>");
     let report = owner.post("/confluence/imports/DOC/sync", json!({})).await;
+    assert_eq!(report["conflicts"].as_array().map(Vec::len), Some(2), "{report}");
+    let report = owner.post("/confluence/imports/MIR/sync", json!({})).await;
     assert_eq!(report["conflicts"].as_array().map(Vec::len), Some(1), "{report}");
-    assert_eq!(release().await, (StatusCode::CONFLICT, held_message(1, "Guide", CONFLICT)));
+    assert_eq!(release().await, (StatusCode::CONFLICT, held_message(2, "Guide", CONFLICT)));
     assert!(audited(&app, "confluenceSpace").is_empty(), "nothing is written when it is refused");
     assert_eq!(owner.get("/confluence/imports").await.as_array().map(Vec::len), Some(2));
+    let mirror_before = ties(&app, "MIR");
+    assert_eq!(mirror_before.2, 1, "the other mirror holds a page of its own");
 
-    // Detached, the page keeps its edits here, and nothing is held any more; a sync under way
+    // Detached, the pages keep their edits here, and nothing is held any more; a sync under way
     // still refuses.
-    owner.post(&format!("/wiki/pages/{}/detach", guide["id"]), json!({})).await;
-    let claim = running::claim(&app, FIRST_ORG, "doc");
+    for detached in [&guide, &home] {
+        owner.post(&format!("/wiki/pages/{}/detach", detached["id"]), json!({})).await;
+    }
+
+    let claim = running::claim(&app, FIRST_ORG, "doc").unwrap();
     assert_eq!(release().await, (StatusCode::CONFLICT, running_message("DOC")));
     drop(claim);
 
+    // A sync of another space, or of a space with the same key in another organization, does not.
+    let others = (running::claim(&app, FIRST_ORG, "MIR").unwrap(), running::claim(&app, 2, "DOC").unwrap());
     let left = owner.post("/confluence/imports/DOC/release", json!({})).await;
+    drop(others);
     assert_eq!(left.as_array().unwrap().iter().map(|entry| entry["wikiSpaceKey"].as_str().unwrap()).collect::<Vec<_>>(), ["MIR"]);
     assert_eq!(ties(&app, "DOC"), (0, 0, 0, 0, 0, 0, "local".to_string()));
     assert_eq!(page(&member, "DOC", "Guide").await["body"], "Read me, edited.");
@@ -385,8 +426,9 @@ async fn members_cannot_and_another_organization_cannot() {
         .is_none());
 }
 
-/// Starts `body` as an import in a task of its own, and waits until Confluence has been asked for
-/// the space once: two answers of 500 make the import pause about a second before it goes on.
+/// Starts `body` as an import in a task of its own, and waits until Confluence has answered it
+/// twice with 500: the import then pauses 600 ms before it asks again, and Confluence answers
+/// properly from then on, to other requests too.
 async fn import_held_up(client: &Client, fake: &Fake, body: Value) -> tokio::task::JoinHandle<(StatusCode, Value)> {
     fake.with(|upstream| upstream.failures = vec![500, 500]);
     fake.take_requests();
@@ -394,8 +436,8 @@ async fn import_held_up(client: &Client, fake: &Fake, body: Value) -> tokio::tas
     let started = tokio::spawn(async move { client.send(Method::POST, "/confluence/import", Some(body)).await });
     let deadline = Instant::now() + Duration::from_secs(10);
 
-    while fake.with(|upstream| upstream.requests.is_empty()) {
-        assert!(Instant::now() < deadline, "the import never asked Confluence");
+    while fake.with(|upstream| !upstream.failures.is_empty()) {
+        assert!(Instant::now() < deadline, "the import never asked Confluence twice");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -439,4 +481,138 @@ async fn an_import_counts_as_running_too_so_nobody_lets_go_of_its_space_meanwhil
     assert_eq!(status, StatusCode::OK, "{report}");
     assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
     assert_eq!(ties(&app, "DOC"), (0, 0, 0, 0, 0, 0, "local".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_created_while_an_import_with_a_mode_fetches_is_refused_and_left_as_it_is() {
+    let Setup { app, owner, fake, .. } = setup().await;
+
+    for mode in ["copy", "sync"] {
+        // A mirror made meanwhile by an import without a mode: neither let go of nor synced both ways.
+        let mirror = format!("MIR{}", mode.to_uppercase());
+        let started = import_held_up(&owner, &fake, json!({ "spaceKey": "DOC", "targetSpaceKey": mirror, "mode": mode })).await;
+        import(&owner, &mirror, None).await;
+
+        let (status, answer) = started.await.unwrap();
+        assert_eq!((status, answer["error"]["message"].as_str()), (StatusCode::CONFLICT, Some(taken_message(&mirror).as_str())), "{mode}");
+        let tied = ties(&app, &mirror);
+        assert_eq!((tied.0, tied.6.as_str()), (1, "confluence"), "{mode}");
+        let imports = owner.get("/confluence/imports").await;
+        let entry = imports.as_array().unwrap().iter().find(|entry| entry["wikiSpaceKey"] == mirror.as_str()).unwrap_or_else(|| panic!("{imports}"));
+        assert_eq!(entry["twoWay"], false, "{mode}");
+
+        // An ordinary space made meanwhile is refused as an ordinary space always is.
+        let local = format!("LOC{}", mode.to_uppercase());
+        let started = import_held_up(&owner, &fake, json!({ "spaceKey": "DOC", "targetSpaceKey": local, "mode": mode })).await;
+        owner.post("/wiki/spaces", json!({ "name": "Local", "key": local })).await;
+
+        let (status, answer) = started.await.unwrap();
+        let refusal = format!("The space {local} already exists and is not a Confluence import; choose another target space key");
+        assert_eq!((status, answer["error"]["message"].as_str()), (StatusCode::CONFLICT, Some(refusal.as_str())), "{mode}");
+        assert_eq!(owner.get(&format!("/wiki/spaces/{local}")).await["source"], "local", "{mode}");
+    }
+
+    assert!(audited(&app, "twoWay").is_empty() && audited(&app, "confluenceSpace").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_two_way_sync_off_letting_go_says_to_switch_it_on_since_a_sync_sends_nothing() {
+    let Setup { owner, member, fake, .. } = setup().await;
+    import(&owner, "DOC", None).await;
+    let two_way = |on: bool| owner.put("/confluence/imports/DOC/two-way", json!({ "twoWay": on }));
+    let release = || owner.refused(Method::POST, "/confluence/imports/DOC/release", None);
+    two_way(true).await;
+    owner.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    // Switched off with an edit not sent: a sync leaves it waiting, as the refusal says.
+    edit(&member, "DOC", "Guide", "Read me, edited.").await;
+    two_way(false).await;
+    assert_eq!(release().await, (StatusCode::CONFLICT, one_way_unsent_message(1, "Guide")));
+    owner.post("/confluence/imports/DOC/sync", json!({})).await;
+    assert_eq!(release().await, (StatusCode::CONFLICT, one_way_unsent_message(1, "Guide")));
+    assert!(fake.take_writes().is_empty());
+
+    // Switched on, a sync sends it.
+    two_way(true).await;
+    assert_eq!(release().await, (StatusCode::CONFLICT, unsent_message(1, "Guide")));
+    assert_eq!(owner.post("/confluence/imports/DOC/sync", json!({})).await["pushed"], 1);
+
+    // A page held as a conflict, with two-way sync switched off since.
+    edit(&member, "DOC", "Guide", "Read me, edited again.").await;
+    fake.edit("2", "<p>Changed in Confluence.</p>");
+    let report = owner.post("/confluence/imports/DOC/sync", json!({})).await;
+    assert_eq!(report["conflicts"].as_array().map(Vec::len), Some(1), "{report}");
+    two_way(false).await;
+    assert_eq!(release().await, (StatusCode::CONFLICT, one_way_held_message(1, "Guide", CONFLICT)));
+}
+
+/// Claims the space `key` of the first organization on a thread of its own and lets go of it at
+/// once; says whether it was refused, and fails the test if the claim is kept waiting.
+fn claim_at_once(app: &App, key: &'static str) -> ApiResult<()> {
+    let (sent, answer) = mpsc::channel();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _ = sent.send(running::claim(&app, FIRST_ORG, key).map(drop));
+    });
+
+    answer.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| panic!("a claim on {key} waited for the database"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letting_go_waits_for_the_database_without_holding_up_imports_and_syncs_of_other_spaces() {
+    let Setup { app, owner, .. } = setup().await;
+    import(&owner, "DOC", None).await;
+
+    // Another write holds the database while the owner lets go.
+    let (held, holding) = mpsc::channel();
+    let (free, freed) = mpsc::channel::<()>();
+    let writer = {
+        let app = app.clone();
+
+        std::thread::spawn(move || {
+            app.db
+                .write(|_| {
+                    held.send(()).unwrap();
+                    let _ = freed.recv();
+
+                    Ok(())
+                })
+                .unwrap()
+        })
+    };
+    holding.recv().unwrap();
+    let releasing = {
+        let owner = owner.clone();
+
+        tokio::spawn(async move { owner.send(Method::POST, "/confluence/imports/DOC/release", None).await })
+    };
+
+    // Once the release has begun, an import or sync of the space is refused rather than kept waiting...
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let refusal = loop {
+        if let Err(error) = claim_at_once(&app, "DOC") {
+            break error;
+        }
+
+        assert!(Instant::now() < deadline, "the release never began");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!((refusal.status, refusal.message), (StatusCode::CONFLICT, releasing_message("DOC")));
+
+    // ...and so is a second release of it...
+    let second = tokio::time::timeout(Duration::from_secs(2), owner.refused(Method::POST, "/confluence/imports/DOC/release", None)).await;
+    assert_eq!(second.expect("a second release waited for the database"), (StatusCode::CONFLICT, releasing_message("DOC")));
+
+    // ...and one of another space starts at once, though the release still waits for the database.
+    assert!(claim_at_once(&app, "MIR").is_ok());
+    assert!(!releasing.is_finished(), "the release still waits for the database");
+
+    free.send(()).unwrap();
+    writer.join().unwrap();
+    let (status, answer) = releasing.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    // Done, the space is no Confluence import any more, and its key is free to claim again.
+    drop(running::claim(&app, FIRST_ORG, "DOC").unwrap());
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
 }
