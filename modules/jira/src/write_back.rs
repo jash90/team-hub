@@ -81,6 +81,10 @@ pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
+/// Of `jira_project j` joined to `project p`: the projects the worker sends and pulls, those whose
+/// changes go to Jira and that have not switched the module off.
+const PULLED: &str = "j.write_back = 1 AND p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira')";
+
 /// The projects whose changes go to Jira: id, key here, and the same in Jira.
 pub fn projects(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String, String)>> {
     if !app.module_enabled("jira") {
@@ -89,11 +93,47 @@ pub fn projects(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String
 
     query_all(
         connection,
-        "SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id
-         WHERE j.write_back = 1 AND p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira') ORDER BY p.id",
+        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE {PULLED} ORDER BY p.id"),
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
+}
+
+/// The same projects of organization `org_id`, as a delivery of Jira's webhooks matches them: id,
+/// key in Jira, the address of the site they were imported from, and the board of Jira's they
+/// follow. Whether the module is on at all is the caller's to ask.
+pub fn pulled_in(connection: &Connection, org_id: Id) -> ApiResult<Vec<(Id, String, String, Option<String>)>> {
+    query_all(
+        connection,
+        &format!(
+            "SELECT p.id, j.remote_key, j.base_url, j.remote_board FROM jira_project j JOIN project p ON p.id = j.project_id
+             WHERE p.org_id = ?1 AND {PULLED} ORDER BY p.id"
+        ),
+        [org_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )
+}
+
+/// The projects a delivery of Jira's webhooks asked to be pulled since the last call, taken: a
+/// delivery that comes while they are being pulled asks again, for the round after.
+pub fn wanted(app: &App) -> ApiResult<Vec<Id>> {
+    let asked: Vec<Id> = app.read(|connection| query_all(connection, "SELECT project_id FROM jira_project WHERE pull_wanted = 1", [], |row| row.get(0)))?;
+
+    if asked.is_empty() {
+        return Ok(asked);
+    }
+
+    app.db.write(|tx| {
+        let mut taken = Vec::new();
+
+        for project_id in asked {
+            if tx.execute("UPDATE jira_project SET pull_wanted = 0 WHERE project_id = ?1 AND pull_wanted = 1", [project_id])? > 0 {
+                taken.push(project_id);
+            }
+        }
+
+        Ok(taken)
+    })
 }
 
 /// Notes that an issue may have something for Jira.
@@ -181,6 +221,31 @@ fn failing(connection: &Connection) -> ApiResult<Vec<Id>> {
     query_all(connection, "SELECT project_id FROM jira_project WHERE write_back = 1 AND write_back_error IS NOT NULL", [], |row| row.get(0))
 }
 
+/// Of the projects `all`, those the next round reads from Jira: the ones a delivery of Jira's
+/// webhooks named (`wanted`), and the others once `PULL` went by since they were read last
+/// (`pulled`), or `LOOK` for those whose last round failed.
+fn due(all: &[Id], failing: &[Id], wanted: &[Id], pulled: &HashMap<Id, Instant>) -> Vec<Id> {
+    all.iter()
+        .copied()
+        .filter(|id| wanted.contains(id) || pulled.get(id).is_none_or(|at| at.elapsed() > if failing.contains(id) { LOOK } else { PULL }))
+        .collect()
+}
+
+/// The projects the worker's round reads from Jira now, when it last read each at `pulled`. The
+/// marks of deliveries are taken first, so that a delivery during the pull asks again for the next
+/// round.
+pub fn due_now(app: &App, pulled: &HashMap<Id, Instant>) -> Vec<Id> {
+    let wanted = wanted(app).unwrap_or_else(|error| {
+        tracing::error!("could not read which Jira projects their webhooks named: {}", error.message);
+        Vec::new()
+    });
+
+    match app.read(|connection| Ok((projects(app, connection)?, failing(connection)?))) {
+        Ok((all, failing)) => due(&all.into_iter().map(|(id, _, _)| id).collect::<Vec<_>>(), &failing, &wanted, pulled),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Starts the thread that keeps the projects in step with Jira.
 pub fn start(app: &App) {
     // Nothing is being created any more; what was, the next import brings.
@@ -204,14 +269,7 @@ pub fn start(app: &App) {
                 opened = Instant::now();
             }
 
-            let due: Vec<Id> = match app.read(|connection| Ok((projects(&app, connection)?, failing(connection)?))) {
-                Ok((all, failing)) => all
-                    .into_iter()
-                    .map(|(id, _, _)| id)
-                    .filter(|id| pulled.get(id).is_none_or(|at| at.elapsed() > if failing.contains(id) { LOOK } else { PULL }))
-                    .collect(),
-                Err(_) => Vec::new(),
-            };
+            let due = due_now(&app, &pulled);
             let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| push::round(&app, &mut sessions, &|id| due.contains(&id))));
 
             for id in due {
@@ -476,5 +534,19 @@ mod tests {
 
         assert_eq!(unsigned("**bold** via TeamHub: not a line of its own"), "**bold** via TeamHub: not a line of its own");
         assert!(signed("Anna *Nowak*", "x").starts_with("**Anna Nowak** via TeamHub:\n\n"));
+    }
+
+    #[test]
+    fn a_project_a_webhook_named_is_read_at_the_next_round_and_only_that_one() {
+        let now = Instant::now();
+        let pulled: HashMap<Id, Instant> = [(1, now), (2, now), (3, now)].into_iter().collect();
+
+        // All read just now: only the named one is read again.
+        assert_eq!(due(&[1, 2, 3], &[], &[2], &pulled), vec![2]);
+        assert_eq!(due(&[1, 2, 3], &[], &[], &pulled), Vec::<Id>::new());
+        // Named, but no longer pulled (its sending was switched off meanwhile): not read.
+        assert_eq!(due(&[1, 3], &[], &[2], &pulled), Vec::<Id>::new());
+        // Never read yet: read anyway.
+        assert_eq!(due(&[1, 4], &[], &[], &pulled), vec![4]);
     }
 }

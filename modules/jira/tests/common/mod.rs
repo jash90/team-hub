@@ -51,6 +51,11 @@ pub fn router(app: &App) -> Router {
     Router::new().nest("/api/m/jira", JiraModule.routes().expect("the import has routes")).with_state(app.clone())
 }
 
+/// The routes other systems call, as the server mounts them: under `/hooks/jira`.
+pub fn hooks(app: &App) -> Router {
+    Router::new().nest("/hooks/jira", JiraModule.hooks().expect("the import has hooks")).with_state(app.clone())
+}
+
 /// Somebody signed in with an API token.
 #[derive(Clone)]
 pub struct Client {

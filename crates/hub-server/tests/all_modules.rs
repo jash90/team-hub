@@ -86,3 +86,17 @@ async fn an_agent_reaches_issues_code_and_pages_through_one_endpoint() {
         StatusCode::UNAUTHORIZED
     );
 }
+
+/// Jira's webhooks (TEAM-57) come to the address the README gives, carry no session, and are read
+/// only with a token signed by the instance's Atlassian app.
+#[tokio::test]
+async fn jiras_webhooks_come_to_their_documented_address_and_need_a_signed_token() {
+    let mut atlassian = Client::new(build_router(test_app(modules())));
+    let body = json!({ "webhookEvent": "jira:issue_updated", "issue": { "key": "WEB-1" } }).to_string().into_bytes();
+
+    let (status, answer) = atlassian.send_raw("/hooks/jira/events", &[], body.clone()).await;
+    assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("bad_signature")), "{answer}");
+
+    let (status, answer) = atlassian.send_raw("/hooks/jira/events", &[("authorization", "Bearer a.b.c".to_string())], body).await;
+    assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::UNAUTHORIZED, Some("bad_signature")), "{answer}");
+}
