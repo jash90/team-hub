@@ -137,12 +137,13 @@ export function moveBody(sort: BoardSort, fromStatus: number, toStatus: number, 
 
 /**
  * The moved issue as the server will show it, so that a column sorted by updated or resolved date
- * does not jump when the answer comes: updated now, resolved now on entering a done status, not
- * resolved on leaving one.
+ * does not jump when the answer comes: updated now, and on a new status resolved now when it is a
+ * done status (even coming from another done status), not resolved otherwise.
  */
-export function movedRow(issue: IssueRow, statusId: number, assigneeId: number | null, wasDone: boolean, isDone: boolean, now: string): IssueRow {
-  const changed = statusId !== issue.statusId || assigneeId !== issue.assigneeId;
-  const resolvedAt = isDone ? (wasDone ? issue.resolvedAt : now) : null;
+export function movedRow(issue: IssueRow, statusId: number, assigneeId: number | null, isDone: boolean, now: string): IssueRow {
+  const statusChanged = statusId !== issue.statusId;
+  const changed = statusChanged || assigneeId !== issue.assigneeId;
+  const resolvedAt = statusChanged ? (isDone ? now : null) : issue.resolvedAt;
 
   return { ...issue, statusId, assigneeId, updatedAt: changed ? now : issue.updatedAt, resolvedAt };
 }

@@ -174,7 +174,7 @@ export function BoardView() {
     }
 
     const categoryOf = (id: number) => project.statuses.find((status) => status.id === id)?.category;
-    const updated = movedRow(moved, statusId, assigneeChange === undefined ? moved.assigneeId : assigneeChange, categoryOf(moved.statusId) === 'done', categoryOf(statusId) === 'done', new Date().toISOString());
+    const updated = movedRow(moved, statusId, assigneeChange === undefined ? moved.assigneeId : assigneeChange, categoryOf(statusId) === 'done', new Date().toISOString());
 
     // Show the card where it was dropped (or, while sorted, where the sort puts it) right away; the server's answer follows.
     board.set({

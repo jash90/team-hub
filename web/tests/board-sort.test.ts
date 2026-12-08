@@ -64,9 +64,14 @@ test('created date sorts both ways', () => {
 
 test('timestamps compare as instants, not as text', () => {
   // As text, ":00.500Z" sorts before ":00Z"; as time it is later.
-  const issues = [issue('LATER', { updatedAt: '2026-01-01T10:00:00.500Z' }), issue('EARLIER', { updatedAt: '2026-01-01T10:00:00Z' })];
+  // The ranks put LATER first, so only the updated dates can give this order.
+  const issues = [
+    issue('LATER', { updatedAt: '2026-01-01T10:00:00.500Z', rank: 'a' }),
+    issue('EARLIER', { updatedAt: '2026-01-01T10:00:00Z', rank: 'b' }),
+  ];
 
   assert.deepEqual(keys(sortIssues(issues, by('updated', 'asc'))), ['EARLIER', 'LATER']);
+  assert.deepEqual(keys(sortIssues(issues, by('updated', 'desc'))), ['LATER', 'EARLIER']);
 });
 
 test('issues that are not resolved go last in either direction', () => {
@@ -166,11 +171,21 @@ test('the moved row is updated now, and resolved by the category it enters', () 
   const done = issue('DONE', { statusId: 3, resolvedAt: '2026-05-01T00:00:00.000Z' });
 
   assert.deepEqual(
-    [movedRow(open, 3, null, false, true, now).resolvedAt, movedRow(open, 3, null, false, true, now).updatedAt],
+    [movedRow(open, 3, null, true, now).resolvedAt, movedRow(open, 3, null, true, now).updatedAt],
     [now, now],
   );
-  assert.equal(movedRow(done, 1, null, true, false, now).resolvedAt, null);
-  assert.equal(movedRow(done, 4, null, true, true, now).resolvedAt, '2026-05-01T00:00:00.000Z');
-  assert.equal(movedRow(open, 1, null, false, false, now).updatedAt, open.updatedAt);
-  assert.equal(movedRow(open, 1, 7, false, false, now).assigneeId, 7);
+  assert.equal(movedRow(done, 1, null, false, now).resolvedAt, null);
+  // The server stamps a new resolved date on any new done status, also coming from another one.
+  assert.equal(movedRow(done, 4, null, true, now).resolvedAt, now);
+  assert.equal(movedRow(open, 1, null, false, now).updatedAt, open.updatedAt);
+  assert.equal(movedRow(open, 1, 7, false, now).assigneeId, 7);
+  assert.equal(movedRow(open, 1, 7, false, now).updatedAt, now);
+});
+
+test('a move that keeps the status keeps the resolved date', () => {
+  const now = '2026-06-01T12:00:00.000Z';
+  const done = issue('DONE', { statusId: 3, resolvedAt: '2026-05-01T00:00:00.000Z' });
+  const moved = movedRow(done, 3, 7, true, now);
+
+  assert.deepEqual([moved.resolvedAt, moved.updatedAt], ['2026-05-01T00:00:00.000Z', now]);
 });
