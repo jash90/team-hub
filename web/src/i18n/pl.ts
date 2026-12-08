@@ -663,6 +663,10 @@ export const pl: Record<string, string> = {
   'Paste the code or the whole link. An owner of the organization then accepts or declines your request.':
     'Wklej kod albo cały link. Właściciel organizacji przyjmie lub odrzuci Twoją prośbę.',
   'Your requests to join': 'Twoje prośby o dołączenie',
+  'Change the address': 'Zmień adres',
+  'Change the address and send the link': 'Zmień adres i wyślij link',
+  'Declined requests': 'Odrzucone prośby',
+  '{organization} declined your request to join.': '{organization} odrzuca Twoją prośbę o dołączenie.',
   'Confirming your address…': 'Potwierdzanie adresu…',
   'Your address is confirmed': 'Adres jest potwierdzony',
   'You can found an organization or ask to join one now.': 'Możesz teraz założyć organizację albo poprosić o dołączenie do istniejącej.',

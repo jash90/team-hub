@@ -52,6 +52,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                         needs_confirmation: signup::needs_confirmation(connection, newcomer.id)?,
                         can_found: signup::can_found(app, connection, newcomer.id)?,
                         join_requests: joining::own(connection, newcomer.id)?,
+                        declined_requests: joining::declined(connection, newcomer.id)?,
                     })
                 })
                 .transpose()?;

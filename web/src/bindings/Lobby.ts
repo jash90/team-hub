@@ -20,4 +20,8 @@ canFound: boolean,
 /**
  * Its requests to join that still wait for an owner's answer.
  */
-joinRequests: Array<OwnJoinRequest>, };
+joinRequests: Array<OwnJoinRequest>, 
+/**
+ * Its requests an owner declined lately: it has no notifications to hear of them in.
+ */
+declinedRequests: Array<OwnJoinRequest>, };

@@ -9,7 +9,7 @@ use crate::client::ClientIp;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::invitations;
-use crate::services::{membership, orgs, signup};
+use crate::services::{joining, membership, orgs, signup};
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 /// The same, of a member of an organization, with their role in it; active means active in it too.
@@ -319,7 +319,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 /// What a person changes of their own account, whose address is `current_email`: the name, and
 /// the address and password once they give the current password. The rest of `patch` is not
 /// theirs to change here. A newcomer in no organization changes the same (`change_newcomer`).
-fn change_own(tx: &Connection, id: Id, current_email: &str, patch: &UserPatch) -> ApiResult<()> {
+fn change_own(tx: &Tx, id: Id, current_email: &str, patch: &UserPatch) -> ApiResult<()> {
     // The form sends what it shows; only a different value is a change.
     let new_email = patch.email.as_deref().map(clean_email).transpose()?.filter(|email| !email.eq_ignore_ascii_case(current_email));
 
@@ -353,6 +353,8 @@ fn change_own(tx: &Connection, id: Id, current_email: &str, patch: &UserPatch) -
         // address must not make an invitation answerable again, nor confirm it.
         invitations::forget_all(tx, id)?;
         signup::forget_address_link(tx, id)?;
+        // Owners were asked in the name of the old address.
+        joining::withdraw_all(tx, id)?;
     }
 
     if let Some(password) = &patch.password {
@@ -365,7 +367,7 @@ fn change_own(tx: &Connection, id: Id, current_email: &str, patch: &UserPatch) -
 
 /// A newcomer in no organization changes their own account (`change_own`): roles and being
 /// active are an organization's, and they are in none.
-pub fn change_newcomer(tx: &Connection, id: Id, patch: &UserPatch) -> ApiResult<User> {
+pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {
     if patch.role.is_some() || patch.org_role.is_some() || patch.active.is_some() {
         return Err(auth::no_organization());
     }

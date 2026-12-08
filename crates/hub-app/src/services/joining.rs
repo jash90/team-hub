@@ -210,6 +210,21 @@ pub fn own(connection: &Connection, user_id: Id) -> ApiResult<Vec<OwnJoinRequest
     )
 }
 
+/// The requests of `user_id` an owner declined in the last `AFTER_REFUSAL_DAYS`, while asking that
+/// organization again is held: a newcomer in no organization, who has no notifications, sees them
+/// in the lobby.
+pub fn declined(connection: &Connection, user_id: Id) -> ApiResult<Vec<OwnJoinRequest>> {
+    let since = (chrono::Utc::now() - chrono::Duration::days(AFTER_REFUSAL_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    query_all(
+        connection,
+        "SELECT r.id, o.name, r.created_at FROM org_join_request r JOIN organization o ON o.id = r.org_id
+         WHERE r.user_id = ?1 AND r.decision = 'rejected' AND r.decided_at > ?2 ORDER BY r.decided_at DESC, r.id",
+        (user_id, since),
+        |row| Ok(OwnJoinRequest { id: row.get(0)?, organization: row.get(1)?, created_at: row.get(2)? }),
+    )
+}
+
 fn no_request() -> ApiError {
     ApiError::not_found("Join request")
 }
@@ -296,15 +311,33 @@ pub fn withdraw(tx: &Tx, caller: &Account, request_id: Id) -> ApiResult<()> {
     )?;
     let Some(org_id) = org_id else { return Err(no_request()) };
 
+    close_as_withdrawn(tx, caller.id(), request_id, org_id)
+}
+
+/// Withdraws every request of `user_id` that still waits: their address has changed, and the
+/// owners were shown the old one, which may be all that made them say yes. Asking again shows the
+/// new one, confirmed first where that is asked (`ask`).
+pub fn withdraw_all(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    let waiting: Vec<(Id, Id)> =
+        query_all(tx, "SELECT id, org_id FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+    for (request_id, org_id) in waiting {
+        close_as_withdrawn(tx, user_id, request_id, org_id)?;
+    }
+
+    Ok(())
+}
+
+fn close_as_withdrawn(tx: &Tx, user_id: Id, request_id: Id, org_id: Id) -> ApiResult<()> {
     tx.execute(
         "UPDATE org_join_request SET decision = 'withdrawn', decided_by = ?1, decided_at = ?2 WHERE id = ?3",
-        (caller.id(), &tx.now, request_id),
+        (user_id, &tx.now, request_id),
     )?;
     // Only one request of a person waits in an organization at a time: the owners' unread news of
     // this person asking there is of this request.
     tx.execute(
         "DELETE FROM notification WHERE org_id = ?1 AND kind = ?2 AND actor_id = ?3 AND read_at IS NULL",
-        (org_id, ASKED, caller.id()),
+        (org_id, ASKED, user_id),
     )?;
 
     tx.emit_to_owners(org_id, CHANGED, json!({}))

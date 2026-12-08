@@ -20,6 +20,8 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [asked, setAsked] = useState(false);
+  // A mistyped address gets no link: the newcomer types the right one here, with their password.
+  const [address, setAddress] = useState<{ email: string; currentPassword: string } | null>(null);
   const [busy, run] = useBusy();
   const waiting = lobby.joinRequests.length > 0;
 
@@ -59,6 +61,21 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
     }, t('A new link is on its way to {email}', { email: lobby.user.email }));
   }
 
+  function changeAddress(event: FormEvent): void {
+    event.preventDefault();
+
+    if (!address) {
+      return;
+    }
+
+    void run(async () => {
+      await api.patch('/api/me', address);
+      setAddress(null);
+      await onChange();
+      await api.post('/api/me/confirm-address', { language: currentLanguage() });
+    }, t('A new link is on its way to {email}', { email: address.email }));
+  }
+
   function signOut(): void {
     void run(async () => {
       await api.post('/api/logout');
@@ -76,7 +93,30 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
           <p>{t('Confirm your e-mail address first: open the link we mailed to {email}.', { email: lobby.user.email })}</p>
           <button type="button" className="link-button" disabled={busy} onClick={sendLinkAgain}>
             {t('Send the link again')}
+          </button>{' '}
+          <button type="button" className="link-button" disabled={busy} onClick={() => setAddress(address ? null : { email: lobby.user.email, currentPassword: '' })}>
+            {t('Change the address')}
           </button>
+          {address && (
+            <form className="form" onSubmit={changeAddress}>
+              <Field label={t('E-mail')}>
+                <input className="input" type="email" required value={address.email} onChange={(event) => setAddress({ ...address, email: event.target.value })} autoComplete="email" />
+              </Field>
+              <Field label={t('Current password')}>
+                <input
+                  className="input"
+                  type="password"
+                  required
+                  value={address.currentPassword}
+                  onChange={(event) => setAddress({ ...address, currentPassword: event.target.value })}
+                  autoComplete="current-password"
+                />
+              </Field>
+              <Button type="submit" disabled={busy}>
+                {t('Change the address and send the link')}
+              </Button>
+            </form>
+          )}
         </div>
       )}
       {lobby.canFound && (
@@ -121,6 +161,16 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
               >
                 {t('Withdraw')}
               </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {lobby.declinedRequests.length > 0 && (
+        <div className="form">
+          <strong>{t('Declined requests')}</strong>
+          {lobby.declinedRequests.map((request) => (
+            <div key={request.id} className="row">
+              {t('{organization} declined your request to join.', { organization: request.organization })}
             </div>
           ))}
         </div>

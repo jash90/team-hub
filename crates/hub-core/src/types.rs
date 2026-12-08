@@ -746,6 +746,8 @@ pub struct Lobby {
     pub can_found: bool,
     /// Its requests to join that still wait for an owner's answer.
     pub join_requests: Vec<OwnJoinRequest>,
+    /// Its requests an owner declined lately: it has no notifications to hear of them in.
+    pub declined_requests: Vec<OwnJoinRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

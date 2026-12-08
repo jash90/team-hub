@@ -13,6 +13,11 @@
 //! whoever then signs in with the password they typed still learns whether a new account was made.
 //! Without mail an address in use is a conflict, as it always was.
 //!
+//! The mail to an address a newcomer's account has comes with a link to set a new password, which
+//! no owner of an organization can send them: whoever registered first with somebody else's
+//! address loses the account to whoever reads its mail, and a newcomer who forgot their password
+//! gets back in.
+//!
 //! The link confirms the address only for the account it was made for, signed in: whoever made an
 //! account with somebody else's address does not get it confirmed by that person clicking an
 //! unsolicited link.
@@ -32,9 +37,9 @@ use crate::auth::{self, Account, Session};
 use crate::client::{ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
-use crate::services::invitations::{compose, unreachable};
+use crate::services::invitations::{self, compose, unreachable};
 use crate::services::mail::{self, Message};
-use crate::services::{orgs, users};
+use crate::services::{membership, orgs, users};
 
 /// New accounts from one address that is the caller's own, per hour.
 const REGISTRATIONS_PER_ADDRESS: u32 = 5;
@@ -152,6 +157,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         let (user, session) = app.db.write(|tx| {
             set_up(tx)?;
             let user = users::create_newcomer(tx, &name, &email, &input.password)?;
+            keep_language(tx, user.id, &input.language)?;
             let session = auth::create_session(tx, user.id)?;
 
             Ok((user, session))
@@ -166,19 +172,27 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         if users::address_taken(tx, &email)? {
             // As long as making the account would take, so the time says nothing either.
             auth::hash_password(&input.password)?;
+            let id: Id = tx.query_row("SELECT id FROM user WHERE email = ?1", [&email], |row| row.get(0))?;
 
-            return Ok(None);
+            if membership::is_newcomer(tx, id)? {
+                return Ok(Made::Newcomer(invitations::newcomer_password_link(app, tx, id, &email)?));
+            }
+
+            return Ok(Made::Taken);
         }
 
         let user = users::create_newcomer(tx, &name, &email, &input.password)?;
+        keep_language(tx, user.id, &input.language)?;
         let (link, expires) = store_link(app, tx, user.id, &user.email)?;
 
-        Ok(Some((user, link, expires)))
+        Ok(Made::New(user, link, expires))
     })?;
     let polish = input.language == "pl";
+    let login = format!("{}/login", app.config.base_url.trim_end_matches('/'));
     let message = match made {
-        Some((user, link, expires)) => confirmation_message(&user.name, &user.email, &link, &expires, polish),
-        None => exists_message(&email, &format!("{}/login", app.config.base_url.trim_end_matches('/')), polish),
+        Made::New(user, link, expires) => confirmation_message(&user.name, &user.email, &link, &expires, polish),
+        Made::Newcomer((link, expires)) => exists_message(&email, &login, Some((&link, &expires)), polish),
+        Made::Taken => exists_message(&email, &login, None, polish),
     };
 
     if !unreachable(&message.to) {
@@ -189,6 +203,25 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
     }
 
     Ok(Registered::Mailed)
+}
+
+/// What registering with mail found: a new account with the link that confirms its address, an
+/// address in use by a newcomer, with a link to set a new password and when it stops working, or
+/// one in use by anybody else.
+enum Made {
+    New(User, String, String),
+    Newcomer((String, String)),
+    Taken,
+}
+
+/// The language the person registered in, which the mail they get later is written in (an owner's
+/// answer to their request to join): "pl" or "en"; anything else leaves it to their browser.
+fn keep_language(connection: &Connection, user_id: Id, language: &str) -> ApiResult<()> {
+    if matches!(language, "pl" | "en") {
+        connection.execute("UPDATE user SET language = ?1 WHERE id = ?2", (language, user_id))?;
+    }
+
+    Ok(())
 }
 
 fn set_up(connection: &Connection) -> ApiResult<()> {
@@ -384,33 +417,58 @@ fn confirmation_message(name: &str, email: &str, link: &str, expires: &str, poli
     }
 }
 
-fn exists_message(email: &str, login: &str, polish: bool) -> Message {
-    if polish {
-        compose(
+/// The mail to an address in use. A newcomer's account comes with a link to set a new password
+/// (`reset`, with when it stops working): no owner of an organization can send them one.
+fn exists_message(email: &str, login: &str, reset: Option<(&str, &str)>, polish: bool) -> Message {
+    match (reset, polish) {
+        (Some((link, expires)), true) => compose(
             email,
             "Masz już konto w TeamHub".to_string(),
             "Cześć!".to_string(),
             vec![
                 "Ktoś, zapewne Ty, próbował założyć konto w TeamHub z tym adresem. Masz już konto z tym adresem: zaloguj się nim.".to_string(),
-                "Jeśli nie pamiętasz hasła, poproś właściciela swojej organizacji o link do ustawienia nowego.".to_string(),
+                "Jeśli nie pamiętasz hasła, ustaw nowe przyciskiem poniżej.".to_string(),
             ],
-            "Zaloguj się",
-            "Jeśli to nie Ty, nic nie rób: nikt nie założył nowego konta.".to_string(),
-            login,
-        )
-    } else {
-        compose(
+            "Ustaw nowe hasło",
+            format!("Link działa do {expires} (UTC) i tylko raz. Jeśli to nie Ty, nic nie rób: nikt nie założył nowego konta, a hasło zostaje, jakie było."),
+            link,
+        ),
+        (Some((link, expires)), false) => compose(
             email,
             "You already have a TeamHub account".to_string(),
             "Hello,".to_string(),
             vec![
                 "Somebody, probably you, tried to create a TeamHub account with this address. You already have an account with it: sign in with that one.".to_string(),
-                "If you do not remember the password, ask an owner of your organization for a link to set a new one.".to_string(),
+                "If you do not remember the password, set a new one with the button below.".to_string(),
+            ],
+            "Set a new password",
+            format!("The link works until {expires} (UTC), and once. If it was not you, do nothing: no new account was made, and the password stays as it was."),
+            link,
+        ),
+        (None, true) => compose(
+            email,
+            "Masz już konto w TeamHub".to_string(),
+            "Cześć!".to_string(),
+            vec![
+                "Ktoś, zapewne Ty, próbował założyć konto w TeamHub z tym adresem. Konto z tym adresem już istnieje, więc nowe nie powstało.".to_string(),
+                "Zaloguj się nim, jeśli możesz. Jeśli nie, poproś osobę, która Cię zaprosiła, albo administratora tego TeamHub o link do ustawienia hasła.".to_string(),
+            ],
+            "Zaloguj się",
+            "Jeśli to nie Ty, nic nie rób: nikt nie założył nowego konta.".to_string(),
+            login,
+        ),
+        (None, false) => compose(
+            email,
+            "You already have a TeamHub account".to_string(),
+            "Hello,".to_string(),
+            vec![
+                "Somebody, probably you, tried to create a TeamHub account with this address. An account with it exists already, so no new one was made.".to_string(),
+                "Sign in with it if you can. If you cannot, ask whoever invited you, or whoever runs this TeamHub, for a link to set a password.".to_string(),
             ],
             "Sign in",
             "If it was not you, do nothing: no new account was made.".to_string(),
             login,
-        )
+        ),
     }
 }
 
@@ -451,5 +509,20 @@ mod tests {
 
         assert!((0..FOUNDINGS_SHARED).all(|_| limits.count_founding(&shared).is_ok()));
         assert!(limits.count_founding(&shared).is_err());
+
+        // An address that is not the caller's own (no trusted proxy names it) counts with them.
+        let untrusted = ClientIp { ip: Some("203.0.113.42".parse::<IpAddr>().unwrap()), trusted: false };
+        assert!((0..REGISTRATIONS_SHARED).all(|n| limits.count_registration(if n % 2 == 0 { &shared } else { &untrusted }).is_ok()));
+        assert_eq!(limits.count_registration(&shared).unwrap_err().code, "too_many_registrations");
+        assert!(limits.count_registration(&untrusted).is_err());
+    }
+
+    #[test]
+    fn one_account_asks_for_five_links_an_hour() {
+        let limits = SignupLimits::default();
+
+        assert!((0..CONFIRMATIONS_PER_ACCOUNT).all(|_| limits.count_confirmation(7).is_ok()));
+        assert_eq!(limits.count_confirmation(7).unwrap_err().code, "too_many_links");
+        assert!(limits.count_confirmation(8).is_ok(), "another account is counted on its own");
     }
 }

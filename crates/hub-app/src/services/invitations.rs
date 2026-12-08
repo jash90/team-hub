@@ -29,11 +29,11 @@ use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::app::{App, Tx};
-use crate::auth::{self, AuthUser, Session};
+use crate::auth::{self, Account, AuthUser, Session};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message};
-use crate::services::membership::CAN_SIGN_IN;
+use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
 use crate::services::{joining, orgs};
 use crate::services::users::{self, clean_email, get_user};
 
@@ -56,9 +56,10 @@ fn taken(connection: &Connection, email: &str, user_id: Id) -> ApiResult<()> {
     }
 }
 
-/// Whether `user_id` can sign in now (`membership::CAN_SIGN_IN`); `None` when there is no such account.
+/// Whether `user_id` can sign in now (`membership::CAN_SIGN_IN`), a newcomer in no organization
+/// yet (`membership::NEWCOMER`) included; `None` when there is no such account.
 fn can_sign_in(connection: &Connection, user_id: Id) -> ApiResult<Option<bool>> {
-    query_one(connection, &format!("SELECT {CAN_SIGN_IN} FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
+    query_one(connection, &format!("SELECT ({CAN_SIGN_IN}) OR ({NEWCOMER}) FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
 }
 
 /// Whether `user_id` signs in to `org_id`: an active account with a password, active in it.
@@ -591,6 +592,16 @@ pub fn password_link_for_operator(app: &App, email: &str) -> ApiResult<String> {
     Ok(link)
 }
 
+/// A link to set a new password for `user_id`, a newcomer in no organization at `email`, their
+/// address, which registering with it again mails them (`signup::register`): no owner can send
+/// them one. With when it stops working, as the mail shows it.
+pub(crate) fn newcomer_password_link(app: &App, tx: &Connection, user_id: Id, email: &str) -> ApiResult<(String, String)> {
+    let (token, link, invitation) = new_link(app, email, InvitationKind::Password)?;
+    store_password_link(tx, user_id, &token, &invitation, None, None)?;
+
+    Ok((link, shown(&invitation)))
+}
+
 fn new_link(app: &App, email: &str, kind: InvitationKind) -> ApiResult<(String, String, Invitation)> {
     let token = auth::random_token()?;
     let now = Utc::now();
@@ -705,10 +716,10 @@ fn no_invitation() -> ApiError {
     ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_invitation", "This invitation does not work any more; ask for a new one")
 }
 
-/// Whom a link is for, for whoever opened it (`caller`, when they are signed in): the account's
-/// name is shown to the reader of its mailbox, the organization that invites them, and whether
-/// answering sets a password or takes the account's own session.
-pub fn offer(connection: &Connection, token: &str, caller: Option<&AuthUser>) -> ApiResult<InvitationOffer> {
+/// Whom a link is for, for whoever opened it (`caller`, the account signed in, a newcomer's too):
+/// the account's name is shown to the reader of its mailbox, the organization that invites them,
+/// and whether answering sets a password or takes the account's own session.
+pub fn offer(connection: &Connection, token: &str, caller: Option<Id>) -> ApiResult<InvitationOffer> {
     match find(connection, token)? {
         Link::Password { email, name, .. } => {
             Ok(InvitationOffer { kind: InvitationKind::Password, name, email, organization: None, needs_password: true, yours: false })
@@ -731,7 +742,7 @@ pub fn offer(connection: &Connection, token: &str, caller: Option<&AuthUser>) ->
                 email,
                 organization: Some(organization),
                 needs_password,
-                yours: !needs_password && caller.is_some_and(|caller| caller.id == user_id),
+                yours: !needs_password && caller == Some(user_id),
             })
         }
     }
@@ -748,10 +759,10 @@ pub enum Accepted {
 
 /// Answers a link. A link to set a new password, or an invitation for an account that cannot sign
 /// in, sets the password and signs the account in; what the account held before does not come back
-/// with it. An invitation for an account that can sign in takes the session of that account
-/// (`caller`, with the token of its browser session): it adds the membership in the organization
-/// that invited them and nothing else.
-pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&AuthUser>, session_token: Option<&str>) -> ApiResult<Accepted> {
+/// with it. An invitation for an account that can sign in, a newcomer's in no organization yet
+/// included, takes the session of that account (`caller`, with the token of its browser session):
+/// it adds the membership in the organization that invited them and nothing else.
+pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&Account>, session_token: Option<&str>) -> ApiResult<Accepted> {
     match find(tx, token)? {
         Link::Password { user_id, email, .. } => {
             set_password(tx, None, user_id, &email, password, true)?;
@@ -779,7 +790,7 @@ pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&AuthUser>, s
                 }
 
                 match caller {
-                    Some(caller) if caller.id == user_id => in_person(caller)?,
+                    Some(caller) if caller.id() == user_id => in_person(caller.via_token())?,
                     Some(_) => return Err(ApiError::forbidden("This invitation is for another account")),
                     None => {
                         return Err(ApiError::new(
@@ -849,13 +860,15 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
 }
 
 /// Makes `user_id` an active member of `org_id`: with `role` when they were none of its people,
-/// switched on again with the role they had when they were.
+/// switched on again with the role they had when they were. A newcomer's sessions in no
+/// organization act in it from now on.
 fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     tx.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
         (org_id, user_id, role.as_str(), now_iso()),
     )?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+    orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
     joining::joined_otherwise(tx, org_id, user_id)?;
 
     Ok(())
@@ -907,8 +920,8 @@ fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResul
 
 /// Invitations are answered by the person in their browser: a token that leaked must not take
 /// its account into another organization, nor turn an invitation down.
-fn in_person(caller: &AuthUser) -> ApiResult<()> {
-    if caller.via_token {
+fn in_person(via_token: bool) -> ApiResult<()> {
+    if via_token {
         return Err(ApiError::forbidden("Invitations are answered in the browser, signed in, not with an API token"));
     }
 
@@ -918,7 +931,7 @@ fn in_person(caller: &AuthUser) -> ApiResult<()> {
 /// The signed-in `caller` accepts their invitation into `org_id` without its link, which only an
 /// account that has proven its address does (`ANSWERABLE`); see `accept`.
 pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
-    in_person(caller)?;
+    in_person(caller.via_token)?;
     let (org_id, role) = waiting(tx, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
 
     join(tx, org_id, caller.id, role)?;
@@ -930,7 +943,7 @@ pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Op
 /// (`ANSWERABLE`), or whoever made an account for somebody else's address would kill the link
 /// that went to its real owner.
 pub fn decline_received(connection: &Connection, caller: &AuthUser, org_id: Id) -> ApiResult<()> {
-    in_person(caller)?;
+    in_person(caller.via_token)?;
     let (org_id, _) = waiting(connection, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id))?;
 
