@@ -19,7 +19,7 @@ import { Icon } from '@/components/icon.tsx';
 import { IssueKey, PRIORITIES } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { ProjectRepositoryPicker } from '@/components/project-repository-picker.tsx';
-import { Avatar, Button, Dialog, ErrorNote, Field, Picker, Spinner, Tag, useBusy } from '@/components/ui.tsx';
+import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Spinner, Tag, useBusy } from '@/components/ui.tsx';
 import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -1023,7 +1023,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
           )}
           {run.state === 'queued' && <QueueNote run={run} settings={settings} />}
           {detail.error && !detail.data && <ErrorNote message={detail.error} />}
-          {!detail.data && !detail.error && <Spinner />}
+          {!detail.data && !detail.error && <SkeletonText lines={4} />}
           {detail.data && (
             <>
               <Stream events={detail.data.events} skip={isFinished(run.state) || run.state === 'waiting' ? run.summary : null} />
@@ -1193,7 +1193,8 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
             </Field>
             <div className="agents-runner-pick">
               <strong>{t('Where it is carried out')}</strong>
-              {!runners.data && <Spinner />}
+              {!runners.data && !runners.error && <SkeletonRows rows={2} />}
+              {runners.error && !runners.data && <ErrorNote message={runners.error} />}
               <label className="agents-where">
                 <input type="radio" name="agents-where" checked={!chosen} onChange={() => setOnRunner(null)} />
                 <span>

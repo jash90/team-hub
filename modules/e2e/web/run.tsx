@@ -8,7 +8,7 @@ import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
 import type { E2eStatus } from '@/bindings/E2eStatus.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ConfirmDialog, ErrorNote, Spinner, Tabs, Tag, attempt } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, SkeletonCard, SkeletonGroup, SkeletonRows, Tabs, Tag, attempt } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { Link, setParam, useSearchParams } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
@@ -151,7 +151,13 @@ export function RunView({ runId, project, data, act }: { runId: number; project:
         <div>{back}</div>
       </>
     ) : (
-      <Spinner />
+      // The run's summary over the panel of its tests, the shape the run arrives in.
+      <SkeletonGroup className="e2e-run-placeholder">
+        <SkeletonCard lines={2} />
+        <section className="panel">
+          <SkeletonRows rows={6} />
+        </section>
+      </SkeletonGroup>
     );
   }
 

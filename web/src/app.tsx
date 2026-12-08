@@ -7,7 +7,7 @@ import type { ProjectSummary } from './bindings/ProjectSummary.ts';
 import type { QuickHit } from './bindings/QuickHit.ts';
 import { Icon, type IconName } from './components/icon.tsx';
 import { NoSuchProject, useCurrentProjects } from './components/no-projects.tsx';
-import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, Spinner, Toaster, attempt, toast } from './components/ui.tsx';
+import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Spinner, Toaster, attempt, toast } from './components/ui.tsx';
 import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
@@ -161,7 +161,7 @@ export function App() {
 
 type Route = { pattern: string; render: (params: Params) => ReactNode };
 
-function ProjectScope({ projectKey, children }: { projectKey: string; children: ReactNode }) {
+function ProjectScope({ projectKey, placeholder = <SkeletonPage />, children }: { projectKey: string; placeholder?: ReactNode; children: ReactNode }) {
   const { boot } = useSession();
   const remote = useProjectData(projectKey);
   const listed = boot.projects.some((project) => project.key === projectKey);
@@ -182,8 +182,9 @@ function ProjectScope({ projectKey, children }: { projectKey: string; children: 
     return <ErrorNote message={remote.error} />;
   }
 
+  // The page's own skeleton, the one its code stood behind: the page keeps one shape until its data is here.
   if (!remote.data) {
-    return <Spinner />;
+    return placeholder;
   }
 
   return (
@@ -193,7 +194,11 @@ function ProjectScope({ projectKey, children }: { projectKey: string; children: 
   );
 }
 
-const inProject = (view: ReactNode) => (found: Params) => <ProjectScope projectKey={found.key.toUpperCase()}>{view}</ProjectScope>;
+const inProject = (view: ReactNode, placeholder: ReactNode) => (found: Params) => (
+  <ProjectScope projectKey={found.key.toUpperCase()} placeholder={placeholder}>
+    {view}
+  </ProjectScope>
+);
 
 /** The pages of the tracker itself, each with the view whose code it needs. */
 const CORE: (Route & { view: { preload: () => Promise<void> } })[] = [
@@ -205,13 +210,13 @@ const CORE: (Route & { view: { preload: () => Promise<void> } })[] = [
   // Where the desktop app sends its person to say yes to it: docs/desktop-pairing.md.
   { pattern: '/desktop/pair', view: PairView, render: () => <PairView /> },
   { pattern: '/settings/:tab?', view: SettingsView, render: (found) => <SettingsView tab={found.tab} /> },
-  { pattern: '/p/:key/board', view: BoardView, render: inProject(<BoardView />) },
-  { pattern: '/p/:key/backlog', view: BacklogView, render: inProject(<BacklogView />) },
-  { pattern: '/p/:key/epics', view: EpicsView, render: inProject(<EpicsView />) },
-  { pattern: '/p/:key/issues', view: SearchView, render: inProject(<SearchView scoped />) },
-  { pattern: '/p/:key/releases', view: ReleasesView, render: inProject(<ReleasesView />) },
-  { pattern: '/p/:key/schedule', view: ScheduleView, render: inProject(<ScheduleView />) },
-  { pattern: '/p/:key/settings/:tab?', view: ProjectSettingsView, render: (found) => <ProjectScope projectKey={found.key.toUpperCase()}><ProjectSettingsView tab={found.tab} /></ProjectScope> },
+  { pattern: '/p/:key/board', view: BoardView, render: inProject(<BoardView />, BoardView.fallback) },
+  { pattern: '/p/:key/backlog', view: BacklogView, render: inProject(<BacklogView />, BacklogView.fallback) },
+  { pattern: '/p/:key/epics', view: EpicsView, render: inProject(<EpicsView />, EpicsView.fallback) },
+  { pattern: '/p/:key/issues', view: SearchView, render: inProject(<SearchView scoped />, SearchView.fallback) },
+  { pattern: '/p/:key/releases', view: ReleasesView, render: inProject(<ReleasesView />, ReleasesView.fallback) },
+  { pattern: '/p/:key/schedule', view: ScheduleView, render: inProject(<ScheduleView />, ScheduleView.fallback) },
+  { pattern: '/p/:key/settings/:tab?', view: ProjectSettingsView, render: (found) => <ProjectScope projectKey={found.key.toUpperCase()} placeholder={ProjectSettingsView.fallback}><ProjectSettingsView tab={found.tab} /></ProjectScope> },
 ];
 
 /** Fetches the code of the page in the address (and of the issue open over it), so the first paint has it. */
@@ -604,7 +609,8 @@ function Notifications() {
                 {t('Mark all read')}
               </Button>
             </header>
-            {!list.data && <Spinner />}
+            {!list.data && !list.error && <SkeletonRows rows={3} />}
+            {list.error && !list.data && <ErrorNote message={list.error} />}
             {list.data?.length === 0 && <Empty icon="bell" title={t('Nothing new')} />}
             {list.data?.map((item) => (
               <button

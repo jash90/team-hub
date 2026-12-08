@@ -4,7 +4,7 @@ import { api } from '@/api.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { RepositoryInput } from '@/components/repository-input.tsx';
-import { Button, ErrorNote, Field, SettingsCard, Spinner, Tag, useBusy } from '@/components/ui.tsx';
+import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, Tag, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 
 import { BranchInput } from './branch-input.tsx';
@@ -158,7 +158,7 @@ export function TestSettings({ project }: { project: Project }) {
   }, [loaded]);
 
   if (!loaded || !plain) {
-    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner />;
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={4} />;
   }
 
   const set = (change: Partial<Plain>) => setPlain({ ...plain, ...change });

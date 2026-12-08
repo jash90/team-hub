@@ -8,7 +8,7 @@ import type { WikiSearchHit } from '@/bindings/WikiSearchHit.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTemplate } from '@/bindings/WikiTemplate.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Dialog, Field, Picker, Spinner, Tag, attempt, useBusy } from '@/components/ui.tsx';
+import { Button, Dialog, ErrorNote, Field, Picker, SkeletonForm, Tag, attempt, useBusy } from '@/components/ui.tsx';
 import { t, timeAgo } from '@/i18n/index.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -138,9 +138,11 @@ function CreatePageDialog({ issue, onClose }: { issue: Issue; onClose: () => voi
   const [busy, run] = useBusy();
 
   if (!spaces.data || !templates.data) {
+    const error = spaces.error ?? templates.error;
+
     return (
       <Dialog title={t('Create a page for {key}', { key: issue.key })} onClose={onClose}>
-        <Spinner />
+        {error ? <ErrorNote message={error} /> : <SkeletonForm fields={3} />}
       </Dialog>
     );
   }

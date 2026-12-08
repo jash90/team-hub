@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import { api } from '../api.ts';
 import type { MailSettings } from '../bindings/MailSettings.ts';
-import { Button, ErrorNote, Field, SettingsCard, Spinner, useBusy } from '../components/ui.tsx';
+import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, t } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
 
@@ -13,7 +13,15 @@ export function MailCard() {
     return <ErrorNote message={settings.error} />;
   }
 
-  return settings.data ? <MailForm settings={settings.data} reload={settings.reload} /> : <Spinner />;
+  if (!settings.data) {
+    return (
+      <SettingsCard title={t('E-mail')}>
+        <SkeletonForm fields={3} />
+      </SettingsCard>
+    );
+  }
+
+  return <MailForm settings={settings.data} reload={settings.reload} />;
 }
 
 function MailForm({ settings, reload }: { settings: MailSettings; reload: () => void }) {

@@ -4,7 +4,7 @@ import type { GithubPrDetail } from '@/bindings/GithubPrDetail.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
-import { Empty, ErrorNote, Spinner, Tag } from '@/components/ui.tsx';
+import { Empty, ErrorNote, SkeletonDetail, Tag } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -25,7 +25,11 @@ export function PullView({ id }: { id: number }) {
   }
 
   if (!detail.data) {
-    return <Spinner />;
+    return (
+      <div className="view pr-view">
+        <SkeletonDetail fields={4} lines={5} />
+      </div>
+    );
   }
 
   const { pr, body, commits, checkRuns, commitsError, checksError, actions, headSha } = detail.data;

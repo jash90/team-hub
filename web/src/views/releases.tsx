@@ -5,7 +5,7 @@ import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Version } from '../bindings/Version.ts';
 import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Markdown } from '../components/markdown.tsx';
-import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, Picker, ProgressBar, Spinner, Tag, attempt, copyText, useBusy } from '../components/ui.tsx';
+import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { changesIssues, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
 
@@ -117,8 +117,12 @@ function VersionIssues({ version }: { version: Version }) {
     (event) => event.projectId === project.id && changesIssues(event),
   );
 
+  if (issues.error && !issues.data) {
+    return <ErrorNote message={issues.error} />;
+  }
+
   if (!issues.data) {
-    return <Spinner />;
+    return <SkeletonRows rows={3} />;
   }
 
   return <div className="release-issues">{issues.data.length === 0 ? <p className="muted panel-empty">{t('No issues have this fix version yet.')}</p> : issues.data.map((issue) => <IssueLine key={issue.id} issue={issue} project={project} />)}</div>;
@@ -242,7 +246,7 @@ function NotesDialog({ version, onClose }: { version: Version; onClose: () => vo
         </>
       }
     >
-      {notes.data ? <Markdown text={notes.data.markdown} /> : <Spinner />}
+      {notes.data ? <Markdown text={notes.data.markdown} /> : notes.error ? <ErrorNote message={notes.error} /> : <SkeletonText lines={6} />}
     </Dialog>
   );
 }

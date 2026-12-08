@@ -9,13 +9,14 @@ import type { User } from '../bindings/User.ts';
 import { useIssueDrag, type DropSpot } from '../components/dnd.ts';
 import { Icon } from '../components/icon.tsx';
 import { DueDate, EpicChip, ModuleBadges, PriorityIcon, TypeIcon, canEdit, openIssue } from '../components/issue-bits.tsx';
-import { Avatar, Button, Dialog, Empty, personName, ErrorNote, Field, Picker, ProgressBar, Spinner, attempt, useBusy } from '../components/ui.tsx';
+import { Avatar, Button, Dialog, Empty, personName, ErrorNote, Field, Picker, ProgressBar, attempt, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { changesIssues, useProject, useRemote, useSession, useStored } from '../session.tsx';
 import { BOARD_ORDER, isBoardOrder, moveBody, movedRow, placeInColumn, readSort, sortIssues, type BoardSort, type SortKey } from './board-sort.ts';
 import type { CreateDefaults } from './create-issue.tsx';
 import { CreateIssueDialog } from './lazy.ts';
+import { BoardPlaceholder } from './placeholders.tsx';
 
 type Grouping = 'none' | 'epic' | 'assignee';
 type Lane = { id: string; title: string; assigneeId?: number | null; matches: (issue: IssueRow) => boolean };
@@ -232,8 +233,9 @@ export function BoardView() {
     return <ErrorNote message={board.error} />;
   }
 
+  // First load only: on a reload the old data stays on screen (see `components/ui/skeleton.tsx`).
   if (!board.data) {
-    return <Spinner />;
+    return <BoardPlaceholder columns={project.statuses.filter((status) => status.onBoard).length || undefined} />;
   }
 
   const data = board.data;

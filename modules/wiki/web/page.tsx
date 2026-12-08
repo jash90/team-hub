@@ -6,7 +6,7 @@ import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueLine } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, ErrorNote, Menu, Spinner, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Menu, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
@@ -16,6 +16,7 @@ import { Editor } from './editor.tsx';
 import { HistoryView } from './history.tsx';
 import { BASE, openTasks, pagePath, useProjects } from './lib.ts';
 import { LockIcon, PageBody, useAuthorName } from './parts.tsx';
+import { ArticleSkeleton } from './placeholders.tsx';
 
 export type PageMode = 'view' | 'edit' | 'history';
 
@@ -60,7 +61,7 @@ export function PageArea({ space, pageId, mode, nodes, titles, spaceKeys, onAdd,
   }
 
   if (!data || data.spaceKey !== space.key) {
-    return <Spinner />;
+    return <ArticleSkeleton />;
   }
 
   if (mode === 'edit') {

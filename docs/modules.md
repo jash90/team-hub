@@ -249,8 +249,12 @@ every page waits for: keep a heavy part that only one page needs behind `lazyVie
     `Tabs`, `Tag`, `Field`, `Empty`, `Spinner`, `ErrorNote`, `ProgressBar`, `Avatar`,
     `InlineEdit`, `SettingsCard`, `attempt()`, `useBusy()`, `toast()`, `copyText()`, and the
     skeleton placeholders for a first load (`Skeleton`, `SkeletonGroup`, `SkeletonText`,
-    `SkeletonRows`, `SkeletonCard`, `SkeletonCards`, `SkeletonTable`, `SkeletonForm`: shown on
-    `!data && !error`, never on `loading`; a spinner stays for work in progress). Each lives
+    `SkeletonRows`, `SkeletonCard`, `SkeletonCards`, `SkeletonTable`, `SkeletonForm`, and the
+    page-sized `SkeletonPage`, `SkeletonBoard`, `SkeletonDetail`: shown on `!data && !error`,
+    never on `loading`, with an error branch beside them; a spinner stays only for work in
+    progress, a redirect in flight, a labelled wait on a remote service and the app's boot;
+    a page returning early keeps the `.view` / `.view-head` frame its lazy fallback showed, so
+    it does not change shape on the way in). Each lives
     in its own file under `components/ui/`; import them from `ui.tsx`, which is what stays
     stable.
   - `@/components/icon.tsx` (`Icon`, the names are the keys of its table),

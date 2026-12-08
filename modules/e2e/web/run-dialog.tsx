@@ -17,7 +17,7 @@ import type { E2eTest } from '@/bindings/E2eTest.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Dialog, ErrorNote, Field, Spinner, useBusy } from '@/components/ui.tsx';
+import { Button, Dialog, ErrorNote, Field, Skeleton, SkeletonGroup, SkeletonRows, Spinner, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
@@ -346,7 +346,11 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
 
         <div className="e2e-pick-field">
           <strong>{t('1. Branch')}</strong>
-          {!list && !branches.error && <Spinner />}
+          {!list && !branches.error && (
+            <SkeletonGroup>
+              <Skeleton width="100%" height={32} />
+            </SkeletonGroup>
+          )}
           {branches.error && <ErrorNote message={branches.error} />}
           {list?.available && <BranchPicker branches={list.branches} defaultBranch={list.defaultBranch} value={shownBranch} onChange={pickBranch} truncated={list.truncated} />}
           {list && !list.available && (
@@ -391,7 +395,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
               </Button>
             </p>
           )}
-          {target !== null && !cannotList && !catalog.data && !catalog.error && <Spinner />}
+          {target !== null && !cannotList && !catalog.data && !catalog.error && <SkeletonRows rows={3} />}
           {catalog.error && <ErrorNote message={catalog.error} />}
           {listing && isActive(listing) && !found && (
             <>
@@ -494,7 +498,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
         </Field>
         <div className="e2e-where-pick" role="radiogroup" aria-label={t('Where it is carried out')}>
           <strong>{t('Where it is carried out')}</strong>
-          {!runners.data && !runners.error && <Spinner />}
+          {!runners.data && !runners.error && <SkeletonRows rows={2} />}
           <label className="e2e-where">
             <input type="radio" name="e2e-where" checked={!pinned} onChange={() => setOnRunner(null)} />
             <span>

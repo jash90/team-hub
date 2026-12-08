@@ -9,7 +9,7 @@ import type { WikiTasksResult } from '@/bindings/WikiTasksResult.ts';
 import type { WikiTemplate } from '@/bindings/WikiTemplate.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { IssueKey } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, Dialog, Field, Picker, Spinner, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, Dialog, Field, Picker, Skeleton, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -366,7 +366,11 @@ export function TasksDialog({ page, onClose, onDone }: { page: WikiPageDetail; o
           </Field>
           <Field label={t('Type')}>
             {projectKey && !project ? (
-              <Spinner />
+              // A label holds no block: the shape and its spoken "Loading…" stay inline.
+              <>
+                <span className="visually-hidden">{t('Loading…')}</span>
+                <Skeleton width="100%" height={32} />
+              </>
             ) : (
               <Picker
                 value={typeId}

@@ -10,7 +10,7 @@ import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
 import type { E2eStatus } from '@/bindings/E2eStatus.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Markdown } from '@/components/markdown.tsx';
-import { Button, Dialog, Empty, Spinner, Tabs, Tag } from '@/components/ui.tsx';
+import { Button, Dialog, Empty, SkeletonDetail, SkeletonText, Tabs, Tag } from '@/components/ui.tsx';
 import { formatDateTime, t } from '@/i18n/index.ts';
 import { Link, setParam, useSearchParams } from '@/router.tsx';
 import { useProject, useRemote, useStored } from '@/session.tsx';
@@ -405,7 +405,7 @@ function AtFailure({ attempt, active }: { attempt: E2eSessionAttempt; active: bo
             <NotSent active={active} />
           ) : open ? (
             text.text === null ? (
-              text.error ? <span className="muted">{text.error}</span> : <Spinner />
+              text.error ? <span className="muted">{text.error}</span> : <SkeletonText lines={6} />
             ) : (
               <pre className="e2e-screen-text">{text.text}</pre>
             )
@@ -521,7 +521,7 @@ function Trace({ artifactId }: { artifactId: number | null }) {
         </>
       }
     >
-      {open ? page.text === null ? page.error ? <span className="muted">{page.error}</span> : <Spinner /> : <Markdown text={page.text} className="e2e-trace" /> : <span className="muted">{t('Every step with what it did, what the app logged, and the screen at failure, as the framework wrote it.')}</span>}
+      {open ? page.text === null ? page.error ? <span className="muted">{page.error}</span> : <SkeletonText lines={8} /> : <Markdown text={page.text} className="e2e-trace" /> : <span className="muted">{t('Every step with what it did, what the app logged, and the screen at failure, as the framework wrote it.')}</span>}
     </Section>
   );
 }
@@ -841,7 +841,7 @@ export function SessionView({ id }: { id: number }) {
           <BackIcon size={14} />
           {t('Tests')}
         </Link>
-        {session.error ? <Empty icon="alert" title={session.error} /> : <Spinner />}
+        {session.error ? <Empty icon="alert" title={session.error} /> : <SkeletonDetail fields={5} lines={6} />}
       </div>
     );
   }

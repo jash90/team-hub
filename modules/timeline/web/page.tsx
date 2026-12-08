@@ -10,7 +10,7 @@ import type { TimelineProject } from '@/bindings/TimelineProject.ts';
 import type { TimelineStatus } from '@/bindings/TimelineStatus.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, openIssue } from '@/components/issue-bits.tsx';
-import { Button, Empty, ErrorNote, Menu, ProgressBar, Spinner, toast } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, Menu, ProgressBar, Skeleton, SkeletonGroup, toast } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { useProject, useRemote, useStored, type LiveEvent } from '@/session.tsx';
 import { CreateIssueDialog } from '@/views/lazy.ts';
@@ -331,7 +331,7 @@ export function TimelineView() {
         </div>
       </header>
       {remote.error && <ErrorNote message={remote.error} />}
-      {!data && !remote.error && <Spinner />}
+      {!data && !remote.error && <TimelineSkeleton />}
       {data && data.epics.length === 0 && (
         <section className="panel">
           <Empty icon="layers" title={t('No epics yet')}>
@@ -348,5 +348,38 @@ export function TimelineView() {
       {editing && <DatesDialog target={editing} onSave={(start, due) => void setDates(editing.key, start, due)} onClose={() => setEditing(null)} />}
       {creating && epicType && <CreateIssueDialog projectKey={project.key} defaults={{ typeId: epicType.id }} onClose={() => setCreating(false)} />}
     </div>
+  );
+}
+
+// Bars that start further right on each row, like epics planned one after another.
+const SKELETON_BARS = [
+  { left: '4%', width: '34%' },
+  { left: '18%', width: '26%' },
+  { left: '30%', width: '42%' },
+  { left: '46%', width: '22%' },
+  { left: '58%', width: '30%' },
+];
+
+/** The timeline while its epics load: the tools bar, then a row per epic with its name at the side and a bar. */
+function TimelineSkeleton() {
+  return (
+    <SkeletonGroup className="panel timeline">
+      <div className="panel-head timeline-tools">
+        <Skeleton width={160} height={26} />
+      </div>
+      {SKELETON_BARS.map((bar, index) => (
+        <div key={index} className="timeline-row">
+          <div className="timeline-side timeline-skeleton-side">
+            <Skeleton width={`${70 - index * 6}%`} />
+            <Skeleton width={90} height={10} />
+          </div>
+          <div className="timeline-skeleton-track">
+            <div className="timeline-skeleton-bar" style={{ left: bar.left, width: bar.width }}>
+              <Skeleton width="100%" height={22} />
+            </div>
+          </div>
+        </div>
+      ))}
+    </SkeletonGroup>
   );
 }

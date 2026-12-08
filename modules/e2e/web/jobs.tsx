@@ -8,7 +8,7 @@ import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Avatar, Button, Empty, ErrorNote, Spinner, Tag, attempt } from '@/components/ui.tsx';
+import { Avatar, Button, Empty, ErrorNote, SkeletonDetail, Tag, attempt } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
@@ -333,7 +333,7 @@ export function JobView({ id }: { id: number }) {
     return (
       <div className="view e2e-view">
         {back}
-        {detail.error ? <Empty icon="alert" title={detail.error} /> : <Spinner />}
+        {detail.error ? <Empty icon="alert" title={detail.error} /> : <SkeletonDetail fields={5} lines={8} />}
       </div>
     );
   }

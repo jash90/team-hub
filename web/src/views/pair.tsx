@@ -2,7 +2,7 @@ import { useState } from 'react';
 
 import { api, errorMessage } from '../api.ts';
 import type { DesktopPairing } from '../bindings/DesktopPairing.ts';
-import { Button, ErrorNote, Spinner } from '../components/ui.tsx';
+import { Button, ErrorNote, Skeleton, SkeletonGroup, SkeletonText } from '../components/ui.tsx';
 import { formatDateTime, t } from '../i18n/index.ts';
 import { Link, useSearchParams } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
@@ -69,7 +69,23 @@ export function PairView() {
   }
 
   if (!pairing.data) {
-    return <Spinner />;
+    return (
+      <SkeletonGroup className="view view-narrow">
+        <header className="view-head">
+          <div>
+            <h1>{t('Connect the desktop app')}</h1>
+            <SkeletonText lines={2} />
+          </div>
+        </header>
+        {/* The explanation, the code the app shows, and the two answers. */}
+        <SkeletonGroup className="skeleton-text">
+          <Skeleton width="90%" />
+          <Skeleton width={220} height={40} />
+          <Skeleton width="75%" />
+          <Skeleton width={96} height={32} />
+        </SkeletonGroup>
+      </SkeletonGroup>
+    );
   }
 
   return (

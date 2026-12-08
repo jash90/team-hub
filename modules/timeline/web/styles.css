@@ -18,6 +18,28 @@
   overflow: hidden;
 }
 
+/* ---------- while the epics load (TimelineSkeleton in page.tsx) ---------- */
+
+.timeline-skeleton-side {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.timeline-skeleton-track {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+
+.timeline-skeleton-bar {
+  position: absolute;
+}
+
 /* ---------- controls ---------- */
 
 .timeline-tools {

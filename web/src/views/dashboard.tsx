@@ -7,11 +7,12 @@ import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
 import { IssueKey, IssueLine } from '../components/issue-bits.tsx';
 import { NoProjects, useCurrentProjects } from '../components/no-projects.tsx';
-import { Avatar, ErrorNote, ProgressBar, Spinner } from '../components/ui.tsx';
+import { Avatar, ErrorNote, ProgressBar, SkeletonRows } from '../components/ui.tsx';
 import { countOf, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { useModules } from '../modules.ts';
 import { Link } from '../router.tsx';
 import { changesIssues, useRemote, useSession } from '../session.tsx';
+import { DashboardPlaceholder } from './placeholders.tsx';
 
 /** The configurations of the projects whose issues are on screen. */
 function useProjectsOf(issues: IssueRow[]): Map<number, Project> {
@@ -134,7 +135,7 @@ export function DashboardView() {
   }
 
   if (!data) {
-    return <Spinner />;
+    return <DashboardPlaceholder />;
   }
 
   if (current.length === 0) {
@@ -213,7 +214,9 @@ export function DashboardView() {
           )}
         </div>
         <div className="dashboard-side">
-          <Section title={t('Activity')}>{activity.data ? activity.data.length > 0 ? <ActivityFeed items={activity.data} /> : <p className="muted panel-empty">{t('Nothing has happened yet.')}</p> : <Spinner />}</Section>
+          <Section title={t('Activity')}>
+            {activity.data ? activity.data.length > 0 ? <ActivityFeed items={activity.data} /> : <p className="muted panel-empty">{t('Nothing has happened yet.')}</p> : activity.error ? <ErrorNote message={activity.error} /> : <SkeletonRows rows={4} />}
+          </Section>
         </div>
       </div>
     </div>

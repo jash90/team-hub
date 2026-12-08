@@ -7,7 +7,7 @@ import type { ConfluenceRemoteSpace } from '@/bindings/ConfluenceRemoteSpace.ts'
 import type { ConfluenceSettings } from '@/bindings/ConfluenceSettings.ts';
 import type { ConfluenceTestResult } from '@/bindings/ConfluenceTestResult.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ErrorNote, Field, Picker, SettingsCard, Spinner, Tag, attempt, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Spinner, Tag, attempt, toast, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -294,7 +294,7 @@ function AdminSettings() {
   const imports = useRemote(() => api.get<ConfluenceImport[]>(`${BASE}/imports`), [], (event) => event.kind === 'confluence.imported');
 
   if (!settings.data) {
-    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner />;
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={4} />;
   }
 
   return (
