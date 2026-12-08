@@ -246,6 +246,9 @@ pub struct UnsentPage {
     /// Who saved the versions not sent, in the order they first did; the importer and other
     /// systems are not people and are left out.
     pub editors: Vec<String>,
+    /// The versions not sent, newest first, as (version, body): the source may already have one
+    /// of them, sent by a push whose answer was lost.
+    pub revisions: Vec<(i64, String)>,
 }
 
 /// The mirrored pages of a space with edits that were not sent to the source.
@@ -265,6 +268,7 @@ pub fn unsent_pages(connection: &Connection, space_id: Id) -> ApiResult<Vec<Unse
                     title: row.get(4)?,
                     body: row.get(5)?,
                     editors: Vec::new(),
+                    revisions: Vec::new(),
                 },
                 row.get::<_, i64>(6)?,
             ))
@@ -284,6 +288,13 @@ pub fn unsent_pages(connection: &Connection, space_id: Id) -> ApiResult<Vec<Unse
                 page.editors.push(name);
             }
         }
+
+        page.revisions = query_all(
+            connection,
+            "SELECT version, body FROM wiki_revision WHERE page_id = ?1 AND version > ?2 ORDER BY version DESC",
+            (page.id, *synced),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
     }
 
     Ok(pages.into_iter().map(|(page, _)| page).collect())

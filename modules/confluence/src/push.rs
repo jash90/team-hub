@@ -3,8 +3,8 @@
 //!
 //! A page goes back only on top of the version it was last imported or sent as. When Confluence
 //! has another version, nothing is written on either side: the page is held as a conflict with
-//! both bodies, unless that version already reads as the edits do (an edit Confluence took whose
-//! answer was lost), which counts as sent. A page is refused, and held with the reason, when
+//! both bodies, unless that version already reads as one of the versions not sent (an edit
+//! Confluence took whose answer was lost), which counts as that version sent. A page is refused, and held with the reason, when
 //! writing it back would lose something: what `to_storage::write_back_losses` finds on the page as Confluence has it now,
 //! attachments (not handled here yet), elements Confluence has that the copy here does not keep,
 //! and locked elements removed in the wiki. Moves and renames are not sent; the title goes back
@@ -65,8 +65,6 @@ pub fn lock_reason(storage: &str) -> Option<&'static str> {
 pub enum Prepared {
     /// Write this storage as the next version.
     Write(String),
-    /// Confluence has another version than `base_version`, which already reads as the edits do.
-    Sent(i64),
     /// Confluence has another version than `base_version`.
     Conflict,
     Refused(&'static str),
@@ -77,7 +75,7 @@ pub enum Prepared {
 /// of the page's locked elements, the only place they are written back from.
 pub fn prepare(base_version: i64, body: &str, locked: &BTreeMap<String, String>, remote: &RemotePage) -> Prepared {
     if remote.version != base_version {
-        return if already_there(body, locked, remote) { Prepared::Sent(remote.version) } else { Prepared::Conflict };
+        return Prepared::Conflict;
     }
 
     let Some(storage) = remote.storage.as_deref() else {
@@ -133,7 +131,8 @@ pub fn version_message(editors: &[String], fallback: &str) -> String {
 
 /// What became of one page's edits.
 enum Outcome {
-    Sent(i64),
+    /// Confluence has version `local` here as its version `remote`.
+    Sent { local: i64, remote: i64 },
     Held { state: &'static str, reason: &'static str, remote_version: Option<i64>, remote_body: Option<String> },
     Failed(String),
 }
@@ -142,6 +141,11 @@ fn markdown_of(storage: Option<&str>) -> Option<String> {
     let storage = storage?;
 
     std::panic::catch_unwind(|| convert_storage(storage).markdown).ok()
+}
+
+/// The newest version here not sent that the page as Confluence has it already reads as.
+fn sent_as(page: &UnsentPage, locked: &BTreeMap<String, String>, remote: &RemotePage) -> Option<i64> {
+    page.revisions.iter().find(|(_, body)| already_there(body, locked, remote)).map(|(version, _)| *version)
 }
 
 fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, String>, message: &str) -> Outcome {
@@ -157,16 +161,20 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
     };
 
     match prepare(page.source_version, &page.body, locked, &remote) {
-        Prepared::Sent(version) => Outcome::Sent(version),
-        Prepared::Conflict => conflict(&remote),
+        Prepared::Conflict => match sent_as(page, locked, &remote) {
+            Some(local) => Outcome::Sent { local, remote: remote.version },
+            None => conflict(&remote),
+        },
         Prepared::Refused(reason) => Outcome::Held { state: "refused", reason, remote_version: Some(remote.version), remote_body: None },
         Prepared::Write(storage) => match client.update_page(&page.source_id, &remote.title, page.source_version + 1, &storage, message) {
-            Ok(Put::Saved(version)) => Outcome::Sent(version),
+            Ok(Put::Saved(version)) => Outcome::Sent { local: page.version, remote: version },
             // Changed in Confluence between the read and the write, or an earlier try of this
             // write was taken although its answer was lost: what it has now decides.
             Ok(Put::Stale) => match client.page(&page.source_id) {
-                Ok(now) if already_there(&page.body, locked, &now) => Outcome::Sent(now.version),
-                Ok(now) => conflict(&now),
+                Ok(now) => match sent_as(page, locked, &now) {
+                    Some(local) => Outcome::Sent { local, remote: now.version },
+                    None => conflict(&now),
+                },
                 Err(_) => Outcome::Held { state: "conflict", reason: CONFLICT, remote_version: None, remote_body: None },
             },
             Err(error) => Outcome::Failed(error.message),
@@ -215,8 +223,8 @@ pub fn is_two_way(connection: &Connection, space_id: Id) -> ApiResult<bool> {
 /// Records what became of one page's edits, and adds it to the report.
 fn record(tx: &Tx, page: &UnsentPage, outcome: Outcome, report: &mut ConfluenceImportReport) -> ApiResult<()> {
     match outcome {
-        Outcome::Sent(version) => {
-            store::mark_sent(tx, page.id, &page.source_id, page.version, version)?;
+        Outcome::Sent { local, remote } => {
+            store::mark_sent(tx, page.id, &page.source_id, local, remote)?;
             release(tx, page.id)?;
             report.pushed += 1;
         }
@@ -336,17 +344,31 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_version_that_already_reads_as_the_edits_counts_as_sent() {
+    fn a_version_not_sent_is_recognised_in_what_confluence_has_whatever_its_form() {
         let none = BTreeMap::new();
         // Markdown not written the way the converter writes it, and storage Confluence rewrote.
         let body = "* one\n* two\n\n__bold__ text";
         let storage = markdown_to_storage(body, &none).storage;
         assert_ne!(convert_storage(&storage).markdown, body, "the body is not in the converter's own form");
 
-        assert_eq!(prepare(3, body, &none, &remote(4, &storage)), Prepared::Sent(4));
-        assert_eq!(prepare(3, body, &none, &remote(4, &storage.replace("<strong>", "<b>").replace("</strong>", "</b>"))), Prepared::Sent(4));
-        assert_eq!(prepare(3, body, &none, &remote(4, &storage.replace("two", "three"))), Prepared::Conflict);
-        assert_eq!(prepare(3, body, &none, &RemotePage { storage: None, ..remote(4, "") }), Prepared::Conflict);
+        assert!(already_there(body, &none, &remote(4, &storage)));
+        assert!(already_there(body, &none, &remote(4, &storage.replace("<strong>", "<b>").replace("</strong>", "</b>"))));
+        assert!(!already_there(body, &none, &remote(4, &storage.replace("two", "three"))));
+        assert!(!already_there(body, &none, &RemotePage { storage: None, ..remote(4, "") }));
+
+        // The newest version not sent that Confluence has: later saves stay unsent on top of it.
+        let page = UnsentPage {
+            id: 1,
+            source_id: "1".to_string(),
+            source_version: 3,
+            version: 6,
+            title: "Home".to_string(),
+            body: "Saved after".to_string(),
+            editors: Vec::new(),
+            revisions: vec![(6, "Saved after".to_string()), (5, body.to_string()), (4, "First try".to_string())],
+        };
+        assert_eq!(sent_as(&page, &none, &remote(4, &storage)), Some(5));
+        assert_eq!(sent_as(&page, &none, &remote(4, "<p>Changed there</p>")), None);
     }
 
     #[test]

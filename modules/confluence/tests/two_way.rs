@@ -354,12 +354,22 @@ async fn an_edit_confluence_took_without_answering_counts_as_sent_and_is_not_wri
     assert_eq!(titles(&report["failed"]), [("Home".to_string(), "Confluence did not take the request: Not allowed".to_string())], "{report}");
     assert_eq!(fake.take_writes().len(), 1);
 
+    // Saved again before the next sync, which finds the earlier version there and writes nothing...
+    edit(&member, "Home", "Welcome to *all* of our docs.").await;
     let report = sync(&owner).await;
     assert_eq!((report["pushed"].as_i64(), report["conflicts"].clone(), report["failed"].clone()), (Some(1), json!([]), json!([])), "{report}");
     assert!(fake.take_writes().is_empty(), "nothing is written twice");
     let home = page(&member, "Home").await;
-    assert_eq!((home["version"].as_i64(), home["sourceVersion"].as_i64(), home["body"].as_str()), (Some(3), Some(3), Some("Welcome to *all* our docs.")));
+    assert_eq!((home["version"].as_i64(), home["sourceVersion"].as_i64(), home["body"].as_str()), (Some(4), Some(3), Some("Welcome to *all* of our docs.")));
     assert_eq!(held(&app, id), None);
+
+    // ...and the later save goes with the sync after, on top of it.
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["conflicts"].clone()), (Some(1), json!([])), "{report}");
+    let writes = fake.take_writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].1["version"]["number"], 4);
+    assert_eq!(page(&member, "Home").await["sourceVersion"], 4);
 
     // The next change in Confluence comes through again.
     fake.edit("1", "<p>Changed in Confluence.</p>");
