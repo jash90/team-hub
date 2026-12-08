@@ -207,6 +207,15 @@ pub enum Put {
     Stale,
 }
 
+/// What became of a page sent to be created.
+pub enum Made {
+    /// Created, as this page.
+    Page(RemotePage),
+    /// Refused as clashing with what the space has (409): a page with this title, maybe one
+    /// Confluence created from an earlier try whose answer was lost.
+    Clash,
+}
+
 /// Confluence sends ids as strings, older servers as numbers.
 fn text_of(value: &Value) -> Option<String> {
     match value {
@@ -311,9 +320,9 @@ impl Client {
     /// Atlassian the token is renewed once a call and the request sent again: a token that has
     /// just run out does not end a long import, and one rejected again is not renewed in circles.
     /// A 409 is returned as an answer, for the caller to say what it means; it is never taken for
-    /// a rejected token. Sending a change again is safe only because a change names the version it
-    /// goes on top of: a second copy of one Confluence already took is refused as stale, never
-    /// stored twice.
+    /// a rejected token. Sending a write again is safe because Confluence refuses a second copy of
+    /// one it already took: a change names the version it goes on top of (stale), a page created
+    /// takes a title the space then has (a clash), and a page moved to the trash is not found.
     fn exchange(&self, send: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> ApiResult<(u16, Value)> {
         let call = |authorization: &str| send(authorization).map_err(|error| ApiError::upstream(format!("Could not reach Confluence: {error}")));
         let mut pause = BACKOFF;
@@ -535,7 +544,7 @@ impl Client {
 
     /// Creates a page in a space, under the page `parent` or at the top of the space. Sent once
     /// more after a lost answer, it is refused, as a page with that title already exists.
-    pub fn create_page(&self, space_key: &str, title: &str, parent: Option<&str>, storage: &str, message: &str) -> ApiResult<RemotePage> {
+    pub fn create_page(&self, space_key: &str, title: &str, parent: Option<&str>, storage: &str, message: &str) -> ApiResult<Made> {
         let ancestors: Vec<Value> = parent.map(|id| json!({ "id": id })).into_iter().collect();
         let body = json!({
             "type": "page",
@@ -547,13 +556,18 @@ impl Client {
             "body": { "storage": { "value": storage, "representation": "storage" } },
         });
         let url = format!("{}/rest/api/content", self.base);
-        let (_, answer) = self
+        let (status, answer) = self
             .exchange(|authorization| self.agent.post(url.as_str()).header("Authorization", authorization).header("Accept", "application/json").send_json(&body))
             .map_err(|error| if error.message == FORBIDDEN { ApiError::upstream(NO_CREATE) } else { error })?;
+
+        if status == 409 {
+            return Ok(Made::Clash);
+        }
+
         let mut page = self.remote_page(&answer).ok_or_else(|| ApiError::upstream("Confluence sent a page without an id"))?;
         page.version = page.version.max(1);
 
-        Ok(page)
+        Ok(Made::Page(page))
     }
 
     /// Moves a page to the space's trash. Never purges: that takes `status=trashed`, which is
@@ -561,9 +575,15 @@ impl Client {
     pub fn trash_page(&self, id: &str) -> ApiResult<()> {
         let url = self.content_url(id)?;
 
-        self.exchange(|authorization| self.agent.delete(url.as_str()).header("Authorization", authorization).header("Accept", "application/json").call())
-            .map(|_| ())
-            .map_err(|error| if error.message == FORBIDDEN { ApiError::upstream(NO_DELETE) } else { error })
+        let (status, _) = self
+            .exchange(|authorization| self.agent.delete(url.as_str()).header("Authorization", authorization).header("Accept", "application/json").call())
+            .map_err(|error| if error.message == FORBIDDEN { ApiError::upstream(NO_DELETE) } else { error })?;
+
+        // A refusal (409) is not a page moved to the trash.
+        match status {
+            200..=299 => Ok(()),
+            other => Err(ApiError::upstream(format!("Confluence answered with status {other}"))),
+        }
     }
 
     /// Stores a new version of a page's body, on top of version `version - 1` only. The title is

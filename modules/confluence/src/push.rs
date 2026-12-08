@@ -27,7 +27,7 @@ use hub_core::Id;
 use hub_mod_wiki::store::{self, SpaceRecord, UnsentPage};
 use rusqlite::Connection;
 
-use crate::client::{self, Client, Put, RemotePage, NOT_FOUND, NO_DELETE};
+use crate::client::{self, Client, Made, Put, RemotePage, NOT_FOUND, NO_DELETE};
 use crate::convert::{convert_storage, WriteBackLoss};
 use crate::import::{self, ImportConfig, SOURCE};
 use crate::locked;
@@ -477,7 +477,18 @@ fn create_one(client: &Client, space_key: &str, page: &NewPage, parent: Option<&
     }
 
     match client.create_page(space_key, &page.title, parent, &exported.storage, message) {
-        Ok(created) => Creation::Created(created, page.version),
+        Ok(Made::Page(created)) => Creation::Created(created, page.version),
+        // Refused as clashing with a page the space has (409): this page, created by a try whose
+        // answer was lost, or another page with this title, maybe one in the trash. Never a token
+        // problem, and not a failure to try again: the page waits to be renamed.
+        Ok(Made::Clash) => match client.find_page(space_key, &page.title) {
+            Ok(Some(found)) => match ours(&found) {
+                Some(version) => Creation::Created(found, version),
+                None => Creation::Refused(TITLE_TAKEN),
+            },
+            Ok(None) => Creation::Refused(TITLE_TAKEN),
+            Err(error) => Creation::Failed(error.message),
+        },
         // Taken although its answer was lost, and refused when sent again: what Confluence has decides.
         Err(error) => match client.find_page(space_key, &page.title) {
             Ok(Some(found)) => match ours(&found) {

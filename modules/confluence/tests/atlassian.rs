@@ -703,3 +703,189 @@ async fn a_two_way_mirror_imported_through_the_connection_is_not_pushed_with_the
     assert_eq!(setup.calls().0, Vec::<String>::new());
     assert!(setup.fake.take_writes().is_empty());
 }
+
+// ---- Pages created and moved to the trash through the connection (TEAM-58) ----
+
+const TITLE_TAKEN: &str = "Confluence already has another page with this title in the space; rename this page to create it there";
+
+/// The id here of the page `title` of the space DOC.
+async fn page_id(client: &Client, title: &str) -> Value {
+    let nodes = client.get("/wiki/spaces/DOC/tree").await;
+
+    nodes.as_array().unwrap().iter().find(|node| node["title"] == title).unwrap_or_else(|| panic!("no page \"{title}\" in {nodes}"))["id"].clone()
+}
+
+fn entries(list: &Value) -> Vec<(String, String)> {
+    list.as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| (entry["title"].as_str().unwrap().to_string(), entry["reason"].as_str().unwrap().to_string()))
+        .collect()
+}
+
+impl Setup {
+    /// The space DOC imported however Confluence is reached now and switched to two-way sync, a
+    /// page Setup made here under Home, and the page Archive deleted here with "also move it to
+    /// the Confluence trash". Nothing asked of Confluence since, no token renewed.
+    async fn two_way_with_a_create_and_a_trash(&self) {
+        assert_eq!(self.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
+        self.admin.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
+        self.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+        let home = page_id(&self.admin, "Home").await;
+        self.admin.post("/wiki/spaces/DOC/pages", json!({ "title": "Setup", "body": "Install **it**.", "parentId": home })).await;
+
+        let archive = page_id(&self.admin, "Archive").await;
+        let (status, answer) = self.admin.send(Method::DELETE, &format!("/wiki/pages/{archive}?recursive=true&trash=true"), None).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+
+        self.calls();
+        self.fake.take_creates();
+        self.fake.take_deletes();
+        self.atlassian.state().refresh_requests = 0;
+    }
+
+    /// The pages the fake was sent to create or move to the trash since requests were last
+    /// drained, as (request, Authorization).
+    fn creates_and_trashes(&self) -> Vec<(String, String)> {
+        self.fake.with(|upstream| {
+            upstream
+                .requests
+                .iter()
+                .filter(|request| request.0.starts_with("POST ") || request.0.starts_with("DELETE "))
+                .map(|request| (request.0.clone(), request.3.clone()))
+                .collect()
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_made_here_and_one_deleted_go_through_atlassian_to_the_sites_api_each_renewing_the_token_once() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_a_create_and_a_trash().await;
+
+    // The token runs out just before the move to the trash, and again just before the create:
+    // each is rejected once, the token renewed, and the request sent again with the renewed one.
+    // The sync sends the move to the trash first, then looks for the title, then creates.
+    let stand_in = setup.atlassian.clone();
+    let seen = Arc::new(AtomicUsize::new(0));
+
+    setup.take_bearers(Arc::new(move |token: &str| {
+        match seen.fetch_add(1, Ordering::SeqCst) {
+            0 => stand_in.state().access_tokens.push("ran-out".to_string()),
+            3 => stand_in.state().access_tokens.push("ran-out-again".to_string()),
+            _ => {}
+        }
+
+        stand_in.state().access_tokens.last().is_some_and(|latest| latest == token)
+    }));
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    assert_eq!(
+        (report["trashed"].as_i64(), report["createdRemote"].as_i64(), report["refused"].clone(), report["failed"].clone()),
+        (Some(1), Some(1), json!([]), json!([])),
+        "{report}"
+    );
+    assert_eq!(
+        setup.creates_and_trashes(),
+        [
+            ("DELETE /rest/api/content/5".to_string(), "Bearer at-1".to_string()),
+            ("DELETE /rest/api/content/5".to_string(), "Bearer at-2".to_string()),
+            ("POST /rest/api/content".to_string(), "Bearer at-2".to_string()),
+            ("POST /rest/api/content".to_string(), "Bearer at-3".to_string()),
+        ]
+    );
+    assert_eq!(setup.renewals(), 2, "once for each request rejected");
+
+    let (addresses, signed) = setup.calls();
+
+    assert!(addresses.iter().all(|path| path.starts_with("/ex/confluence/cloud-acme/wiki/rest/api/")), "{addresses:?}");
+    assert!(addresses.contains(&"/ex/confluence/cloud-acme/wiki/rest/api/content/5".to_string()), "{addresses:?}");
+    assert!(addresses.contains(&"/ex/confluence/cloud-acme/wiki/rest/api/content".to_string()), "{addresses:?}");
+    assert!(signed.iter().all(|header| header.starts_with("Bearer at-")), "{signed:?}");
+
+    // Moved to the trash once, never purged; created once, under Home's Confluence page.
+    assert_eq!(setup.fake.take_deletes(), [("5".to_string(), String::new())]);
+    assert!(setup.fake.in_trash("5"));
+
+    let creates = setup.fake.take_creates();
+
+    assert_eq!(creates.len(), 1, "taken once, after the renewal");
+    assert_eq!((creates[0].1["title"].as_str(), creates[0].1["ancestors"].clone()), (Some("Setup"), json!([{ "id": "1" }])));
+
+    // The page here mirrors it now, with a link to the site, not to the API.
+    let made = setup.admin.get(&format!("/wiki/pages/{}", page_id(&setup.admin, "Setup").await)).await;
+
+    assert_eq!(made["sourceId"].as_str(), Some(creates[0].0.as_str()));
+    assert!(made["sourceUrl"].as_str().unwrap().starts_with(&format!("{SITE}/wiki/")), "{made}");
+    assert_eq!(setup.text("SELECT source_id FROM wiki_deleted"), None, "gone once in the trash");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_or_a_move_to_the_trash_confluence_refuses_as_a_conflict_through_atlassian_is_refused_and_never_renews_the_token() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_a_create_and_a_trash().await;
+    setup.fake.with(|upstream| {
+        upstream.post_failures.push((409, false));
+        upstream.delete_failures.push(409);
+    });
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(0), Some(0)), "{report}");
+    assert_eq!(entries(&report["refused"]), [("Setup".to_string(), TITLE_TAKEN.to_string())]);
+    assert_eq!(entries(&report["failed"]), [("Archive".to_string(), "Confluence answered with status 409".to_string())]);
+    // Each sent once, refused, and not taken for a rejected token.
+    assert_eq!(
+        setup.creates_and_trashes(),
+        [("DELETE /rest/api/content/5".to_string(), "Bearer at-1".to_string()), ("POST /rest/api/content".to_string(), "Bearer at-1".to_string())]
+    );
+    assert_eq!(setup.renewals(), 0);
+    assert!(setup.fake.take_creates().is_empty());
+    assert_eq!(setup.fake.titled("Setup"), None);
+    assert!(!setup.fake.in_trash("5"));
+
+    // Both wait for the next sync, which takes them.
+    assert_eq!(setup.text("SELECT source_id FROM wiki_deleted WHERE trash = 1").as_deref(), Some("5"));
+    assert_eq!(setup.text("SELECT CAST(COUNT(*) AS TEXT) FROM confluence_create").as_deref(), Some("1"));
+    setup.calls();
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64(), report["failed"].clone()), (Some(1), Some(1), json!([])), "{report}");
+    assert!(setup.fake.in_trash("5"));
+    assert!(setup.fake.titled("Setup").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_not_granted_to_write_to_confluence_creates_and_trashes_nothing_and_says_to_reconnect() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_a_create_and_a_trash().await;
+    setup.admin.put("/confluence/settings", json!({ "baseUrl": setup.fake.base_url, "email": EMAIL, "clearToken": true })).await;
+    setup.connect(FIRST_ORG, CLOUD_ID, SITE, "at-1", &all_but(&["write:confluence-content"]));
+    setup.calls();
+
+    let (status, message) = setup.admin.refused(Method::POST, "/confluence/imports/DOC/sync", None).await;
+
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, NO_WRITE_SCOPE));
+    assert_eq!(setup.calls().0, Vec::<String>::new(), "nothing is sent to Confluence");
+    assert!(setup.fake.take_creates().is_empty());
+    assert!(setup.fake.take_deletes().is_empty());
+    assert_eq!(setup.renewals(), 0);
+    assert!(!setup.fake.in_trash("5"));
+    assert_eq!(setup.fake.titled("Setup"), None);
+
+    // Granted again, both go.
+    setup.connect(FIRST_ORG, CLOUD_ID, SITE, "at-1", &SCOPES.join(" "));
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(1), Some(1)), "{report}");
+}

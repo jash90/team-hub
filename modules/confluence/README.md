@@ -196,7 +196,9 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   ancestors: [{ id: <the parent's Confluence id> }] (none at the top of the space), version:
   { number: 1, message: "Edited in team-hub by <names>" }, body: { storage } }` with
   `markdown_to_storage`, and after a failure looks the title up again, since a create taken
-  but unanswered is refused as a duplicate when retried. When that look-up fails too, the fetch
+  but unanswered is refused as a duplicate when retried. A create refused as a conflict (409) is
+  looked up the same way: the page here when it reads as one of its versions, otherwise refused
+  ("rename this page"); never taken for a rejected token, and it renews nothing. When that look-up fails too, the fetch
   of the sync leaves out the page Confluence made, as the next sync takes it for the page here
   (`push::awaited`, `push::made_as`). On success the page gets Confluence's
   id, version and address (`store::mark_created`) and mirrors it from then on, open for editing,
@@ -216,7 +218,7 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   all, and never with `status=trashed`, so a page is moved to the trash and never purged; a page
   in the trash is not found, so a retry after a lost answer cannot purge it either. Moved there
   (204), or not found and not readable any more, it is forgotten here, so that a page restored
-  in Confluence comes back with a later sync. Refused (403, or 404 for a page still readable,
+  in Confluence comes back with a later sync. Refused (403, 409, or 404 for a page still readable,
   as Data Center answers an account that may not delete it), it is reported in `failed`, stays
   out of the fetch, and is tried again at the next sync. Without the trash asked for, the page
   is deleted here only and Confluence keeps it. Switching two-way sync off turns the waiting
