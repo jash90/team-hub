@@ -327,7 +327,10 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
         usage.input += reply.input_tokens;
         usage.output += reply.output_tokens;
         // What the provider says it charged, where it says so (OpenRouter); else the price list's.
-        usage.cost += reply.reported_cost.unwrap_or_else(|| providers::cost(&chosen, &reply));
+        // An OpenRouter model known by its id alone has no price list, and a step neither prices
+        // stops the run, so that no step slips past the monthly cap counted at nothing.
+        let cost = reply.reported_cost.or_else(|| providers::cost(&chosen, &reply));
+        usage.cost += cost.unwrap_or(0.0);
         app.write(actor(), |tx| {
             tx.execute(
                 "UPDATE agent_run SET input_tokens = ?1, output_tokens = ?2, cost_usd = ?3 WHERE id = ?4",
@@ -336,6 +339,10 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
 
             runs::announce(tx, id)
         })?;
+
+        if cost.is_none() {
+            return Err(ApiError::upstream("OpenRouter did not say what the model's answer cost and its prices could not be had, so the run stopped"));
+        }
 
         if stop_if_cancelled(app, id)? {
             return Ok(());

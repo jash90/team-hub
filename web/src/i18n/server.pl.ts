@@ -382,6 +382,8 @@ export const exact: Record<string, string> = {
   'OpenRouter could not be reached, so its models cannot be listed; try again later': 'Nie udało się połączyć z OpenRouter, więc nie można pokazać jego modeli; spróbuj ponownie później',
   'The monthly cap is an amount in US dollars': 'Miesięczny limit to kwota w dolarach USA',
   'The model declined to work on this request': 'Model odmówił pracy nad tym zleceniem',
+  "OpenRouter did not say what the model's answer cost and its prices could not be had, so the run stopped":
+    'OpenRouter nie podał, ile kosztowała odpowiedź modelu, a jego cennika nie udało się pobrać, więc zlecenie zatrzymano',
   'The arguments of this call are not valid JSON; make the call again': 'Argumenty tego wywołania nie są poprawnym JSON-em; wywołaj narzędzie ponownie',
   "The model's answer was cut off before it was complete": 'Odpowiedź modelu została ucięta, zanim była kompletna',
 

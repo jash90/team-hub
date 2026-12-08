@@ -2,8 +2,9 @@
 //! the default and its requests stay exactly what they were: the golden files under
 //! `tests/golden/` were written by the code from before the provider layer existed.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
@@ -139,8 +140,15 @@ struct Fake {
     catalog_requests: Mutex<Vec<Value>>,
     /// While set, the catalog answers 503.
     catalog_down: AtomicBool,
+    /// While set, the catalog answers with an empty list.
+    catalog_empty: AtomicBool,
+    /// How long the catalog takes to answer, in milliseconds.
+    catalog_delay_ms: AtomicU64,
     /// While set, OpenRouter's answers say nothing of what they cost.
     no_cost: AtomicBool,
+    /// While set, OpenRouter's answers are for a request made with the organization's own key at
+    /// the provider (BYOK), and lack that provider's charge.
+    byok: AtomicBool,
 }
 
 impl Fake {
@@ -288,9 +296,10 @@ async fn openrouter_completions(State(fake): State<Arc<Fake>>, headers: HeaderMa
 
     let bytes = answer.into_body().collect().await.expect("the answer").to_bytes();
     let mut value: Value = serde_json::from_slice(&bytes).expect("JSON");
+    let byok = fake.byok.load(Ordering::SeqCst);
     value["usage"]["cost"] = json!(OPENROUTER_COST);
-    value["usage"]["is_byok"] = json!(false);
-    value["usage"]["cost_details"] = json!({ "upstream_inference_cost": OPENROUTER_COST });
+    value["usage"]["is_byok"] = json!(byok);
+    value["usage"]["cost_details"] = json!({ "upstream_inference_cost": if byok { Value::Null } else { json!(OPENROUTER_COST) } });
 
     Json(value).into_response()
 }
@@ -299,9 +308,14 @@ async fn openrouter_completions(State(fake): State<Arc<Fake>>, headers: HeaderMa
 /// back too, and are for the server to leave out.
 async fn catalog(State(fake): State<Arc<Fake>>, headers: HeaderMap, RawQuery(query): RawQuery) -> Response {
     fake.catalog_requests.lock().unwrap().push(json!({ "query": query, "authorization": headers.get("authorization").and_then(|value| value.to_str().ok()) }));
+    tokio::time::sleep(Duration::from_millis(fake.catalog_delay_ms.load(Ordering::SeqCst))).await;
 
     if fake.catalog_down.load(Ordering::SeqCst) {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": { "code": 503, "message": "down" } }))).into_response();
+    }
+
+    if fake.catalog_empty.load(Ordering::SeqCst) {
+        return Json(json!({ "data": [] })).into_response();
     }
 
     Json(json!({ "data": [
@@ -1130,9 +1144,101 @@ async fn a_stale_catalog_is_served_while_openrouter_is_down_and_two_instances_do
     let (status, error) = second.send(&second.token, Method::GET, "/providers/openrouter/models", None).await;
     assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(openrouter::UNREACHABLE)), "{error}");
 
+    // Five minutes later OpenRouter is asked again.
     fake.catalog_down.store(false, Ordering::SeqCst);
+    openrouter::expire(&second.app);
     assert_eq!(second.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
     assert_eq!(fake.catalog_requests().len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_without_a_model_a_run_can_use_never_replaces_the_catalog_kept() {
+    let first = world();
+    let second = world();
+    let (fake, address) = fake_model().await;
+    let at_fake = json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] });
+    first.ok(Method::PUT, "/settings", Some(at_fake.clone())).await;
+    second.ok(Method::PUT, "/settings", Some(at_fake)).await;
+    let fetched = first.ok(Method::GET, "/providers/openrouter/models", None).await;
+
+    // Six hours later OpenRouter answers with an empty list: the catalog kept is served still.
+    fake.catalog_empty.store(true, Ordering::SeqCst);
+    openrouter::expire(&first.app);
+    assert_eq!(first.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
+    assert_eq!(fake.catalog_requests().len(), 2, "it was asked again");
+
+    // An instance with none kept is told OpenRouter cannot be reached, not shown an empty list.
+    let (status, error) = second.send(&second.token, Method::GET, "/providers/openrouter/models", None).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(openrouter::UNREACHABLE)), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_catalog_kept_openrouter_is_asked_once_every_five_minutes_by_one_caller_at_a_time() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let models = "/providers/openrouter/models";
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] }))).await;
+
+    // Down, with nothing kept: the failure is kept, so callers are told at once.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+
+    for _ in 0..3 {
+        let (status, error) = world.send(&world.token, Method::GET, models, None).await;
+        assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(openrouter::UNREACHABLE)), "{error}");
+    }
+
+    assert_eq!(fake.catalog_requests().len(), 1, "asked once, not by every caller");
+
+    // Five minutes later it is up but slow: of four callers at once, one fetches it, and the
+    // others do not send the same request.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    fake.catalog_delay_ms.store(300, Ordering::SeqCst);
+    openrouter::expire(&world.app);
+    let token = world.token.as_str();
+    let (a, b, c, d) = tokio::join!(
+        world.send(token, Method::GET, models, None),
+        world.send(token, Method::GET, models, None),
+        world.send(token, Method::GET, models, None),
+        world.send(token, Method::GET, models, None),
+    );
+    let statuses = [a.0, b.0, c.0, d.0];
+
+    assert_eq!(fake.catalog_requests().len(), 2, "one fetch for four callers: {statuses:?}");
+    assert!(statuses.contains(&StatusCode::OK) && statuses.iter().all(|status| [StatusCode::OK, StatusCode::BAD_GATEWAY].contains(status)), "{statuses:?}");
+    assert_eq!(world.ok(Method::GET, models, None).await.as_array().unwrap().len(), 2, "and then everyone has it");
+    assert_eq!(fake.catalog_requests().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_neither_openrouter_nor_a_catalog_prices_stops_the_run_rather_than_cost_nothing() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+
+    // No catalog to be had, and the answer of a BYOK request without the provider's charge.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    fake.byok.store(true, Ordering::SeqCst);
+    let refine = world.start(&world.token, "WEB-1", "refine", "Keep it short").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, refine).await;
+
+    assert_eq!(
+        (&detail["run"]["state"], texts(&detail).last().unwrap().as_str()),
+        (&json!("failed"), "OpenRouter did not say what the model's answer cost and its prices could not be had, so the run stopped"),
+        "{:?}",
+        texts(&detail)
+    );
+    assert_eq!(fake.requests().len(), 1, "no step after the one it could not count");
+    assert!(detail["run"]["inputTokens"].as_i64().unwrap() > 0, "its tokens are counted");
+
+    // With the catalog, the same answer is charged at its prices, as in the first OpenRouter test.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    openrouter::expire(&world.app);
+    let (_, luna) = world.send(&world.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "openai/gpt-6-luna" }))).await;
+    assert!(world.work().await);
+    let luna = world.run(&world.token, luna["id"].as_i64().unwrap()).await;
+    assert_eq!(luna["run"]["state"], "succeeded", "{:?}", texts(&luna));
+    assert!(close_to(&luna["run"]["costUsd"], 0.0001), "{}", luna["run"]["costUsd"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1148,8 +1254,9 @@ async fn saving_an_openrouter_model_checks_it_against_the_catalog_and_refuses_wh
     let unchanged = world.ok(Method::GET, "/settings", None).await;
     assert_eq!((&unchanged["providers"][2]["apiUrl"], &unchanged["providers"][2]["defaultModel"]), (&json!("https://openrouter.ai/api/v1"), &json!("anthropic/claude-sonnet-5.5")));
 
-    // The address set in the same save is the one asked.
+    // The address set in the same save is the one asked, five minutes later.
     fake.catalog_down.store(false, Ordering::SeqCst);
+    openrouter::expire(&world.app);
     let saved = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": url, "defaultModel": "openai/gpt-6-luna" }] }))).await;
     assert_eq!((&saved["providers"][2]["apiUrl"], &saved["providers"][2]["defaultModel"]), (&json!(url), &json!("openai/gpt-6-luna")));
     assert_eq!(saved["providers"][2]["models"].as_array().unwrap().len(), 2, "the catalog the save fetched");

@@ -97,7 +97,8 @@ pub fn body(dialect: &ChatDialect, model: &Model, system: &str, tools: &[Value],
 /// `usage: { include: true }` flag is deprecated and has no effect). With the organization's own
 /// key at the upstream provider (BYOK, `is_byok`), `cost` is only OpenRouter's fee and the
 /// provider's own charge is `cost_details.upstream_inference_cost`, so the two are added up, and
-/// without that estimate the cost is unknown, so the catalog's prices are used instead
+/// without that estimate the cost is unknown, so the catalog's prices are used instead, and
+/// without a catalog the run stops
 /// (https://openrouter.ai/docs/cookbook/evaluate-and-optimize/replay-production-prompts);
 /// without BYOK that field repeats what `cost` already holds
 /// (https://openrouter.ai/docs/guides/features/broadcast/otel-collector,

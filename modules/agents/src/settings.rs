@@ -60,8 +60,8 @@ fn agent_model(model: &Model) -> AgentModel {
     AgentModel {
         id: model.id.clone(),
         name: model.name.clone(),
-        input_price: Some(model.prices.input),
-        output_price: Some(model.prices.output),
+        input_price: model.prices.map(|prices| prices.input),
+        output_price: model.prices.map(|prices| prices.output),
         context_length: model.context_length,
         supports_tools: model.tools,
     }
@@ -290,7 +290,7 @@ impl ServerSetup {
     /// another, and the run fails. OpenRouter's ids are always `vendor/model`, while Claude's and
     /// OpenAI's never hold a slash, so a named id without one is another provider's. Without any
     /// catalog the run goes ahead with the id, checked when it was saved or picked, and its cost
-    /// is what OpenRouter reports.
+    /// is what OpenRouter reports: a step it reports no cost for stops the run.
     pub fn model_for(&self, named: Option<&str>, catalog: Option<&[Model]>) -> ApiResult<Model> {
         if !self.provider.catalog {
             return Ok(named.and_then(|id| self.provider.model(id)).map(Model::from).unwrap_or_else(|| self.default_model.clone()));

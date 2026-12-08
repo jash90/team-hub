@@ -61,7 +61,9 @@ pub struct ModelInfo {
 pub struct Model {
     pub id: String,
     pub name: String,
-    pub prices: Prices,
+    /// None for a model known by its id alone ([`Model::unpriced`]): only the provider can say
+    /// what a request to it cost.
+    pub prices: Option<Prices>,
     pub long_prompt: Option<(i64, Prices)>,
     pub fallbacks: bool,
     pub effort: &'static str,
@@ -76,7 +78,7 @@ impl From<&'static ModelInfo> for Model {
         Self {
             id: info.id.to_string(),
             name: info.name.to_string(),
-            prices: info.prices,
+            prices: Some(info.prices),
             long_prompt: info.long_prompt,
             fallbacks: info.fallbacks,
             effort: info.effort,
@@ -88,12 +90,10 @@ impl From<&'static ModelInfo> for Model {
 
 impl Model {
     /// A model known by its id alone: OpenRouter's, while its catalog cannot be had. Its prices
-    /// are unknown, so what a run with it costs is what the provider reports
-    /// ([`Reply::reported_cost`]).
+    /// are unknown, so what a request to it costs is what the provider reports
+    /// ([`Reply::reported_cost`]), and nothing else.
     pub fn unpriced(id: &str) -> Self {
-        let free = Prices { input: 0.0, cached_input: 0.0, cache_write: 0.0, output: 0.0 };
-
-        Self { id: id.to_string(), name: id.to_string(), prices: free, long_prompt: None, fallbacks: false, effort: "", context_length: None, tools: true }
+        Self { id: id.to_string(), name: id.to_string(), prices: None, long_prompt: None, fallbacks: false, effort: "", context_length: None, tools: true }
     }
 }
 
@@ -273,20 +273,22 @@ pub fn provider(id: AgentProvider) -> &'static ProviderInfo {
     PROVIDERS.iter().find(|provider| provider.id == id).expect("every provider is listed")
 }
 
-/// What one request cost, from the tokens the provider says it used. Whether the prompt is a long
-/// one goes by all its tokens, cached or not.
-pub fn cost(model: &Model, reply: &Reply) -> f64 {
+/// What one request cost, from the tokens the provider says it used; None for a model without
+/// prices. Whether the prompt is a long one goes by all its tokens, cached or not.
+pub fn cost(model: &Model, reply: &Reply) -> Option<f64> {
     let prices = match &model.long_prompt {
         Some((limit, prices)) if reply.input_tokens > *limit => prices,
-        _ => &model.prices,
+        _ => model.prices.as_ref()?,
     };
     let uncached = (reply.input_tokens - reply.cached_tokens - reply.cache_write_tokens).max(0);
 
-    (uncached as f64 * prices.input
-        + reply.cached_tokens as f64 * prices.cached_input
-        + reply.cache_write_tokens as f64 * prices.cache_write
-        + reply.output_tokens as f64 * prices.output)
-        / 1_000_000.0
+    Some(
+        (uncached as f64 * prices.input
+            + reply.cached_tokens as f64 * prices.cached_input
+            + reply.cache_write_tokens as f64 * prices.cache_write
+            + reply.output_tokens as f64 * prices.output)
+            / 1_000_000.0,
+    )
 }
 
 // ---------- the conversation, the same for every provider ----------
@@ -521,19 +523,20 @@ mod tests {
         let haiku = &Model::from(anthropic.model("claude-haiku-5-5").expect("the small model"));
         let sol = &Model::from(openai.model("gpt-6.2-sol").expect("OpenAI's default model"));
 
-        assert_eq!(cost(sonnet, &used(1_000_000, 0, 0, 100_000)), 3.0);
-        assert_eq!(cost(haiku, &used(100_000, 0, 0, 10_000)), 0.015);
-        assert_eq!(cost(haiku, &used(200_000, 0, 0, 10_000)), 0.125);
-        assert_eq!(cost(sol, &used(1_000_000, 0, 0, 100_000)), 5.5, "past 272K input tokens: twice the input price, 1.5 times the output price");
-        assert_eq!(cost(sol, &used(100_000, 0, 0, 100_000)), 1.2);
-        assert_eq!(cost(sol, &used(272_000, 0, 0, 0)), 0.544, "272K tokens are not yet a long prompt");
-        assert_eq!(cost(sol, &used(272_001, 0, 0, 0)), 1.088004);
+        assert_eq!(cost(sonnet, &used(1_000_000, 0, 0, 100_000)), Some(3.0));
+        assert_eq!(cost(haiku, &used(100_000, 0, 0, 10_000)), Some(0.015));
+        assert_eq!(cost(haiku, &used(200_000, 0, 0, 10_000)), Some(0.125));
+        assert_eq!(cost(sol, &used(1_000_000, 0, 0, 100_000)), Some(5.5), "past 272K input tokens: twice the input price, 1.5 times the output price");
+        assert_eq!(cost(sol, &used(100_000, 0, 0, 100_000)), Some(1.2));
+        assert_eq!(cost(sol, &used(272_000, 0, 0, 0)), Some(0.544), "272K tokens are not yet a long prompt");
+        assert_eq!(cost(sol, &used(272_001, 0, 0, 0)), Some(1.088004));
         assert!(anthropic.model("gpt-4").is_none() && anthropic.model("gpt-6.2-sol").is_none());
         assert!(openai.model("claude-sonnet-5-5").is_none(), "each provider has its own models");
         assert_eq!((anthropic.fallback_model().id.as_str(), openai.fallback_model().id.as_str()), ("claude-sonnet-5-5", "gpt-6.2-sol"));
-        // OpenRouter's models are its catalog's; without it, its default is known by its id alone.
+        // OpenRouter's models are its catalog's; without it, its default is known by its id alone,
+        // and has no price at all, not a price of zero.
         let openrouter = provider(AgentProvider::OpenRouter).fallback_model();
-        assert_eq!((openrouter.id.as_str(), cost(&openrouter, &used(1_000_000, 0, 0, 100_000))), ("anthropic/claude-sonnet-5.5", 0.0));
+        assert_eq!((openrouter.id.as_str(), cost(&openrouter, &used(1_000_000, 0, 0, 100_000))), ("anthropic/claude-sonnet-5.5", None));
     }
 
     #[test]
@@ -543,10 +546,10 @@ mod tests {
         let astra = &Model::from(openai.model("gpt-6.2-astra").expect("a model"));
 
         // 100K prompt tokens: 80K read from the cache at $0.10, 10K written at $2.50, 10K at $2.
-        assert_eq!(cost(sol, &used(100_000, 80_000, 10_000, 0)), 0.053);
-        assert_eq!(cost(astra, &used(100_000, 80_000, 0, 0)), 0.192);
+        assert_eq!(cost(sol, &used(100_000, 80_000, 10_000, 0)), Some(0.053));
+        assert_eq!(cost(astra, &used(100_000, 80_000, 0, 0)), Some(0.192));
         // Past 272K by all the prompt's tokens, cached ones too, at the long prices: $0.20 cached.
-        assert_eq!(cost(sol, &used(300_000, 250_000, 0, 0)), 0.25);
+        assert_eq!(cost(sol, &used(300_000, 250_000, 0, 0)), Some(0.25));
     }
 
     #[test]
