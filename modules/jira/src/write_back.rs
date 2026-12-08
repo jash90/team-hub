@@ -607,7 +607,10 @@ pub fn switch_off(tx: &Tx, project_id: Id) -> ApiResult<()> {
 
     tx.execute("DELETE FROM jira_problem WHERE project_id = ?1", [project_id])?;
     tx.execute("DELETE FROM jira_creation WHERE project_id = ?1", [project_id])?;
-    // What was deleted here stays deleted: the project is still read from Jira (TEAM-57).
+    // An issue or a sprint deleted here stays deleted: the project is still read from Jira
+    // (TEAM-57). Its versions and components are no longer paired with Jira's, and are made again
+    // by name: switched on again, they are not taken for deleted.
+    tx.execute("DELETE FROM jira_deleted WHERE project_id = ?1 AND (remote_key LIKE 'version:%' OR remote_key LIKE 'component:%')", [project_id])?;
 
     Ok(())
 }

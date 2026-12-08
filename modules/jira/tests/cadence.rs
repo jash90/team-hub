@@ -491,6 +491,8 @@ async fn a_read_of_a_project_that_only_reads_jira_keeps_its_order_here() {
     let requests = round_reading(&setup, vec![web]).await;
 
     assert!(searched_for(&requests, "WEB"), "WEB was not read: {requests:?}");
+    // Read through the one client whose site was checked.
+    assert_eq!(requests.iter().filter(|request| request.contains("/serverInfo")).count(), 1, "{requests:?}");
     assert_eq!(order(&setup.app), before);
     assert_eq!(text(&setup.app, "SELECT write_back_error FROM jira_project"), None);
 }
@@ -522,9 +524,17 @@ async fn what_is_deleted_here_of_a_project_that_only_reads_jira_does_not_come_ba
     let requests = round_reading(&setup, vec![web]).await;
 
     assert!(searched_for(&requests, "WEB"), "WEB was not read: {requests:?}");
-    assert_eq!(number(&setup.app, "SELECT count(*) FROM issue WHERE key = 'WEB-5'"), 0);
-    assert_eq!(number(&setup.app, &format!("SELECT count(*) FROM sprint WHERE project_id = {web} AND name = 'Sprint 3'")), 0);
-    assert_eq!(text(&setup.app, "SELECT write_back_error FROM jira_project"), None);
+
+    let gone = |setup: &Setup| {
+        assert_eq!(number(&setup.app, "SELECT count(*) FROM issue WHERE key = 'WEB-5'"), 0);
+        assert_eq!(number(&setup.app, &format!("SELECT count(*) FROM sprint WHERE project_id = {web} AND name = 'Sprint 3'")), 0);
+        assert_eq!(text(&setup.app, "SELECT write_back_error FROM jira_project"), None);
+    };
+
+    gone(&setup);
+    // Nor at the next round.
+    round_reading(&setup, vec![web]).await;
+    gone(&setup);
 }
 
 #[tokio::test(flavor = "multi_thread")]
