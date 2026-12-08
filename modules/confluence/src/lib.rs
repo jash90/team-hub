@@ -63,6 +63,11 @@ CREATE TABLE confluence_push (
     since TEXT NOT NULL,
     by_user INTEGER REFERENCES user (id) ON DELETE SET NULL
 );
+
+-- A detached page keeps its edits here as an ordinary page; nothing of it is held any longer.
+CREATE TRIGGER confluence_push_detached AFTER UPDATE OF source_id ON wiki_page WHEN NEW.source_id IS NULL BEGIN
+    DELETE FROM confluence_push WHERE page_id = NEW.id;
+END;
 "#,
 ];
 

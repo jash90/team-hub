@@ -153,8 +153,15 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   on or off: a page Confluence changed meanwhile is recorded as a conflict.
 - `confluence_push` (`page_id`, `state` `conflict`/`refused`, `reason`, `base_version`,
   `remote_version`, `local_body`, `remote_body` as Markdown, `since`, `by_user`) holds what
-  was not sent and why; it goes once the page is sent or Confluence's version is stored.
-  Showing and resolving conflicts comes later (TEAM-58).
+  was not sent and why; it goes once the page is sent or Confluence's version is stored, and
+  when the page is detached (trigger `confluence_push_detached`).
+- **A held page says so on the page.** Its `lockedReason` is "These edits were not sent to
+  Confluence. <reason>. Until they are, changes made in Confluence do not arrive here; …", and
+  the page is locked, so that more edits do not pile up unsent on top; only a page refused for
+  locked elements removed here (`missing`) stays open, since putting them back here is how it
+  gets out. The page's banner offers "Detach to edit", which keeps the edits here as an
+  ordinary page. A push Confluence takes opens the page again; switching two-way sync off
+  locks it with the reason kept. Taking Confluence's version in place of the edits comes later.
 
 ## Web (`web/`)
 

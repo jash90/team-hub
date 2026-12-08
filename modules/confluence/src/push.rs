@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hub_app::db::query_one;
+use hub_app::db::{query_all, query_one};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::text::truncate;
 use hub_core::Id;
@@ -42,6 +42,14 @@ pub const STOPPED: &str = "The push of this page to Confluence stopped unexpecte
 pub const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
 
 const MAX_MESSAGE: usize = 255;
+
+/// What a held page says on it, where its editors see it: that its edits were not sent, why,
+/// and that Confluence's changes to it wait as long as they do.
+pub fn held_reason(reason: &str) -> String {
+    format!(
+        "These edits were not sent to Confluence. {reason}. Until they are, changes made in Confluence do not arrive here; detaching the page keeps the edits here as an ordinary page"
+    )
+}
 
 /// Why the page, as Confluence has it in `storage`, cannot be edited in the wiki and written back.
 pub fn lock_reason(storage: &str) -> Option<&'static str> {
@@ -122,6 +130,27 @@ fn already_there(body: &str, locked: &BTreeMap<String, String>, remote: &RemoteP
     .unwrap_or(false)
 }
 
+/// Whether the page as Confluence has it already reads as one of the versions here not sent: an
+/// edit Confluence took whose answer was lost. That is no conflict, and holding the page would
+/// lock it; the next push records the version as sent.
+pub(crate) fn taken(connection: &Connection, page_id: Id, remote: &RemotePage) -> ApiResult<bool> {
+    let bodies: Vec<String> = query_all(
+        connection,
+        "SELECT r.body FROM wiki_revision r JOIN wiki_page p ON p.id = r.page_id
+         WHERE r.page_id = ?1 AND r.version > coalesce(p.synced_version, p.version)",
+        [page_id],
+        |row| row.get(0),
+    )?;
+
+    if bodies.is_empty() {
+        return Ok(false);
+    }
+
+    let locked = locked::of_page(connection, page_id)?;
+
+    Ok(bodies.iter().any(|body| already_there(body, &locked, remote)))
+}
+
 /// The version message Confluence shows: who edited the page here, by name only.
 pub fn version_message(editors: &[String], fallback: &str) -> String {
     let names = if editors.is_empty() { fallback.to_string() } else { editors.join(", ") };
@@ -183,7 +212,10 @@ fn push_page(client: &Client, page: &UnsentPage, locked: &BTreeMap<String, Strin
 }
 
 /// Records why a page's edits were not sent; replaces what was recorded before, keeping when and
-/// by whom while nothing about it changed. A page deleted meanwhile has nothing to record.
+/// by whom while nothing about it changed. A page deleted or detached meanwhile has nothing to
+/// record. The page says so, with the reason, and is locked: more edits would only pile up
+/// unsent on top. Only a page whose locked elements were removed here stays open, since putting
+/// them back here is how it gets out.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn hold(
     tx: &Tx,
@@ -197,13 +229,14 @@ pub(crate) fn hold(
 ) -> ApiResult<()> {
     tx.execute(
         "INSERT INTO confluence_push (page_id, state, reason, base_version, remote_version, local_body, remote_body, since, by_user)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM wiki_page WHERE id = ?1)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE EXISTS (SELECT 1 FROM wiki_page WHERE id = ?1 AND source_id IS NOT NULL)
          ON CONFLICT (page_id) DO UPDATE SET
              since = CASE WHEN state = ?2 AND base_version = ?4 AND remote_version IS ?5 AND local_body = ?6 THEN since ELSE ?8 END,
              by_user = CASE WHEN state = ?2 AND base_version = ?4 AND remote_version IS ?5 AND local_body = ?6 THEN by_user ELSE ?9 END,
              state = ?2, reason = ?3, base_version = ?4, remote_version = ?5, local_body = ?6, remote_body = coalesce(?7, remote_body)",
         rusqlite::params![page_id, state, reason, base_version, remote_version, local_body, remote_body, tx.now, tx.actor.user_id],
     )?;
+    store::set_lock(tx, page_id, reason != MISSING, Some(&held_reason(reason)))?;
 
     Ok(())
 }
@@ -226,6 +259,9 @@ fn record(tx: &Tx, page: &UnsentPage, outcome: Outcome, report: &mut ConfluenceI
         Outcome::Sent { local, remote } => {
             store::mark_sent(tx, page.id, &page.source_id, local, remote)?;
             release(tx, page.id)?;
+            // Open again: a page Confluence takes edits for can be edited here. The import after
+            // the push does not get to it when a later save is still on top, or when it fails.
+            store::set_lock(tx, page.id, false, None)?;
             report.pushed += 1;
         }
         Outcome::Held { state, reason, remote_version, remote_body } => {

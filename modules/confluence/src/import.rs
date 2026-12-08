@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hub_app::db::query_one;
+use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::fold;
@@ -238,6 +238,14 @@ fn store_pages(
                     parent_id: planned.parent.as_deref().and_then(|parent| local.get(parent).copied()),
                 };
                 let (id, outcome) = store::upsert_imported_page(tx, &space, &imported).map_err(|error| error.message)?;
+                // Changed in Confluence by an edit from here it took without answering: not a
+                // conflict, and the next push records it as sent.
+                let outcome = match outcome {
+                    ImportOutcome::Unsent { changed: true } if !held_by_push.contains(&id) && push::taken(tx, id, page).map_err(|error| error.message)? => {
+                        ImportOutcome::Unsent { changed: false }
+                    }
+                    outcome => outcome,
+                };
 
                 // The locked elements belong to the version whose Markdown names them.
                 if matches!(outcome, ImportOutcome::Created | ImportOutcome::Updated) {
@@ -429,7 +437,8 @@ pub fn stored_config(connection: &Connection, org_id: Id, wiki_space_key: &str) 
 
 /// Switches two-way sync of a space of the organization on or off. Switched on, its pages open
 /// for editing at the next sync, which checks each against Confluence; switched off, they are
-/// locked again at once. Edits not sent yet are kept either way: a sync never overwrites them.
+/// locked again at once, a held page still with the reason its edits were not sent. Edits not
+/// sent yet are kept either way: a sync never overwrites them.
 /// A switch that changes something is written to the organization's audit log (TEAM-63), as the
 /// Jira write-back switch is.
 pub fn set_two_way(tx: &hub_app::Tx, org_id: Id, wiki_space_key: &str, two_way: bool) -> ApiResult<()> {
@@ -440,6 +449,18 @@ pub fn set_two_way(tx: &hub_app::Tx, org_id: Id, wiki_space_key: &str, two_way: 
 
     if !two_way {
         store::lock_all(tx, space.id)?;
+
+        // A held page goes on saying why: with two-way sync off, no push will say it again.
+        let held: Vec<(Id, String)> = query_all(
+            tx,
+            "SELECT h.page_id, h.reason FROM confluence_push h JOIN wiki_page p ON p.id = h.page_id WHERE p.space_id = ?1",
+            [space.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        for (page_id, reason) in held {
+            store::set_lock(tx, page_id, true, Some(&push::held_reason(&reason)))?;
+        }
     }
 
     if before != two_way {

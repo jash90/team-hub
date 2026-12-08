@@ -88,6 +88,16 @@ fn held(app: &App, page_id: i64) -> Option<(String, i64, Option<i64>, String, Op
     .unwrap()
 }
 
+/// What a held page says on it.
+fn on_the_page(reason: &str) -> String {
+    format!("These edits were not sent to Confluence. {reason}. Until they are, changes made in Confluence do not arrive here; detaching the page keeps the edits here as an ordinary page")
+}
+
+/// Whether a page is locked, and what it says about it.
+fn lock_of(page: &Value) -> (Option<bool>, Option<String>) {
+    (page["locked"].as_bool(), page["lockedReason"].as_str().map(String::from))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edited_page_goes_back_once_on_top_of_its_version_with_the_editors_name() {
     let (_app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>"), ("2", "Guide", "<p>Read me.</p>")]).await;
@@ -162,7 +172,16 @@ async fn a_page_changed_in_confluence_since_is_a_conflict_and_neither_side_is_ov
             held(&app, id),
             Some(("conflict".to_string(), 1, Some(2), "Edited here.".to_string(), Some("Changed in Confluence.".to_string())))
         );
+
+        // The page says so, and takes no more edits that would pile up unsent on top.
+        assert_eq!(lock_of(&home), (Some(true), Some(on_the_page(CONFLICT))));
+        let refused = member.refused(Method::PATCH, &format!("/wiki/pages/{id}"), Some(json!({ "body": "More.", "baseVersion": 2 }))).await;
+        assert_eq!(refused, (StatusCode::CONFLICT, on_the_page(CONFLICT)));
     }
+
+    // Switched to one-way sync, which locks every page, it goes on saying why.
+    two_way(&owner, false).await;
+    assert_eq!(lock_of(&page(&member, "Home").await), (Some(true), Some(on_the_page(CONFLICT))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -196,6 +215,8 @@ async fn a_page_that_would_lose_something_is_read_only_or_refused_with_its_reaso
     assert!(fake.take_writes().is_empty());
     assert_eq!(page(&member, "Contents").await["body"], "Text, without the table of contents.", "kept here, for its editor to fix");
     assert_eq!(held(&app, id).map(|held| held.0), Some("refused".to_string()));
+    // The page says why, and stays open: putting the elements back here is how it gets out.
+    assert_eq!(lock_of(&page(&member, "Contents").await), (Some(false), Some(on_the_page(MISSING))));
 
     // Put back, it goes.
     edit(&member, "Contents", contents["body"].as_str().unwrap()).await;
@@ -204,6 +225,7 @@ async fn a_page_that_would_lose_something_is_read_only_or_refused_with_its_reaso
     let writes = fake.take_writes();
     assert!(writes[0].1["body"]["storage"]["value"].as_str().unwrap().contains(TOC), "the macro goes back byte for byte: {writes:?}");
     assert_eq!(held(&app, id), None);
+    assert_eq!(lock_of(&page(&member, "Contents").await), (Some(false), None));
 
     // The losses are checked again on the page as Confluence has it when it is pushed.
     let styled_id = styled["id"].as_i64().unwrap();
@@ -213,6 +235,68 @@ async fn a_page_that_would_lose_something_is_read_only_or_refused_with_its_reaso
     assert_eq!(titles(&report["refused"]), [("Styled".to_string(), FORMATTING.to_string())], "{report}");
     assert!(fake.take_writes().is_empty());
     assert_eq!(fake.page("1"), (1, "<p><u>Underlined</u> text.</p>".to_string()));
+
+    // Refused at the push, the page is locked with the reason, and its edit is kept.
+    let styled = page(&member, "Styled").await;
+    assert_eq!(lock_of(&styled), (Some(true), Some(on_the_page(FORMATTING))));
+    assert_eq!(styled["body"], "Plain text.");
+    let refused = member.refused(Method::PATCH, &format!("/wiki/pages/{styled_id}"), Some(json!({ "body": "More.", "baseVersion": styled["version"] }))).await;
+    assert_eq!(refused, (StatusCode::CONFLICT, on_the_page(FORMATTING)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detaching_a_held_page_keeps_its_edits_here_and_holds_nothing_any_longer() {
+    let (app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    let id = edit(&member, "Home", "Edited here.").await["id"].as_i64().unwrap();
+    fake.edit("1", "<p>Changed in Confluence.</p>");
+    sync(&owner).await;
+    assert_eq!(lock_of(&page(&member, "Home").await), (Some(true), Some(on_the_page(CONFLICT))));
+
+    // Anybody who can edit the space detaches it: the edit stays, as an ordinary page's.
+    let detached = member.post(&format!("/wiki/pages/{id}/detach"), json!({})).await;
+    assert_eq!(lock_of(&detached), (Some(false), None));
+    assert_eq!((detached["body"].as_str(), detached["sourceId"].clone()), (Some("Edited here."), Value::Null));
+    assert_eq!(held(&app, id), None, "nothing is held any longer");
+
+    // A sync leaves it alone on both sides, and reports nothing held.
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["skipped"].as_i64(), report["conflicts"].clone(), report["refused"].clone()), (Some(0), Some(1), json!([]), json!([])), "{report}");
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(fake.page("1"), (2, "<p>Changed in Confluence.</p>".to_string()));
+    assert_eq!(page(&member, "Home").await["body"], "Edited here.");
+    assert_eq!(held(&app, id), None);
+    assert_eq!(edit(&member, "Home", "Ours now.").await["version"], 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_page_opens_again_once_confluence_takes_its_edits() {
+    let (app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    let id = edit(&member, "Home", "First save.").await["id"].as_i64().unwrap();
+    edit(&member, "Home", "Second save.").await;
+    fake.edit("1", "<p>Changed in Confluence.</p>");
+    assert_eq!(titles(&sync(&owner).await["conflicts"]), [("Home".to_string(), CONFLICT.to_string())]);
+    assert_eq!(lock_of(&page(&member, "Home").await), (Some(true), Some(on_the_page(CONFLICT))));
+
+    // Confluence is made to read as the first save: that one counts as sent, and the page opens
+    // again, with the second save still to go on top.
+    fake.edit("1", "<p>First save.</p>");
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["conflicts"].clone(), report["refused"].clone()), (Some(1), json!([]), json!([])), "{report}");
+    assert!(fake.take_writes().is_empty());
+    let home = page(&member, "Home").await;
+    assert_eq!(lock_of(&home), (Some(false), None));
+    assert_eq!((home["body"].as_str(), home["sourceVersion"].as_i64()), (Some("Second save."), Some(3)));
+    assert_eq!(held(&app, id), None);
+
+    let report = sync(&owner).await;
+    assert_eq!(report["pushed"], 1, "{report}");
+    let writes = fake.take_writes();
+    assert_eq!((writes.len(), writes[0].1["version"]["number"].as_i64()), (1, Some(4)));
+    assert_eq!(lock_of(&page(&member, "Home").await), (Some(false), None));
 }
 
 #[tokio::test(flavor = "multi_thread")]

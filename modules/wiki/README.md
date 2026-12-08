@@ -112,7 +112,8 @@ Imported pages are stored `locked`; `ImportOutcome` says whether a page was crea
 unchanged, had been detached, or holds edits that were not sent (`Unsent`, see below).
 
 Two-way sync: `set_lock` opens a mirrored page for editing or locks it with a reason
-(`lockedReason`), `lock_all` locks a space's mirrored pages again. `wiki_page.synced_version`
+(`lockedReason`; on a page left open, why its edits did not go back), `lock_all` locks a
+space's mirrored pages again. `wiki_page.synced_version`
 is the version here that matches `source_version`; the importer sets it whenever it stores a
 version. A mirrored page whose `version` is newer holds edits that were not sent:
 `upsert_imported_page` never overwrites it (`Unsent { changed }`, `changed` when the source has
@@ -135,7 +136,7 @@ The default export of `index.tsx` is `wikiModule`; texts are English in place wi
 |---|---|
 | `/wiki` | The spaces as cards, "New space", and search over all pages (`?q=`, `&space=KEY` limits it). `?project=KEY` opens the space bound to that project, or offers to create one |
 | `/wiki/:space` | The space: page tree on the left (folding remembered per space, "+" adds a child), its first page on the right |
-| `/wiki/:space/:page` | A page: breadcrumbs, text, table of contents (three headings or more), children, linked issues with their live status, backlinks, the lock banner of a Confluence mirror with "Detach to edit" |
+| `/wiki/:space/:page` | A page: breadcrumbs, text, table of contents (three headings or more), children, linked issues with their live status, backlinks, the banner of a Confluence mirror that is locked or whose edits were not sent, with its reason and "Detach to edit" (also "Detach from Confluence" in the page's menu) |
 | `/wiki/:space/:page/edit` | The editor, with a live preview beside it on wide screens. When somebody else saves meanwhile, the draft stays and the person compares, then saves theirs as the next version or takes the other one |
 | `/wiki/:space/:page/history` | The versions; `?v=N` shows one, `?from=A&to=B` the changes between two; restore |
 | `/wiki-go?title=&space=` | Where `[[Title]]` links land: opens the page of that title, or offers to create it |

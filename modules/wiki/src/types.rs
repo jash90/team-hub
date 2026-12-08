@@ -64,7 +64,8 @@ pub struct WikiPage {
     /// space synced both ways with Confluence is mirrored and still editable, unless Confluence
     /// has something on it the wiki cannot keep.
     pub locked: bool,
-    /// Why the page is locked, when there is more to it than that it mirrors its source.
+    /// Why the page is locked, when there is more to it than that it mirrors its source; on a
+    /// page that is not locked, why its edits did not go back to its source.
     pub locked_reason: Option<String>,
 }
 

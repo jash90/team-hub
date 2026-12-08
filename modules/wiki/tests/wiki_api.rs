@@ -331,10 +331,14 @@ async fn edits_to_a_mirrored_page_that_were_not_sent_are_never_overwritten_by_th
     let path = format!("/pages/{id}");
     let space_id = id_of(&admin.get("/spaces/MIR").await);
 
-    // Opened for editing (two-way sync), with a reason only while locked.
+    // Opened for editing (two-way sync); a reason on an open page says why its edits did not go
+    // back, and does not keep it from being edited.
     app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, true, Some("Not now"))).unwrap();
     assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "body": "x", "baseVersion": 1 }))).await, (StatusCode::CONFLICT, "Not now".to_string()));
-    app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, false, Some("ignored"))).unwrap();
+    app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, false, Some("Not sent"))).unwrap();
+    let detail = admin.get(&path).await;
+    assert_eq!((detail["locked"].as_bool(), detail["lockedReason"].as_str()), (Some(false), Some("Not sent")));
+    app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, false, None)).unwrap();
     let detail = admin.get(&path).await;
     assert_eq!((detail["locked"].as_bool(), &detail["lockedReason"]), (Some(false), &Value::Null));
     assert_eq!(admin.get("/spaces/MIR/tree").await[0]["mirrored"], true);

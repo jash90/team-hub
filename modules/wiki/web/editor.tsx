@@ -89,9 +89,9 @@ export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
         <span className="muted">{t('based on version {version}', { version: base })}</span>
       </header>
 
-      {page.locked && (
+      {(page.locked || page.lockedReason !== null) && (
         <div className="wiki-lock" role="alert">
-          <Icon name="lock" />
+          <Icon name={page.locked ? 'lock' : 'alert'} />
           <span className="wiki-lock-text">{page.lockedReason ? translateServer(page.lockedReason) : t('This page mirrors Confluence and cannot be saved here. Detach it on the page first.')}</span>
         </div>
       )}

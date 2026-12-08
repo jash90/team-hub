@@ -138,6 +138,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
     { label: t('Move down'), icon: 'chevronDown', onSelect: () => void shift(1), disabled: !movable || place < 0 || place >= siblings.length - 1 },
     { label: t('Link an issue'), icon: 'link', onSelect: () => setDialog('link'), disabled: !editable },
     { label: t('Create issues from tasks'), icon: 'check', onSelect: () => setDialog('tasks'), disabled: !writable || tasks.length === 0 },
+    { label: t('Detach from Confluence'), icon: 'x', onSelect: () => setDialog('detach'), disabled: !editable || page.sourceId === null },
     { label: t('Copy link'), icon: 'copy', onSelect: () => void copyText(`${window.location.origin}${withOrg(pagePath(page.spaceKey, page.id), boot.org?.id ?? null)}`) },
     { label: t('Delete page'), icon: 'trash', danger: true, onSelect: () => setDialog('delete'), disabled: !editable },
   ];
@@ -178,9 +179,9 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
         <Link href={pagePath(page.spaceKey, page.id, 'history')}>{t('version {version}', { version: page.version })}</Link>
       </p>
 
-      {page.locked && (
+      {(page.locked || page.lockedReason !== null) && (
         <div className="wiki-lock" role="note">
-          <Icon name="lock" />
+          <Icon name={page.locked ? 'lock' : 'alert'} />
           <span className="wiki-lock-text">
             {page.lockedReason ? translateServer(page.lockedReason) : t('This page mirrors Confluence and cannot be edited here. Changes made in Confluence arrive with the next sync.')}
           </span>
@@ -189,7 +190,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
               {t('Open in Confluence')} <Icon name="external" size={13} />
             </a>
           )}
-          {editable && <Button onClick={() => setDialog('detach')}>{t('Detach to edit')}</Button>}
+          {editable && <Button onClick={() => setDialog('detach')}>{page.locked ? t('Detach to edit') : t('Detach')}</Button>}
         </div>
       )}
 

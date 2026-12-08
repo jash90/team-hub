@@ -222,11 +222,12 @@ pub fn refresh_links(tx: &Tx, page_ids: &[Id]) -> ApiResult<()> {
 }
 
 /// Locks a mirrored page, with the reason when there is more to say than that it mirrors its
-/// source, or opens it for editing here (two-way sync).
+/// source, or opens it for editing here (two-way sync); an open page with a reason is one whose
+/// edits the source did not take, still open so that they can be put right here.
 pub fn set_lock(tx: &Tx, page_id: Id, locked: bool, reason: Option<&str>) -> ApiResult<()> {
     tx.execute(
         "UPDATE wiki_page SET locked = ?1, locked_reason = ?2 WHERE id = ?3 AND source_id IS NOT NULL",
-        (locked, reason.filter(|_| locked), page_id),
+        (locked, reason, page_id),
     )?;
 
     Ok(())
