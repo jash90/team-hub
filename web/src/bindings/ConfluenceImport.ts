@@ -5,4 +5,8 @@ export type ConfluenceImport = { wikiSpaceKey: string, wikiSpaceName: string, sp
 /**
  * The Confluence address the import last ran against.
  */
-baseUrl: string, lastRunAt: string | null, lastReport: ConfluenceImportReport | null, };
+baseUrl: string, lastRunAt: string | null, lastReport: ConfluenceImportReport | null, 
+/**
+ * Edits made in the wiki go back to Confluence when the space is synced.
+ */
+twoWay: boolean, };

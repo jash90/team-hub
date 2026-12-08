@@ -2,6 +2,9 @@
 //! old converter, which flattened macros, mentions and attachments into plain text and kept no
 //! storage for them. The next sync converts them again, even though Confluence has no new
 //! version of them.
+//!
+//! The import of today needs the later migrations of the module, so the database the old
+//! converter left behind is made by hand, and the third migration is run on it as written.
 
 mod common;
 
@@ -9,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use common::{person, Client, Fake};
-use hub_app::{App, Config, Module, ModuleMeta};
+use hub_app::{App, Config, Module};
 use hub_core::Role;
 use hub_mod_confluence::convert::locked_id;
 use hub_mod_confluence::{locked, ConfluenceModule};
@@ -18,25 +21,8 @@ use serde_json::{json, Value};
 
 const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
 
-/// The import as it was before the third migration.
-struct Before;
-
-impl Module for Before {
-    fn meta(&self) -> ModuleMeta {
-        ConfluenceModule.meta()
-    }
-
-    fn migrations(&self) -> &'static [&'static str] {
-        &ConfluenceModule.migrations()[..2]
-    }
-
-    fn routes(&self) -> Option<axum::Router<App>> {
-        ConfluenceModule.routes()
-    }
-}
-
-fn open(directory: &std::path::Path, import: Arc<dyn Module>) -> App {
-    App::new(Config::for_tests(directory.to_path_buf()), vec![Arc::new(WikiModule), import]).expect("the application starts")
+fn open(directory: &std::path::Path) -> App {
+    App::new(Config::for_tests(directory.to_path_buf()), vec![Arc::new(WikiModule), Arc::new(ConfluenceModule)]).expect("the application starts")
 }
 
 async fn home(client: &Client) -> Value {
@@ -55,27 +41,23 @@ async fn pages_mirrored_by_the_old_converter_are_converted_again_at_the_next_syn
     fake.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
     fake.add("1", "Home", None, &format!("<p>Tracked in {jira}.</p>"));
 
-    let id = {
-        let app = open(&directory, Arc::new(Before));
-        let admin = person(&app, "Ada Admin", Role::Admin);
-        admin.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": "anna@example.com", "token": "api-token-1234" })).await;
-        admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
-        let id = home(&admin).await["id"].as_i64().unwrap();
+    let app = open(&directory);
+    let admin = person(&app, "Ada Admin", Role::Admin);
+    admin.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": "anna@example.com", "token": "api-token-1234" })).await;
+    admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
+    let id = home(&admin).await["id"].as_i64().unwrap();
 
-        // What the old converter left: the macro flattened to its key, and no locked elements.
-        app.db
-            .write(|tx| {
-                tx.execute("DELETE FROM confluence_locked WHERE page_id = ?1", [id])?;
-                tx.execute("UPDATE wiki_page SET body = 'Tracked in WEB-1.' WHERE id = ?1", [id])?;
-                Ok(())
-            })
-            .unwrap();
-
-        id
-    };
-
-    let app = open(&directory, Arc::new(ConfluenceModule));
-    let admin = person(&app, "Bea Admin", Role::Admin);
+    // What the old converter left: the macro flattened to its key, and no locked elements. Then
+    // the third migration, as it runs on such a database.
+    app.db
+        .write(|tx| {
+            tx.execute("DELETE FROM confluence_locked WHERE page_id = ?1", [id])?;
+            tx.execute("UPDATE wiki_page SET body = 'Tracked in WEB-1.' WHERE id = ?1", [id])?;
+            tx.execute_batch(ConfluenceModule.migrations()[2])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(home(&admin).await["sourceVersion"], -1);
 
     // Confluence has no new version of the page, and still it is converted again.
     let report = admin.post("/confluence/imports/DOC/sync", json!({})).await;

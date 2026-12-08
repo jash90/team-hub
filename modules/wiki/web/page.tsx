@@ -8,6 +8,7 @@ import { Icon } from '@/components/icon.tsx';
 import { IssueLine } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, ErrorNote, Menu, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { translateServer } from '@/i18n/server.ts';
 import { withOrg } from '@/links.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
@@ -113,6 +114,8 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
   const place = siblings.findIndex((candidate) => candidate.id === page.id);
   const editable = page.space.canEdit;
   const writable = editable && !page.locked;
+  // A page synced with Confluence sits where Confluence puts it, even when it can be edited here.
+  const movable = writable && page.sourceId === null;
   const tasks = useMemo(
     () =>
       openTasks(
@@ -130,9 +133,9 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
 
   const actions: MenuItem[] = [
     { label: t('New page under this one'), icon: 'plus', onSelect: () => onAdd(node ?? null), disabled: !editable || !node },
-    { label: t('Move…'), icon: 'folder', onSelect: () => setDialog('move'), disabled: !writable || !node },
-    { label: t('Move up'), icon: 'chevronUp', onSelect: () => void shift(-1), disabled: !writable || place <= 0 },
-    { label: t('Move down'), icon: 'chevronDown', onSelect: () => void shift(1), disabled: !writable || place < 0 || place >= siblings.length - 1 },
+    { label: t('Move…'), icon: 'folder', onSelect: () => setDialog('move'), disabled: !movable || !node },
+    { label: t('Move up'), icon: 'chevronUp', onSelect: () => void shift(-1), disabled: !movable || place <= 0 },
+    { label: t('Move down'), icon: 'chevronDown', onSelect: () => void shift(1), disabled: !movable || place < 0 || place >= siblings.length - 1 },
     { label: t('Link an issue'), icon: 'link', onSelect: () => setDialog('link'), disabled: !editable },
     { label: t('Create issues from tasks'), icon: 'check', onSelect: () => setDialog('tasks'), disabled: !writable || tasks.length === 0 },
     { label: t('Copy link'), icon: 'copy', onSelect: () => void copyText(`${window.location.origin}${withOrg(pagePath(page.spaceKey, page.id), boot.org?.id ?? null)}`) },
@@ -168,7 +171,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
       </header>
 
       <p className="muted wiki-meta">
-        {t('Last edited by {name}', { name: authorName(page.updatedBy, page.locked ? 'Confluence' : null) })}
+        {t('Last edited by {name}', { name: authorName(page.updatedBy, page.sourceId !== null ? 'Confluence' : null) })}
         {' · '}
         <span title={formatDateTime(page.updatedAt)}>{timeAgo(page.updatedAt)}</span>
         {' · '}
@@ -178,7 +181,9 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
       {page.locked && (
         <div className="wiki-lock" role="note">
           <Icon name="lock" />
-          <span className="wiki-lock-text">{t('This page mirrors Confluence and cannot be edited here. Changes made in Confluence arrive with the next sync.')}</span>
+          <span className="wiki-lock-text">
+            {page.lockedReason ? translateServer(page.lockedReason) : t('This page mirrors Confluence and cannot be edited here. Changes made in Confluence arrive with the next sync.')}
+          </span>
           {page.sourceUrl && (
             <a href={page.sourceUrl} target="_blank" rel="noreferrer noopener" className="wiki-lock-source">
               {t('Open in Confluence')} <Icon name="external" size={13} />

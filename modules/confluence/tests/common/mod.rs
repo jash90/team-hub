@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -139,6 +139,8 @@ pub struct Upstream {
     pub failures: Vec<u16>,
     /// Every request as (path, start, limit, Authorization).
     pub requests: Vec<(String, usize, usize, String)>,
+    /// Every change Confluence took, as (page id, the body of the PUT).
+    pub writes: Vec<(String, Value)>,
 }
 
 /// A stand-in for Confluence on a port of this machine, serving `/wiki/rest/api`.
@@ -153,7 +155,11 @@ impl Fake {
         let state = Arc::new(Mutex::new(Upstream { accepts: accepts.to_string(), page_size: 2, next_links: true, ..Default::default() }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
         let base_url = format!("http://{}/wiki", listener.local_addr().expect("an address"));
-        let routes = Router::new().route("/wiki/rest/api/space", get(spaces)).route("/wiki/rest/api/content", get(content)).with_state(state.clone());
+        let routes = Router::new()
+            .route("/wiki/rest/api/space", get(spaces))
+            .route("/wiki/rest/api/content", get(content))
+            .route("/wiki/rest/api/content/{id}", get(one_page).put(update_page))
+            .with_state(state.clone());
 
         tokio::spawn(async move {
             axum::serve(listener, routes).await.expect("the fake Confluence serves");
@@ -185,6 +191,16 @@ impl Fake {
             page.version += 1;
             page.storage = storage.to_string();
         });
+    }
+
+    /// The changes Confluence took since the last call, as (page id, the body of the PUT).
+    pub fn take_writes(&self) -> Vec<(String, Value)> {
+        self.with(|upstream| std::mem::take(&mut upstream.writes))
+    }
+
+    /// A page as Confluence has it now: (version, storage).
+    pub fn page(&self, id: &str) -> (i64, String) {
+        self.with(|upstream| upstream.pages.iter().find(|page| page.id == id).map(|page| (page.version, page.storage.clone())).expect("the page"))
     }
 
     /// The requests made since the last call, as (path, start, limit, Authorization).
@@ -297,4 +313,65 @@ async fn content(State(state): State<Arc<Mutex<Upstream>>>, Query(query): Query<
         .collect();
 
     paged(&upstream, "/rest/api/content", &query, all)
+}
+
+fn listed(page: &FakePage) -> Value {
+    json!({
+        "id": page.id,
+        "type": "page",
+        "status": "current",
+        "title": page.title,
+        "version": { "number": page.version, "when": "2026-10-01T10:00:00.000Z" },
+        "body": { "storage": { "value": page.storage, "representation": "storage" } },
+        "ancestors": [],
+        "_links": { "webui": format!("/spaces/DOC/pages/{}", page.id) },
+    })
+}
+
+async fn one_page(
+    State(state): State<Arc<Mutex<Upstream>>>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let mut upstream = state.lock().expect("the fake's state");
+
+    if let Some(refusal) = admit(&mut upstream, &format!("/rest/api/content/{id}"), &query, &headers) {
+        return refusal;
+    }
+
+    match upstream.pages.iter().find(|page| page.id == id) {
+        Some(page) => Json(listed(page)).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response(),
+    }
+}
+
+/// Takes a new version of a page as Confluence does: only the version after the one it has.
+async fn update_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<String>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let mut upstream = state.lock().expect("the fake's state");
+
+    if let Some(refusal) = admit(&mut upstream, &format!("PUT /rest/api/content/{id}"), &HashMap::new(), &headers) {
+        return refusal;
+    }
+
+    let Some(index) = upstream.pages.iter().position(|page| page.id == id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "message": "No content with that id" }))).into_response();
+    };
+    let current = upstream.pages[index].version;
+
+    if body["version"]["number"].as_i64() != Some(current + 1) {
+        return (StatusCode::CONFLICT, Json(json!({ "message": format!("Version must be incremented on update. Current version is: {current}") }))).into_response();
+    }
+
+    let (Some(title), Some(storage)) = (body["title"].as_str(), body["body"]["storage"]["value"].as_str()) else {
+        return (StatusCode::BAD_REQUEST, "a page needs a title and a body").into_response();
+    };
+    let page = &mut upstream.pages[index];
+    page.version = current + 1;
+    page.title = title.to_string();
+    page.storage = storage.to_string();
+    let answer = listed(page);
+    upstream.writes.push((id, body));
+
+    Json(answer).into_response()
 }

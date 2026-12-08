@@ -1,8 +1,9 @@
 # confluence — Confluence import
 
 Imports Confluence spaces (Cloud and Server/Data Center) into knowledge base spaces as a
-read-only mirror, and brings them up to date on request. Crate `hub-mod-confluence`, module
-id `confluence`, depends on `wiki`, enabled by default.
+mirror, and brings them up to date on request. A space an owner switches to two-way sync also
+sends the edits made in the wiki back to Confluence when it is synced (see "Two-way sync").
+Crate `hub-mod-confluence`, module id `confluence`, depends on `wiki`, enabled by default.
 
 All routes are under `/api/m/confluence`. JSON is camelCase; the types named below are
 generated into `web/src/bindings/` (`ConfluenceSettings.ts`, …). Everything except
@@ -19,12 +20,15 @@ synced (409).
 | `POST /test` | | `ConfluenceTestResult` `{ ok, message }`. Calls `GET {base}/rest/api/space?limit=1`. A refusal by Confluence is `ok: false` with the reason, not an HTTP error. 409 when nothing is configured |
 | `GET /spaces` | | `ConfluenceRemoteSpace[]` `{ key, name }`, all spaces the token can see |
 | `POST /import` | `ConfluenceImportRequest` `{ spaceKey, rootPageId?, targetSpaceKey?, exclude? }` | `ConfluenceImportReport` |
-| `GET /imports` | | `ConfluenceImport[]` `{ wikiSpaceKey, wikiSpaceName, spaceKey, rootPageId, exclude, baseUrl, lastRunAt, lastReport }`, for every signed-in user, limited to the spaces they may see |
-| `POST /imports/{wikiSpaceKey}/sync` | | `ConfluenceImportReport`; runs the stored import again. 404 when the space is not a Confluence import |
+| `GET /imports` | | `ConfluenceImport[]` `{ wikiSpaceKey, wikiSpaceName, spaceKey, rootPageId, exclude, baseUrl, lastRunAt, lastReport, twoWay }`, for every signed-in user, limited to the spaces they may see |
+| `POST /imports/{wikiSpaceKey}/sync` | | `ConfluenceImportReport`; in a two-way space sends the edits made here first, then runs the stored import again. 404 when the space is not a Confluence import of the organization |
+| `PUT /imports/{wikiSpaceKey}/two-way` | `ConfluenceTwoWay` `{ twoWay }` | `ConfluenceImport`. Switches two-way sync on or off (off by default). On: the pages open for editing at the next sync. Off: they are locked again at once; edits not sent yet are kept. 404 as for a sync |
 
-`ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[] }`.
+`ConfluenceImportReport`: `{ wikiSpaceKey, created, updated, unchanged, skipped, failed: { title, reason }[], gone: { pageId, title }[], pushed, conflicts, refused }`.
 `skipped` counts excluded pages (with their subtrees) and pages detached here; `gone` lists
-mirrored pages Confluence no longer has (they are left alone).
+mirrored pages Confluence no longer has (they are left alone). `pushed` counts pages whose edits
+went to Confluence; `conflicts` and `refused` (`ConfluenceHeldPage` `{ pageId, title, reason }`)
+list pages whose edits were not sent, and `failed` also lists pages whose push failed.
 
 Errors from Confluence come back as 502 `upstream` with a message that can be shown as is,
 e.g. "Confluence rejected the token" for a 401.
@@ -99,8 +103,7 @@ the text they mark is kept).
 
 ## Writing back (`to_storage::markdown_to_storage`)
 
-The inverse of the conversion, with pulldown-cmark; nothing calls it yet (TEAM-58 builds two-way
-sync on it). It takes the page's Markdown and its locked elements (`locked::of_page`) and
+The inverse of the conversion, with pulldown-cmark; two-way sync writes pages back with it. It takes the page's Markdown and its locked elements (`locked::of_page`) and
 writes storage format; a page imported and written back unchanged reads the same when imported
 again. A locked element is written back byte for byte, and only from the page's own
 `confluence_locked` rows: a marker whose hash the page does not have (typed, or copied from
@@ -115,10 +118,49 @@ shares its id with one kept inside a layout or a macro. `to_storage::write_back_
 lose: the `losses` above, and `Inexact` when the page, imported and written back, does not read
 the same.
 
+## Two-way sync (`push.rs`)
+
+Off for every space until an owner switches it on (`confluence_import.two_way`). Then:
+
+- **Which pages can be edited here.** Each sync checks every page against what Confluence has:
+  a page is open for editing unless writing it back would lose something
+  (`to_storage::write_back_losses` on the storage Confluence sent: formatting, merged cells,
+  blocks in cells, inline comments, or a page that does not come back exactly) or it has
+  attachments (`ri:attachment`, not handled yet). Such a page stays locked, with the reason as
+  `lockedReason`. Pages are not moved or renamed here (409); the tree and the titles follow
+  Confluence.
+- **Sending.** Only "Sync with Confluence" sends; nothing is sent on save or on a schedule. The
+  sync first sends every page edited here since it was last imported or sent (the wiki's
+  `synced_version`), one page at a time on a blocking thread and outside any transaction, and
+  only then fetches the space. For each page it reads the page from Confluence
+  (`GET {base}/rest/api/content/{id}?expand=body.storage,version,ancestors`) and:
+  - when Confluence's version is not the one the edits started from (`source_version`), records
+    a **conflict** and writes nothing on either side;
+  - **refuses** the page, with the reason, when the page as Confluence has it now would lose
+    something (as above), has attachments, has locked elements the copy here does not keep
+    (a copy made before they were kept), or when locked elements were removed in the wiki
+    (`missing`): a macro is never dropped without a word;
+  - otherwise writes `markdown_to_storage(body, locked elements)` with
+    `PUT {base}/rest/api/content/{id}` `{ id, type: "page", status: "current", title, version:
+    { number: source_version + 1, message: "Edited in team-hub by <names>" }, body: { storage } }`.
+    The title is Confluence's; the message names who edited the page here (no e-mail).
+    Confluence takes a version only on top of the one before it: a 409 (changed between the
+    read and the write) is a conflict, so retrying after a 429 or 5xx can never store a change
+    twice. 403 says the token's account may not edit the page.
+  A page sent gets Confluence's new version as `source_version`. The token connection of the
+  settings is used, for Cloud and Data Center alike.
+- **What the fetch does with edits not sent.** It never overwrites them, whether two-way sync is
+  on or off: a page Confluence changed meanwhile is recorded as a conflict.
+- `confluence_push` (`page_id`, `state` `conflict`/`refused`, `reason`, `base_version`,
+  `remote_version`, `local_body`, `remote_body` as Markdown, `since`, `by_user`) holds what
+  was not sent and why; it goes once the page is sent or Confluence's version is stored.
+  Showing and resolving conflicts comes later (TEAM-58).
+
 ## Web (`web/`)
 
 The default export of `index.tsx` is `confluenceModule`: the tab "Confluence" in the instance settings
 (`/settings/confluence`, administrators only) with the connection (and "Test connection"),
-the import form, and the imported spaces with their last report and "Sync now". An import or
+the import form, and the imported spaces with their last report, "Sync now" and the two-way
+sync switch. An import or
 sync runs inside one request; the screen says so and keeps its buttons disabled meanwhile.
 Polish is in `pl.ts`, styles in `styles.css` (classes prefixed `confluence-`).

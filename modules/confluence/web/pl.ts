@@ -59,8 +59,6 @@ export const polish: Record<string, string> = {
 
   // imports
   'Imported spaces': 'Zaimportowane przestrzenie',
-  'A sync fetches the space again: new pages are added, changed ones get a new version, unchanged and detached ones are left alone.':
-    'Synchronizacja pobiera przestrzeń ponownie: nowe strony są dodawane, zmienione dostają nową wersję, niezmienione i odłączone zostają nietknięte.',
   'Nothing has been imported yet.': 'Niczego jeszcze nie zaimportowano.',
   'from the Confluence space {key}': 'z przestrzeni Confluence {key}',
   'under page {id}': 'pod stroną {id}',
@@ -71,4 +69,16 @@ export const polish: Record<string, string> = {
   '{key} is up to date': '{key} jest aktualna',
   'Last synced {when}': 'Ostatnia synchronizacja: {when}',
   'Never synced': 'Jeszcze nie synchronizowano',
+  // two-way sync
+  '{count} sent to Confluence': '{count} wysłanych do Confluence',
+  '{count} in conflict': '{count} w konflikcie',
+  '{count} not sent': '{count} niewysłanych',
+  'Pages changed both here and in Confluence (neither side was overwritten)': 'Strony zmienione i tutaj, i w Confluence (żadna strona nie została nadpisana)',
+  'Pages whose edits were not sent': 'Strony, których zmian nie wysłano',
+  'Two-way sync is on for {key}; pages open for editing at the next sync': 'Synchronizacja dwustronna jest włączona dla {key}; strony będzie można edytować po następnej synchronizacji',
+  'Two-way sync is off for {key}': 'Synchronizacja dwustronna jest wyłączona dla {key}',
+  'A sync fetches the space again: new pages are added, changed ones get a new version, unchanged and detached ones are left alone. With two-way sync, edits made here go to Confluence first, only on top of the version they started from.':
+    'Synchronizacja pobiera przestrzeń ponownie: nowe strony są dodawane, zmienione dostają nową wersję, niezmienione i odłączone zostają nietknięte. Przy synchronizacji dwustronnej najpierw do Confluence trafiają zmiany wprowadzone tutaj, i to tylko na wersję, od której się zaczęły.',
+  'Two-way sync: pages can be edited here, and a sync sends the edits to Confluence. Pages Confluence formats in ways the wiki cannot keep, or with attachments, stay read-only. Moves and renames are not sent.':
+    'Synchronizacja dwustronna: strony można edytować tutaj, a synchronizacja wysyła zmiany do Confluence. Strony z formatowaniem, którego baza wiedzy nie zachowa, albo z załącznikami pozostają tylko do odczytu. Przeniesienia i zmiany tytułów nie są wysyłane.',
 };

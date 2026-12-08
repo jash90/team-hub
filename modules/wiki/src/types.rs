@@ -35,6 +35,8 @@ pub struct WikiTreeNode {
     pub position: i64,
     pub updated_at: String,
     pub locked: bool,
+    /// The page mirrors its source, which decides where it sits: it cannot be moved here.
+    pub mirrored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -58,8 +60,12 @@ pub struct WikiPage {
     pub source_id: Option<String>,
     pub source_version: Option<i64>,
     pub source_url: Option<String>,
-    /// A locked page mirrors its source and cannot be edited until it is detached.
+    /// A locked page mirrors its source and cannot be edited until it is detached. A page of a
+    /// space synced both ways with Confluence is mirrored and still editable, unless Confluence
+    /// has something on it the wiki cannot keep.
     pub locked: bool,
+    /// Why the page is locked, when there is more to it than that it mirrors its source.
+    pub locked_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

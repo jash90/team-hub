@@ -28,7 +28,7 @@ what the caller may do.
 | `GET /spaces/{key}` | | `WikiSpace` |
 | `PATCH /spaces/{key}` | `WikiSpacePatch` `{ name?, description?, projectKey? }` (`projectKey: null` unbinds) | `WikiSpace`. Changing the binding needs admin rights on the space and on the new project; unbinding needs an instance administrator |
 | `DELETE /spaces/{key}` | | `null`. Deletes pages, history and links |
-| `GET /spaces/{key}/tree` | | `WikiTreeNode[]` `{ id, parentId, title, position, updatedAt, locked }`, flat, in reading order (each page is followed by its subtree) |
+| `GET /spaces/{key}/tree` | | `WikiTreeNode[]` `{ id, parentId, title, position, updatedAt, locked, mirrored }` (`mirrored`: the page mirrors its source and cannot be moved), flat, in reading order (each page is followed by its subtree) |
 
 `WikiSpace`: `{ id, key, name, description, projectId, projectKey, source, createdAt, pageCount, canEdit, canAdmin }`;
 `source` is `local` or `confluence`.
@@ -39,12 +39,12 @@ what the caller may do.
 |---|---|---|
 | `POST /spaces/{key}/pages` | `WikiNewPage` `{ title, body?, parentId?, templateId? }` | `WikiPageDetail`. Appended after its siblings. Without `body`, `templateId` supplies it |
 | `GET /pages/{id}` | | `WikiPageDetail` |
-| `PATCH /pages/{id}` | `WikiPagePatch` `{ title?, body?, baseVersion, message? }` | `WikiPageDetail`. **409** when `baseVersion` is not the current version ("Someone else saved version N…") and when the page is `locked` ("…detach it to edit"). A save that changes nothing creates no version |
-| `POST /pages/{id}/move` | `WikiMove` `{ parentId, position }` (`parentId: null` = top level; `position` = index among the new siblings) | `WikiPageDetail`. 400 for a parent in another space or under the page itself; 409 for a locked page |
+| `PATCH /pages/{id}` | `WikiPagePatch` `{ title?, body?, baseVersion, message? }` | `WikiPageDetail`. **409** when `baseVersion` is not the current version ("Someone else saved version N…") and when the page is `locked` (its `lockedReason` when it has one, otherwise "…detach it to edit"), and when the title of a mirrored page changes (a page synced both ways keeps the title its source gives it). A save that changes nothing creates no version |
+| `POST /pages/{id}/move` | `WikiMove` `{ parentId, position }` (`parentId: null` = top level; `position` = index among the new siblings) | `WikiPageDetail`. 400 for a parent in another space or under the page itself; 409 for a mirrored page, locked or not |
 | `DELETE /pages/{id}?recursive=true\|false` | | `{ deleted: n }`. 409 when the page has children and `recursive` is not `true`. A locked page can be deleted; the next import brings it back unless it is excluded there |
 | `POST /pages/{id}/detach` | | `WikiPageDetail`. Clears `locked`, `sourceId`, `sourceVersion`, `sourceUrl`; the importer never touches the page again |
 
-`WikiPageDetail` is the page (`WikiPage`: `{ id, spaceId, spaceKey, parentId, title, body, position, version, authorId, updatedBy, createdAt, updatedAt, sourceId, sourceVersion, sourceUrl, locked }`) plus:
+`WikiPageDetail` is the page (`WikiPage`: `{ id, spaceId, spaceKey, parentId, title, body, position, version, authorId, updatedBy, createdAt, updatedAt, sourceId, sourceVersion, sourceUrl, locked, lockedReason }`) plus:
 
 - `space`: `WikiSpace`
 - `breadcrumbs`: `{ id, title }[]`, outermost ancestor first
@@ -59,7 +59,7 @@ what the caller may do.
 | `GET /pages/{id}/revisions` | | `WikiRevisionInfo[]` `{ version, title, authorId, authorLabel, message, createdAt }`, newest first |
 | `GET /pages/{id}/revisions/{version}` | | `WikiRevision` (the info plus `body`) |
 | `GET /pages/{id}/diff?from=&to=` | defaults: `to` = current version, `from` = `to − 1` | `WikiDiff` `{ from, to, fromTitle, toTitle, lines: DiffLine[] }` |
-| `POST /pages/{id}/restore` | `WikiRestore` `{ version }` | `WikiPageDetail`; the old content becomes a new version. 409 for a locked page |
+| `POST /pages/{id}/restore` | `WikiRestore` `{ version }` | `WikiPageDetail`; the old content becomes a new version (a mirrored page keeps its title). 409 for a locked page |
 
 ### Issues
 
@@ -109,7 +109,16 @@ Explicit page → issue links use relation `documents`. In the `link` table a pa
 base (see `modules/confluence`): `upsert_space`, `imported_versions`, `detached_sources`,
 `upsert_imported_page`, `refresh_links`, `imported_pages`, `spaces_by_source`, `space_access`.
 Imported pages are stored `locked`; `ImportOutcome` says whether a page was created, updated,
-unchanged or had been detached.
+unchanged, had been detached, or holds edits that were not sent (`Unsent`, see below).
+
+Two-way sync: `set_lock` opens a mirrored page for editing or locks it with a reason
+(`lockedReason`), `lock_all` locks a space's mirrored pages again. `wiki_page.synced_version`
+is the version here that matches `source_version`; the importer sets it whenever it stores a
+version. A mirrored page whose `version` is newer holds edits that were not sent:
+`upsert_imported_page` never overwrites it (`Unsent { changed }`, `changed` when the source has
+another version than the one the edits started from), `unsent_pages` lists such pages with the
+names of their editors, and `mark_sent` records the version the source took (a version saved
+meanwhile stays unsent, against the new one).
 
 ## Tables
 

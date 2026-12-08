@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
+import type { ConfluenceHeldPage } from '@/bindings/ConfluenceHeldPage.ts';
 import type { ConfluenceImport } from '@/bindings/ConfluenceImport.ts';
 import type { ConfluenceImportReport } from '@/bindings/ConfluenceImportReport.ts';
 import type { ConfluenceRemoteSpace } from '@/bindings/ConfluenceRemoteSpace.ts';
@@ -20,9 +21,29 @@ import './styles.css';
 const BASE = '/api/m/confluence';
 const SPACE_KEY = /^[A-Z][A-Z0-9]{1,9}$/;
 
+/** Pages whose edits made here were not sent, each with why. */
+function Held({ title, pages, spaceKey, open }: { title: string; pages: ConfluenceHeldPage[]; spaceKey: string; open?: boolean }) {
+  return (
+    <details className="confluence-details" open={open}>
+      <summary>{title}</summary>
+      <ul>
+        {pages.map((page) => (
+          <li key={page.pageId}>
+            <Link href={`/wiki/${spaceKey}/${page.pageId}`}>{page.title}</Link>: {translateServer(page.reason)}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** What a run did, in numbers, with the pages that failed or are gone spelled out. */
 function Report({ report }: { report: ConfluenceImportReport }) {
-  const nothing = report.created + report.updated + report.unchanged + report.skipped + report.failed.length + report.gone.length === 0;
+  // Reports stored before two-way sync have none of its fields.
+  const pushed = report.pushed ?? 0;
+  const conflicts = report.conflicts ?? [];
+  const refused = report.refused ?? [];
+  const nothing = report.created + report.updated + report.unchanged + report.skipped + report.failed.length + report.gone.length + pushed + conflicts.length + refused.length === 0;
 
   return (
     <div className="confluence-report">
@@ -31,6 +52,9 @@ function Report({ report }: { report: ConfluenceImportReport }) {
         <Tag tone={report.updated > 0 ? 'blue' : 'neutral'}>{t('{count} updated', { count: report.updated })}</Tag>
         <Tag>{t('{count} unchanged', { count: report.unchanged })}</Tag>
         <Tag title={t('Excluded pages with everything under them, and pages detached here')}>{t('{count} skipped', { count: report.skipped })}</Tag>
+        {pushed > 0 && <Tag tone="green">{t('{count} sent to Confluence', { count: pushed })}</Tag>}
+        {conflicts.length > 0 && <Tag tone="red">{t('{count} in conflict', { count: conflicts.length })}</Tag>}
+        {refused.length > 0 && <Tag tone="amber">{t('{count} not sent', { count: refused.length })}</Tag>}
         {report.gone.length > 0 && <Tag tone="amber">{t('{count} gone from Confluence', { count: report.gone.length })}</Tag>}
         {report.failed.length > 0 && <Tag tone="red">{t('{count} failed', { count: report.failed.length })}</Tag>}
         {nothing && <span className="muted">{t('The space has no pages.')}</span>}
@@ -47,6 +71,8 @@ function Report({ report }: { report: ConfluenceImportReport }) {
           </ul>
         </details>
       )}
+      {conflicts.length > 0 && <Held title={t('Pages changed both here and in Confluence (neither side was overwritten)')} pages={conflicts} spaceKey={report.wikiSpaceKey} open />}
+      {refused.length > 0 && <Held title={t('Pages whose edits were not sent')} pages={refused} spaceKey={report.wikiSpaceKey} open />}
       {report.gone.length > 0 && (
         <details className="confluence-details">
           <summary>{t('Pages Confluence no longer has (kept here as they are)')}</summary>
@@ -239,6 +265,20 @@ function ImportForm({ onDone }: { onDone: () => void }) {
 
 function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () => Promise<void> }) {
   const [syncing, setSyncing] = useState<string | null>(null);
+  const [switching, setSwitching] = useState<string | null>(null);
+
+  async function setTwoWay(key: string, twoWay: boolean): Promise<void> {
+    setSwitching(key);
+
+    const changed = await attempt(() => api.put<ConfluenceImport>(`${BASE}/imports/${key}/two-way`, { twoWay }));
+
+    if (changed) {
+      toast(twoWay ? t('Two-way sync is on for {key}; pages open for editing at the next sync', { key }) : t('Two-way sync is off for {key}', { key }));
+    }
+
+    await reload();
+    setSwitching(null);
+  }
 
   async function sync(key: string): Promise<void> {
     setSyncing(key);
@@ -254,7 +294,10 @@ function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () 
   }
 
   return (
-    <SettingsCard title={t('Imported spaces')} lead={t('A sync fetches the space again: new pages are added, changed ones get a new version, unchanged and detached ones are left alone.')}>
+    <SettingsCard
+      title={t('Imported spaces')}
+      lead={t('A sync fetches the space again: new pages are added, changed ones get a new version, unchanged and detached ones are left alone. With two-way sync, edits made here go to Confluence first, only on top of the version they started from.')}
+    >
       {imports.length === 0 && <p className="muted">{t('Nothing has been imported yet.')}</p>}
       {syncing && <Working text={t('Syncing {key}…', { key: syncing })} />}
       {imports.map((entry) => (
@@ -282,6 +325,10 @@ function Imports({ imports, reload }: { imports: ConfluenceImport[]; reload: () 
             )}
             {entry.baseUrl && ` · ${entry.baseUrl}`}
           </p>
+          <label className="check confluence-two-way">
+            <input type="checkbox" checked={entry.twoWay} disabled={switching !== null || syncing !== null} onChange={(event) => void setTwoWay(entry.wikiSpaceKey, event.target.checked)} />
+            <span>{t('Two-way sync: pages can be edited here, and a sync sends the edits to Confluence. Pages Confluence formats in ways the wiki cannot keep, or with attachments, stay read-only. Moves and renames are not sent.')}</span>
+          </label>
           {entry.lastReport && <Report report={entry.lastReport} />}
         </div>
       ))}

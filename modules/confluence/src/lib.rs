@@ -1,10 +1,13 @@
 //! Imports Confluence spaces (Cloud and Server/Data Center) into the knowledge base as a
-//! read-only mirror, and brings them up to date on request. `README.md` lists the routes.
+//! mirror, and brings them up to date on request. A space an owner switches to two-way sync
+//! also sends the edits made in the wiki back to Confluence when it is synced (`push.rs`).
+//! `README.md` lists the routes.
 
 mod client;
 pub mod convert;
 mod import;
 pub mod locked;
+mod push;
 mod routes;
 pub mod to_storage;
 pub mod types;
@@ -40,6 +43,26 @@ CREATE TABLE confluence_locked (
 -- the next sync convert each of them again (NULL would read as version 0, which a page can have).
 UPDATE wiki_page SET source_version = -1
 WHERE source_id IS NOT NULL AND space_id IN (SELECT id FROM wiki_space WHERE source = 'confluence');
+"#,
+    r#"
+-- Two-way sync (TEAM-58), off for every space until an owner switches it on.
+ALTER TABLE confluence_import ADD COLUMN two_way INTEGER NOT NULL DEFAULT 0;
+
+-- The edits of a mirrored page that could not be sent to Confluence, and why: 'conflict' when
+-- Confluence has another version than the one the edit started from (`base_version`; both bodies
+-- are kept and neither side is overwritten), 'refused' when the page cannot be written back as
+-- it is. Gone once the edits are sent, or once the page no longer holds edits that were not sent.
+CREATE TABLE confluence_push (
+    page_id INTEGER PRIMARY KEY REFERENCES wiki_page (id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    base_version INTEGER NOT NULL,
+    remote_version INTEGER,
+    local_body TEXT NOT NULL,
+    remote_body TEXT,
+    since TEXT NOT NULL,
+    by_user INTEGER REFERENCES user (id) ON DELETE SET NULL
+);
 "#,
 ];
 

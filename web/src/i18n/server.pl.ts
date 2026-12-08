@@ -411,6 +411,26 @@ export const exact: Record<string, string> = {
   'Name the Confluence space to import': 'Podaj przestrzeń Confluence do zaimportowania',
   'The address points to another server; enter the token for it': 'Adres wskazuje inny serwer; podaj token do niego',
   'Confluence sent no body for this page': 'Confluence nie przysłało treści tej strony',
+  // two-way sync (TEAM-58)
+  'This page mirrors Confluence, where its title is changed; detach it to rename it here': 'Ta strona jest kopią z Confluence i tam zmienia się jej tytuł; odłącz ją, żeby zmienić tytuł tutaj',
+  "Confluence refused the change; the token's account may not be allowed to edit this page": 'Confluence odrzuciło zmianę; konto, do którego należy token, może nie mieć prawa edytować tej strony',
+  'Confluence sent a page without an id': 'Confluence przysłało stronę bez identyfikatora',
+  'Pages with attachments can be edited only in Confluence for now': 'Strony z załącznikami można na razie edytować tylko w Confluence',
+  'Confluence formats this page in ways the wiki cannot keep (such as underline, colour or alignment); edit it in Confluence':
+    'Confluence formatuje tę stronę w sposób, którego baza wiedzy nie zachowa (np. podkreślenie, kolor albo wyrównanie); edytuj ją w Confluence',
+  'This page has merged table cells, which the wiki cannot keep; edit it in Confluence': 'Ta strona ma scalone komórki tabeli, których baza wiedzy nie zachowa; edytuj ją w Confluence',
+  'This page has table cells with several paragraphs, lists or blocks, which the wiki cannot keep; edit it in Confluence':
+    'Ta strona ma komórki tabeli z kilkoma akapitami, listami albo blokami, których baza wiedzy nie zachowa; edytuj ją w Confluence',
+  'This page has inline comments, which writing it back from the wiki would resolve; edit it in Confluence':
+    'Ta strona ma komentarze w tekście, które zapis z bazy wiedzy by rozwiązał; edytuj ją w Confluence',
+  'This page does not come back from the wiki exactly as Confluence has it; edit it in Confluence':
+    'Ta strona nie wraca z bazy wiedzy dokładnie taka, jaką ma Confluence; edytuj ją w Confluence',
+  'Confluence has elements on this page that the copy here does not keep; make these edits in Confluence, or detach the page':
+    'Confluence ma na tej stronie elementy, których tutejsza kopia nie przechowuje; wprowadź te zmiany w Confluence albo odłącz stronę',
+  "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or remove them in Confluence":
+    'Elementy zachowane z Confluence (np. makra) zostały tutaj usunięte z tej strony; przywróć je z historii strony albo usuń je w Confluence',
+  'The page was changed in Confluence after the version these edits started from; neither side was overwritten':
+    'Strona została zmieniona w Confluence po wersji, od której zaczęły się te zmiany; żadna ze stron nie została nadpisana',
   'The page could not be converted to Markdown': 'Nie udało się przekształcić strony na Markdown',
 
   // ---- Jira: sending changes ----
@@ -824,6 +844,7 @@ export const patterns: Record<string, string> = {
 
   // ---- Confluence import ----
   'Could not reach Confluence: {error}': 'Nie udało się połączyć z Confluence: {error}',
+  '"{id}" is not the id of a Confluence page': '„{id}” nie jest identyfikatorem strony Confluence',
   'Confluence sent an answer that is not JSON ({error}); check the address': 'Confluence przysłało odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
   'Confluence answered with status {status}': 'Confluence odpowiedziało kodem {status}',
   'Confluence kept answering with status {status}; try again later': 'Confluence wciąż odpowiadało kodem {status}; spróbuj ponownie później',

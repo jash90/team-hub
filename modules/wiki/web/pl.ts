@@ -91,6 +91,7 @@ export const polish: Record<string, string> = {
   'This page mirrors Confluence and cannot be saved here. Detach it on the page first.': 'Ta strona jest kopią z Confluence i nie da się jej tutaj zapisać. Najpierw odłącz ją na stronie.',
   'Open in Confluence': 'Otwórz w Confluence',
   'Detach to edit': 'Odłącz, żeby edytować',
+  'The title of a page synced with Confluence is changed in Confluence': 'Tytuł strony synchronizowanej z Confluence zmienia się w Confluence',
   'Detach “{title}” from Confluence?': 'Odłączyć „{title}” od Confluence?',
   'The page becomes an ordinary page that can be edited here. From then on a sync no longer updates it, even when it changes in Confluence. This cannot be undone.':
     'Strona stanie się zwykłą stroną, którą można tutaj edytować. Od tej chwili synchronizacja już jej nie aktualizuje, nawet gdy zmieni się w Confluence. Tego nie da się cofnąć.',

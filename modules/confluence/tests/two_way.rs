@@ -1,0 +1,273 @@
+//! Two-way sync (TEAM-58): edits made in the wiki to the pages of a space an owner switched to
+//! two-way sync go back to Confluence on "Sync with Confluence", only on top of the version they
+//! started from, and never when writing the page back would lose something.
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{person, person_in, test_app, Client, Fake};
+use hub_app::db::query_one;
+use hub_app::App;
+use hub_core::Role;
+use serde_json::{json, Value};
+
+const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
+const EMAIL: &str = "anna@example.com";
+const TOKEN: &str = "api-token-1234";
+
+const FORMATTING: &str = "Confluence formats this page in ways the wiki cannot keep (such as underline, colour or alignment); edit it in Confluence";
+const ATTACHMENTS: &str = "Pages with attachments can be edited only in Confluence for now";
+const MISSING: &str =
+    "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or remove them in Confluence";
+const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
+const TOC: &str = r#"<ac:structured-macro ac:name="toc" ac:schema-version="1" />"#;
+
+/// An application with an owner, a member, and the space DOC imported from a fake Confluence.
+async fn imported(pages: &[(&str, &str, &str)]) -> (App, Client, Client, Fake) {
+    let app = test_app();
+    let owner = person(&app, "Ada Admin", Role::Admin);
+    let member = person(&app, "Ewa Editor", Role::Member);
+    let fake = Fake::start(BASIC).await;
+    fake.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
+
+    for (id, title, storage) in pages {
+        fake.add(id, title, None, storage);
+    }
+
+    owner.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    owner.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
+    fake.take_requests();
+
+    (app, owner, member, fake)
+}
+
+async fn page(client: &Client, title: &str) -> Value {
+    let nodes = client.get("/wiki/spaces/DOC/tree").await;
+    let id = nodes.as_array().unwrap().iter().find(|node| node["title"] == title).unwrap_or_else(|| panic!("no page \"{title}\" in {nodes}"))["id"]
+        .as_i64()
+        .unwrap();
+
+    client.get(&format!("/wiki/pages/{id}")).await
+}
+
+async fn edit(client: &Client, title: &str, body: &str) -> Value {
+    let current = page(client, title).await;
+
+    client.patch(&format!("/wiki/pages/{}", current["id"]), json!({ "body": body, "baseVersion": current["version"] })).await
+}
+
+async fn two_way(owner: &Client, on: bool) -> Value {
+    owner.put("/confluence/imports/DOC/two-way", json!({ "twoWay": on })).await
+}
+
+async fn sync(owner: &Client) -> Value {
+    owner.post("/confluence/imports/DOC/sync", json!({})).await
+}
+
+fn titles(held: &Value) -> Vec<(String, String)> {
+    held.as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| (entry["title"].as_str().unwrap().to_string(), entry["reason"].as_str().unwrap().to_string()))
+        .collect()
+}
+
+/// What is recorded about a page's edits that were not sent: state, base, remote version, local and remote body.
+fn held(app: &App, page_id: i64) -> Option<(String, i64, Option<i64>, String, Option<String>)> {
+    app.read(|connection| {
+        query_one(
+            connection,
+            "SELECT state, base_version, remote_version, local_body, remote_body FROM confluence_push WHERE page_id = ?1",
+            [page_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_page_goes_back_once_on_top_of_its_version_with_the_editors_name() {
+    let (_app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>"), ("2", "Guide", "<p>Read me.</p>")]).await;
+
+    // A one-way mirror is read-only, and a sync sends nothing.
+    assert_eq!(page(&member, "Home").await["locked"], true);
+    assert_eq!(member.refused(Method::PATCH, &format!("/wiki/pages/{}", page(&member, "Home").await["id"]), Some(json!({ "body": "x", "baseVersion": 1 }))).await.0, StatusCode::CONFLICT);
+
+    // Switched on, the pages open for editing at the next sync, which sends nothing yet.
+    assert_eq!(two_way(&owner, true).await["twoWay"], true);
+    assert_eq!(page(&member, "Home").await["locked"], true, "not before the sync has checked the pages");
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["unchanged"].as_i64()), (Some(0), Some(2)), "{report}");
+    assert_eq!(page(&member, "Home").await["locked"], false);
+    assert!(fake.take_writes().is_empty());
+
+    let edited = edit(&member, "Home", "Welcome to **our** docs.").await;
+    assert_eq!(edited["version"], 2);
+
+    let report = sync(&owner).await;
+    assert_eq!(report["pushed"], 1, "{report}");
+    assert_eq!((report["conflicts"].clone(), report["refused"].clone(), report["failed"].clone()), (json!([]), json!([]), json!([])));
+
+    let writes = fake.take_writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    let (id, body) = &writes[0];
+    assert_eq!(id, "1");
+    assert_eq!(body["version"]["number"], 2, "on top of the version imported");
+    assert_eq!(body["version"]["message"], "Edited in team-hub by Ewa Editor");
+    assert!(!body.to_string().contains("@example.com"), "no e-mail address goes to Confluence");
+    assert_eq!(body["title"], "Home");
+    assert!(body["body"]["storage"]["value"].as_str().unwrap().contains("<strong>our</strong>"), "{body}");
+    assert_eq!(fake.page("1").0, 2);
+
+    // The page here is that version now: the pull leaves it alone, and it stays editable.
+    let home = page(&member, "Home").await;
+    assert_eq!((home["version"].as_i64(), home["sourceVersion"].as_i64(), home["locked"].as_bool()), (Some(2), Some(2), Some(false)));
+    assert_eq!(home["body"], "Welcome to **our** docs.");
+
+    // Once: nothing more is sent until the page is edited again.
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["unchanged"].as_i64()), (Some(0), Some(2)), "{report}");
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(page(&member, "Home").await["version"], 2);
+
+    // A rename or a move is not sent: it is refused here.
+    let home = page(&member, "Home").await;
+    let (status, _) = member.refused(Method::PATCH, &format!("/wiki/pages/{}", home["id"]), Some(json!({ "title": "Start", "baseVersion": 2 }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = member.refused(Method::POST, &format!("/wiki/pages/{}/move", home["id"]), Some(json!({ "parentId": null, "position": 1 }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_changed_in_confluence_since_is_a_conflict_and_neither_side_is_overwritten() {
+    let (app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    let id = edit(&member, "Home", "Edited here.").await["id"].as_i64().unwrap();
+    fake.edit("1", "<p>Changed in Confluence.</p>");
+
+    for _ in 0..2 {
+        let report = sync(&owner).await;
+        assert_eq!(report["pushed"], 0, "{report}");
+        assert_eq!(titles(&report["conflicts"]), [("Home".to_string(), CONFLICT.to_string())], "{report}");
+        assert!(fake.take_writes().is_empty(), "nothing is overwritten in Confluence");
+        assert_eq!(fake.page("1"), (2, "<p>Changed in Confluence.</p>".to_string()));
+
+        let home = page(&member, "Home").await;
+        assert_eq!((home["body"].as_str(), home["version"].as_i64(), home["sourceVersion"].as_i64()), (Some("Edited here."), Some(2), Some(1)), "nor here");
+        assert_eq!(
+            held(&app, id),
+            Some(("conflict".to_string(), 1, Some(2), "Edited here.".to_string(), Some("Changed in Confluence.".to_string())))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_that_would_lose_something_is_read_only_or_refused_with_its_reason() {
+    let image = r#"<ac:image><ri:attachment ri:filename="flow.png" /></ac:image>"#;
+    let (app, owner, member, fake) = imported(&[
+        ("1", "Styled", "<p><u>Underlined</u> text.</p>"),
+        ("2", "Pictures", &format!("<p>See {image}</p>")),
+        ("3", "Contents", &format!("{TOC}<p>Text.</p>")),
+    ])
+    .await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+
+    // What Confluence has that the wiki cannot keep keeps a page read-only, and says why.
+    let styled = page(&member, "Styled").await;
+    assert_eq!((styled["locked"].as_bool(), styled["lockedReason"].as_str()), (Some(true), Some(FORMATTING)));
+    let pictures = page(&member, "Pictures").await;
+    assert_eq!((pictures["locked"].as_bool(), pictures["lockedReason"].as_str()), (Some(true), Some(ATTACHMENTS)));
+    let refused = member.refused(Method::PATCH, &format!("/wiki/pages/{}", styled["id"]), Some(json!({ "body": "x", "baseVersion": 1 }))).await;
+    assert_eq!(refused, (StatusCode::CONFLICT, FORMATTING.to_string()));
+
+    // A page with a locked element is editable; removing the element is refused at the push.
+    let contents = page(&member, "Contents").await;
+    assert_eq!(contents["locked"], false);
+    assert!(contents["body"].as_str().unwrap().contains("confluence-locked:toc:"), "{contents}");
+    let id = edit(&member, "Contents", "Text, without the table of contents.").await["id"].as_i64().unwrap();
+
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), titles(&report["refused"])), (Some(0), vec![("Contents".to_string(), MISSING.to_string())]), "{report}");
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(page(&member, "Contents").await["body"], "Text, without the table of contents.", "kept here, for its editor to fix");
+    assert_eq!(held(&app, id).map(|held| held.0), Some("refused".to_string()));
+
+    // Put back, it goes.
+    edit(&member, "Contents", contents["body"].as_str().unwrap()).await;
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["refused"].clone()), (Some(1), json!([])), "{report}");
+    let writes = fake.take_writes();
+    assert!(writes[0].1["body"]["storage"]["value"].as_str().unwrap().contains(TOC), "the macro goes back byte for byte: {writes:?}");
+    assert_eq!(held(&app, id), None);
+
+    // The losses are checked again on the page as Confluence has it when it is pushed.
+    let styled_id = styled["id"].as_i64().unwrap();
+    app.db.write(|tx| Ok(tx.execute("UPDATE wiki_page SET locked = 0, locked_reason = NULL WHERE id = ?1", [styled_id])?)).unwrap();
+    edit(&member, "Styled", "Plain text.").await;
+    let report = sync(&owner).await;
+    assert_eq!(titles(&report["refused"]), [("Styled".to_string(), FORMATTING.to_string())], "{report}");
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(fake.page("1"), (1, "<p><u>Underlined</u> text.</p>".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_two_way_sync_off_nothing_is_pushed_and_edits_not_sent_are_kept() {
+    let (app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    let id = edit(&member, "Home", "Edited here.").await["id"].as_i64().unwrap();
+
+    // Switched off, the pages are locked again at once.
+    assert_eq!(two_way(&owner, false).await["twoWay"], false);
+    assert_eq!(page(&member, "Home").await["locked"], true);
+
+    let report = sync(&owner).await;
+    assert_eq!((report["pushed"].as_i64(), report["unchanged"].as_i64()), (Some(0), Some(1)), "{report}");
+    assert!(fake.take_writes().is_empty());
+    assert!(fake.take_requests().iter().all(|(path, ..)| !path.starts_with("/rest/api/content/")), "not even read one by one");
+    assert_eq!(page(&member, "Home").await["body"], "Edited here.");
+
+    // Changed in Confluence meanwhile, the page here is still not overwritten.
+    fake.edit("1", "<p>Changed in Confluence.</p>");
+    let report = sync(&owner).await;
+    assert_eq!(titles(&report["conflicts"]), [("Home".to_string(), CONFLICT.to_string())], "{report}");
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(page(&member, "Home").await["body"], "Edited here.");
+    assert_eq!(held(&app, id).map(|held| (held.0, held.2)), Some(("conflict".to_string(), Some(2))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_switches_two_way_sync_and_another_organization_cannot_push() {
+    let (app, owner, member, fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+
+    assert_eq!(member.refused(Method::PUT, "/confluence/imports/DOC/two-way", Some(json!({ "twoWay": true }))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(member.get("/confluence/imports").await[0]["twoWay"], false);
+    assert_eq!(owner.refused(Method::PUT, "/confluence/imports/NONE/two-way", Some(json!({ "twoWay": true }))).await.0, StatusCode::NOT_FOUND);
+
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    edit(&member, "Home", "Edited here.").await;
+
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let other = person_in(&app, 2, "Olga Other", Role::Admin);
+    other.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+
+    // The space is as missing to the other organization as one that never was.
+    for (method, path, body) in [
+        (Method::PUT, "/confluence/imports/DOC/two-way", Some(json!({ "twoWay": false }))),
+        (Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))),
+    ] {
+        assert_eq!(other.refused(method.clone(), path, body).await.0, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+
+    assert!(fake.take_writes().is_empty());
+    assert_eq!(owner.get("/confluence/imports").await[0]["twoWay"], true);
+    assert_eq!(page(&member, "Home").await["locked"], false);
+
+    // Its owner's sync sends the edit.
+    assert_eq!(sync(&owner).await["pushed"], 1);
+}

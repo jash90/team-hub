@@ -4,6 +4,10 @@
 //!
 //! An import runs in three steps: `upsert_space`, then `upsert_imported_page` for every page
 //! with parents before their children, then `refresh_links` once for the pages written.
+//!
+//! A module that also writes pages back to their source (two-way sync) reads the pages edited
+//! here since with `unsent_pages`, and says what the source took with `mark_sent`. The importer
+//! never overwrites a page with edits that were not sent.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -122,6 +126,10 @@ pub enum ImportOutcome {
     Unchanged,
     /// Detached here earlier: not touched, and never will be.
     Detached,
+    /// Edited here since the version it was last stored or sent as, and not sent: not touched,
+    /// whatever the source has, so that no edit made here is lost. Its place still follows the
+    /// source. `changed` says the source has another version than the one the edit started from.
+    Unsent { changed: bool },
 }
 
 fn imported_title(title: &str) -> String {
@@ -147,18 +155,24 @@ pub fn upsert_imported_page(tx: &Tx, space: &SpaceRecord, page: &ImportedPage) -
         return Ok((page_id, ImportOutcome::Detached));
     }
 
-    let existing: Option<(Id, Option<i64>)> = hub_app::db::query_one(
+    let existing: Option<(Id, Option<i64>, bool)> = hub_app::db::query_one(
         tx,
-        "SELECT id, source_version FROM wiki_page WHERE space_id = ?1 AND source_id = ?2",
+        "SELECT id, source_version, version > coalesce(synced_version, version) FROM wiki_page WHERE space_id = ?1 AND source_id = ?2",
         (space.id, page.source_id),
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
     let title = imported_title(page.title);
     let source = Source { id: page.source_id, version: page.source_version, url: page.source_url };
 
-    let Some((id, stored_version)) = existing else {
+    let Some((id, stored_version, unsent)) = existing else {
         return Ok((pages::insert_page(tx, space.id, page.parent_id, &title, page.body, Some(&source))?, ImportOutcome::Created));
     };
+
+    if unsent {
+        pages::place(tx, space.id, id, page.parent_id)?;
+
+        return Ok((id, ImportOutcome::Unsent { changed: stored_version != Some(page.source_version) }));
+    }
 
     if stored_version == Some(page.source_version) {
         pages::place(tx, space.id, id, page.parent_id)?;
@@ -169,7 +183,10 @@ pub fn upsert_imported_page(tx: &Tx, space: &SpaceRecord, page: &ImportedPage) -
     let current = pages::load_page(tx, id)?;
 
     pages::write_version(tx, &current, &title, page.body, &format!("Version {} from {}", page.source_version, space.source))?;
-    tx.execute("UPDATE wiki_page SET source_version = ?1, source_url = ?2 WHERE id = ?3", (page.source_version, page.source_url, id))?;
+    tx.execute(
+        "UPDATE wiki_page SET source_version = ?1, source_url = ?2, synced_version = ?3 WHERE id = ?4",
+        (page.source_version, page.source_url, current.version + 1, id),
+    )?;
     pages::place(tx, space.id, id, page.parent_id)?;
 
     Ok((id, ImportOutcome::Updated))
@@ -193,6 +210,93 @@ pub fn refresh_links(tx: &Tx, page_ids: &[Id]) -> ApiResult<()> {
 
         links::sync_page(tx, resolver, *page_id, space_id, &body)?;
     }
+
+    Ok(())
+}
+
+/// Locks a mirrored page, with the reason when there is more to say than that it mirrors its
+/// source, or opens it for editing here (two-way sync).
+pub fn set_lock(tx: &Tx, page_id: Id, locked: bool, reason: Option<&str>) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE wiki_page SET locked = ?1, locked_reason = ?2 WHERE id = ?3 AND source_id IS NOT NULL",
+        (locked, reason.filter(|_| locked), page_id),
+    )?;
+
+    Ok(())
+}
+
+/// Locks every mirrored page of a space again, as a one-way mirror has them.
+pub fn lock_all(tx: &Tx, space_id: Id) -> ApiResult<()> {
+    tx.execute("UPDATE wiki_page SET locked = 1, locked_reason = NULL WHERE space_id = ?1 AND source_id IS NOT NULL", [space_id])?;
+
+    Ok(())
+}
+
+/// A mirrored page edited here since the version it was last stored or sent as.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnsentPage {
+    pub id: Id,
+    pub source_id: String,
+    /// The version in the source the edits started from.
+    pub source_version: i64,
+    /// The version here that holds the edits.
+    pub version: i64,
+    pub title: String,
+    pub body: String,
+    /// Who saved the versions not sent, in the order they first did; the importer and other
+    /// systems are not people and are left out.
+    pub editors: Vec<String>,
+}
+
+/// The mirrored pages of a space with edits that were not sent to the source.
+pub fn unsent_pages(connection: &Connection, space_id: Id) -> ApiResult<Vec<UnsentPage>> {
+    let mut pages = query_all(
+        connection,
+        "SELECT id, source_id, coalesce(source_version, 0), version, title, body, coalesce(synced_version, version) FROM wiki_page
+         WHERE space_id = ?1 AND source_id IS NOT NULL AND version > coalesce(synced_version, version) ORDER BY id",
+        [space_id],
+        |row| {
+            Ok((
+                UnsentPage {
+                    id: row.get(0)?,
+                    source_id: row.get(1)?,
+                    source_version: row.get(2)?,
+                    version: row.get(3)?,
+                    title: row.get(4)?,
+                    body: row.get(5)?,
+                    editors: Vec::new(),
+                },
+                row.get::<_, i64>(6)?,
+            ))
+        },
+    )?;
+
+    for (page, synced) in &mut pages {
+        let names: Vec<String> = query_all(
+            connection,
+            "SELECT u.name FROM wiki_revision r JOIN user u ON u.id = r.author_id WHERE r.page_id = ?1 AND r.version > ?2 ORDER BY r.version",
+            (page.id, *synced),
+            |row| row.get(0),
+        )?;
+
+        for name in names {
+            if !page.editors.contains(&name) {
+                page.editors.push(name);
+            }
+        }
+    }
+
+    Ok(pages.into_iter().map(|(page, _)| page).collect())
+}
+
+/// Records that the source took version `version` of a page as its version `source_version`.
+/// A version saved here meanwhile stays unsent, now against the new version in the source.
+/// Nothing happens to a page that was detached meanwhile (its source is no longer `source_id`).
+pub fn mark_sent(tx: &Tx, page_id: Id, source_id: &str, version: i64, source_version: i64) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE wiki_page SET source_version = ?1, synced_version = ?2 WHERE id = ?3 AND source_id = ?4",
+        (source_version, version, page_id, source_id),
+    )?;
 
     Ok(())
 }

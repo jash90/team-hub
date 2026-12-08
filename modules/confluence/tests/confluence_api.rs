@@ -253,7 +253,7 @@ async fn a_space_is_imported_page_by_page_as_a_locked_mirror() {
     .unwrap();
 
     let report = admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
-    assert_eq!(report, json!({ "wikiSpaceKey": "DOC", "created": 5, "updated": 0, "unchanged": 0, "skipped": 0, "failed": [], "gone": [] }));
+    assert_eq!(report, json!({ "wikiSpaceKey": "DOC", "created": 5, "updated": 0, "unchanged": 0, "skipped": 0, "failed": [], "gone": [], "pushed": 0, "conflicts": [], "refused": [] }));
 
     // Five pages, two at a time: three requests, each following the link of the one before.
     let requests = fake.take_requests();
@@ -492,7 +492,7 @@ async fn an_import_can_start_at_one_page_and_write_into_a_space_of_another_name(
     fake.with(|upstream| upstream.spaces.push(("~jan".to_string(), "Jan's space".to_string())));
 
     let report = admin.post("/confluence/import", json!({ "spaceKey": "DOC", "rootPageId": "2", "targetSpaceKey": "guide" })).await;
-    assert_eq!(report, json!({ "wikiSpaceKey": "GUIDE", "created": 2, "updated": 0, "unchanged": 0, "skipped": 0, "failed": [], "gone": [] }));
+    assert_eq!(report, json!({ "wikiSpaceKey": "GUIDE", "created": 2, "updated": 0, "unchanged": 0, "skipped": 0, "failed": [], "gone": [], "pushed": 0, "conflicts": [], "refused": [] }));
     assert_eq!(tree(&admin, "GUIDE").await, [("Guide".to_string(), None), ("Install".to_string(), under("Guide"))]);
 
     let imports = admin.get("/confluence/imports").await;

@@ -7,7 +7,136 @@ import { lockedElement } from '../locked.ts';
 import { Link } from '../router.tsx';
 import { useSession } from '../session.tsx';
 
-const CODE = /(```[\s\S]*?```|`[^`\n]*`|\[[^\]]*\]\([^)]*\))/g;
+/** A line that opens a fenced code block: the marks of quotes and list items, then three or more backticks or tildes. */
+const FENCE = /^([ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?[ \t>]*)(`{3,}|~{3,})(.*)$/;
+/** A line that could close one: the same marks, a run of fence characters, and nothing else. */
+const CLOSING = /^[ \t>]*(`+|~+)[ \t]*$/;
+const LINK = /^\[[^\]]*\]\([^)]*\)/;
+
+type Fence = { mark: string; length: number };
+
+function openingFence(line: string): Fence | null {
+  const found = FENCE.exec(line.replace(/\r?\n$/, ''));
+
+  // The info string of a backtick fence holds no backtick: "```code```" is a code span.
+  if (!found || (found[2][0] === '`' && found[3].includes('`'))) {
+    return null;
+  }
+
+  return { mark: found[2][0], length: found[2].length };
+}
+
+/** As CommonMark has it: a fence closes with the same character, at least as many times. */
+function closes(line: string, fence: Fence): boolean {
+  const found = CLOSING.exec(line.replace(/\r?\n$/, ''));
+
+  return found !== null && found[1][0] === fence.mark && found[1].length >= fence.length;
+}
+
+/** The length of the run of `mark` starting at `index`. */
+function runAt(text: string, index: number, mark: string): number {
+  let end = index;
+
+  while (text[end] === mark) {
+    end += 1;
+  }
+
+  return end - index;
+}
+
+/** Splits prose into text and code spans or links, appended to `parts` (which ends with text). */
+function splitInline(text: string, parts: string[]): void {
+  let index = 0;
+
+  while (index < text.length) {
+    if (text[index] === '`') {
+      const length = runAt(text, index, '`');
+      let cursor = index + length;
+      let end = -1;
+
+      // A code span closes with a run of exactly as many backticks, within its paragraph.
+      while (cursor < text.length && !/^\n[ \t]*\n/.test(text.slice(cursor, cursor + 80))) {
+        if (text[cursor] === '`') {
+          const run = runAt(text, cursor, '`');
+
+          if (run === length) {
+            end = cursor + run;
+            break;
+          }
+
+          cursor += run;
+        } else {
+          cursor += 1;
+        }
+      }
+
+      if (end >= 0) {
+        parts.push(text.slice(index, end), '');
+        index = end;
+      } else {
+        parts[parts.length - 1] += text.slice(index, index + length);
+        index += length;
+      }
+
+      continue;
+    }
+
+    const link = text[index] === '[' ? LINK.exec(text.slice(index)) : null;
+
+    if (link) {
+      parts.push(link[0], '');
+      index += link[0].length;
+      continue;
+    }
+
+    parts[parts.length - 1] += text[index];
+    index += 1;
+  }
+}
+
+/**
+ * Splits Markdown into what may be linked and what is left as it is, alternately, starting and
+ * ending with the former: fenced code blocks (closed only by a fence of the same character at
+ * least as long as the opening one, so a fence of four backticks holds fences of three; one
+ * never closed runs to the end), code spans and links.
+ */
+export function splitCode(text: string): string[] {
+  const parts = [''];
+  const lines = text.split(/(?<=\n)/);
+  let prose = '';
+  let index = 0;
+
+  while (index < lines.length) {
+    const fence = openingFence(lines[index]);
+
+    if (!fence) {
+      prose += lines[index];
+      index += 1;
+      continue;
+    }
+
+    let block = lines[index];
+    index += 1;
+
+    while (index < lines.length) {
+      const line = lines[index];
+      block += line;
+      index += 1;
+
+      if (closes(line, fence)) {
+        break;
+      }
+    }
+
+    splitInline(prose, parts);
+    prose = '';
+    parts.push(block, '');
+  }
+
+  splitInline(prose, parts);
+
+  return parts;
+}
 
 /**
  * Turns issue keys of known projects and `[[wiki links]]` into Markdown links, leaving code
@@ -16,8 +145,7 @@ const CODE = /(```[\s\S]*?```|`[^`\n]*`|\[[^\]]*\]\([^)]*\))/g;
 export function linkify(text: string, projectKeys: string[]): string {
   const keys = projectKeys.length > 0 ? new RegExp(`(?<![A-Za-z0-9/\\[-])(${projectKeys.join('|')})-(\\d+)(?![A-Za-z0-9])`, 'g') : null;
 
-  return text
-    .split(CODE)
+  return splitCode(text)
     .map((part, index) => {
       if (index % 2 === 1) {
         return part;
