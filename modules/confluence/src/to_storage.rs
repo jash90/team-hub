@@ -23,7 +23,6 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use hub_core::keys::is_project_key;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::convert::{self, language_name, WriteBackLoss, LOCKED, PANELS, UNSAFE_SCHEMES};
@@ -502,10 +501,16 @@ fn cdata(text: &str) -> String {
     format!("<![CDATA[{}]]>", text.replace("]]>", "]]]]><![CDATA[>"))
 }
 
-fn safe_target(target: &str) -> bool {
-    let lower = target.trim().to_lowercase();
+/// A link target as it is written: without the characters XML does not allow, without the tabs
+/// and line breaks a browser drops from a URL, and trimmed of the controls and spaces it drops
+/// from its ends. `None` when that is empty or runs a script, so that what is checked is what
+/// the browser reads (`&#1;javascript:` or `java&#9;script:` is `javascript:` to it).
+fn safe_target(target: &str) -> Option<String> {
+    let target: String = target.chars().filter(|character| allowed(*character) && !matches!(character, '\t' | '\n' | '\r')).collect();
+    let target = target.trim_matches(|character: char| character <= ' ' || character.is_whitespace());
+    let lower = target.to_lowercase();
 
-    !lower.is_empty() && !UNSAFE_SCHEMES.iter().any(|scheme| lower.starts_with(scheme))
+    (!lower.is_empty() && !UNSAFE_SCHEMES.iter().any(|scheme| lower.starts_with(scheme))).then(|| target.to_string())
 }
 
 fn plain_of(inlines: &[Inline], text: &mut String) {
@@ -801,26 +806,31 @@ impl Writer<'_> {
                     _ => target.clone(),
                 };
 
-                if in_link || !safe_target(&target) {
-                    self.inlines(children, in_link);
-                } else {
-                    self.out.push_str(&format!("<a href=\"{}\">", escape_attribute(target.trim())));
-                    self.inlines(children, true);
-                    self.out.push_str("</a>");
+                match safe_target(&target).filter(|_| !in_link) {
+                    Some(target) => {
+                        self.out.push_str(&format!("<a href=\"{}\">", escape_attribute(&target)));
+                        self.inlines(children, true);
+                        self.out.push_str("</a>");
+                    }
+                    None => self.inlines(children, in_link),
                 }
             }
             Inline::Image { target, alt } => {
                 let alt = plain(alt);
-                let lower = target.trim().to_lowercase();
+                let target = safe_target(target).filter(|target| {
+                    let lower = target.to_lowercase();
 
-                if (lower.starts_with("https://") || lower.starts_with("http://")) && safe_target(target) {
+                    lower.starts_with("https://") || lower.starts_with("http://")
+                });
+
+                if let Some(target) = target {
                     self.out.push_str("<ac:image");
 
                     if !alt.trim().is_empty() {
                         self.out.push_str(&format!(" ac:alt=\"{}\"", escape_attribute(alt.trim())));
                     }
 
-                    self.out.push_str(&format!("><ri:url ri:value=\"{}\"/></ac:image>", escape_attribute(target.trim())));
+                    self.out.push_str(&format!("><ri:url ri:value=\"{}\"/></ac:image>", escape_attribute(&target)));
                 } else {
                     self.out.push_str(&escape_text(&alt));
                 }
@@ -908,10 +918,7 @@ fn wiki_link(chars: &[Char], start: usize) -> Option<(usize, String)> {
         return None;
     }
 
-    let (space, title) = match whole.split_once(':') {
-        Some((prefix, title)) if is_project_key(prefix.trim()) && !title.trim().is_empty() => (Some(prefix.trim()), title.trim()),
-        _ => (None, whole),
-    };
+    let (space, title) = convert::wiki_link_target(whole);
     let mut link = format!("<ac:link><ri:page ri:content-title=\"{}\"", escape_attribute(title));
 
     if let Some(space) = space {
@@ -1131,6 +1138,13 @@ mod tests {
         );
         assert_eq!(storage("[x](https://e.com/\"onmouseover=\"a)"), "<p><a href=\"https://e.com/&quot;onmouseover=&quot;a\">x</a></p>");
         assert_eq!(storage("[click](javascript:alert(1)) [d](DATA:text/html,x) ![i](javascript:x) [v](VBScript:msgbox(1))"), "<p>click d i v</p>");
+        // A browser drops tabs and line breaks from a URL and controls from its ends, and XML
+        // drops the controls it does not allow: the scheme is checked on what is left.
+        assert_eq!(
+            storage("[a](&#1;javascript:alert(1)) [b](java&#9;script:alert(1)) [c](&#10;javascript:alert(1)) [d](<\u{1}javascript:x>) ![e](&#1;javascript:x)"),
+            "<p>a b c d e</p>"
+        );
+        assert_eq!(storage("[x](&#1;https://e.com/a&#9;b)"), "<p><a href=\"https://e.com/ab\">x</a></p>");
         assert_eq!(storage("[[Q&A \"x\" <b>]]"), "<p>[[Q&amp;A \"x\" &lt;b&gt;]]</p>");
         assert_eq!(storage("[[Q&A \"x\"]]"), "<p><ac:link><ri:page ri:content-title=\"Q&amp;A &quot;x&quot;\"/></ac:link></p>");
         assert_eq!(
@@ -1252,9 +1266,35 @@ mod tests {
     }
 
     #[test]
+    fn a_page_title_that_reads_as_space_and_title_goes_back_as_it_was() {
+        // `[[FAQ:Billing]]` reads back as the page "Billing" in the space FAQ, so a link to the
+        // page "FAQ:Billing" in no space is locked and goes back byte for byte.
+        for title in ["FAQ:Billing", "Q3: Plan"] {
+            let page = format!("<p>See <ac:link><ri:page ri:content-title=\"{title}\"/></ac:link>.</p>");
+
+            assert_eq!(assert_round_trip(&page).storage, page);
+            assert_eq!(write_back_losses(&page), []);
+        }
+
+        // In a space, or after a prefix that is no space key, the title reads back whole.
+        for page in [
+            "<p><ac:link><ri:page ri:content-title=\"FAQ:Billing\" ri:space-key=\"OPS\"/></ac:link></p>",
+            "<p><ac:link><ri:page ri:content-title=\"A: b\"/></ac:link></p>",
+        ] {
+            assert!(convert_storage(page).locked.is_empty(), "{page}");
+            assert_eq!(assert_round_trip(page).storage, page);
+        }
+    }
+
+    #[test]
     fn write_back_losses_name_what_would_be_lost() {
         assert_eq!(write_back_losses("<h1>T</h1><p>x <ac:link><ri:page ri:content-title=\"P\"/></ac:link></p><ac:structured-macro ac:name=\"toc\"/>"), []);
         assert_eq!(write_back_losses("<p><u>under</u></p>"), [WriteBackLoss::Formatting]);
+        // The Markdown keeps the text an inline comment marks, not the comment.
+        assert_eq!(
+            write_back_losses("<p>Ship <ac:inline-comment-marker ac:ref=\"6f1c\">on Friday</ac:inline-comment-marker>.</p>"),
+            [WriteBackLoss::InlineComments]
+        );
         // Bold glued to the next word after punctuation does not read back as bold: it would
         // go back as literal asterisks, so the page is not written back exactly.
         assert_eq!(write_back_losses("<p><strong>Note:</strong>text</p>"), [WriteBackLoss::Inexact]);

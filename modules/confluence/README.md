@@ -76,6 +76,7 @@ is escaped.
 written back to Confluence as it was: every other macro (`toc`, `expand`, `excerpt`, `panel`,
 …, and a code macro or panel with parameters the Markdown does not carry), the Jira macro, a
 status, a mention, a link to an attachment or an anchor, a link to a page in a personal space,
+a link to a page in no space whose title would read back as `SPACE:Title` (such as `FAQ:Billing`),
 an attachment image, an emoticon, a date, a layout, a new-editor extension, and a quote that
 would read back as a panel. The storage of a locked element is kept byte for byte in
 `confluence_locked` (`page_id`, `hash`, `storage`; replaced whenever the import stores a new
@@ -93,7 +94,8 @@ written back:
 Broken markup (an element that never closed) is not locked; what it says becomes Markdown.
 The web shows locked elements read-only (`web/src/locked.ts`, `components/markdown.tsx`).
 `convert_storage` also returns `losses`: formatting the Markdown drops (underline, colour,
-alignment …), merged table cells, and blocks in table cells.
+alignment …), merged table cells, blocks in table cells, and inline comments (their markers;
+the text they mark is kept).
 
 ## Writing back (`to_storage::markdown_to_storage`)
 
@@ -105,7 +107,8 @@ again. A locked element is written back byte for byte, and only from the page's 
 another page) is written as the text it shows and reported in `rejected`; a locked element the
 Markdown no longer names is reported in `missing`. HTML in the Markdown is text, every text and
 attribute is escaped, code goes into CDATA (split at `]]>`), links to `javascript:`, `vbscript:`
-and `data:` are their text, and characters XML does not allow are dropped. Issue keys stay text
+and `data:` are their text (checked after the tabs, line breaks and controls a browser drops from
+a URL are removed), and characters XML does not allow are dropped. Issue keys stay text
 (not the Jira macro), and `@name` stays text (not a mention). Tasks are numbered on each write,
 from above the largest `ac:task-id` among the page's locked elements, so that a new task never
 shares its id with one kept inside a layout or a macro. `to_storage::write_back_losses(storage)` lists what writing a page back would

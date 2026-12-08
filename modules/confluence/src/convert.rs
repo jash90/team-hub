@@ -106,6 +106,9 @@ pub enum WriteBackLoss {
     /// More than one paragraph, or a list or a block, in a table cell, which a Markdown table
     /// holds as a single line.
     CellStructure,
+    /// Inline comments (`ac:inline-comment-marker`): the Markdown keeps the text they mark, and
+    /// Confluence resolves a comment whose marker is gone.
+    InlineComments,
     /// Written back and read again, the page does not come out as it went in.
     Inexact,
 }
@@ -683,17 +686,29 @@ fn link_fallback(element: &Element, label: Option<String>) -> String {
     label.or_else(|| fallback.map(String::from)).unwrap_or_default()
 }
 
+/// The space and the title `[[...]]` names: `SPACE:Title` when the text before the first `:`
+/// reads as a space key and a title follows, the whole text as a title otherwise.
+pub(crate) fn wiki_link_target(whole: &str) -> (Option<&str>, &str) {
+    match whole.split_once(':') {
+        Some((prefix, title)) if is_project_key(prefix.trim()) && !title.trim().is_empty() => (Some(prefix.trim()), title.trim()),
+        _ => (None, whole),
+    }
+}
+
 /// Whether `[[...]]` says everything the `<ac:link>` says: a page by its title, in no space or
 /// in one whose key reads as a space key here, with no anchor or look of its own, and a text
-/// with no formatting.
+/// with no formatting. A title in no space that would read back as `SPACE:Title` (such as
+/// `FAQ:Billing`) is not: written back, it would name another page in another space.
 fn page_link_writable(element: &Element) -> bool {
     let Some(page) = element.child("ri:page") else { return false };
     let title = page.attribute("ri:content-title").map(str::trim).unwrap_or("");
     let label = link_label(element);
+    let space = page.attribute("ri:space-key");
 
     !title.is_empty()
         && fits_wiki_link(title)
-        && page.attribute("ri:space-key").is_none_or(is_project_key)
+        && space.is_none_or(is_project_key)
+        && (space.is_some() || wiki_link_target(title).0.is_none())
         && element.attributes.is_empty()
         && label.as_deref().is_none_or(fits_wiki_link)
         && element.elements().all(|child| match child.name.as_str() {
@@ -1017,10 +1032,15 @@ impl<'s> Ctx<'s> {
         }
     }
 
-    /// Notes the look of an element the Markdown drops.
-    fn note_formatting(&self, element: &Element) {
+    /// Notes what the Markdown drops of an element while keeping its text: its look, or the
+    /// inline comment it marks.
+    fn note_dropped(&self, element: &Element) {
         if FORMATTING.contains(&element.name.as_str()) || element.attribute("style").is_some_and(|style| !style.trim().is_empty()) {
             self.lose(WriteBackLoss::Formatting);
+        }
+
+        if element.name == "ac:inline-comment-marker" {
+            self.lose(WriteBackLoss::InlineComments);
         }
     }
 
@@ -1048,7 +1068,7 @@ impl<'s> Ctx<'s> {
 
     fn inline_element(&self, buffer: &mut String, element: &Element) {
         let name = element.name.as_str();
-        self.note_formatting(element);
+        self.note_dropped(element);
 
         match name {
             "br" => {
@@ -1440,7 +1460,7 @@ impl<'c> Flow<'c> {
         let ctx = self.ctx;
 
         if name != "ac:structured-macro" && name != "ac:macro" && name != "ac:layout" {
-            ctx.note_formatting(element);
+            ctx.note_dropped(element);
         }
 
         match name {
@@ -2082,6 +2102,7 @@ mod tests {
         assert_eq!(losses("<p><u>under</u></p>"), [WriteBackLoss::Formatting]);
         assert_eq!(losses("<p style=\"text-align: center;\">centred</p>"), [WriteBackLoss::Formatting]);
         assert_eq!(losses("<p><span style=\"color: red\">red</span></p>"), [WriteBackLoss::Formatting]);
+        assert_eq!(losses("<p>a <ac:inline-comment-marker ac:ref=\"6f1c\">b</ac:inline-comment-marker></p>"), [WriteBackLoss::InlineComments]);
         assert_eq!(losses("<table><tr><td colspan=\"2\">wide</td></tr></table>"), [WriteBackLoss::MergedCells]);
         assert_eq!(losses("<table><tr><td><ul><li>x</li></ul></td></tr></table>"), [WriteBackLoss::CellStructure]);
         assert_eq!(losses("<table><tr><td><p>one</p><p>two</p></td></tr></table>"), [WriteBackLoss::CellStructure]);
