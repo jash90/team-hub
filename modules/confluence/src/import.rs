@@ -5,9 +5,10 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::query_one;
+use hub_app::services::audit::{self, Target};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::fold;
-use hub_core::Id;
+use hub_core::{AuditKind, Id};
 use hub_mod_wiki::store::{self, ImportOutcome, ImportedPage, ImportedSpace, SpaceRecord};
 use rayon::prelude::*;
 use rusqlite::Connection;
@@ -429,16 +430,25 @@ pub fn stored_config(connection: &Connection, org_id: Id, wiki_space_key: &str) 
 /// Switches two-way sync of a space of the organization on or off. Switched on, its pages open
 /// for editing at the next sync, which checks each against Confluence; switched off, they are
 /// locked again at once. Edits not sent yet are kept either way: a sync never overwrites them.
+/// A switch that changes something is written to the organization's audit log (TEAM-63), as the
+/// Jira write-back switch is.
 pub fn set_two_way(tx: &hub_app::Tx, org_id: Id, wiki_space_key: &str, two_way: bool) -> ApiResult<()> {
     let space = store::space_by_key(tx, org_id, wiki_space_key)?.filter(|space| space.source == SOURCE).ok_or_else(|| ApiError::not_found("Import"))?;
-    let changed = tx.execute("UPDATE confluence_import SET two_way = ?1 WHERE space_id = ?2", (two_way, space.id))?;
-
-    if changed == 0 {
-        return Err(ApiError::not_found("Import"));
-    }
+    let before: bool = query_one(tx, "SELECT two_way FROM confluence_import WHERE space_id = ?1", [space.id], |row| row.get(0))?
+        .ok_or_else(|| ApiError::not_found("Import"))?;
+    tx.execute("UPDATE confluence_import SET two_way = ?1 WHERE space_id = ?2", (two_way, space.id))?;
 
     if !two_way {
         store::lock_all(tx, space.id)?;
+    }
+
+    if before != two_way {
+        tx.audit(
+            org_id,
+            AuditKind::SettingsChanged,
+            Target::new("settings", None, "confluence"),
+            json!({ "space": space.key, "changes": { "twoWay": audit::change(before, two_way) } }),
+        )?;
     }
 
     Ok(())

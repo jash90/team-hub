@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use common::{person, person_in, test_app, Client, Fake};
-use hub_app::db::query_one;
+use hub_app::db::{query_all, query_one};
 use hub_app::App;
 use hub_core::Role;
 use serde_json::{json, Value};
@@ -273,6 +273,50 @@ async fn only_an_owner_switches_two_way_sync_and_another_organization_cannot_pus
 
     // Its owner's sync sends the edit.
     assert_eq!(sync(&owner).await["pushed"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_two_way_sync_is_in_the_organizations_audit_log_when_it_changes_something() {
+    let (app, owner, _member, _fake) = imported(&[("1", "Home", "<p>Welcome to the docs.</p>")]).await;
+    let entries = |app: &App| -> Vec<Value> {
+        app.read(|connection| {
+            query_all(
+                connection,
+                "SELECT json_object('kind', kind, 'actorId', actor_id, 'target', target_label, 'detail', json(detail))
+                 FROM org_audit WHERE org_id = ?1 AND json_extract(detail, '$.changes.twoWay') IS NOT NULL ORDER BY id",
+                [hub_app::services::orgs::FIRST_ORG],
+                |row| row.get::<_, String>(0),
+            )
+        })
+        .unwrap()
+        .into_iter()
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .collect()
+    };
+
+    two_way(&owner, true).await;
+    let log = entries(&app);
+    assert_eq!(log.len(), 1, "{log:#?}");
+    assert_eq!(
+        log[0],
+        json!({
+            "kind": "settings.changed",
+            "actorId": owner.user.id,
+            "target": "confluence",
+            "detail": { "space": "DOC", "changes": { "twoWay": { "from": false, "to": true } } },
+        })
+    );
+
+    // Switched on again: nothing changed, and nothing is written.
+    two_way(&owner, true).await;
+    assert_eq!(entries(&app).len(), 1);
+
+    two_way(&owner, false).await;
+    let log = entries(&app);
+    assert_eq!(log.len(), 2, "{log:#?}");
+    assert_eq!(log[1]["detail"], json!({ "space": "DOC", "changes": { "twoWay": { "from": true, "to": false } } }));
+    two_way(&owner, false).await;
+    assert_eq!(entries(&app).len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
