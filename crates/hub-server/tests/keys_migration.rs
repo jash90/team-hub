@@ -59,7 +59,7 @@ impl Module for Before {
 /// (TEAM-62), whose rows move to it and to `password_link`.
 const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 
-/// Takes off the columns core migrations after the rebuild add (TEAM-62): `user.email_proven`,
+/// Takes off the columns core migrations after the rebuild add (TEAM-62, TEAM-63): `user.email_proven`,
 /// which is 0 for every account, as no address was proven before it; `mail_outbox.request_id`
 /// and `org_join_request.asked_from`, empty for every row made before there were requests to join;
 /// and `organization.founded_by` (TEAM-64), empty for every organization nobody founded through the
@@ -74,6 +74,15 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
             assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: the added column is empty: {row:?}");
         }
     }
+
+    // The storage quota (TEAM-63): every attachment gets its organization, through its issue and
+    // project, and `org_storage` is filled from them (checked in the test itself).
+    for row in dump.get_mut("attachment").into_iter().flatten() {
+        let org = row.pop().unwrap_or_default();
+        assert!(org.parse::<i64>().is_ok(), "an attachment gets its organization: {org} {row:?}");
+    }
+
+    dump.remove("org_storage");
 
     dump
 }
@@ -207,7 +216,9 @@ fn fill(path: &Path) {
     for (table, shape) in &filler.shapes {
         let names: Vec<String> = shape.columns.iter().map(|column| format!("\"{}\"", column.name)).collect();
         let marks: Vec<String> = (1..=shape.columns.len()).map(|index| format!("?{index}")).collect();
-        let sql = format!("INSERT INTO \"{table}\" ({}) VALUES ({})", names.join(", "), marks.join(", "));
+        // In place of a row a trigger already made from a row of a table filled before: the running
+        // total of a module's files (`e2e_storage`, TEAM-63) gets a row from each artifact.
+        let sql = format!("INSERT OR REPLACE INTO \"{table}\" ({}) VALUES ({})", names.join(", "), marks.join(", "));
 
         for row in 0..filler.rows {
             let values: Vec<Value> = shape.columns.iter().map(|column| filler.value(table, &column.name, row)).collect();
@@ -345,6 +356,15 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string(), "wiki 5".to_string()]).collect();
     assert_eq!(run, expected, "the two rebuilds, the core migrations after them, and nothing else, ran");
 
+    // Each organization's attachments, counted from their rows (TEAM-63).
+    let unequal = strings(
+        &connection,
+        "SELECT CAST(o.id AS TEXT) FROM organization o LEFT JOIN org_storage s ON s.org_id = o.id
+         WHERE coalesce(s.attachment_bytes, 0) != (SELECT coalesce(sum(size), 0) FROM attachment a WHERE a.org_id = o.id)",
+    );
+    assert!(unequal.is_empty(), "org_storage holds what each organization's attachments take: {unequal:?}");
+    assert!(strings(&connection, "SELECT CAST(sum(attachment_bytes) AS TEXT) FROM org_storage")[0].parse::<i64>().unwrap() > 0);
+
     let after = without_added_columns(dump(&connection));
     let changed: Vec<(&String, Option<&Vec<Vec<String>>>, Option<&Vec<Vec<String>>>)> = before
         .keys()
@@ -404,6 +424,13 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "project_example_page_gone".to_string(),
         "CREATE TRIGGER project_example_page_gone AFTER DELETE ON wiki_page BEGIN\n    DELETE FROM project_example WHERE kind = 'page' AND item_id = OLD.id;\nEND".to_string(),
     );
+    // The running total of each organization's attachments (TEAM-63); the fresh schema below
+    // checks them word for word.
+    for name in ["attachment_counted", "attachment_uncounted", "attachment_recounted"] {
+        let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
+        assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")), "{sql}");
+        expected.insert(name.to_string(), sql);
+    }
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

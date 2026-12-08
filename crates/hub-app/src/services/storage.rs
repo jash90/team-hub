@@ -1,0 +1,199 @@
+//! What each organization's files take on the server, and the two limits on taking more (TEAM-63).
+//!
+//! - Every organization has a quota: 5 GB unless the instance sets another default
+//!   (`TEAM_HUB_ORG_QUOTA`) or the instance's operator gives it one of its own. It covers the files
+//!   people upload: attachments of issues and the files of test runs (the e2e module). An upload
+//!   that would take the organization past its quota is refused with 413, and nothing of it stays.
+//!   Nothing is ever deleted to make room: people delete what they no longer need, or the operator
+//!   raises the quota. What the cleanup of old data removes (`services::retention`) stops counting.
+//! - The instance keeps free disk for the database (`TEAM_HUB_DISK_RESERVE`, 2 GB): once less than
+//!   that would be left on the disk of the data directory, every upload is refused with 507,
+//!   whatever the quotas say, so that the database can go on writing.
+//!
+//! What an organization uses is a sum of running totals, each kept by triggers on the rows that
+//! name files: the core's for attachments (`org_storage.attachment_bytes`), and one of each module
+//! that keeps files (`Module::stored_bytes`; the e2e module's `e2e_storage`). A module keeps its
+//! own total, so that its migrations need no table of a newer core. A check costs a row read per
+//! total and never a walk over the disk. `recount` counts every total again from the rows; the
+//! cleanup runs it every hour, so a total that went wrong somehow is right again within the hour.
+
+use axum::http::StatusCode;
+use hub_core::{Id, InstanceStorage, OrgStorage};
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::app::App;
+use crate::config::Config;
+use crate::db::query_all;
+use crate::error::{ApiError, ApiResult};
+
+/// The largest quota the operator may give an organization (1 PiB): anything more is a typo.
+const LARGEST_QUOTA: i64 = 1 << 50;
+
+/// The organization's files take all its quota allows.
+pub fn quota_full() -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "storage_quota",
+        "This organization's files have used up its storage quota. Delete files it no longer needs, or ask the instance's operator for more room",
+    )
+}
+
+/// The disk holds no more than the room kept for the database.
+pub fn disk_short() -> ApiError {
+    ApiError::new(
+        StatusCode::INSUFFICIENT_STORAGE,
+        "disk_reserve",
+        "The server is short of disk space, so it takes no files for now. Ask the instance's operator to free some",
+    )
+}
+
+/// What the files of `org_id` take: the core's attachments and every module's files.
+pub fn used_bytes(connection: &Connection, app: &App, org_id: Id) -> ApiResult<i64> {
+    let mut used: i64 = connection
+        .query_row("SELECT attachment_bytes FROM org_storage WHERE org_id = ?1", [org_id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0);
+
+    for module in &app.modules {
+        used = used.saturating_add(module.stored_bytes(connection, org_id)?);
+    }
+
+    Ok(used)
+}
+
+fn storage_of(connection: &Connection, app: &App, (org_id, name, quota): (Id, String, Option<i64>)) -> ApiResult<OrgStorage> {
+    Ok(OrgStorage {
+        org_id,
+        name,
+        used_bytes: used_bytes(connection, app, org_id)?,
+        quota_bytes: quota.unwrap_or(app.config.org_quota_bytes),
+        custom_quota: quota.is_some(),
+    })
+}
+
+const ORGANIZATIONS: &str = "SELECT o.id, o.name, s.quota_bytes FROM organization o LEFT JOIN org_storage s ON s.org_id = o.id";
+
+fn organizations(connection: &Connection, filter: &str, params: impl rusqlite::Params) -> ApiResult<Vec<(Id, String, Option<i64>)>> {
+    query_all(connection, &format!("{ORGANIZATIONS} {filter}"), params, |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+}
+
+/// What the files of `org_id` take, and its quota.
+pub fn organization(connection: &Connection, app: &App, org_id: Id) -> ApiResult<OrgStorage> {
+    let found = organizations(connection, "WHERE o.id = ?1", [org_id])?.pop().ok_or_else(|| ApiError::not_found("Organization"))?;
+
+    storage_of(connection, app, found)
+}
+
+/// Every organization's storage, by name, with what the instance keeps; for its operator.
+pub fn instance(connection: &Connection, app: &App) -> ApiResult<InstanceStorage> {
+    let organizations = organizations(connection, "ORDER BY o.name COLLATE NOCASE, o.id", [])?
+        .into_iter()
+        .map(|found| storage_of(connection, app, found))
+        .collect::<ApiResult<Vec<_>>>()?;
+
+    Ok(InstanceStorage {
+        default_quota_bytes: app.config.org_quota_bytes,
+        disk_reserve_bytes: app.config.disk_reserve_bytes,
+        free_bytes: free_bytes(&app.config).map(|free| i64::try_from(free).unwrap_or(i64::MAX)),
+        organizations,
+    })
+}
+
+/// How much is free on the disk of the data directory, when the server can tell.
+pub fn free_bytes(config: &Config) -> Option<u64> {
+    config.free_space.at(&config.data_dir)
+}
+
+/// Refuses a file of `incoming` bytes when taking it would leave less free disk than the room kept
+/// for the database. A disk the server cannot measure refuses nothing.
+pub fn check_disk(config: &Config, incoming: u64) -> ApiResult<()> {
+    let Some(free) = free_bytes(config) else { return Ok(()) };
+    let reserve = u64::try_from(config.disk_reserve_bytes).unwrap_or(0);
+
+    if free < reserve.saturating_add(incoming) {
+        tracing::warn!("an upload of {incoming} bytes is refused: {free} bytes are free, {reserve} are kept for the database");
+        return Err(disk_short());
+    }
+
+    Ok(())
+}
+
+/// Refuses `incoming` more bytes for `org_id` when they would take it past its quota.
+pub fn check_quota(connection: &Connection, app: &App, org_id: Id, incoming: u64) -> ApiResult<()> {
+    let storage = organization(connection, app, org_id)?;
+
+    if i128::from(storage.used_bytes) + i128::from(incoming) > i128::from(storage.quota_bytes) {
+        return Err(quota_full());
+    }
+
+    Ok(())
+}
+
+/// Both checks, the disk first: a file of `incoming` bytes for `org_id`.
+pub fn check_upload(connection: &Connection, app: &App, org_id: Id, incoming: u64) -> ApiResult<()> {
+    check_disk(&app.config, incoming)?;
+    check_quota(connection, app, org_id, incoming)
+}
+
+/// How many more bytes `org_id` may take.
+pub fn room(connection: &Connection, app: &App, org_id: Id) -> ApiResult<u64> {
+    let storage = organization(connection, app, org_id)?;
+
+    Ok(u64::try_from(storage.quota_bytes.saturating_sub(storage.used_bytes)).unwrap_or(0))
+}
+
+/// Gives `org_id` a quota of its own, or the instance's default again with `None`. The operator's
+/// alone (the caller checks). A quota below what the organization already uses deletes nothing; it
+/// only refuses uploads until enough is gone.
+pub fn set_quota(connection: &Connection, app: &App, org_id: Id, quota: Option<i64>) -> ApiResult<OrgStorage> {
+    if quota.is_some_and(|bytes| !(0..=LARGEST_QUOTA).contains(&bytes)) {
+        return Err(ApiError::bad_request("A quota is a number of bytes from 0 to 1 PB, or none for the instance's default"));
+    }
+
+    organization(connection, app, org_id)?;
+    connection.execute(
+        "INSERT INTO org_storage (org_id, quota_bytes) VALUES (?1, ?2) ON CONFLICT (org_id) DO UPDATE SET quota_bytes = excluded.quota_bytes",
+        (org_id, quota),
+    )?;
+
+    organization(connection, app, org_id)
+}
+
+/// Counts the attachments of every organization again from their rows and writes that over the
+/// running totals in `org_storage`. Answers the organizations whose total was wrong.
+pub fn recount_attachments(connection: &Connection) -> ApiResult<Vec<Id>> {
+    let wrong: Vec<Id> = query_all(
+        connection,
+        "SELECT o.id FROM organization o LEFT JOIN org_storage s ON s.org_id = o.id
+         WHERE coalesce(s.attachment_bytes, 0) != (SELECT coalesce(sum(size), 0) FROM attachment a WHERE a.org_id = o.id) ORDER BY o.id",
+        [],
+        |row| row.get(0),
+    )?;
+
+    connection.execute(
+        "INSERT INTO org_storage (org_id, attachment_bytes)
+         SELECT o.id, (SELECT coalesce(sum(size), 0) FROM attachment a WHERE a.org_id = o.id) FROM organization o WHERE true
+         ON CONFLICT (org_id) DO UPDATE SET attachment_bytes = excluded.attachment_bytes",
+        [],
+    )?;
+
+    Ok(wrong)
+}
+
+/// Counts every organization's usage again from the rows that name files: the core's attachments
+/// and each module's files (`Module::recount_stored_bytes`), each in the same transaction as its
+/// total. Answers the organizations whose usage was wrong somewhere.
+pub fn recount(app: &App) -> ApiResult<Vec<Id>> {
+    app.db.write(|tx| {
+        let mut wrong = recount_attachments(tx)?;
+
+        for module in &app.modules {
+            wrong.extend(module.recount_stored_bytes(tx)?);
+        }
+
+        wrong.sort_unstable();
+        wrong.dedup();
+
+        Ok(wrong)
+    })
+}

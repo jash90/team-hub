@@ -1,6 +1,82 @@
-use std::path::PathBuf;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::error::{ApiError, ApiResult};
+
+/// How much room is left on the disk that holds a path, in bytes; `None` when that cannot be told.
+/// Uploads ask it before they take a file (`services::storage`), so a full disk never stops the
+/// database from writing. Tests put a probe of their own in its place.
+#[derive(Clone)]
+pub struct FreeSpace(Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>);
+
+impl FreeSpace {
+    pub fn new(probe: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(probe))
+    }
+
+    /// What the file system says is free for an unprivileged writer (`statvfs`).
+    pub fn of_disk() -> Self {
+        Self::new(available_on_disk)
+    }
+
+    /// Never says anything, so nothing is refused for want of disk.
+    pub fn unknown() -> Self {
+        Self::new(|_| None)
+    }
+
+    pub fn at(&self, path: &Path) -> Option<u64> {
+        (self.0)(path)
+    }
+}
+
+impl fmt::Debug for FreeSpace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("FreeSpace")
+    }
+}
+
+#[cfg(unix)]
+fn available_on_disk(path: &Path) -> Option<u64> {
+    match rustix::fs::statvfs(path) {
+        Ok(stat) => Some(stat.f_bavail.saturating_mul(stat.f_frsize)),
+        Err(error) => {
+            tracing::warn!("cannot tell how much disk is free at {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn available_on_disk(_path: &Path) -> Option<u64> {
+    None
+}
+
+const GIB: i64 = 1024 * 1024 * 1024;
+/// What an organization's files may take together unless the operator gives it another quota.
+pub const DEFAULT_ORG_QUOTA_BYTES: i64 = 5 * GIB;
+/// The free disk kept for the database: below it no upload is taken.
+pub const DEFAULT_DISK_RESERVE_BYTES: i64 = 2 * GIB;
+
+/// A size as an environment variable gives it: bytes, or a number with `K`, `M`, `G` or `T`
+/// after it (powers of 1024; `GB`, `GiB` and lower case read the same). `None` when it is not one.
+pub fn parse_size(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let split = text.find(|character: char| !character.is_ascii_digit() && character != '.').unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let number: f64 = number.parse().ok()?;
+    let factor: f64 = match unit.trim().to_ascii_lowercase().trim_end_matches('b').trim_end_matches('i') {
+        "" => 1.0,
+        "k" => 1024.0,
+        "m" => 1024.0 * 1024.0,
+        "g" => GIB as f64,
+        "t" => GIB as f64 * 1024.0,
+        _ => return None,
+    };
+    let bytes = number * factor;
+
+    (bytes.is_finite() && bytes >= 0.0 && bytes < i64::MAX as f64).then_some(bytes.round() as i64)
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -38,6 +114,14 @@ pub struct Config {
     /// Anybody who has the address may create an account of their own (`TEAM_HUB_REGISTRATION`).
     /// Off by default: a signed-in member sees every open project and everybody's address.
     pub registration: bool,
+    /// What an organization's files may take together (`TEAM_HUB_ORG_QUOTA`), unless the operator
+    /// gives it a quota of its own.
+    pub org_quota_bytes: i64,
+    /// The free disk kept for the database (`TEAM_HUB_DISK_RESERVE`): once less is free on the
+    /// data directory's disk, no upload is taken.
+    pub disk_reserve_bytes: i64,
+    /// Tells how much disk is free.
+    pub free_space: FreeSpace,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -110,6 +194,9 @@ impl Config {
             client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
             registration: env("TEAM_HUB_REGISTRATION")
                 .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")),
+            org_quota_bytes: env("TEAM_HUB_ORG_QUOTA").and_then(|value| parse_size(&value)).filter(|bytes| *bytes > 0).unwrap_or(DEFAULT_ORG_QUOTA_BYTES),
+            disk_reserve_bytes: env("TEAM_HUB_DISK_RESERVE").and_then(|value| parse_size(&value)).unwrap_or(DEFAULT_DISK_RESERVE_BYTES),
+            free_space: FreeSpace::of_disk(),
         })
     }
 
@@ -131,6 +218,10 @@ impl Config {
             mail_per_second: 5,
             client_ip_header: None,
             registration: false,
+            org_quota_bytes: DEFAULT_ORG_QUOTA_BYTES,
+            disk_reserve_bytes: DEFAULT_DISK_RESERVE_BYTES,
+            // The machine the tests run on decides nothing: a test that needs a full disk says so.
+            free_space: FreeSpace::unknown(),
         }
     }
 
@@ -140,5 +231,25 @@ impl Config {
 
     pub fn attachments_dir(&self) -> PathBuf {
         self.data_dir.join("attachments")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_bytes_or_a_number_with_a_unit() {
+        assert_eq!(parse_size("1048576"), Some(1024 * 1024));
+        assert_eq!(parse_size("5G"), Some(5 * GIB));
+        assert_eq!(parse_size("5 GB"), Some(5 * GIB));
+        assert_eq!(parse_size("2gib"), Some(2 * GIB));
+        assert_eq!(parse_size("1.5M"), Some(1024 * 1024 * 3 / 2));
+        assert_eq!(parse_size("10k"), Some(10 * 1024));
+        assert_eq!(parse_size("0"), Some(0));
+
+        for refused in ["", "G", "five", "5X", "-1", "1e400"] {
+            assert_eq!(parse_size(refused), None, "{refused:?}");
+        }
     }
 }

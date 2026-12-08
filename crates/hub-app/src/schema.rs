@@ -888,4 +888,40 @@ CREATE TABLE address_link (
     expires_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- What each organization's attachments take on disk, and its storage quota (TEAM-63).
+-- `attachment_bytes` is a running total that triggers keep on every attachment, however the row
+-- comes or goes: an upload, a deletion, an issue or project deleted with everything in it. A module
+-- that keeps files keeps a total of its own (the e2e module's `e2e_storage`); what counts against
+-- the quota is their sum (`services::storage`), which also counts them again from the rows.
+-- `quota_bytes` is NULL for the instance's default.
+--
+-- The attachment keeps its organization in `org_id`, filled in when it is written: by the time it
+-- goes with its issue and project (`ON DELETE CASCADE`), those are gone and could no longer say
+-- whose it was.
+CREATE TABLE org_storage (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    attachment_bytes INTEGER NOT NULL DEFAULT 0,
+    quota_bytes INTEGER
+);
+ALTER TABLE attachment ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE attachment SET org_id = (SELECT p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = attachment.issue_id);
+INSERT INTO org_storage (org_id, attachment_bytes)
+SELECT org_id, sum(size) FROM attachment WHERE org_id IN (SELECT id FROM organization) GROUP BY org_id;
+CREATE TRIGGER attachment_counted AFTER INSERT ON attachment BEGIN
+    UPDATE attachment SET org_id = (SELECT p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = NEW.issue_id)
+    WHERE id = NEW.id AND org_id IS NULL;
+    INSERT OR IGNORE INTO org_storage (org_id) SELECT org_id FROM attachment WHERE id = NEW.id AND org_id IS NOT NULL;
+    UPDATE org_storage SET attachment_bytes = attachment_bytes + NEW.size WHERE org_id = (SELECT org_id FROM attachment WHERE id = NEW.id);
+END;
+CREATE TRIGGER attachment_uncounted AFTER DELETE ON attachment WHEN OLD.org_id IS NOT NULL BEGIN
+    UPDATE org_storage SET attachment_bytes = max(0, attachment_bytes - OLD.size) WHERE org_id = OLD.org_id;
+END;
+-- Filling in `org_id` above starts from NULL and counts nothing here: the insert counted it.
+CREATE TRIGGER attachment_recounted AFTER UPDATE OF size, org_id ON attachment WHEN OLD.org_id IS NOT NULL BEGIN
+    UPDATE org_storage SET attachment_bytes = max(0, attachment_bytes - OLD.size) WHERE org_id = OLD.org_id;
+    INSERT OR IGNORE INTO org_storage (org_id) SELECT NEW.org_id WHERE NEW.org_id IS NOT NULL;
+    UPDATE org_storage SET attachment_bytes = attachment_bytes + NEW.size WHERE org_id = NEW.org_id;
+END;
+"#,
 ];

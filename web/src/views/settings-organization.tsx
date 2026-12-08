@@ -7,11 +7,13 @@ import { t } from '../i18n/index.ts';
 import { useSession } from '../session.tsx';
 import { JoinCodeCard, JoinRequestsCard } from './settings-joining.tsx';
 import { People } from './settings-people.tsx';
+import { OrgStorageCard } from './settings-storage.tsx';
 
 /**
  * The organization the session acts in (TEAM-62): its name, which its owners change, and its
  * people with their roles. Owners also manage the people, the requests to join and the join code
- * here; everybody else sees who is in it.
+ * here, and see what the organization's files take against its storage quota (TEAM-63); everybody
+ * else sees who is in it.
  */
 export function OrganizationSettings() {
   const { user } = useSession();
@@ -25,6 +27,7 @@ export function OrganizationSettings() {
           <People />
           <JoinRequestsCard />
           <JoinCodeCard />
+          <OrgStorageCard />
         </>
       ) : (
         <Members />

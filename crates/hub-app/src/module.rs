@@ -201,6 +201,21 @@ pub trait Module: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// The bytes of the files this module keeps on disk for organization `org_id` (TEAM-63,
+    /// `services::storage`): what counts against its storage quota besides attachments. Read from
+    /// a running total the module keeps in a table of its own with triggers on the rows that name
+    /// the files, so it costs a row read. Called for switched-off modules too.
+    fn stored_bytes(&self, _connection: &Connection, _org_id: Id) -> ApiResult<i64> {
+        Ok(0)
+    }
+
+    /// Counts that running total again from the rows, for every organization, and writes it over
+    /// the total. Answers the organizations whose total was wrong. Called by the cleanup of old data
+    /// at the end of each round, in a write transaction.
+    fn recount_stored_bytes(&self, _connection: &Connection) -> ApiResult<Vec<Id>> {
+        Ok(Vec::new())
+    }
+
     /// Called after the transaction that produced the event has committed.
     fn on_event(&self, _app: &App, _event: &Event) {}
 

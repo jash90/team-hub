@@ -282,4 +282,36 @@ CREATE TABLE e2e_artifact_removed (
     PRIMARY KEY (run_id, path)
 );
 "#,
+    r#"
+-- The files of test runs count against their organization's storage quota (TEAM-63), besides its
+-- attachments (`services::storage`). `e2e_storage.used_bytes` is a running total of each
+-- organization's artifacts, kept by triggers however the row comes or goes: an upload, a replaced
+-- file, a run or project deleted with everything in it, the cleanup of old recordings. The module
+-- keeps its own total, so this needs no table of a newer core. The artifact keeps its organization
+-- in `org_id`, filled in when it is written: by the time it goes with its run and project, those
+-- are gone and could no longer say whose it was.
+CREATE TABLE e2e_storage (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    used_bytes INTEGER NOT NULL DEFAULT 0
+);
+ALTER TABLE e2e_artifact ADD COLUMN org_id INTEGER REFERENCES organization (id);
+UPDATE e2e_artifact SET org_id = (SELECT p.org_id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.id = e2e_artifact.run_id);
+INSERT INTO e2e_storage (org_id, used_bytes)
+SELECT org_id, sum(size) FROM e2e_artifact WHERE org_id IN (SELECT id FROM organization) GROUP BY org_id;
+CREATE TRIGGER e2e_artifact_counted AFTER INSERT ON e2e_artifact BEGIN
+    UPDATE e2e_artifact SET org_id = (SELECT p.org_id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.id = NEW.run_id)
+    WHERE id = NEW.id AND org_id IS NULL;
+    INSERT OR IGNORE INTO e2e_storage (org_id) SELECT org_id FROM e2e_artifact WHERE id = NEW.id AND org_id IS NOT NULL;
+    UPDATE e2e_storage SET used_bytes = used_bytes + NEW.size WHERE org_id = (SELECT org_id FROM e2e_artifact WHERE id = NEW.id);
+END;
+CREATE TRIGGER e2e_artifact_uncounted AFTER DELETE ON e2e_artifact WHEN OLD.org_id IS NOT NULL BEGIN
+    UPDATE e2e_storage SET used_bytes = max(0, used_bytes - OLD.size) WHERE org_id = OLD.org_id;
+END;
+-- Filling in `org_id` above starts from NULL and counts nothing here: the insert counted it.
+CREATE TRIGGER e2e_artifact_recounted AFTER UPDATE OF size, org_id ON e2e_artifact WHEN OLD.org_id IS NOT NULL BEGIN
+    UPDATE e2e_storage SET used_bytes = max(0, used_bytes - OLD.size) WHERE org_id = OLD.org_id;
+    INSERT OR IGNORE INTO e2e_storage (org_id) SELECT NEW.org_id WHERE NEW.org_id IS NOT NULL;
+    UPDATE e2e_storage SET used_bytes = used_bytes + NEW.size WHERE org_id = NEW.org_id;
+END;
+"#,
 ];

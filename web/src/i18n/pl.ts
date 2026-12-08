@@ -695,6 +695,25 @@ export const pl: Record<string, string> = {
   Organization: 'Organizacja',
   'The name everybody in the organization sees, and that invitations and requests to join show.': 'Nazwa, którą widzą wszyscy w organizacji i którą pokazują zaproszenia oraz prośby o dołączenie.',
   'Everyone in this organization. Owners run it: its people, settings and every project.': 'Wszyscy w tej organizacji. Właściciele nią zarządzają: jej osobami, ustawieniami i każdym projektem.',
+  // the storage quota of each organization and the free disk of the instance (TEAM-63)
+  Storage: 'Miejsce na pliki',
+  '{used} of {quota}': '{used} z {quota}',
+  'Attachments and the files of test runs count. Once the quota is used up, new files are refused; nothing is deleted to make room. Old test recordings go after 30 days. The instance’s operator can change the quota.':
+    'Liczą się załączniki i pliki przebiegów testów. Gdy limit się wyczerpie, nowe pliki są odrzucane; nic nie jest usuwane, by zrobić miejsce. Stare nagrania testów znikają po 30 dniach. Limit może zmienić operator instancji.',
+  'The quota is used up: new files are refused until some are deleted or the quota is raised.':
+    'Limit jest wyczerpany: nowe pliki są odrzucane, dopóki część nie zostanie usunięta albo limit nie zostanie podniesiony.',
+  'What each organization’s files take, and its quota. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.':
+    'Ile miejsca zajmują pliki każdej organizacji i jaki ma limit. Niższy limit niczego nie usuwa: pliki organizacji są odrzucane, dopóki wystarczająco dużo nie zniknie. Gdy na dysku zostaje mniej wolnego miejsca, niż jest zarezerwowane dla bazy danych, odrzucany jest każdy plik.',
+  'Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.':
+    'Wolne na dysku: nieznane. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
+  'Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.':
+    'Wolne na dysku: {free}. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
+  'The disk has less free than the room kept for the database: no uploads are taken.':
+    'Na dysku jest mniej wolnego miejsca, niż zarezerwowano dla bazy danych: żadne pliki nie są przyjmowane.',
+  Used: 'Zajęte',
+  'Quota (GB)': 'Limit (GB)',
+  'Own quota': 'Własny limit',
+  Default: 'Domyślny',
   // joining an organization with its code (TEAM-62)
   'If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.': 'Jeśli kod jest prawidłowy, właściciele jego organizacji dostają Twoją prośbę. Odezwą się, gdy któryś z nich odpowie; do tego czasu prośba nie daje Ci żadnego dostępu.',
   'Make a new code? The old code and every link with it stop working. Requests already made stay.': 'Utworzyć nowy kod? Stary kod i każdy link z nim przestaną działać. Prośby już wysłane zostają.',

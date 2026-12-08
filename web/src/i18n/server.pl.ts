@@ -230,6 +230,13 @@ export const exact: Record<string, string> = {
   'You can only change your own comments': 'Możesz zmieniać tylko własne komentarze',
   'The file is empty': 'Plik jest pusty',
   'Attachments can be at most 25 MB': 'Załącznik może mieć najwyżej 25 MB',
+  // ---- storage quota and the free disk kept for the database (TEAM-63) ----
+  "This organization's files have used up its storage quota. Delete files it no longer needs, or ask the instance's operator for more room":
+    'Pliki tej organizacji wyczerpały jej limit miejsca. Usuń pliki, których już nie potrzebuje, albo poproś operatora instancji o więcej miejsca',
+  "The server is short of disk space, so it takes no files for now. Ask the instance's operator to free some":
+    'Na serwerze kończy się miejsce na dysku, więc na razie nie przyjmuje plików. Poproś operatora instancji o zwolnienie miejsca',
+  "A quota is a number of bytes from 0 to 1 PB, or none for the instance's default":
+    'Limit to liczba bajtów od 0 do 1 PB albo brak, czyli domyślny limit instancji',
   'Time spent looks like "1h 30m"': 'Przepracowany czas zapisuje się na przykład tak: „1h 30m”',
   'Time spent looks like "1h 30m", "45m" or "2d"': 'Przepracowany czas zapisuje się na przykład tak: „1h 30m”, „45m” albo „2d”',
   'Time spent must be at least a minute': 'Przepracowany czas to co najmniej minuta',

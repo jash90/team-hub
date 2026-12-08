@@ -1,0 +1,44 @@
+// Sizes of files as people read them (`web/src/bytes.ts`).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { bytesToGb, formatBytes, gbToBytes, share } from '../src/bytes.ts';
+
+const GB = 1024 ** 3;
+
+test('a size is written in the largest unit it fills, with one decimal at most', () => {
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(1023), '1023 B');
+  assert.equal(formatBytes(1024), '1 KB');
+  assert.equal(formatBytes(1536 * 1024), '1.5 MB');
+  assert.equal(formatBytes(5 * GB), '5 GB');
+  assert.equal(formatBytes(2.25 * GB), '2.3 GB');
+  assert.equal(formatBytes(3 * 1024 * GB), '3 TB');
+  assert.equal(formatBytes(-5), '0 B', 'never below nothing');
+});
+
+test('in Polish the decimals follow a comma', () => {
+  assert.equal(formatBytes(1.5 * GB, 'pl-PL'), '1,5 GB');
+});
+
+test('a field of gigabytes reads a number with a dot or a comma', () => {
+  assert.equal(gbToBytes('5'), 5 * GB);
+  assert.equal(gbToBytes(' 1,5 '), 1.5 * GB);
+  assert.equal(gbToBytes('0.5'), 0.5 * GB);
+  assert.equal(gbToBytes('0'), 0);
+
+  for (const refused of ['', '-1', 'five', '1.', '1e3', '2 GB']) {
+    assert.equal(gbToBytes(refused), null, refused);
+  }
+
+  assert.equal(bytesToGb(5 * GB), '5');
+  assert.equal(bytesToGb(1.5 * GB), '1.5');
+});
+
+test('how full a quota is stays between empty and full', () => {
+  assert.equal(share(0, 100), 0);
+  assert.equal(share(25, 100), 0.25);
+  assert.equal(share(150, 100), 1, 'past the quota is full');
+  assert.equal(share(1, 0), 1, 'a quota of nothing is full once anything is kept');
+  assert.equal(share(0, 0), 0);
+});

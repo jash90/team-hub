@@ -11,6 +11,9 @@
 //! - the recordings of test runs, after 30 days, from disk too (the e2e module); the run, its
 //!   results, its screenshots and its other files stay.
 //!
+//! Files removed here stop counting against the organization's storage quota (`services::storage`);
+//! each round ends by counting every organization's usage again.
+//!
 //! The job runs on a thread of its own, at most once an hour. It deletes in small batches, each in
 //! a transaction of its own, so it never holds the writing connection for long, and running it
 //! again removes nothing more.
@@ -120,6 +123,14 @@ pub fn clean(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<(Option<Id>, Vec<Re
                 tracing::warn!("retention: organization {}: {}", label(org_id), error.message);
             }
         }
+    }
+
+    // What went no longer counts against the quotas: the triggers took it off as the rows went.
+    // Counting again from the rows puts right a total that went wrong some other way.
+    match super::storage::recount(app) {
+        Ok(wrong) if !wrong.is_empty() => tracing::warn!("storage: the usage of organizations {wrong:?} was counted again"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!("storage: could not count usage again: {}", error.message),
     }
 
     Ok(report)
