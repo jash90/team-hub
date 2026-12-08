@@ -118,7 +118,7 @@ fn hub() -> Hub {
                     through: Vec::new(),
                 };
                 let new =
-                    NewProject { key: key.into(), name: key.into(), description: String::new(), board_mode: None, is_private: false, lead_id: None };
+                    NewProject { key: key.into(), name: key.into(), description: String::new(), board_mode: None, is_private: false, lead_id: None, template: None, language: None };
 
                 projects::create_project(tx, &admin, &new)?;
             }

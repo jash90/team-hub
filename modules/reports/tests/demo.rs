@@ -249,6 +249,8 @@ async fn reports_need_a_sign_in_a_project_the_caller_may_see_and_sensible_parame
         board_mode: None,
         is_private: true,
         lead_id: None,
+        template: None,
+        language: None,
     };
     demo.app.write(demo.admin.actor(), |tx| create_project(tx, &demo.admin, &private)).expect("a private project");
 

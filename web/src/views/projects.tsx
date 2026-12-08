@@ -2,11 +2,12 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { Project } from '../bindings/Project.ts';
+import type { ProjectTemplateSummary } from '../bindings/ProjectTemplateSummary.ts';
 import { Avatar, Button, Dialog, Field, Picker, Tag, useBusy } from '../components/ui.tsx';
-import { countOf, t } from '../i18n/index.ts';
+import { countOf, currentLanguage, t } from '../i18n/index.ts';
 import { NoProjects } from '../components/no-projects.tsx';
 import { Link, navigate, setParam, useSearchParams } from '../router.tsx';
-import { useSession } from '../session.tsx';
+import { useRemote, useSession } from '../session.tsx';
 
 function suggestKey(name: string): string {
   const words = name
@@ -79,20 +80,46 @@ export function ProjectsView() {
   );
 }
 
+/** What a template makes, in a line under its description. */
+function templateFacts(template: ProjectTemplateSummary): string {
+  const facts = [
+    template.boardMode === 'kanban' ? 'Kanban' : 'Scrum',
+    t('issue types: {count}', { count: template.typeCount }),
+    t('statuses: {count}', { count: template.statusCount }),
+    t('sample issues: {count}', { count: template.sampleIssueCount }),
+  ];
+
+  if (template.sampleSprintCount > 0) {
+    facts.push(t('sample sprints: {count}', { count: template.sampleSprintCount }));
+  }
+
+  if (template.sampleVersionCount > 0) {
+    facts.push(t('sample versions: {count}', { count: template.sampleVersionCount }));
+  }
+
+  return facts.join(' · ');
+}
+
 function NewProjectDialog({ onClose }: { onClose: () => void }) {
   const { refresh } = useSession();
   const [form, setForm] = useState({ name: '', key: '', description: '', boardMode: 'scrum', isPrivate: false });
+  // The id of the template to start from; empty: an empty project.
+  const [templateId, setTemplateId] = useState('');
   const [keyTouched, setKeyTouched] = useState(false);
   const [busy, run] = useBusy();
+  // Written in the language of the interface, and the samples are made in it too.
+  const language = currentLanguage();
+  const templates = useRemote<ProjectTemplateSummary[]>(() => api.get(`/api/project-templates?language=${language}`), [language]);
+  const template = templates.data?.find((candidate) => candidate.id === templateId) ?? null;
 
   function submit(event: FormEvent): void {
     event.preventDefault();
 
     void run(async () => {
-      const project = await api.post<Project>('/api/projects', form);
+      const project = await api.post<Project>('/api/projects', template ? { ...form, template: template.id, language } : form);
       await refresh();
       onClose();
-      navigate(`/p/${project.key}/${form.boardMode === 'scrum' ? 'backlog' : 'board'}`);
+      navigate(`/p/${project.key}/${project.boardMode === 'scrum' ? 'backlog' : 'board'}`);
     });
   }
 
@@ -100,6 +127,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
     <Dialog
       title={t('New project')}
       onClose={onClose}
+      wide
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
@@ -128,16 +156,40 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
         <Field label={t('Description')}>
           <textarea className="input" rows={2} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} />
         </Field>
-        <Field label={t('How the team works')}>
-          <Picker
-            value={form.boardMode}
-            onChange={(boardMode) => setForm({ ...form, boardMode })}
-            options={[
-              { value: 'scrum', label: t('Scrum: sprints, a backlog to plan them from') },
-              { value: 'kanban', label: t('Kanban: a continuous flow, no sprints') },
-            ]}
-          />
-        </Field>
+        <div className="template-choices" role="radiogroup" aria-label={t('Start from')}>
+          <strong>{t('Start from')}</strong>
+          <label className="template-choice">
+            <input type="radio" name="project-template" checked={!template} onChange={() => setTemplateId('')} />
+            <span>
+              <strong>{t('Empty project')}</strong>
+              <span className="muted">{t('The usual issue types and statuses, and no issues.')}</span>
+            </span>
+          </label>
+          {(templates.data ?? []).map((candidate) => (
+            <label key={candidate.id} className="template-choice">
+              <input type="radio" name="project-template" checked={template?.id === candidate.id} onChange={() => setTemplateId(candidate.id)} />
+              <span>
+                <strong>{candidate.name}</strong>
+                <span className="muted">{candidate.description}</span>
+                <span className="template-choice-facts">{templateFacts(candidate)}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        {template ? (
+          <p className="muted">{t('The sample issues have nobody assigned; change or delete them like any other issue.')}</p>
+        ) : (
+          <Field label={t('How the team works')}>
+            <Picker
+              value={form.boardMode}
+              onChange={(boardMode) => setForm({ ...form, boardMode })}
+              options={[
+                { value: 'scrum', label: t('Scrum: sprints, a backlog to plan them from') },
+                { value: 'kanban', label: t('Kanban: a continuous flow, no sprints') },
+              ]}
+            />
+          </Field>
+        )}
         <label className="check">
           <input type="checkbox" checked={form.isPrivate} onChange={(event) => setForm({ ...form, isPrivate: event.target.checked })} />
           <span>{t('Private: only members can see it')}</span>

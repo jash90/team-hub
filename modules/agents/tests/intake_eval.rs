@@ -153,6 +153,8 @@ impl World {
             board_mode: None,
             is_private: false,
             lead_id: None,
+            template: None,
+            language: None,
         };
 
         app.write(admin.actor(), |tx| create_project(tx, &admin, &project).map(|_| ())).expect("a project");

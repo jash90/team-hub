@@ -345,6 +345,16 @@ export const pl: Record<string, string> = {
   'Backlog: the board shows only the issues put on it. Where changes go to Jira, its board decides.':
     'Backlog: na tablicy są tylko zadania, które się na nią przeniesie. Gdy zmiany idą do Jiry, decyduje jej tablica.',
   'How the team works': 'Jak pracuje zespół',
+  'Start from': 'Zacznij od',
+  'Empty project': 'Pusty projekt',
+  'The usual issue types and statuses, and no issues.': 'Zwykłe typy zadań i statusy, bez zadań.',
+  'issue types: {count}': 'typy zadań: {count}',
+  'statuses: {count}': 'statusy: {count}',
+  'sample issues: {count}': 'przykładowe zadania: {count}',
+  'sample sprints: {count}': 'przykładowe sprinty: {count}',
+  'sample versions: {count}': 'przykładowe wersje: {count}',
+  'The sample issues have nobody assigned; change or delete them like any other issue.':
+    'Przykładowe zadania nie mają przypisanej osoby; zmieniaj je lub usuwaj jak każde inne zadanie.',
   'Scrum: sprints, a backlog to plan them from': 'Scrum: sprinty planowane z backlogu',
   'Kanban: a continuous flow, no sprints': 'Kanban: ciągły przepływ, bez sprintów',
   'Private: only members can see it': 'Prywatny: widzą go tylko członkowie',

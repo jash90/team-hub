@@ -594,6 +594,8 @@ async fn an_existing_project_is_only_written_into_when_asked() {
         board_mode: None,
         is_private: false,
         lead_id: None,
+        template: None,
+        language: None,
     };
     let project = app.write(admin.user.actor(), |tx| create_project(tx, &admin.user, &new)).unwrap();
     let epic = project.types.iter().find(|kind| kind.name == "Epic").unwrap().id;

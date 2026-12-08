@@ -2418,6 +2418,8 @@ async fn a_sprint_of_jiras_name_in_a_project_that_existed_is_left_once_it_differ
         board_mode: None,
         is_private: false,
         lead_id: None,
+        template: None,
+        language: None,
     };
     let project = app.write(admin.user.actor(), |tx| create_project(tx, &admin.user, &new)).unwrap();
     let access = ProjectAccess { id: project.summary.id, key: "WEB".into(), role: ProjectRole::Admin };

@@ -252,7 +252,7 @@ async fn sending_ones_own_changes_to_jira_now_sends_nothing_of_another_company()
     let (setup, other, theirs) = imported_by_the_other_company().await;
     let project = their_project(&setup);
     let first = &setup.admin;
-    let new = NewProject { key: "APP".to_string(), name: "App".to_string(), description: String::new(), board_mode: None, is_private: false, lead_id: None };
+    let new = NewProject { key: "APP".to_string(), name: "App".to_string(), description: String::new(), board_mode: None, is_private: false, lead_id: None, template: None, language: None };
     let since = "2026-01-01T00:00:00Z";
 
     setup
@@ -301,7 +301,7 @@ async fn an_import_in_progress_holds_only_the_project_of_its_own_organization() 
     let (setup, other, _theirs) = imported_by_the_other_company().await;
     let theirs = their_project(&setup);
     let first = &setup.admin;
-    let new = NewProject { key: "OURS".to_string(), name: "Ours".to_string(), description: String::new(), board_mode: None, is_private: false, lead_id: None };
+    let new = NewProject { key: "OURS".to_string(), name: "Ours".to_string(), description: String::new(), board_mode: None, is_private: false, lead_id: None, template: None, language: None };
 
     // The import knows the project it found or created by its id, and so does the next one.
     let done = other.get("/jira/jobs").await.as_array().expect("jobs").iter().find(|job| job["projectKey"] == "WEB").cloned().expect("their import");

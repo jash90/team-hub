@@ -214,6 +214,7 @@ export const exact: Record<string, string> = {
   // ---- projects, sprints, versions, filters ----
   'A project key is 2 to 10 letters and digits, starting with a letter': 'Klucz projektu to od 2 do 10 liter i cyfr, zaczyna się od litery',
   'The project needs a name': 'Projekt musi mieć nazwę',
+  'There is no such project template': 'Nie ma takiego szablonu projektu',
   'A project needs at least one status': 'Projekt musi mieć co najmniej jeden status',
   'Choose a status for the issues that are in this one': 'Wybierz status dla zadań, które mają teraz ten status',
   'Choose a type for the issues that have this one': 'Wybierz typ dla zadań, które mają teraz ten typ',

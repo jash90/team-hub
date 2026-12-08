@@ -17,5 +17,6 @@ pub mod runners;
 pub mod schedule;
 pub mod search;
 pub mod sprints;
+pub mod templates;
 pub mod users;
 pub mod versions;

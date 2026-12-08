@@ -60,7 +60,7 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
 
 pub fn project(app: &App, owner: &Client, key: &str, is_private: bool) -> Id {
     let new =
-        NewProject { key: key.to_string(), name: format!("Project {key}"), description: String::new(), board_mode: None, is_private, lead_id: None };
+        NewProject { key: key.to_string(), name: format!("Project {key}"), description: String::new(), board_mode: None, is_private, lead_id: None, template: None, language: None };
 
     app.write(owner.user.actor(), |tx| create_project(tx, &owner.user, &new)).expect("a project").summary.id
 }

@@ -376,6 +376,14 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "CREATE UNIQUE INDEX org_join_request_waiting ON org_join_request (org_id, user_id) WHERE decision IS NULL".to_string(),
     );
     expected.insert("org_join_request_by_user".to_string(), "CREATE INDEX org_join_request_by_user ON org_join_request (user_id)".to_string());
+    // Of the examples of a project started from a template (TEAM-65): a row goes with what it names.
+    for table in ["issue", "sprint", "version"] {
+        let name = format!("project_example_{table}_gone");
+        let sql = format!(
+            "CREATE TRIGGER {name} AFTER DELETE ON {table} BEGIN\n    DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = '{table}' AND item_id = OLD.id;\nEND"
+        );
+        expected.insert(name, sql);
+    }
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

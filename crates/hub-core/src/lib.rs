@@ -11,6 +11,7 @@ pub mod release_notes;
 pub mod runners;
 pub mod schedule;
 pub mod smart_commits;
+pub mod templates;
 pub mod text;
 pub mod types;
 pub mod workflow;
