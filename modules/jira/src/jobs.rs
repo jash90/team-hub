@@ -137,14 +137,17 @@ pub fn progress(tx: &Tx, id: Id, step: JiraJobStep, total: Option<i64>, processe
 
 /// Ends a job: done, failed with a reason, or cancelled.
 pub fn finish(app: &App, id: Id, state: JiraJobState, error: Option<&str>) -> ApiResult<()> {
-    app.write(hub_app::Actor::system("Jira"), |tx| {
-        tx.execute(
-            "UPDATE jira_job SET state = ?1, step = 'finished', error = ?2, finished_at = ?3 WHERE id = ?4 AND state IN ('queued', 'running')",
-            (state.as_str(), error, &tx.now, id),
-        )?;
+    app.write(hub_app::Actor::system("Jira"), |tx| finish_in(tx, id, state, error))
+}
 
-        announce(tx, &get(tx, id)?)
-    })
+/// Ends a job within a transaction that does more, so that whoever sees it end sees the rest too.
+pub fn finish_in(tx: &Tx, id: Id, state: JiraJobState, error: Option<&str>) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE jira_job SET state = ?1, step = 'finished', error = ?2, finished_at = ?3 WHERE id = ?4 AND state IN ('queued', 'running')",
+        (state.as_str(), error, &tx.now, id),
+    )?;
+
+    announce(tx, &get(tx, id)?)
 }
 
 pub fn cancel_requested(connection: &Connection, id: Id) -> ApiResult<bool> {

@@ -450,6 +450,7 @@ export const exact: Record<string, string> = {
   'Jira no longer has the issue under this key, or does not show it to the account': 'W Jirze nie ma już zadania o tym kluczu albo konto go nie widzi',
   'Import the project from Jira first': 'Najpierw zaimportuj projekt z Jiry',
   'Changes of this project do not go to Jira': 'Zmiany tego projektu nie trafiają do Jiry',
+  'This project is not tied to Jira': 'Ten projekt nie jest powiązany z Jirą',
   'Jira did not say what it made': 'Jira nie podała, co utworzyła',
   Conflict: 'konflikt',
   Problem: 'problem',

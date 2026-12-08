@@ -1,0 +1,119 @@
+//! What ties a project here to its project in Jira once an import is done (TEAM-65). An import in
+//! mode `copy` lets go of the tie, so that nothing is read from Jira or sent there again; one in
+//! mode `sync` switches sending changes to Jira on, in the name of whoever asked for it. An owner
+//! can also let go of the tie of a project imported earlier (`POST /projects/{key}/release`).
+//!
+//! An import without a mode leaves the tie as it always did: projects imported before this stay
+//! tied, and nothing here lets go of them by itself.
+
+use hub_app::db::query_one;
+use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
+use hub_core::Id;
+
+use crate::import::{self, Options, Request, Source};
+use crate::jobs;
+use crate::types::{JiraImportMode, JiraJobState};
+use crate::write_back;
+
+/// What sits on a project's issues, for the statements below.
+const ISSUES: &str = "SELECT id FROM issue WHERE project_id = ?1";
+
+/// Deletes everything that ties project `project_id` and its issues to Jira. The issues, comments,
+/// sprints and the rest stay as they are, as the project's own. Whoever calls this has made sure
+/// that nothing is being sent or imported (`write_back::let_go`).
+pub fn release(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    // What was here before changes went to Jira, and the things only here: nothing to remember.
+    for kind in ["comment", "worklog", "attachment"] {
+        tx.execute(
+            &format!(
+                "DELETE FROM jira_local WHERE kind = '{kind}'
+                   AND local_id IN (SELECT t.id FROM {kind} t JOIN issue i ON i.id = t.issue_id WHERE i.project_id = ?1)"
+            ),
+            [project_id],
+        )?;
+    }
+
+    for kind in ["version", "component", "sprint"] {
+        tx.execute(&format!("DELETE FROM jira_local WHERE kind = '{kind}' AND local_id IN (SELECT id FROM {kind} WHERE project_id = ?1)"), [project_id])?;
+    }
+
+    tx.execute(
+        "DELETE FROM jira_local WHERE kind = 'link'
+           AND local_id IN (SELECT l.id FROM issue_link l JOIN issue i ON i.id IN (l.source_id, l.target_id) WHERE i.project_id = ?1)",
+        [project_id],
+    )?;
+    tx.execute(&format!("DELETE FROM jira_local WHERE kind = 'issue' AND local_id IN ({ISSUES})"), [project_id])?;
+
+    for table in ["jira_item", "jira_dirty", "jira_conflict", "jira_pushed_change", "jira_problem"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE issue_id IN ({ISSUES})"), [project_id])?;
+    }
+
+    tx.execute(&format!("DELETE FROM jira_link WHERE source_id IN ({ISSUES}) OR target_id IN ({ISSUES})"), [project_id])?;
+    tx.execute(&format!("DELETE FROM jira_issue WHERE issue_id IN ({ISSUES})"), [project_id])?;
+
+    for table in ["jira_sprint", "jira_version", "jira_component", "jira_pending", "jira_problem", "jira_creation", "jira_deleted", "jira_project"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE project_id = ?1"), [project_id])?;
+    }
+
+    Ok(())
+}
+
+/// Ends import job `job_id`, which is done, the way `mode` asked, in one transaction: whoever sees
+/// the job done sees the tie let go of, or sending switched on. Kept in sync, the whole project is
+/// then read once more, as when sending is switched on by hand: that read says what both sides
+/// agree on. An error leaves the job to be ended as failed, with the tie as the import left it.
+pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode) -> ApiResult<()> {
+    // Sending is not switched on halfway through what the worker is sending.
+    let exclusive = (mode == JiraImportMode::Sync).then(write_back::exclusive);
+    let next = app.write(requester.actor(), |tx| {
+        let project_id: Id = query_one(tx, "SELECT project_id FROM jira_job WHERE id = ?1", [job_id], |row| row.get::<_, Option<Id>>(0))?
+            .flatten()
+            .ok_or_else(|| ApiError::internal("the import did not say which project it wrote"))?;
+
+        match mode {
+            JiraImportMode::Copy => {
+                if write_back::is_on(tx, project_id)? {
+                    return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
+                }
+
+                release(tx, project_id)?;
+                jobs::finish_in(tx, job_id, JiraJobState::Done, None)?;
+
+                Ok(None)
+            }
+            JiraImportMode::Sync => {
+                jobs::finish_in(tx, job_id, JiraJobState::Done, None)?;
+
+                // Already on: the import has just merged both sides.
+                if write_back::is_on(tx, project_id)? {
+                    return Ok(None);
+                }
+
+                let remote_key: String = query_one(tx, "SELECT remote_key FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?
+                    .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
+
+                write_back::switch_on(tx, project_id, requester)?;
+
+                let job = jobs::create(tx, "api", &remote_key, requester)?;
+                jobs::attach(tx, job.id, project_id)?;
+
+                let options = Options { into_existing: true, overwrite_local: false, full: true };
+
+                Ok(Some(Request { job_id: job.id, admin: requester.clone(), project_key: remote_key, options, mapping: None }))
+            }
+        }
+    })?;
+
+    drop(exclusive);
+
+    if let Some(request) = next {
+        let next_id = request.job_id;
+
+        if let Err(error) = import::spawn(app, request, Source::Api) {
+            tracing::error!(job = next_id, "could not start reading a project kept in sync with Jira: {}", error.message);
+            jobs::finish(app, next_id, JiraJobState::Failed, Some(&error.message))?;
+        }
+    }
+
+    Ok(())
+}

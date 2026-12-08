@@ -7,7 +7,7 @@ import type { JiraConflict } from '@/bindings/JiraConflict.ts';
 import type { JiraCsvColumn } from '@/bindings/JiraCsvColumn.ts';
 import type { JiraCsvPreview } from '@/bindings/JiraCsvPreview.ts';
 import type { JiraCsvRequest } from '@/bindings/JiraCsvRequest.ts';
-import type { JiraImportRequest } from '@/bindings/JiraImportRequest.ts';
+import type { JiraImportMode } from '@/bindings/JiraImportMode.ts';
 import type { JiraIssuePanel } from '@/bindings/JiraIssuePanel.ts';
 import type { JiraJob } from '@/bindings/JiraJob.ts';
 import type { JiraJobStep } from '@/bindings/JiraJobStep.ts';
@@ -27,11 +27,12 @@ import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, Skeleton
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
-import { Link } from '@/router.tsx';
+import { Link, navigate } from '@/router.tsx';
 import { useLive, useRemote, useSession } from '@/session.tsx';
 
 import { atlassianNote } from './connection.ts';
 import { polish } from './pl.ts';
+import { canKeepInSync, importRequest, needsConsent, NO_OPTIONS, type ImportOptions } from './request.ts';
 import './styles.css';
 
 const BASE = '/api/m/jira';
@@ -228,7 +229,7 @@ function MappingEditor({ mapping, onChange }: { mapping: JiraMapping; onChange: 
 }
 
 /** What the import will write into, and the choices that go with it. */
-function Target({ projectKey, local, options, onChange, incremental }: { projectKey: string; local: JiraLocalProject | null; options: Options; onChange: (options: Options) => void; incremental: boolean }) {
+function Target({ projectKey, local, options, onChange, incremental }: { projectKey: string; local: JiraLocalProject | null; options: ImportOptions; onChange: (options: ImportOptions) => void; incremental: boolean }) {
   return (
     <div className="jira-target">
       {!local && <p className="jira-info">{t('A new project {key} will be created; issues keep their keys, so {key}-123 stays {key}-123.', { key: projectKey })}</p>}
@@ -271,10 +272,6 @@ function Target({ projectKey, local, options, onChange, incremental }: { project
     </div>
   );
 }
-
-type Options = { intoExisting: boolean; overwriteLocal: boolean; full: boolean };
-
-const NO_OPTIONS: Options = { intoExisting: false, overwriteLocal: false, full: false };
 
 function Facts({ items }: { items: [string, string | number][] }) {
   return (
@@ -434,15 +431,96 @@ function TestResult({ result }: { result: JiraTestResult }) {
 
 // ---------- import from Jira ----------
 
-function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: JiraJob) => void }) {
-  const [projects, setProjects] = useState<JiraRemoteProject[] | null>(null);
+/** Jira's projects, each with the button that reads what it consists of. */
+function RemoteProjects({ projects, selected, choosing, onChoose }: { projects: JiraRemoteProject[]; selected: string | null; choosing: string | null; onChoose: (key: string) => void }) {
+  if (projects.length === 0) {
+    return <p className="muted">{t('The account behind the token sees no projects in Jira.')}</p>;
+  }
+
+  return (
+    <div className="jira-map-wrap jira-map-scroll">
+      <table className="table table-plain">
+        <thead>
+          <tr>
+            <th>{t('Key')}</th>
+            <th>{t('Project')}</th>
+            <th>{t('Issues')}</th>
+            <th />
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {projects.map((project) => (
+            <tr key={project.key} className={selected === project.key ? 'row-selected' : undefined}>
+              <td className="mono">{project.key}</td>
+              <td>{project.name}</td>
+              <td>{project.issueCount ?? '–'}</td>
+              <td>
+                {project.importedAt ? (
+                  <Tag tone="green" title={formatDateTime(project.importedAt)}>
+                    {t('imported {when}', { when: timeAgo(project.importedAt) })}
+                  </Tag>
+                ) : (
+                  project.exists && <Tag tone="amber">{t('key in use here')}</Tag>
+                )}
+              </td>
+              <td className="cell-actions">
+                <Button size="sm" disabled={choosing !== null} onClick={() => onChoose(project.key)}>
+                  {choosing === project.key ? t('Reading…') : selected === project.key ? t('Read again') : t('Choose')}
+                </Button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** What a chosen project consists of, what the import writes into, and the mapping to adjust. */
+function PreviewBody({
+  preview,
+  mapping,
+  onMapping,
+  options,
+  onOptions,
+}: {
+  preview: JiraPreview;
+  mapping: JiraMapping;
+  onMapping: (mapping: JiraMapping) => void;
+  options: ImportOptions;
+  onOptions: (options: ImportOptions) => void;
+}) {
+  return (
+    <>
+      <p className="jira-preview-title">
+        <span className="mono">{preview.projectKey}</span> {preview.projectName}
+      </p>
+      <Facts
+        items={[
+          [t('Issues'), preview.issueCount ?? '–'],
+          [t('Sprints'), preview.sprints],
+          [t('Versions'), preview.versions],
+          [t('Components'), preview.components],
+          [t('Jira'), preview.deployment === 'cloud' ? 'Cloud' : 'Server / Data Center'],
+        ]}
+      />
+      {!preview.agile && <p className="jira-info">{t('Jira’s board API did not answer, so sprints are taken from the issues themselves: sprints without issues are not imported.')}</p>}
+      {!preview.storyPoints && <p className="jira-info">{t('This Jira has no “Story Points” field, so estimates are not imported.')}</p>}
+      <Target projectKey={preview.projectKey} local={preview.local} options={options} onChange={onOptions} incremental={Boolean(preview.local?.importedAt)} />
+      <MappingEditor mapping={mapping} onChange={onMapping} />
+    </>
+  );
+}
+
+/** Reads what a project of Jira's consists of: the state a preview and its choices start from. */
+function usePreview() {
   const [preview, setPreview] = useState<JiraPreview | null>(null);
   const [mapping, setMapping] = useState<JiraMapping | null>(null);
-  const [options, setOptions] = useState<Options>(NO_OPTIONS);
+  const [options, setOptions] = useState<ImportOptions>(NO_OPTIONS);
   const [choosing, setChoosing] = useState<string | null>(null);
-  const [busy, run] = useBusy();
 
-  async function choose(key: string): Promise<void> {
+  async function choose(key: string): Promise<JiraPreview> {
     setChoosing(key);
 
     try {
@@ -451,12 +529,20 @@ function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: J
       setPreview(loaded);
       setMapping(loaded.mapping);
       setOptions(NO_OPTIONS);
+
+      return loaded;
     } finally {
       setChoosing(null);
     }
   }
 
-  const needsConsent = preview?.local !== null && preview?.local !== undefined && !preview.local.importedAt;
+  return { preview, mapping, setMapping, options, setOptions, choosing, choose };
+}
+
+function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: JiraJob) => void }) {
+  const [projects, setProjects] = useState<JiraRemoteProject[] | null>(null);
+  const { preview, mapping, setMapping, options, setOptions, choosing, choose } = usePreview();
+  const [busy, run] = useBusy();
 
   return (
     <SettingsCard
@@ -469,76 +555,17 @@ function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: J
       }
     >
       {busy && !projects && <Spinner label={t('Asking Jira…')} />}
-      {projects && projects.length === 0 && <p className="muted">{t('The account behind the token sees no projects in Jira.')}</p>}
-      {projects && projects.length > 0 && (
-        <div className="jira-map-wrap jira-map-scroll">
-          <table className="table table-plain">
-            <thead>
-              <tr>
-                <th>{t('Key')}</th>
-                <th>{t('Project')}</th>
-                <th>{t('Issues')}</th>
-                <th />
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {projects.map((project) => (
-                <tr key={project.key} className={preview?.projectKey === project.key ? 'row-selected' : undefined}>
-                  <td className="mono">{project.key}</td>
-                  <td>{project.name}</td>
-                  <td>{project.issueCount ?? '–'}</td>
-                  <td>
-                    {project.importedAt ? (
-                      <Tag tone="green" title={formatDateTime(project.importedAt)}>
-                        {t('imported {when}', { when: timeAgo(project.importedAt) })}
-                      </Tag>
-                    ) : (
-                      project.exists && <Tag tone="amber">{t('key in use here')}</Tag>
-                    )}
-                  </td>
-                  <td className="cell-actions">
-                    <Button size="sm" disabled={choosing !== null} onClick={() => void run(() => choose(project.key))}>
-                      {choosing === project.key ? t('Reading…') : preview?.projectKey === project.key ? t('Read again') : t('Choose')}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {projects && <RemoteProjects projects={projects} selected={preview?.projectKey ?? null} choosing={choosing} onChoose={(key) => void run(() => choose(key))} />}
 
       {preview && mapping && (
         <div className="jira-preview">
-          <p className="jira-preview-title">
-            <span className="mono">{preview.projectKey}</span> {preview.projectName}
-          </p>
-          <Facts
-            items={[
-              [t('Issues'), preview.issueCount ?? '–'],
-              [t('Sprints'), preview.sprints],
-              [t('Versions'), preview.versions],
-              [t('Components'), preview.components],
-              [t('Jira'), preview.deployment === 'cloud' ? 'Cloud' : 'Server / Data Center'],
-            ]}
-          />
-          {!preview.agile && <p className="jira-info">{t('Jira’s board API did not answer, so sprints are taken from the issues themselves: sprints without issues are not imported.')}</p>}
-          {!preview.storyPoints && <p className="jira-info">{t('This Jira has no “Story Points” field, so estimates are not imported.')}</p>}
-          <Target projectKey={preview.projectKey} local={preview.local} options={options} onChange={setOptions} incremental={Boolean(preview.local?.importedAt)} />
-          <MappingEditor mapping={mapping} onChange={setMapping} />
+          <PreviewBody preview={preview} mapping={mapping} onMapping={setMapping} options={options} onOptions={setOptions} />
           <div className="inline-form">
             <Button
               variant="primary"
               icon="download"
-              disabled={busy || blocked || (needsConsent && !options.intoExisting)}
-              onClick={() =>
-                void run(async () => {
-                  const request: JiraImportRequest = { projectKey: preview.projectKey, ...options, mapping };
-
-                  onStarted(await api.post<JiraJob>(`${BASE}/import`, request));
-                })
-              }
+              disabled={busy || blocked || needsConsent(preview.local, options)}
+              onClick={() => void run(async () => onStarted(await api.post<JiraJob>(`${BASE}/import`, importRequest(preview.projectKey, options, mapping, null))))}
             >
               {t('Import {key}', { key: preview.projectKey })}
             </Button>
@@ -547,6 +574,156 @@ function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: J
         </div>
       )}
     </SettingsCard>
+  );
+}
+
+// ---------- a new project from Jira ----------
+
+/** The New project dialog's way from Jira, for the organization's owners. */
+function NewFromJira({ onClose }: { onClose: () => void }) {
+  const settings = useRemote(() => api.get<JiraSettings>(`${BASE}/settings`), []);
+
+  if (!settings.data) {
+    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner label={t('Asking Jira…')} />;
+  }
+
+  if (!settings.data.configured) {
+    return (
+      <div className="jira-info">
+        <p>{t('Jira is not connected yet: its address and a token go in the settings first.')}</p>
+        <Button
+          onClick={() => {
+            onClose();
+            navigate('/settings/jira');
+          }}
+        >
+          {t('Connect Jira')}
+        </Button>
+      </div>
+    );
+  }
+
+  return <NewFromJiraProject onClose={onClose} />;
+}
+
+function NewFromJiraProject({ onClose }: { onClose: () => void }) {
+  const projects = useRemote(() => api.get<JiraRemoteProject[]>(`${BASE}/projects`), []);
+  const { preview, mapping, setMapping, options, setOptions, choosing, choose } = usePreview();
+  const [mode, setMode] = useState<JiraImportMode>('copy');
+  const [job, setJob] = useState<JiraJob | null>(null);
+  const [busy, run] = useBusy();
+  const syncable = preview !== null && canKeepInSync(preview.deployment);
+
+  if (job) {
+    return <NewFromJiraJob started={job} onBack={() => setJob(null)} onClose={onClose} />;
+  }
+
+  return (
+    <div className="jira-new">
+      {!projects.data && (projects.error ? <ErrorNote message={projects.error} /> : <Spinner label={t('Asking Jira…')} />)}
+      {projects.data && (
+        <RemoteProjects
+          projects={projects.data}
+          selected={preview?.projectKey ?? null}
+          choosing={choosing}
+          onChoose={(key) =>
+            void run(async () => {
+              const loaded = await choose(key);
+
+              if (!canKeepInSync(loaded.deployment)) {
+                setMode('copy');
+              }
+            })
+          }
+        />
+      )}
+
+      {preview && mapping && (
+        <div className="jira-preview">
+          <PreviewBody preview={preview} mapping={mapping} onMapping={setMapping} options={options} onOptions={setOptions} />
+          <div className="template-choices" role="radiogroup" aria-label={t('Afterwards')}>
+            <strong>{t('Afterwards')}</strong>
+            <label className="template-choice">
+              <input type="radio" name="jira-mode" checked={mode === 'copy'} onChange={() => setMode('copy')} />
+              <span>
+                <strong>{t('Copy once')}</strong>
+                <span className="muted">{t('When the import is done, the project has no tie to Jira: nothing is read from there or sent there again.')}</span>
+              </span>
+            </label>
+            <label className="template-choice">
+              <input type="radio" name="jira-mode" checked={mode === 'sync'} disabled={!syncable} onChange={() => setMode('sync')} />
+              <span>
+                <strong>{t('Keep in sync')}</strong>
+                <span className="muted">
+                  {syncable
+                    ? t('Changes made here are sent to Jira with the account of the token, and changes made in Jira come here every few minutes.')
+                    : t('Only Jira Cloud takes changes; this is Jira Server or Data Center.')}
+                </span>
+              </span>
+            </label>
+          </div>
+          <div className="inline-form">
+            <Button
+              variant="primary"
+              icon="download"
+              disabled={busy || needsConsent(preview.local, options)}
+              onClick={() => void run(async () => setJob(await api.post<JiraJob>(`${BASE}/import`, importRequest(preview.projectKey, options, mapping, mode))))}
+            >
+              {mode === 'copy' ? t('Copy {key} from Jira', { key: preview.projectKey }) : t('Import {key} and keep it in sync', { key: preview.projectKey })}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Follows the import the dialog started; once it is done, the new project opens. */
+function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack: () => void; onClose: () => void }) {
+  const { refresh } = useSession();
+  const remote = useRemote(
+    () => api.get<JiraJob>(`${BASE}/jobs/${started.id}`),
+    [started.id],
+    (event) => event.kind === 'jira.job',
+  );
+  const job = remote.data ?? started;
+  const total = job.total ?? 0;
+  const share = job.state === 'done' ? 100 : total > 0 ? Math.min(100, Math.round((job.processed / total) * 100)) : 0;
+
+  useEffect(() => {
+    if (job.state !== 'done') {
+      return;
+    }
+
+    void (async () => {
+      await refresh();
+      onClose();
+      toast(t('Import of {key} finished', { key: job.projectKey }));
+      navigate(`/p/${job.projectKey}/board`);
+    })();
+    // Only the end of the job decides.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job.state]);
+
+  return (
+    <div className="jira-progress">
+      <p className="jira-preview-title">{isRunning(job) ? t('Importing {key}', { key: job.projectKey }) : t('Import of {key}', { key: job.projectKey })}</p>
+      <div className="jira-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={share} aria-label={t('Progress')}>
+        <span className={`jira-bar-fill jira-bar-${job.state}`} style={{ width: `${share}%` }} />
+      </div>
+      <p className="jira-step">
+        <Tag tone={STATE_TONE[job.state]}>{t(STATE_TEXT[job.state])}</Tag>
+        {isRunning(job) && <span>{t(STEP_TEXT[job.step])}</span>}
+        {job.total !== null && <span className="muted">{t('{done} of {total} issues', { done: job.processed, total: Math.max(job.total, job.processed) })}</span>}
+      </p>
+      {isRunning(job) && <p className="muted">{t('The import goes on if you close this window; its report is in the Jira settings.')}</p>}
+      {job.error && <ErrorNote message={translateServer(job.error)} />}
+      {(job.state === 'failed' || job.state === 'cancelled') && (
+        <div className="inline-form">
+          <Button onClick={onBack}>{t('Back')}</Button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -590,7 +767,7 @@ function FromCsv({ blocked, onStarted }: { blocked: boolean; onStarted: (job: Ji
   const [preview, setPreview] = useState<JiraCsvPreview | null>(null);
   const [mapping, setMapping] = useState<JiraMapping | null>(null);
   const [name, setName] = useState('');
-  const [options, setOptions] = useState<Options>(NO_OPTIONS);
+  const [options, setOptions] = useState<ImportOptions>(NO_OPTIONS);
   const [allColumns, setAllColumns] = useState(false);
   const [busy, run] = useBusy();
   const file = useRef<HTMLInputElement>(null);
@@ -1096,6 +1273,7 @@ function ConflictRow({ conflict, busy, onDecide }: { conflict: JiraConflict; bus
 
 function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy: boolean; act: (request: () => Promise<JiraWriteBack[]>) => void }) {
   const [asking, setAsking] = useState(false);
+  const [releasing, setReleasing] = useState(false);
   const toSwitch = (on: boolean) => api.put<JiraWriteBack[]>(`${BASE}/write-back/${encodeURIComponent(project.projectKey)}`, { on });
 
   return (
@@ -1113,6 +1291,11 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
         <Button size="sm" variant={project.on ? 'danger' : 'default'} disabled={busy} onClick={() => setAsking(true)}>
           {project.on ? t('Stop sending') : t('Send changes to Jira')}
         </Button>
+        {!project.on && (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setReleasing(true)}>
+            {t('Let go of Jira')}
+          </Button>
+        )}
       </div>
       {project.on && (
         <Facts
@@ -1183,6 +1366,18 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
           onClose={() => setAsking(false)}
         />
       )}
+      {releasing && (
+        <ConfirmDialog
+          title={t('Let go of Jira?')}
+          body={t('{key} keeps its issues, comments, history and sprints as its own, and nothing ties it to Jira any more: it is not brought up to date from there, and nothing is sent there. This cannot be undone.', {
+            key: project.projectKey,
+          })}
+          confirm={t('Let go of Jira')}
+          danger
+          onConfirm={() => act(() => api.post<JiraWriteBack[]>(`${BASE}/projects/${encodeURIComponent(project.projectKey)}/release`, {}))}
+          onClose={() => setReleasing(false)}
+        />
+      )}
     </div>
   );
 }
@@ -1214,6 +1409,12 @@ const jiraModule: WebModule = {
   issuePanel: IssuePanel,
   settings: [{ id: 'jira', label: () => t('Jira import'), adminOnly: true, render: () => <AdminSettings /> }],
   projectSource: { label: () => t('Import from Jira'), path: '/settings/jira', adminOnly: true },
+  newProject: {
+    label: () => t('From Jira'),
+    description: () => t('A project of Jira’s with its issue keys, history, comments and sprints, copied once or kept in sync.'),
+    adminOnly: true,
+    render: ({ onClose }) => <NewFromJira onClose={onClose} />,
+  },
   polish,
 };
 

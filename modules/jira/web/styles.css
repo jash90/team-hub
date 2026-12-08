@@ -307,3 +307,10 @@
 .jira-write-back .cell-actions button + button {
   margin-left: 6px;
 }
+
+/* The New project dialog's way from Jira (TEAM-65). */
+.jira-new {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}

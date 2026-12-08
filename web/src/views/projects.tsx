@@ -6,6 +6,7 @@ import type { ProjectTemplateSummary } from '../bindings/ProjectTemplateSummary.
 import { Avatar, Button, Dialog, Field, Picker, Tag, useBusy } from '../components/ui.tsx';
 import { countOf, currentLanguage, t } from '../i18n/index.ts';
 import { NoProjects } from '../components/no-projects.tsx';
+import { useModules } from '../modules.ts';
 import { Link, navigate, setParam, useSearchParams } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { newProjectBody, newProjectPath } from './new-project.ts';
@@ -107,8 +108,15 @@ function templateFacts(template: ProjectTemplateSummary, withPages: boolean): st
 }
 
 function NewProjectDialog({ onClose }: { onClose: () => void }) {
-  const { refresh, boot } = useSession();
+  const { refresh, boot, user } = useSession();
   const wikiOn = boot.modules.some((module) => module.id === 'wiki' && module.enabled);
+  // Other ways to start, from the modules (from Jira: for the organization's owners only).
+  const sources = useModules().flatMap((module) =>
+    module.newProject && (!module.newProject.adminOnly || user.orgRole === 'owner') ? [{ id: module.id, ...module.newProject }] : [],
+  );
+  // The module whose way was chosen; none: an empty project or a template.
+  const [sourceId, setSourceId] = useState<string | null>(null);
+  const source = sources.find((candidate) => candidate.id === sourceId) ?? null;
   const [form, setForm] = useState({ name: '', key: '', description: '', boardMode: 'scrum', isPrivate: false });
   // The id of the template to start from; empty: an empty project.
   const [templateId, setTemplateId] = useState('');
@@ -130,6 +138,65 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
     });
   }
 
+  const choices = (
+    <div className="template-choices" role="radiogroup" aria-label={t('Start from')}>
+      <strong>{t('Start from')}</strong>
+      <label className="template-choice">
+        <input
+          type="radio"
+          name="project-template"
+          checked={!template && !source}
+          onChange={() => {
+            setTemplateId('');
+            setSourceId(null);
+          }}
+        />
+        <span>
+          <strong>{t('Empty project')}</strong>
+          <span className="muted">{t('The usual issue types and statuses, and no issues.')}</span>
+        </span>
+      </label>
+      {(templates.data ?? []).map((candidate) => (
+        <label key={candidate.id} className="template-choice">
+          <input
+            type="radio"
+            name="project-template"
+            checked={!source && template?.id === candidate.id}
+            onChange={() => {
+              setTemplateId(candidate.id);
+              setSourceId(null);
+            }}
+          />
+          <span>
+            <strong>{candidate.name}</strong>
+            <span className="muted">{candidate.description}</span>
+            <span className="template-choice-facts">{templateFacts(candidate, wikiOn)}</span>
+          </span>
+        </label>
+      ))}
+      {sources.map((candidate) => (
+        <label key={candidate.id} className="template-choice">
+          <input type="radio" name="project-template" checked={source?.id === candidate.id} onChange={() => setSourceId(candidate.id)} />
+          <span>
+            <strong>{candidate.label()}</strong>
+            <span className="muted">{candidate.description()}</span>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+
+  if (source) {
+    return (
+      <Dialog title={t('New project')} onClose={onClose} wide footer={<Button onClick={onClose}>{t('Cancel')}</Button>}>
+        <div className="form">
+          {choices}
+          {source.render({ onClose })}
+        </div>
+      </Dialog>
+    );
+  }
+
   return (
     <Dialog
       title={t('New project')}
@@ -145,6 +212,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <form id="new-project" className="form" onSubmit={submit}>
+        {sources.length > 0 && choices}
         <Field label={t('Name')}>
           <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value, key: keyTouched ? form.key : suggestKey(event.target.value) })} />
         </Field>
@@ -163,26 +231,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
         <Field label={t('Description')}>
           <textarea className="input" rows={2} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} />
         </Field>
-        <div className="template-choices" role="radiogroup" aria-label={t('Start from')}>
-          <strong>{t('Start from')}</strong>
-          <label className="template-choice">
-            <input type="radio" name="project-template" checked={!template} onChange={() => setTemplateId('')} />
-            <span>
-              <strong>{t('Empty project')}</strong>
-              <span className="muted">{t('The usual issue types and statuses, and no issues.')}</span>
-            </span>
-          </label>
-          {(templates.data ?? []).map((candidate) => (
-            <label key={candidate.id} className="template-choice">
-              <input type="radio" name="project-template" checked={template?.id === candidate.id} onChange={() => setTemplateId(candidate.id)} />
-              <span>
-                <strong>{candidate.name}</strong>
-                <span className="muted">{candidate.description}</span>
-                <span className="template-choice-facts">{templateFacts(candidate, wikiOn)}</span>
-              </span>
-            </label>
-          ))}
-        </div>
+        {sources.length === 0 && choices}
         {template ? (
           <p className="muted">{t('The sample issues have nobody assigned; change or delete them like any other issue.')} {t('Remove examples, at the top of the project or in its settings, takes every sample away at once.')}</p>
         ) : (
