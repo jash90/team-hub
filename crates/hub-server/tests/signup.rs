@@ -1117,6 +1117,7 @@ async fn with_mail_a_join_link_registers_and_asks_to_join_once_the_address_is_co
     assert_eq!(plain_lobby(&scene.router, "plain@newco.dev").await["pendingJoin"], false, "who gave no code waits for nothing");
 
     // Confirming sends the request she would have made: it waits for an owner, and lets her in nowhere.
+    let logged = count(&scene.app, "SELECT count(*) FROM org_audit", []);
     let (status, answer) = nina.send(Method::POST, "/api/confirm-address", Some(json!({ "token": token }))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer, json!({ "confirmed": true, "joinAsked": true }));
@@ -1127,7 +1128,18 @@ async fn with_mail_a_join_link_registers_and_asks_to_join_once_the_address_is_co
     assert_eq!(lobby["pendingJoin"], false);
     assert_eq!(lobby["joinRequests"].as_array().unwrap().len(), 1, "{lobby}");
     assert_eq!(nina.send(Method::GET, "/api/projects", None).await.0, StatusCode::FORBIDDEN);
-    assert_eq!(scene.admin.get("/api/org/join-requests").await.as_array().unwrap().len(), 1, "the owner answers it");
+    // As a request made by hand (TEAM-63): asking writes nothing to the audit log, the owner's answer does.
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged, "asking is not in the log");
+    let waiting = scene.admin.get("/api/org/join-requests").await;
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "the owner answers it");
+    let request = waiting[0]["id"].as_i64().unwrap();
+    scene.admin.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged + 1);
+    assert_eq!(
+        count(&scene.app, "SELECT count(*) FROM org_audit WHERE org_id = 1 AND kind = 'join_request.approved' AND target_id = ?1", [id]),
+        1,
+        "the answer is in the log"
+    );
 }
 
 /// The lobby of the account with `email` (password "long enough"), signed in from a new browser.
@@ -1281,6 +1293,7 @@ async fn without_mail_a_join_link_registers_and_asks_to_join_at_once() {
     let mut scene = scene(true, false, false).await;
     let code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
 
+    let logged = count(&scene.app, "SELECT count(*) FROM org_audit", []);
     let mut nina = browser(&scene.router, "203.0.113.44");
     let (status, answer) = register_to_join(&mut nina, "nina@newco.dev", &format!("https://hub.example/join#{code}")).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1297,6 +1310,7 @@ async fn without_mail_a_join_link_registers_and_asks_to_join_at_once() {
     assert_eq!(count(&scene.app, "SELECT count(*) FROM org_member WHERE user_id = ?1", [id]), 0);
     assert_eq!(nina.send(Method::GET, "/api/projects", None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(count(&scene.app, "SELECT count(*) FROM signup_join_code", []), 0);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged, "asking is not in the audit log, as when asked by hand");
 
     // A code nobody has: the same answer, and no request.
     let mut olaf = browser(&scene.router, "203.0.113.44");
@@ -1351,8 +1365,14 @@ async fn founding_ones_own_instead_withdraws_the_requests_that_wait() {
     let id = user_id(&scene.app, "nina@newco.dev");
     nina.post("/api/org/join", json!({ "code": code })).await;
     assert_eq!(count(&scene.app, "SELECT count(*) FROM notification WHERE kind = 'join_request' AND actor_id = ?1", [id]), 1);
+    let logged = count(&scene.app, "SELECT count(*) FROM org_audit", []);
     let (status, answer) = nina.send(Method::POST, "/api/orgs", Some(json!({ "name": "NinaCo", "withdrawRequests": true }))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    // The founding is the one entry it writes (TEAM-63): a person withdrawing their own request is
+    // not in the log, as when they withdraw it by hand.
+    let org = answer["organization"]["id"].as_i64().unwrap();
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged + 1);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit WHERE org_id = ?1 AND kind = 'org.founded' AND actor_id = ?2", [org, id]), 1);
     assert_eq!(nina.get("/api/me/join-requests").await, json!([]));
     assert_eq!(count(&scene.app, "SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision = 'withdrawn'", [id]), 1);
     assert_eq!(count(&scene.app, "SELECT count(*) FROM notification WHERE kind = 'join_request' AND actor_id = ?1", [id]), 0);
@@ -1367,4 +1387,5 @@ async fn founding_ones_own_instead_withdraws_the_requests_that_wait() {
     let (status, _) = ola.send(Method::POST, "/api/orgs", Some(json!({ "name": "", "withdrawRequests": true }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(ola.get("/api/me/join-requests").await.as_array().unwrap().len(), 1);
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_audit", []), logged + 1, "a founding that fails writes nothing to any log");
 }
