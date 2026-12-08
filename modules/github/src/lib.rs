@@ -12,6 +12,7 @@ pub mod drift;
 pub mod ingest;
 pub mod link;
 pub mod model;
+pub mod replies;
 pub mod routes;
 mod schema;
 mod seed;

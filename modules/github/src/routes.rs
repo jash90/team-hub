@@ -24,6 +24,7 @@ use crate::conversation;
 use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::link;
+use crate::replies;
 use crate::model::{
     id_list, issue_branches, issue_commits, issue_pulls, partial_notes, project_repos, project_rules, pulls_where, repo_by_id, status_fixes,
     stored_drift, GithubDelivery, GithubDriftItem, GithubIssuePanel, GithubMerged, GithubPrActions, GithubPrDetail, GithubPrFiles, GithubProjectCode,
@@ -45,6 +46,8 @@ pub fn routes() -> Router<App> {
         .route("/pulls/{id}", get(pull_detail))
         .route("/pulls/{id}/files", get(pull_files))
         .route("/pulls/{id}/conversation", get(conversation::pull_conversation))
+        .route("/pulls/{id}/comments", post(replies::comment_on_pull))
+        .route("/pulls/{id}/reviews", post(replies::review_pull))
         .route("/pulls/{id}/merge", post(merge_pull))
         .route("/pulls/{id}/state", post(set_pull_state))
         .route("/issues/{key}/branch", post(create_branch))
@@ -275,13 +278,15 @@ pub(crate) fn pull_for_reading(connection: &Connection, user: &AuthUser, id: Id)
 }
 
 /// A pull request as stored, for someone about to act on it.
-struct StoredPull {
-    repo: GithubRepo,
-    number: i64,
+pub(crate) struct StoredPull {
+    pub(crate) repo: GithubRepo,
+    pub(crate) number: i64,
     title: String,
     body: String,
-    state: String,
-    author: Option<String>,
+    /// open, closed or merged.
+    pub(crate) state: String,
+    /// The GitHub login of who opened it.
+    pub(crate) author: Option<String>,
     head_ref: String,
     base_ref: String,
     url: String,
@@ -298,7 +303,7 @@ impl StoredPull {
 
 /// The pull request `id` for someone about to act on it, once it is sure they may edit the
 /// project's issues.
-fn pull_for_action(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<StoredPull> {
+pub(crate) fn pull_for_action(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<StoredPull> {
     let stored =
         query_one(connection, "SELECT repo_id, number, title, body, state, author, head_ref, base_ref, url FROM gh_pr WHERE id = ?1", [id], |row| {
             Ok((row.get::<_, Id>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?))

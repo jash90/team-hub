@@ -13,4 +13,14 @@ truncated: boolean,
 /**
  * Why GitHub could not be asked, or could not be asked for all of it; what was read is listed anyway.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * The caller may comment and review here: they may edit the project's issues.
+ */
+canReply: boolean, 
+/**
+ * The GitHub login the caller linked in Settings → Profile; absent when they linked none, and
+ * then they cannot comment or review from here: what is sent from here is theirs on GitHub,
+ * never the app's.
+ */
+login: string | null, };

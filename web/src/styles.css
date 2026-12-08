@@ -3553,6 +3553,26 @@ td > .picker-field {
   padding: 4px 14px 10px;
 }
 
+.pr-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.pr-section > .pr-reply > p {
+  padding: 0;
+  margin: 0;
+}
+
+.pr-reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .pr-head-actions {
   display: flex;
   flex-wrap: wrap;

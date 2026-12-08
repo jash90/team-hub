@@ -81,6 +81,8 @@ pub struct Repository {
     pub protected: Vec<String>,
     pub commits: Vec<Value>,
     /// Every pull request's reviews, comments, commits, changed files, and every commit's check runs.
+    /// A review sent through the API is added to `reviews`, a comment to `issue_comments`, as
+    /// written by the account of the token that sent it (`GithubState::account` for a user token).
     pub reviews: Value,
     /// `GET /repos/{owner}/{repo}/issues/{number}/comments`: the comments of a pull request's conversation.
     pub issue_comments: Value,
@@ -287,13 +289,15 @@ fn router(github: FakeGithub) -> Router {
             "/repos/{owner}/{repo}/pulls/{number}/reviews",
             get(|State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>| async move {
                 Json(page(github.state().repository.reviews.as_array().map(Vec::as_slice).unwrap_or_default(), &query))
-            }),
+            })
+            .post(create_review),
         )
         .route(
             "/repos/{owner}/{repo}/issues/{number}/comments",
             get(|State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>| async move {
                 Json(page(github.state().repository.issue_comments.as_array().map(Vec::as_slice).unwrap_or_default(), &query))
-            }),
+            })
+            .post(create_comment),
         )
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/commits",
@@ -633,6 +637,78 @@ async fn merge_pull(State(github): State<FakeGithub>, Path((_, _, number)): Path
     pull["merged_at"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
 
     answer(StatusCode::OK, json!({ "sha": "m3rg3d", "merged": true }))
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// Who a user token acts as: the account `GET /user` answers with.
+fn person(github: &GithubState) -> Value {
+    json!({ "login": github.account["login"], "avatar_url": format!("https://avatars.example/{}", github.account["login"].as_str().unwrap_or("")) })
+}
+
+/// Reviews a pull request as whoever the token is: with a user token the person, with an
+/// installation token the app. Like GitHub it refuses a verdict on one's own pull request, a
+/// request for changes or a comment without words, and a commit that is not part of it (only
+/// the head is known here).
+async fn create_review(
+    State(github): State<FakeGithub>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut state = github.state();
+    let author = if authorization(&headers).starts_with("Bearer ghu_") { person(&state) } else { json!({ "login": "team-hub[bot]" }) };
+    let Some(pull) = find_pull(&mut state.repository, number).cloned() else { return not_found() };
+    let event = body["event"].as_str().unwrap_or("");
+    let text = body["body"].as_str().unwrap_or("");
+    let refusal = match event {
+        "APPROVE" | "REQUEST_CHANGES" if pull["user"]["login"] == author["login"] => Some("Can not approve your own pull request"),
+        "REQUEST_CHANGES" | "COMMENT" if text.is_empty() => Some("Body is required"),
+        "APPROVE" | "REQUEST_CHANGES" | "COMMENT" => None,
+        _ => Some("Unknown event"),
+    };
+
+    if let Some(refusal) = refusal.or_else(|| (body.get("commit_id").is_some_and(|sha| *sha != pull["head"]["sha"])).then_some("No commit found for SHA")) {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Unprocessable Entity", "errors": [refusal] }));
+    }
+
+    let reviews = state.repository.reviews.as_array_mut().unwrap();
+    let id = 100 + reviews.len();
+    let review = json!({
+        "id": id, "user": author, "body": text, "commit_id": pull["head"]["sha"], "submitted_at": now(),
+        "state": match event { "APPROVE" => "APPROVED", "REQUEST_CHANGES" => "CHANGES_REQUESTED", _ => "COMMENTED" },
+        "html_url": format!("https://github.com/{owner}/{repo}/pull/{number}#pullrequestreview-{id}")
+    });
+    reviews.push(review.clone());
+
+    answer(StatusCode::OK, review)
+}
+
+/// Adds a comment to a pull request's conversation as whoever the token is.
+async fn create_comment(
+    State(github): State<FakeGithub>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut state = github.state();
+    let author = if authorization(&headers).starts_with("Bearer ghu_") { person(&state) } else { json!({ "login": "team-hub[bot]" }) };
+
+    if find_pull(&mut state.repository, number).is_none() {
+        return not_found();
+    }
+
+    let comments = state.repository.issue_comments.as_array_mut().unwrap();
+    let id = 1000 + comments.len();
+    let comment = json!({
+        "id": id, "user": author, "body": body["body"], "created_at": now(),
+        "html_url": format!("https://github.com/{owner}/{repo}/pull/{number}#issuecomment-{id}")
+    });
+    comments.push(comment.clone());
+
+    answer(StatusCode::CREATED, comment)
 }
 
 async fn read_ref(State(github): State<FakeGithub>, Path((_, _, name)): Path<(String, String, String)>) -> Response {

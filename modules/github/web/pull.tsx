@@ -95,7 +95,7 @@ export function PullView({ id }: { id: number }) {
         {body.trim() ? <Markdown text={body} /> : <p className="muted">{t('No description.')}</p>}
       </section>
 
-      <PullConversation key={pr.id} id={pr.id} url={pr.url} />
+      <PullConversation key={pr.id} pr={pr} headSha={headSha} onReviewed={() => void detail.reload()} />
 
       <section className="panel pr-section">
         <header className="panel-head">
