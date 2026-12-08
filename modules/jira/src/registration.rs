@@ -738,14 +738,15 @@ impl Live {
 }
 
 /// The organization's webhooks, when they are working at `now`: wanted and registered as planned
-/// (the connection usable, on the same site), without a failure, not run out, and heard from within
+/// (the connection usable, on the same site), without a failure (a refresh that failed for a moment
+/// while they still send, [`still_sending`], is none), not run out, and heard from within
 /// [`HEARD_WITHIN`] since they were registered. A registration alone proves nothing: a webhook
 /// Jira stopped sending would keep the projects waiting for an hour.
 pub fn live(app: &App, connection: &Connection, org_id: Id, now: DateTime<Utc>) -> ApiResult<Option<Live>> {
     let Plan::Wanted(wanted) = plan(app, connection, org_id)? else { return Ok(None) };
     let Some(row) = row(connection, org_id)? else { return Ok(None) };
 
-    if row.ids.is_empty() || row.error.is_some() || row.cloud_id != wanted.cloud_id || row.expires_at.is_none_or(|at| at <= now) {
+    if row.ids.is_empty() || (row.error.is_some() && !still_sending(app, &row, &wanted, now)) || row.cloud_id != wanted.cloud_id || row.expires_at.is_none_or(|at| at <= now) {
         return Ok(None);
     }
 
