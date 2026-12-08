@@ -1,8 +1,9 @@
 import { useMemo, useState, type KeyboardEvent } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { t } from '../i18n/index.ts';
+import { lockedElement } from '../locked.ts';
 import { Link } from '../router.tsx';
 import { useSession } from '../session.tsx';
 
@@ -39,8 +40,22 @@ export function linkify(text: string, projectKeys: string[]): string {
     .join('');
 }
 
+/** Text of a node of the rendered tree, for the readable rendering a locked block holds. */
+function textOf(node: { type: string; value?: string; children?: unknown[] } | undefined): string {
+  if (!node) {
+    return '';
+  }
+
+  if (node.type === 'text') {
+    return node.value ?? '';
+  }
+
+  return (node.children ?? []).map((child) => textOf(child as { type: string })).join('');
+}
+
 export function Markdown({ text, className }: { text: string; className?: string }) {
   const { boot } = useSession();
+  const keys = useMemo(() => new Set(boot.projects.map((project) => project.key)), [boot.projects]);
   const source = useMemo(
     () =>
       linkify(
@@ -54,15 +69,48 @@ export function Markdown({ text, className }: { text: string; className?: string
     <div className={`markdown ${className ?? ''}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={(url) => (lockedElement(url) ? url : defaultUrlTransform(url))}
         components={{
-          a: ({ href, children }) =>
-            href?.startsWith('/') ? (
+          a: ({ href, children }) => {
+            const locked = lockedElement(href);
+
+            if (locked) {
+              // A Jira issue of a project here still leads to it.
+              const key = typeof children === 'string' ? children : null;
+              const issue = locked.name === 'jira' && key && /^[A-Z][A-Z0-9]+-\d+$/.test(key) && keys.has(key.split('-')[0]) ? key : null;
+
+              return (
+                <span className="locked-inline" title={t('Kept as it is in Confluence; edit it there.')}>
+                  {issue ? <Link href={`/issue/${issue}`}>{children}</Link> : children}
+                </span>
+              );
+            }
+
+            return href?.startsWith('/') ? (
               <Link href={href}>{children}</Link>
             ) : (
               <a href={href} target="_blank" rel="noreferrer noopener">
                 {children}
               </a>
-            ),
+            );
+          },
+          pre: ({ node, children }) => {
+            const code = node?.children[0];
+            const locked = code?.type === 'element' && code.tagName === 'code' ? lockedElement(code.properties.className as string[] | undefined) : null;
+
+            if (!locked) {
+              return <pre>{children}</pre>;
+            }
+
+            const readable = textOf(code as { type: string; children?: unknown[] }).replace(/\n$/, '');
+
+            return (
+              <div className="locked-block">
+                <div className="locked-block-label">{t('Confluence: {name}. Kept as it is in Confluence; edit it there.', { name: locked.name })}</div>
+                {readable.trim() && <Markdown text={readable} />}
+              </div>
+            );
+          },
           img: ({ alt }) => <span className="muted">[{alt || t('image')}]</span>,
         }}
       >

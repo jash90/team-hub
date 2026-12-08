@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::client::{load_settings, Client, RemotePage};
-use crate::convert::storage_to_markdown;
+use crate::convert::{convert_storage, Converted};
+use crate::locked;
 use crate::types::{ConfluenceFailure, ConfluenceGonePage, ConfluenceImport, ConfluenceImportReport};
 
 pub const SOURCE: &str = "confluence";
@@ -87,10 +88,10 @@ fn plan(config: &ImportConfig, remote: Vec<RemotePage>) -> ApiResult<Plan> {
     Ok(Plan { pages, excluded, listed })
 }
 
-fn convert(page: &RemotePage) -> Result<String, String> {
+fn convert(page: &RemotePage) -> Result<Converted, String> {
     let storage = page.storage.as_deref().ok_or("Confluence sent no body for this page")?;
 
-    std::panic::catch_unwind(|| storage_to_markdown(storage)).map_err(|_| "The page could not be converted to Markdown".to_string())
+    std::panic::catch_unwind(|| convert_storage(storage)).map_err(|_| "The page could not be converted to Markdown".to_string())
 }
 
 /// The space an import of `org_id` writes into, when it exists. A space of another organization
@@ -139,7 +140,7 @@ fn store_pages(
 ) -> ApiResult<ConfluenceImportReport> {
     let plan = plan(config, remote)?;
     let before = app.read(|connection| known(connection, target_space(connection, org_id, target_key)?.as_ref()))?;
-    let mut converted: Vec<Option<Result<String, String>>> =
+    let mut converted: Vec<Option<Result<Converted, String>>> =
         plan.pages.par_iter().map(|planned| needs_body(&before, &planned.page).then(|| convert(&planned.page))).collect();
 
     app.write(Actor::system(LABEL), |tx| {
@@ -167,7 +168,7 @@ fn store_pages(
         for (planned, converted) in plan.pages.iter().zip(converted.iter_mut()) {
             let page = &planned.page;
             let body = match (needs_body(&now, page), converted.take()) {
-                (false, _) => Ok(String::new()),
+                (false, _) => Ok(Converted::default()),
                 (true, Some(body)) => body,
                 (true, None) => convert(page),
             };
@@ -177,11 +178,17 @@ fn store_pages(
                     source_version: page.version,
                     source_url: Some(&page.url),
                     title: &page.title,
-                    body: &body,
+                    body: &body.markdown,
                     parent_id: planned.parent.as_deref().and_then(|parent| local.get(parent).copied()),
                 };
+                let (id, outcome) = store::upsert_imported_page(tx, &space, &imported).map_err(|error| error.message)?;
 
-                store::upsert_imported_page(tx, &space, &imported).map_err(|error| error.message)
+                // The locked elements belong to the version whose Markdown names them.
+                if matches!(outcome, ImportOutcome::Created | ImportOutcome::Updated) {
+                    locked::replace(tx, id, &body.locked).map_err(|error| error.message)?;
+                }
+
+                Ok((id, outcome))
             });
 
             match stored {
