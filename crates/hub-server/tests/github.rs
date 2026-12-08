@@ -1065,6 +1065,13 @@ async fn a_pull_requests_page_shows_its_comments_and_reviews_read_from_github() 
     assert!(half["error"].as_str().unwrap().starts_with("GitHub answered 502 to GET /repos/acme/web/pulls/5/reviews"), "{half}");
     hub.github.state().down.clear();
 
+    // GitHub failing on the comments: the reviews are shown, and the page is told why the rest is not.
+    hub.github.state().down.push("GET /repos/acme/web/issues/5/comments".to_string());
+    let half = hub.admin.get(&path).await;
+    assert_eq!(said(&half), [line("changes_requested", "a", "The cache is never cleared."), line("approved", "a", "")]);
+    assert!(half["error"].as_str().unwrap().starts_with("GitHub answered 502 to GET /repos/acme/web/issues/5/comments"), "{half}");
+    hub.github.state().down.clear();
+
     // Without an installation reaching the repository nothing is asked, and the answer says why.
     hub.admin.delete(&format!("/api/m/github/app/installations/{INSTALLATION}")).await;
     hub.github.forget_calls();

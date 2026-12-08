@@ -198,6 +198,14 @@ mod tests {
 
         assert_eq!(kinds(&read), [(ConversationKind::Comment, "kept")]);
         assert_eq!((read.truncated, read.error.as_deref()), (true, Some("GitHub is unreachable")));
+
+        let reviews = vec![json!({ "user": { "login": "c" }, "state": "APPROVED", "body": "", "submitted_at": "2026-11-12T09:00:00Z" })];
+        let read = conversation(Err(ApiError::upstream("comments down")), Ok((reviews, false)));
+        assert_eq!(kinds(&read), [(ConversationKind::Approved, "")]);
+        assert_eq!(read.error.as_deref(), Some("comments down"));
+
+        let read = conversation(Err(ApiError::upstream("comments down")), Err(ApiError::upstream("reviews down")));
+        assert_eq!((read.entries.len(), read.error.as_deref()), (0, Some("comments down")), "of two failures the first is said");
     }
 
     #[test]
