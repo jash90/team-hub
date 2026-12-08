@@ -44,17 +44,23 @@ pub const CALLBACK_PATH: &str = "/api/atlassian/callback";
 /// request chooses it.
 pub const SETTINGS_PAGE: &str = "/settings/atlassian";
 /// What the app asks for: offline access (the refresh token), Jira's work, people and agile
-/// boards, and Confluence's spaces and pages. The client switched in the next steps of TEAM-56
-/// settles the list against the endpoints it calls; the developer console has to grant the same.
+/// boards, and Confluence's spaces and pages. The Jira entries are those Atlassian's API
+/// reference names for the endpoints the Jira client calls: `manage:jira-project` for the versions
+/// and components write-back creates and edits, `read:board-scope.admin:jira-software` for a
+/// board's configuration and features, `write:issue:jira-software` for ranking. The developer
+/// console has to grant the same; a scope added later takes every organization connecting again.
 pub const SCOPES: &[&str] = &[
     "offline_access",
     "read:jira-work",
     "write:jira-work",
     "read:jira-user",
+    "manage:jira-project",
     "read:board-scope:jira-software",
+    "read:board-scope.admin:jira-software",
     "write:board-scope:jira-software",
     "read:sprint:jira-software",
     "write:sprint:jira-software",
+    "write:issue:jira-software",
     "read:project:jira",
     "read:issue-details:jira",
     "read:jql:jira",
@@ -807,6 +813,15 @@ mod tests {
         assert!(!refuses_refresh_token(&refusal("unauthorized_client", "Unauthorized grant type: refresh_token")));
         assert!(!refuses_refresh_token(&refusal("invalid_client", "refresh_token is invalid")));
         assert!(!refuses_refresh_token(&refusal("", "")));
+    }
+
+    #[test]
+    fn the_app_asks_for_what_sending_changes_to_jira_needs() {
+        // Versions and components, a board's configuration and features, and ranking: what an API
+        // token reached with its account's rights, and Atlassian's reference puts behind these.
+        for scope in ["manage:jira-project", "read:board-scope.admin:jira-software", "write:issue:jira-software", "write:sprint:jira-software"] {
+            assert!(SCOPES.contains(&scope), "{scope}");
+        }
     }
 
     #[test]

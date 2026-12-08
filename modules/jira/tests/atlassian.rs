@@ -414,3 +414,50 @@ async fn jira_data_center_keeps_its_address_and_token_whatever_the_atlassian_con
     assert_eq!(setup.admin.get("/jira/settings").await["source"], "server");
     assert_eq!(setup.renewals(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_stops_when_the_connection_moves_to_another_site_meanwhile() {
+    let setup = through_atlassian().await;
+    let app = setup.app.clone();
+
+    // An owner connects the organization to another site while the project's fields are read.
+    setup.fake.with(|upstream| {
+        upstream.meanwhile = Some((
+            format!("GET /ex/jira/{CLOUD_ID}/rest/api/2/field"),
+            Box::new(move |_| {
+                app.db
+                    .write(|tx| Ok(tx.execute("UPDATE atlassian_connection SET cloud_id = 'cloud-beta', site_url = 'https://beta.atlassian.net'", [])?))
+                    .unwrap();
+            }),
+        ));
+    });
+
+    let job = import_ending(&setup.admin).await;
+
+    assert_eq!(job["state"], "failed", "{job}");
+    assert_eq!(job["error"], "The organization's Atlassian connection now reaches another site; start again");
+
+    let calls = calls(&setup);
+
+    // Nothing more went to the old site, and nothing at all to the new one with the old client.
+    assert!(calls.last().is_some_and(|call| call.0.ends_with("/rest/api/2/field")), "{calls:?}");
+    assert!(calls.iter().all(|call| path(call).starts_with(&format!("/ex/jira/{CLOUD_ID}/"))), "{calls:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_csv_export_imported_under_a_connection_links_to_the_site() {
+    let setup = through_atlassian().await;
+    let file = "Issue key,Summary,Issue Type,Status,Created,Updated\nWEB-10,From the file,Story,Open,2024-03-25 09:00,25/Mar/24 10:00 AM\n";
+    let (status, upload) = setup.admin.upload("/jira/csv", "WEB.csv", file).await;
+
+    assert_eq!(status, StatusCode::OK, "{upload}");
+
+    let job = setup.admin.post(&format!("/jira/csv/{}/import", upload["uploadId"].as_i64().unwrap()), json!({ "projectKey": "WEB" })).await;
+    let job = setup.admin.finished(&job).await;
+
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(text(&setup.app, "SELECT browse_url FROM jira_issue WHERE remote_key = 'WEB-10'"), Some(format!("{SITE}/browse/WEB-10")));
+    assert_eq!(text(&setup.app, "SELECT base_url FROM jira_project").as_deref(), Some(SITE));
+    // A file asks nothing of Jira.
+    assert_eq!(calls(&setup), Vec::<(String, String)>::new());
+}
