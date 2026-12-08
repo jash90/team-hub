@@ -30,6 +30,41 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     EXCLUSIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+static READING: (Mutex<Vec<Id>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+
+/// Held while a project that only reads Jira is read by the worker (TEAM-57): letting go of its
+/// tie waits until it is dropped, so that the read does not tie the project to Jira again.
+pub struct Reading(Id);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|id| *id != self.0);
+        READING.1.notify_all();
+    }
+}
+
+/// Starts reading project `project_id`, unless `still_tied`, asked while nothing can let go of it,
+/// says it was let go of meanwhile (or its changes go to Jira now).
+pub fn start_reading(project_id: Id, still_tied: impl FnOnce() -> ApiResult<bool>) -> ApiResult<Option<Reading>> {
+    let mut reading = READING.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if !still_tied()? {
+        return Ok(None);
+    }
+
+    reading.push(project_id);
+
+    Ok(Some(Reading(project_id)))
+}
+
+/// Waits until project `project_id` is not being read, and keeps every read from starting until
+/// what is answered is dropped: held while the tie of the project is let go of.
+pub fn letting_go(project_id: Id) -> MutexGuard<'static, Vec<Id>> {
+    let reading = READING.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    READING.1.wait_while(reading, |reading| reading.contains(&project_id)).unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Refuses to send a project's changes to another Jira site than the one it was imported from
 /// (`came_from`, its stored address): connected to Atlassian with another site, or given another
 /// address, the organization would otherwise write into the wrong Jira. A project with no address
@@ -341,9 +376,18 @@ fn kept(app: &App, connection: &Connection, org_id: Option<Id>, now: DateTime<Ut
 
     for (id, org, remote_key, base_url, sends, failing) in tied {
         if !orgs.contains_key(&org) {
-            let site = crate::client::reach(connection, &app.config.secret_key, org)?.site();
+            // What cannot be read of one organization does not hold up the others: its projects
+            // stay on the timer.
+            let site = crate::client::reach(connection, &app.config.secret_key, org).map(|reach| reach.site()).unwrap_or_else(|error| {
+                tracing::error!("could not read how organization {org} reaches Jira: {}", error.message);
+                String::new()
+            });
+            let live = registration::live(app, connection, org, now).unwrap_or_else(|error| {
+                tracing::error!("could not read whether Jira's webhooks of organization {org} work: {}", error.message);
+                None
+            });
 
-            orgs.insert(org, (site, registration::live(app, connection, org, now)?));
+            orgs.insert(org, (site, live));
         }
 
         let (site, live) = &orgs[&org];
@@ -722,6 +766,35 @@ mod tests {
         // A failing project is tried again after a minute, webhooks or not.
         assert_eq!(every(JiraFreshness::Webhooks, true), Some(LOOK));
         assert_eq!(every(JiraFreshness::Never, true), None);
+    }
+
+    #[test]
+    fn letting_go_of_a_tie_waits_for_the_read_of_that_project_and_a_read_of_a_project_let_go_of_does_not_start() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        // Ids no other test uses: what is being read is one list for the whole process.
+        assert!(start_reading(9_000_001, || Ok(false)).unwrap().is_none());
+
+        let reading = start_reading(9_000_002, || Ok(true)).unwrap().expect("a read");
+        let let_go = Arc::new(AtomicBool::new(false));
+        let waiting = {
+            let let_go = let_go.clone();
+
+            std::thread::spawn(move || {
+                let _held = letting_go(9_000_002);
+                let_go.store(true, Ordering::SeqCst);
+            })
+        };
+
+        // Another project is let go of at once.
+        drop(letting_go(9_000_003));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!let_go.load(Ordering::SeqCst), "let go of while it was being read");
+
+        drop(reading);
+        waiting.join().unwrap();
+        assert!(let_go.load(Ordering::SeqCst));
     }
 
     #[test]

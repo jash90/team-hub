@@ -1375,6 +1375,13 @@ pub fn pull_only(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
         return Ok(());
     }
 
+    // Let go of meanwhile: not tied to Jira again by this read.
+    let still_tied = || {
+        app.read(|connection| {
+            Ok(query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1 AND write_back = 0", [project_id], |row| row.get::<_, i64>(0))?.is_some())
+        })
+    };
+    let Some(_reading) = write_back::start_reading(project_id, still_tied)? else { return Ok(()) };
     let (admin, came_from) = app.read(|connection| Ok((reader(connection, project_id)?, write_back::came_from(connection, project_id)?)))?;
     let mut client = client::connect(app, admin.org)?;
 

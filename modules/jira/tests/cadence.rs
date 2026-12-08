@@ -130,7 +130,12 @@ async fn a_delivery_for_a_project_that_only_reads_jira_reads_it_and_sends_nothin
     let setup = registered().await;
     let web = id_of(&setup.app, "WEB");
 
-    // Something here a project that sends its changes would send: an edit, noted as waiting.
+    // Something here a project that sends its changes would send: an edit, noted as waiting; and
+    // the project's sending switched off once, so that whoever switched it on could send it.
+    execute(
+        &setup.app,
+        &format!("UPDATE jira_project SET write_back_by = {} WHERE project_id = {web};", setup.admin.user.id),
+    );
     execute(
         &setup.app,
         "UPDATE issue SET summary = 'Edited here' WHERE key = 'WEB-7';
@@ -265,8 +270,9 @@ async fn a_project_switched_off_for_jira_or_let_go_of_is_not_read() {
     let setup = registered().await;
     let web = id_of(&setup.app, "WEB");
 
-    // The module switched off for the project.
+    // The module switched off for the project: the settings do not say how it is kept in step.
     execute(&setup.app, &format!("INSERT INTO project_module_off (project_id, module_id) VALUES ({web}, 'jira')"));
+    assert_eq!(setup.admin.get("/jira/write-back").await[0]["freshness"], Value::Null);
     assert_eq!(deliver(&setup.app, CLOUD_ID, &issue_event("jira:issue_updated", "WEB-2")), Vec::<Id>::new());
     // Never read since the start, it would be due at once.
     assert_eq!(write_back::due_now(&setup.app, &HashMap::new()), Vec::<Id>::new());

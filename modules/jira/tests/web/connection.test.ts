@@ -119,7 +119,7 @@ test('each project says how it is kept in step with Jira', () => {
 
   const page = readFileSync(new URL('../../web/index.tsx', import.meta.url), 'utf8');
 
-  assert.ok(page.includes('t(freshnessPhrase(project.freshness))'));
+  assert.ok(page.includes('{project.freshness && <p className="muted">{t(freshnessPhrase(project.freshness))}</p>}'));
 });
 
 test('every phrase about the webhooks has Polish', () => {

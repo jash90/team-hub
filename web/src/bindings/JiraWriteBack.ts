@@ -29,5 +29,7 @@ waiting: number, lastImportAt: string | null, conflicts: Array<JiraConflict>, pr
 localIssues: Array<string>, 
 /**
  * How it is kept in step with Jira; a project that only reads Jira is read all the same.
+ * None while the module is switched off for it, or its organization is to be deleted: it is
+ * not read at all.
  */
-freshness: JiraFreshness, };
+freshness: JiraFreshness | null, };

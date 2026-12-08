@@ -1368,7 +1368,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
           ]}
         />
       )}
-      <p className="muted">{t(freshnessPhrase(project.freshness))}</p>
+      {project.freshness && <p className="muted">{t(freshnessPhrase(project.freshness))}</p>}
       {project.error && <ErrorNote message={translateServer(project.error)} />}
       {project.conflicts.length > 0 && (
         <MapTable

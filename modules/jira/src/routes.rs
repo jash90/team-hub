@@ -37,7 +37,7 @@ use crate::link;
 use crate::mapping::{self, Structure};
 use crate::push;
 use crate::types::{
-    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraFreshness, JiraImportMode, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping,
+    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraImportMode, JiraImportRequest, JiraJob, JiraLocalProject, JiraMapping,
     JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack, JiraWriteBackUpdate,
 };
 use crate::write_back;
@@ -355,8 +355,13 @@ fn sending_to(connection: &Connection, org_id: Id, key: &str) -> ApiResult<bool>
 async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<JiraWriteBack>> {
     user.require_owner()?;
 
-    // No need to wait for the worker: `let_go` refuses while it may be busy with this project.
+    // `let_go` refuses while the worker may send this project's changes; a read of a project that
+    // only reads Jira is waited for, so that it does not tie the project to Jira again.
     app.run(move |app| {
+        let found: Option<Id> =
+            app.read(|connection| query_one(connection, "SELECT id FROM project WHERE key = ?1 COLLATE NOCASE AND org_id = ?2", (&key, user.org), |row| row.get(0)))?;
+        let letting_go = found.map(write_back::letting_go);
+
         app.write(user.actor(), |tx| {
             let (project_id, tied): (Id, bool) = query_one(
                 tx,
@@ -373,6 +378,7 @@ async fn release_project(State(app): State<App>, user: AuthUser, Path(key): Path
             write_back::let_go(tx, project_id)?;
             link::release(tx, project_id)
         })?;
+        drop(letting_go);
         // Jira's webhooks no longer cover it.
         crate::registration::wake();
 
@@ -615,16 +621,14 @@ fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiRes
                     problems: Vec::new(),
                     local_issues: Vec::new(),
                     // Switched off for the project, or the organization is to be deleted: not read.
-                    freshness: JiraFreshness::Never,
+                    freshness: None,
                 },
             ))
         },
     )?;
 
     for (id, project) in projects.iter_mut() {
-        if let Some(kept) = freshness.get(id) {
-            project.freshness = *kept;
-        }
+        project.freshness = freshness.get(id).copied();
     }
 
     for (id, project) in projects.iter_mut().filter(|(_, project)| project.on) {

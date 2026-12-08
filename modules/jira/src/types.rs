@@ -471,7 +471,9 @@ pub struct JiraWriteBack {
     /// Keys of the issues that are only here.
     pub local_issues: Vec<String>,
     /// How it is kept in step with Jira; a project that only reads Jira is read all the same.
-    pub freshness: JiraFreshness,
+    /// None while the module is switched off for it, or its organization is to be deleted: it is
+    /// not read at all.
+    pub freshness: Option<JiraFreshness>,
 }
 
 /// A field changed here and in Jira to different values.
