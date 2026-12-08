@@ -212,9 +212,14 @@ async fn owners_rename_their_organization_and_nobody_else_does() {
     }
     scene.olga.patch("/api/org", json!({ "name": "ż".repeat(80) })).await;
 
-    // A member of it is not an owner; the instance's administrator owns no other organization.
+    // A member of it is not an owner, nor is the instance's administrator for being it.
     switch(&mut scene.mia, 2).await;
     assert_eq!(scene.mia.refused(Method::PATCH, "/api/org", Some(json!({ "name": "Taken over" }))).await, StatusCode::FORBIDDEN);
+    let admin_id = scene.admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    join_org(&scene.app, 2, admin_id);
+    switch(&mut scene.admin, 2).await;
+    assert_eq!(scene.admin.get("/api/bootstrap").await["user"]["role"], "admin");
+    assert_eq!(scene.admin.refused(Method::PATCH, "/api/org", Some(json!({ "name": "Taken over" }))).await, StatusCode::FORBIDDEN);
     assert_eq!(scene.mia.get("/api/org").await["name"], "ż".repeat(80));
     assert_eq!(count(&scene.app, "SELECT count(*) FROM organization WHERE name = 'Taken over'", []), 0);
     let _ = scene.olga_id;

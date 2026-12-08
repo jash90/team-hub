@@ -137,7 +137,7 @@ async fn takes_the_frameworks_report_as_it_is_and_only_once() {
         (json!(3), json!(1), json!(1), json!(1))
     );
     assert_eq!((run["agentSteps"].clone(), run["modelCalls"].clone()), (json!(3), json!(2)));
-    assert_eq!(posted["url"], format!("http://localhost/p/WEB/tests?run={}", run["id"]));
+    assert_eq!(posted["url"], format!("http://localhost/p/WEB/tests?run={}&org=1", run["id"]));
 
     // The same report again changes nothing.
     let (_, again) = ci.send_raw(Method::POST, "/projects/WEB/runs", Some("application/json"), FIXTURE.as_bytes().to_vec()).await;
