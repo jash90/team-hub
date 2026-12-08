@@ -10,6 +10,7 @@ use hub_app::services::projects::branch_pattern;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::dev::PrState;
 use hub_core::keys::branch_name;
+use hub_core::templates::REVIEW_STATUS;
 use hub_core::{Id, IssueRow};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -436,7 +437,15 @@ pub fn default_rules(connection: &Connection, project_id: Id) -> ApiResult<()> {
             GithubTrigger::BranchCreated,
             pick("SELECT id FROM status WHERE project_id = ?1 AND category = 'in_progress' ORDER BY name = 'In Progress' DESC, position LIMIT 1")?,
         ),
-        (GithubTrigger::PrOpened, pick("SELECT id FROM status WHERE project_id = ?1 AND name IN ('In Review', 'Review', 'Code Review') LIMIT 1")?),
+        (
+            GithubTrigger::PrOpened,
+            query_one(
+                connection,
+                "SELECT id FROM status WHERE project_id = ?1 AND name IN ('In Review', 'Review', 'Code Review', ?2) LIMIT 1",
+                (project_id, REVIEW_STATUS.pl),
+                |row| row.get(0),
+            )?,
+        ),
         (GithubTrigger::PrMerged, pick("SELECT id FROM status WHERE project_id = ?1 AND category = 'done' ORDER BY position LIMIT 1")?),
     ];
 

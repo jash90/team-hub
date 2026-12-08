@@ -1,13 +1,13 @@
 //! A mobile app for iOS and Android, built in sprints and tested before each store release.
 
-use super::{ProjectTemplate, SampleIssue, TemplateStatus, TemplateVersion, SAMPLE, SOFTWARE_TYPES};
+use super::{ProjectTemplate, SampleIssue, TemplateStatus, TemplateVersion, REVIEW_STATUS, SAMPLE, SOFTWARE_TYPES};
 use crate::demo::DemoText as Text;
 use crate::types::{BoardMode, StatusCategory};
 
 const STATUSES: &[TemplateStatus] = &[
     TemplateStatus { name: Text::new("To Do", "Do zrobienia"), category: StatusCategory::Todo, on_board: true },
     TemplateStatus { name: Text::new("In Progress", "W toku"), category: StatusCategory::InProgress, on_board: true },
-    TemplateStatus { name: Text::new("In Review", "Do sprawdzenia"), category: StatusCategory::InProgress, on_board: true },
+    TemplateStatus { name: REVIEW_STATUS, category: StatusCategory::InProgress, on_board: true },
     TemplateStatus { name: Text::new("In Testing", "W testach"), category: StatusCategory::InProgress, on_board: true },
     TemplateStatus { name: Text::new("Done", "Gotowe"), category: StatusCategory::Done, on_board: true },
 ];

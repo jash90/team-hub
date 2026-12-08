@@ -86,6 +86,9 @@ pub(crate) const SAMPLE: SampleIssue = SampleIssue {
 pub const TASK_TYPE: DemoText = DemoText::new("Task", "Zadanie");
 pub const BUG_TYPE: DemoText = DemoText::new("Bug", "Błąd");
 pub const EPIC_TYPE: DemoText = DemoText::new("Epic", "Epik");
+/// The status the default "pull request opened" rule of a newly connected repository moves an
+/// issue to, picked by name in either language like the types above.
+pub const REVIEW_STATUS: DemoText = DemoText::new("In Review", "Do sprawdzenia");
 
 /// The issue types of a team that builds software in sprints.
 pub(crate) const SOFTWARE_TYPES: &[TemplateType] = &[

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use axum::http::{Method, StatusCode};
 use common::{keys, other_org, test_app, Client};
-use hub_core::templates::{ProjectTemplate, TASK_TYPE, TEMPLATES};
+use hub_core::templates::{ProjectTemplate, REVIEW_STATUS, TASK_TYPE, TEMPLATES};
 use hub_core::workflow::{DEFAULT_TYPES, KANBAN_STATUSES, SCRUM_STATUSES};
 use hub_core::DemoLanguage;
 use hub_server::{build_router, modules};
@@ -21,6 +21,14 @@ async fn signed_in(app: &hub_app::App) -> Client {
     client.setup(false).await;
 
     client
+}
+
+/// Makes a sprint of nobody's template, so that the sprints of the template projects made next
+/// do not get the same ids as their versions, and a sprint written down as a version (or the
+/// other way round) is told apart.
+async fn shift_sprint_ids(client: &mut Client) {
+    client.post("/api/projects", json!({ "key": "PAD", "name": "Before the templates" })).await;
+    client.post("/api/projects/PAD/sprints", json!({})).await;
 }
 
 fn names(list: &Value) -> Vec<String> {
@@ -148,6 +156,7 @@ async fn assert_made_from(client: &mut Client, app: &hub_app::App, key: &str, te
     assert_eq!(versions, expected, "{what}: the versions");
     let sprint_ids: Vec<i64> = sprints.iter().map(|sprint| sprint["id"].as_i64().unwrap()).collect();
     let version_ids: Vec<i64> = project["versions"].as_array().unwrap().iter().map(|version| version["id"].as_i64().unwrap()).collect();
+    assert!(sprint_ids.iter().all(|id| !version_ids.contains(id)), "{what}: the test needs sprint ids that are not also version ids");
 
     let made = issues(app, id);
     assert_eq!(made.len(), template.samples.len(), "{what}: the samples");
@@ -190,6 +199,7 @@ async fn every_template_in_both_languages_makes_its_full_set_of_types_statuses_a
     let (_, lead) = client.member("Ola Lead", "ola@example.com").await;
     let mail = client.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "Acme Works <hello@hub.dev>" })).await;
     assert_eq!(mail["ready"], true, "{mail}");
+    shift_sprint_ids(&mut client).await;
 
     for (number, template) in TEMPLATES.iter().enumerate() {
         for language in LANGUAGES {
@@ -297,6 +307,7 @@ async fn without_a_language_the_template_is_written_in_the_persons_own() {
     let app = test_app(Vec::new());
     let mut client = signed_in(&app).await;
     let web = TEMPLATES.iter().find(|template| template.id == "web").unwrap();
+    shift_sprint_ids(&mut client).await;
 
     let listed = client.get("/api/project-templates").await;
     assert_eq!(names(&listed)[0], web.name.en, "nobody said otherwise: English");
@@ -344,14 +355,23 @@ async fn what_is_deleted_or_written_later_is_no_example() {
     let app = test_app(Vec::new());
     let mut client = signed_in(&app).await;
     let web = TEMPLATES.iter().find(|template| template.id == "web").unwrap();
+    shift_sprint_ids(&mut client).await;
     let project = client.post("/api/projects", json!({ "key": "WEB", "name": "Web", "template": "web", "language": "en" })).await;
     let id = project["id"].as_i64().unwrap();
+    let (sprint, version) = (project["sprints"][0]["id"].as_i64().unwrap(), project["versions"][0]["id"].as_i64().unwrap());
+    assert_ne!(sprint, version, "the test needs a sprint and a version with different ids");
     let last = format!("WEB-{}", web.samples.len());
     let last_id = client.get(&format!("/api/issues/{last}")).await["id"].as_i64().expect("an issue id");
 
+    // Each kind goes with its own row: the version, and the sprint stays an example.
+    client.delete(&format!("/api/versions/{version}")).await;
+    let recorded = examples(&app, id);
+    assert!(!recorded.contains(&("version".to_string(), version)), "the deleted version");
+    assert!(recorded.contains(&("sprint".to_string(), sprint)), "the sprint is still an example");
+    client.delete(&format!("/api/sprints/{sprint}")).await;
+    assert!(!examples(&app, id).contains(&("sprint".to_string(), sprint)), "the deleted sprint");
+
     client.delete(&format!("/api/issues/{last}")).await;
-    client.delete(&format!("/api/sprints/{}", project["sprints"][0]["id"])).await;
-    client.delete(&format!("/api/versions/{}", project["versions"][0]["id"])).await;
     // SQLite gives the id of the deleted issue to the next one: somebody's own issue.
     let written = client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Written by a person" })).await;
     let written_id = client.get(&format!("/api/issues/{}", written["key"].as_str().unwrap())).await["id"].as_i64().unwrap();
@@ -369,6 +389,7 @@ async fn the_samples_of_one_organization_stay_out_of_reach_of_another() {
     let mut first = signed_in(&app).await;
     let (mut second, _) = other_org(&app, &mut first, "Olga Other", "olga@other.example").await;
     let web = TEMPLATES.iter().find(|template| template.id == "web").unwrap();
+    shift_sprint_ids(&mut first).await;
 
     // The same key in both: keys are unique within an organization.
     first.post("/api/projects", json!({ "key": "WEB", "name": "Ours", "template": "web", "language": "en" })).await;
@@ -388,4 +409,36 @@ async fn the_samples_of_one_organization_stay_out_of_reach_of_another() {
     assert_eq!(second.get("/api/issues/WEB-2").await["summary"], web.samples[1].summary.pl, "their own WEB-2, not ours");
     assert!(first.search_keys("Welcome").await.contains(&"SHOP-2".to_string()), "the mobile sample, found where it is");
     assert!(second.search_keys("Welcome").await.is_empty(), "and not found from the other organization");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_connected_to_a_template_project_puts_an_opened_pull_request_in_review_in_either_language() {
+    let app = test_app(modules());
+    let mut client = signed_in(&app).await;
+
+    for template in ["web", "mobile"] {
+        for language in LANGUAGES {
+            let key = format!("{}{}", template.to_uppercase(), language.code().to_uppercase());
+            let project = client.post("/api/projects", json!({ "key": key, "name": "From a template", "template": template, "language": language.code() })).await;
+            let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).expect("a status")["id"].clone();
+
+            let code = client.post(&format!("/api/m/github/projects/{key}/repos"), json!({ "fullName": format!("acme/{}", key.to_lowercase()) })).await;
+            let rules: Vec<(&str, Value)> = code["rules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|rule| !rule["statusId"].is_null())
+                .map(|rule| (rule["trigger"].as_str().unwrap(), rule["statusId"].clone()))
+                .collect();
+            let (in_progress, done) = match language {
+                DemoLanguage::En => ("In Progress", "Done"),
+                DemoLanguage::Pl => ("W toku", "Gotowe"),
+            };
+            assert_eq!(
+                rules,
+                [("branch_created", status(in_progress)), ("pr_opened", status(REVIEW_STATUS.pick(language))), ("pr_merged", status(done))],
+                "{key}"
+            );
+        }
+    }
 }
