@@ -96,7 +96,8 @@ pub fn refuse_if_frozen(connection: &Connection, org_id: Id) -> ApiResult<()> {
 
 /// An owner of the caller's organization asks to delete it, typing its name as `confirmed`; it is
 /// deleted `GRACE_DAYS` after `now` unless an owner takes the request back. Refused for the first
-/// organization of the instance, and while a module is busy with it (`Module::org_deletion_refused`).
+/// organization of the instance, while a module is busy with it (`Module::org_deletion_refused`),
+/// and while it holds the last administrator of the instance (`membership::may_go`).
 pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) -> ApiResult<OrgDeletion> {
     caller.require_owner()?;
 
@@ -117,6 +118,8 @@ pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) 
     for module in &tx.app().modules {
         module.org_deletion_refused(tx, caller.org)?;
     }
+
+    membership::may_go(tx, caller.org)?;
 
     let delete_after = stamp(now + Duration::days(GRACE_DAYS));
     tx.execute(
@@ -280,7 +283,8 @@ pub fn run_due(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<Id>> {
 }
 
 /// Deletes organization `org_id` with everything in it, when its grace period was over by `now` or
-/// its deletion has started already; `false` when it is not due, or a module asks it to wait.
+/// its deletion has started already; `false` when it is not due, or a module asks it to wait, or
+/// it holds the last administrator of the instance now (`membership::may_go`).
 pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
     if org_id == FIRST_ORG {
         return Err(ApiError::internal("the first organization of the instance is never deleted"));
@@ -296,6 +300,11 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
                 tracing::info!("the deletion of organization {org_id} waits: {}", refused.message);
                 return Ok(false);
             }
+        }
+
+        if let Err(refused) = app.read(|connection| membership::may_go(connection, org_id)) {
+            tracing::warn!("the deletion of organization {org_id} waits: {}", refused.message);
+            return Ok(false);
         }
     }
 

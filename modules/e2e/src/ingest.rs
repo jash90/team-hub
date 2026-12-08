@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hub_app::access::project_access_by_id;
+use hub_app::app::get_setting;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::issues::issue_id_by_key;
 use hub_app::{ApiError, ApiResult, AuthUser, Tx};
@@ -15,6 +16,11 @@ use serde_json::json;
 use crate::model::{TEST_KIND, VERIFIES, VERIFIES_MANUAL};
 use crate::report::{normalize_time, ParsedRun};
 use crate::types::E2eStatus;
+
+/// The highest id a run of a deleted organization had (TEAM-63). The deletion notes each run's
+/// folder of files (`e2e-artifacts/<id>`) to be removed once its rows are gone; a new run never
+/// gets such an id, so that a note left behind by a stop never removes another run's files.
+pub const LAST_DELETED: &str = "e2e.lastDeleted";
 
 /// What the poster says about a run beside the report: query parameters of the request, or
 /// a `meta` object in the JSON document.
@@ -169,10 +175,15 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
     let costs: Vec<f64> = run.results.iter().filter_map(|result| result.cost_usd).collect();
     let started_at = meta.started_at.clone().or_else(|| run.started_at.clone()).unwrap_or_else(now_iso);
 
+    // Never the id of a run a deleted organization had: its folder of files may still be waiting
+    // to be removed (`LAST_DELETED`).
+    let highest: Id = tx.query_row("SELECT coalesce(max(id), 0) FROM e2e_run", [], |row| row.get(0))?;
+    let new_id = highest.max(get_setting(tx, LAST_DELETED)?.unwrap_or(0)) + 1;
+
     tx.execute(
-        "INSERT INTO e2e_run (project_id, external_id, name, format, status, branch, commit_sha, pr_number, ci_url, runner, error, started_at, duration_ms,
+        "INSERT INTO e2e_run (id, project_id, external_id, name, format, status, branch, commit_sha, pr_number, ci_url, runner, error, started_at, duration_ms,
                               total, passed, failed, flaky, skipped, agent_steps, model_calls, model_tokens, cost_usd, created_by, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+         VALUES (?25, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         rusqlite::params![
             project_id,
             external_id,
@@ -198,9 +209,10 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
             run.cost_usd.or(if costs.is_empty() { None } else { Some(costs.iter().sum()) }),
             tx.actor.user_id,
             &tx.now,
+            new_id,
         ],
     )?;
-    let run_id = tx.last_insert_rowid();
+    let run_id = new_id;
 
     // A test on several targets is one test: it verifies what any of its results names.
     let mut tests: BTreeMap<Id, BTreeSet<String>> = BTreeMap::new();

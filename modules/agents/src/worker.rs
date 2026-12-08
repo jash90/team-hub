@@ -52,12 +52,14 @@ fn status(app: &App, id: Id, kind: AgentEventKind, text: &str) -> ApiResult<()> 
 
 /// Takes the oldest queued run the server may carry out. Each organization brings its own key and
 /// cap, so one without a key, with its cap spent, or whose settings cannot be read, waits without
-/// holding up the others; and among the rest the oldest run the server may take goes first.
+/// holding up the others; and among the rest the oldest run the server may take goes first. The
+/// runs of an organization that is to be deleted (TEAM-63) wait: it can only be read.
 fn take(app: &App) -> ApiResult<Option<(RunRow, ServerSetup)>> {
     let waiting: Vec<Id> = app.read(|connection| {
         query_all(
             connection,
-            "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id WHERE r.state = 'queued' AND r.repo IS NULL",
+            "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
+             WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)",
             [],
             |row| row.get(0),
         )

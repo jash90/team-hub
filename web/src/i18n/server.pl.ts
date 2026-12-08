@@ -45,6 +45,7 @@ export const exact: Record<string, string> = {
   'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',
   'This is the last owner of the organization': 'To ostatni właściciel organizacji',
   'This is the last administrator of this instance': 'To ostatni administrator tej instancji',
+  'The last administrator of this instance belongs to this organization alone': 'Ostatni administrator tej instancji należy tylko do tej organizacji',
   'Too many attempts to join; try again in an hour': 'Zbyt wiele prób dołączenia; spróbuj ponownie za godzinę',
   'Requests to join are made in the browser, signed in, not with an API token': 'Prośby o dołączenie wysyła się w przeglądarce, po zalogowaniu, nie tokenem API',
   'You have 5 requests to join waiting already; withdraw one first': 'Masz już 5 oczekujących próśb o dołączenie; najpierw wycofaj którąś',

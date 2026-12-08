@@ -290,6 +290,31 @@ async fn a_request_freezes_the_organization_until_an_owner_takes_it_back() {
 }
 
 #[tokio::test]
+async fn an_organization_that_holds_the_last_administrator_of_the_instance_is_not_deleted() {
+    let mut s = scene().await;
+    let only_mia_administers = |app: &App, mia: Id| {
+        exec(app, "UPDATE user SET role = CASE WHEN id = ?1 THEN 'admin' ELSE 'member' END", [mia]);
+    };
+    only_mia_administers(&s.app, s.mia_id);
+
+    let (status, answer) = s.olga.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": OTHER }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("last administrator"), "{answer}");
+
+    // With an administrator in organization 1 it is asked for; who administers changes in the week.
+    exec(&s.app, "UPDATE user SET role = 'admin' WHERE email = 'admin@example.com'", []);
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    only_mia_administers(&s.app, s.mia_id);
+
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new(), "it waits");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1", [s.mia_id]), 1);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM organization WHERE id = 2 AND deleting_since IS NULL", []), 1, "and has not started");
+
+    exec(&s.app, "UPDATE user SET role = 'admin' WHERE email = 'admin@example.com'", []);
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+}
+
+#[tokio::test]
 async fn a_busy_import_holds_the_request_back() {
     let mut s = scene().await;
     exec(&s.app, "INSERT INTO jira_job (kind, project_key, state, step, created_at, org_id) VALUES ('import', 'JIR', 'running', 'issues', '2027-01-01', 2)", []);
@@ -341,6 +366,7 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     let issues = ids(&s.app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
     let before = first_org_rows(&s.app);
     let olga_session = s.olga.clone();
+    let kai_before = s.kai.clone();
 
     s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
     assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
@@ -362,9 +388,16 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     again.post("/api/login", json!({ "email": "mia@other.example", "password": "long enough" })).await;
     assert!(again.get("/api/bootstrap").await["lobby"].is_object(), "and signs in to it");
 
+    // A page still open on it sends no write to the organization the session moved to.
+    let mut stale = kai_before.clone();
+    let (status, answer) = stale.send(Method::POST, "/api/issues", Some(json!({ "projectKey": "WEB", "summary": "From the old page" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM issue WHERE summary = 'From the old page'", []), 0);
+
     // Who belongs to another one too keeps that, and their session acts there now.
     let boot = s.kai.get("/api/bootstrap").await;
     assert_eq!(boot["org"]["id"], 1, "{boot}");
+    assert_ne!(boot["csrf"].as_str(), kai_before.csrf.as_deref(), "with a new CSRF token");
     assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE user_id = ?1 AND org_id = 1 AND active = 1", [s.kai_id]), 1);
 
     // Running it again changes nothing.
@@ -424,6 +457,94 @@ async fn the_demo_of_every_module_goes_with_its_organization() {
     assert_eq!(count(&app, "SELECT count(*) FROM link WHERE from_kind = 'page' OR to_kind = 'page'", []), 0);
     assert_eq!(admin.get("/api/bootstrap").await["org"]["id"], 1, "its owner acts in the organization they still have");
     assert_eq!(admin.get("/api/issues/KEEP-1").await["summary"], "Stays");
+}
+
+/// How many rows of organization 1 each module table without an `org_id` of its own holds: rows
+/// the deletion of another organization reaches only through a project, run, repository or space.
+fn first_org_module_rows(app: &App) -> Vec<(&'static str, i64)> {
+    let projects = "(SELECT id FROM project WHERE org_id = 1)";
+    let e2e_runs = format!("(SELECT id FROM e2e_run WHERE project_id IN {projects})");
+    let agent_runs = format!("(SELECT id FROM agent_run WHERE project_id IN {projects})");
+    let repos = format!("(SELECT id FROM gh_repo WHERE project_id IN {projects})");
+    let pages = "(SELECT id FROM wiki_page WHERE space_id IN (SELECT id FROM wiki_space WHERE org_id = 1))";
+
+    [
+        ("e2e_run", format!("project_id IN {projects}")),
+        ("e2e_result", format!("run_id IN {e2e_runs}")),
+        ("e2e_artifact", format!("run_id IN {e2e_runs}")),
+        ("agent_run", format!("project_id IN {projects}")),
+        ("agent_run_event", format!("run_id IN {agent_runs}")),
+        ("agent_proposal", format!("run_id IN {agent_runs}")),
+        ("gh_repo", format!("project_id IN {projects}")),
+        ("gh_pr", format!("repo_id IN {repos}")),
+        ("gh_commit", format!("repo_id IN {repos}")),
+        ("gh_branch", format!("repo_id IN {repos}")),
+        ("wiki_page", format!("id IN {pages}")),
+        ("wiki_fts", format!("rowid IN {pages}")),
+    ]
+    .into_iter()
+    .map(|(table, mine)| (table, count(app, &format!("SELECT count(*) FROM {table} WHERE {mine}"), [])))
+    .collect()
+}
+
+const REPORT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="e2e" tests="1" failures="0" errors="0" skipped="0" time="1.000">
+  <testsuite name="tests/cart.e2e.ts" tests="1" failures="0" errors="0" skipped="0" time="1.000">
+    <testcase name="adds a product" classname="tests/cart.e2e.ts" time="1.000"/>
+  </testsuite>
+</testsuites>"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_modules_keep_of_another_organization_stays() {
+    let app = test_app(modules());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(true).await;
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+
+    // What the demo of organization 1 lacks, and something of each module in organization 2.
+    for key in ["WEB", "OTH"] {
+        exec(
+            &app,
+            "INSERT INTO agent_run (project_id, kind, state, requested_by, created_at)
+             SELECT p.id, 'custom', 'waiting', m.user_id, '2027-01-01' FROM project p JOIN org_member m ON m.org_id = p.org_id AND m.role = 'owner' WHERE p.key = ?1 LIMIT 1",
+            [key],
+        );
+        let run = count(&app, "SELECT max(id) FROM agent_run", []);
+        exec(&app, "INSERT INTO agent_run_event (run_id, kind, text, at) VALUES (?1, 'status', 'Started', '2027-01-01')", [run]);
+        exec(&app, "INSERT INTO agent_proposal (run_id, kind, payload, created_at) VALUES (?1, 'comment', '{}', '2027-01-01')", [run]);
+    }
+    exec(&app, "INSERT INTO gh_repo (project_id, owner, name, created_at) SELECT id, 'other-co', 'things', '2027-01-01' FROM project WHERE key = 'OTH'", []);
+    let first_run = count(&app, "SELECT max(id) FROM e2e_run WHERE project_id IN (SELECT id FROM project WHERE org_id = 1)", []);
+    exec(&app, "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, 'video.webm', 'video', 9, 'a1.webm', '2027-01-01')", [first_run]);
+    let first_dir = app.config.data_dir.join("e2e-artifacts").join(first_run.to_string());
+    std::fs::create_dir_all(&first_dir).unwrap();
+    std::fs::write(first_dir.join("a1.webm"), b"recording").unwrap();
+    exec(
+        &app,
+        "INSERT INTO e2e_run (project_id, format, status, started_at, created_at)
+         SELECT id, 'json', 'passed', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z' FROM project WHERE key = 'OTH'",
+        [],
+    );
+    let their_run = count(&app, "SELECT max(id) FROM e2e_run", []);
+
+    let before = first_org_module_rows(&app);
+    assert!(before.iter().all(|(_, rows)| *rows > 0), "organization 1 has something in each: {before:?}");
+    let projects = ids(&app, "SELECT id FROM project WHERE org_id = 2", []);
+    olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    assert_eq!(org_deletion::run_due(&app, week_later()).unwrap(), vec![2]);
+
+    assert_eq!(leftovers(&app, 2, &projects, &[]), Vec::<String>::new());
+    assert_eq!(first_org_module_rows(&app), before, "organization 1 loses nothing");
+    assert!(first_dir.join("a1.webm").exists(), "nor a file of its runs");
+
+    // A run posted now never gets the number of a run of the deleted organization, whose folder a
+    // note left behind by a stop would still remove.
+    let mut ci = Client::new(admin.router.clone());
+    ci.bearer = Some(admin.post("/api/me/tokens", json!({ "name": "ci" })).await["token"].as_str().unwrap().to_string());
+    let (status, stored) = ci.send_raw("/api/m/e2e/projects/WEB/runs", &[("content-type", "application/xml".to_string())], REPORT.as_bytes().to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert!(stored["run"]["id"].as_i64().unwrap() > their_run, "{stored} after {their_run}");
 }
 
 /// A module whose part of a deletion fails the first time, as a stop in the middle would.
@@ -490,6 +611,27 @@ async fn a_file_noted_outside_the_data_directory_is_left_alone() {
     let _ = std::fs::remove_file(outside);
 }
 
+/// A note that names a plain path inside the data directory which a link leads out of.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_file_noted_through_a_link_that_leads_outside_the_data_directory_is_left_alone() {
+    let s = scene().await;
+    let outside: PathBuf = std::env::temp_dir().join(format!("team-hub-linked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+    std::fs::create_dir_all(s.app.config.attachments_dir()).unwrap();
+    std::os::unix::fs::symlink(&outside, s.app.config.attachments_dir().join("escape")).unwrap();
+    exec(&s.app, "INSERT INTO org_deletion_file (deleted_org, path, noted_at) VALUES (2, 'attachments/escape/keep.txt', '2027-01-01')", []);
+    exec(&s.app, "INSERT INTO org_deletion_file (deleted_org, path, noted_at) VALUES (2, 'attachments/escape/', '2027-01-01')", []);
+
+    org_deletion::run_due(&s.app, Utc::now()).unwrap();
+
+    assert!(outside.join("keep.txt").exists(), "nothing a link leads to outside the data directory is removed");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_deletion_file", []), 0, "the notes go all the same");
+    let _ = std::fs::remove_dir_all(outside);
+}
+
 #[tokio::test]
 async fn a_new_organization_never_gets_the_number_of_a_deleted_one() {
     let directory = std::env::temp_dir().join(format!("team-hub-org-deletion-{}", std::process::id()));
@@ -539,12 +681,27 @@ async fn a_change_of_the_role_on_the_instance_is_in_the_log_of_every_organizatio
     assert_eq!((entry["actorId"].clone(), entry["actorLabel"].clone()), (Value::Null, json!("instance")), "not which account: {other}");
     assert_eq!(entry["targetId"], s.kai_id);
     assert_eq!(entry["detail"]["role"], json!({ "from": "member", "to": "admin" }));
+
+    // Somebody of organization 1 alone is in its log, and in no other organization's.
+    let (_, nina_id) = s.admin.member("Nina One", "nina@one.example").await;
+    s.admin.patch(&format!("/api/users/{nina_id}"), json!({ "role": "admin" })).await;
+    let about_nina = |log: &Value| log["entries"].as_array().unwrap().iter().filter(|entry| entry["targetId"] == nina_id).count();
+    assert_eq!(about_nina(&s.admin.get(kind).await), 1);
+    assert_eq!(about_nina(&s.olga.get(kind).await), 0, "organization 2 has never had her");
 }
 
 #[tokio::test]
-async fn a_github_delivery_to_an_organization_that_is_to_be_deleted_is_ignored() {
+async fn a_github_delivery_to_an_organization_that_is_to_be_deleted_is_ignored_and_its_repositories_are_not_polled() {
     let mut s = scene().await;
+    exec(
+        &s.app,
+        "INSERT INTO gh_repo (project_id, owner, name, created_at) SELECT id, 'o', lower(key), '2027-01-01' FROM project WHERE key IN ('WEB', 'OTH') ORDER BY id",
+        [],
+    );
+    let polled = |app: &App| -> Vec<String> { app.read(hub_mod_github::model::repos_to_poll).unwrap().into_iter().map(|repo| repo.full_name).collect() };
+    assert_eq!(polled(&s.app), ["o/web", "o/oth"]);
     s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    assert_eq!(polled(&s.app), ["o/web"], "the poll leaves it alone");
 
     let ingested = s
         .app
@@ -579,6 +736,29 @@ async fn an_invitation_into_an_organization_that_is_to_be_deleted_is_not_accepte
     let (status, answer) = s.admin.send(Method::POST, "/api/me/invitations/2/accept", None).await;
     assert_eq!((status, code(&answer)), (StatusCode::LOCKED, org_deletion::FROZEN), "{answer}");
     assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = (SELECT id FROM user WHERE email = 'admin@example.com')", []), 0);
+}
+
+#[tokio::test]
+async fn somebody_in_an_organization_that_is_to_be_deleted_answers_an_invitation_into_another() {
+    let mut s = scene().await;
+    let invite = |app: &App, user: Id| {
+        exec(
+            app,
+            "INSERT INTO invitation (org_id, user_id, token_hash, email, role, sent_at, expires_at)
+             SELECT 1, id, 'digest-' || id, email, 'member', '2026-01-01', '2099-01-01' FROM user WHERE id = ?1",
+            [user],
+        );
+    };
+    exec(&s.app, "UPDATE user SET email_proven = 1 WHERE id IN (?1, ?2)", [s.mia_id, s.olga_id]);
+    invite(&s.app, s.mia_id);
+    invite(&s.app, s.olga_id);
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+
+    s.mia.post("/api/me/invitations/1/accept", json!({})).await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND active = 1", [s.mia_id]), 1);
+
+    s.olga.delete("/api/me/invitations/1").await;
+    assert_eq!(count(&s.app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", [s.olga_id]), 0);
 }
 
 #[tokio::test]

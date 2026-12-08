@@ -13,7 +13,7 @@ use hub_app::auth::acting_in;
 use hub_app::app::{get_setting, set_setting};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::history::clean_date;
-use hub_app::services::orgs;
+use hub_app::services::{org_deletion, orgs};
 use hub_app::services::issues;
 use hub_app::services::projects::{load_transitions, strict_workflow};
 use hub_app::services::users::user_name;
@@ -859,12 +859,15 @@ pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> A
 }
 
 /// Records a proposal and, when the project trusts its kind, applies it at once on behalf
-/// of the person who asked for the run.
+/// of the person who asked for the run. In an organization that is to be deleted (TEAM-63)
+/// nothing is applied: the proposal waits for a person, who can decide it only if the deletion
+/// is taken back.
 pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payload: &Value) -> ApiResult<AgentProposal> {
     let (id, row, trusted) = app.write(actor, |tx| {
         let row = runs::load(tx, run_id)?;
         let id = add(tx, &row, kind, payload)?;
-        let trusted = kind.trustable() && trust(tx, row.project_id)?.kinds.contains(&kind);
+        let org_id: Id = tx.query_row("SELECT org_id FROM project WHERE id = ?1", [row.project_id], |row| row.get(0))?;
+        let trusted = kind.trustable() && trust(tx, row.project_id)?.kinds.contains(&kind) && !org_deletion::is_frozen(tx, org_id)?;
 
         Ok((id, row, trusted))
     })?;

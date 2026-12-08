@@ -1017,6 +1017,49 @@ async fn cancelling_a_run_the_server_is_working_on_stops_it_before_anything_is_p
     assert_eq!(detail["run"]["inputTokens"], 1000, "what was used is still accounted for");
 }
 
+/// Freezes the administrator's organization as a request to delete it does (TEAM-63).
+fn freeze(world: &World) {
+    world.app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1", [])?)).expect("frozen");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_leaves_the_queued_runs_of_an_organization_that_is_to_be_deleted_which_can_still_stop_them() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    world.configure(&address).await;
+    let queued = world.start("WEB-1", "summarize", "").await;
+    freeze(&world);
+
+    assert!(!world.work().await, "the organization can only be read");
+    assert_eq!(world.run(queued).await["run"]["state"], "queued");
+    assert_eq!(world.post(&format!("/runs/{queued}/cancel"), json!({})).await["state"], "cancelled", "a run can still be stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trusted_proposal_of_a_run_whose_organization_is_now_to_be_deleted_waits_for_a_person() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.configure(&address).await;
+    world.ok(Method::PUT, "/projects/WEB/trust", Some(json!({ "kinds": ["comment"] }))).await;
+    let id = world.start("WEB-1", "triage", "[slow]").await;
+    let app = world.app.clone();
+    let worker = tokio::task::spawn_blocking(move || worker::run_next(&app).expect("the worker"));
+
+    // The request to delete the organization comes while the model is asked.
+    fake.arrived.notified().await;
+    freeze(&world);
+    fake.release.notify_one();
+    fake.arrived.notified().await;
+    fake.release.notify_one();
+    assert!(worker.await.expect("the worker finishes"));
+
+    let detail = world.run(id).await;
+    let states: Vec<(&str, &str)> =
+        detail["proposals"].as_array().expect("proposals").iter().map(|p| (p["kind"].as_str().unwrap(), p["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("update_fields", "pending"), ("comment", "pending")], "{detail}");
+    assert_eq!(world.count("SELECT count(*) FROM comment"), 0, "nothing was applied to the issue");
+}
+
 // ---------- runners elsewhere ----------
 
 async fn claim(world: &World, token: &str, runner: &str, kinds: Value) -> Value {

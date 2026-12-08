@@ -539,7 +539,8 @@ impl FromRequestParts<App> for AuthUser {
 
 /// A member whose request goes through while their organization is to be deleted (TEAM-63): taking
 /// the deletion back, switching the browser session to another organization, revoking an API
-/// token. Nothing else asks for it.
+/// token, answering an invitation into another organization, stopping an agent run, and the
+/// agents' endpoint, whose tools refuse each write themselves. Nothing else asks for it.
 pub struct EvenFrozen(pub AuthUser);
 
 impl FromRequestParts<App> for EvenFrozen {

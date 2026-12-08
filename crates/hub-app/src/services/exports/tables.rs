@@ -147,6 +147,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::left("secret", "the instance's sealed tokens and people's own keys"),
         OrgTable::left("setting", "the instance's settings"),
         OrgTable::left("org_export", "the archives themselves"),
+        OrgTable::left("org_deletion_file", "files of deleted organizations still to be removed from disk, of no organization that is left"),
         OrgTable::left("migration", "which migrations the database has had"),
         OrgTable::left("issue_fts", "the search index, made from the issues and comments"),
     ]

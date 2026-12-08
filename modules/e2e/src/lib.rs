@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use hub_app::access::project_access;
+use hub_app::app::{get_setting, set_setting};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::services::org_deletion;
@@ -151,8 +152,9 @@ impl Module for E2eModule {
 
     /// The test runs and jobs of an organization that is being deleted (TEAM-63): their results,
     /// files and job logs first, a batch of rows at a time, then the runs a few at a time, each
-    /// run's folder of artifacts going from disk once its batch has committed, then the jobs. Its
-    /// runners go with the rest of its rows.
+    /// run's folder of artifacts going from disk once its batch has committed (a new run never gets
+    /// the id of one of them: `ingest::LAST_DELETED`), then the jobs. Its runners go with the rest
+    /// of its rows.
     fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
         let runs_of = "SELECT r.id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1";
         let jobs_of = "SELECT j.id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE p.org_id = ?1";
@@ -180,6 +182,11 @@ impl Module for E2eModule {
             for run_id in &runs {
                 org_deletion::remove_file_later(tx, org_id, &artifacts::run_folder(*run_id))?;
                 tx.execute("DELETE FROM e2e_run WHERE id = ?1", [run_id])?;
+            }
+
+            if let Some(highest) = runs.iter().max() {
+                let last: Id = get_setting(tx, ingest::LAST_DELETED)?.unwrap_or(0);
+                set_setting(tx, ingest::LAST_DELETED, &last.max(*highest))?;
             }
 
             Ok(runs.len())

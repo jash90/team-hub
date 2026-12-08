@@ -465,7 +465,7 @@ impl Module for GithubModule {
             if app.read(app::any_active_installation).unwrap_or(false) {
                 let now = Utc::now();
 
-                for repo in app.read(model::all_repos).unwrap_or_default() {
+                for repo in app.read(model::repos_to_poll).unwrap_or_default() {
                     let off =
                         app.read(|connection| hub_app::services::project_modules::disabled_modules(connection, repo.project_id)).unwrap_or_default();
 

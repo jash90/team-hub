@@ -16,9 +16,26 @@ test('every phrase of deleting an organization has Polish', () => {
   assert.deepEqual(phrases.filter((phrase) => !(phrase in pl)), []);
 });
 
-test('a refused write to an organization that is to be deleted is recognised by its code', async () => {
-  const api = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8');
+test('a write refused because the organization is to be deleted tells the page, and no other refusal does', async () => {
+  const { ApiError, ORG_FROZEN, api, onOrgFrozen } = await import('../src/api.ts');
+  const answer = (status: number, body: unknown): typeof fetch =>
+    (async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  const realFetch = globalThis.fetch;
+  let told = 0;
+  onOrgFrozen(() => told++);
 
-  assert.match(api, /ORG_FROZEN = 'org_frozen'/);
-  assert.match(api, /response\.status === 423 && error\?\.code === ORG_FROZEN/);
+  try {
+    globalThis.fetch = answer(423, { error: { code: ORG_FROZEN, message: 'This organization is to be deleted' } });
+    await assert.rejects(api.post('/api/issues', { summary: 'a draft' }), (error: unknown) => error instanceof ApiError && error.status === 423 && error.code === ORG_FROZEN);
+    assert.equal(told, 1);
+
+    globalThis.fetch = answer(423, { error: { code: 'locked', message: 'Locked' } });
+    await assert.rejects(api.post('/api/issues', {}));
+    globalThis.fetch = answer(409, { error: { code: ORG_FROZEN, message: 'Conflict' } });
+    await assert.rejects(api.post('/api/issues', {}));
+    assert.equal(told, 1, 'only a 423 with its code');
+  } finally {
+    onOrgFrozen(null);
+    globalThis.fetch = realFetch;
+  }
 });

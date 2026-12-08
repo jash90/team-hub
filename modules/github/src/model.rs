@@ -553,8 +553,17 @@ pub fn project_repos(connection: &Connection, project_id: Id) -> ApiResult<Vec<G
     query_all(connection, &format!("{REPO_SELECT} WHERE r.project_id = ?1 ORDER BY r.owner, r.name"), [project_id], map_repo)
 }
 
-pub fn all_repos(connection: &Connection) -> ApiResult<Vec<GithubRepo>> {
-    query_all(connection, &format!("{REPO_SELECT} ORDER BY r.id"), [], map_repo)
+/// Every repository the poll catches up on: those of every organization but one that is to be
+/// deleted (TEAM-63), which can only be read and whose webhooks are ignored too.
+pub fn repos_to_poll(connection: &Connection) -> ApiResult<Vec<GithubRepo>> {
+    query_all(
+        connection,
+        &format!(
+            "{REPO_SELECT} WHERE r.project_id IN (SELECT p.id FROM project p JOIN organization o ON o.id = p.org_id WHERE o.delete_after IS NULL) ORDER BY r.id"
+        ),
+        [],
+        map_repo,
+    )
 }
 
 pub fn repo_by_id(connection: &Connection, id: Id) -> ApiResult<Option<GithubRepo>> {
