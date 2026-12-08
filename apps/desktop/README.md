@@ -236,8 +236,10 @@ same as in the browser. One sign-in connects both halves of the window:
 - Then map repositories: **Repositories → Choose the folder…** next to a project's GitHub
   repository. The app checks that the clone's `origin` is that repository.
 - No clone yet? **Repositories → Clone…** next to the repository asks for a folder, clones
-  `https://github.com/<owner>/<name>.git` into a new folder `<name>` inside it, with the
-  default branch checked out (a normal working copy), and maps it as if you had chosen it.
+  `https://github.com/<owner>/<name>.git` (or, when the server's GitHub App was made on a
+  GitHub Enterprise Server, the same path at that server's address; `<owner>/<name>` spelled
+  as the server lists it) into a new folder `<name>` inside it, with the default branch
+  checked out (a normal working copy), and maps it as if you had chosen it.
   - Only a repository connected to the project on the server is cloned, and only into a
     `<name>` folder that is missing or empty: a folder with anything in it is refused, never
     overwritten.

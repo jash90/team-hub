@@ -27,10 +27,16 @@ pub struct WorkGit {
 
 impl WorkGit {
     pub fn new(base: Option<&str>, token: Option<Secret>) -> Self {
-        let base = base.map(str::trim).filter(|base| base.starts_with("https://") || base.starts_with("http://"));
-
-        Self { base: base.map(|base| base.trim_end_matches('/').to_string()), token }
+        Self { base: web_base(base), token }
     }
+}
+
+/// A code host's address the server gave, when it is a web address; None otherwise (a path,
+/// another transport of git's), so that the caller keeps to its own.
+pub fn web_base(base: Option<&str>) -> Option<String> {
+    let base = base.map(str::trim).filter(|base| base.starts_with("https://") || base.starts_with("http://"));
+
+    base.map(|base| base.trim_end_matches('/').to_string())
 }
 
 pub struct Repos {

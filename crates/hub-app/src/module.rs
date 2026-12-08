@@ -95,6 +95,11 @@ pub struct ProjectRepository {
     /// `owner/name`.
     pub full_name: String,
     pub default_branch: String,
+    /// The web address of the code host the repository is cloned from (`{gitBase}/owner/name.git`),
+    /// when the module knows one: a GitHub Enterprise Server's, say. None: GitHub's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub git_base: Option<String>,
 }
 
 /// A token that lets a runner clone, fetch and push one repository connected to a project and

@@ -9,4 +9,9 @@ export type ProjectRepository = {
 /**
  * `owner/name`.
  */
-fullName: string, defaultBranch: string, };
+fullName: string, defaultBranch: string, 
+/**
+ * The web address of the code host the repository is cloned from (`{gitBase}/owner/name.git`),
+ * when the module knows one: a GitHub Enterprise Server's, say. None: GitHub's own.
+ */
+gitBase?: string, };

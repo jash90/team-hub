@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch, Notify};
 
-use crate::api::{HubClient, LiveEvent, PairingStarted, RunnerIdentity, WebSession};
+use crate::api::{HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, WebSession};
 use crate::config::{self, Paths};
 use crate::error::{CoreError, CoreResult};
 use crate::git;
@@ -63,8 +63,9 @@ pub struct OpenOptions {
     pub github_cli: Option<bool>,
     /// Set for a runner nobody sits at (docs/cloud-runner.md); none: the desktop app.
     pub headless: Option<Headless>,
-    /// Where Repositories → Clone… clones `owner/name` from. None: GitHub (`https://github.com`);
-    /// tests name a folder of bare repositories instead.
+    /// Where Repositories → Clone… clones `owner/name` from when the server names no code host
+    /// for it. None: GitHub (`https://github.com`); tests name a folder of bare repositories
+    /// instead.
     pub clone_base: Option<String>,
 }
 
@@ -838,9 +839,15 @@ impl Core {
         }
 
         let (owner, repo) = repos::parse_name(github_repo)?;
-        let full_name = self.connected_repository(&project_key, &owner, &repo)?;
-        // The server's spelling names the folder; only the letters' case can differ from `repo`.
-        let name = full_name.rsplit('/').next().unwrap_or(&repo).to_string();
+        let connected = self.connected_repository(&project_key, &owner, &repo)?;
+        let full_name = connected.full_name;
+        // The server's spelling names the folder and makes the address, which a person's
+        // `url.<base>.insteadOf` in git config matches letter for letter; only the letters'
+        // case can differ from `owner/repo`.
+        let (owner, name) = full_name.split_once('/').unwrap_or((owner.as_str(), repo.as_str()));
+        let name = name.to_string();
+        // The code host the server says (a GitHub Enterprise Server), else GitHub.
+        let base = repos::web_base(connected.git_base.as_deref()).unwrap_or_else(|| self.clone_base.clone());
         let parent = PathBuf::from(parent.trim());
 
         if !parent.is_absolute() || !parent.is_dir() {
@@ -873,7 +880,7 @@ impl Core {
             });
         }
 
-        let url = repos::clone_url(&self.clone_base, &owner, &repo);
+        let url = repos::clone_url(&base, owner, &name);
         let cloned = git::clone_working_copy(&url, &unfinished, Some(&git::RemoteAuth::PersonsOwn))
             .map_err(|error| repos::clone_failure(&full_name, error))
             .and_then(|()| {
@@ -903,9 +910,9 @@ impl Core {
         })
     }
 
-    /// The server's name of `owner/repo` when it is one of the project's repositories there;
+    /// `owner/repo` as the server lists it, when it is one of the project's repositories there;
     /// the app clones nothing else.
-    fn connected_repository(&self, project_key: &str, owner: &str, repo: &str) -> CoreResult<String> {
+    fn connected_repository(&self, project_key: &str, owner: &str, repo: &str) -> CoreResult<ProjectRepository> {
         let wanted = format!("{owner}/{repo}");
         let connected = match self.seen(self.client()?.project_repositories(project_key)) {
             Ok(connected) => connected,
@@ -917,7 +924,7 @@ impl Core {
             Err(error) => return Err(error),
         };
 
-        connected.into_iter().map(|known| known.full_name).find(|known| known.eq_ignore_ascii_case(&wanted)).ok_or_else(|| {
+        connected.into_iter().find(|known| known.full_name.eq_ignore_ascii_case(&wanted)).ok_or_else(|| {
             CoreError::not_possible(format!("{wanted} is not connected to project {project_key} on the server, so the app does not clone it"))
         })
     }
