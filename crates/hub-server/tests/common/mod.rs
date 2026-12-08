@@ -112,6 +112,10 @@ impl Client {
             request = request.header(header::COOKIE, cookie);
         }
 
+        if let Some(bearer) = &self.bearer {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+        }
+
         let response = self.router.clone().oneshot(request.body(Body::empty()).expect("a valid request")).await.expect("the router answers");
         let location = response.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()).map(String::from);
 

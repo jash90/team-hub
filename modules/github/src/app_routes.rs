@@ -90,6 +90,18 @@ fn owner(user: MaybeUser) -> ApiResult<AuthUser> {
     Ok(user)
 }
 
+/// An owner who connects an installation in the browser, signed in: the GitHub account they
+/// linked speaks for them, so an API token of theirs that leaked connects nothing with it.
+fn connecting_owner(user: MaybeUser) -> ApiResult<AuthUser> {
+    let user = owner(user)?;
+
+    if user.via_token {
+        return Err(ApiError::forbidden("Connect an installation in the browser, signed in, not with an API token"));
+    }
+
+    Ok(user)
+}
+
 /// The app and, for an owner, the installations of the organization they act in. The instance's
 /// administrator who owns no organization there sees the app alone.
 pub fn state(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<GithubAppState> {
@@ -380,7 +392,7 @@ const LINK_FIRST: &str =
 pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
     finish(
         app.run(move |app| {
-            let user = owner(user)?;
+            let user = connecting_owner(user)?;
 
             if query.get("setup_action").map(String::as_str) == Some("request") {
                 return Ok(back("installed", "requested"));
@@ -429,7 +441,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
 
     finish(
         app.run(move |app| {
-            let user = owner(user)?;
+            let user = connecting_owner(user)?;
             let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
             let installation = app
                 .db

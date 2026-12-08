@@ -576,6 +576,8 @@ export const exact: Record<string, string> = {
   'The authorization was declined on GitHub': 'Autoryzację odrzucono na GitHubie',
   'GitHub did not send an authorization code': 'GitHub nie przesłał kodu autoryzacji',
   'Your GitHub account cannot see this installation': 'Twoje konto GitHub nie widzi tej instalacji',
+  'Connect an installation in the browser, signed in, not with an API token':
+    'Instalację podłącza się w przeglądarce, po zalogowaniu, a nie tokenem API',
   'Link your own GitHub account in your profile first, then finish connecting: TeamHub checks with it that you manage this installation on GitHub':
     'Najpierw połącz własne konto GitHub w swoim profilu, a potem dokończ połączenie: TeamHub sprawdza nim, czy zarządzasz tą instalacją na GitHubie',
   'No installation in the payload': 'Brak instalacji w treści zdarzenia',

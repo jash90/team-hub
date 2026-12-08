@@ -784,8 +784,8 @@ async fn an_installation_is_claimed_only_with_a_linked_github_account_that_owns_
 
     // Without a linked GitHub account nothing tells who the owner is on GitHub: refused before
     // the trip there, and the installation stays to be finished.
-    let landed = Hub::install_linked_or_not(&github, &mut hub.admin, 5).await;
-    refused(&landed, "Link%20your%20own%20GitHub%20account");
+    let (_, landed) = hub.admin.visit("/hooks/github/app/setup?installation_id=5&setup_action=install").await;
+    refused(&landed.unwrap(), "Link%20your%20own%20GitHub%20account");
     assert_eq!(claim_of_5(&hub), (0, 0, 0));
     assert_eq!(unfinished(&mut hub).await, [5]);
 
@@ -872,4 +872,28 @@ async fn an_owner_on_github_does_not_take_an_installation_another_organization_c
     assert_eq!(count(&hub, "SELECT count(*) FROM org_audit WHERE kind = 'github.connected' AND org_id = 1"), 1);
     assert_eq!(count(&hub, "SELECT count(*) FROM org_audit WHERE org_id = 2"), 0, "nothing in organization 2's log");
     assert_eq!(count(&hub, "SELECT count(*) FROM gh_unfinished_installation WHERE org_id = 2"), 1, "it is only unfinished there");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_api_token_connects_no_installation_with_the_github_account_its_owner_linked() {
+    let mut hub = web().await;
+    hub.register().await;
+    let github = hub.github.clone();
+    hub.github.state().user_installations = vec![5];
+    assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
+    let mut token = with_token(&mut hub.admin).await;
+    let refused = |landed: Option<String>| {
+        let landed = landed.unwrap();
+        assert!(landed.starts_with("/settings/github?error=Connect%20an%20installation%20in%20the%20browser"), "{landed}");
+    };
+
+    refused(token.visit("/hooks/github/app/setup?installation_id=5&setup_action=install").await.1);
+    // Nor with a state the browser was handed, which the token leaves unspent.
+    let (_, location) = hub.admin.visit("/hooks/github/app/setup?installation_id=5&setup_action=install").await;
+    let state = parameter(&location.unwrap(), "state").unwrap();
+    refused(token.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await.1);
+    assert_eq!(claim_of_5(&hub), (0, 0, 0));
+
+    let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await;
+    assert_eq!(location.as_deref(), Some("/settings/github?installed=acme"), "the browser, signed in, connects it");
 }
