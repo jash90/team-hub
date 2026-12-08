@@ -817,7 +817,45 @@ export const pl: Record<string, string> = {
   'Found an organization': 'Załóż organizację',
   'You become its owner. It starts empty.': 'Zostaniesz jej właścicielem. Na początku jest pusta.',
   'Organization name': 'Nazwa organizacji',
-  'Join with a code': 'Dołącz kodem',
+  'Join with a code or link': 'Dołącz kodem albo linkiem',
+  // signing up: founding an organization or joining one (TEAM-64)
+  'How do you want to start?': 'Od czego chcesz zacząć?',
+  'You become its owner and invite your team. It starts empty.': 'Zostaniesz jej właścicielem i zaprosisz swój zespół. Na początku jest pusta.',
+  'An owner of the organization gave you a code or a link. One of its owners lets you in once you ask.':
+    'Właściciel organizacji dał Ci kod albo link. Gdy poprosisz o dołączenie, jeden z jej właścicieli Cię wpuści.',
+  'Create your account first. Then you name the organization and become its owner.': 'Najpierw załóż konto. Potem nadasz organizacji nazwę i zostaniesz jej właścicielem.',
+  'Create your account. Your request to join the organization of the link you opened then goes to its owners by itself, and one of them lets you in.':
+    'Załóż konto. Prośba o dołączenie do organizacji z otwartego linku trafi wtedy sama do jej właścicieli, a jeden z nich Cię wpuści.',
+  'Create your account and paste the code or link. Your request to join then goes to the owners of the organization, and one of them lets you in.':
+    'Załóż konto i wklej kod albo link. Prośba o dołączenie trafi wtedy do właścicieli organizacji, a jeden z nich Cię wpuści.',
+  'Choose another way': 'Wybierz inaczej',
+  'Once the address is confirmed, your request to join goes to the owners of the organization by itself. Until one of them lets you in, it gives you no access.':
+    'Gdy adres zostanie potwierdzony, prośba o dołączenie trafi sama do właścicieli organizacji. Dopóki któryś z nich Cię nie wpuści, nie daje ona żadnego dostępu.',
+  'Once the address is confirmed, you name your organization and become its owner.': 'Gdy adres zostanie potwierdzony, nadasz organizacji nazwę i zostaniesz jej właścicielem.',
+  'This instance does not take new accounts. To join an organization here, ask one of its owners for an invitation.':
+    'Ta instancja nie przyjmuje nowych kont. Aby dołączyć tu do organizacji, poproś jednego z jej właścicieli o zaproszenie.',
+  'This link asks to join an organization. An owner of the organization then accepts or declines your request.':
+    'Ten link służy do prośby o dołączenie do organizacji. Właściciel organizacji przyjmie albo odrzuci Twoją prośbę.',
+  'Create an account and ask to join': 'Załóż konto i poproś o dołączenie',
+  'Your request goes to its owners once your account is ready.': 'Prośba trafi do jej właścicieli, gdy konto będzie gotowe.',
+  'I have an account': 'Mam już konto',
+  'Sign in, then ask to join.': 'Zaloguj się, a potem poproś o dołączenie.',
+  'This instance does not take new accounts. Without one, ask an owner of the organization for an invitation.':
+    'Ta instancja nie przyjmuje nowych kont. Jeśli nie masz konta, poproś właściciela organizacji o zaproszenie.',
+  'Waiting for an answer': 'Czekasz na odpowiedź',
+  'An owner of the organization answers your request. Until then it gives you no access; once you are let in, this page opens the organization.':
+    'Właściciel organizacji odpowie na Twoją prośbę. Do tego czasu nie daje ona żadnego dostępu; gdy zostaniesz wpuszczony(-a), ta strona otworzy organizację.',
+  'You asked to join an organization through its link. Once your e-mail address is confirmed, the request goes to its owners by itself.':
+    'Poprosiłeś(-aś) o dołączenie do organizacji przez jej link. Gdy adres e-mail zostanie potwierdzony, prośba trafi sama do jej właścicieli.',
+  'Your account does not belong to any organization yet. Ask to join one with the code or link its owners gave you.':
+    'Twoje konto nie należy jeszcze do żadnej organizacji. Poproś o dołączenie do istniejącej kodem lub linkiem od jej właścicieli.',
+  'You become its owner, and your requests that wait are withdrawn. It starts empty.': 'Zostaniesz jej właścicielem, a Twoje oczekujące prośby zostaną wycofane. Na początku jest pusta.',
+  'Found my own instead': 'Załóż jednak własną',
+  'Ask to join another': 'Poproś o dołączenie do innej',
+  'If the code of the link you opened is right, the owners of its organization now have your request to join. You hear from them when one of them answers; until then the request gives you no access.':
+    'Jeśli kod z otwartego linku jest prawidłowy, właściciele jego organizacji mają już Twoją prośbę o dołączenie. Dostaniesz wiadomość, gdy któryś z nich odpowie; do tego czasu prośba nie daje żadnego dostępu.',
+  'In this organization people set their own password: they get an invitation by e-mail and join once they accept it.':
+    'W tej organizacji każdy ustawia hasło sam: dostaje zaproszenie e-mailem i dołącza, gdy je przyjmie.',
   'Paste the code or the whole link. An owner of the organization then accepts or declines your request.':
     'Wklej kod albo cały link. Właściciel organizacji przyjmie lub odrzuci Twoją prośbę.',
   'Your requests to join': 'Twoje prośby o dołączenie',

@@ -9,6 +9,7 @@ import { Avatar, Button, Dialog, Field, Picker, SettingsCard, Tag, attempt, toas
 import { currentLanguage, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
+import { addPersonMode } from '../signup.ts';
 
 /** What an import puts where Jira does not tell the address. */
 const isPlaceholder = (email: string) => email.endsWith('.invalid');
@@ -22,8 +23,10 @@ export function People() {
   // Invitations sent to addresses: what was typed, until the person accepts and joins.
   const pending = useRemote(() => api.get<PendingInvitation[]>('/api/invitations'), []);
   // Whether invitations can go out; the mail settings themselves are the instance's administrator's.
-  const mail = useRemote(() => api.get<{ ready: boolean }>('/api/invitations/ready'), []);
+  const mail = useRemote(() => api.get<{ ready: boolean; invitesOnly?: boolean }>('/api/invitations/ready'), []);
   const ready = mail.data?.ready ?? false;
+  // Owners of an organization founded through registration invite everybody, typing no password.
+  const invitesOnly = mail.data?.invitesOnly ?? false;
   const operator = me.role === 'admin';
 
   async function change(user: User, patch: Record<string, unknown>): Promise<void> {
@@ -151,6 +154,7 @@ export function People() {
       {adding && (
         <AddPersonDialog
           mailReady={ready}
+          invitesOnly={invitesOnly}
           onClose={() => setAdding(false)}
           onAdded={() => {
             access.reload();
@@ -337,13 +341,13 @@ function PendingInvitations({ invitations, mailReady, onChanged }: { invitations
   );
 }
 
-function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; onClose: () => void; onAdded: () => void }) {
+function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailReady: boolean; invitesOnly: boolean; onClose: () => void; onAdded: () => void }) {
   const { refresh } = useSession();
   const [form, setForm] = useState({ name: '', email: '', password: '', orgRole: 'member' });
   // The link of an invitation no letter carried, for the owner to give the person themselves.
   const [handover, setHandover] = useState<string | null>(null);
   const [busy, run] = useBusy();
-  const invites = mailReady && form.password === '';
+  const { invites, passwordField } = addPersonMode(mailReady, invitesOnly, form.password);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
@@ -408,12 +412,16 @@ function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; 
         <Field label={t('E-mail')}>
           <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />
         </Field>
-        <Field
-          label={t('Initial password')}
-          hint={mailReady ? t('Leave blank to send an invitation instead; they join once they accept it.') : t('Give it to them directly; they can change it in their profile.')}
-        >
-          <input className="input" required={!mailReady} minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
-        </Field>
+        {passwordField === 'hidden' ? (
+          <p className="note">{t('In this organization people set their own password: they get an invitation by e-mail and join once they accept it.')}</p>
+        ) : (
+          <Field
+            label={t('Initial password')}
+            hint={passwordField === 'optional' ? t('Leave blank to send an invitation instead; they join once they accept it.') : t('Give it to them directly; they can change it in their profile.')}
+          >
+            <input className="input" required={passwordField === 'required'} minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
+          </Field>
+        )}
         <Field label={t('Role')}>
           <Picker
             value={form.orgRole}

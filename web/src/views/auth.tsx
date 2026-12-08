@@ -3,9 +3,10 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, api, errorMessage } from '../api.ts';
 import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
-import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, useBusy } from '../components/ui.tsx';
+import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
+import { registration, signedOutJoin, signUpStep, type Intent } from '../signup.ts';
 
 export function AuthFrame({ title, lead, children }: { title: string; lead: string; children?: ReactNode }) {
   return (
@@ -109,20 +110,40 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
 }
 
 /**
- * Anybody creates an account of their own here, in no organization yet (TEAM-64). Where the
- * instance sends mail, nobody is signed in: the page says a mail is on its way, whether the
- * address had an account already or not, and the person signs in to confirm it. Otherwise the
- * account is signed in straight away.
+ * Anybody creates an account of their own here, in no organization yet (TEAM-64). The page first
+ * asks how the person means to get into one: found their own, or join one with a code or link,
+ * which then goes along (`registration`) and is asked with once the account may ask. Opened from
+ * a link to join (`code`), it asks nothing and the code comes from the link.
+ *
+ * Where the instance sends mail, nobody is signed in: the page says a mail is on its way, whether
+ * the address had an account already or not, and the person signs in to confirm it. Otherwise the
+ * account is signed in straight away. While the instance takes no new accounts, the page says so
+ * and leads to signing in.
  */
-export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
+export function RegisterView({
+  open,
+  onDone,
+  code = '',
+  onSignIn = () => navigate('/login'),
+}: {
+  open: boolean;
+  onDone: () => Promise<void>;
+  /** The code of the link to join the person came from; they join with it. */
+  code?: string;
+  onSignIn?: () => void;
+}) {
+  const [intent, setIntent] = useState<Intent | null>(code ? 'join' : null);
   const [form, setForm] = useState({ name: '', email: '', password: '' });
+  const [typedCode, setTypedCode] = useState('');
   const [mailedTo, setMailedTo] = useState<string | null>(null);
   const [busy, run] = useBusy();
+  const step = signUpStep(open, intent);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', { ...form, language: currentLanguage() });
+      const sent = registration(form, intent ?? 'found', code || typedCode, currentLanguage());
+      const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', sent);
 
       if (answer.confirmationSent) {
         setMailedTo(form.email.trim());
@@ -131,8 +152,17 @@ export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
         return;
       }
 
+      // The request went out with the account; nothing tells whether the code is anybody's.
+      if (sent.joinCode && !code) {
+        toast(t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.'));
+      }
+
       await onDone();
     });
+  }
+
+  if (step === 'closed') {
+    return <RegistrationClosed onSignIn={onSignIn} />;
   }
 
   if (mailedTo) {
@@ -141,6 +171,12 @@ export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
         title={t('Check your mail')}
         lead={t('We sent a message to {email}. Open the link in it and sign in there to confirm the address.', { email: mailedTo })}
       >
+        <p className="note">
+          {intent === 'join'
+            ? t('Once the address is confirmed, your request to join goes to the owners of the organization by itself. Until one of them lets you in, it gives you no access.')
+            : t('Once the address is confirmed, you name your organization and become its owner.')}
+        </p>
+        {/* Signed in, the lobby shows what still waits for the address. */}
         <button type="button" className="link-button" onClick={() => navigate('/login')}>
           {t('Sign in')}
         </button>
@@ -148,8 +184,42 @@ export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
     );
   }
 
+  const signIn = (
+    <p className="auth-switch muted">
+      {t('Already have an account?')}{' '}
+      <button type="button" className="link-button" onClick={onSignIn}>
+        {t('Sign in')}
+      </button>
+    </p>
+  );
+
+  if (step === 'choose') {
+    return (
+      <AuthFrame title={t('Create an account')} lead={t('How do you want to start?')}>
+        <div className="signup-choices">
+          <button type="button" className="signup-choice" onClick={() => setIntent('found')}>
+            <strong>{t('Found an organization')}</strong>
+            <span className="muted">{t('You become its owner and invite your team. It starts empty.')}</span>
+          </button>
+          <button type="button" className="signup-choice" onClick={() => setIntent('join')}>
+            <strong>{t('Join with a code or link')}</strong>
+            <span className="muted">{t('An owner of the organization gave you a code or a link. One of its owners lets you in once you ask.')}</span>
+          </button>
+        </div>
+        {signIn}
+      </AuthFrame>
+    );
+  }
+
+  const lead =
+    intent === 'found'
+      ? t('Create your account first. Then you name the organization and become its owner.')
+      : code
+        ? t('Create your account. Your request to join the organization of the link you opened then goes to its owners by itself, and one of them lets you in.')
+        : t('Create your account and paste the code or link. Your request to join then goes to the owners of the organization, and one of them lets you in.');
+
   return (
-    <AuthFrame title={t('Create an account')} lead={t('From then on you sign in with this e-mail address and password.')}>
+    <AuthFrame title={intent === 'found' ? t('Found an organization') : t('Join an organization')} lead={lead}>
       <form className="form" onSubmit={submit}>
         <Field label={t('Your name')}>
           <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoComplete="name" />
@@ -160,16 +230,32 @@ export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
         <Field label={t('Password')} hint={t('At least 8 characters')}>
           <input className="input" type="password" required minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="new-password" />
         </Field>
+        {intent === 'join' && !code && (
+          <Field label={t('Code or link')} hint={t('Paste the code or the whole link. An owner of the organization then accepts or declines your request.')}>
+            <input className="input" required value={typedCode} onChange={(event) => setTypedCode(event.target.value)} autoComplete="off" />
+          </Field>
+        )}
         <Button variant="primary" type="submit" disabled={busy}>
           {busy ? t('Creating the account…') : t('Create account')}
         </Button>
       </form>
-      <p className="auth-switch muted">
-        {t('Already have an account?')}{' '}
-        <button type="button" className="link-button" onClick={() => navigate('/login')}>
-          {t('Sign in')}
+      {!code && (
+        <button type="button" className="link-button" onClick={() => setIntent(null)}>
+          {t('Choose another way')}
         </button>
-      </p>
+      )}
+      {signIn}
+    </AuthFrame>
+  );
+}
+
+/** What the sign-up page says while the instance takes no new accounts: the way to sign in. */
+export function RegistrationClosed({ onSignIn }: { onSignIn: () => void }) {
+  return (
+    <AuthFrame title={t('Create an account')} lead={t('This instance does not take new accounts. To join an organization here, ask one of its owners for an invitation.')}>
+      <Button variant="primary" onClick={onSignIn}>
+        {t('Sign in')}
+      </Button>
     </AuthFrame>
   );
 }
@@ -339,12 +425,23 @@ export function ConfirmAddressNote({ email }: { email: string }) {
 
 /**
  * Opened from the link to join an organization, which carries its code after the `#` (TEAM-62).
- * Asking needs an account: whoever is signed out signs in here first, and stays on the page.
- * Nothing is asked until the person says so, and the answer is the same whatever the code is.
+ * Asking needs an account. Somebody signed out either creates one here, which asks with the code
+ * by itself once the account may ask (TEAM-64), or signs in and stays on the page; while the
+ * instance takes no new accounts, they sign in or ask the owners for an invitation. Somebody
+ * signed in asks only once they say so. The answer is the same whatever the code is.
  */
-export function JoinView({ signedIn, onSignedIn }: { signedIn: User | null; onSignedIn: () => Promise<void> }) {
+export function JoinView({
+  signedIn,
+  registrationOpen,
+  onSignedIn,
+}: {
+  signedIn: User | null;
+  registrationOpen: boolean;
+  onSignedIn: () => Promise<void>;
+}) {
   const [code] = useState(() => window.location.hash.slice(1).trim());
   const [form, setForm] = useState({ email: '', password: '' });
+  const [mode, setMode] = useState<'choose' | 'register' | 'sign-in'>(() => signedOutJoin(registrationOpen));
   const [asked, setAsked] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [busy, run] = useBusy();
@@ -367,9 +464,53 @@ export function JoinView({ signedIn, onSignedIn }: { signedIn: User | null; onSi
     );
   }
 
+  if (asked) {
+    return (
+      <AuthFrame
+        title={t('Join an organization')}
+        lead={t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.')}
+      >
+        <a href="/">{t('Go to TeamHub')}</a>
+      </AuthFrame>
+    );
+  }
+
+  if (!signedIn && mode === 'register') {
+    // Without mail the new account is signed in and has asked already.
+    return (
+      <RegisterView
+        open={registrationOpen}
+        code={code}
+        onSignIn={() => setMode('sign-in')}
+        onDone={async () => {
+          setAsked(true);
+          await onSignedIn();
+        }}
+      />
+    );
+  }
+
+  if (!signedIn && mode === 'choose') {
+    return (
+      <AuthFrame title={t('Join an organization')} lead={t('This link asks to join an organization. An owner of the organization then accepts or declines your request.')}>
+        <div className="signup-choices">
+          <button type="button" className="signup-choice" onClick={() => setMode('register')}>
+            <strong>{t('Create an account and ask to join')}</strong>
+            <span className="muted">{t('Your request goes to its owners once your account is ready.')}</span>
+          </button>
+          <button type="button" className="signup-choice" onClick={() => setMode('sign-in')}>
+            <strong>{t('I have an account')}</strong>
+            <span className="muted">{t('Sign in, then ask to join.')}</span>
+          </button>
+        </div>
+      </AuthFrame>
+    );
+  }
+
   if (!signedIn) {
     return (
       <AuthFrame title={t('Join an organization')} lead={t('Sign in to ask to join. An owner of the organization then accepts or declines your request.')}>
+        {!registrationOpen && <p className="note">{t('This instance does not take new accounts. Without one, ask an owner of the organization for an invitation.')}</p>}
         <form className="form" onSubmit={signIn}>
           <Field label={t('E-mail')}>
             <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
@@ -381,17 +522,14 @@ export function JoinView({ signedIn, onSignedIn }: { signedIn: User | null; onSi
             {t('Sign in')}
           </Button>
         </form>
-      </AuthFrame>
-    );
-  }
-
-  if (asked) {
-    return (
-      <AuthFrame
-        title={t('Join an organization')}
-        lead={t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.')}
-      >
-        <a href="/settings/profile">{t('See your requests')}</a>
+        {registrationOpen && (
+          <p className="auth-switch muted">
+            {t('No account yet?')}{' '}
+            <button type="button" className="link-button" onClick={() => setMode('register')}>
+              {t('Create one')}
+            </button>
+          </p>
+        )}
       </AuthFrame>
     );
   }

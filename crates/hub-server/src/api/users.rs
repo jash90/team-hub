@@ -79,7 +79,7 @@ async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, J
     app.run(move |app| {
         // A new address in such an organization is invited too, so nobody holds it before its
         // holder has read the mail (`signup::types_no_password`).
-        let invites_only = !user.is_operator() && app.read(|connection| signup::types_no_password(connection, user.org))?;
+        let invites_only = app.read(|connection| signup::invites_only(connection, &user))?;
 
         if invites_only && person.new.password.is_some() {
             return Err(ApiError::forbidden("In this organization people set their own password: leave it empty, and the invitation mailed to them sets it"));

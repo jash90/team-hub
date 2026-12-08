@@ -30,6 +30,9 @@ pub fn routes() -> Router<App> {
 struct FoundRequest {
     #[serde(default)]
     name: String,
+    /// Founding instead of waiting: the caller's requests to join that still wait are withdrawn.
+    #[serde(default, rename = "withdrawRequests")]
+    withdraw_requests: bool,
 }
 
 /// The caller founds an organization and becomes its owner; the browser session that asks acts
@@ -37,7 +40,7 @@ struct FoundRequest {
 /// organization does this to get into one; so may a member, once.
 async fn found(State(app): State<App>, caller: Account, client: ClientIp, headers: HeaderMap, Json(request): Json<FoundRequest>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
-    let founded = app.run(move |app| signup::found(app, &caller, &request.name, &client, session.as_deref())).await?;
+    let founded = app.run(move |app| signup::found(app, &caller, &request.name, &client, session.as_deref(), request.withdraw_requests)).await?;
 
     Ok(Json(json!({ "organization": founded.organization, "csrf": founded.csrf })))
 }

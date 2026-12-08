@@ -11,7 +11,7 @@ use hub_app::auth::{self, Account, MaybeUser};
 use hub_app::client::ClientIp;
 use hub_app::services::invitations::{self, Accepted, AddressInput, Delivery, InvitationInput};
 use hub_app::services::mail::{self, MailPatch};
-use hub_app::services::orgs;
+use hub_app::services::{orgs, signup};
 use hub_app::services::users;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::{Id, Invitation, InvitationOffer, MailSettings, PendingInvitation, PersonAccess, ReceivedInvitation};
@@ -74,12 +74,15 @@ async fn test_mail(State(app): State<App>, user: AuthUser, Json(request): Json<T
 }
 
 /// Whether invitations can go out, for an organization's owners: the rest of the mail settings
-/// are the instance's.
+/// are the instance's. `invitesOnly`: the caller adds new people only by invitation, typing no
+/// password for them (`signup::invites_only`), as adding one (`POST /users`) holds them to.
 async fn invitations_ready(State(app): State<App>, user: AuthUser) -> Reply<Value> {
     user.require_owner()?;
-    let ready = app.run(|app| app.read(|connection| mail::settings(app, connection))).await?.ready;
+    let (ready, invites_only) = app
+        .run(move |app| app.read(|connection| Ok((mail::settings(app, connection)?.ready, signup::invites_only(connection, &user)?))))
+        .await?;
 
-    Ok(Json(json!({ "ready": ready })))
+    Ok(Json(json!({ "ready": ready, "invitesOnly": invites_only })))
 }
 
 async fn list_access(State(app): State<App>, user: AuthUser) -> Reply<Vec<PersonAccess>> {

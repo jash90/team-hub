@@ -22,6 +22,13 @@
 //! account with somebody else's address does not get it confirmed by that person clicking an
 //! unsolicited link.
 //!
+//! Somebody who opens an organization's link to join it without an account registers with its code
+//! (`Registration::join_code`), and the request to join goes out by itself once nothing stands in
+//! its way: at once without mail, and when the address is confirmed with it (`ask_pending`). It is
+//! the request they would have made themselves: the address is confirmed first, and an owner still
+//! lets them in or not. The code is kept only for an account the registering made, never for an
+//! address that had one, so nobody knocks on a door in the name of somebody else's account.
+//!
 //! One account founds one organization at most (`organization.founded_by`). How many accounts and
 //! organizations one address makes is limited as well (`SignupLimits`).
 
@@ -34,14 +41,14 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use crate::app::App;
-use crate::auth::{self, Account, Session};
+use crate::auth::{self, Account, AuthUser, Newcomer, Session};
 use crate::client::{ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::invitations::{self, compose, unreachable};
 use crate::services::mail::{self, Message};
-use crate::services::{membership, orgs, users};
+use crate::services::{joining, membership, orgs, users};
 
 /// New accounts from one address that is the caller's own, per hour.
 const REGISTRATIONS_PER_ADDRESS: u32 = 5;
@@ -197,6 +204,9 @@ pub struct Registration {
     pub password: String,
     /// The language of the mail: "pl", or English.
     pub language: String,
+    /// The code, or the whole link, of the organization the person asks to join once their
+    /// account is ready; empty when they ask for nothing.
+    pub join_code: String,
 }
 
 /// What registering did.
@@ -222,10 +232,14 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
             set_up(tx)?;
             let user = users::create_newcomer(tx, &name, &email, &input.password)?;
             keep_language(tx, user.id, &input.language)?;
+            keep_join_code(tx, user.id, &input.join_code)?;
             let session = auth::create_session(tx, user.id)?;
 
             Ok((user, session))
         })?;
+        // Nothing is confirmed without mail: the request goes out at once, as if they asked.
+        let newcomer = Account::Newcomer(Newcomer { id: user.id, name: user.name.clone(), email: user.email.clone() });
+        ask_pending(app, &newcomer)?;
 
         return Ok(Registered::SignedIn(user, session));
     }
@@ -250,6 +264,8 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
 
         let user = users::create_newcomer(tx, &name, &email, &input.password)?;
         keep_language(tx, user.id, &input.language)?;
+        // Only here, for the account just made: an address in use above keeps nothing of it.
+        keep_join_code(tx, user.id, &input.join_code)?;
         let (link, expires) = store_link(app, tx, user.id, &user.email)?;
 
         Ok(Made::New(user, link, expires))
@@ -289,6 +305,59 @@ fn keep_language(connection: &Connection, user_id: Id, language: &str) -> ApiRes
     }
 
     Ok(())
+}
+
+/// Keeps the code of the organization a new account asks to join (`ask_pending`), as the code
+/// alone: one its owners replace in the meantime is nobody's code by then.
+fn keep_join_code(connection: &Connection, user_id: Id, typed: &str) -> ApiResult<()> {
+    let code = joining::clean_code(typed);
+
+    if !code.is_empty() {
+        connection.execute(
+            "INSERT INTO signup_join_code (user_id, code, created_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (user_id) DO UPDATE SET code = ?2, created_at = ?3",
+            (user_id, &code, now_iso()),
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Whether `user_id` registered with a code to join that still waits for their address to be
+/// confirmed.
+pub fn has_pending_join(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    Ok(query_one(connection, "SELECT 1 FROM signup_join_code WHERE user_id = ?1", [user_id], |row| row.get::<_, i64>(0))?.is_some())
+}
+
+/// Sends the request to join that `caller` asked for while registering, once their address needs
+/// no confirming any more: through `joining::ask`, as if they asked themselves, so an owner still
+/// answers it and nothing tells whether the code is anybody's. The code is used once, whatever
+/// the answer. `true` when a code was waiting and went out; while the address still waits for its
+/// confirmation, the code waits too.
+pub fn ask_pending(app: &App, caller: &Account) -> ApiResult<bool> {
+    let user_id = caller.id();
+    let code = app.db.write(|tx| {
+        if needs_confirmation(tx, user_id)? {
+            return Ok(None);
+        }
+
+        let code: Option<String> = query_one(tx, "SELECT code FROM signup_join_code WHERE user_id = ?1", [user_id], |row| row.get(0))?;
+        tx.execute("DELETE FROM signup_join_code WHERE user_id = ?1", [user_id])?;
+
+        Ok(code)
+    })?;
+
+    let Some(code) = code else {
+        return Ok(false);
+    };
+
+    // What refuses the request (too many waiting, a token instead of a browser) refuses it as it
+    // would have refused the person; the account and its confirmation stand.
+    if let Err(error) = app.write(caller.actor(), |tx| joining::ask(tx, caller, &code)) {
+        tracing::warn!("the request to join made while registering did not go out: {}", error.message);
+    }
+
+    Ok(true)
 }
 
 fn set_up(connection: &Connection) -> ApiResult<()> {
@@ -348,6 +417,13 @@ pub fn types_no_password(connection: &Connection, org_id: Id) -> ApiResult<bool>
     let founded: Option<bool> = query_one(connection, "SELECT founded_by IS NOT NULL FROM organization WHERE id = ?1", [org_id], |row| row.get(0))?;
 
     Ok(founded == Some(true) && mail::ready(connection)?)
+}
+
+/// Whether `user` adds new people only by invitation, typing no password for them: an owner who is
+/// not the instance's administrator, in an organization whose owners type none
+/// (`types_no_password`). The form that adds people and the request it sends ask the same.
+pub fn invites_only(connection: &Connection, user: &AuthUser) -> ApiResult<bool> {
+    Ok(!user.is_operator() && types_no_password(connection, user.org)?)
 }
 
 /// Refuses `user_id` while they must confirm their address (`needs_confirmation`).
@@ -423,7 +499,10 @@ pub struct Founded {
 /// (`session_token`) acts in it from now on, and so do their sessions in no organization. It
 /// starts empty: no example data. Only where the instance takes new accounts, in the browser,
 /// once the address is confirmed (`require_confirmed`), and once for each account.
-pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session_token: Option<&str>) -> ApiResult<Founded> {
+///
+/// With `withdraw_requests` the person founds their own instead of waiting: their requests to join
+/// that still wait are withdrawn with the founding, or not at all when it fails.
+pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session_token: Option<&str>, withdraw_requests: bool) -> ApiResult<Founded> {
     if !app.config.registration {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -468,6 +547,11 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
         // The first entry of the new organization's log, by its founder, who is its owner by it:
         // no entry of its own says they were added.
         tx.audit(org_id, AuditKind::OrgFounded, Target::new("organization", Some(org_id), name.clone()), json!({}))?;
+
+        if withdraw_requests {
+            joining::withdraw_all(tx, user_id)?;
+        }
+
         let csrf = orgs::move_session(tx, user_id, org_id, session_token)?;
         orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
 

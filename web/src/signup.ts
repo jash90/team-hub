@@ -1,0 +1,84 @@
+// What the screens of signing up show and send (TEAM-64): the sign-up page, the page of a link to
+// join an organization, the lobby of an account in no organization yet, and the form that adds
+// people. Kept apart from the views so that each decision is tested on its own.
+import type { Lobby } from './bindings/Lobby.ts';
+
+/** How somebody signing up means to get into an organization: found their own, or join one. */
+export type Intent = 'found' | 'join';
+
+/**
+ * The code out of what somebody typed or pasted: the code itself, or a link to join that ends in
+ * `#<code>`, as the server reads it (`joining::clean_code`).
+ */
+export function joinCode(typed: string): string {
+  const trimmed = typed.trim();
+  const hash = trimmed.lastIndexOf('#');
+
+  return (hash >= 0 ? trimmed.slice(hash + 1) : trimmed).trim();
+}
+
+/**
+ * What the sign-up page shows: that the instance takes no new accounts (with the way to sign in),
+ * the choice between founding an organization and joining one, or the form for the choice made.
+ */
+export function signUpStep(registrationOpen: boolean, intent: Intent | null): 'closed' | 'choose' | 'form' {
+  if (!registrationOpen) {
+    return 'closed';
+  }
+
+  return intent ? 'form' : 'choose';
+}
+
+/**
+ * What the page of a link to join shows somebody signed out: while the instance takes new
+ * accounts, the choice between creating one that asks with the link and signing in; otherwise
+ * signing in alone, saying that no account can be created here.
+ */
+export function signedOutJoin(registrationOpen: boolean): 'choose' | 'sign-in' {
+  return registrationOpen ? 'choose' : 'sign-in';
+}
+
+/**
+ * What registering sends. The code to join goes along only when the person joins: the server
+ * keeps it for the new account and asks with it once the account may ask (at once without mail,
+ * once the address is confirmed with it), and an owner still answers.
+ */
+export function registration(
+  form: { name: string; email: string; password: string },
+  intent: Intent,
+  code: string,
+  language: string,
+): { name: string; email: string; password: string; language: string; joinCode?: string } {
+  const cleaned = intent === 'join' ? joinCode(code) : '';
+
+  return cleaned ? { ...form, language, joinCode: cleaned } : { ...form, language };
+}
+
+/**
+ * What the lobby of an account in no organization shows:
+ * - `waiting`: its requests to join wait for an owner's answer, with founding its own instead;
+ * - `pending`: it registered through a link to join and confirms its address first, after which
+ *   the request goes out by itself;
+ * - `choose`: founding an organization or asking to join one.
+ */
+export function lobbyScreen(lobby: Lobby): 'waiting' | 'pending' | 'choose' {
+  if (lobby.joinRequests.length > 0) {
+    return 'waiting';
+  }
+
+  return lobby.needsConfirmation && lobby.pendingJoin ? 'pending' : 'choose';
+}
+
+/**
+ * How the form that adds a person adds them: by invitation, or as an account with the password
+ * typed (`passwordField` says whether it is asked for, and whether it must be). Where the
+ * organization's owners type no password for anybody (`invitesOnly`, while mail goes out), the
+ * field is not shown and the person always gets an invitation, as the server holds them to.
+ */
+export function addPersonMode(mailReady: boolean, invitesOnly: boolean, password: string): { invites: boolean; passwordField: 'hidden' | 'optional' | 'required' } {
+  if (invitesOnly) {
+    return { invites: true, passwordField: 'hidden' };
+  }
+
+  return { invites: mailReady && password === '', passwordField: mailReady ? 'optional' : 'required' };
+}
