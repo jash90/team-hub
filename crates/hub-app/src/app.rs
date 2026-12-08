@@ -580,11 +580,7 @@ impl App {
             let orgs = crate::db::query_all(tx, "SELECT id FROM organization ORDER BY id", [], |row| row.get::<_, Id>(0))?;
 
             for org_id in orgs {
-                let member = match actor.user_id {
-                    Some(user_id) => crate::services::orgs::is_member(tx, org_id, user_id)?,
-                    None => false,
-                };
-                let shown = if member { actor.clone() } else { Actor::system(crate::services::audit::INSTANCE) };
+                let shown = crate::services::audit::as_operator(tx, actor, org_id)?;
                 let target = crate::services::audit::Target::new("module", None, id);
 
                 crate::services::audit::record(tx, &shown, org_id, hub_core::AuditKind::ModuleSwitched, target, serde_json::json!({ "enabled": enabled }))?;

@@ -39,7 +39,7 @@ struct QuotaRequest {
 async fn set_quota(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<QuotaRequest>) -> Reply<OrgStorage> {
     user.require_operator()?;
     app.run(move |app| {
-        let storage = app.db.write(|tx| storage::set_quota(tx, app, id, request.quota_bytes))?;
+        let storage = app.db.write(|tx| storage::set_quota(tx, app, &user.actor(), id, request.quota_bytes))?;
         tracing::info!("the storage quota of organization {id} is now {} bytes{}", storage.quota_bytes, if storage.custom_quota { "" } else { " (the default)" });
 
         Ok(storage)

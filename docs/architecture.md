@@ -135,18 +135,22 @@ export, which waits in the database for a few days, is refused then too, but cou
 ### The audit log of an organization
 
 Each organization has an append-only log (`org_audit`, `crates/hub-app/src/services/audit.rs`) of
-who changed its people (roles, switching off and on, adding, removing, leaving, invitations,
-links to set a new password an owner sends, requests to join, the join code), its name, its settings and keys, its connections to Atlassian
-and GitHub, the modules, API tokens, and the administration of its projects (their settings,
-statuses, issue types, components, members, transitions and modules). An entry is written in the
-transaction of the change it describes, so a change that is rolled back leaves none, and only for
-a real change. It names whoever acted (a person, or a system such as `GitHub`), what was changed,
-by id and by its name at the time, and what changed by name; a key is named with whether it was
-set, rotated or removed, never its value nor its hint. The owners of the organization and the
-administrator of the instance acting in it read it (`GET /api/org/audit`, newest first, by kind
-and by person; Settings → Audit log); members cannot, and no organization reads another's. A
-module switched for the whole instance is in every organization's log; one the administrator is
-not in reads that the administrator of the instance did it, not which account.
+who changed its people (roles, switching off and on, adding, removing, leaving, invitations, links
+to set a new password an owner sends, requests to join, the join code), its founding and its name,
+its storage quota, its settings and keys, its connections to Atlassian and GitHub, the modules, API
+tokens, and the administration of its projects (their settings, statuses, issue types, components,
+members, transitions and modules). What belongs to an account rather than to an organization
+(registering, confirming an address, a person changing their own address) is in no organization's
+log, nor is a message that the daily limits on invitations refuse. An entry is written in the
+transaction of the change it describes, so a change that is rolled back leaves none, and only for a
+real change. It names whoever acted (a person, or a system such as `GitHub`), what was changed, by
+id and by its name at the time, and what changed by name; a key is named with whether it was set,
+rotated or removed, never its value nor its hint. The owners of the organization and the
+administrator of the instance acting in it read it (`GET /api/org/audit`, newest first, by kind and
+by person; Settings → Audit log); members cannot, and no organization reads another's. A module
+switched for the whole instance is in every organization's log; one the administrator is not in
+reads that the administrator of the instance did it, not which account; so does a storage quota the
+administrator changes.
 
 ## Sign-in and safety
 

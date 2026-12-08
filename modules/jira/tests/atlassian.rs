@@ -306,7 +306,7 @@ async fn a_broken_connection_stops_jira_with_its_reason_and_the_api_token_does_n
     assert_eq!(calls(&setup), Vec::<(String, String)>::new());
 
     // Disconnected, the organization is back on its API token.
-    setup.app.db.write(|tx| hub_app::services::atlassian::disconnect(tx, FIRST_ORG)).unwrap();
+    setup.app.db.write(|tx| hub_app::services::atlassian::disconnect(tx, &hub_app::Actor::system("tests"), FIRST_ORG)).unwrap();
     setup.fake.with(|upstream| {
         upstream.prefix = None;
         upstream.bearers = None;

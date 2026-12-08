@@ -61,6 +61,8 @@ test('what changed reads as before → after, field by field', () => {
     auditDetails({ ...base, kind: 'settings.changed', project: 'WEB', detail: { changes: { env: { added: ['BASE_URL'], removed: ['OLD', 'GONE'] } } } }),
     ['Project: WEB', 'env added: BASE_URL', 'env removed: OLD, GONE'],
   );
+  // A storage quota in bytes, or none for the instance's default.
+  assert.deepEqual(auditDetails({ ...base, kind: 'org.quota_changed', detail: { quota: { from: null, to: 1610612736 } } }), ['Quota: Default → 1.5 GB']);
 });
 
 test('a system, the instance and an invited person are named without an account', () => {

@@ -880,6 +880,8 @@ string_enum!(
     /// `SecretRotated` and `SecretRemoved`.
     AuditKind {
         OrgRenamed => "org.renamed",
+        OrgFounded => "org.founded",
+        OrgQuotaChanged => "org.quota_changed",
         MemberAdded => "member.added",
         MemberRoleChanged => "member.role_changed",
         MemberInstanceRoleChanged => "member.instance_role_changed",

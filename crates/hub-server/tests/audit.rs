@@ -104,6 +104,11 @@ async fn none<F: std::future::Future<Output = ()>>(app: &App, org: i64, step: F)
     assert_eq!(after.len(), before, "no entry: {:#?}", &after[before..]);
 }
 
+/// Marks the address of `user_id` as confirmed, as the link mailed to it would.
+fn proven(app: &App, user_id: i64) {
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [user_id])?)).unwrap();
+}
+
 fn link_token(resend: &Resend) -> String {
     let text = resend.last()["text"].as_str().unwrap().to_string();
 
@@ -163,7 +168,9 @@ async fn each_change_to_the_people_writes_one_entry_naming_who_did_what_to_whom(
     assert_eq!(renewed["kind"], "join_code.renewed");
     assert!(!everything(&app).contains(&code));
 
-    // Approving a request adds a member: one entry, that the request was approved.
+    // Approving a request adds a member: one entry, that the request was approved. Asking takes
+    // a confirmed address while mail goes out (TEAM-64).
+    proven(&app, olga_id);
     olga.post("/api/org/join", json!({ "code": code })).await;
     let request = admin.get("/api/org/join-requests").await[0]["id"].as_i64().unwrap();
     let approved = one(&app, 1, async { admin.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await; }).await;
@@ -187,6 +194,7 @@ async fn each_change_to_the_people_writes_one_entry_naming_who_did_what_to_whom(
     );
 
     // Declining a request names whoever asked, whom its owners see in the request already.
+    proven(&app, ivy_id);
     ivy.post("/api/org/join", json!({ "code": code })).await;
     let request = admin.get("/api/org/join-requests").await[0]["id"].as_i64().unwrap();
     let rejected = one(&app, 1, async { admin.post(&format!("/api/org/join-requests/{request}/reject"), json!({})).await; }).await;
@@ -649,4 +657,101 @@ async fn entries_older_than_a_year_go_and_younger_ones_stay() {
     retention::clean(&app, now).unwrap();
     assert!(labels(2).is_empty());
     assert_eq!(labels(1), ["just young enough"], "a second round removes nothing more");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founded_organizations_log_starts_with_its_founding_by_the_founder() {
+    let directory = std::env::temp_dir().join(format!("team-hub-audit-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    // Without mail an address needs no confirming before it founds.
+    let app = App::new(Config { registration: true, ..Config::for_tests(directory) }, modules()).unwrap();
+    let router = build_router(app.clone());
+    let mut admin = Client::new(router.clone());
+    admin.setup(false).await;
+    let before = log(&app, 1).len();
+
+    let mut nina = Client::new(router.clone());
+    let registered = nina.post("/api/register", json!({ "name": "Nina Newcomer", "email": "nina@newco.dev", "password": "long enough" })).await;
+    let nina_id = registered["user"]["id"].as_i64().unwrap();
+    let founded = nina.post("/api/orgs", json!({ "name": "  NewCo  " })).await;
+    let org = founded["organization"]["id"].as_i64().unwrap();
+    assert_ne!(org, 1);
+
+    // One entry, by the founder, naming the organization as founded; none says they were added.
+    let entries = log(&app, org);
+    assert_eq!(entries.len(), 1, "{entries:#?}");
+    assert_eq!(
+        (entries[0]["kind"].clone(), entries[0]["actorId"].clone(), entries[0]["actorName"].clone(), entries[0]["targetType"].clone()),
+        (json!("org.founded"), json!(nina_id), json!("Nina Newcomer"), json!("organization"))
+    );
+    assert_eq!((entries[0]["targetId"].clone(), entries[0]["target"].clone(), entries[0]["detail"].clone()), (json!(org), json!("NewCo"), json!({})));
+    assert_eq!(log(&app, 1).len(), before, "registering and founding write nothing to another organization's log");
+
+    // Its owner reads it.
+    let page = nina.get("/api/org/audit").await;
+    assert_eq!(page["entries"][0]["kind"], "org.founded", "{page}");
+
+    // The founder's own address is the account's, not the organization's.
+    none(&app, org, async {
+        nina.patch(&format!("/api/users/{nina_id}"), json!({ "email": "nina@elsewhere.dev", "currentPassword": "long enough" })).await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operators_change_of_a_storage_quota_is_in_that_organizations_log() {
+    let Scene { app, mut admin, admin_id, mut olga, .. } = scene().await;
+    let gigabyte: i64 = 1 << 30;
+
+    // Organization 2, which the administrator is not in, reads that the administrator of the
+    // instance did it, not which account; organization 1's log has nothing of it.
+    let before = log(&app, 1).len();
+    let raised = one(&app, 2, async { admin.put("/api/admin/orgs/2/quota", json!({ "quotaBytes": gigabyte })).await; }).await;
+    assert_eq!(
+        (raised["kind"].clone(), raised["actorId"].clone(), raised["actorLabel"].clone(), raised["targetType"].clone(), raised["targetId"].clone()),
+        (json!("org.quota_changed"), Value::Null, json!("instance"), json!("organization"), json!(2))
+    );
+    assert_eq!((raised["target"].clone(), raised["detail"].clone()), (json!("Other company"), json!({ "quota": { "from": null, "to": gigabyte } })));
+    assert_eq!(log(&app, 1).len(), before);
+
+    // The same quota again changes nothing.
+    none(&app, 2, async { admin.put("/api/admin/orgs/2/quota", json!({ "quotaBytes": gigabyte })).await; }).await;
+
+    // Back to the default, which is stored as none.
+    let reset = one(&app, 2, async { admin.put("/api/admin/orgs/2/quota", json!({ "quotaBytes": null })).await; }).await;
+    assert_eq!(reset["detail"], json!({ "quota": { "from": gigabyte, "to": null } }));
+
+    // A refused change writes nothing: out of range, or by an owner who does not run the instance.
+    none(&app, 2, async {
+        assert_eq!(admin.refused(Method::PUT, "/api/admin/orgs/2/quota", Some(json!({ "quotaBytes": -1 }))).await, StatusCode::BAD_REQUEST);
+        assert_eq!(olga.refused(Method::PUT, "/api/admin/orgs/2/quota", Some(json!({ "quotaBytes": gigabyte }))).await, StatusCode::FORBIDDEN);
+    })
+    .await;
+
+    // In organization 1, which the administrator owns, it names the account.
+    let own = one(&app, 1, async { admin.put("/api/admin/orgs/1/quota", json!({ "quotaBytes": 2 * gigabyte })).await; }).await;
+    assert_eq!((own["kind"].clone(), own["actorId"].clone(), own["actorLabel"].clone()), (json!("org.quota_changed"), json!(admin_id), Value::Null));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_or_a_password_link_the_daily_limit_refuses_writes_nothing() {
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    let (_, kate_id) = admin.member("Kate Member", "kate@kate.dev").await;
+    let before = log(&app, 1).len();
+
+    // An organization sends fifty messages a day; each one sent is in the log.
+    for n in 0..50 {
+        admin.post("/api/invitations", json!({ "name": "Guest", "email": format!("guest{n}@corp.dev"), "language": "en" })).await;
+    }
+    assert_eq!(log(&app, 1).len(), before + 50);
+    let sent = resend.count();
+
+    none(&app, 1, async {
+        let (status, answer) = admin.send(Method::POST, "/api/invitations", Some(json!({ "name": "Guest", "email": "guest99@corp.dev", "language": "en" }))).await;
+        assert_eq!((status, answer["error"]["code"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("too_many_invitations")), "{answer}");
+        let (status, answer) = admin.send(Method::POST, &format!("/api/users/{kate_id}/password-link"), Some(json!({ "language": "en" }))).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{answer}");
+    })
+    .await;
+    assert_eq!(resend.count(), sent, "nothing went out");
 }

@@ -27,6 +27,18 @@ use crate::error::{ApiError, ApiResult};
 /// every organization's at once and is none of that organization's people.
 pub const INSTANCE: &str = "instance";
 
+/// Who the log of `org_id` names for the administrator of the instance, `actor`, acting on it from
+/// outside its own work (a module switched for every organization, its storage quota): themselves
+/// when they are one of its people, otherwise `INSTANCE`, never which account.
+pub fn as_operator(connection: &Connection, actor: &Actor, org_id: Id) -> ApiResult<Actor> {
+    let member = match actor.user_id {
+        Some(user_id) => crate::services::orgs::is_member(connection, org_id, user_id)?,
+        None => false,
+    };
+
+    Ok(if member { actor.clone() } else { Actor::system(INSTANCE) })
+}
+
 /// What an entry is about: its kind, its id when it has one, and its name as it is now.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Target {

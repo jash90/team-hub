@@ -1,6 +1,6 @@
 import type { AuditEntry } from '../bindings/AuditEntry.ts';
 import type { AuditKind } from '../bindings/AuditKind.ts';
-import { t } from '../i18n/index.ts';
+import { formatSize, t } from '../i18n/index.ts';
 
 /**
  * What each kind of entry of the audit log says (TEAM-63), with `{target}` for what it was done
@@ -9,6 +9,8 @@ import { t } from '../i18n/index.ts';
  */
 export const AUDIT_KINDS: Record<AuditKind, string> = {
   'org.renamed': 'Renamed the organization: {target}',
+  'org.founded': 'Founded the organization: {target}',
+  'org.quota_changed': 'Changed the storage quota: {target}',
   'member.added': 'Added a person: {target}',
   'member.role_changed': 'Changed the role in the organization: {target}',
   'member.instance_role_changed': 'Changed the role on the instance: {target}',
@@ -118,6 +120,10 @@ function shown(value: unknown): string {
   return String(value);
 }
 
+function quota(value: unknown): string {
+  return typeof value === 'number' ? formatSize(value) : t('Default');
+}
+
 function isChange(value: unknown): value is { from: unknown; to: unknown } {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && 'from' in value && 'to' in value;
 }
@@ -143,6 +149,9 @@ export function auditDetails(entry: AuditEntry): string[] {
           lines.push(`${field}: ${shown(change)}`);
         }
       }
+    } else if (key === 'quota' && isChange(value)) {
+      // Bytes, or none for the instance's default.
+      lines.push(`${t('Quota')}: ${quota(value.from)} → ${quota(value.to)}`);
     } else if (key === 'enabled' && typeof value === 'boolean') {
       lines.push(value ? t('switched on') : t('switched off'));
     } else if (isChange(value)) {
