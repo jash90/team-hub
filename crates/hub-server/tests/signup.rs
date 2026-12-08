@@ -9,12 +9,16 @@ mod common;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
 use common::resend::Resend;
 use common::Client;
+use http_body_util::BodyExt;
+use hub_app::config::DEFAULT_ORG_QUOTA_BYTES;
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
+use tower::ServiceExt;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -170,6 +174,8 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("GET", "/api/attachments/1"),
     ("GET", "/api/admin/mail"),
     ("GET", "/api/admin/access"),
+    ("GET", "/api/org/storage"),
+    ("GET", "/api/admin/orgs"),
     ("GET", "/api/m/wiki/spaces"),
     ("GET", "/api/m/agents/runs"),
     ("GET", "/api/m/github/settings"),
@@ -185,6 +191,8 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("POST", "/api/notifications/read"),
     ("POST", "/api/users"),
     ("PATCH", "/api/org"),
+    ("POST", "/api/issues/WEB-1/attachments"),
+    ("PUT", "/api/admin/orgs/1/quota"),
 ];
 
 #[tokio::test]
@@ -332,6 +340,58 @@ async fn the_founder_owns_a_new_empty_organization_cut_off_from_the_first() {
     let users = scene.admin.get("/api/users").await;
     assert!(users.as_array().unwrap().iter().all(|user| user["id"] != id), "the founder is none of organization 1's people");
     assert_eq!(scene.admin.get("/api/bootstrap").await["org"]["id"], 1);
+}
+
+/// `client` attaches a file of `size` bytes to issue `key`, as the browser sends it.
+async fn attach(client: &Client, key: &str, size: usize) -> StatusCode {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/issues/{key}/attachments"))
+        .header(header::CONTENT_TYPE, "text/plain")
+        .header("x-filename", "notes.txt");
+
+    for (name, value) in client.cookie.iter().map(|cookie| ("cookie", cookie)).chain(client.csrf.iter().map(|csrf| ("x-csrf-token", csrf))) {
+        request = request.header(name, value.as_str());
+    }
+
+    for (name, value) in &client.headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+
+    let response = client.router.clone().oneshot(request.body(Body::from(vec![b'a'; size])).unwrap()).await.unwrap();
+    let status = response.status();
+    let _ = response.into_body().collect().await;
+
+    status
+}
+
+#[tokio::test]
+async fn a_founded_organization_keeps_no_files_yet_and_has_the_default_quota() {
+    let mut scene = scene(true, false, false).await;
+    let mut nina = newcomer(&scene.router, "203.0.113.9", "nina@newco.dev").await;
+    let (status, body) = found(&mut nina, "NewCo").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let org_id = body["organization"]["id"].as_i64().unwrap();
+
+    // Its storage has no row yet (TEAM-63): it uses nothing, under the instance's default.
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_storage WHERE org_id = ?1", [org_id]), 0);
+    let storage = nina.get("/api/org/storage").await;
+    assert_eq!(
+        (storage["orgId"].as_i64(), storage["name"].as_str(), storage["usedBytes"].as_i64(), storage["quotaBytes"].as_i64(), storage["customQuota"].as_bool()),
+        (Some(org_id), Some("NewCo"), Some(0), Some(DEFAULT_ORG_QUOTA_BYTES), Some(false)),
+        "{storage}"
+    );
+
+    // Its first file counts against its own quota, and the operator sees it with the others.
+    nina.post("/api/projects", json!({ "key": "NEW", "name": "New things" })).await;
+    nina.post("/api/issues", json!({ "projectKey": "NEW", "summary": "First issue" })).await;
+    assert_eq!(attach(&nina, "NEW-1", 12).await, StatusCode::OK);
+    assert_eq!(nina.get("/api/org/storage").await["usedBytes"].as_i64(), Some(12));
+    let instance = scene.admin.get("/api/admin/orgs").await;
+    let listed = instance["organizations"].as_array().unwrap().iter().find(|org| org["orgId"].as_i64() == Some(org_id)).cloned();
+    assert_eq!(listed.map(|org| (org["usedBytes"].as_i64(), org["quotaBytes"].as_i64())), Some((Some(12), Some(DEFAULT_ORG_QUOTA_BYTES))), "{instance}");
+    let first = instance["organizations"].as_array().unwrap().iter().find(|org| org["orgId"].as_i64() == Some(1)).cloned();
+    assert_eq!(first.map(|org| org["usedBytes"].as_i64()), Some(Some(0)), "organization 1 is charged nothing: {instance}");
 }
 
 #[tokio::test]
