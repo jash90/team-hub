@@ -186,7 +186,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
 
 fn project(world: &World, key: &str, is_private: bool) {
     let new =
-        NewProject { key: key.to_string(), name: format!("Project {key}"), description: String::new(), board_mode: None, is_private, lead_id: None };
+        NewProject { key: key.to_string(), name: format!("Project {key}"), description: String::new(), board_mode: None, is_private, lead_id: None, template: None, language: None };
 
     world.app.write(world.admin.actor(), |tx| create_project(tx, &world.admin, &new)).expect("a project");
 }

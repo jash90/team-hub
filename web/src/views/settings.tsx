@@ -11,6 +11,7 @@ import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
 import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
+import { AtlassianSettings } from './settings-atlassian.tsx';
 import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
@@ -36,6 +37,8 @@ export function SettingsView({ tab }: { tab?: string }) {
           { id: 'modules', label: t('Modules') },
         ]
       : []),
+    // The organization's connection is its owners'; the app it goes through, the operator's.
+    ...(owner || operator ? [{ id: 'atlassian', label: 'Atlassian' }] : []),
     ...moduleTabs.map((entry) => ({ id: entry.id, label: entry.label() })),
   ];
   // The organization's page was its owners' "People" tab before it was everybody's: the links
@@ -59,6 +62,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'organization' && <OrganizationSettings />}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
+        {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>
     </div>

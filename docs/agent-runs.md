@@ -86,6 +86,8 @@ type AgentProposal = {
   result: unknown;             // what applying it produced, e.g. { keys: ["WEB-31", "WEB-32"] }
 };
 
+// `events` is empty once the run ended more than 90 days ago (TEAM-63, `services::retention`):
+// the run, its summary and its proposals stay.
 type AgentRunDetail = { run: AgentRun; events: RunEvent[]; proposals: AgentProposal[] };
 
 type AgentRunner = {

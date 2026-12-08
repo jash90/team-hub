@@ -223,6 +223,7 @@ export const exact: Record<string, string> = {
   // ---- projects, sprints, versions, filters ----
   'A project key is 2 to 10 letters and digits, starting with a letter': 'Klucz projektu to od 2 do 10 liter i cyfr, zaczyna się od litery',
   'The project needs a name': 'Projekt musi mieć nazwę',
+  'There is no such project template': 'Nie ma takiego szablonu projektu',
   'A project needs at least one status': 'Projekt musi mieć co najmniej jeden status',
   'Choose a status for the issues that are in this one': 'Wybierz status dla zadań, które mają teraz ten status',
   'Choose a type for the issues that have this one': 'Wybierz typ dla zadań, które mają teraz ten typ',
@@ -477,6 +478,31 @@ export const exact: Record<string, string> = {
   'The signature does not match': 'Podpis się nie zgadza',
   'The payload is not JSON': 'Treść nie jest poprawnym JSON-em',
 
+  // ---- Atlassian Cloud: the instance's OAuth app and an organization's connection ----
+  "That is not a client id: copy it from the app's settings in Atlassian's developer console":
+    'To nie jest identyfikator klienta: skopiuj go z ustawień aplikacji w konsoli deweloperskiej Atlassiana',
+  'The administrator of this instance has not set up the Atlassian app yet': 'Administrator tej instancji nie skonfigurował jeszcze aplikacji Atlassiana',
+  'Atlassian cannot be reached; try again later': 'Nie można połączyć się z Atlassianem; spróbuj ponownie później',
+  'Atlassian did not list the sites the access reaches; connect again': 'Atlassian nie podał witryn, do których daje dostęp; połącz ponownie',
+  'An organization is connected to Atlassian in the browser, signed in, not with an API token':
+    'Organizację łączy się z Atlassianem w przeglądarce, po zalogowaniu, nie tokenem API',
+  'This connection did not start here, or took too long; connect again': 'To połączenie nie zaczęło się tutaj albo trwało zbyt długo; połącz ponownie',
+  'This connection was started in another organization; switch back to it and connect again':
+    'To połączenie rozpoczęto w innej organizacji; przełącz się z powrotem na nią i połącz ponownie',
+  'Atlassian did not send the connection back': 'Atlassian nie odesłał połączenia',
+  'The access was not granted on Atlassian': 'Na stronie Atlassiana nie udzielono dostępu',
+  'Atlassian did not send an authorization code': 'Atlassian nie przesłał kodu autoryzacji',
+  'Atlassian did not accept the authorization; connect again': 'Atlassian nie przyjął autoryzacji; połącz ponownie',
+  'The Atlassian account reaches no site this app may use; ask a site administrator to grant it access':
+    'Konto Atlassiana nie ma dostępu do żadnej witryny, z której ta aplikacja może korzystać; poproś administratora witryny o nadanie dostępu',
+  'There is no site to choose: connect to Atlassian first': 'Nie ma witryny do wyboru: najpierw połącz się z Atlassianem',
+  'The access does not reach that site': 'Ten dostęp nie obejmuje tej witryny',
+  'An owner still has to choose the Atlassian site of this organization': 'Właściciel musi jeszcze wybrać witrynę Atlassiana dla tej organizacji',
+  'This organization is not connected to Atlassian': 'Ta organizacja nie jest połączona z Atlassianem',
+  'The connection to Atlassian has stopped working; an owner of the organization connects it again':
+    'Połączenie z Atlassianem przestało działać; właściciel organizacji musi połączyć je ponownie',
+  'Atlassian did not renew the access; try again later': 'Atlassian nie odnowił dostępu; spróbuj ponownie później',
+  'Sign in to TeamHub, then connect to Atlassian again': 'Zaloguj się do TeamHub, a potem połącz z Atlassianem ponownie',
   // ---- GitHub: the instance's GitHub App ----
   Installation: 'instalacja',
   'Sign in to TeamHub as an administrator, then try again': 'Zaloguj się do TeamHub jako administrator i spróbuj ponownie',

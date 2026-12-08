@@ -385,6 +385,44 @@ textarea.input {
   cursor: pointer;
 }
 
+/* The New project dialog: an empty project or one of the templates, each a whole card. */
+.template-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.template-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.template-choice:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.template-choice > input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.template-choice > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.template-choice-facts {
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .check input,
 td input[type='checkbox'],
 th input[type='checkbox'] {
@@ -3492,6 +3530,27 @@ td > .picker-field {
 .pr-check-row:last-child,
 .pr-commit-row:last-child {
   border-bottom: 0;
+}
+
+.pr-said {
+  border-bottom: 1px solid var(--line);
+}
+
+.pr-said:last-child {
+  border-bottom: 0;
+}
+
+.pr-said-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 6px 14px 0;
+}
+
+.pr-said > .markdown {
+  padding: 4px 14px 10px;
 }
 
 .pr-head-actions {

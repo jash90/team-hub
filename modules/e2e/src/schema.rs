@@ -270,4 +270,16 @@ SELECT org_id, id, user_id, name, projects, interactive, pinned_only, version, l
 DROP TABLE e2e_runner;
 ALTER TABLE e2e_runner_next RENAME TO e2e_runner;
 "#,
+    r#"
+-- The recordings of old runs go after 30 days (TEAM-63): the cleanup finds them by kind and by
+-- when they came, and notes each path it removed, so that a page says that file was removed
+-- rather than never sent.
+CREATE INDEX e2e_artifact_by_kind_created ON e2e_artifact (kind, created_at);
+CREATE TABLE e2e_artifact_removed (
+    run_id INTEGER NOT NULL REFERENCES e2e_run (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    removed_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, path)
+);
+"#,
 ];

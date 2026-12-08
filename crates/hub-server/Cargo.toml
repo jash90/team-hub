@@ -74,6 +74,10 @@ required-features = ["github", "wiki", "confluence", "jira", "timeline", "report
 name = "keys_per_org"
 required-features = ["github", "wiki", "e2e", "agents"]
 
+[[test]]
+name = "retention"
+required-features = ["github", "e2e", "agents"]
+
 [dev-dependencies]
 rusqlite.workspace = true
 hmac.workspace = true

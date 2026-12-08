@@ -1,7 +1,9 @@
 //! Creating an issue.
 
 use hub_core::rank::rank_between;
+use hub_core::templates::TASK_TYPE;
 use hub_core::{Id, NewIssue, StatusCategory, TypeLevel, DEFAULT_PRIORITY};
+use rusqlite::Connection;
 use serde_json::json;
 
 use super::current::{status_category, type_level};
@@ -21,6 +23,17 @@ use crate::services::outbox::News;
 /// Creates an issue in the project `new.project_key` of organization `org_id`. The caller has
 /// already checked that the actor may do so. In a project whose keys another system gives out
 /// this takes a transaction of `App::write_creating`.
+/// The type, as (id, name), an issue of `level` gets when none is named: the project's Task, in
+/// either language a template writes it, else its first type of that level.
+pub fn default_type(connection: &Connection, project_id: Id, level: TypeLevel) -> ApiResult<Option<(Id, String)>> {
+    query_one(
+        connection,
+        "SELECT id, name FROM issue_type WHERE project_id = ?1 AND level = ?2 ORDER BY name IN (?3, ?4) DESC, position LIMIT 1",
+        (project_id, level.as_str(), TASK_TYPE.en, TASK_TYPE.pl),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+}
+
 pub fn create_issue(tx: &Tx, org_id: Id, new: &NewIssue) -> ApiResult<Id> {
     let fields = &new.fields;
     let (project_id, project_key, sequence): (Id, String, i64) = query_one(
@@ -56,13 +69,7 @@ pub fn create_issue(tx: &Tx, org_id: Id, new: &NewIssue) -> ApiResult<Id> {
                 None => TypeLevel::Standard,
             };
 
-            query_one(
-                tx,
-                "SELECT id FROM issue_type WHERE project_id = ?1 AND level = ?2 ORDER BY name = 'Task' DESC, position LIMIT 1",
-                (project_id, wanted_level.as_str()),
-                |row| row.get(0),
-            )?
-            .ok_or_else(|| ApiError::conflict("The project has no issue type for this"))?
+            default_type(tx, project_id, wanted_level)?.map(|(id, _)| id).ok_or_else(|| ApiError::conflict("The project has no issue type for this"))?
         }
     };
     let level = type_level(tx, type_id, project_id)?;

@@ -119,3 +119,24 @@ async fn without_an_address_of_its_own_a_request_waits_in_the_shared_queue() {
 
     assert_eq!(ask(&router, None).await, StatusCode::TOO_MANY_REQUESTS);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_application_counts_its_own_tries() {
+    // Two applications in one process, as the tests run them: one locked out of an account
+    // leaves the other's sign-ins alone.
+    let first = build_router(behind_proxy());
+    let second = build_router(behind_proxy());
+
+    for router in [&first, &second] {
+        let mut admin = Client::new(router.clone());
+        admin.setup(false).await;
+        admin.member("Dana Nowak", "dana@limits.dev").await;
+    }
+
+    for _ in 0..10 {
+        assert_eq!(sign_in(&first, "203.0.113.30", "dana@limits.dev", "a guess").await, StatusCode::UNAUTHORIZED);
+    }
+
+    assert_eq!(sign_in(&first, "203.0.113.30", "dana@limits.dev", "long enough").await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(sign_in(&second, "203.0.113.30", "dana@limits.dev", "long enough").await, StatusCode::OK, "the other application counted nothing");
+}

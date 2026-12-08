@@ -391,7 +391,7 @@ pub fn end_other_sessions(tx: &Tx, user_id: Id, keep_token: Option<&str>) -> Api
 pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiResult<(User, Session)> {
     // Addresses are stored in lower case, so `Anna@Example.com` finds the account too.
     let email = email.trim().to_lowercase();
-    auth::count_login_attempt(&email, client)?;
+    auth::count_login_attempt(&app.sign_in_limits, &email, client)?;
 
     // Somebody active in no organization is refused like a wrong password, before the password
     // is checked: the answer would otherwise tell a right guess from a wrong one. A newcomer, who
@@ -404,7 +404,7 @@ pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiRe
     let verified = found.and_then(|(id, hash)| hash.filter(|hash| auth::verify_password(password, hash)).map(|_| id));
     let Some(id) = verified else { return Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong e-mail or password")) };
 
-    auth::forget_login_attempts(&email, client);
+    auth::forget_login_attempts(&app.sign_in_limits, &email, client);
 
     app.db.write(|tx| Ok((get_user(tx, id)?, auth::create_session(tx, id)?)))
 }

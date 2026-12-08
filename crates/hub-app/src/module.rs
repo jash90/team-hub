@@ -13,6 +13,7 @@ use rusqlite::Connection;
 use crate::app::{Actor, App, Event, Tx};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
+use crate::services::retention::Removed;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleMeta {
@@ -95,6 +96,11 @@ pub struct ProjectRepository {
     /// `owner/name`.
     pub full_name: String,
     pub default_branch: String,
+    /// The web address of the code host the repository is cloned from (`{gitBase}/owner/name.git`),
+    /// when the module knows one: a GitHub Enterprise Server's, say. None: GitHub's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub git_base: Option<String>,
 }
 
 /// A token that lets a runner clone, fetch and push one repository connected to a project and
@@ -161,6 +167,17 @@ pub trait Module: Send + Sync + 'static {
     /// touched. An error refuses the removal.
     fn member_removed(&self, _tx: &Tx, _org_id: Id, _user_id: Id) -> ApiResult<()> {
         Ok(())
+    }
+
+    /// Called by the cleanup of old data (`services::retention`), at most once an hour, for every
+    /// organization and then once with `None` for rows that belong to none; for switched-off
+    /// modules too. Deletes what the module keeps of that organization that is older than its
+    /// period in `services::retention` (use `retention::in_batches`, so that no transaction holds
+    /// the writing connection for long), removes files only after their rows are gone, and says
+    /// how many of what went. Running it again removes nothing more. Nothing of another
+    /// organization is touched.
+    fn clean_up(&self, _app: &App, _org_id: Option<Id>, _now: DateTime<Utc>) -> ApiResult<Vec<Removed>> {
+        Ok(Vec::new())
     }
 
     /// Called after the transaction that produced the event has committed.

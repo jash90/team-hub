@@ -235,6 +235,8 @@ async fn a_space_is_imported_page_by_page_as_a_locked_mirror() {
             board_mode: None,
             is_private: false,
             lead_id: None,
+            template: None,
+            language: None,
         };
         create_project(tx, &admin.user, &project)?;
 

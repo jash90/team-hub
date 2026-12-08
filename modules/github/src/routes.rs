@@ -10,6 +10,7 @@ use hub_app::services::projects::branch_pattern;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::dev::PrState;
 use hub_core::keys::branch_name;
+use hub_core::templates::REVIEW_STATUS;
 use hub_core::{Id, IssueRow};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use sha2::Sha256;
 use crate::actions::run_actions;
 use crate::app_routes;
 use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING};
+use crate::conversation;
 use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
 use crate::link;
@@ -42,6 +44,7 @@ pub fn routes() -> Router<App> {
         .route("/repos/{id}/sync", post(sync_repo))
         .route("/pulls/{id}", get(pull_detail))
         .route("/pulls/{id}/files", get(pull_files))
+        .route("/pulls/{id}/conversation", get(conversation::pull_conversation))
         .route("/pulls/{id}/merge", post(merge_pull))
         .route("/pulls/{id}/state", post(set_pull_state))
         .route("/issues/{key}/branch", post(create_branch))
@@ -250,25 +253,25 @@ async fn pull_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
 /// The files a pull request changes, with their diffs, read from GitHub for whoever sees the
 /// pull request. Its own call, so the rest of the page does not wait for a large diff.
 async fn pull_files(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<GithubPrFiles> {
-    let (repo, number) = app
-        .run(move |app| {
-            app.read(|connection| {
-                let stored: Option<(Id, i64)> =
-                    query_one(connection, "SELECT repo_id, number FROM gh_pr WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                let (repo_id, number) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
-                let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
-                project_access_by_id(connection, &user, repo.project_id).map_err(|_| ApiError::not_found("Pull request"))?;
-
-                Ok((repo, number))
-            })
-        })
-        .await?;
+    let (repo, number) = app.run(move |app| app.read(|connection| pull_for_reading(connection, &user, id))).await?;
 
     let worker = app.clone();
     tokio::task::spawn_blocking(move || GithubClient::for_repo(&worker, &repo)?.pull_files(&repo.full_name, number))
         .await
         .map_err(|_| ApiError::internal("reading the pull request was interrupted"))?
         .map(Json)
+}
+
+/// The repository and number of pull request `id`, for someone who sees the project of its
+/// repository; to anybody else it does not exist.
+pub(crate) fn pull_for_reading(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<(GithubRepo, i64)> {
+    let stored: Option<(Id, i64)> =
+        query_one(connection, "SELECT repo_id, number FROM gh_pr WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (repo_id, number) = stored.ok_or_else(|| ApiError::not_found("Pull request"))?;
+    let repo = repo_by_id(connection, repo_id)?.ok_or_else(|| ApiError::not_found("Pull request"))?;
+    project_access_by_id(connection, user, repo.project_id).map_err(|_| ApiError::not_found("Pull request"))?;
+
+    Ok((repo, number))
 }
 
 /// A pull request as stored, for someone about to act on it.
@@ -434,7 +437,15 @@ pub fn default_rules(connection: &Connection, project_id: Id) -> ApiResult<()> {
             GithubTrigger::BranchCreated,
             pick("SELECT id FROM status WHERE project_id = ?1 AND category = 'in_progress' ORDER BY name = 'In Progress' DESC, position LIMIT 1")?,
         ),
-        (GithubTrigger::PrOpened, pick("SELECT id FROM status WHERE project_id = ?1 AND name IN ('In Review', 'Review', 'Code Review') LIMIT 1")?),
+        (
+            GithubTrigger::PrOpened,
+            query_one(
+                connection,
+                "SELECT id FROM status WHERE project_id = ?1 AND name IN ('In Review', 'Review', 'Code Review', ?2) LIMIT 1",
+                (project_id, REVIEW_STATUS.pl),
+                |row| row.get(0),
+            )?,
+        ),
         (GithubTrigger::PrMerged, pick("SELECT id FROM status WHERE project_id = ?1 AND category = 'done' ORDER BY position LIMIT 1")?),
     ];
 

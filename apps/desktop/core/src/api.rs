@@ -33,6 +33,10 @@ pub struct ProjectRepository {
     /// `owner/name`.
     pub full_name: String,
     pub default_branch: String,
+    /// The code host's web address it is cloned from, when the server knows one (a GitHub
+    /// Enterprise Server's); none from GitHub itself and from servers older than this field.
+    #[serde(default)]
+    pub git_base: Option<String>,
 }
 
 /// A change announced on `GET /api/stream`.

@@ -3,7 +3,7 @@
 //! files the report names. It is kept as one JSON text on the result's row, bounded in size,
 //! and read back for the session view with each named file matched to its upload.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use hub_app::access::project_access_by_id;
 use hub_app::db::{query_all, query_one};
@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{run_by_id, run_result};
+use crate::model::{bug_type_id, run_by_id, run_result};
 use crate::report::{clean, cut, whole, AttemptView, DocArtifact, DocError, DocFailure, DocLogLine, DocStep};
 use crate::types::{
     E2eSession, E2eSessionArtifact, E2eSessionAttempt, E2eSessionError, E2eSessionEvent, E2eSessionFailure, E2eSessionLogLine, E2eSessionStep,
@@ -234,6 +234,7 @@ fn artifact_of(artifact: &DocArtifact) -> Option<E2eSessionArtifact> {
         started_at: artifact.started_at.as_deref().and_then(crate::report::normalize_time),
         artifact_id: None,
         size: None,
+        removed: false,
     })
 }
 
@@ -308,10 +309,16 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
     .into_iter()
     .collect();
 
+    // The files the cleanup of old recordings removed (TEAM-63), as opposed to ones never sent.
+    let removed: HashSet<String> =
+        query_all(connection, "SELECT path FROM e2e_artifact_removed WHERE run_id = ?1", [run_id], |row| row.get(0))?.into_iter().collect();
+
     for artifact in session.attempts.iter_mut().flat_map(|attempt| attempt.artifacts.iter_mut()) {
         if let Some((id, size)) = artifact.path.as_ref().and_then(|path| uploaded.get(path)) {
             artifact.artifact_id = Some(*id);
             artifact.size = Some(*size);
+        } else if artifact.path.as_ref().is_some_and(|path| removed.contains(path)) {
+            artifact.removed = true;
         }
     }
 
@@ -321,10 +328,7 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
         query_one(connection, "SELECT id, state FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
-    let bug_type_id =
-        query_one(connection, "SELECT id FROM issue_type WHERE project_id = ?1 AND name = 'Bug' AND level = 'standard'", [project_id], |row| {
-            row.get(0)
-        })?;
+    let bug_type_id = bug_type_id(connection, project_id)?;
 
     Ok(E2eSession {
         run,

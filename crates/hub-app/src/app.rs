@@ -195,6 +195,8 @@ pub struct AppInner {
     pub join_limits: crate::services::joining::JoinLimits,
     /// How many accounts and organizations one address makes (TEAM-64).
     pub signup_limits: crate::services::signup::SignupLimits,
+    /// Tries at signing in and registering, per account and per address.
+    pub sign_in_limits: crate::auth::SignInLimits,
 }
 
 #[derive(Clone)]
@@ -229,7 +231,7 @@ impl App {
 
         let (stream, _) = broadcast::channel(256);
 
-        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), stream, join_limits: Default::default(), signup_limits: Default::default() })))
+        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), stream, join_limits: Default::default(), sign_in_limits: Default::default(), signup_limits: Default::default() })))
     }
 
     /// Runs request work off the async runtime, on one of Tokio's blocking threads. A panic
@@ -582,6 +584,12 @@ impl App {
     /// The queue of mail about issues, sent on a thread of its own.
     pub fn start_mail(&self) {
         crate::services::outbox::Postman::new(self, chrono::Utc::now).start();
+    }
+
+    /// The cleanup of old notifications, deliveries, agent transcripts and test recordings
+    /// (`services::retention`), on a thread of its own, on the real clock.
+    pub fn start_retention(&self) {
+        crate::services::retention::Janitor::new(self, chrono::Utc::now).start();
     }
 }
 

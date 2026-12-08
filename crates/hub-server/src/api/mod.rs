@@ -2,6 +2,7 @@
 //! the worker pool, check access, and call a service.
 
 mod admin;
+mod atlassian;
 mod attachments;
 mod boards;
 mod comments;
@@ -62,6 +63,7 @@ pub fn router() -> Router<App> {
         .merge(tasks::routes())
         .merge(stream::routes())
         .merge(admin::routes())
+        .merge(atlassian::routes())
 }
 
 pub async fn not_found() -> (StatusCode, Json<Value>) {

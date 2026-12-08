@@ -5,7 +5,9 @@ use axum::routing::get;
 use axum::{Json, Router};
 use hub_app::access::project_access;
 use hub_app::services::projects::{self, NewProject, ProjectPatch};
+use hub_app::services::templates;
 use hub_app::{App, AuthUser, ProjectRepository};
+use hub_core::templates::ProjectTemplateSummary;
 use hub_core::{Project, ProjectSummary};
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,6 +19,7 @@ pub fn routes() -> Router<App> {
         .route("/projects", get(list_projects).post(create_project))
         .route("/projects/{key}", get(get_project).patch(update_project).delete(delete_project))
         .route("/projects/{key}/repositories", get(project_repositories))
+        .route("/project-templates", get(list_templates))
 }
 
 async fn list_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<ProjectSummary>> {
@@ -25,6 +28,21 @@ async fn list_projects(State(app): State<App>, user: AuthUser) -> Reply<Vec<Proj
 
 async fn create_project(State(app): State<App>, user: AuthUser, Json(new): Json<NewProject>) -> Reply<Project> {
     app.run(move |app| app.write(user.actor(), |tx| projects::create_project(tx, &user, &new))).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct TemplatesQuery {
+    /// `en` or `pl`; none: the person's own language.
+    language: Option<String>,
+}
+
+/// The built-in templates a new project can start from, written in the caller's language.
+async fn list_templates(State(app): State<App>, user: AuthUser, Query(query): Query<TemplatesQuery>) -> Reply<Vec<ProjectTemplateSummary>> {
+    app.run(move |app| {
+        app.read(|connection| Ok(templates::list_templates(templates::template_language(connection, user.id, query.language.as_deref())?)))
+    })
+    .await
+    .map(Json)
 }
 
 async fn get_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Project> {

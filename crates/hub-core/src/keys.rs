@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use rayon::prelude::*;
 use regex::Regex;
 
+use crate::templates::{BUG_TYPE, EPIC_TYPE};
 use crate::text::slugify;
 
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z][A-Za-z0-9]{1,9})-(\d{1,7})").expect("valid regex"));
@@ -95,10 +96,12 @@ pub fn branch_name(pattern: &str, key: &str, summary: &str, type_name: &str) -> 
         "" => DEFAULT_BRANCH_PATTERN,
         given => given,
     };
-    let kind = match type_name.to_lowercase().as_str() {
-        "bug" => "fix",
-        "epic" => "epic",
-        _ => "feature",
+    let kind = if BUG_TYPE.names(type_name) {
+        "fix"
+    } else if EPIC_TYPE.names(type_name) {
+        "epic"
+    } else {
+        "feature"
     };
     let slug = slugify(summary, 40);
     let mut name = pattern.replace("{type}", kind).replace("{key}", key);
@@ -189,6 +192,10 @@ mod tests {
     fn suggests_a_branch() {
         assert_eq!(suggest_branch_name("WEB-12", "Błąd logowania: 500", "Bug"), "fix/WEB-12-blad-logowania-500");
         assert_eq!(suggest_branch_name("WEB-1", "???", "Task"), "feature/WEB-1");
+        // A project started from a template in Polish names its types in Polish.
+        assert_eq!(suggest_branch_name("WEB-12", "Logowanie", "Błąd"), "fix/WEB-12-logowanie");
+        assert_eq!(suggest_branch_name("WEB-12", "Logowanie", "Epik"), "epic/WEB-12-logowanie");
+        assert_eq!(suggest_branch_name("WEB-12", "Logowanie", "Zadanie"), "feature/WEB-12-logowanie");
     }
 
     #[test]

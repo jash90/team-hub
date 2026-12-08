@@ -3,7 +3,9 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::{events, found, issue, member, person, project, test_app, transition, Client};
 use hub_app::services::issues::{delete_issue, issue_id_by_key};
+use hub_app::services::projects::{create_project, NewProject};
 use hub_app::{App, Module};
+use hub_core::templates::BUG_TYPE;
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
 use serde_json::{json, Value};
@@ -550,6 +552,29 @@ async fn runs_tests_and_issues_can_be_removed() {
     .unwrap();
     assert_eq!(links(&app), 0);
     assert!(issue_keys(&ci.get("/projects/WEB").await["tests"][0]).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_test_is_filed_as_the_bug_of_a_project_started_from_a_template_in_polish() {
+    let app = test_app();
+    let owner = person(&app, "Olga Owner", Role::Admin);
+    // The support template has an Incident before its Bug; both have the bug icon.
+    let new = NewProject {
+        key: "SUP".to_string(),
+        name: "Wsparcie".to_string(),
+        description: String::new(),
+        board_mode: None,
+        is_private: false,
+        lead_id: None,
+        template: Some("kanban".to_string()),
+        language: Some("pl".to_string()),
+    };
+    let project_id = app.write(owner.user.actor(), |tx| create_project(tx, &owner.user, &new)).expect("a project").summary.id;
+    let bug: i64 = app
+        .read(|connection| Ok(connection.query_row("SELECT id FROM issue_type WHERE project_id = ?1 AND name = ?2", (project_id, BUG_TYPE.pl), |row| row.get(0))?))
+        .unwrap();
+
+    assert_eq!(owner.get("/projects/SUP").await["bugTypeId"], bug);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -800,6 +800,69 @@ ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
 CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
 "#,
     r#"
+-- The examples a project started from a template holds (TEAM-65): its sample issues, sprints and
+-- versions, `kind` saying which table `item_id` is in. "Remove examples" deletes these and nothing
+-- else, so the tables of issues, sprints and versions are left as they are. A row goes with its
+-- project and with the item it names: SQLite gives the id of a deleted row to the next one, and an
+-- issue somebody writes later must never count as an example.
+CREATE TABLE project_example (
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    item_id INTEGER NOT NULL,
+    PRIMARY KEY (project_id, kind, item_id)
+);
+CREATE TRIGGER project_example_issue_gone AFTER DELETE ON issue BEGIN
+    DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = 'issue' AND item_id = OLD.id;
+END;
+CREATE TRIGGER project_example_sprint_gone AFTER DELETE ON sprint BEGIN
+    DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = 'sprint' AND item_id = OLD.id;
+END;
+CREATE TRIGGER project_example_version_gone AFTER DELETE ON version BEGIN
+    DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = 'version' AND item_id = OLD.id;
+END;
+"#,
+    r#"
+-- An organization's connection to Atlassian Cloud through the instance's OAuth app (TEAM-56): one
+-- site, for Jira and Confluence together. Its tokens are sealed in `org_secret`
+-- (`atlassian.access_token`, `atlassian.refresh_token`); this row says what they reach, until
+-- when the access token works, and who granted them. `state` is `choosing` while an owner picks
+-- one of several sites (`sites`, as Atlassian listed them), `connected`, or `broken` once
+-- Atlassian refused to renew the access: `problem` is then a code (`refused`, `expired`) and
+-- `problem_detail` what Atlassian said, and the tokens are gone.
+CREATE TABLE atlassian_connection (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    cloud_id TEXT,
+    site_url TEXT,
+    site_name TEXT,
+    sites TEXT NOT NULL DEFAULT '[]',
+    scopes TEXT NOT NULL DEFAULT '',
+    expires_at TEXT,
+    connected_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    connected_at TEXT NOT NULL,
+    refreshed_at TEXT,
+    problem TEXT,
+    problem_detail TEXT,
+    problem_at TEXT
+);
+-- A trip to Atlassian and back that connects an organization. Only the digest of the value handed
+-- to Atlassian is kept. It counts once, for the owner who started it, from the same browser
+-- session (`session_hash`), while that session still acts in the same organization, for 15
+-- minutes; older ones are pruned when a new one starts.
+CREATE TABLE atlassian_oauth_state (
+    state_hash TEXT PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    session_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"#,
+    r#"
+-- The cleanup of old notifications (TEAM-63) looks for an organization's read ones by when they
+-- were read, and its unread ones by when they came.
+CREATE INDEX notification_by_org ON notification (org_id, read_at, created_at);
+"#,
+    r#"
 -- A new account belongs to no organization until it founds one or an owner lets it in (TEAM-64).
 -- Its session acts in none: `org_id` is empty, and such a session reaches only the bootstrap,
 -- signing out, its own profile and the way into an organization (`auth::Account`). Every other

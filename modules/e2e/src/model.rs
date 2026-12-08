@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use hub_app::access::visible_projects;
 use hub_app::db::{query_all, query_one};
 use hub_app::{ApiResult, AuthUser};
+use hub_core::templates::BUG_TYPE;
 use hub_core::Id;
 use rayon::prelude::*;
 use rusqlite::types::Value;
@@ -77,6 +78,16 @@ fn map_run(row: &Row) -> rusqlite::Result<E2eRun> {
 }
 
 /// A run and the id of its project.
+/// The type a failed test is filed as: the project's Bug, in either language a template writes it.
+pub fn bug_type_id(connection: &Connection, project_id: Id) -> ApiResult<Option<Id>> {
+    query_one(
+        connection,
+        "SELECT id FROM issue_type WHERE project_id = ?1 AND level = 'standard' AND name IN (?2, ?3) ORDER BY position LIMIT 1",
+        (project_id, BUG_TYPE.en, BUG_TYPE.pl),
+        |row| row.get(0),
+    )
+}
+
 pub fn run_by_id(connection: &Connection, id: Id) -> ApiResult<Option<(E2eRun, Id)>> {
     query_one(
         connection,

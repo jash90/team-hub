@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use hub_app::access::project_access;
 use hub_app::services::issues::{issue_access, row_by_id};
+use hub_app::services::retention::Removed;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec, Tx};
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
 use hub_core::{DemoLanguage, Id, IssueRow};
@@ -123,6 +124,15 @@ impl Module for E2eModule {
 
     fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
         settings::forget_secrets(tx, project_id)
+    }
+
+    /// The recordings of the organization's runs, once uploaded longer ago than `RECORDING_DAYS`,
+    /// from disk too. The runs, their results and their other files stay.
+    fn clean_up(&self, app: &App, org_id: Option<Id>, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<Removed>> {
+        let Some(org_id) = org_id else { return Ok(Vec::new()) };
+        let (rows, files) = artifacts::expire(app, org_id, now)?;
+
+        Ok(vec![Removed { what: "test recordings", rows, files }])
     }
 
     /// A deleted issue takes its test links with it, and a deleted project the files of its runs.
