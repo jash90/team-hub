@@ -1,0 +1,450 @@
+//! Signing up (TEAM-64). An account somebody registers for themselves belongs to no organization:
+//! its session acts in none (`auth::Newcomer`) until the person founds one, and becomes its owner,
+//! or asks to join one with its code and an owner says yes (`joining`).
+//!
+//! While the instance sends mail, the address must be confirmed through a link mailed to it before
+//! the account founds or joins an organization: nobody founds a company, or knocks on one's door,
+//! in the name of an address they do not read. Without mail there is nothing to confirm with, and
+//! nothing is asked.
+//!
+//! While the instance sends mail, registering also tells nobody whether an address has an account:
+//! the answer is the same either way and no session opens. A new address gets the link that
+//! confirms it, and the link signs the account in; an address in use gets a mail saying it has an
+//! account already. Without mail an address in use is a conflict, as it always was.
+//!
+//! One account founds one organization at most (`organization.founded_by`). How many accounts and
+//! organizations one address makes is limited as well (`SignupLimits`).
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use chrono::{SecondsFormat, Utc};
+use hub_core::{Id, OrgRole, Organization, User};
+use rusqlite::Connection;
+
+use crate::app::App;
+use crate::auth::{self, Account, Session};
+use crate::client::{ClientIp, Limiter};
+use crate::db::{now_iso, query_one};
+use crate::error::{ApiError, ApiResult};
+use crate::services::invitations::{compose, unreachable};
+use crate::services::mail::{self, Message};
+use crate::services::{orgs, users};
+
+/// New accounts from one address that is the caller's own, per hour.
+const REGISTRATIONS_PER_ADDRESS: u32 = 5;
+/// New accounts per hour from callers without an address of their own: behind a proxy whose
+/// header is not configured, that is everybody together.
+const REGISTRATIONS_SHARED: u32 = 30;
+const HOUR: Duration = Duration::from_secs(3600);
+/// Organizations founded from one address that is the caller's own, per day.
+const FOUNDINGS_PER_ADDRESS: u32 = 3;
+/// Organizations founded per day by callers without an address of their own, together.
+const FOUNDINGS_SHARED: u32 = 30;
+const DAY: Duration = Duration::from_secs(24 * 3600);
+/// Links one account asks for, per hour.
+const CONFIRMATIONS_PER_ACCOUNT: u32 = 5;
+const LIMITED_KEYS: usize = 10_000;
+/// How long a link that confirms an address works.
+const LINK_DAYS: i64 = 7;
+
+/// What one address may make, counted by each application on its own.
+pub struct SignupLimits {
+    registrations: Limiter,
+    registrations_shared: Limiter,
+    foundings: Limiter,
+    foundings_shared: Limiter,
+    confirmations: Limiter,
+}
+
+impl Default for SignupLimits {
+    fn default() -> Self {
+        Self {
+            registrations: Limiter::new(REGISTRATIONS_PER_ADDRESS, HOUR, LIMITED_KEYS),
+            registrations_shared: Limiter::new(REGISTRATIONS_SHARED, HOUR, 1),
+            foundings: Limiter::new(FOUNDINGS_PER_ADDRESS, DAY, LIMITED_KEYS),
+            foundings_shared: Limiter::new(FOUNDINGS_SHARED, DAY, 1),
+            confirmations: Limiter::new(CONFIRMATIONS_PER_ACCOUNT, HOUR, LIMITED_KEYS),
+        }
+    }
+}
+
+impl SignupLimits {
+    /// Counts an attempt to register, made or refused: a refusal tells whether an address has an
+    /// account where no mail goes, so trying addresses one after another is limited too.
+    pub fn count_registration(&self, client: &ClientIp) -> ApiResult<()> {
+        let allowed = match client.own() {
+            Some(address) => self.registrations.hit(&address.to_string()),
+            None => self.registrations_shared.hit(""),
+        };
+
+        if !allowed {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_registrations",
+                "Too many accounts were created from here; try again in an hour",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Counts an organization about to be founded.
+    pub fn count_founding(&self, client: &ClientIp) -> ApiResult<()> {
+        let allowed = match client.own() {
+            Some(address) => self.foundings.hit(&address.to_string()),
+            None => self.foundings_shared.hit(""),
+        };
+
+        if !allowed {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too_many_organizations",
+                "Too many organizations were founded from here; try again tomorrow",
+            ));
+        }
+
+        Ok(())
+    }
+
+    fn count_confirmation(&self, user_id: Id) -> ApiResult<()> {
+        if !self.confirmations.hit(&user_id.to_string()) {
+            return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_links", "Too many links were sent; try again in an hour"));
+        }
+
+        Ok(())
+    }
+}
+
+/// What somebody types to register.
+pub struct Registration {
+    pub name: String,
+    pub email: String,
+    pub password: String,
+    /// The language of the mail: "pl", or English.
+    pub language: String,
+}
+
+/// What registering did.
+pub enum Registered {
+    /// The instance sends no mail: the new account is signed in, to a session in no organization.
+    SignedIn(User, Session),
+    /// A mail went to the address (or would have, were it reachable): the link that confirms a new
+    /// account, or the news that the address has one already. Nobody is signed in, and the answer
+    /// is the same either way.
+    Mailed,
+}
+
+/// Registers an account in no organization (see the module). The caller has checked that the
+/// instance takes new accounts and counted the attempt.
+pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
+    let name = users::clean_name(&input.name)?;
+    let email = users::clean_email(&input.email)?;
+    auth::check_password(&input.password)?;
+    let ready = app.read(mail::ready)?;
+
+    if !ready {
+        let (user, session) = app.db.write(|tx| {
+            set_up(tx)?;
+            let user = users::create_newcomer(tx, &name, &email, &input.password)?;
+            let session = auth::create_session(tx, user.id)?;
+
+            Ok((user, session))
+        })?;
+
+        return Ok(Registered::SignedIn(user, session));
+    }
+
+    let made = app.db.write(|tx| {
+        set_up(tx)?;
+
+        if users::address_taken(tx, &email)? {
+            // As long as making the account would take, so the time says nothing either.
+            auth::hash_password(&input.password)?;
+
+            return Ok(None);
+        }
+
+        let user = users::create_newcomer(tx, &name, &email, &input.password)?;
+        let (link, expires) = store_link(app, tx, user.id, &user.email)?;
+
+        Ok(Some((user, link, expires)))
+    })?;
+    let polish = input.language == "pl";
+    let message = match made {
+        Some((user, link, expires)) => confirmation_message(&user.name, &user.email, &link, &expires, polish),
+        None => exists_message(&email, &format!("{}/login", app.config.base_url.trim_end_matches('/')), polish),
+    };
+
+    if !unreachable(&message.to) {
+        if let Err(error) = mail::send(app, &message) {
+            // The answer stays the same; a new account asks for the link again once signed in.
+            tracing::warn!("a mail about registering did not go out: {}", error.message);
+        }
+    }
+
+    Ok(Registered::Mailed)
+}
+
+fn set_up(connection: &Connection) -> ApiResult<()> {
+    if users::setup_required(connection)? {
+        return Err(ApiError::conflict("This instance is not set up yet"));
+    }
+
+    Ok(())
+}
+
+/// A new link to confirm `email`, the address of `user_id`, which replaces any link it had; with
+/// when it stops working, as the mail shows it.
+fn store_link(app: &App, connection: &Connection, user_id: Id, email: &str) -> ApiResult<(String, String)> {
+    let token = auth::random_token()?;
+    let now = Utc::now();
+    let expires = (now + chrono::Duration::days(LINK_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    connection.execute(
+        "INSERT INTO address_link (user_id, token_hash, email, sent_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (user_id) DO UPDATE SET token_hash = ?2, email = ?3, sent_at = ?4, expires_at = ?5",
+        (user_id, auth::digest(&token), email, now.to_rfc3339_opts(SecondsFormat::Millis, true), &expires),
+    )?;
+
+    // After the `#` it stays in the browser: no server and no proxy writes it to a log.
+    let link = format!("{}/confirm#{token}", app.config.base_url.trim_end_matches('/'));
+    let shown = expires.get(..16).unwrap_or(&expires).replace('T', " ");
+
+    Ok((link, shown))
+}
+
+/// The link of `user_id` goes: their address changed, and it was for the old one.
+pub fn forget_address_link(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM address_link WHERE user_id = ?1", [user_id])?;
+
+    Ok(())
+}
+
+/// Whether `user_id` must confirm their address before founding or joining an organization: the
+/// instance sends mail and they have not shown yet that they read the mail of their address.
+pub fn needs_confirmation(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    if !mail::ready(connection)? {
+        return Ok(false);
+    }
+
+    let proven: Option<bool> = query_one(connection, "SELECT email_proven FROM user WHERE id = ?1", [user_id], |row| row.get(0))?;
+
+    Ok(!proven.unwrap_or(false))
+}
+
+/// Refuses `user_id` while they must confirm their address (`needs_confirmation`).
+pub fn require_confirmed(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    if needs_confirmation(connection, user_id)? {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "address_unconfirmed", "Confirm your e-mail address first: open the link mailed to it"));
+    }
+
+    Ok(())
+}
+
+/// Mails `user_id` a new link to confirm their address, in `language`. `false` when there is
+/// nothing to confirm: the instance sends no mail, or the address is confirmed already.
+pub fn request_confirmation(app: &App, user_id: Id, language: &str) -> ApiResult<bool> {
+    let (needed, user) = app.read(|connection| Ok((needs_confirmation(connection, user_id)?, users::get_user(connection, user_id)?)))?;
+
+    if !needed {
+        return Ok(false);
+    }
+
+    if unreachable(&user.email) {
+        return Err(ApiError::bad_request("No message can reach your address; change it in your profile first"));
+    }
+
+    app.signup_limits.count_confirmation(user_id)?;
+    let (link, expires) = app.db.write(|tx| store_link(app, tx, user_id, &user.email))?;
+    mail::send(app, &confirmation_message(&user.name, &user.email, &link, &expires, language == "pl"))?;
+
+    Ok(true)
+}
+
+/// Confirms the address a link went to, which is still its account's: answers the account. The
+/// link works once.
+pub fn confirm(connection: &Connection, token: &str) -> ApiResult<Id> {
+    let user_id: Option<Id> = query_one(
+        connection,
+        "SELECT a.user_id FROM address_link a JOIN user u ON u.id = a.user_id
+         WHERE a.token_hash = ?1 AND a.expires_at > ?2 AND a.email = u.email COLLATE NOCASE",
+        (auth::digest(token.trim()), now_iso()),
+        |row| row.get(0),
+    )?;
+    let Some(user_id) = user_id else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no_link", "This link does not work any more; ask for a new one"));
+    };
+
+    connection.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [user_id])?;
+    forget_address_link(connection, user_id)?;
+
+    Ok(user_id)
+}
+
+/// Whether `user_id` has founded an organization through the application.
+pub fn has_founded(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    let found: Option<i64> = query_one(connection, "SELECT 1 FROM organization WHERE founded_by = ?1", [user_id], |row| row.get(0))?;
+
+    Ok(found.is_some())
+}
+
+/// Whether `user_id` may found an organization now: the instance takes new ones (the same switch
+/// as new accounts, `TEAM_HUB_REGISTRATION`) and they have founded none.
+pub fn can_found(app: &App, connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    Ok(app.config.registration && !has_founded(connection, user_id)?)
+}
+
+/// A new organization, and the browser session that founded it acts in it from now on.
+pub struct Founded {
+    pub organization: Organization,
+    /// The session's new CSRF token.
+    pub csrf: Option<String>,
+}
+
+/// `caller` founds an organization called `name` and becomes its owner; their browser session
+/// (`session_token`) acts in it from now on, and so do their sessions in no organization. It
+/// starts empty: no example data. Only where the instance takes new accounts, in the browser,
+/// once the address is confirmed (`require_confirmed`), and once for each account.
+pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session_token: Option<&str>) -> ApiResult<Founded> {
+    if !app.config.registration {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "founding_closed",
+            "This instance does not take new organizations; ask an administrator for an invitation",
+        ));
+    }
+
+    if caller.via_token() {
+        return Err(ApiError::forbidden("Organizations are founded in the browser, signed in, not with an API token"));
+    }
+
+    let name = orgs::clean_name(name)?.to_string();
+    let user_id = caller.id();
+    let founded = || ApiError::conflict("You have founded an organization already; an account founds one");
+
+    app.read(|connection| {
+        require_confirmed(connection, user_id)?;
+
+        if has_founded(connection, user_id)? {
+            return Err(founded());
+        }
+
+        Ok(())
+    })?;
+    // Counted once the founding can go ahead, so a typo in the name costs nothing.
+    app.signup_limits.count_founding(client)?;
+
+    app.write(caller.actor(), |tx| {
+        if has_founded(tx, user_id)? {
+            return Err(founded());
+        }
+
+        let code = auth::random_token()?[..32].to_string();
+        tx.execute(
+            "INSERT INTO organization (name, join_code, created_at, founded_by) VALUES (?1, ?2, ?3, ?4)",
+            (&name, &code, &tx.now, user_id),
+        )?;
+        let org_id = tx.last_insert_rowid();
+
+        orgs::add_member(tx, org_id, user_id, OrgRole::Owner)?;
+        let csrf = orgs::move_session(tx, user_id, org_id, session_token)?;
+        orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
+
+        Ok(Founded { organization: orgs::organization(tx, org_id)?, csrf })
+    })
+}
+
+fn confirmation_message(name: &str, email: &str, link: &str, expires: &str, polish: bool) -> Message {
+    if polish {
+        compose(
+            email,
+            "Potwierdź swój adres w TeamHub".to_string(),
+            format!("Cześć, {name}!"),
+            vec!["Ktoś, zapewne Ty, założył konto w TeamHub z tym adresem. Potwierdź go, aby założyć organizację albo poprosić o dołączenie do jednej.".to_string()],
+            "Potwierdź adres",
+            format!("Link działa do {expires} (UTC) i tylko raz. Jeśli to nie Ty zakładałeś konto, nic nie rób."),
+            link,
+        )
+    } else {
+        compose(
+            email,
+            "Confirm your address on TeamHub".to_string(),
+            format!("Hello {name},"),
+            vec!["Somebody, probably you, created a TeamHub account with this address. Confirm it to found an organization or ask to join one.".to_string()],
+            "Confirm the address",
+            format!("The link works until {expires} (UTC), and once. If you did not create the account, do nothing."),
+            link,
+        )
+    }
+}
+
+fn exists_message(email: &str, login: &str, polish: bool) -> Message {
+    if polish {
+        compose(
+            email,
+            "Masz już konto w TeamHub".to_string(),
+            "Cześć!".to_string(),
+            vec![
+                "Ktoś, zapewne Ty, próbował założyć konto w TeamHub z tym adresem. Masz już konto z tym adresem: zaloguj się nim.".to_string(),
+                "Jeśli nie pamiętasz hasła, poproś właściciela swojej organizacji o link do ustawienia nowego.".to_string(),
+            ],
+            "Zaloguj się",
+            "Jeśli to nie Ty, nic nie rób: nikt nie założył nowego konta.".to_string(),
+            login,
+        )
+    } else {
+        compose(
+            email,
+            "You already have a TeamHub account".to_string(),
+            "Hello,".to_string(),
+            vec![
+                "Somebody, probably you, tried to create a TeamHub account with this address. You already have an account with it: sign in with that one.".to_string(),
+                "If you do not remember the password, ask an owner of your organization for a link to set a new one.".to_string(),
+            ],
+            "Sign in",
+            "If it was not you, do nothing: no new account was made.".to_string(),
+            login,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    fn from(ip: &str) -> ClientIp {
+        ClientIp { ip: Some(ip.parse::<IpAddr>().unwrap()), trusted: true }
+    }
+
+    #[test]
+    fn one_address_founds_three_organizations_a_day_and_another_address_is_counted_on_its_own() {
+        let limits = SignupLimits::default();
+        let address = from("203.0.113.40");
+
+        assert!((0..FOUNDINGS_PER_ADDRESS).all(|_| limits.count_founding(&address).is_ok()));
+        assert_eq!(limits.count_founding(&address).unwrap_err().status, StatusCode::TOO_MANY_REQUESTS);
+        assert!(limits.count_founding(&from("198.51.100.40")).is_ok());
+    }
+
+    #[test]
+    fn one_address_registers_five_accounts_an_hour() {
+        let limits = SignupLimits::default();
+        let address = from("203.0.113.41");
+
+        assert!((0..REGISTRATIONS_PER_ADDRESS).all(|_| limits.count_registration(&address).is_ok()));
+        assert_eq!(limits.count_registration(&address).unwrap_err().status, StatusCode::TOO_MANY_REQUESTS);
+        // Founding is counted apart from registering.
+        assert!(limits.count_founding(&address).is_ok());
+    }
+
+    #[test]
+    fn callers_without_an_address_of_their_own_share_one_count() {
+        let limits = SignupLimits::default();
+        let shared = ClientIp::default();
+
+        assert!((0..FOUNDINGS_SHARED).all(|_| limits.count_founding(&shared).is_ok()));
+        assert!(limits.count_founding(&shared).is_err());
+    }
+}

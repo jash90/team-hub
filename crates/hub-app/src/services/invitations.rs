@@ -40,7 +40,7 @@ use crate::services::users::{self, clean_email, get_user};
 const DAYS: i64 = 7;
 
 /// Nobody can read mail there (RFC 2606).
-fn unreachable(email: &str) -> bool {
+pub(crate) fn unreachable(email: &str) -> bool {
     let domain = email.rsplit('@').next().unwrap_or_default();
     let top = domain.rsplit('.').next().unwrap_or_default();
 
@@ -336,7 +336,7 @@ fn password_message(sender: &str, name: &str, email: &str, link: &str, expires: 
     }
 }
 
-fn compose(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
+pub(crate) fn compose(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
     let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
 
     Message {
@@ -857,6 +857,7 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     )?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     joining::joined_otherwise(tx, org_id, user_id)?;
+    orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
 
     Ok(())
 }

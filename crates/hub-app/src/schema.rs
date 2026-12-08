@@ -799,4 +799,28 @@ DROP TABLE mail_outbox;
 ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
 CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
 "#,
+    r#"
+-- A new account belongs to no organization until it founds one or an owner lets it in (TEAM-64).
+-- Its session acts in none: `org_id` is empty, and such a session reaches only the bootstrap,
+-- signing out, its own profile and the way into an organization (`auth::Account`). Every other
+-- route joins the membership of the session's organization, so it finds no caller there.
+-- Rolling back: the previous version finds no such session either, so whoever holds one is
+-- signed out; nothing else needs undoing.
+DROP TRIGGER session_needs_org;
+DROP TRIGGER session_keeps_org;
+-- Who founded an organization through the application; one account founds one at most. The
+-- first organization came with the instance and has nobody here.
+ALTER TABLE organization ADD COLUMN founded_by INTEGER REFERENCES user (id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX organization_founded_by ON organization (founded_by) WHERE founded_by IS NOT NULL;
+-- A link mailed to an account's address to confirm that whoever holds the account reads its mail
+-- (`user.email_proven`), one for each account. It is for the address it went to: once the account
+-- has another, the link goes.
+CREATE TABLE address_link (
+    user_id INTEGER PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+"#,
 ];

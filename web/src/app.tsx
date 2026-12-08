@@ -16,6 +16,7 @@ import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Pa
 import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, switchOrg, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
 import { InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
+import { ConfirmView, LobbyView } from './views/lobby.tsx';
 import {
   BacklogView,
   BoardView,
@@ -94,10 +95,10 @@ export function App() {
   // and no page of the application; /register is the same for the form that creates an
   // account. Whoever is signed in on either belongs on the start page.
   useLayoutEffect(() => {
-    if (boot?.user && (window.location.pathname === '/login' || window.location.pathname === '/register')) {
+    if ((boot?.user || boot?.lobby) && (window.location.pathname === '/login' || window.location.pathname === '/register')) {
       navigate('/', { replace: true });
     }
-  }, [boot?.user?.id]);
+  }, [boot?.user?.id, boot?.lobby?.user.id]);
 
   if (error) {
     return (
@@ -133,11 +134,32 @@ export function App() {
     );
   }
 
-  // A link to ask to join an organization: whoever opens it signs in on the page itself.
+  // A link to ask to join an organization: whoever opens it signs in on the page itself. An
+  // account in no organization yet asks with it too.
   if (path === '/join') {
     return (
       <>
-        <JoinView signedIn={boot.user} onSignedIn={refresh} />
+        <JoinView signedIn={boot.user ?? boot.lobby?.user ?? null} onSignedIn={refresh} />
+        <Toaster />
+      </>
+    );
+  }
+
+  // The link mailed to confirm an address works whoever is signed in, or nobody.
+  if (path === '/confirm') {
+    return (
+      <>
+        <ConfirmView />
+        <Toaster />
+      </>
+    );
+  }
+
+  // Signed in to an account in no organization yet (TEAM-64): the way into one, and nothing else.
+  if (boot.lobby) {
+    return (
+      <>
+        <LobbyView lobby={boot.lobby} onChange={refresh} />
         <Toaster />
       </>
     );

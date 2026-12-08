@@ -15,11 +15,11 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use crate::app::Tx;
-use crate::auth::{self, AuthUser};
+use crate::auth::{self, Account, AuthUser};
 use crate::client::{ClientIp, Limiter};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
-use crate::services::{notifications, orgs, outbox};
+use crate::services::{notifications, orgs, outbox, signup};
 
 /// How many requests one person may have waiting at a time, in all organizations together.
 pub const MAX_WAITING: i64 = 5;
@@ -73,8 +73,8 @@ impl JoinLimits {
 
 /// Requests to join are made and withdrawn by the person in their browser: a token that leaked
 /// must not knock on other organizations' doors in their name.
-pub fn in_person(caller: &AuthUser) -> ApiResult<()> {
-    if caller.via_token {
+pub fn in_person(caller: &Account) -> ApiResult<()> {
+    if caller.via_token() {
         return Err(ApiError::forbidden("Requests to join are made in the browser, signed in, not with an API token"));
     }
 
@@ -114,10 +114,17 @@ pub fn new_join_code(connection: &Connection, org_id: Id) -> ApiResult<String> {
 /// A request tells every active owner of the organization: a notification there, and a mail,
 /// unless that owner was sent a mail about this person's request there less than
 /// `MAILED_AGAIN_AFTER_HOURS` ago.
-pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
+///
+/// A newcomer in no organization (TEAM-64) asks only once their address is confirmed, while the
+/// instance sends mail (`signup::require_confirmed`), which is also asked before the code is.
+pub fn ask(tx: &Tx, caller: &Account, code: &str) -> ApiResult<()> {
     in_person(caller)?;
 
-    let waiting: i64 = tx.query_row("SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [caller.id], |row| row.get(0))?;
+    if matches!(caller, Account::Newcomer(_)) {
+        signup::require_confirmed(tx, caller.id())?;
+    }
+
+    let waiting: i64 = tx.query_row("SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [caller.id()], |row| row.get(0))?;
 
     if waiting >= MAX_WAITING {
         return Err(ApiError::conflict("You have 5 requests to join waiting already; withdraw one first"));
@@ -133,7 +140,7 @@ pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
         return Ok(());
     };
 
-    if orgs::is_member(tx, org_id, caller.id)? {
+    if orgs::is_member(tx, org_id, caller.id())? {
         return Ok(());
     }
 
@@ -141,7 +148,7 @@ pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
     let held: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM org_join_request WHERE org_id = ?1 AND user_id = ?2
                           AND (decision IS NULL OR (decision = 'rejected' AND decided_at > ?3)))",
-        (org_id, caller.id, ago(chrono::Duration::days(AFTER_REFUSAL_DAYS))),
+        (org_id, caller.id(), ago(chrono::Duration::days(AFTER_REFUSAL_DAYS))),
         |row| row.get(0),
     )?;
 
@@ -151,7 +158,7 @@ pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
 
     tx.execute(
         "INSERT INTO org_join_request (org_id, user_id, created_at, asked_from) VALUES (?1, ?2, ?3, ?4)",
-        (org_id, caller.id, &tx.now, caller.org),
+        (org_id, caller.id(), &tx.now, caller.org()),
     )?;
     let request_id = tx.last_insert_rowid();
     let owners: Vec<Id> = query_all(
@@ -164,12 +171,12 @@ pub fn ask(tx: &Tx, caller: &AuthUser, code: &str) -> ApiResult<()> {
     let mailed_since = ago(chrono::Duration::hours(MAILED_AGAIN_AFTER_HOURS));
 
     for owner in owners {
-        notifications::notify_in_org(tx, owner, org_id, ASKED, &format!("{} asks to join the organization", caller.name))?;
+        notifications::notify_in_org(tx, owner, org_id, ASKED, &format!("{} asks to join the organization", caller.name()))?;
 
         let mailed_lately: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM mail_outbox m JOIN org_join_request r ON r.id = m.request_id
                              WHERE m.user_id = ?1 AND m.kind = ?2 AND r.org_id = ?3 AND r.user_id = ?4 AND m.sent_at > ?5)",
-            (owner, ASKED, org_id, caller.id, &mailed_since),
+            (owner, ASKED, org_id, caller.id(), &mailed_since),
             |row| row.get(0),
         )?;
 
@@ -237,6 +244,8 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: bool) -> ApiR
         // A former member's record stays, as when one comes back through an invitation: the pages
         // show nobody who is a member as a former one (`users::former_members`).
         orgs::add_member(tx, org_id, user_id, OrgRole::Member)?;
+        // A newcomer waiting in no organization finds themselves in this one.
+        orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
         // An invitation into this organization has nothing left to offer.
         tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     }
@@ -277,25 +286,25 @@ fn told_in(connection: &Connection, user_id: Id, asked_from: Option<Id>) -> ApiR
 /// The signed-in `caller` withdraws one of their requests that still waits. It stays on record as
 /// withdrawn, the mail about it that has not gone out yet does not go, and what the owners were
 /// told of it and have not read yet is taken back: it is news of nothing.
-pub fn withdraw(tx: &Tx, caller: &AuthUser, request_id: Id) -> ApiResult<()> {
+pub fn withdraw(tx: &Tx, caller: &Account, request_id: Id) -> ApiResult<()> {
     in_person(caller)?;
     let org_id: Option<Id> = query_one(
         tx,
         "SELECT org_id FROM org_join_request WHERE id = ?1 AND user_id = ?2 AND decision IS NULL",
-        (request_id, caller.id),
+        (request_id, caller.id()),
         |row| row.get(0),
     )?;
     let Some(org_id) = org_id else { return Err(no_request()) };
 
     tx.execute(
         "UPDATE org_join_request SET decision = 'withdrawn', decided_by = ?1, decided_at = ?2 WHERE id = ?3",
-        (caller.id, &tx.now, request_id),
+        (caller.id(), &tx.now, request_id),
     )?;
     // Only one request of a person waits in an organization at a time: the owners' unread news of
     // this person asking there is of this request.
     tx.execute(
         "DELETE FROM notification WHERE org_id = ?1 AND kind = ?2 AND actor_id = ?3 AND read_at IS NULL",
-        (org_id, ASKED, caller.id),
+        (org_id, ASKED, caller.id()),
     )?;
 
     tx.emit_to_owners(org_id, CHANGED, json!({}))

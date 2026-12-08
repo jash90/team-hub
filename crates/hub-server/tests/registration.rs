@@ -57,7 +57,7 @@ async fn one_address_creates_only_a_few_accounts_an_hour() {
 }
 
 #[tokio::test]
-async fn somebody_registers_and_is_signed_in_as_a_member() {
+async fn somebody_registers_and_is_signed_in_to_no_organization() {
     let router = build_router(open());
     let mut admin = Client::new(router.clone());
     admin.setup(false).await;
@@ -75,15 +75,17 @@ async fn somebody_registers_and_is_signed_in_as_a_member() {
     assert_eq!(body["user"]["email"], "ola.nowak@firma.pl");
     assert_eq!(body["user"]["role"], "member");
 
+    // In no organization until the account founds one or is let into one (TEAM-64).
     let boot = visitor.get("/api/bootstrap").await;
-    assert_eq!(boot["user"]["name"], "Ola Nowak");
+    assert!(boot["user"].is_null(), "{boot}");
+    assert_eq!(boot["lobby"]["user"]["name"], "Ola Nowak");
 
     // Signs in again with the address written the way it was typed.
     let mut again = Client::new(router.clone());
     let (status, body) = again.send(Method::POST, "/api/login", Some(json!({ "email": "Ola.Nowak@Firma.PL", "password": "long enough" }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // A member cannot do what an administrator does.
+    // Nor what anybody in an organization does.
     assert_eq!(visitor.refused(Method::POST, "/api/users", Some(json!({ "name": "X", "email": "x@firma.pl" }))).await, StatusCode::FORBIDDEN);
 }
 

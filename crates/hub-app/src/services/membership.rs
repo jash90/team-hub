@@ -22,6 +22,21 @@ use crate::services::{invitations, orgs};
 pub const CAN_SIGN_IN: &str =
     "u.active = 1 AND u.password_hash IS NOT NULL AND EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id AND a.active = 1)";
 
+/// Whether the person `u` is a newcomer (TEAM-64): an active account with a password that has
+/// never been one of any organization's people. Its session acts in no organization (`auth`)
+/// until it founds one or an owner lets it in. Somebody switched off in an organization, or who
+/// left one or was removed, is none: they sign in nowhere, as before.
+pub const NEWCOMER: &str = "u.active = 1 AND u.password_hash IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)";
+
+/// Whether `user_id` is a newcomer (`NEWCOMER`).
+pub fn is_newcomer(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    let found = query_one(connection, &format!("SELECT {NEWCOMER} FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))?;
+
+    Ok(found.unwrap_or(false))
+}
+
 /// How many administrators of the instance there are besides `user_id` who can sign in.
 pub fn other_operators(connection: &Connection, user_id: Id) -> ApiResult<i64> {
     let sql = format!("SELECT count(*) FROM user u WHERE u.id != ?1 AND u.role = 'admin' AND {CAN_SIGN_IN}");

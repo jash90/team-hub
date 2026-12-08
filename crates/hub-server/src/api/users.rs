@@ -8,6 +8,7 @@ use hub_app::services::invitations::{self, AddressInput, Delivery};
 use hub_app::services::membership;
 use hub_app::services::orgs;
 use hub_app::services::users::{self, NewUser, UserPatch};
+use hub_app::auth::Account;
 use hub_app::{auth, App, AuthUser};
 use hub_core::{Id, OrgRole, Role, User};
 use serde::Deserialize;
@@ -19,6 +20,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/users", get(list_users).post(create_user))
         .route("/users/{id}", patch(update_user))
+        .route("/me", patch(update_me))
         .route("/users/{id}/membership", delete(remove_member))
         .route("/org/leave", post(leave))
 }
@@ -100,6 +102,29 @@ async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap,
 
             if user.id == id && (patch.password.is_some() || !changed.email.eq_ignore_ascii_case(&user.email)) {
                 users::end_other_sessions(tx, id, keep.as_deref())?;
+            }
+
+            Ok(changed)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+/// The caller changes their own account: what `PATCH /users/{id}` does with their own id, and the
+/// way a newcomer in no organization yet changes theirs (`users::change_newcomer`).
+async fn update_me(State(app): State<App>, caller: Account, headers: HeaderMap, Json(patch): Json<UserPatch>) -> Reply<User> {
+    let keep = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+
+    app.run(move |app| {
+        app.write(caller.actor(), |tx| {
+            let (before, changed) = match &caller {
+                Account::Member(user) => (user.email.clone(), users::update_user(tx, user, user.id, &patch)?),
+                Account::Newcomer(newcomer) => (newcomer.email.clone(), users::change_newcomer(tx, newcomer.id, &patch)?),
+            };
+
+            if patch.password.is_some() || !changed.email.eq_ignore_ascii_case(&before) {
+                users::end_other_sessions(tx, caller.id(), keep.as_deref())?;
             }
 
             Ok(changed)

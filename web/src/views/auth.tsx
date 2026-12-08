@@ -7,7 +7,7 @@ import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, Skelet
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
 
-function AuthFrame({ title, lead, children }: { title: string; lead: string; children: ReactNode }) {
+export function AuthFrame({ title, lead, children }: { title: string; lead: string; children?: ReactNode }) {
   return (
     <div className="auth">
       <div className="auth-card">
@@ -108,17 +108,44 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
   );
 }
 
-/** Anybody creates an account of their own here, and is signed in to it straight away. */
+/**
+ * Anybody creates an account of their own here, in no organization yet (TEAM-64). Where the
+ * instance sends mail, nobody is signed in until the address is confirmed: the page says a mail
+ * is on its way, whether the address had an account already or not. Otherwise the account is
+ * signed in straight away.
+ */
 export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
   const [form, setForm] = useState({ name: '', email: '', password: '' });
+  const [mailedTo, setMailedTo] = useState<string | null>(null);
   const [busy, run] = useBusy();
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      await api.post('/api/register', form);
+      const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', { ...form, language: currentLanguage() });
+
+      if (answer.confirmationSent) {
+        setMailedTo(form.email.trim());
+        setForm({ ...form, password: '' });
+
+        return;
+      }
+
       await onDone();
     });
+  }
+
+  if (mailedTo) {
+    return (
+      <AuthFrame
+        title={t('Check your mail')}
+        lead={t('We sent a message to {email}. Open the link in it to confirm the address, then sign in.', { email: mailedTo })}
+      >
+        <button type="button" className="link-button" onClick={() => navigate('/login')}>
+          {t('Sign in')}
+        </button>
+      </AuthFrame>
+    );
   }
 
   return (

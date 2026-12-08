@@ -4,6 +4,7 @@
 use axum::extract::{Path, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use hub_app::auth::Account;
 use hub_app::client::ClientIp;
 use hub_app::services::joining;
 use hub_app::{App, AuthUser};
@@ -47,10 +48,11 @@ struct AskRequest {
 }
 
 /// The caller asks to join the organization of a code. The answer is the same whatever the code
-/// is (`joining::ask`); every try counts against the caller's account and address.
-async fn ask(State(app): State<App>, user: AuthUser, client: ClientIp, Json(request): Json<AskRequest>) -> Reply<Value> {
+/// is (`joining::ask`); every try counts against the caller's account and address. A newcomer in
+/// no organization yet asks too (TEAM-64): it is their way into one.
+async fn ask(State(app): State<App>, user: Account, client: ClientIp, Json(request): Json<AskRequest>) -> Reply<Value> {
     joining::in_person(&user)?;
-    app.join_limits.count(user.id, &client)?;
+    app.join_limits.count(user.id(), &client)?;
     app.run(move |app| app.write(user.actor(), |tx| joining::ask(tx, &user, &request.code))).await?;
 
     Ok(OK)
@@ -77,12 +79,12 @@ async fn decide(app: App, user: AuthUser, id: Id, approve: bool) -> Reply<Value>
     Ok(OK)
 }
 
-/// The caller's own requests still waiting.
-async fn own(State(app): State<App>, user: AuthUser) -> Reply<Vec<OwnJoinRequest>> {
-    app.run(move |app| app.read(|connection| joining::own(connection, user.id))).await.map(Json)
+/// The caller's own requests still waiting, a newcomer's too.
+async fn own(State(app): State<App>, user: Account) -> Reply<Vec<OwnJoinRequest>> {
+    app.run(move |app| app.read(|connection| joining::own(connection, user.id()))).await.map(Json)
 }
 
-async fn withdraw(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+async fn withdraw(State(app): State<App>, user: Account, Path(id): Path<Id>) -> Reply<Value> {
     app.run(move |app| app.write(user.actor(), |tx| joining::withdraw(tx, &user, id))).await?;
 
     Ok(OK)

@@ -193,6 +193,8 @@ pub struct AppInner {
     stream: broadcast::Sender<Event>,
     /// Tries at joining an organization with a code, per account and per address.
     pub join_limits: crate::services::joining::JoinLimits,
+    /// How many accounts and organizations one address makes (TEAM-64).
+    pub signup_limits: crate::services::signup::SignupLimits,
 }
 
 #[derive(Clone)]
@@ -227,7 +229,7 @@ impl App {
 
         let (stream, _) = broadcast::channel(256);
 
-        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), stream, join_limits: Default::default() })))
+        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), stream, join_limits: Default::default(), signup_limits: Default::default() })))
     }
 
     /// Runs request work off the async runtime, on one of Tokio's blocking threads. A panic

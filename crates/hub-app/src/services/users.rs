@@ -9,7 +9,7 @@ use crate::client::ClientIp;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::invitations;
-use crate::services::{membership, orgs};
+use crate::services::{membership, orgs, signup};
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 /// The same, of a member of an organization, with their role in it; active means active in it too.
@@ -140,6 +140,26 @@ pub fn create_user(connection: &Connection, org_id: Id, org_role: OrgRole, new: 
     get_member(connection, org_id, id)
 }
 
+/// An account somebody registers for themselves (TEAM-64): a member of the instance, in no
+/// organization until it founds one or an owner lets it in (`membership::NEWCOMER`).
+pub(crate) fn create_newcomer(connection: &Connection, name: &str, email: &str, password: &str) -> ApiResult<User> {
+    let name = clean_name(name)?;
+    let email = clean_email(email)?;
+    let hash = auth::hash_password(password)?;
+    let id = insert_account(connection, &name, &email, Some(hash), Role::Member)?;
+
+    get_user(connection, id)
+}
+
+/// Whether an account has `email` already, which a new account would not take
+/// (`insert_account`): one nobody has claimed gives its address up (`UNCLAIMED`).
+pub(crate) fn address_taken(connection: &Connection, email: &str) -> ApiResult<bool> {
+    let sql = format!("SELECT 1 FROM user u WHERE u.email = ?1 AND NOT ({UNCLAIMED})");
+    let found: Option<i64> = query_one(connection, &sql, (email, now_iso()), |row| row.get(0))?;
+
+    Ok(found.is_some())
+}
+
 /// An account for an address an organization invites (`invitations::invite_address`): the name
 /// the owner typed, no password and no organization, so nobody signs in with it until the
 /// invitation is accepted.
@@ -267,7 +287,43 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         return Err(ApiError::conflict("This is the last administrator of this instance"));
     }
 
-    if let Some(name) = patch.name.as_ref().filter(|_| own) {
+    if own {
+        change_own(tx, id, &current.email, patch)?;
+    }
+
+    if let Some(role) = patch.role {
+        tx.execute("UPDATE user SET role = ?1 WHERE id = ?2", (role.as_str(), id))?;
+
+        // A link an owner sent before would hand whoever reads it an account that administers the
+        // instance, which it was not sent for. One sent to an administrator who becomes a member
+        // stays: it hands over less than it was sent for, and an owner who only acts in the
+        // organization must not withdraw it by taking the role away and giving it back.
+        if changes_role && role == Role::Admin {
+            invitations::forget_all(tx, id)?;
+        }
+    }
+
+    if let Some(role) = patch.org_role {
+        tx.execute("UPDATE org_member SET role = ?1 WHERE org_id = ?2 AND user_id = ?3", (role.as_str(), caller.org, id))?;
+    }
+
+    // In this organization alone: the person stays active in their others, and so do their
+    // sessions there.
+    if let Some(active) = patch.active {
+        membership::set_active(tx, caller.org, id, active)?;
+    }
+
+    get_member(tx, caller.org, id)
+}
+
+/// What a person changes of their own account, whose address is `current_email`: the name, and
+/// the address and password once they give the current password. The rest of `patch` is not
+/// theirs to change here. A newcomer in no organization changes the same (`change_newcomer`).
+fn change_own(tx: &Connection, id: Id, current_email: &str, patch: &UserPatch) -> ApiResult<()> {
+    // The form sends what it shows; only a different value is a change.
+    let new_email = patch.email.as_deref().map(clean_email).transpose()?.filter(|email| !email.eq_ignore_ascii_case(current_email));
+
+    if let Some(name) = &patch.name {
         tx.execute("UPDATE user SET name = ?1 WHERE id = ?2", (clean_name(name)?, id))?;
     }
 
@@ -294,30 +350,9 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         // A typed address proves nothing until a link sent there is used (`invitations::ANSWERABLE`).
         tx.execute("UPDATE user SET email = ?1, email_proven = 0 WHERE id = ?2", (email, id))?;
         // What was sent to the old address goes, from every organization: changed back, the
-        // address must not make an invitation answerable again.
+        // address must not make an invitation answerable again, nor confirm it.
         invitations::forget_all(tx, id)?;
-    }
-
-    if let Some(role) = patch.role {
-        tx.execute("UPDATE user SET role = ?1 WHERE id = ?2", (role.as_str(), id))?;
-
-        // A link an owner sent before would hand whoever reads it an account that administers the
-        // instance, which it was not sent for. One sent to an administrator who becomes a member
-        // stays: it hands over less than it was sent for, and an owner who only acts in the
-        // organization must not withdraw it by taking the role away and giving it back.
-        if changes_role && role == Role::Admin {
-            invitations::forget_all(tx, id)?;
-        }
-    }
-
-    if let Some(role) = patch.org_role {
-        tx.execute("UPDATE org_member SET role = ?1 WHERE org_id = ?2 AND user_id = ?3", (role.as_str(), caller.org, id))?;
-    }
-
-    // In this organization alone: the person stays active in their others, and so do their
-    // sessions there.
-    if let Some(active) = patch.active {
-        membership::set_active(tx, caller.org, id, active)?;
+        signup::forget_address_link(tx, id)?;
     }
 
     if let Some(password) = &patch.password {
@@ -325,7 +360,20 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         invitations::forget_password_link(tx, id)?;
     }
 
-    get_member(tx, caller.org, id)
+    Ok(())
+}
+
+/// A newcomer in no organization changes their own account (`change_own`): roles and being
+/// active are an organization's, and they are in none.
+pub fn change_newcomer(tx: &Connection, id: Id, patch: &UserPatch) -> ApiResult<User> {
+    if patch.role.is_some() || patch.org_role.is_some() || patch.active.is_some() {
+        return Err(auth::no_organization());
+    }
+
+    let current = get_user(tx, id)?;
+    change_own(tx, id, &current.email, patch)?;
+
+    get_user(tx, id)
 }
 
 /// Signs a person out everywhere but in the browser that asks: after their password or address
@@ -344,9 +392,10 @@ pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiRe
     auth::count_login_attempt(&email, client)?;
 
     // Somebody active in no organization is refused like a wrong password, before the password
-    // is checked: the answer would otherwise tell a right guess from a wrong one.
+    // is checked: the answer would otherwise tell a right guess from a wrong one. A newcomer, who
+    // has never been in one, signs in to a session in none (`auth::create_session`).
     let found: Option<(Id, Option<String>)> = app.read(|connection| {
-        let sql = format!("SELECT u.id, u.password_hash FROM user u WHERE u.email = ?1 AND {}", membership::CAN_SIGN_IN);
+        let sql = format!("SELECT u.id, u.password_hash FROM user u WHERE u.email = ?1 AND (({}) OR ({}))", membership::CAN_SIGN_IN, membership::NEWCOMER);
 
         query_one(connection, &sql, [&email], |row| Ok((row.get(0)?, row.get(1)?)))
     })?;

@@ -1,12 +1,13 @@
-//! The organization the caller acts in, the ones they belong to, and switching a browser session
-//! between them (TEAM-62).
+//! The organization the caller acts in, the ones they belong to, switching a browser session
+//! between them (TEAM-62), and founding a new one (TEAM-64).
 
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hub_app::auth;
-use hub_app::services::orgs;
+use hub_app::auth::{self, Account};
+use hub_app::client::ClientIp;
+use hub_app::services::{orgs, signup};
 use hub_app::{App, AuthUser};
 use hub_core::{Id, MyOrganization, Organization};
 use serde::Deserialize;
@@ -19,6 +20,23 @@ pub fn routes() -> Router<App> {
         .route("/me/orgs", get(mine))
         .route("/org", get(current).patch(rename))
         .route("/session/org", post(switch))
+        .route("/orgs", post(found))
+}
+
+#[derive(Deserialize)]
+struct FoundRequest {
+    #[serde(default)]
+    name: String,
+}
+
+/// The caller founds an organization and becomes its owner; the browser session that asks acts
+/// in it from now on, under the CSRF token the answer carries (`signup::found`). A newcomer in no
+/// organization does this to get into one; so may a member, once.
+async fn found(State(app): State<App>, caller: Account, client: ClientIp, headers: HeaderMap, Json(request): Json<FoundRequest>) -> Reply<Value> {
+    let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+    let founded = app.run(move |app| signup::found(app, &caller, &request.name, &client, session.as_deref())).await?;
+
+    Ok(Json(json!({ "organization": founded.organization, "csrf": founded.csrf })))
 }
 
 /// The organizations the caller is an active member of, with their role in each.

@@ -649,6 +649,27 @@ export const pl: Record<string, string> = {
   'asked {when}, waiting for an owner': 'wysłano {when}, czeka na właściciela',
   'Request withdrawn': 'Prośba wycofana',
   'Join an organization': 'Dołącz do organizacji',
+  // an account in no organization yet (TEAM-64)
+  'Welcome, {name}': 'Witaj, {name}',
+  'Your account does not belong to any organization yet. Found one of your own, or ask to join one with the code or link its owners gave you.':
+    'Twoje konto nie należy jeszcze do żadnej organizacji. Załóż własną albo poproś o dołączenie do istniejącej kodem lub linkiem od jej właścicieli.',
+  'Confirm your e-mail address first: open the link we mailed to {email}.': 'Najpierw potwierdź adres e-mail: otwórz link, który wysłaliśmy na {email}.',
+  'Send the link again': 'Wyślij link ponownie',
+  'A new link is on its way to {email}': 'Nowy link jest w drodze na {email}',
+  'Found an organization': 'Załóż organizację',
+  'You become its owner. It starts empty.': 'Zostaniesz jej właścicielem. Na początku jest pusta.',
+  'Organization name': 'Nazwa organizacji',
+  'Join with a code': 'Dołącz kodem',
+  'Paste the code or the whole link. An owner of the organization then accepts or declines your request.':
+    'Wklej kod albo cały link. Właściciel organizacji przyjmie lub odrzuci Twoją prośbę.',
+  'Your requests to join': 'Twoje prośby o dołączenie',
+  'Confirming your address…': 'Potwierdzanie adresu…',
+  'Your address is confirmed': 'Adres jest potwierdzony',
+  'You can found an organization or ask to join one now.': 'Możesz teraz założyć organizację albo poprosić o dołączenie do istniejącej.',
+  'Confirm your address': 'Potwierdź adres',
+  'Check your mail': 'Sprawdź pocztę',
+  'We sent a message to {email}. Open the link in it to confirm the address, then sign in.':
+    'Wysłaliśmy wiadomość na {email}. Otwórz zawarty w niej link, aby potwierdzić adres, a potem się zaloguj.',
   'This link has no code. Ask an owner of the organization for the link again.': 'Ten link nie ma kodu. Poproś właściciela organizacji o link jeszcze raz.',
   'Sign in to ask to join. An owner of the organization then accepts or declines your request.': 'Zaloguj się, aby poprosić o dołączenie. Właściciel organizacji przyjmie albo odrzuci Twoją prośbę.',
   'See your requests': 'Zobacz swoje prośby',

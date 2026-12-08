@@ -61,13 +61,15 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 
 /// Takes off the columns core migrations after the rebuild add (TEAM-62): `user.email_proven`,
 /// which is 0 for every account, as no address was proven before it; `mail_outbox.request_id`
-/// and `org_join_request.asked_from`, empty for every row made before there were requests to join.
+/// and `org_join_request.asked_from`, empty for every row made before there were requests to join;
+/// and `organization.founded_by` (TEAM-64), empty for every organization nobody founded through the
+/// application.
 fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
     for row in dump.get_mut("user").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");
     }
 
-    for table in ["mail_outbox", "org_join_request"] {
+    for table in ["mail_outbox", "org_join_request", "organization"] {
         for row in dump.get_mut(table).into_iter().flatten() {
             assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: the added column is empty: {row:?}");
         }
@@ -376,6 +378,14 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "CREATE UNIQUE INDEX org_join_request_waiting ON org_join_request (org_id, user_id) WHERE decision IS NULL".to_string(),
     );
     expected.insert("org_join_request_by_user".to_string(), "CREATE INDEX org_join_request_by_user ON org_join_request (user_id)".to_string());
+    // A session acts in no organization while its account is in none (TEAM-64); one account
+    // founds one organization at most.
+    expected.remove("session_needs_org").expect("the trigger TEAM-64 drops");
+    expected.remove("session_keeps_org").expect("the trigger TEAM-64 drops");
+    expected.insert(
+        "organization_founded_by".to_string(),
+        "CREATE UNIQUE INDEX organization_founded_by ON organization (founded_by) WHERE founded_by IS NOT NULL".to_string(),
+    );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));
