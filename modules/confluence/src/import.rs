@@ -260,6 +260,9 @@ fn store_pages(
         let mut written: Vec<Id> = Vec::new();
         // Pages deleted here from a two-way space, also those still waiting to go to the trash.
         let deleted = store::deleted_sources(tx, space.id)?;
+        // Pages made here and waiting to be created in Confluence, which may already have one, made
+        // by a push whose answer was lost: the next push takes it for that page.
+        let awaited = if two_way { push::awaited(tx, space.id, config)? } else { Vec::new() };
 
         for ((planned, converted), checked) in plan.pages.iter().zip(converted.iter_mut()).zip(checked.iter_mut()) {
             let page = &planned.page;
@@ -270,6 +273,12 @@ fn store_pages(
 
             if deleted.contains(&page.id) || under_deleted {
                 report.skipped += 1;
+                continue;
+            }
+
+            // Brought in, it would be a second copy of the page made here, which no push could then
+            // take it for.
+            if !local.contains_key(&page.id) && awaited.iter().any(|(made, parent)| push::made_as(made, parent.as_deref(), page).is_some()) {
                 continue;
             }
             let body = match (needs_body(&now, page), converted.take()) {

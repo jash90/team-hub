@@ -301,6 +301,9 @@ pub(crate) struct NewPage {
     pub parent_id: Option<Id>,
     /// Who saved its versions, in the order they first did.
     pub editors: Vec<String>,
+    /// Its versions, newest first, as (version, body): a push whose answer was lost may have
+    /// created it in Confluence as one of them.
+    pub revisions: Vec<(i64, String)>,
 }
 
 /// Each page of a space: the page it sits under, its Confluence id, and whether it waits to be
@@ -337,7 +340,17 @@ fn new_pages(connection: &Connection, space_id: Id, tree: &Tree) -> ApiResult<Ve
         "SELECT p.id, p.title, p.body, p.version, p.parent_id FROM confluence_create c JOIN wiki_page p ON p.id = c.page_id
          WHERE p.space_id = ?1 AND p.source_id IS NULL ORDER BY p.id",
         [space_id],
-        |row| Ok(NewPage { id: row.get(0)?, title: row.get(1)?, body: row.get(2)?, version: row.get(3)?, parent_id: row.get(4)?, editors: Vec::new() }),
+        |row| {
+            Ok(NewPage {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                body: row.get(2)?,
+                version: row.get(3)?,
+                parent_id: row.get(4)?,
+                editors: Vec::new(),
+                revisions: Vec::new(),
+            })
+        },
     )?;
 
     for page in &mut pages {
@@ -347,6 +360,9 @@ fn new_pages(connection: &Connection, space_id: Id, tree: &Tree) -> ApiResult<Ve
             [page.id],
             |row| row.get(0),
         )?;
+        page.revisions = query_all(connection, "SELECT version, body FROM wiki_revision WHERE page_id = ?1 ORDER BY version DESC", [page.id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
 
         for name in names {
             if !page.editors.contains(&name) {
@@ -358,6 +374,41 @@ fn new_pages(connection: &Connection, space_id: Id, tree: &Tree) -> ApiResult<Ve
     pages.sort_by_key(|page| depth(tree, page.id));
 
     Ok(pages)
+}
+
+/// Whether a space was imported from one page down: the top of the space here is not the top of
+/// the space in Confluence.
+fn rooted(config: &ImportConfig) -> bool {
+    config.root_page_id.as_deref().is_some_and(|root| !root.trim().is_empty())
+}
+
+/// The pages of a space waiting to be created in Confluence that have a place there, each with
+/// the Confluence page it goes under (none: the top of the space).
+pub(crate) fn awaited(connection: &Connection, space_id: Id, config: &ImportConfig) -> ApiResult<Vec<(NewPage, Option<String>)>> {
+    let tree = tree_of(connection, space_id)?;
+    let rooted = rooted(config);
+
+    Ok(new_pages(connection, space_id, &tree)?
+        .into_iter()
+        .filter_map(|page| match parent_of(page.parent_id, &tree, &HashMap::new(), rooted) {
+            Parent::Top => Some((page, None)),
+            Parent::Under(id) => Some((page, Some(id))),
+            Parent::Waits | Parent::Refused(_) => None,
+        })
+        .collect())
+}
+
+/// The version of `page`, made here, that `found` is when it goes under `parent`: a page of
+/// Confluence with its title, under that parent, reading as one of its versions is the page
+/// itself, created by a push whose answer was lost, also when it was edited here since.
+pub(crate) fn made_as(page: &NewPage, parent: Option<&str>, found: &RemotePage) -> Option<i64> {
+    if found.title != page.title || found.ancestors.last().map(|ancestor| ancestor.id.as_str()) != parent {
+        return None;
+    }
+
+    let none = BTreeMap::new();
+
+    page.revisions.iter().find(|(_, body)| already_there(body, &none, found)).map(|(version, _)| *version)
 }
 
 /// Where a page made here goes in Confluence.
@@ -394,7 +445,8 @@ pub(crate) fn parent_of(parent_id: Option<Id>, tree: &Tree, created: &HashMap<Id
 
 /// What became of a page made here.
 enum Creation {
-    Created(RemotePage),
+    /// Confluence has the page, as the version here given.
+    Created(RemotePage, i64),
     Refused(&'static str),
     Failed(String),
 }
@@ -408,25 +460,30 @@ fn create_one(client: &Client, space_key: &str, page: &NewPage, parent: Option<&
     let Ok(exported) = std::panic::catch_unwind(|| markdown_to_storage(&page.body, &none)) else {
         return Creation::Refused(INEXACT);
     };
-    let ours = |found: &RemotePage| {
-        found.ancestors.last().map(|ancestor| ancestor.id.as_str()) == parent && !left_out(found) && already_there(&page.body, &none, found)
-    };
+    let ours = |found: &RemotePage| if left_out(found) { None } else { made_as(page, parent, found) };
 
     // Titles are unique within a space: a page with this one is this page, created by a sync whose
     // answer was lost, or another page. A page the space leaves out is never this page: taking it
     // over would bring it in here, open to edits and to the trash.
     match client.find_page(space_key, &page.title) {
-        Ok(Some(found)) if ours(&found) => return Creation::Created(found),
-        Ok(Some(_)) => return Creation::Refused(TITLE_TAKEN),
+        Ok(Some(found)) => {
+            return match ours(&found) {
+                Some(version) => Creation::Created(found, version),
+                None => Creation::Refused(TITLE_TAKEN),
+            }
+        }
         Ok(None) => {}
         Err(error) => return Creation::Failed(error.message),
     }
 
     match client.create_page(space_key, &page.title, parent, &exported.storage, message) {
-        Ok(created) => Creation::Created(created),
+        Ok(created) => Creation::Created(created, page.version),
         // Taken although its answer was lost, and refused when sent again: what Confluence has decides.
         Err(error) => match client.find_page(space_key, &page.title) {
-            Ok(Some(found)) if ours(&found) => Creation::Created(found),
+            Ok(Some(found)) => match ours(&found) {
+                Some(version) => Creation::Created(found, version),
+                None => Creation::Failed(error.message),
+            },
             _ => Creation::Failed(error.message),
         },
     }
@@ -435,8 +492,8 @@ fn create_one(client: &Client, space_key: &str, page: &NewPage, parent: Option<&
 /// Records what became of a page made here, and adds it to the report; answers its Confluence id
 /// once it mirrors it.
 fn record_creation(tx: &Tx, space_id: Id, page: &NewPage, outcome: Creation, report: &mut ConfluenceImportReport) -> ApiResult<Option<String>> {
-    let remote = match outcome {
-        Creation::Created(remote) => remote,
+    let (remote, version) = match outcome {
+        Creation::Created(remote, version) => (remote, version),
         Creation::Refused(reason) => {
             report.refused.push(ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: reason.to_string() });
             return Ok(None);
@@ -447,7 +504,9 @@ fn record_creation(tx: &Tx, space_id: Id, page: &NewPage, outcome: Creation, rep
         }
     };
 
-    if store::mark_created(tx, page.id, &remote.id, remote.version, &remote.url, page.version)? {
+    // Confluence may have an earlier version than the page here has now: the versions after it
+    // are edits still to send.
+    if store::mark_created(tx, page.id, &remote.id, remote.version, &remote.url, version)? {
         tx.execute("DELETE FROM confluence_create WHERE page_id = ?1", [page.id])?;
         report.created_remote += 1;
 
@@ -557,8 +616,8 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
     let app = app.clone();
     let excluded = import::excluder(&config);
     let left_out: Arc<LeftOut> = Arc::new(move |page: &RemotePage| kept_out.contains(&page.id) || excluded(page));
+    let rooted = rooted(&config);
     let space_key = config.space_key;
-    let rooted = config.root_page_id.as_deref().is_some_and(|root| !root.trim().is_empty());
 
     // Spawned, so that once a page is written to Confluence, it is recorded here even when the
     // request that started the push is dropped (a closed tab, a proxy's timeout).

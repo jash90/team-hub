@@ -192,6 +192,87 @@ async fn a_create_whose_answer_was_lost_leaves_one_page_on_each_side() {
     assert!(fake.take_creates().is_empty());
 }
 
+/// Confluence takes the create of Setup, and neither its answer nor the look-up after it comes
+/// back: the push says it failed, and the page here mirrors nothing yet.
+async fn a_create_lost_with_its_look_up(owner: &Client, member: &Client, fake: &Fake) -> String {
+    fake.with(|upstream| {
+        upstream.post_failures.push((400, true));
+        upstream.find_failures.extend([None, Some(400)]);
+    });
+    let report = sync(owner).await;
+    let failed: Vec<String> = reasons(&report["failed"]).into_iter().map(|(title, _)| title).collect();
+    assert_eq!((report["createdRemote"].as_i64(), report["created"].as_i64(), failed), (Some(0), Some(0), vec!["Setup".to_string()]), "{report}");
+    assert_eq!(fake.take_creates().len(), 1);
+
+    // The fetch of the same sync leaves Confluence's copy to the next push.
+    let (id, _, _) = fake.titled("Setup").expect("the page in Confluence");
+    let pages = titled(member, "Setup").await;
+    assert_eq!(pages.len(), 1, "{pages:?}");
+    assert_eq!(pages[0]["sourceId"], Value::Null);
+
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_whose_answer_and_look_up_were_lost_is_taken_by_the_next_sync() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>")]).await;
+    let home = page(&member, "Home").await;
+    create(&member, "Setup", Some(&home), "Install it.").await;
+    let id = a_create_lost_with_its_look_up(&owner, &member, &fake).await;
+
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["refused"].clone(), report["created"].as_i64()), (Some(1), json!([]), Some(0)), "{report}");
+    assert!(fake.take_creates().is_empty(), "not created a second time");
+    assert_eq!(page(&member, "Setup").await["sourceId"], id.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_edited_after_its_create_was_lost_is_taken_and_its_edit_goes_after() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>")]).await;
+    let home = page(&member, "Home").await;
+    let made = create(&member, "Setup", Some(&home), "Install it.").await;
+    let id = a_create_lost_with_its_look_up(&owner, &member, &fake).await;
+
+    // Edited here before the next sync: Confluence has the first version.
+    member.patch(&format!("/wiki/pages/{}", made["id"]), json!({ "body": "Install it twice.", "baseVersion": 1 })).await;
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["refused"].clone(), report["created"].as_i64()), (Some(1), json!([]), Some(0)), "{report}");
+    assert!(fake.take_creates().is_empty());
+    let setup = page(&member, "Setup").await;
+    assert_eq!((setup["sourceId"].as_str(), setup["body"].as_str()), (Some(id.as_str()), Some("Install it twice.")), "{setup}");
+    assert_eq!(fake.page(&id).0, 1);
+
+    // The edit is still to send, and goes as any edit of a mirrored page does.
+    assert_eq!(sync(&owner).await["pushed"], 1);
+    let (version, storage) = fake.page(&id);
+    assert_eq!(version, 2);
+    assert!(storage.contains("twice"), "{storage}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_moved_to_the_trash_and_restored_in_confluence_comes_back() {
+    let (_app, owner, member, fake) = two_way_space(&[
+        ("1", "Home", None, "<p>Welcome.</p>"),
+        ("2", "Guide", Some("1"), "<p>Read me.</p>"),
+        ("3", "Step", Some("2"), "<p>First.</p>"),
+    ])
+    .await;
+    delete(&member, &page(&member, "Guide").await, true).await;
+    assert_eq!(sync(&owner).await["trashed"], 2);
+
+    // Restored from Confluence's trash, as the delete dialog says it can be.
+    fake.with(|upstream| {
+        let trashed = std::mem::take(&mut upstream.trashed);
+        upstream.pages.extend(trashed);
+    });
+    let report = sync(&owner).await;
+    assert_eq!((report["created"].as_i64(), report["skipped"].as_i64()), (Some(2), Some(0)), "{report}");
+    let guide = page(&member, "Guide").await;
+    assert_eq!(guide["sourceId"], "2");
+    let step = page(&member, "Step").await;
+    assert_eq!((step["sourceId"].as_str(), step["parentId"].clone()), (Some("3"), guide["id"].clone()));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_that_cannot_be_created_says_why_and_pages_not_made_in_a_two_way_space_never_go() {
     let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>")]).await;

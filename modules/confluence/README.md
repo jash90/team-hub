@@ -187,7 +187,8 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   not in Confluence yet waits for it, saying nothing of its own. For each it first looks the
   title up (`GET {base}/rest/api/content?spaceKey=K&title=T&type=page&expand=body.storage,version,ancestors`):
   Confluence keeps titles unique within a space, so a page found under the same parent that reads
-  as the page here is this page, created by a sync whose answer was lost, and is taken as created,
+  as one of the versions of the page here is this page, created by a sync whose answer was lost,
+  and is taken as created, from that version (later versions here are edits still to send),
   unless the space leaves it out (excluded from the import, itself or a page above it, or detached or
   deleted here): taking such a page over would bring it in, open to edits and to the trash.
   Another page with the title refuses the page ("rename this page"). Otherwise it sends
@@ -195,7 +196,9 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   ancestors: [{ id: <the parent's Confluence id> }] (none at the top of the space), version:
   { number: 1, message: "Edited in team-hub by <names>" }, body: { storage } }` with
   `markdown_to_storage`, and after a failure looks the title up again, since a create taken
-  but unanswered is refused as a duplicate when retried. On success the page gets Confluence's
+  but unanswered is refused as a duplicate when retried. When that look-up fails too, the fetch
+  of the sync leaves out the page Confluence made, as the next sync takes it for the page here
+  (`push::awaited`, `push::made_as`). On success the page gets Confluence's
   id, version and address (`store::mark_created`) and mirrors it from then on, open for editing,
   where it is here: the parent is the one it has when it is created; moves made later are not
   sent. A page deleted here while Confluence was creating it is remembered in `wiki_deleted` as

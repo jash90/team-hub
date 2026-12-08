@@ -182,6 +182,9 @@ pub struct Upstream {
     pub creates: Vec<(String, Value)>,
     /// Statuses to answer the coming creates with, each after creating the page or not.
     pub post_failures: Vec<(u16, bool)>,
+    /// How to answer the coming look-ups of a page by its title, one entry each: a status, or
+    /// none for answering properly.
+    pub find_failures: Vec<Option<u16>>,
     /// Pages in the trash, which Confluence no longer lists, nor finds by id.
     pub trashed: Vec<FakePage>,
     /// Every DELETE of a page, as (page id, its query string).
@@ -378,6 +381,12 @@ async fn content(State(state): State<Arc<Mutex<Upstream>>>, Query(query): Query<
 
     if let Some(refusal) = admit(&mut upstream, "/rest/api/content", &query, &headers) {
         return refusal;
+    }
+
+    if query.contains_key("title") && !upstream.find_failures.is_empty() {
+        if let Some(status) = upstream.find_failures.remove(0) {
+            return (StatusCode::from_u16(status).expect("a status"), "try later").into_response();
+        }
     }
 
     if query.get("type").map(String::as_str) != Some("page") || query.get("expand").map(String::as_str) != Some("body.storage,version,ancestors") {
