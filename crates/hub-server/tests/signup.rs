@@ -831,10 +831,16 @@ async fn an_owner_of_an_organization_founded_here_types_no_password_for_anybody_
     assert_eq!(count(&scene.app, "SELECT count(*) FROM user", []), users_before);
     assert_eq!(login(&mut browser(&scene.router, "203.0.113.34"), "victim@corp.dev", "chosen by nina").await, StatusCode::UNAUTHORIZED);
 
-    // An invitation proves the address instead.
-    let (status, answer) = nina.send(Method::POST, "/api/invitations", Some(json!({ "name": "Victim", "email": "victim@corp.dev", "orgRole": "member", "language": "en" }))).await;
+    // Without a password the address is invited, here as well: only whoever reads its mail
+    // answers, and until then nobody is in the organization under it.
+    let (status, answer) = nina.send(Method::POST, "/api/users", Some(json!({ "name": "Victim", "email": "victim@corp.dev", "password": null }))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(answer["expiresAt"].is_string() && answer["id"].is_null(), "a pending invitation, no account: {answer}");
     assert_eq!(scene.resend.last()["to"], json!(["victim@corp.dev"]));
+    let victim = user_id(&scene.app, "victim@corp.dev");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM org_member WHERE user_id = ?1", [victim]), 0, "nobody is in the organization yet");
+    let token = link_token(&scene.resend, "/invite#");
+    assert_eq!(Client::new(scene.router.clone()).post("/api/invitations/offer", json!({ "token": token })).await["needsPassword"], true, "the holder sets the password");
 
     // The instance's own organization, whose owner the administrator appointed, types one as before.
     let (status, answer) = scene.admin.send(Method::POST, "/api/users", Some(json!({ "name": "Ann", "email": "ann@example.com", "password": "long enough" }))).await;

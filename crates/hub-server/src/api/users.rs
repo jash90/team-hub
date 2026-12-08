@@ -74,11 +74,15 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
 
     let org_role = person.org_role.unwrap_or(OrgRole::Member);
     app.run(move |app| {
-        if person.new.password.is_some() && !user.is_operator() && app.read(|connection| signup::types_no_password(connection, user.org))? {
+        // A new address in such an organization is invited too, so nobody holds it before its
+        // holder has read the mail (`signup::types_no_password`).
+        let invites_only = !user.is_operator() && app.read(|connection| signup::types_no_password(connection, user.org))?;
+
+        if invites_only && person.new.password.is_some() {
             return Err(ApiError::forbidden("In this organization people set their own password: leave it empty, and the invitation mailed to them sets it"));
         }
 
-        if app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
+        if invites_only || app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
             let input = AddressInput { name: person.new.name.clone(), email: person.new.email.clone(), org_role: Some(org_role), language: person.language.clone() };
 
             let (pending, link) = invitations::invite_address(app, &user, &input, Delivery::WhenPossible)?;
