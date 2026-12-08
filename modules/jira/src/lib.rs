@@ -508,6 +508,7 @@ impl Module for JiraModule {
             OrgTable::of_org("jira_user"),
             OrgTable::of_org("jira_job"),
             OrgTable::of_org("jira_upload"),
+            OrgTable::of_org("jira_webhook"),
         ]
     }
 

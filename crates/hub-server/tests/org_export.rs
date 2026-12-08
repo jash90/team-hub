@@ -638,6 +638,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO jira_user (org_id, account, user_id) VALUES ({org}, 'acc-{tag}', {user});
              INSERT INTO jira_job (kind, project_key, created_at, org_id) VALUES ('import', 'K', {at}, {org});
              INSERT INTO jira_upload (filename, content, created_at, org_id) VALUES ('f.csv', 'c', {at}, {org});
+             INSERT INTO jira_webhook (org_id, cloud_id, registered_by, registered_at) VALUES ({org}, 'cloud-{tag}', {user}, {at});
 
              INSERT INTO wiki_detached (space_id, source_id, page_id) VALUES ({space}, 'src-{tag}', {page});
              INSERT INTO confluence_import (space_id, last_run_at, last_report) VALUES ({space}, {at}, '{{}}');
