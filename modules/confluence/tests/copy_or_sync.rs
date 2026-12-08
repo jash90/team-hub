@@ -384,3 +384,59 @@ async fn members_cannot_and_another_organization_cannot() {
         .unwrap()
         .is_none());
 }
+
+/// Starts `body` as an import in a task of its own, and waits until Confluence has been asked for
+/// the space once: two answers of 500 make the import pause about a second before it goes on.
+async fn import_held_up(client: &Client, fake: &Fake, body: Value) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    fake.with(|upstream| upstream.failures = vec![500, 500]);
+    fake.take_requests();
+    let client = client.clone();
+    let started = tokio::spawn(async move { client.send(Method::POST, "/confluence/import", Some(body)).await });
+    let deadline = Instant::now() + Duration::from_secs(10);
+
+    while fake.with(|upstream| upstream.requests.is_empty()) {
+        assert!(Instant::now() < deadline, "the import never asked Confluence");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    started
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_with_a_mode_ends_nothing_for_a_requester_who_no_longer_owns_the_organization() {
+    let Setup { app, owner, fake, .. } = setup().await;
+
+    for mode in ["copy", "sync"] {
+        let started = import_held_up(&owner, &fake, json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": mode })).await;
+        app.db
+            .write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'member' WHERE user_id = ?1 AND org_id = ?2", (owner.user.id, FIRST_ORG))?))
+            .unwrap();
+
+        let (status, answer) = started.await.unwrap();
+        assert_eq!((status, answer["error"]["message"].as_str()), (StatusCode::CONFLICT, Some("Whoever started the import no longer owns the organization")), "{mode}");
+        assert!(
+            app.read(|connection| query_one(connection, "SELECT id FROM wiki_space WHERE key = 'NEW'", [], |row| row.get::<_, Id>(0))).unwrap().is_none(),
+            "{mode}: no space is created"
+        );
+        assert!(audited(&app, "twoWay").is_empty() && audited(&app, "confluenceSpace").is_empty(), "{mode}");
+
+        app.db
+            .write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'owner' WHERE user_id = ?1 AND org_id = ?2", (owner.user.id, FIRST_ORG))?))
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_counts_as_running_too_so_nobody_lets_go_of_its_space_meanwhile() {
+    let Setup { app, owner, fake, .. } = setup().await;
+    import(&owner, "DOC", None).await;
+
+    let started = import_held_up(&owner, &fake, json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" })).await;
+    assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/release", None).await, (StatusCode::CONFLICT, running_message("DOC")));
+    assert_eq!(ties(&app, "DOC").6, "confluence");
+
+    let (status, report) = started.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
+    assert_eq!(ties(&app, "DOC"), (0, 0, 0, 0, 0, 0, "local".to_string()));
+}
