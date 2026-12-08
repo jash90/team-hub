@@ -7,6 +7,7 @@ export const pl: Record<string, string> = {
   Board: 'Tablica',
   Backlog: 'Backlog',
   Issues: 'Zadania',
+  Epics: 'Epiki',
   Releases: 'Wydania',
   'Project settings': 'Ustawienia projektu',
   'Toggle navigation': 'Zwiń lub rozwiń nawigację',
@@ -397,6 +398,45 @@ export const pl: Record<string, string> = {
   Added: 'Dodano',
   Viewer: 'Obserwator',
 
+  // epics
+  'Each epic with the issues in it and how many of them are done.': 'Każdy epik z jego zadaniami i tym, ile z nich jest gotowych.',
+  'Show done': 'Pokaż gotowe',
+  'Create an epic': 'Utwórz epik',
+  'No epics yet': 'Nie ma jeszcze epików',
+  'Every epic is done': 'Wszystkie epiki są gotowe',
+  'An epic is a larger piece of work that groups issues. Here you see what is in each one and how far along it is.':
+    'Epik to większa część pracy, która grupuje zadania. Tutaj widać, co jest w każdym z nich i jak daleko jest jego realizacja.',
+  'Tick "Show done" to see them.': 'Zaznacz „Pokaż gotowe”, aby je zobaczyć.',
+  '{done} of {total} issues done': 'Gotowe zadania: {done} z {total}',
+  // what is in an epic, in numbers
+  Completed: 'Ukończone',
+  Unestimated: 'Bez estymacji',
+  Estimate: 'Estymacja',
+  'Completed: {count}': 'Ukończone: {count}',
+  'Unestimated: {count}': 'Bez estymacji: {count}',
+  'Estimate: {done} of {total} pts': 'Estymacja: {done} z {total} pkt',
+  '{count} pts': '{count} pkt',
+  'Counted from the first {count} issues.': 'Policzone z pierwszych {count} zadań.',
+  'All issues in the search': 'Wszystkie zadania w wyszukiwarce',
+  // the backlog's Epics panel
+  'Hide epics': 'Ukryj epiki',
+  'All issues': 'Wszystkie zadania',
+  'Issues without epic': 'Zadania bez epiku',
+  'No open epics.': 'Brak otwartych epików.',
+  'Details of {key}': 'Szczegóły {key}',
+  'Open {key}': 'Otwórz {key}',
+  'Drop to put it in this epic': 'Upuść, aby dodać do tego epiku',
+  'Drop to take it out of its epic': 'Upuść, aby wyjąć z epiku',
+  'Drag an issue onto an epic to put it there, or tick issues and use "Change selected".': 'Przeciągnij zadanie na epik, aby je tam dodać, albo zaznacz zadania i użyj „Zmień zaznaczone”.',
+  'Showing issues in {epic}': 'Pokazane są zadania epiku {epic}',
+  'Showing issues without epic': 'Pokazane są zadania bez epiku',
+  'Show all issues': 'Pokaż wszystkie zadania',
+  'What needs to be done? Enter adds it here, in {epic}': 'Co trzeba zrobić? Enter dodaje tutaj, do {epic}',
+  'Only stories, tasks and bugs can be in an epic.': 'Do epiku mogą należeć tylko historyjki, zadania i błędy.',
+  '{key} is now in {epic}': '{key} jest teraz w {epic}',
+  '{key} is no longer in an epic': '{key} nie jest już w żadnym epiku',
+  Undo: 'Cofnij',
+
   // releases
   'Versions gather the issues that ship together.': 'Wersja zbiera zadania, które wychodzą razem.',
   'Show released': 'Pokaż wydane',
@@ -714,6 +754,7 @@ export const pl: Record<string, string> = {
 /** Polish plural forms (one, few, many), keyed by the English singular. */
 export const plPlurals: Record<string, [string, string, string]> = {
   issue: ['zadanie', 'zadania', 'zadań'],
+  epic: ['epik', 'epiki', 'epików'],
   'open issue': ['otwarte zadanie', 'otwarte zadania', 'otwartych zadań'],
   page: ['strona', 'strony', 'stron'],
   commit: ['commit', 'commity', 'commitów'],

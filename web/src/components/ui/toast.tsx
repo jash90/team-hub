@@ -3,7 +3,9 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 import { errorMessage } from '../../api.ts';
 import { Icon } from '../icon.tsx';
 
-type Toast = { id: number; text: string; kind: 'info' | 'error' };
+/** A way back from what the toast reports, e.g. "Undo". */
+type ToastAction = { label: string; run: () => void };
+type Toast = { id: number; text: string; kind: 'info' | 'error'; action?: ToastAction };
 
 let toasts: Toast[] = [];
 let nextToast = 1;
@@ -17,10 +19,15 @@ function publishToasts(next: Toast[]): void {
   }
 }
 
-export function toast(text: string, kind: Toast['kind'] = 'info'): void {
+function dismiss(id: number): void {
+  publishToasts(toasts.filter((item) => item.id !== id));
+}
+
+export function toast(text: string, kind: Toast['kind'] = 'info', action?: ToastAction): void {
   const id = nextToast++;
-  publishToasts([...toasts, { id, text, kind }]);
-  window.setTimeout(() => publishToasts(toasts.filter((item) => item.id !== id)), kind === 'error' ? 7000 : 3500);
+  publishToasts([...toasts, { id, text, kind, action }]);
+  // A toast with something to click stays long enough to reach it.
+  window.setTimeout(() => dismiss(id), kind === 'error' || action ? 7000 : 3500);
 }
 
 export function Toaster() {
@@ -39,6 +46,18 @@ export function Toaster() {
         <div key={item.id} className={`toast toast-${item.kind}`}>
           <Icon name={item.kind === 'error' ? 'alert' : 'check'} />
           <span>{item.text}</span>
+          {item.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => {
+                dismiss(item.id);
+                item.action?.run();
+              }}
+            >
+              {item.action.label}
+            </button>
+          )}
         </div>
       ))}
     </div>

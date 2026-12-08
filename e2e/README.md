@@ -9,6 +9,7 @@ into that instance, where the *Tests* page of the WEB project shows it.
 | `tests/auth.setup.e2e.ts` | signs in once; the other tests start from that session |
 | `tests/sign-in.e2e.ts` | signing in, and a wrong password |
 | `tests/board.e2e.ts` | the board shows the active sprint; a card opens its issue (`WEB-9`) |
+| `tests/epics.e2e.ts` | the Epics page: an epic's progress, its issues when opened, and the epic itself beside the list (`WEB-1`); the backlog's Epics panel narrows the backlog to one epic and shows everything again in one click (`WEB-2`) |
 | `tests/issues.e2e.ts` | creating an issue (and deleting it again); moving an issue's status (`WEB-16`) |
 | `tests/search.e2e.ts` | a query finds the finished bugs (`WEB-11`); a broken query explains itself |
 | `tests/knowledge-base.e2e.ts` | a knowledge base page opens; skipped when the instance has no `wiki` module |

@@ -19,10 +19,12 @@ type LineProps = {
   trailing?: ReactNode;
   /** Leaves out labels and the epic, where the line has little room. */
   compact?: boolean;
+  /** Leaves out the epic only, where the page already says which epic is shown. */
+  hideEpic?: boolean;
 };
 
 /** One issue on one line: lists on the dashboard, in the backlog, under an epic. */
-export function IssueLine({ issue, project, trailing, compact }: LineProps) {
+export function IssueLine({ issue, project, trailing, compact, hideEpic }: LineProps) {
   const { userById } = useSession();
   const status = project?.statuses.find((candidate) => candidate.id === issue.statusId);
   const type = project?.types.find((candidate) => candidate.id === issue.typeId);
@@ -35,7 +37,7 @@ export function IssueLine({ issue, project, trailing, compact }: LineProps) {
         {issue.summary}
       </span>
       <span className="issue-line-meta">
-        {!compact && issue.parentKey && type?.level === 'standard' && <EpicChip epicKey={issue.parentKey} summary={issue.parentSummary} />}
+        {!compact && !hideEpic && issue.parentKey && type?.level === 'standard' && <EpicChip epicKey={issue.parentKey} summary={issue.parentSummary} />}
         {!compact &&
           issue.labels.slice(0, 3).map((label) => (
             <span key={label} className="label">

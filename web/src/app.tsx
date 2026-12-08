@@ -21,6 +21,7 @@ import {
   BoardView,
   CreateIssueDialog,
   DashboardView,
+  EpicsView,
   IssueView,
   PairView,
   ProjectSettingsView,
@@ -196,6 +197,7 @@ const CORE: (Route & { view: { preload: () => Promise<void> } })[] = [
   { pattern: '/settings/:tab?', view: SettingsView, render: (found) => <SettingsView tab={found.tab} /> },
   { pattern: '/p/:key/board', view: BoardView, render: inProject(<BoardView />) },
   { pattern: '/p/:key/backlog', view: BacklogView, render: inProject(<BacklogView />) },
+  { pattern: '/p/:key/epics', view: EpicsView, render: inProject(<EpicsView />) },
   { pattern: '/p/:key/issues', view: SearchView, render: inProject(<SearchView scoped />) },
   { pattern: '/p/:key/releases', view: ReleasesView, render: inProject(<ReleasesView />) },
   { pattern: '/p/:key/schedule', view: ScheduleView, render: inProject(<ScheduleView />) },
@@ -241,6 +243,7 @@ function pagesOf(key: string, modules: WebModule[]): NavEntry[] {
   return [
     { id: 'board', label: () => t('Board'), icon: 'board', path: `/p/${key}/board` },
     { id: 'backlog', label: () => t('Backlog'), icon: 'list', path: `/p/${key}/backlog` },
+    { id: 'epics', label: () => t('Epics'), icon: 'flag', path: `/p/${key}/epics` },
     { id: 'issues', label: () => t('Issues'), icon: 'filter', path: `/p/${key}/issues` },
     { id: 'releases', label: () => t('Releases'), icon: 'rocket', path: `/p/${key}/releases` },
     { id: 'schedule', label: () => t('Schedule'), icon: 'clock', path: `/p/${key}/schedule` },
