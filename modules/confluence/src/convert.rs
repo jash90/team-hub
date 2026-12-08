@@ -769,6 +769,159 @@ fn locked_block(name: &str, id: &str, readable: &str) -> String {
     }
 }
 
+/// The Markdown of a page that no longer has Confluence to keep its locked elements, with each
+/// of them as what it reads as. A locked block becomes the readable rendering it holds (nothing,
+/// for one with none, such as a table of contents). A locked link becomes the readable rendering
+/// of its storage in `locked` (the page's, by hash) on one line, as a table cell holds it, since
+/// a block locked in a cell keeps no more than its name in the link's text; it becomes its text
+/// when that rendering is empty (a mention by account) or its storage is not there. Everything
+/// else, the contents of code blocks included, stays as it is.
+pub fn unlock(markdown: &str, locked: &BTreeMap<String, String>) -> String {
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    let mut out: Vec<String> = Vec::new();
+    // The fence character and length of the code block the line is in, if it is in one.
+    let mut code: Option<(char, usize)> = None;
+    let mut index = 0;
+
+    while index < lines.len() {
+        let line = lines[index];
+        let (prefix, rest) = container_prefix(line);
+        index += 1;
+
+        if let Some((character, length)) = code {
+            let run = rest.trim_end();
+
+            if run.len() >= length && run.chars().all(|found| found == character) {
+                code = None;
+            }
+
+            out.push(line.to_string());
+            continue;
+        }
+
+        let fence = rest.chars().take_while(|character| *character == '`').count();
+
+        if fence >= 3 && locked_reference(&rest[fence..]).is_some() {
+            let closing = lines[index..].iter().position(|later| container_prefix(later).1.trim_end() == &rest[..fence]);
+
+            if let Some(offset) = closing {
+                let inner = &lines[index..index + offset];
+                let continuation = container_prefix(lines[index + offset]).0;
+                index += offset + 1;
+
+                if let Some((first, others)) = inner.split_first() {
+                    let first = first.strip_prefix(continuation).or_else(|| first.strip_prefix(continuation.trim_end())).unwrap_or(*first);
+                    out.push(format!("{prefix}{first}"));
+                    out.extend(others.iter().map(|other| other.to_string()));
+                } else if !blank(prefix) {
+                    out.push(prefix.trim_end().to_string());
+                } else if index < lines.len() && blank(lines[index]) {
+                    // Nothing is left of the block: neither is the blank line that set it apart.
+                    index += 1;
+                } else if out.last().is_some_and(|last| blank(last)) {
+                    out.pop();
+                }
+
+                continue;
+            }
+        }
+
+        let opening = rest.chars().next().filter(|character| *character == '`' || *character == '~');
+
+        if let Some(character) = opening {
+            let length = rest.chars().take_while(|found| *found == character).count();
+
+            if length >= 3 {
+                code = Some((character, length));
+                out.push(line.to_string());
+                continue;
+            }
+        }
+
+        out.push(unlock_links(line, locked));
+    }
+
+    out.join("\n")
+}
+
+/// What a locked element's storage reads as on one line, as a table cell holds it.
+fn readable_in_cell(storage: &str) -> String {
+    cell_text(&Ctx::new(storage, false).blocks_of(&parse(storage), true))
+}
+
+/// The quote marks, indentation and list markers a line starts with, and the rest of it.
+fn container_prefix(line: &str) -> (&str, &str) {
+    let mut at = 0;
+
+    loop {
+        at += line[at..].len() - line[at..].trim_start_matches([' ', '\t', '>']).len();
+        let rest = &line[at..];
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        let marker = if rest.starts_with(['-', '*', '+']) {
+            1
+        } else if digits > 0 && rest[digits..].starts_with(['.', ')']) {
+            digits + 1
+        } else {
+            0
+        };
+
+        if marker == 0 || !rest[marker..].starts_with(' ') {
+            return (&line[..at], rest);
+        }
+
+        at += marker;
+    }
+}
+
+/// Whether the line holds nothing but quote marks and spaces.
+fn blank(line: &str) -> bool {
+    line.trim_matches([' ', '\t', '>', '\r']).is_empty()
+}
+
+/// The hash a locked marker names after the opening `confluence-locked:` (`name:hash`, and
+/// nothing after it but spaces), if it is one: the shape `locked_name` and `locked_id` write.
+fn locked_reference(reference: &str) -> Option<&str> {
+    let (name, hash) = reference.strip_prefix(LOCKED)?.strip_prefix(':')?.trim_end().split_once(':')?;
+    let name_ok = (1..=40).contains(&name.len()) && name.chars().all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || "-_".contains(character));
+    let hash_ok = hash.len() == 16 && hash.chars().all(|character| character.is_ascii_digit() || ('a'..='f').contains(&character));
+
+    (name_ok && hash_ok).then_some(hash)
+}
+
+/// The line with each locked link (`[text](confluence-locked:name:hash)`) as its text. The text
+/// was written with `[`, `]` and `\` escaped, so its opening bracket is the nearest one before
+/// that is not escaped, with no closing bracket that is not escaped between.
+fn unlock_links(line: &str, locked: &BTreeMap<String, String>) -> String {
+    const TARGET: &str = "](";
+    let escaped_at = |text: &str, at: usize| text[..at].chars().rev().take_while(|character| *character == '\\').count() % 2 == 1;
+    let mut out = String::new();
+    let mut rest = line;
+
+    while let Some(at) = rest.find(TARGET) {
+        let after = &rest[at + TARGET.len()..];
+        let reference = after.split_once(')').map(|(reference, _)| reference).filter(|reference| !reference.contains(' '));
+        let unescaped = |bracket: char| rest[..at].match_indices(bracket).map(|(found, _)| found).filter(|found| !escaped_at(rest, *found)).last();
+        let open = unescaped('[').filter(|open| unescaped(']').is_none_or(|close| close < *open));
+
+        match (reference.and_then(|reference| Some((reference, locked_reference(reference)?))), open) {
+            (Some((reference, hash)), Some(open)) if !escaped_at(rest, at) => {
+                let readable = locked.get(hash).map(|storage| readable_in_cell(storage)).filter(|readable| !readable.is_empty());
+                out.push_str(&rest[..open]);
+                out.push_str(readable.as_deref().unwrap_or(&rest[open + 1..at]));
+                rest = &after[reference.len() + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..at + 1]);
+                rest = &rest[at + 1..];
+            }
+        }
+    }
+
+    out.push_str(rest);
+
+    out
+}
+
 // ---------- blocks ----------
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -869,6 +1022,13 @@ fn apart(blocks: &[Block]) -> Vec<String> {
 
 fn join(blocks: &[Block]) -> String {
     apart(blocks).join("\n\n")
+}
+
+/// Blocks as a table cell holds them: on one line, with line breaks as `<br>`.
+fn cell_text(blocks: &[Block]) -> String {
+    let text = blocks.iter().map(|block| block.text.replace("\\\n", "<br>").replace('\n', "<br>")).collect::<Vec<_>>().join("<br>");
+
+    text.replace('|', "\\|")
 }
 
 fn quote(text: &str) -> String {
@@ -1324,8 +1484,7 @@ impl<'s> Ctx<'s> {
                     self.lose(WriteBackLoss::CellStructure);
                 }
 
-                let text = blocks.iter().map(|block| block.text.replace("\\\n", "<br>").replace('\n', "<br>")).collect::<Vec<_>>().join("<br>");
-                texts.push(text.replace('|', "\\|"));
+                texts.push(cell_text(&blocks));
 
                 let span = cell.attribute("colspan").and_then(|span| span.parse::<usize>().ok()).unwrap_or(1).min(50);
                 let rows_spanned = cell.attribute("rowspan").and_then(|span| span.parse::<usize>().ok()).unwrap_or(1);
@@ -1970,6 +2129,40 @@ mod tests {
         // The same element is the same name on every import.
         assert_eq!(convert_storage(&storage), converted);
         assert_eq!(id(toc).len(), 16);
+        // Without Confluence to keep them, each reads as what it says.
+        assert_eq!(
+            unlock(&converted.markdown, &converted.locked),
+            "Tracked in WEB-12 **DONE** by @user *(image: flow.png)*.\n\n```python\nprint(1)\n```\n\n**Details**\n\nHidden WEB-13"
+        );
+        // A mention by account reads as nothing, so it keeps its text; without its storage, each keeps its text.
+        assert_eq!(
+            unlock(&converted.markdown, &BTreeMap::new()),
+            "Tracked in WEB-12 DONE by @user image: flow.png.\n\n```python\nprint(1)\n```\n\n**Details**\n\nHidden WEB-13"
+        );
+    }
+
+    #[test]
+    fn unlocking_keeps_where_an_element_stands_and_leaves_code_and_other_links_alone() {
+        let markdown = "> ```confluence-locked:info:0123456789abcdef\n> **Info**\n>\n> x\n> ```\n\n- ```confluence-locked:expand:0123456789abcdef\n  **More**\n\n  y\n  ```\n- [a \\[b\\]](confluence-locked:status:0123456789abcdef) and [c](confluence-locked:date:fedcba9876543210) [d](https://x.org)\n\n| A |\n| --- |\n| [toc](confluence-locked:toc:0123456789abcdef) |\n\n```\n[e](confluence-locked:toc:0123456789abcdef)\n```\n\nText\n\n```confluence-locked:toc:0123456789abcdef\n```";
+
+        assert_eq!(
+            unlock(markdown, &BTreeMap::new()),
+            "> **Info**\n>\n> x\n\n- **More**\n\n  y\n- a \\[b\\] and c [d](https://x.org)\n\n| A |\n| --- |\n| toc |\n\n```\n[e](confluence-locked:toc:0123456789abcdef)\n```\n\nText"
+        );
+        // An element with nothing to read goes, with the blank line that set it apart.
+        assert_eq!(unlock("a\n\n```confluence-locked:toc:0123456789abcdef\n```\n\nb", &BTreeMap::new()), "a\n\nb");
+        assert_eq!(unlock("```confluence-locked:toc:0123456789abcdef\n```\n\nb", &BTreeMap::new()), "b");
+        // What only looks like a marker is not one.
+        let lookalike = "[x](confluence-locked:toc:short) [y](confluence-locked:toc) [q] \\[z](confluence-locked:toc:0123456789abcdef)";
+        assert_eq!(unlock(lookalike, &BTreeMap::new()), lookalike);
+        assert_eq!(unlock("Nothing locked.", &BTreeMap::new()), "Nothing locked.");
+
+        // A block locked in a table cell keeps only its name in the link's text: what it says
+        // comes from its storage, on the cell's one line.
+        let toc = "<ac:structured-macro ac:name=\"toc\"/>";
+        let expand = "<ac:structured-macro ac:name=\"expand\"><ac:parameter ac:name=\"title\">More</ac:parameter><ac:rich-text-body><p>m | n</p><p>o</p></ac:rich-text-body></ac:structured-macro>";
+        let table = convert_storage(&format!("<table><tbody><tr><th>A</th><th>B</th></tr><tr><td>{toc}</td><td><p>x {expand}</p></td></tr></tbody></table>"));
+        assert_eq!(unlock(&table.markdown, &table.locked), "| A | B |\n| --- | --- |\n| toc | x **More**<br>m \\| n<br>o |");
     }
 
     #[test]

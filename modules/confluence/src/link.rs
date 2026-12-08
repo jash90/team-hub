@@ -15,7 +15,7 @@
 //! An import without a mode leaves the space a mirror, as it always did, and nothing lets go of the
 //! spaces imported before this by itself.
 
-use hub_app::db::query_one;
+use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
 use hub_app::{auth, Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::{AuditKind, Id};
@@ -23,7 +23,9 @@ use hub_mod_wiki::store::{self, SpaceRecord};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
+use crate::convert;
 use crate::import::{self, ImportConfig, SOURCE};
+use crate::locked;
 use crate::push;
 use crate::running;
 use crate::types::{ConfluenceImportMode, ConfluenceImportReport, ConfluenceTie};
@@ -131,9 +133,10 @@ fn require_nothing_unsent(connection: &Connection, space: &SpaceRecord) -> ApiRe
 /// Lets go of the tie between `space` and Confluence on behalf of `actor`: the space and its pages
 /// stay as ordinary ones, open for editing, and what only a mirror needs goes (the import's
 /// configuration and last report, two-way sync, the storage of locked elements, the pages detached
-/// earlier). Refused while a page holds edits not sent; whoever calls this has made sure that the
-/// space is not being synced. It cannot be undone, so the audit log says who let go, and of which
-/// space in Confluence.
+/// earlier). A page that names locked elements gets a new version in which each reads as what it
+/// says ([`convert::unlock`]), since nothing keeps them in Confluence any more. Refused while a
+/// page holds edits not sent; whoever calls this has made sure that the space is not being synced.
+/// It cannot be undone, so the audit log says who let go, and of which space in Confluence.
 pub(crate) fn release(tx: &Tx, space: &SpaceRecord, actor: &Actor) -> ApiResult<()> {
     require_nothing_unsent(tx, space)?;
 
@@ -147,6 +150,24 @@ pub(crate) fn release(tx: &Tx, space: &SpaceRecord, actor: &Actor) -> ApiResult<
 
     audit::record(tx, actor, space.org_id, AuditKind::SettingsChanged, audit_target(), json!({ "space": space.key, "changes": changes }))?;
 
+    let marked: Vec<(Id, String)> = query_all(
+        tx,
+        "SELECT id, body FROM wiki_page WHERE space_id = ?1 AND instr(body, ?2) > 0",
+        (space.id, format!("{}:", convert::LOCKED)),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let mut unlocked = Vec::new();
+
+    for (page_id, body) in marked {
+        let readable = convert::unlock(&body, &locked::of_page(tx, page_id)?);
+
+        if readable != body {
+            store::rewrite_body(tx, page_id, &readable, "Elements kept from Confluence made ordinary text on letting go of Confluence")?;
+            unlocked.push(page_id);
+        }
+    }
+
+    store::refresh_links(tx, &unlocked)?;
     tx.execute("DELETE FROM confluence_locked WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id = ?1)", [space.id])?;
     tx.execute("DELETE FROM confluence_import WHERE space_id = ?1", [space.id])?;
     // The pages lose their source here, which takes whatever `confluence_push` held of them too

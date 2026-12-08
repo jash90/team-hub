@@ -170,6 +170,8 @@ async fn a_copy_leaves_no_tie_and_nothing_goes_to_confluence_after_a_local_edit(
     assert_eq!((home["locked"].as_bool(), home["sourceId"].clone(), home["sourceUrl"].clone()), (Some(false), Value::Null, Value::Null));
     assert_eq!(page(&member, "COPY", "Guide").await["parentId"], home["id"], "the tree is kept");
     assert_eq!(page(&member, "COPY", "Styled").await["locked"], false);
+    // The macro Confluence kept for Home goes with Confluence, in a version of its own.
+    assert_eq!((home["body"].as_str(), home["version"].as_i64()), (Some("Welcome to the docs."), Some(2)));
 
     // The other mirror keeps every tie.
     assert_eq!(ties(&app, "MIR"), mirror_before);
@@ -178,7 +180,7 @@ async fn a_copy_leaves_no_tie_and_nothing_goes_to_confluence_after_a_local_edit(
 
     // A local edit stays here: there is nothing to sync, switch or let go of, and Confluence hears nothing.
     let edited = edit(&member, "COPY", "Home", "Welcome to **our** docs.").await;
-    assert_eq!(edited["version"], 2);
+    assert_eq!(edited["version"], 3);
     fake.edit("1", "<p>Changed in Confluence.</p>");
 
     for (method, path, body) in [
@@ -287,6 +289,45 @@ async fn a_copy_that_left_pages_out_stays_tied_until_an_owner_lets_go() {
     assert_eq!(left, json!([]));
     assert_eq!(ties(&app, "COPY"), (0, 0, 0, 0, 0, 0, "local".to_string()));
     assert_eq!(audited(&app, "confluenceSpace").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn letting_go_turns_what_confluence_kept_into_ordinary_text_on_a_copy_and_on_a_mirror() {
+    let Setup { app, owner, member, fake } = setup().await;
+    let status = r#"<ac:structured-macro ac:name="status"><ac:parameter ac:name="title">DONE</ac:parameter></ac:structured-macro>"#;
+    let expand = r#"<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">Details</ac:parameter><ac:rich-text-body><p>Hidden</p></ac:rich-text-body></ac:structured-macro>"#;
+    let in_cell = r#"<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">More</ac:parameter><ac:rich-text-body><p>Said in a cell</p></ac:rich-text-body></ac:structured-macro>"#;
+    fake.add("4", "Rich", None, &format!("<p>State {status}.</p>{expand}"));
+    fake.add("5", "Table", None, &format!("<table><tbody><tr><th>A</th></tr><tr><td>{in_cell}</td></tr></tbody></table>"));
+    let readable = "State **DONE**.\n\n**Details**\n\nHidden";
+
+    // A mirror keeps them locked, to be written back to Confluence as they were.
+    import(&owner, "MIR", None).await;
+    let mirrored = page(&member, "MIR", "Rich").await;
+    assert!(mirrored["body"].as_str().unwrap().contains("](confluence-locked:status:"), "{mirrored}");
+
+    // A copy has no Confluence to keep them, and neither has the mirror once an owner lets go of it.
+    assert_eq!(import(&owner, "COPY", Some("copy")).await["tie"], "released");
+    owner.post("/confluence/imports/MIR/release", json!({})).await;
+
+    for key in ["COPY", "MIR"] {
+        assert_eq!(ties(&app, key), (0, 0, 0, 0, 0, 0, "local".to_string()), "{key}");
+        assert_eq!(page(&member, key, "Rich").await["body"], readable, "{key}");
+        assert_eq!(page(&member, key, "Table").await["body"], "| A |\n| --- |\n| **More**<br>Said in a cell |", "{key}: a block in a cell keeps what it says");
+        assert_eq!(page(&member, key, "Home").await["body"], "Welcome to the docs.", "{key}");
+        let guide = page(&member, key, "Guide").await;
+        assert_eq!((guide["body"].as_str(), guide["version"].as_i64()), (Some("Read me."), Some(1)), "a page with nothing kept is left as it is");
+        let id = space_id(&app, key);
+        let marked: i64 = app
+            .read(|connection| Ok(connection.query_row("SELECT count(*) FROM wiki_page WHERE space_id = ?1 AND body LIKE '%confluence-locked%'", [id], |row| row.get(0))?))
+            .unwrap();
+        assert_eq!(marked, 0, "{key}");
+    }
+
+    // The version Confluence kept them in stays in the history of the page.
+    let history = member.get(&format!("/wiki/pages/{}/revisions/1", mirrored["id"])).await;
+    assert_eq!(history["body"], mirrored["body"]);
+    assert!(fake.take_writes().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

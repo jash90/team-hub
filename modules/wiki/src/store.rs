@@ -256,6 +256,14 @@ pub fn release_space(tx: &Tx, space_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
+/// Saves `body` as a new version of a page, in the name of the transaction's actor, with the
+/// search entry; its links are the caller's to refresh ([`refresh_links`]).
+pub fn rewrite_body(tx: &Tx, page_id: Id, body: &str, message: &str) -> ApiResult<()> {
+    let page = pages::load_page(tx, page_id)?;
+
+    pages::write_version(tx, &page, &page.title, body, message)
+}
+
 /// Forgets which version in the source each mirrored page of a space is, when the space is synced
 /// with another server whose pages of the same ids are other pages: each is stored again, and one
 /// with edits not sent is held, since its edits started from none of that server's versions.

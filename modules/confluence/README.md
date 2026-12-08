@@ -210,7 +210,11 @@ settings) leaves the space a mirror as before, and spaces imported earlier stay 
 of a copy) turns the space and its pages into ordinary ones, open for editing: `wiki_space.source`
 back to `local` and `source_ref` cleared (`hub_mod_wiki::store::release_space`), the pages' source,
 versions and locks cleared, the space's `wiki_detached`, `confluence_import` and `confluence_locked`
-rows deleted. It is refused while a page holds edits Confluence did not take (`confluence_push`)
+rows deleted. Before that storage goes, each page that names locked elements gets a new version
+in which they read as ordinary text (`convert::unlock`): a locked block as the readable rendering
+it holds, a locked link as the readable rendering of its storage on one line (its text when that
+is empty), so nothing on the page says "edit it there" any more. The version before stays in the
+history. It is refused while a page holds edits Confluence did not take (`confluence_push`)
 or edits not sent yet, naming a page and the way out (sync, or detach those pages), and while the
 space is being imported or synced: an import or sync claims its space (`running.rs`, a count kept
 in this process) until its work is done, also when the request that started it was dropped. The
