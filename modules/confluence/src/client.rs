@@ -38,6 +38,20 @@ const NO_WRITE: &str = "Confluence refused the change; the token's account may n
 const NO_CREATE: &str = "Confluence refused to create the page; the token's account may not be allowed to add pages to this space";
 pub const NO_DELETE: &str = "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it";
 pub const NOT_FOUND: &str = "Confluence has nothing at that address; check the address and the space key";
+/// The same through the organization's Atlassian connection, where nobody typed an address.
+const NOT_ON_SITE: &str = "Confluence on the connected Atlassian site does not have that page or space, or does not show it to the account that connected";
+
+/// Whether Confluence found nothing for the request, whichever way it is reached: also how a page
+/// already in the trash is recognised.
+pub fn is_not_found(error: &ApiError) -> bool {
+    error.message == NOT_FOUND || error.message == NOT_ON_SITE
+}
+
+/// A call about the whole site that found nothing through the organization's Atlassian
+/// connection: Atlassian answers so for a site without Confluence, and nobody typed an address.
+fn no_confluence_on(site: &str) -> ApiError {
+    ApiError::upstream(format!("The connected Atlassian site {site} has no Confluence; add Confluence to that site, or connect a site that has it"))
+}
 
 pub const NOT_SET_UP: &str = "Connect the organization to Atlassian Cloud, or set the Confluence address and token first";
 
@@ -370,7 +384,12 @@ impl Client {
                 }
                 401 => return Err(ApiError::upstream(REJECTED)),
                 403 => return Err(ApiError::upstream(FORBIDDEN)),
-                404 => return Err(ApiError::upstream(NOT_FOUND)),
+                404 => {
+                    return Err(ApiError::upstream(match self.auth {
+                        Auth::Fixed(_) => NOT_FOUND,
+                        Auth::Atlassian { .. } => NOT_ON_SITE,
+                    }))
+                }
                 429 | 500..=599 => {
                     last_status = status;
 
@@ -455,19 +474,35 @@ impl Client {
         Err(ApiError::upstream("Confluence keeps sending more pages of results than a space can have"))
     }
 
+    /// The site's own address (`https://<site>`), without Confluence's `/wiki`.
+    fn site_address(&self) -> &str {
+        self.site.strip_suffix("/wiki").unwrap_or(&self.site)
+    }
+
+    /// Whether `error` is a "not found" met through the organization's Atlassian connection.
+    fn not_found_through_atlassian(error: &ApiError) -> bool {
+        error.message == NOT_ON_SITE
+    }
+
+    /// A call about the whole site, the listing of its spaces: it never finds nothing on a site
+    /// with Confluence, so through the connection "not found" means the site has no Confluence.
+    fn about_the_site<T>(&self, result: ApiResult<T>) -> ApiResult<T> {
+        result.map_err(|error| if Self::not_found_through_atlassian(&error) { no_confluence_on(self.site_address()) } else { error })
+    }
+
     /// The cheapest call that proves the address and the token work.
     pub fn check(&self) -> ApiResult<()> {
-        self.get(&format!("{}/rest/api/space", self.base), &[("limit", "1".to_string())]).map(|_| ())
+        self.about_the_site(self.get(&format!("{}/rest/api/space", self.base), &[("limit", "1".to_string())]).map(|_| ()))
     }
 
     pub fn spaces(&self) -> ApiResult<Vec<RemoteSpace>> {
         let mut spaces = Vec::new();
 
-        self.paged("/rest/api/space", &[], |space| {
+        self.about_the_site(self.paged("/rest/api/space", &[], |space| {
             if let Some(key) = space["key"].as_str() {
                 spaces.push(RemoteSpace { key: key.to_string(), name: space["name"].as_str().unwrap_or(key).to_string() });
             }
-        })?;
+        }))?;
 
         Ok(spaces)
     }
@@ -478,12 +513,19 @@ impl Client {
         Ok(spaces["results"][0]["name"].as_str().map(String::from))
     }
 
-    /// Every page of a space, with body, version and ancestors.
+    /// Every page of a space, with body, version and ancestors. Through the connection, "not
+    /// found" means the site has no such space, whether or not it has Confluence at all.
     pub fn pages(&self, space_key: &str) -> ApiResult<Vec<RemotePage>> {
         let mut pages = Vec::new();
         let query = [("spaceKey", space_key.to_string()), ("type", "page".to_string()), ("expand", "body.storage,version,ancestors".to_string())];
 
-        self.paged("/rest/api/content", &query, |page| pages.extend(self.remote_page(page)))?;
+        self.paged("/rest/api/content", &query, |page| pages.extend(self.remote_page(page))).map_err(|error| {
+            if Self::not_found_through_atlassian(&error) {
+                ApiError::upstream(format!("The connected Atlassian site {} has no Confluence space {space_key}", self.site_address()))
+            } else {
+                error
+            }
+        })?;
 
         Ok(pages)
     }

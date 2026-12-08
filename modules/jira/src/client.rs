@@ -57,6 +57,17 @@ pub const AMBIGUOUS: &str = "jira_ambiguous";
 /// The code of an error of a change to something Jira does not have.
 pub const NOT_THERE: &str = "jira_not_there";
 
+/// What Jira says to a call that finds nothing at the address of the settings.
+const NOT_FOUND: &str = "Jira has nothing at that address; check the address and the project key";
+/// The same through the organization's Atlassian connection, where nobody typed an address.
+const NOT_ON_SITE: &str = "Jira on the connected Atlassian site does not have that project or issue, or does not show it to the account that connected";
+
+/// The first call to a site through the organization's Atlassian connection found nothing:
+/// Atlassian answers so for a site without Jira, and nobody typed an address.
+fn no_jira_on(site: &str) -> ApiError {
+    ApiError::upstream(format!("The connected Atlassian site {site} has no Jira; add Jira to that site, or connect a site that has it"))
+}
+
 /// A file's name as it is sent to Jira.
 pub fn file_name(name: &str) -> String {
     name.chars().map(|character| if character.is_control() || matches!(character, '"' | '\\') { '_' } else { character }).collect()
@@ -616,14 +627,17 @@ impl Client {
 
     /// What Jira's answer means for the caller, as an error where it is not the answer asked for.
     /// Only what is marked `NOT_ANSWERED` is Jira's doing and not the request's.
-    fn checked(status: u16, answer: Value) -> ApiResult<Value> {
+    fn checked(&self, status: u16, answer: Value) -> ApiResult<Value> {
         let message = complaint(&answer);
 
         match status {
             200..=299 => Ok(answer),
             401 => Err(not_answered(REJECTED)),
             403 => Err(ApiError::upstream("Jira refused access; the token's account may not be allowed to see this")),
-            404 => Err(ApiError::upstream("Jira has nothing at that address; check the address and the project key")),
+            404 => Err(ApiError::upstream(match self.auth {
+                Auth::Fixed(_) => NOT_FOUND,
+                Auth::Atlassian { .. } => NOT_ON_SITE,
+            })),
             400 => Err(ApiError::upstream(format!("Jira answered: {}", message.unwrap_or_else(|| "the request was not understood".to_string())))),
             other => Err(ApiError::upstream(format!("Jira answered with status {other}"))),
         }
@@ -657,7 +671,7 @@ impl Client {
     fn request(&self, path: &str, query: &[(&str, String)], body: Option<&Value>) -> ApiResult<Value> {
         let (status, answer) = self.send(path, query, body, false)?;
 
-        Self::checked(status, answer)
+        self.checked(status, answer)
     }
 
     fn get(&self, path: &str, query: &[(&str, String)]) -> ApiResult<Value> {
@@ -699,8 +713,9 @@ impl Client {
 
     /// Asks the server what it is, which also proves the address and the token: Cloud speaks
     /// REST v3 with ADF, Server and Data Center v2 with wiki markup.
+    /// Through the organization's Atlassian connection, a site that has no `serverInfo` has no Jira.
     pub fn detect(&mut self) -> ApiResult<ServerInfo> {
-        let info = self.get("/rest/api/2/serverInfo", &[])?;
+        let info = self.get("/rest/api/2/serverInfo", &[]).map_err(|error| if error.message == NOT_ON_SITE { no_jira_on(&self.site) } else { error })?;
         let cloud = info["deploymentType"].as_str().is_some_and(|kind| kind.eq_ignore_ascii_case("cloud"));
 
         self.cloud = cloud;
@@ -872,7 +887,7 @@ impl Client {
             let query =
                 [("jql", jql.to_string()), ("fields", "key".to_string()), ("startAt", keys.len().to_string()), ("maxResults", PAGE_SIZE.to_string())];
             let (status, answer) = self.send(&path, &query, None, true)?;
-            let answer = Self::checked(status, answer)?;
+            let answer = self.checked(status, answer)?;
             let total = answer["total"].as_u64().ok_or_else(unclear)? as usize;
             let before = keys.len();
 
@@ -949,7 +964,7 @@ impl Client {
             return Ok(None);
         }
 
-        Self::checked(status, answer).map(Some)
+        self.checked(status, answer).map(Some)
     }
 
     /// All comments of an issue, for when the search result carried only the first ones.

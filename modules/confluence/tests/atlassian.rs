@@ -889,3 +889,128 @@ async fn a_connection_not_granted_to_write_to_confluence_creates_and_trashes_not
 
     assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(1), Some(1)), "{report}");
 }
+
+const NOT_FOUND: &str = "Confluence has nothing at that address; check the address and the space key";
+const NO_DELETE: &str = "Confluence refused to move the page to the trash; the token's account may not be allowed to delete it";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_site_without_confluence_says_so_and_names_the_site_instead_of_asking_for_an_address() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    // The site has Jira only: Atlassian finds nothing of Confluence under its cloud id.
+    setup.serve("cloud-of-another-site", Arc::new(|_: &str| true));
+
+    let no_confluence = format!("The connected Atlassian site {SITE} has no Confluence; add Confluence to that site, or connect a site that has it");
+
+    assert_eq!(setup.admin.post("/confluence/test", json!({})).await, json!({ "ok": false, "message": no_confluence }));
+    assert_eq!(setup.admin.refused(Method::GET, "/confluence/spaces", None).await, (StatusCode::BAD_GATEWAY, no_confluence));
+    assert_eq!(
+        setup.admin.refused(Method::POST, "/confluence/import", import()).await,
+        (StatusCode::BAD_GATEWAY, format!("The connected Atlassian site {SITE} has no Confluence space DOC"))
+    );
+
+    let (addresses, _) = setup.calls();
+
+    assert!(!addresses.is_empty() && addresses.iter().all(|path| path.starts_with(&format!("/ex/confluence/{CLOUD_ID}/wiki/rest/api/"))), "{addresses:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_space_the_connected_site_does_not_have_is_named_with_the_site_not_an_address_to_check() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+
+    assert_eq!(
+        setup.admin.refused(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "NOPE" }))).await,
+        (StatusCode::BAD_GATEWAY, format!("The connected Atlassian site {SITE} has no Confluence space NOPE"))
+    );
+    // The site itself has Confluence: the check and the spaces say so.
+    assert_eq!(setup.admin.post("/confluence/test", json!({})).await["ok"], true);
+    assert_eq!(setup.admin.get("/confluence/spaces").await, json!([{ "key": "DOC", "name": "Documentation" }]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_where_no_confluence_lives_still_asks_to_check_the_address_and_the_space_key() {
+    let setup = setup().await;
+
+    // Not connected: the address and API token of the settings, pointing where nothing answers.
+    setup.admin.put("/confluence/settings", json!({ "baseUrl": format!("{}/nothing-here", setup.fake.base_url), "email": EMAIL, "token": TOKEN })).await;
+
+    assert_eq!(setup.admin.post("/confluence/test", json!({})).await, json!({ "ok": false, "message": NOT_FOUND }));
+    assert_eq!(setup.admin.refused(Method::GET, "/confluence/spaces", None).await, (StatusCode::BAD_GATEWAY, NOT_FOUND.to_string()));
+
+    // At the right address, a space Confluence does not have is that same message.
+    setup.admin.put("/confluence/settings", json!({ "baseUrl": setup.fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+
+    assert_eq!(
+        setup.admin.refused(Method::POST, "/confluence/import", Some(json!({ "spaceKey": "NOPE" }))).await,
+        (StatusCode::BAD_GATEWAY, NOT_FOUND.to_string())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_gone_from_the_connected_site_is_said_without_an_address_and_one_already_in_the_trash_is_done() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    assert_eq!(setup.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
+    setup.admin.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
+    setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    // Notes edited here and Archive deleted here, while someone moved both to the trash in Confluence.
+    edit_page(&setup.admin, "Notes", "Edited **here**.").await;
+
+    let archive = page_id(&setup.admin, "Archive").await;
+    let (status, answer) = setup.admin.send(Method::DELETE, &format!("/wiki/pages/{archive}?recursive=true&trash=true"), None).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    setup.fake.with(|upstream| {
+        for id in ["4", "5"] {
+            let index = upstream.pages.iter().position(|page| page.id == id).unwrap();
+            let page = upstream.pages.remove(index);
+
+            upstream.trashed.push(page);
+        }
+    });
+
+    let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+    let failed: Vec<(String, String)> = report["failed"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| (entry["title"].as_str().unwrap_or("").to_string(), entry["reason"].as_str().unwrap_or("").to_string()))
+        .collect();
+
+    assert_eq!(report["trashed"], 1, "{report}");
+    assert_eq!(
+        failed,
+        [(
+            "Notes".to_string(),
+            "Confluence on the connected Atlassian site does not have that page or space, or does not show it to the account that connected".to_string()
+        )],
+        "{report}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_to_the_trash_refused_as_not_found_through_atlassian_while_the_page_is_still_there_says_it_may_not_be_deleted() {
+    let setup = setup().await;
+
+    setup.through_atlassian();
+    setup.two_way_with_a_create_and_a_trash().await;
+
+    // Confluence Cloud answers 404 to a delete the connected account may not make, as it does 403.
+    for status in [403, 404] {
+        setup.fake.with(|upstream| upstream.delete_failures.push(status));
+
+        let report = setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+        assert_eq!((report["trashed"].as_i64(), entries(&report["failed"])), (Some(0), vec![("Archive".to_string(), NO_DELETE.to_string())]), "{status}: {report}");
+        assert_eq!(setup.fake.take_deletes().len(), 1, "{status}");
+        assert!(!setup.fake.in_trash("5"), "{status}");
+    }
+
+    assert_eq!(setup.admin.post("/confluence/imports/DOC/sync", json!({})).await["trashed"], 1);
+    assert!(setup.fake.in_trash("5"));
+}

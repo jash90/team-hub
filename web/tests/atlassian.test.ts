@@ -86,3 +86,48 @@ test('every phrase of the page has Polish', () => {
   assert.ok(phrases.length > 20);
   assert.deepEqual([...phrases, lead].filter((phrase) => phrase !== undefined && !(phrase in pl)), []);
 });
+
+test('the page says that, once connected, Jira and Confluence Cloud go through the connection, and when the token still serves', () => {
+  const source = readFileSync(new URL('../src/views/settings-atlassian.tsx', import.meta.url), 'utf8');
+  const lead = source.match(/const LEAD =\s*'([^']*)'/)?.[1] ?? '';
+
+  assert.match(lead, /Once it is connected, imports, syncs and changes sent to Jira Cloud and Confluence Cloud go through it/);
+  // A connection granted less than the app asks for now still leaves the address and API token in use.
+  assert.match(lead, /serve only until then, while the connection lacks a permission the app now needs, and for Server and Data Center/);
+  assert.doesNotMatch(lead, /still use/);
+  assert.match(pl[lead] ?? '', /Po połączeniu importy, synchronizacje i zmiany wysyłane do Jira Cloud i Confluence Cloud przechodzą przez nie/);
+  assert.match(pl[lead] ?? '', /gdy połączeniu brakuje uprawnienia, którego aplikacja teraz potrzebuje/);
+});
+
+test('a connected site without Jira or Confluence is named in Polish, with no address to check', async () => {
+  const { serverTranslator } = await import('../src/i18n/server-match.ts');
+  const { exact, patterns } = await import('../src/i18n/server.pl.ts');
+  const translator = serverTranslator(exact, patterns);
+  const site = 'https://acme.atlassian.net';
+
+  assert.equal(
+    translator.translate(`The connected Atlassian site ${site} has no Confluence; add Confluence to that site, or connect a site that has it`),
+    `Połączona witryna Atlassiana ${site} nie ma Confluence; dodaj Confluence do tej witryny albo połącz witrynę, która je ma`,
+  );
+  assert.equal(
+    translator.translate(`The connected Atlassian site ${site} has no Confluence space DOC`),
+    `Połączona witryna Atlassiana ${site} nie ma przestrzeni Confluence DOC`,
+  );
+  assert.equal(
+    translator.translate(`The connected Atlassian site ${site} has no Jira; add Jira to that site, or connect a site that has it`),
+    `Połączona witryna Atlassiana ${site} nie ma Jiry; dodaj Jirę do tej witryny albo połącz witrynę, która ją ma`,
+  );
+  assert.equal(
+    translator.translate('Confluence on the connected Atlassian site does not have that page or space, or does not show it to the account that connected'),
+    'Confluence na połączonej witrynie Atlassiana nie ma tej strony ani przestrzeni albo nie pokazuje jej kontu, które się połączyło',
+  );
+  assert.equal(
+    translator.translate('Jira on the connected Atlassian site does not have that project or issue, or does not show it to the account that connected'),
+    'Jira na połączonej witrynie Atlassiana nie ma tego projektu ani zadania albo nie pokazuje go kontu, które się połączyło',
+  );
+  // An address and a token keep the advice to check them.
+  assert.equal(
+    translator.translate('Confluence has nothing at that address; check the address and the space key'),
+    'Pod tym adresem Confluence nic nie ma; sprawdź adres i klucz przestrzeni',
+  );
+});
