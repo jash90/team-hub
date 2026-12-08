@@ -402,7 +402,7 @@ async fn owners_are_mailed_and_the_requester_hears_the_answer_by_mail() {
     assert_eq!(to, vec!["olga@other.dev".to_string(), "otto@other.dev".to_string()], "the owners alone");
     let text = mails[0]["text"].as_str().unwrap();
     assert!(text.contains("Rita Requester (rita@one.dev) asks to join the organization \u{201c}Other company\u{201d}"), "{text}");
-    assert!(text.contains("https://hub.example/settings/users"), "{text}");
+    assert!(text.contains("https://hub.example/settings/organization?org=2\n"), "the organization's page, in that organization: {text}");
     assert!(mails[0]["headers"]["List-Unsubscribe"].is_null(), "nobody chooses this mail off");
 
     let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
@@ -486,6 +486,58 @@ async fn accepting_an_invitation_closes_the_request_it_made_needless() {
     assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("member".to_string(), true)));
     assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]), "nothing left to answer");
     assert_eq!(scene.rita.get("/api/me/join-requests").await, json!([]));
+}
+
+/// How many times organization `org_id`'s owners were told its requests changed.
+fn told_requests_changed(app: &App, org_id: i64) -> i64 {
+    count(app, "SELECT count(*) FROM event WHERE kind = 'org.join_requests' AND org_id = ?1", [org_id])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_an_invitation_takes_back_what_the_owners_were_told_of_the_request() {
+    let mut scene = scene().await;
+    // What Olga was told of somebody else's request stays.
+    scene.app.write(hub_app::Actor::system("test"), |tx| hub_app::services::notifications::notify_in_org(tx, scene.olga_id, 2, "join_request", "Somebody else asks")).unwrap();
+    ask(&mut scene.rita, "other").await;
+    assert_eq!(notifications(&scene.app, scene.otto_id).len(), 1, "the owners were told");
+    scene.olga.post("/api/invitations", json!({ "name": "Rita", "email": "rita@one.dev", "language": "en" })).await;
+    let text = scene.resend.last()["text"].as_str().unwrap().to_string();
+    let token = text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string();
+    let before = told_requests_changed(&scene.app, 2);
+
+    scene.rita.post("/api/invitations/accept", json!({ "token": token })).await;
+
+    assert_eq!(told_requests_changed(&scene.app, 2), before + 1, "the owners' list of requests is told it changed");
+    assert_eq!(notifications(&scene.app, scene.olga_id), vec![(2, "join_request".to_string(), "Somebody else asks".to_string())], "her request is no news any more");
+    assert!(notifications(&scene.app, scene.otto_id).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_an_invitation_from_the_profile_takes_back_what_the_owners_were_told_too() {
+    let mut scene = scene().await;
+    // Rita has shown she reads her mail, so she answers in her profile, without the link.
+    scene.app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [scene.rita_id])?)).unwrap();
+    ask(&mut scene.rita, "other").await;
+    scene.olga.post("/api/invitations", json!({ "name": "Rita", "email": "rita@one.dev", "language": "en" })).await;
+    let before = told_requests_changed(&scene.app, 2);
+
+    scene.rita.post("/api/me/invitations/2/accept", json!({})).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("member".to_string(), true)));
+    assert_eq!(told_requests_changed(&scene.app, 2), before + 1);
+    assert!(notifications(&scene.app, scene.olga_id).is_empty() && notifications(&scene.app, scene.otto_id).is_empty(), "nothing is left to answer");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_an_invitation_without_a_request_tells_the_owners_nothing() {
+    let mut scene = scene().await;
+    scene.app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [scene.rita_id])?)).unwrap();
+    scene.olga.post("/api/invitations", json!({ "name": "Rita", "email": "rita@one.dev", "language": "en" })).await;
+    let before = told_requests_changed(&scene.app, 2);
+
+    scene.rita.post("/api/me/invitations/2/accept", json!({})).await;
+
+    assert_eq!(told_requests_changed(&scene.app, 2), before, "no request was closed");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1690,6 +1690,28 @@ td > .picker-field {
   cursor: pointer;
 }
 
+.nav-org {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 2px 10px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.org-select {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .nav-foot {
   margin-top: auto;
   padding-top: 8px;
@@ -1699,6 +1721,7 @@ td > .picker-field {
 .shell-collapsed .brand-name,
 .shell-collapsed .nav-link span,
 .shell-collapsed .project-select,
+.shell-collapsed .org-select,
 .shell-collapsed .brand-mark {
   display: none;
 }
@@ -1706,6 +1729,11 @@ td > .picker-field {
 .shell-collapsed .nav-link {
   justify-content: center;
   padding: 9px 0;
+}
+
+.shell-collapsed .nav-org {
+  justify-content: center;
+  padding: 2px 0 8px;
 }
 
 .shell-collapsed .nav-project {
@@ -4436,4 +4464,19 @@ td > .picker-field {
     flex-wrap: wrap;
     justify-content: flex-start;
   }
+}
+
+/* A tab whose session moved to another organization: it says so and waits for the person. */
+.org-changed {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
 }

@@ -1,10 +1,13 @@
 //! Organizations: a company and the people in it (TEAM-54). For now there is one, number 1,
 //! and everybody belongs to it; the plan in TEAM-52 cuts them off from each other step by step.
 
-use hub_core::Id;
+use hub_core::{Id, MyOrganization, Organization};
 use rusqlite::Connection;
+use serde_json::json;
 
-use crate::db::{now_iso, query_one};
+use crate::app::Tx;
+use crate::auth::{self, AuthUser};
+use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 
 /// The organization everything belonged to before there were organizations. Code that does not
@@ -14,6 +17,106 @@ pub const FIRST_ORG: Id = 1;
 // What somebody is in an organization; the instance's administrator (the operator) is
 // something else, and owns no organization for being it.
 pub use hub_core::OrgRole;
+
+/// The longest name an organization may have.
+const LONGEST_NAME: usize = 80;
+
+/// The event that tells an organization's people its name changed.
+pub const RENAMED: &str = "org.renamed";
+
+/// Where an issue of `org_id` is read, as a link that leaves the application (a mail, an agent's
+/// answer) or crosses organizations: issue keys are unique only within an organization, so the
+/// link names it, and a browser acting in another one switches to it first.
+pub fn issue_path(key: &str, org_id: Id) -> String {
+    format!("/issue/{key}?org={org_id}")
+}
+
+/// The same with the instance's address in front: `base` as configured, with or without the
+/// slash at its end.
+pub fn issue_url(base: &str, key: &str, org_id: Id) -> String {
+    format!("{}{}", base.trim_end_matches('/'), issue_path(key, org_id))
+}
+
+/// The organization `org_id`, as its people see it.
+pub fn organization(connection: &Connection, org_id: Id) -> ApiResult<Organization> {
+    query_one(connection, "SELECT id, name FROM organization WHERE id = ?1", [org_id], |row| Ok(Organization { id: row.get(0)?, name: row.get(1)? }))?
+        .ok_or_else(|| ApiError::not_found("Organization"))
+}
+
+/// The organizations `user_id` is an active member of, with their role in each, by name.
+pub fn memberships(connection: &Connection, user_id: Id) -> ApiResult<Vec<MyOrganization>> {
+    query_all(
+        connection,
+        "SELECT o.id, o.name, m.role FROM org_member m JOIN organization o ON o.id = m.org_id
+         WHERE m.user_id = ?1 AND m.active = 1 ORDER BY o.name COLLATE NOCASE, o.id",
+        [user_id],
+        |row| {
+            let role: String = row.get(2)?;
+
+            Ok(MyOrganization { id: row.get(0)?, name: row.get(1)?, role: OrgRole::parse(&role).unwrap_or(OrgRole::Member) })
+        },
+    )
+}
+
+/// Gives `org_id` a new name: trimmed, 1 to `LONGEST_NAME` characters. Its owners alone do this
+/// (the caller checks); everybody in it hears of it.
+pub fn rename(tx: &Tx, org_id: Id, name: &str) -> ApiResult<Organization> {
+    let name = name.trim();
+
+    if name.is_empty() || name.chars().count() > LONGEST_NAME {
+        return Err(ApiError::bad_request("The organization needs a name of 1 to 80 characters"));
+    }
+
+    tx.execute("UPDATE organization SET name = ?1 WHERE id = ?2", (name, org_id))?;
+    tx.emit_in(org_id, RENAMED, None, json!({ "name": name }))?;
+
+    organization(tx, org_id)
+}
+
+/// Moves the browser session `session_token` of `user_id` to `org_id` under a new CSRF token, and
+/// answers that token: a page still open on the organization it acted in would otherwise send its
+/// writes there. Nothing else of the person moves: their other sessions and their API tokens stay
+/// where they were. `None` when there is no such session (an API token has none).
+pub fn move_session(connection: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+    let Some(session_token) = session_token else { return Ok(None) };
+    let csrf = auth::random_token()?;
+    let moved = connection.execute(
+        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4",
+        (org_id, &csrf, auth::digest(session_token), user_id),
+    )?;
+
+    Ok((moved > 0).then_some(csrf))
+}
+
+/// The browser session of `caller` (`session_token`) acts in `org_id` from now on, which they are
+/// an active member of; answers the session's new CSRF token. An organization they are not in, or
+/// no longer active in, is refused as one that does not exist, so that trying numbers tells nobody
+/// which organizations there are. Switching to the one the session is in changes nothing.
+pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+    if caller.via_token {
+        return Err(ApiError::forbidden("An API token acts in its own organization; only a browser session switches"));
+    }
+
+    let active: Option<i64> =
+        query_one(connection, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND active = 1", (org_id, caller.id), |row| row.get(0))?;
+
+    if active.is_none() {
+        return Err(ApiError::not_found("Organization"));
+    }
+
+    if org_id == caller.org {
+        return Ok(None);
+    }
+
+    let csrf = move_session(connection, caller.id, org_id, session_token)?;
+
+    if csrf.is_none() {
+        // The session ended meanwhile: the browser signs in again.
+        return Err(ApiError::unauthorized());
+    }
+
+    Ok(csrf)
+}
 
 /// Makes `user_id` a member of `org_id`; one who already is keeps their role.
 pub fn add_member(connection: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {

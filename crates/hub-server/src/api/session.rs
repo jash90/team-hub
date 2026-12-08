@@ -8,7 +8,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hub_app::auth::{self, MaybeUser};
 use hub_app::client::ClientIp;
-use hub_app::services::orgs::{OrgRole, FIRST_ORG};
+use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::users::NewUser;
 use hub_app::services::{notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
@@ -49,6 +49,8 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 modules: if signed_in.is_some() { app.module_infos() } else { Vec::new() },
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
+                org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
+                orgs: signed_in.map(|user| orgs::memberships(connection, user.id)).transpose()?.unwrap_or_default(),
                 user,
             })
         })

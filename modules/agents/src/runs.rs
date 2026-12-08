@@ -7,7 +7,7 @@ use hub_app::db::{placeholders, query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::services::notifications::notify_and_mail;
 use hub_app::services::outbox::News;
-use hub_app::services::personal_keys;
+use hub_app::services::{orgs, personal_keys};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::text::truncate;
 use hub_core::Id;
@@ -1042,7 +1042,7 @@ pub fn known(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> Ap
                 .iter()
                 .filter(|row| row.run.runner_id.as_deref() == Some(runner.id.as_str()))
                 .map(|row| match &row.run.issue_key {
-                    Some(key) => RunnerActive { title: format!("{key} · {}", row.run.issue_summary), href: format!("/issue/{key}") },
+                    Some(key) => RunnerActive { title: format!("{key} · {}", row.run.issue_summary), href: orgs::issue_path(key, user.org) },
                     None => RunnerActive { title: format!("{} · {}", row.run.project_key, row.run.kind.as_str()), href: "/agents".to_string() },
                 })
                 .collect();

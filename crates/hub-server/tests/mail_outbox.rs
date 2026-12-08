@@ -99,7 +99,7 @@ async fn an_assignment_is_mailed_once_in_the_persons_language_with_a_way_out() {
     assert_eq!(mail["to"], json!(["ola@example.com"]));
     assert_eq!(mail["subject"], format!("[Acme Works] WEB-1: {summary}"));
     assert!(text.starts_with("Przypisano Ci zadanie WEB-1."), "{text}");
-    assert!(text.contains("Od: Bartek Admin") && text.contains("https://hub.example/issue/WEB-1"), "{text}");
+    assert!(text.contains("Od: Bartek Admin") && text.contains("https://hub.example/issue/WEB-1?org=1\n"), "the link names the organization: {text}");
     assert!(header(mail, "List-Unsubscribe").starts_with(&format!("<https://hub.example/api/mail/unsubscribe?user={ola_id}&kind=assigned&sig=")));
     assert_eq!(header(mail, "List-Unsubscribe-Post"), "List-Unsubscribe=One-Click");
     let head = world.resend.sent.lock().unwrap()[0].0.clone();
@@ -291,6 +291,8 @@ async fn a_former_member_is_mailed_nothing_more_about_the_organizations_issues()
     world.round();
     let to_bart = |world: &World| world.sent().iter().filter(|mail| mail["to"] == json!(["bart@example.com"])).count();
     assert_eq!(to_bart(&world), 1);
+    let letter = world.sent().into_iter().find(|mail| mail["to"] == json!(["bart@example.com"])).unwrap();
+    assert!(letter["text"].as_str().unwrap().contains("https://hub.example/issue/OTH-1?org=2\n"), "the link names the issue's organization: {letter}");
 
     olga.delete(&format!("/api/users/{bart_id}/membership")).await;
     let done = olga.get("/api/projects/OTH").await["statuses"].as_array().unwrap().iter().find(|status| status["category"] == "done").unwrap()["id"].clone();
@@ -539,7 +541,39 @@ async fn a_member_of_another_organization_gets_a_daily_summary_by_its_schedule_t
     world.round();
     world.round();
 
-    assert_eq!(world.sent().len(), 1, "a person whose only organization is not the first still gets a summary");
+    let sent = world.sent();
+    assert_eq!(sent.len(), 1, "a person whose only organization is not the first still gets a summary");
+    let text = sent[0]["text"].as_str().unwrap();
+    assert!(text.contains("https://hub.example/issue/WEB-1?org=2\n"), "the link names the issue's organization: {text}");
+    assert!(sent[0]["html"].as_str().unwrap().contains("href=\"https://hub.example/issue/WEB-1?org=2\""), "{}", sent[0]["html"]);
+}
+
+/// A member of two organizations gets one summary of both: the same key in each is another issue,
+/// and each link names the organization of its own, not the person's first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_summary_of_two_organizations_names_each_issues_own() {
+    let mut world = World::start().await;
+    world.connect().await;
+    let (mut olga, _) = other_org(&world.app, &mut world.admin, "Olga Other", "olga@other.example").await;
+    olga.post("/api/projects", json!({ "key": "WEB", "name": "Their web" })).await;
+    olga.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Their first" })).await;
+    let (mut bart, bart_id) = world.admin.member("Bart Both", "bart@example.com").await;
+    join_org(&world.app, 2, bart_id);
+    bart.patch("/api/me/mail", json!({ "kinds": { "assigned": "digest" } })).await;
+
+    world.assign("WEB-1", bart_id).await;
+    olga.patch("/api/issues/WEB-1", json!({ "assigneeId": bart_id })).await;
+    world.round();
+    world.round();
+
+    let sent = world.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (text, html) = (sent[0]["text"].as_str().unwrap(), sent[0]["html"].as_str().unwrap());
+    assert_eq!(sent[0]["subject"], "[Acme Works] Daily summary: 2 issues");
+    for org in [1, 2] {
+        assert!(text.contains(&format!("https://hub.example/issue/WEB-1?org={org}\n")), "{text}");
+        assert!(html.contains(&format!("href=\"https://hub.example/issue/WEB-1?org={org}\"")), "{html}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -579,6 +613,8 @@ async fn a_daily_summary_counts_the_days_unread_news_of_the_kinds_chosen_for_it(
     assert_eq!(sent[0]["subject"], "[Acme Works] Daily summary: 1 issue");
     assert!(text.contains(&format!("WEB-1 ")) && text.contains(&format!("assigned to you · comments: 2 · status now: {done}")), "{text}");
     assert!(!text.contains("WEB-2"), "{text}");
+    assert!(text.contains("https://hub.example/issue/WEB-1?org=1\n"), "each link names the issue's organization: {text}");
+    assert!(sent[0]["html"].as_str().unwrap().contains("href=\"https://hub.example/issue/WEB-1?org=1\""), "{}", sent[0]["html"]);
     assert!(sent[0]["headers"]["List-Unsubscribe"].as_str().unwrap().contains("kind=digest"));
 
     // The next day's summary tells only what came since; a day with nothing sends nothing.

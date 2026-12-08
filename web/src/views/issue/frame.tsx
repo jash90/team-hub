@@ -8,6 +8,7 @@ import { IssueKey, IssueLine, TypeIcon, canEdit } from '../../components/issue-b
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
 import { Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, attempt, copyText } from '../../components/ui.tsx';
 import { t, timeAgo } from '../../i18n/index.ts';
+import { withOrg } from '../../links.ts';
 import { useModules } from '../../modules.ts';
 import { Link, navigate, setParam } from '../../router.tsx';
 import { useProjectData, useRemote, useSession, type Remote } from '../../session.tsx';
@@ -44,7 +45,7 @@ export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' |
 }
 
 function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Project; mode: 'page' | 'drawer'; reload: () => void }) {
-  const { user, userById } = useSession();
+  const { boot, user, userById } = useSession();
   const modules = useModules(project.key);
   const editable = canEdit(project);
   const type = project.types.find((candidate) => candidate.id === issue.typeId);
@@ -91,7 +92,7 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
           <Button variant="ghost" size="sm" icon="eye" className={watching ? 'is-on' : ''} onClick={() => void attempt(() => api.put(`/api/issues/${issue.key}/watch`, { watching: !watching })).then(reload)} title={t('People watching get notified about changes')}>
             {watching ? t('Watching') : t('Watch')} · {issue.watchers.length}
           </Button>
-          <Button variant="ghost" size="sm" icon="link" onClick={() => void copyText(`${window.location.origin}/issue/${issue.key}`)} aria-label={t('Copy link')} title={t('Copy link')} />
+          <Button variant="ghost" size="sm" icon="link" onClick={() => void copyText(`${window.location.origin}${withOrg(`/issue/${issue.key}`, boot.org?.id ?? null)}`)} aria-label={t('Copy link')} title={t('Copy link')} />
           <Menu
             label={t('More')}
             items={[

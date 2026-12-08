@@ -48,8 +48,10 @@ pub fn ingest_url(app: &App, project_key: &str) -> String {
     format!("{}/api/m/e2e/projects/{project_key}/runs", base_url(app))
 }
 
-fn run_url(app: &App, project_key: &str, run_id: Id) -> String {
-    format!("{}/p/{project_key}/tests?run={run_id}", base_url(app))
+/// The run's page, naming the organization of its project: project keys are unique only within
+/// an organization, and the link is printed by a CI job for whoever opens it (TEAM-62).
+fn run_url(app: &App, project_key: &str, run_id: Id, org_id: Id) -> String {
+    format!("{}/p/{project_key}/tests?run={run_id}&org={org_id}", base_url(app))
 }
 
 fn load_project(app: &App, user: &AuthUser, key: &str) -> ApiResult<E2eProjectTests> {
@@ -156,7 +158,7 @@ async fn post_run(
                 }
             };
 
-            Ok(E2eIngestResult { url: run_url(app, &run.project_key, run.id), run, created: stored.created, linked_issues })
+            Ok(E2eIngestResult { url: run_url(app, &run.project_key, run.id, user.org), run, created: stored.created, linked_issues })
         })
     })
     .await

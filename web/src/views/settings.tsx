@@ -13,8 +13,8 @@ import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
-import { JoinAnotherCard, JoinCodeCard, JoinRequestsCard } from './settings-joining.tsx';
-import { People } from './settings-people.tsx';
+import { JoinAnotherCard } from './settings-joining.tsx';
+import { OrganizationSettings } from './settings-organization.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
   const { user } = useSession();
@@ -29,7 +29,7 @@ export function SettingsView({ tab }: { tab?: string }) {
     { id: 'notifications', label: t('Notifications') },
     { id: 'tokens', label: t('API tokens') },
     { id: 'keys', label: t('My keys') },
-    ...(owner ? [{ id: 'users', label: t('People') }] : []),
+    { id: 'organization', label: t('Organization') },
     ...(operator
       ? [
           { id: 'mail', label: t('E-mail') },
@@ -38,7 +38,10 @@ export function SettingsView({ tab }: { tab?: string }) {
       : []),
     ...moduleTabs.map((entry) => ({ id: entry.id, label: entry.label() })),
   ];
-  const active = tabs.some((candidate) => candidate.id === tab) ? (tab as string) : 'profile';
+  // The organization's page was its owners' "People" tab before it was everybody's: the links
+  // sent in mail until then still lead to it.
+  const wanted = tab === 'users' ? 'organization' : tab;
+  const active = tabs.some((candidate) => candidate.id === wanted) ? (wanted as string) : 'profile';
 
   return (
     <div className="view view-narrow">
@@ -53,13 +56,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'notifications' && <NotificationsCard />}
         {active === 'tokens' && <Tokens />}
         {active === 'keys' && <Keys />}
-        {active === 'users' && owner && (
-          <>
-            <People />
-            <JoinRequestsCard />
-            <JoinCodeCard />
-          </>
-        )}
+        {active === 'organization' && <OrganizationSettings />}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}

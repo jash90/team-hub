@@ -151,7 +151,7 @@ tokens.
 
 ### Inviting people
 
-An owner invites somebody into their organization by address (People → Add person, with the
+An owner invites somebody into their organization by address (Organization → Add person, with the
 password left blank). An invitation belongs to the organization that sent it, and two
 organizations can each invite the same person. The answer, and the list of invitations the
 owners see, show what the owner typed and nothing else: whether the address already has an
@@ -187,11 +187,11 @@ e-mail, nobody gets a letter, so:
 ### Joining with a code
 
 Each organization has a join code. Its owners find it, as a link `/join#<code>` to copy, under
-Settings → People, and can make a new one: the old code and every link with it stop working, while
+Settings → Organization, and can make a new one: the old code and every link with it stop working, while
 requests already made with it stay. Somebody signed in pastes the code or the link under
 Settings → Profile → Join another organization, or opens the link (it signs them in first). That
 only asks: every active owner of the organization gets a notification and a mail, and the request
-gives no access until one of them accepts it on the People page. Accepting makes the person a
+gives no access until one of them accepts it on the organization's page. Accepting makes the person a
 member, a former member included, and changes nothing else about them; declining tells them so.
 The person sees their requests waiting on their profile and can withdraw them.
 
@@ -201,6 +201,22 @@ tells nobody which organizations exist. Tries are limited to 10 an hour per acco
 per address (counted only when the address is the caller's own, see
 `TEAM_HUB_CLIENT_IP_HEADER`), a person may have at most 5 requests waiting, and requests are
 made in the browser, not with an API token.
+
+### Several organizations
+
+Settings → Organization shows the organization a person acts in: its name, which its owners
+change, and its people with their roles. Somebody who is an active member of more than one picks
+the one they act in from the switcher at the top of the sidebar (`POST /api/session/org`). The
+switch moves that browser session alone; the person's other sessions and API tokens stay where
+they are. The web client names the organization a tab shows in an `X-Org` header on every
+request, and a tab of the same browser still showing the old one gets `409 org_changed` and loads
+again. Requests without the header (API tokens, MCP, scripts) act where their session or token
+is.
+
+Issue keys are unique only within an organization, so links that leave the application (mail,
+an agent's answer, a copied link) name the organization: `/issue/WEB-12?org=2`. Opened by an
+active member of that organization, the page switches to it first; opened by anybody else, the
+page is not found, whatever the key would mean in their own organization.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

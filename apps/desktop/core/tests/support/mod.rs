@@ -473,6 +473,8 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         modules: Vec::new(),
         version: "0.1.0".into(),
         unread_notifications: 0,
+        org: None,
+        orgs: Vec::new(),
     })
     .into_response()
 }

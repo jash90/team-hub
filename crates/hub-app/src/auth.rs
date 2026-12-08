@@ -22,6 +22,13 @@ use crate::services::orgs::{self, OrgRole};
 
 pub const SESSION_COOKIE: &str = "th_session";
 pub const CSRF_HEADER: &str = "x-csrf-token";
+/// The organization a browser tab shows, which the web client sends with every request: the
+/// session may have been moved to another one since (a switch in another tab), and a write meant
+/// for one organization must not land in another whose keys look the same.
+pub const ORG_HEADER: &str = "x-org";
+/// The code of the refusal of a request from a tab that shows another organization than the one
+/// its session acts in now; the tab loads again.
+pub const ORG_CHANGED: &str = "org_changed";
 pub const TOKEN_PREFIX: &str = "th_";
 const SESSION_DAYS: i64 = 30;
 
@@ -351,6 +358,16 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
         )
     })?;
     let Some((user, csrf)) = found else { return Ok(MaybeUser { user: None, csrf: None }) };
+
+    // Before the CSRF token: a tab left on another organization holds a stale token as well, and
+    // it is told to load again rather than that its token is wrong. A request that names no
+    // organization (an older tab, a script with the cookie) acts where the session is.
+    if let Some(shown) = parts.headers.get(ORG_HEADER) {
+        if shown.to_str().ok().map(str::trim) != Some(user.org.to_string().as_str()) {
+            return Err(org_changed());
+        }
+    }
+
     let safe = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
 
     if !safe {
@@ -362,6 +379,11 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
     }
 
     Ok(MaybeUser { user: Some(user), csrf: Some(csrf) })
+}
+
+/// The refusal of a request from a tab that shows another organization than its session's.
+pub fn org_changed() -> ApiError {
+    ApiError::new(axum::http::StatusCode::CONFLICT, ORG_CHANGED, "This page shows another organization than the one you are in now; reload it")
 }
 
 impl FromRequestParts<App> for MaybeUser {

@@ -8,6 +8,7 @@ import { Icon } from '@/components/icon.tsx';
 import { IssueLine } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, ErrorNote, Menu, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { withOrg } from '@/links.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
@@ -134,7 +135,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reloadTree
     { label: t('Move down'), icon: 'chevronDown', onSelect: () => void shift(1), disabled: !writable || place < 0 || place >= siblings.length - 1 },
     { label: t('Link an issue'), icon: 'link', onSelect: () => setDialog('link'), disabled: !editable },
     { label: t('Create issues from tasks'), icon: 'check', onSelect: () => setDialog('tasks'), disabled: !writable || tasks.length === 0 },
-    { label: t('Copy link'), icon: 'copy', onSelect: () => void copyText(`${window.location.origin}${pagePath(page.spaceKey, page.id)}`) },
+    { label: t('Copy link'), icon: 'copy', onSelect: () => void copyText(`${window.location.origin}${withOrg(pagePath(page.spaceKey, page.id), boot.org?.id ?? null)}`) },
     { label: t('Delete page'), icon: 'trash', danger: true, onSelect: () => setDialog('delete'), disabled: !editable },
   ];
 

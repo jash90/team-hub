@@ -658,6 +658,26 @@ pub struct OwnJoinRequest {
     pub created_at: String,
 }
 
+/// An organization as its people see it: the one a session acts in, which its owners rename.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Organization {
+    pub id: Id,
+    pub name: String,
+}
+
+/// An organization the signed-in person is an active member of, with what they are in it: the
+/// ones a browser session can switch between.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MyOrganization {
+    pub id: Id,
+    pub name: String,
+    pub role: OrgRole,
+}
+
 /// A desktop app that asks to be connected to the account of whoever reads this.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -697,6 +717,13 @@ pub struct Bootstrap {
     pub modules: Vec<ModuleInfo>,
     pub version: String,
     pub unread_notifications: i64,
+    /// The organization the session acts in. Absent when signed out, and from an older server.
+    #[serde(default)]
+    pub org: Option<Organization>,
+    /// Every organization the person is an active member of, the current one among them: the
+    /// switcher shows them once there are two. Absent from the answer of an older server.
+    #[serde(default)]
+    pub orgs: Vec<MyOrganization>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
