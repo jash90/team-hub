@@ -3198,6 +3198,22 @@ td > .picker-field {
   filter: brightness(0.95);
 }
 
+/* A pull request's number, which opens its page here, and the GitHub icon that opens it there. */
+.pr-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pr-github {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.pr-github:hover {
+  color: var(--ink);
+}
+
 .pr-merged {
   background: var(--purple-soft);
   color: var(--purple);

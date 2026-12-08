@@ -169,6 +169,7 @@ export const polish: Record<string, string> = {
     'TeamHub zapomina jej klucz i przestaje używać jej instalacji. Sama aplikacja zostaje na GitHubie, dopóki jej tam nie usuniesz.',
   // the page of one pull request
   'Open on GitHub': 'Otwórz na GitHubie',
+  'Open {pr} on GitHub': 'Otwórz {pr} na GitHubie',
   'No description.': 'Brak opisu.',
   'Read from GitHub, which could not be asked: {reason}': 'Czytane z GitHuba, a nie udało się go zapytać: {reason}',
   Checks: 'Checki',

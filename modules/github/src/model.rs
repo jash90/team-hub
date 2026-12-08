@@ -553,7 +553,8 @@ pub fn dev_summaries(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
     let badges = query_all(
         connection,
         &format!(
-            "SELECT f.issue_id, r.owner || '/' || r.name, p.number, p.title, p.url, p.state, p.draft, p.review, p.checks, p.updated_at, f.partial
+            "SELECT f.issue_id, r.owner || '/' || r.name, p.number, p.title, p.url, p.state, p.draft, p.review, p.checks, p.updated_at, f.partial,
+                    p.id, (SELECT key FROM project WHERE id = r.project_id)
              FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id JOIN gh_repo r ON r.id = p.repo_id
              WHERE f.kind = 'pr' AND f.issue_id IN ({ids}) ORDER BY p.state = 'open' DESC, p.updated_at DESC"
         ),
@@ -566,10 +567,12 @@ pub fn dev_summaries(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
             Ok((
                 row.get::<_, Id>(0)?,
                 PrBadge {
+                    id: row.get(11)?,
                     repo: row.get(1)?,
                     number: row.get(2)?,
                     title: row.get(3)?,
                     url: row.get(4)?,
+                    project_key: row.get(12)?,
                     state: PrState::parse(&state).unwrap_or(PrState::Open),
                     draft: row.get(6)?,
                     review: review.as_deref().and_then(ReviewState::parse),

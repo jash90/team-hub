@@ -6,7 +6,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::types::{string_enum, StatusCategory};
+use crate::types::{string_enum, Id, StatusCategory};
 
 string_enum!(PrState { Open => "open", Merged => "merged", Closed => "closed" });
 string_enum!(ReviewState { Approved => "approved", ChangesRequested => "changes_requested", Pending => "pending" });
@@ -33,10 +33,14 @@ string_enum!(
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct PrBadge {
+    /// The pull request's own id here, which its page in Teamhub is under.
+    pub id: Id,
     pub repo: String,
     pub number: i64,
     pub title: String,
     pub url: String,
+    /// The key of the project its repository is connected to, which its page in Teamhub is under.
+    pub project_key: String,
     pub state: PrState,
     pub draft: bool,
     pub review: Option<ReviewState>,
@@ -160,10 +164,12 @@ mod tests {
 
     fn pr(state: PrState) -> PrBadge {
         PrBadge {
+            id: 1,
             repo: "acme/web".into(),
             number: 1,
             title: "WEB-1 login".into(),
             url: String::new(),
+            project_key: "WEB".into(),
             state,
             draft: false,
             review: None,

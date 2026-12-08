@@ -151,6 +151,9 @@ async fn only_signed_deliveries_are_read_and_each_once() {
 async fn code_moves_the_issue_through_the_workflow() {
     let mut hub = Hub::new().await;
     let key = hub.issue("Card payments").await;
+    // A pull request that names no issue comes first, so #7's id differs from the ids of the
+    // repository and of the issue, which are all 1.
+    hub.deliver("pull_request", pull(6, "Tidy the readme", "chore/readme", "opened", json!({}))).await;
 
     hub.deliver("push", push("feature/web-1-card-payments", true, &["WEB-1 Card form"])).await;
     assert_eq!(hub.status(&key).await, "In Progress", "a new branch starts the work");
@@ -177,6 +180,13 @@ async fn code_moves_the_issue_through_the_workflow() {
     assert_eq!(dev["prs"][0]["review"], "changes_requested");
     assert_eq!(dev["prs"][0]["checks"], "failing");
     assert_eq!(dev["drift"], json!(["changes_requested", "checks_failing"]));
+
+    // The chip on cards and rows opens the pull request's page here: it carries the page's id and
+    // the key of the project its repository is in.
+    assert_eq!(dev["prs"][0]["projectKey"], "WEB");
+    let page = hub.admin.get(&format!("/api/m/github/pulls/{}", dev["prs"][0]["id"].as_i64().unwrap())).await;
+    assert_eq!((page["pr"]["number"].as_i64(), page["pr"]["projectKey"].as_str()), (Some(7), Some("WEB")), "{page}");
+    assert_eq!(page["pr"]["id"], dev["prs"][0]["id"]);
     assert_eq!(issue["panels"]["github"]["suggestedBranch"], "feature/WEB-1-card-payments");
     assert_eq!(issue["panels"]["github"]["commits"][0]["committedAt"], "2026-11-12T10:00:00.000Z");
 
@@ -197,6 +207,24 @@ async fn code_moves_the_issue_through_the_workflow() {
 
     let history = hub.admin.get(&format!("/api/issues/{key}")).await["changes"].clone();
     assert!(history.as_array().unwrap().iter().all(|change| change["actorLabel"] == "GitHub"), "the history says who moved it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_that_names_an_issue_of_another_project_has_its_page_under_its_repository() {
+    let mut hub = Hub::new().await;
+    hub.admin.post("/api/projects", json!({ "key": "APP", "name": "App" })).await;
+    let key = hub.admin.post("/api/issues", json!({ "projectKey": "APP", "summary": "Card payments" })).await["key"].as_str().unwrap().to_string();
+    assert_eq!(key, "APP-1");
+
+    // acme/web is connected to WEB; its pull request names APP-1. One that names no issue comes
+    // first, so #7's id differs from the ids of the repository and of APP-1, which are both 1.
+    hub.deliver("pull_request", pull(6, "Tidy the readme", "chore/readme", "opened", json!({}))).await;
+    hub.deliver("pull_request", pull(7, "APP-1 Card payments", "feature/app-1-card-payments", "opened", json!({}))).await;
+
+    let pr = hub.admin.get(&format!("/api/issues/{key}")).await["ext"]["github"]["prs"][0].clone();
+    assert_eq!(pr["projectKey"], "WEB", "{pr}");
+    let page = hub.admin.get(&format!("/api/m/github/pulls/{}", pr["id"].as_i64().unwrap())).await;
+    assert_eq!((page["pr"]["number"].as_i64(), page["pr"]["projectKey"].as_str()), (Some(7), Some("WEB")), "{page}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

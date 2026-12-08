@@ -26,8 +26,3 @@ export function ReviewTag({ review }: { review: ReviewState | null }) {
 
   return <Tag tone={review === 'approved' ? 'green' : 'amber'}>{review === 'approved' ? t('approved') : t('changes requested')}</Tag>;
 }
-
-/** Where a pull request's own page is: under the project of its repository. */
-export function pullPath(pr: { projectKey: string; id: number }): string {
-  return `/p/${pr.projectKey}/code/pulls/${pr.id}`;
-}

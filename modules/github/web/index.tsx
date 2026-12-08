@@ -28,7 +28,8 @@ import { Link } from '@/router.tsx';
 import { useProject, useRemote, useSession, useStored } from '@/session.tsx';
 
 import { polish } from './pl.ts';
-import { ChecksTag, ReviewTag, STATE_ICON, checkMark, pullPath } from './pr-bits.tsx';
+import { ChecksTag, ReviewTag, STATE_ICON, checkMark } from './pr-bits.tsx';
+import { chipLinks, pullPage } from './pr-links.ts';
 import { PullView } from './pull.tsx';
 
 const DRIFT_TEXT: Record<DriftKind, string> = {
@@ -101,6 +102,7 @@ function FixStatus({ issue, fix, onDone }: { issue: { key: string; projectId: nu
 /** Marks on cards and rows: each pull request with its state, and a warning when status and code disagree. */
 function Badges({ issue }: { issue: IssueRow }) {
   const dev = issue.ext.github as DevSummary | undefined;
+  const { boot } = useSession();
 
   if (!dev) {
     return null;
@@ -108,21 +110,50 @@ function Badges({ issue }: { issue: IssueRow }) {
 
   return (
     <>
-      {dev.prs.slice(0, 2).map((pr) => (
-        <a
-          key={`${pr.repo}#${pr.number}`}
-          className={`pr-chip pr-${pr.draft && pr.state === 'open' ? 'draft' : pr.state} ${pr.checks === 'failing' ? 'pr-failing' : ''}`}
-          href={pr.url}
-          target="_blank"
-          rel="noreferrer"
-          title={`${pr.repo} #${pr.number}: ${pr.title}`}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Icon name={STATE_ICON[pr.state]} size={12} />
-          {pr.number}
-          {pr.state === 'open' && <span className="pr-check">{checkMark(pr.checks)}</span>}
-        </a>
-      ))}
+      {dev.prs.slice(0, 2).map((pr) => {
+        const links = chipLinks(pr, boot.projects);
+        const onGithub = t('Open {pr} on GitHub', { pr: links.name });
+        const chip = {
+          className: `pr-chip pr-${pr.draft && pr.state === 'open' ? 'draft' : pr.state} ${pr.checks === 'failing' ? 'pr-failing' : ''}`,
+          title: `${links.name}: ${pr.title}`,
+          onClick: (event: { stopPropagation: () => void }) => event.stopPropagation(),
+        };
+        const number = (
+          <>
+            <Icon name={STATE_ICON[pr.state]} size={12} />
+            {pr.number}
+            {pr.state === 'open' && <span className="pr-check">{checkMark(pr.checks)}</span>}
+          </>
+        );
+
+        // Board cards are buttons that open the issue: a click on either link is its own. `Link`
+        // keeps a plain left click in the app and leaves the others (new tab) to the browser. A
+        // page the viewer cannot open (its repository's project) leaves the number to GitHub.
+        return (
+          <span key={links.name} className="pr-pair">
+            {links.page ? (
+              <Link href={links.page} {...chip}>
+                {number}
+              </Link>
+            ) : (
+              <a href={links.github} target="_blank" rel="noreferrer" {...chip}>
+                {number}
+              </a>
+            )}
+            <a
+              href={links.github}
+              target="_blank"
+              rel="noreferrer"
+              className="pr-github"
+              title={onGithub}
+              aria-label={onGithub}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Icon name="github" size={12} />
+            </a>
+          </span>
+        );
+      })}
       {dev.prs.length === 0 && dev.branches > 0 && (
         <span className="pr-chip pr-branch" title={t('Has a branch')}>
           <Icon name="branch" size={12} />
@@ -141,15 +172,23 @@ function Badges({ issue }: { issue: IssueRow }) {
 }
 
 function PullRow({ pr, showIssues }: { pr: GithubPr; showIssues?: boolean }) {
+  const page = pullPage(pr, useSession().boot.projects);
+
   return (
     <div className="pr-row">
       <span className={`pr-state pr-${pr.draft && pr.state === 'open' ? 'draft' : pr.state}`}>
         <Icon name={STATE_ICON[pr.state]} size={14} />
         {pr.draft && pr.state === 'open' ? t('draft') : t(pr.state)}
       </span>
-      <Link href={pullPath(pr)} className="pr-title">
-        {pr.title}
-      </Link>
+      {page ? (
+        <Link href={page} className="pr-title">
+          {pr.title}
+        </Link>
+      ) : (
+        <a href={pr.url} target="_blank" rel="noreferrer" className="pr-title">
+          {pr.title}
+        </a>
+      )}
       <a href={pr.url} target="_blank" rel="noreferrer" className="pr-external" title={t('Open on GitHub')} aria-label={t('Open on GitHub')}>
         <Icon name="external" size={12} />
       </a>
