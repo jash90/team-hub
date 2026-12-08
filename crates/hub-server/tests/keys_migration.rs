@@ -113,6 +113,12 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
+    // An exploration started signed in (TEAM-28 follow-up): whether a result is a setup test, 0 for
+    // every result the filler writes, whose files are not named as setups.
+    for row in dump.get_mut("e2e_result").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("0"), "e2e_result: no result of the filler is a setup: {row:?}");
+    }
+
     // Deleting an organization (TEAM-63): none is to be deleted.
     for row in dump.get_mut("organization").into_iter().flatten() {
         for _ in 0..4 {
@@ -512,6 +518,9 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // The grants of apps connected through OAuth (TEAM-83): found by person and by app.
     expected.insert("oauth_grant_by_user".to_string(), "CREATE INDEX oauth_grant_by_user ON oauth_grant (user_id, org_id)".to_string());
     expected.insert("oauth_grant_by_client".to_string(), "CREATE INDEX oauth_grant_by_client ON oauth_grant (client_id)".to_string());
+    // An exploration's job found by its run, and the issues findings were filed as (TEAM-28 follow-up).
+    expected.insert("e2e_job_by_run".to_string(), "CREATE INDEX e2e_job_by_run ON e2e_job (run_id) WHERE run_id IS NOT NULL".to_string());
+    expected.insert("e2e_finding_issue_by_issue".to_string(), "CREATE INDEX e2e_finding_issue_by_issue ON e2e_finding_issue (issue_id)".to_string());
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

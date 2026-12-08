@@ -483,7 +483,20 @@ export const polish: Record<string, string> = {
   'An exploration of the app found this {kind}.': 'Eksploracja aplikacji znalazła: {kind}.',
   Screenshot: 'Zrzut ekranu',
   'Created {key}': 'Utworzono {key}',
-  'An exploration is no test: the new issue is linked to none.': 'Eksploracja nie jest testem: nowe zadanie nie zostanie powiązane z żadnym testem.',
+  // ---- findings filed as issues (TEAM-28 follow-up) ----
+  'The finding shows the new issue from now on. An exploration is no test: the issue is linked to none.':
+    'Od teraz znalezisko pokazuje nowe zadanie. Eksploracja nie jest testem: zadanie nie zostanie powiązane z żadnym testem.',
+  'Created {count} issues: {keys}': 'Utworzono zadania ({count}): {keys}',
+  '{count} findings already had an issue': 'Znaleziska, które miały już zadanie: {count}',
+  '{count} findings could not be filed: {reason}': 'Nie udało się zgłosić znalezisk ({count}): {reason}',
+  'Create issues for {count} findings': 'Utwórz zadania dla znalezisk ({count})',
+  'Create {count} issues': 'Utwórz zadania ({count})',
+  'Issue type': 'Typ zadania',
+  'Each issue says what was expected and what happened, how to get there, the page, the run and the screenshot, as “Create issue” on one finding does.':
+    'Każde zadanie opisuje, czego oczekiwano i co się stało, jak do tego dojść, stronę, przebieg i zrzut ekranu — tak jak „Utwórz zadanie” przy jednym znalezisku.',
+  'Choose “{title}”': 'Wybierz „{title}”',
+  'Create issues for the chosen ({count})': 'Utwórz zadania dla wybranych ({count})',
+  'Create issues for all ({count})': 'Utwórz zadania dla wszystkich ({count})',
   // ---- the organization's model for explorations (TEAM-27) ----
   'A session’s name has letters, digits, “.”, “_” and “-”, at most {count}, and starts with a letter or a digit.':
     'Nazwa sesji składa się z liter, cyfr, „.”, „_” i „-”, ma najwyżej {count} znaków i zaczyna się od litery albo cyfry.',

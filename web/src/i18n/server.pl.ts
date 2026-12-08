@@ -730,6 +730,10 @@ export const exact: Record<string, string> = {
   "The organization has spent this month's budget for the model, so an exploration cannot use its key: an owner raises the monthly cap in Settings → AI agents":
     'Organizacja wydała już tegomiesięczny budżet na model, więc eksploracja nie może użyć jej klucza: właściciel podnosi miesięczny limit w Ustawienia → Agenci AI',
   'The result of an exploration is no test and verifies no issue': 'Wynik eksploracji nie jest testem i nie weryfikuje żadnego zgłoszenia',
+  'This run has no findings to file': 'Ten przebieg nie ma znalezisk do zgłoszenia',
+  'Pick at least one finding to file': 'Wybierz co najmniej jedno znalezisko do zgłoszenia',
+  'Every finding needs a summary': 'Każde znalezisko potrzebuje podsumowania',
+  'A finding is filed as an issue of a standard type, not an epic or a subtask': 'Znalezisko zgłasza się jako zadanie zwykłego typu, nie jako epik ani podzadanie',
   'The address of the app': 'adres aplikacji',
   'The address of the app starts with http:// or https://, for example https://staging.example.com':
     'Adres aplikacji zaczyna się od http:// albo https://, na przykład https://staging.example.com',
@@ -1143,6 +1147,8 @@ export const patterns: Record<string, string> = {
   'The value of {name} can be at most {max} characters': 'Wartość {name} może mieć najwyżej {max} znaków',
   'The timeout is between 1 and {max} minutes': 'Limit czasu to od 1 do {max} minut',
   'The goal of an exploration can be at most {max} characters': 'Cel eksploracji może mieć najwyżej {max} znaków',
+  'At most {max} findings can be filed at once': 'Naraz można zgłosić najwyżej {max} znalezisk',
+  'This run has no finding {key}': 'Ten przebieg nie ma znaleziska {key}',
   "{model} is not one of the models of {provider}, the organization's provider: pick one of them, or leave the model out for its default":
     '{model} nie jest jednym z modeli dostawcy {provider}, którego wybrała organizacja: wybierz jeden z nich albo pomiń model, żeby użyć domyślnego',
   'The secret {name} has no value; leave it out to keep the stored one': 'Sekret {name} nie ma wartości; pomiń go, aby zachować zapisaną',

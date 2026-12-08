@@ -45,14 +45,19 @@ pub fn issue_state_sql() -> String {
 }
 
 /// Whether the run aliased `r` was an exploration of the app, as SQL: it carries a record of one
-/// (`run.explore`) and none of its results is outside the virtual file `explore` (`report::EXPLORE_FILE`).
+/// (`run.explore`), and either an `explore` job produced it, or none of its results is outside the
+/// virtual file `explore` (`report::EXPLORE_FILE`) but a setup test (`e2e_result.setup`): an
+/// exploration started signed in (`e2e explore --session`) runs the sign-in before it explores.
 /// A run of the suite can carry such a record too, when the framework explored what a change
-/// affects beside its tests; that run stays a run of the suite. A macro, so `RUN_COLUMNS` can
-/// hold it; a lookup by `run_id` is served by the index of `UNIQUE (run_id, test_id, variant)`.
+/// affects beside its tests; that run stays a run of the suite. A `CASE`, so a run without a record
+/// (most of them) is told without a lookup; a macro, so `RUN_COLUMNS` can hold it. The lookups are
+/// served by the indexes `e2e_job_by_run` and that of `UNIQUE (run_id, test_id, variant)`.
 macro_rules! is_exploration {
     () => {
-        "(r.explore IS NOT NULL AND NOT EXISTS (SELECT 1 FROM e2e_result xe JOIN e2e_test xt ON xt.id = xe.test_id
-                                                WHERE xe.run_id = r.id AND xt.file != 'explore'))"
+        "(CASE WHEN r.explore IS NULL THEN 0
+               WHEN EXISTS (SELECT 1 FROM e2e_job xj WHERE xj.run_id = r.id AND xj.kind = 'explore') THEN 1
+               ELSE NOT EXISTS (SELECT 1 FROM e2e_result xe JOIN e2e_test xt ON xt.id = xe.test_id
+                                WHERE xe.run_id = r.id AND xt.file != 'explore' AND xe.setup = 0) END)"
     };
 }
 
@@ -338,18 +343,30 @@ fn test_issues(connection: &Connection, viewer: &AuthUser, tests: &str, mut para
     Ok(issues)
 }
 
+/// Whether the test aliased `t`, whose last run is aliased `r`, was seen in a run of the suite, as
+/// SQL; a test only explorations ran (the sign-in of one started signed in) is none of the suite's.
+/// Its `last_*` columns come from a run of the suite whenever it has one (`ingest::refresh_tests`),
+/// so only a test whose last run is an exploration is looked up.
+const ANY_SUITE_RESULT: &str = concat!(
+    "(CASE WHEN NOT ",
+    is_exploration!(),
+    " THEN 1 ELSE EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND NOT ",
+    is_exploration!(),
+    ") END)"
+);
+
 /// Every test of a project with its latest result, recent history and issues: failing tests
 /// first, then flaky ones, then by file and title. The result of an exploration is no test: it
-/// stays with its run, and is not listed here.
+/// stays with its run, and is not listed here; nor is a setup test only explorations ran.
 pub fn project_tests(connection: &Connection, viewer: &AuthUser, project_id: Id) -> ApiResult<Vec<E2eTest>> {
     let tests = "SELECT id FROM e2e_test WHERE project_id = ?";
     let params = vec![Value::Integer(project_id)];
     let rows = query_all(
         connection,
-        "SELECT t.id, t.file, t.title, t.tags, t.line, t.last_status, t.last_run_id, t.last_at, t.last_duration_ms, t.last_attempts, t.last_message,
+        &format!("SELECT t.id, t.file, t.title, t.tags, t.line, t.last_status, t.last_run_id, t.last_at, t.last_duration_ms, t.last_attempts, t.last_message,
                 t.last_error_code, r.branch, r.commit_sha
          FROM e2e_test t LEFT JOIN e2e_run r ON r.id = t.last_run_id
-         WHERE t.project_id = ?1 AND NOT (t.file = ?2 AND r.explore IS NOT NULL)",
+         WHERE t.project_id = ?1 AND NOT (t.file = ?2 AND r.explore IS NOT NULL) AND {ANY_SUITE_RESULT}"),
         (project_id, crate::report::EXPLORE_FILE),
         |row| {
             Ok(TestRow {
@@ -605,8 +622,10 @@ mod tests {
     }
 
     #[test]
-    fn an_exploration_is_told_by_the_virtual_file_of_its_results() {
+    fn an_exploration_is_told_by_its_job_or_by_the_virtual_file_of_its_results_beside_setups() {
         assert!(IS_EXPLORATION.contains(&format!("xt.file != '{}'", crate::report::EXPLORE_FILE)));
+        assert!(IS_EXPLORATION.contains(&format!("xj.kind = '{}'", crate::types::E2eJobKind::Explore.as_str())));
+        assert!(IS_EXPLORATION.contains("xe.setup = 0"));
         assert!(RUN_COLUMNS.ends_with(IS_EXPLORATION));
         assert!(IS_EXPLORATION_TEST.contains(&format!("t.file = '{}'", crate::report::EXPLORE_FILE)));
         assert!(RESULT_COLUMNS.ends_with(IS_EXPLORATION_TEST));

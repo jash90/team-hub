@@ -340,4 +340,54 @@ ALTER TABLE e2e_job ADD COLUMN model_cost_usd REAL;
 -- The session the exploration starts signed in as (`e2e explore --session`); NULL: none.
 ALTER TABLE e2e_job ADD COLUMN session TEXT;
 "#,
+    // Explorations started signed in, and findings filed as issues (TEAM-28 follow-up,
+    // `docs/e2e-jobs.md` → "Exploring the app").
+    r#"
+-- A setup test (`kind: "setup"` in the report): a sign-in that saves a session. An exploration
+-- started signed in (`e2e explore --session`) runs one before it explores, and stays an
+-- exploration. Results stored before this are told by the framework's convention for the file of
+-- a setup test: `.setup.` in its name, as in `setup/owner.setup.e2e.ts`.
+ALTER TABLE e2e_result ADD COLUMN setup INTEGER NOT NULL DEFAULT 0;
+UPDATE e2e_result SET setup = 1 WHERE test_id IN (
+    SELECT id FROM e2e_test WHERE replace(file, rtrim(file, replace(file, '/', '')), '') LIKE '%.setup.%'
+);
+-- A run is an exploration when an 'explore' job produced it; that is asked of every run listed.
+CREATE INDEX e2e_job_by_run ON e2e_job (run_id) WHERE run_id IS NOT NULL;
+-- The issue a finding of an exploration was filed as. `finding_key` is the finding's `id` in the
+-- record the run keeps (`e2e_run.explore`), else `#` and its index. An issue that is deleted takes
+-- its row with it, so the finding can be filed again.
+CREATE TABLE e2e_finding_issue (
+    run_id INTEGER NOT NULL REFERENCES e2e_run (id) ON DELETE CASCADE,
+    finding_key TEXT NOT NULL,
+    issue_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE,
+    created_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (run_id, finding_key)
+);
+CREATE INDEX e2e_finding_issue_by_issue ON e2e_finding_issue (issue_id);
+"#,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::MIGRATIONS;
+
+    /// The name of the file `file` (a column of `e2e_test`) is that of a setup, as the migration that
+    /// added `e2e_result.setup` tells the results stored before it.
+    const SETUP_NAME: &str = "replace(file, rtrim(file, replace(file, '/', '')), '') LIKE '%.setup.%'";
+
+    #[test]
+    fn results_stored_before_setups_were_told_apart_are_setups_by_the_name_of_their_file() {
+        assert!(MIGRATIONS.last().unwrap().contains(SETUP_NAME));
+
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        let is_setup = |file: &str| -> bool { connection.query_row(&format!("SELECT {SETUP_NAME} FROM (SELECT ?1 AS file)"), [file], |row| row.get(0)).unwrap() };
+
+        assert!(is_setup("setup/owner.setup.e2e.ts"));
+        assert!(is_setup("auth.setup.ts"));
+        assert!(is_setup("a/b/c/admin.setup.e2e.ts"));
+        assert!(!is_setup("tests.setup.d/cart.e2e.ts"));
+        assert!(!is_setup("tests/setup.e2e.ts"));
+        assert!(!is_setup("explore"));
+    }
+}

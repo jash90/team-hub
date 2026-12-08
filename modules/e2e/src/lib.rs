@@ -5,6 +5,7 @@
 pub mod artifacts;
 pub mod branches;
 pub mod catalog;
+pub mod findings;
 pub mod ingest;
 pub mod jobs;
 pub mod model;
@@ -132,6 +133,7 @@ impl Module for E2eModule {
             // The files of test runs stay out of the archive; what they were does not.
             OrgTable::rows("e2e_artifact", format!("SELECT id, run_id, path, kind, size, created_at, org_id FROM e2e_artifact WHERE run_id IN ({runs})")),
             OrgTable::rows("e2e_artifact_removed", format!("SELECT * FROM e2e_artifact_removed WHERE run_id IN ({runs})")),
+            OrgTable::rows("e2e_finding_issue", format!("SELECT * FROM e2e_finding_issue WHERE run_id IN ({runs})")),
             OrgTable::of_projects("e2e_catalog"),
             OrgTable::of_org("e2e_runner"),
             OrgTable::of_org("e2e_storage"),
@@ -356,6 +358,11 @@ impl Module for E2eModule {
 
         let spawned = std::thread::Builder::new().name("e2e-jobs".to_string()).spawn(move || {
             let mut swept: Option<Instant> = None;
+
+            // Once: tests whose last result an exploration gave before the suite's runs had the say.
+            if let Err(error) = ingest::refresh_explored_tests(&app) {
+                tracing::warn!("could not refresh the tests explorations last ran: {}", error.message);
+            }
 
             loop {
                 if app.module_enabled("e2e") {

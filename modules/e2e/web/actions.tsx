@@ -1,6 +1,9 @@
 import { useState, type FormEvent } from 'react';
 
 import { api, errorMessage } from '@/api.ts';
+import type { E2eFileFindings } from '@/bindings/E2eFileFindings.ts';
+import type { E2eFindingDraft } from '@/bindings/E2eFindingDraft.ts';
+import type { E2eFindingIssues } from '@/bindings/E2eFindingIssues.ts';
 import type { E2eIssueRef } from '@/bindings/E2eIssueRef.ts';
 import type { E2eRun } from '@/bindings/E2eRun.ts';
 import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
@@ -14,7 +17,7 @@ import { Button, ConfirmDialog, Dialog, Field, type MenuItem, attempt, toast, us
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 
-import { KIND_TEXT, SEVERITY_TEXT, type ExploreFinding } from './exploration.ts';
+import { KIND_TEXT, SEVERITY_TEXT, findingTypes, type ExploreFinding } from './exploration.ts';
 import { BASE, runPath, shortCommit } from './shared.tsx';
 
 /** What "Create bug" and the dialogs need to know about a failure, from a test or from a run's result. */
@@ -179,9 +182,47 @@ export function findingDescription(project: Project, bug: FindingBug): string {
   return lines.join('\n');
 }
 
-/** Files a finding of an exploration as an issue of the project, linked to no test. */
+/** What filing a finding sends: the issue as the dialog says it, for the finding it is linked to. */
+export function findingDraft(project: Project, bug: FindingBug, summary?: string, description?: string): E2eFindingDraft {
+  return {
+    finding: bug.finding.key,
+    summary: (summary ?? (bug.finding.title || t('Finding of an exploration'))).slice(0, 250),
+    description: description ?? findingDescription(project, bug),
+  };
+}
+
+/** Files findings of the run's exploration as issues, each linked to its finding (`POST /runs/{id}/finding-issues`). */
+export function fileFindings(runId: number, request: E2eFileFindings): Promise<E2eFindingIssues> {
+  return api.post<E2eFindingIssues>(`${BASE}/runs/${runId}/finding-issues`, request);
+}
+
+/**
+ * What filing findings came to, as a toast says it: the issues made, the findings that had one
+ * already, and why the others failed (the server's words, translated).
+ */
+export function filedText(filed: E2eFindingIssues): { text: string; tone: 'error' | undefined } {
+  const parts: string[] = [];
+
+  if (filed.created.length === 1) {
+    parts.push(t('Created {key}', { key: filed.created[0].key }));
+  } else if (filed.created.length > 1) {
+    parts.push(t('Created {count} issues: {keys}', { count: filed.created.length, keys: filed.created.map((issue) => issue.key).join(', ') }));
+  }
+
+  if (filed.skipped.length > 0) {
+    parts.push(t('{count} findings already had an issue', { count: filed.skipped.length }));
+  }
+
+  if (filed.failed.length > 0) {
+    parts.push(t('{count} findings could not be filed: {reason}', { count: filed.failed.length, reason: translateServer(filed.failed[0].error) }));
+  }
+
+  return { text: parts.join('. '), tone: filed.failed.length > 0 ? 'error' : undefined };
+}
+
+/** Files a finding of an exploration as an issue of the project, linked to the finding (not to a test). */
 export function FindingBugDialog({ project, bug, bugTypeId, onClose, onDone }: { project: Project; bug: FindingBug; bugTypeId: number | null; onClose: () => void; onDone: () => void }) {
-  const [summary, setSummary] = useState(() => (bug.finding.title || t('Finding of an exploration')).slice(0, 250));
+  const [summary, setSummary] = useState(() => findingDraft(project, bug).summary);
   const [description, setDescription] = useState(() => findingDescription(project, bug));
   const [busy, run] = useBusy();
 
@@ -189,12 +230,16 @@ export function FindingBugDialog({ project, bug, bugTypeId, onClose, onDone }: {
     event.preventDefault();
 
     void run(async () => {
-      const created = await api.post<IssueRow>('/api/issues', { projectKey: project.key, summary, description, ...(bugTypeId ? { typeId: bugTypeId } : {}) });
+      const filed = await fileFindings(bug.runId, { findings: [findingDraft(project, bug, summary, description)], ...(bugTypeId ? { typeId: bugTypeId } : {}) });
+      const said = filedText(filed);
 
-      toast(t('Created {key}', { key: created.key }));
+      toast(said.text, said.tone);
       onDone();
       onClose();
-      openIssue(created.key);
+
+      if (filed.created.length > 0) {
+        openIssue(filed.created[0].key);
+      }
     });
   }
 
@@ -216,8 +261,69 @@ export function FindingBugDialog({ project, bug, bugTypeId, onClose, onDone }: {
         <Field label={t('Summary')}>
           <input className="input" required maxLength={250} value={summary} onChange={(event) => setSummary(event.target.value)} />
         </Field>
-        <Field label={t('Description')} hint={t('An exploration is no test: the new issue is linked to none.')}>
+        <Field label={t('Description')} hint={t('The finding shows the new issue from now on. An exploration is no test: the issue is linked to none.')}>
           <textarea className="input input-mono e2e-textarea" rows={12} value={description} onChange={(event) => setDescription(event.target.value)} />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}
+
+/**
+ * Files several findings at once, after a look at what is filed: the summaries, and the type each
+ * issue gets (the project's Bug when it has one). One request makes them all, each linked to its finding.
+ */
+export function FindingsBugDialog({ project, bugs, bugTypeId, onClose, onDone }: { project: Project; bugs: FindingBug[]; bugTypeId: number | null; onClose: () => void; onDone: () => void }) {
+  const { types, chosen } = findingTypes(project.types, bugTypeId);
+  const [typeId, setTypeId] = useState<number | null>(chosen);
+  const [busy, run] = useBusy();
+  const runId = bugs[0]?.runId ?? 0;
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => {
+      const filed = await fileFindings(runId, { findings: bugs.map((bug) => findingDraft(project, bug)), ...(typeId !== null ? { typeId } : {}) });
+      const said = filedText(filed);
+
+      toast(said.text, said.tone);
+      onDone();
+      onClose();
+    });
+  }
+
+  return (
+    <Dialog
+      title={t('Create issues for {count} findings', { count: bugs.length })}
+      wide
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="primary" type="submit" form="e2e-findings-form" disabled={busy || bugs.length === 0}>
+            {t('Create {count} issues', { count: bugs.length })}
+          </Button>
+        </>
+      }
+    >
+      <form id="e2e-findings-form" className="form" onSubmit={submit}>
+        {types.length > 0 && (
+          <Field label={t('Issue type')}>
+            <select className="input" value={typeId ?? ''} onChange={(event) => setTypeId(Number(event.target.value))}>
+              {types.map((type) => (
+                <option key={type.id} value={type.id}>
+                  {type.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        <Field label={t('Issues')} hint={t('Each issue says what was expected and what happened, how to get there, the page, the run and the screenshot, as “Create issue” on one finding does.')}>
+          <ol className="e2e-findings-to-file">
+            {bugs.map((bug) => (
+              <li key={bug.finding.key}>{findingDraft(project, bug).summary}</li>
+            ))}
+          </ol>
         </Field>
       </form>
     </Dialog>
@@ -261,7 +367,7 @@ export function LinkDialog({ project, failure, onClose, onDone }: { project: Pro
   );
 }
 
-export type Acting = { kind: 'bug' | 'link' | 'forget'; failure: Failure } | { kind: 'finding'; bug: FindingBug };
+export type Acting = { kind: 'bug' | 'link' | 'forget'; failure: Failure } | { kind: 'finding'; bug: FindingBug } | { kind: 'findings'; bugs: FindingBug[] };
 
 export function failureOfTest(test: E2eTest): Failure {
   // The project's tests leave the results of explorations out.
@@ -298,6 +404,10 @@ export function Actions({ project, acting, bugTypeId, onClose, onDone }: { proje
 
   if (acting.kind === 'finding') {
     return <FindingBugDialog project={project} bug={acting.bug} bugTypeId={bugTypeId} onClose={onClose} onDone={onDone} />;
+  }
+
+  if (acting.kind === 'findings') {
+    return <FindingsBugDialog project={project} bugs={acting.bugs} bugTypeId={bugTypeId} onClose={onClose} onDone={onDone} />;
   }
 
   if (acting.kind === 'bug') {

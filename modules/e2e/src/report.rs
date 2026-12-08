@@ -29,6 +29,12 @@ pub const TRIMMED: &str = "trimmed";
 /// Between the describe titles and the test's own, as the framework's JUnit names join them.
 pub const TITLE_SEPARATOR: &str = " > ";
 
+/// Whether a file holds setup tests by the framework's convention: `.setup.` in its name, as in
+/// `setup/owner.setup.e2e.ts` (`isSetup` of the web app). For a report that does not say (JUnit).
+pub fn is_setup_file(file: &str) -> bool {
+    file.rsplit('/').next().unwrap_or(file).contains(".setup.")
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedResult {
     pub file: String,
@@ -57,6 +63,8 @@ pub struct ParsedResult {
     pub issue_keys: Vec<String>,
     /// What the report says happened, attempt by attempt; none for a report without steps (JUnit).
     pub session: Option<Session>,
+    /// A setup test (`kind: "setup"`): a sign-in that saves a session for the tests after it.
+    pub setup: bool,
 }
 
 /// The tokens steps took on one model, as the report counts them (`$defs/model` of the e2e
@@ -129,15 +137,24 @@ pub struct ParsedRun {
 }
 
 impl ParsedRun {
+    /// Whether the report is of an exploration alone, as `model::IS_EXPLORATION` tells it from what
+    /// a run keeps (an `explore` job tells it too): a record of one, and no result but the
+    /// exploration's and the setup tests it was started after (`e2e explore --session`).
+    pub fn explores_only(&self) -> bool {
+        self.explore.is_some() && self.results.iter().all(|result| result.file == EXPLORE_FILE || result.setup)
+    }
+
     /// Finds the issue keys each test names: in its title (describe titles included) and
     /// annotations as written (`WEB-12`), in its tags in any case (`@web-12`).
     pub fn find_issue_keys(&mut self, projects: &HashSet<String>) {
         let explored = self.explore.is_some();
+        let explores_only = self.explores_only();
 
         self.results.par_iter_mut().for_each(|result| {
             // An exploration's result is titled by its goal: a key the goal names is what it
-            // explored, not an issue it verifies.
-            if explored && result.file == EXPLORE_FILE {
+            // explored, not an issue it verifies. The sign-in it was started after is no test of
+            // the suite there either.
+            if (explored && result.file == EXPLORE_FILE) || (explores_only && result.setup) {
                 result.issue_keys = Vec::new();
 
                 return;
@@ -269,6 +286,8 @@ struct DocSkip {
 struct DocResult {
     id: Option<String>,
     test_id: Option<String>,
+    /// `test` or `setup`.
+    kind: Option<String>,
     title_path: Vec<String>,
     file: Option<String>,
     source: Option<DocSource>,
@@ -681,6 +700,7 @@ fn read_result(result: &DocResult, groups: &HashMap<&str, &DocGroup>, variants: 
         notes,
         issue_keys: Vec::new(),
         session: Some(session::build(result.id.as_deref(), &views)),
+        setup: result.kind.as_deref() == Some("setup"),
     })
 }
 
@@ -801,14 +821,15 @@ fn kept_explore(explore: &Value) -> Option<String> {
 }
 
 /// Where a finding of `run.explore` ranks, as the report lists them (`orderFindings` of the web
-/// app): issues, then warnings, then anything else; the most severe first; then by `index`.
+/// app): issues, then warnings, then anything else; the most severe first, a severity outside 1 to
+/// 5 counting as none, as the web app reads it; then by `index`.
 fn finding_rank(finding: &Value) -> (u8, std::cmp::Reverse<i64>, i64) {
     let kind = match finding.get("kind").and_then(Value::as_str) {
         Some("issue") => 0,
         Some("warning") => 1,
         _ => 2,
     };
-    let severity = finding.get("severity").and_then(Value::as_i64).unwrap_or(0);
+    let severity = finding.get("severity").and_then(Value::as_i64).filter(|severity| (1..=5).contains(severity)).unwrap_or(0);
 
     (kind, std::cmp::Reverse(severity), finding.get("index").and_then(Value::as_i64).unwrap_or(0))
 }
@@ -999,6 +1020,8 @@ pub fn parse_junit(bytes: &[u8]) -> ApiResult<ParsedRun> {
                 notes: Vec::new(),
                 issue_keys: Vec::new(),
                 session: None,
+                // JUnit says nothing of a setup: the framework names its file so.
+                setup: is_setup_file(&case.file),
             }
         })
         .collect();
@@ -1355,6 +1378,49 @@ mod tests {
 
         assert_eq!(ranked, vec![("issue".to_string(), 5), ("issue".to_string(), 4), ("issue".to_string(), 2), ("warning".to_string(), 3)]);
         assert_eq!(kept[TRIMMED], serde_json::json!({ "steps": 0, "findings": 2 }));
+    }
+
+    #[test]
+    fn a_severity_outside_one_to_five_ranks_as_none_as_the_web_app_lists_it() {
+        let finding = |index: usize, severity: i64| serde_json::json!({ "index": index, "kind": "issue", "severity": severity, "actual": "y".repeat(500_000) });
+        // A stray 9 would have ranked above the critical issues and kept its place; it ranks last of the issues.
+        let record = serde_json::json!({ "goal": "g", "steps": [], "findings": [finding(0, 9), finding(1, 5), finding(2, 4), finding(3, 1), finding(4, 3)] });
+        let kept: Value = serde_json::from_str(&kept_explore(&record).unwrap()).unwrap();
+        let indexes: Vec<i64> = kept["findings"].as_array().unwrap().iter().map(|f| f["index"].as_i64().unwrap()).collect();
+
+        assert_eq!(indexes, vec![1, 2, 4, 3]);
+        assert_eq!(finding_rank(&serde_json::json!({ "kind": "issue", "severity": 0 })), finding_rank(&serde_json::json!({ "kind": "issue", "severity": -2 })));
+    }
+
+    #[test]
+    fn an_exploration_started_signed_in_is_one_and_its_sign_in_names_no_issue() {
+        let mut document: Value = serde_json::from_slice(&report(serde_json::json!([
+            { "id": "s", "kind": "setup", "titlePath": ["sign in as WEB-2's office owner"], "file": "setup/owner.setup.e2e.ts", "status": "passed", "attempts": [] },
+            { "id": "e", "kind": "test", "titlePath": ["Explore WEB-1"], "file": "explore", "status": "passed", "attempts": [] },
+        ])))
+        .unwrap();
+        document["run"]["explore"] = serde_json::json!({ "goal": "Explore WEB-1", "steps": [], "findings": [] });
+        let mut run = parse_json(document.to_string().as_bytes()).unwrap();
+        run.find_issue_keys(&HashSet::from(["WEB".to_string()]));
+
+        assert!(run.explores_only());
+        assert_eq!(run.results.iter().map(|result| (result.file.as_str(), result.setup)).collect::<Vec<_>>(), vec![("setup/owner.setup.e2e.ts", true), ("explore", false)]);
+        assert!(run.results.iter().all(|result| result.issue_keys.is_empty()));
+
+        // A test of the suite beside it makes it a run of the suite, whose setup names its issues as any test does.
+        document["run"]["results"].as_array_mut().unwrap().push(serde_json::json!({ "id": "t", "titlePath": ["WEB-3 cart"], "file": "tests/cart.e2e.ts", "status": "passed", "attempts": [] }));
+        let mut suite = parse_json(document.to_string().as_bytes()).unwrap();
+        suite.find_issue_keys(&HashSet::from(["WEB".to_string()]));
+        assert!(!suite.explores_only());
+        assert_eq!(find(&suite, "sign in as WEB-2's office owner").issue_keys, vec!["WEB-2"]);
+    }
+
+    #[test]
+    fn a_setup_file_is_told_by_its_name_when_the_report_does_not_say() {
+        assert!(is_setup_file("setup/owner.setup.e2e.ts"));
+        assert!(is_setup_file("auth.setup.ts"));
+        assert!(!is_setup_file("tests.setup.d/cart.e2e.ts"));
+        assert!(!is_setup_file("tests/setup.e2e.ts"));
     }
 
     #[test]

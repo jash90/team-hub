@@ -7,27 +7,33 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/api.ts';
 import type { E2eExploration } from '@/bindings/E2eExploration.ts';
 import type { E2eExplorations } from '@/bindings/E2eExplorations.ts';
+import type { E2eFindingIssue } from '@/bindings/E2eFindingIssue.ts';
 import type { E2eProjectTests } from '@/bindings/E2eProjectTests.ts';
 import type { E2eRun } from '@/bindings/E2eRun.ts';
 import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
 import type { E2eSession } from '@/bindings/E2eSession.ts';
 import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
 import type { Project } from '@/bindings/Project.ts';
+import { IssueKey } from '@/components/issue-bits.tsx';
 import { Button, Empty, ErrorNote, SkeletonRows, Tag, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
-import type { Acting } from './actions.tsx';
+import type { Acting, FindingBug } from './actions.tsx';
 import {
   ENDED_TEXT,
   KIND_TEXT,
   SEVERITY_TEXT,
   STEP_STATUS_TEXT,
   evidenceOf,
+  findingsToFile,
+  issueOf,
   orderFindings,
   sessionStepOf,
   stepsRun,
+  toggled,
+  unfiled,
   type Evidence,
   type ExplorationReport,
   type ExploreFinding,
@@ -109,13 +115,27 @@ function Screenshot({ evidence, title }: { evidence: Evidence; title: string }) 
   return null;
 }
 
-function FindingCard({
+/** The issue a finding was filed as: its key, which opens it, and its status. */
+export function FiledIssue({ issue }: { issue: E2eFindingIssue }) {
+  return (
+    <span className="e2e-finding-issue" title={issue.summary}>
+      {`${t('Created')} `}
+      <IssueKey issue={issue} done={issue.category === 'done'} />
+      <Tag tone={issue.category === 'done' ? 'green' : issue.category === 'in_progress' ? 'blue' : 'neutral'}>{issue.status}</Tag>
+    </span>
+  );
+}
+
+export function FindingCard({
   finding,
   evidence,
   step,
   onStep,
   onBug,
   bugLabel,
+  issue,
+  chosen,
+  onChoose,
 }: {
   finding: ExploreFinding;
   evidence: Evidence;
@@ -123,19 +143,29 @@ function FindingCard({
   onStep: (() => void) | null;
   onBug: (() => void) | null;
   bugLabel: string;
+  /** The issue it was filed as: shown in place of the button, to anyone who sees the run. */
+  issue: E2eFindingIssue | null;
+  chosen: boolean;
+  /** Ticks it for "Create issues" (those who may edit, while it has no issue). */
+  onChoose: (() => void) | null;
 }) {
   const title = finding.title || t('Finding of an exploration');
 
   return (
     <li className={`e2e-finding e2e-finding-${finding.kind}`}>
       <header className="e2e-finding-head">
+        {!issue && onChoose && <input type="checkbox" checked={chosen} aria-label={t('Choose “{title}”', { title })} onChange={onChoose} />}
         <Tag tone={finding.kind === 'issue' ? 'red' : 'amber'}>{t(KIND_TEXT[finding.kind])}</Tag>
         {finding.severity !== null && <Tag>{t(SEVERITY_TEXT[finding.severity])}</Tag>}
         <strong>{title}</strong>
-        {onBug && (
-          <Button size="sm" icon="plus" onClick={onBug}>
-            {bugLabel}
-          </Button>
+        {issue ? (
+          <FiledIssue issue={issue} />
+        ) : (
+          onBug && (
+            <Button size="sm" icon="plus" onClick={onBug}>
+              {bugLabel}
+            </Button>
+          )
         )}
       </header>
       <dl className="e2e-finding-facts">
@@ -208,7 +238,24 @@ function trimmedText({ steps, findings }: { steps: number; findings: number }): 
  * the cost; the steps the agent ran, each of which seeks the recording to its moment; and the
  * findings, issues before warnings and the most severe first, each with its evidence.
  */
-export function ExplorationReportView({ report, run, results, project, data, act }: { report: ExplorationReport; run: E2eRun; results: E2eRunResult[]; project: Project; data: E2eProjectTests | undefined; act: (acting: Acting) => void }) {
+export function ExplorationReportView({
+  report,
+  run,
+  results,
+  findingIssues = [],
+  project,
+  data,
+  act,
+}: {
+  report: ExplorationReport;
+  run: E2eRun;
+  results: E2eRunResult[];
+  /** The issues findings were filed as (`E2eRunDetail.findingIssues`). */
+  findingIssues?: E2eFindingIssue[];
+  project: Project;
+  data: E2eProjectTests | undefined;
+  act: (acting: Acting) => void;
+}) {
   const result = results.find((candidate) => candidate.exploration) ?? null;
   const resultId = result?.id ?? null;
   const session = useRemote<E2eSession | null>(
@@ -222,6 +269,7 @@ export function ExplorationReportView({ report, run, results, project, data, act
   const artifacts = useMemo(() => attempts.flatMap((attempt) => attempt.artifacts), [attempts]);
   const playerSteps = useMemo(() => report.steps.map(sessionStepOf), [report.steps]);
   const findings = useMemo(() => orderFindings(report.findings), [report.findings]);
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
   const videoRef = useRef<HTMLVideoElement>(null);
   const playable = recordings.findIndex((recording) => recording.url !== null);
   const [recordingIndex, setRecordingIndex] = useState(Math.max(0, playable));
@@ -290,6 +338,16 @@ export function ExplorationReportView({ report, run, results, project, data, act
     return playable !== -1 && recordings.some((candidate) => offsetIn(shaped, candidate) !== null) ? () => seek(shaped) : null;
   };
 
+  const stepOf = (finding: ExploreFinding): ExploreStep | null => (finding.step === null ? null : (report.steps.find((candidate) => candidate.index === finding.step) ?? null));
+  /** What filing a finding needs: its step's title and its screenshot, when it has them. */
+  const bugOf = (finding: ExploreFinding): FindingBug => {
+    const evidence = evidenceOf(finding, artifacts, artifactUrl);
+
+    return { finding, runId: run.id, stepTitle: stepOf(finding)?.title || null, screenshotUrl: evidence.state === 'shown' ? evidence.url : null };
+  };
+  const open = unfiled(findings, findingIssues);
+  const toFile = findingsToFile(findings, findingIssues, chosen);
+
   const goToStep = (index: number): (() => void) | null => {
     const step = report.steps.find((candidate) => candidate.index === index);
 
@@ -352,31 +410,30 @@ export function ExplorationReportView({ report, run, results, project, data, act
         <header className="panel-head">
           <h2>{t('Findings')}</h2>
           <span className="tab-count">{findings.length}</span>
+          {data?.canEdit && toFile.length > 0 && (
+            <Button size="sm" icon="plus" className="e2e-findings-file-all" onClick={() => act({ kind: 'findings', bugs: toFile.map(bugOf) })}>
+              {toFile.length < open.length ? t('Create issues for the chosen ({count})', { count: toFile.length }) : t('Create issues for all ({count})', { count: toFile.length })}
+            </Button>
+          )}
         </header>
         {findings.length === 0 ? (
           <p className="muted panel-empty">{report.trimmed && report.trimmed.findings > 0 ? t('The findings were not kept: the report was over 2 MB.') : t('The agent found nothing to report.')}</p>
         ) : (
           <ol className="e2e-findings">
-            {findings.map((finding) => {
-              const evidence = evidenceOf(finding, artifacts, artifactUrl);
-              const step = finding.step === null ? null : (report.steps.find((candidate) => candidate.index === finding.step) ?? null);
-
-              return (
-                <FindingCard
-                  key={finding.index}
-                  finding={finding}
-                  evidence={evidence}
-                  step={step}
-                  onStep={finding.step === null ? null : goToStep(finding.step)}
-                  bugLabel={data?.bugTypeId ? t('Create bug') : t('Create issue')}
-                  onBug={
-                    data?.canEdit
-                      ? () => act({ kind: 'finding', bug: { finding, runId: run.id, stepTitle: step?.title || null, screenshotUrl: evidence.state === 'shown' ? evidence.url : null } })
-                      : null
-                  }
-                />
-              );
-            })}
+            {findings.map((finding) => (
+              <FindingCard
+                key={finding.key}
+                finding={finding}
+                evidence={evidenceOf(finding, artifacts, artifactUrl)}
+                step={stepOf(finding)}
+                onStep={finding.step === null ? null : goToStep(finding.step)}
+                bugLabel={data?.bugTypeId ? t('Create bug') : t('Create issue')}
+                onBug={data?.canEdit ? () => act({ kind: 'finding', bug: bugOf(finding) }) : null}
+                issue={issueOf(finding, findingIssues)}
+                chosen={chosen.has(finding.key)}
+                onChoose={data?.canEdit ? () => setChosen((earlier) => toggled(earlier, finding.key)) : null}
+              />
+            ))}
           </ol>
         )}
       </section>
@@ -414,29 +471,37 @@ export function firstPageKey(page: E2eExplorations | undefined): string {
   return page ? page.explorations.map((item) => item.id).join(',') : '';
 }
 
+/** The older pages of the list, and the first page (`firstPageKey`) they follow; `more`: null until one is loaded. */
+export type OlderPages = { key: string; items: E2eExploration[]; more: boolean | null };
+
+/**
+ * The older pages that follow the first page `key`: none when they were loaded after another first
+ * page (a run arrived or went), so a render never joins a new first page to the old older rows.
+ */
+export function olderPages(older: OlderPages, key: string): OlderPages {
+  return older.key === key ? older : { key, items: [], more: null };
+}
+
 /** A project's past explorations, newest first, each opening its report; older ones a page at a time. */
 export function ExplorationList({ project }: { project: Project }) {
   const first = useRemote(() => api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations`), [project.key], isOurs(project));
-  const [older, setOlder] = useState<E2eExploration[]>([]);
-  const [moreOlder, setMoreOlder] = useState<boolean | null>(null);
+  const [loaded, setLoaded] = useState<OlderPages>({ key: '', items: [], more: null });
   const [busy, run] = useBusy();
   const key = firstPageKey(first.data);
+  const older = olderPages(loaded, key);
   // The first page shown, so an older page asked for after another first page is dropped.
   const shown = useRef(key);
 
-  // A first page of other explorations (a run arrived or went) starts the list again.
   useEffect(() => {
     shown.current = key;
-    setOlder([]);
-    setMoreOlder(null);
   }, [key]);
 
   if (!first.data) {
     return first.error ? <ErrorNote message={first.error} /> : <SkeletonRows rows={4} />;
   }
 
-  const items = [...first.data.explorations, ...older];
-  const more = moreOlder ?? first.data.more;
+  const items = [...first.data.explorations, ...older.items];
+  const more = older.more ?? first.data.more;
 
   if (items.length === 0) {
     return <Empty icon="search" title={t('No exploration yet')}>{t('Start one with “Explore the app”: its report is listed here.')}</Empty>;
@@ -463,8 +528,11 @@ export function ExplorationList({ project }: { project: Project }) {
                   return;
                 }
 
-                setOlder((earlier) => [...earlier, ...page.explorations]);
-                setMoreOlder(page.more);
+                setLoaded((earlier) => {
+                  const kept = olderPages(earlier, base);
+
+                  return { key: base, items: [...kept.items, ...page.explorations], more: page.more };
+                });
               })
             }
           >

@@ -2812,7 +2812,34 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   gap: 8px;
 }
 
-.e2e-finding-head > button {
+.e2e-finding-head > button,
+.e2e-finding-issue {
+  margin-left: auto;
+}
+
+/* The issue a finding was filed as (TEAM-28 follow-up), where "Create issue" was. */
+.e2e-finding-issue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.e2e-finding-head > input[type='checkbox'] {
+  margin: 0;
+}
+
+.e2e-findings-to-file {
+  display: grid;
+  gap: 4px;
+  max-height: 320px;
+  margin: 0;
+  padding-left: 22px;
+  overflow: auto;
+}
+
+.panel-head > .e2e-findings-file-all {
   margin-left: auto;
 }
 

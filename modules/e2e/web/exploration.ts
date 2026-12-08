@@ -4,6 +4,7 @@
 // package: `explore`, `exploreStep`, `exploreFinding`). Pure, so `node --test` checks it
 // (`modules/e2e/tests/web/explore.test.ts`); the report is drawn by `exploration-report.tsx`.
 
+import type { E2eFindingIssue } from '@/bindings/E2eFindingIssue.ts';
 import type { E2eSessionArtifact } from '@/bindings/E2eSessionArtifact.ts';
 import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
 
@@ -81,6 +82,8 @@ export type ExploreStep = {
 export type FindingKind = 'issue' | 'warning';
 
 export type ExploreFinding = {
+  /** What the finding is known by, as the server knows it (`findings::finding_key`): its `id`, else `#` and its index. */
+  key: string;
   /** The order it was reported in. */
   index: number;
   kind: FindingKind;
@@ -162,9 +165,12 @@ function findingOf(value: unknown, position: number): ExploreFinding | null {
   }
 
   const severity = whole(finding.severity, 1);
+  const index = whole(finding.index, 0) ?? position;
+  const id = text(finding.id);
 
   return {
-    index: whole(finding.index, 0) ?? position,
+    key: id ?? `#${index}`,
+    index,
     kind: finding.kind,
     severity: severity !== null && severity <= 5 ? severity : null,
     title: text(finding.title) ?? '',
@@ -286,4 +292,46 @@ export function modelFact(job: { state: string; model: string | null; modelProvi
   }
 
   return ['the suite’s own', {}];
+}
+
+/** The issue a finding was filed as, when it was (`E2eRunDetail.findingIssues`). */
+export function issueOf(finding: Pick<ExploreFinding, 'key'>, issues: E2eFindingIssue[]): E2eFindingIssue | null {
+  return issues.find((issue) => issue.finding === finding.key) ?? null;
+}
+
+/** The findings no issue was filed as yet, in the order given. */
+export function unfiled<T extends Pick<ExploreFinding, 'key'>>(findings: T[], issues: E2eFindingIssue[]): T[] {
+  return findings.filter((finding) => issueOf(finding, issues) === null);
+}
+
+/**
+ * The findings "Create issues" files at once: those chosen by their boxes, else all of them; never
+ * one that has its issue already (a box stays ticked while its issue is made).
+ */
+export function findingsToFile<T extends Pick<ExploreFinding, 'key'>>(findings: T[], issues: E2eFindingIssue[], chosen: ReadonlySet<string>): T[] {
+  const open = unfiled(findings, issues);
+  const picked = open.filter((finding) => chosen.has(finding.key));
+
+  return picked.length > 0 ? picked : open;
+}
+
+/** The choice of findings with one more, or one fewer. */
+export function toggled(chosen: ReadonlySet<string>, key: string): Set<string> {
+  const next = new Set(chosen);
+
+  if (!next.delete(key)) {
+    next.add(key);
+  }
+
+  return next;
+}
+
+/**
+ * The type the findings are filed as, picked first: the project's Bug when it has one, else its
+ * first type an issue of its own can have (not an epic or a subtask, which the server refuses).
+ */
+export function findingTypes<T extends { id: number; level: string }>(types: T[], bugTypeId: number | null): { types: T[]; chosen: number | null } {
+  const standard = types.filter((type) => type.level === 'standard');
+
+  return { types: standard, chosen: bugTypeId !== null && standard.some((type) => type.id === bugTypeId) ? bugTypeId : (standard[0]?.id ?? null) };
 }
