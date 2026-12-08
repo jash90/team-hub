@@ -471,3 +471,54 @@ async fn another_organization_on_the_same_site_keeps_its_webhooks() {
     assert_eq!(stored(&setup.app, 2), Some(theirs));
     assert!(logged(&setup.app, 2).len() == 1, "only their own registration is in their log");
 }
+
+#[tokio::test]
+async fn ids_of_another_site_are_never_sent_to_this_one() {
+    let setup = imported().await;
+    let olga = other_company(&setup.app, "Olga Other");
+
+    // Organization 2 has webhook X on this site.
+    connect(&setup, 2, olga.user.id);
+    tie(&setup.app, &olga, "THEIRS", "WEB", SITE);
+    reconcile(&setup.app, 2).await;
+    let theirs = stored(&setup.app, 2).unwrap().0;
+
+    // Organization 1 registered on another site, where its webhook happens to have the same id;
+    // then an owner connected it to this site.
+    let stale = |app: &App| {
+        execute(
+            app,
+            &format!(
+                "INSERT INTO jira_webhook (org_id, cloud_id, webhook_ids, jql, expires_at, registered_by, registered_at)
+                 VALUES (1, 'cloud-old', '[{}]', 'project IN (WEB)', '{}', {}, '2026-12-01T00:00:00Z')
+                 ON CONFLICT (org_id) DO UPDATE SET cloud_id = excluded.cloud_id, webhook_ids = excluded.webhook_ids",
+                theirs[0],
+                (Utc::now() + Duration::days(20)).to_rfc3339(),
+                setup.admin.user.id
+            ),
+        )
+    };
+
+    stale(&setup.app);
+    reconcile(&setup.app, FIRST_ORG).await;
+
+    let ours = stored(&setup.app, FIRST_ORG).unwrap().0;
+    assert_eq!(ours.len(), 1);
+    assert_ne!(ours, theirs);
+
+    // Disconnecting with such an id stored deletes nothing of theirs either.
+    stale(&setup.app);
+    let app = setup.app.clone();
+    tokio::task::spawn_blocking(move || {
+        let held = JiraModule.atlassian_disconnecting(&app, FIRST_ORG);
+        app.db.write(|tx| atlassian::disconnect(tx, &Actor::system("tests"), FIRST_ORG)).unwrap();
+        drop(held);
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(bodies(&setup, "DELETE"), Vec::<Value>::new());
+    assert!(webhooks(&setup).iter().any(|webhook| webhook.id == theirs[0]));
+    assert_eq!(stored(&setup.app, 2).unwrap().0, theirs);
+    assert_eq!(stored(&setup.app, FIRST_ORG), None);
+}

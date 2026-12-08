@@ -194,6 +194,59 @@ async fn an_owner_connects_the_organization_to_its_one_site_and_the_tokens_stay_
     assert!(!atlassian_connected(&hub.app, 1));
 }
 
+/// A module that notes, when an owner disconnects, whether the connection still worked as it was
+/// asked (`atlassian_disconnecting`), and still when what it answered was let go of.
+struct Probe(Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>);
+
+struct Held(App, Arc<std::sync::Mutex<Vec<(&'static str, bool)>>>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let connected = self.0.read(|connection| atlassian::is_connected(connection, 1)).unwrap();
+        self.1.lock().unwrap().push(("let go", connected));
+    }
+}
+
+impl hub_app::Module for Probe {
+    fn meta(&self) -> hub_app::ModuleMeta {
+        hub_app::ModuleMeta { id: "probe", name: "Probe", description: "Notes disconnects.", version: "0", depends_on: &[], default_enabled: false }
+    }
+
+    fn atlassian_disconnecting(&self, app: &App, org_id: i64) -> Option<Box<dyn std::any::Any>> {
+        let connected = app.read(|connection| atlassian::is_connected(connection, org_id)).unwrap();
+        self.0.lock().unwrap().push(("asked", connected));
+
+        Some(Box::new(Held(app.clone(), self.0.clone())))
+    }
+}
+
+/// What a module registered through the connection (Jira's webhooks, TEAM-57) is removed while
+/// the tokens still work: every module, switched off or not, is asked before the connection goes,
+/// and what it answers is held until it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_modules_are_asked_before_the_connection_goes_and_hold_until_it_has() {
+    let atlassian = FakeAtlassian::start().await;
+    let config = Config {
+        base_url: "https://hub.example/".to_string(),
+        atlassian_auth_url: atlassian.url.clone(),
+        atlassian_api_url: atlassian.url.clone(),
+        ..Config::for_tests(directory())
+    };
+    let noted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut all = modules();
+    all.push(Arc::new(Probe(noted.clone())));
+    let app = App::new(config, all).unwrap();
+    let mut admin = Client::new(build_router(app.clone()));
+
+    admin.setup(false).await;
+    admin.put("/api/admin/atlassian", json!({ "clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET })).await;
+    connect(&mut admin).await;
+    assert!(atlassian_connected(&app, 1));
+
+    assert_eq!(admin.delete("/api/atlassian").await["state"], "none");
+    assert_eq!(*noted.lock().unwrap(), vec![("asked", true), ("let go", false)]);
+}
+
 /// The audit log of organization 1 (TEAM-63), oldest first: kind, who (a name or a system's
 /// label) and the target, for what Atlassian did.
 fn audit(app: &App) -> Vec<(String, String, String)> {

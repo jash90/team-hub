@@ -26,8 +26,10 @@
 //!   fewer than [`REFRESH_WITHIN`] are left. Refreshing ignores ids Jira no longer knows, so the
 //!   app's webhooks are listed first, and missing ones are registered again.
 //! - When an owner disconnects, they are deleted while the tokens still work
-//!   ([`disconnecting`]). Only ids of this organization's own row are ever deleted: two
-//!   organizations a person connected to one site share Jira's limit, never each other's webhooks.
+//!   ([`disconnecting`]). Only ids of this organization's own row are ever deleted, and only on
+//!   the site they were registered on (after a reconnect to another site the old ones are left to
+//!   run out): two organizations a person connected to one site share Jira's limit, never each
+//!   other's webhooks.
 //! - A failure is stored in `jira_webhook.error`, tried again after [`RETRY_AFTER`] (at once when
 //!   an owner connects again), and never touches the pull of the projects.
 //!
@@ -367,6 +369,23 @@ fn client(app: &App, org_id: Id) -> ApiResult<Client> {
     Client::through_atlassian(app, org_id, &atlassian::access(app, org_id)?)
 }
 
+/// Deletes the webhooks of the organization's row at Jira, through its connection, when that still
+/// reaches the site they were registered on. Ids of another site mean nothing on this one (and may
+/// be somebody else's there): they are only forgotten, and their site lets them run out.
+fn delete_stored(app: &App, org_id: Id, row: &Row) -> ApiResult<()> {
+    if row.ids.is_empty() {
+        return Ok(());
+    }
+
+    let access = atlassian::access(app, org_id)?;
+
+    if access.cloud_id != row.cloud_id {
+        return Ok(());
+    }
+
+    client(app, org_id)?.delete_webhooks(&row.ids)
+}
+
 fn delivery_url(app: &App) -> String {
     format!("{}{DELIVERY_PATH}", app.config.base_url.trim_end_matches('/'))
 }
@@ -375,7 +394,8 @@ fn delivery_url(app: &App) -> String {
 /// only when the old ones were not deleted: once they are, what came of the new ones is the answer,
 /// none made included.
 fn register(app: &App, org_id: Id, client: &Client, wanted: &Wanted, before: Option<&Row>) -> ApiResult<Registered> {
-    if let Some(before) = before.filter(|row| !row.ids.is_empty()) {
+    // Only on the site they were registered on: there, the ids are this organization's.
+    if let Some(before) = before.filter(|row| !row.ids.is_empty() && row.cloud_id == wanted.cloud_id) {
         client.delete_webhooks(&before.ids)?;
     }
 
@@ -493,7 +513,7 @@ pub fn reconcile(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
                         return Ok(());
                     }
 
-                    if let Err(error) = client(app, org_id).and_then(|client| client.delete_webhooks(&row.ids)) {
+                    if let Err(error) = delete_stored(app, org_id, &row) {
                         return failed(app, org_id, &error, now);
                     }
                 }
@@ -574,7 +594,7 @@ pub fn disconnecting(app: &App, org_id: Id) -> Turn {
 
     if let Ok(Some(row)) = found {
         if !row.ids.is_empty() {
-            if let Err(error) = client(app, org_id).and_then(|client| client.delete_webhooks(&row.ids)) {
+            if let Err(error) = delete_stored(app, org_id, &row) {
                 tracing::warn!("Jira's webhooks of organization {org_id} were not deleted as it disconnected: {}", error.message);
             }
         }
