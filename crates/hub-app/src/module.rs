@@ -228,6 +228,14 @@ pub trait Module: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The kinds of things this module puts at an end of a `link` besides issues (the wiki:
+    /// `page`), each with a query of the ids, as text, of the organization `?1`'s. An
+    /// organization's archive takes the links with an end among its things, besides those with
+    /// an end at one of its issues. Called for switched-off modules too.
+    fn org_link_ends(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
+
     /// Called after the transaction that produced the event has committed.
     fn on_event(&self, _app: &App, _event: &Event) {}
 

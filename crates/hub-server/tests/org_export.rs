@@ -478,3 +478,195 @@ async fn an_archive_is_its_organizations_alone_when_both_ask() {
     assert_eq!(strings(&app, "SELECT CAST(count(*) AS TEXT) FROM org_export"), ["2"]);
     assert_ne!(first["id"], second["id"]);
 }
+
+fn count(app: &App, sql: &str, org: Option<i64>) -> i64 {
+    app.read(|connection| {
+        Ok(match org {
+            Some(org) => connection.query_row(sql, [org], |row| row.get(0))?,
+            None => connection.query_row(sql, [], |row| row.get(0))?,
+        })
+    })
+    .unwrap_or_else(|error| panic!("{sql}: {}", error.message))
+}
+
+fn id(app: &App, sql: &str) -> i64 {
+    count(app, sql, None)
+}
+
+/// A row of the organization in every table that holds the organization's rows and that the
+/// scene leaves empty, the modules' too: what `org`'s owner `user` has in project `project`, issue
+/// `issue`, space `space` and page `page`. `tag` and `n` keep what must be unique apart.
+fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
+    let project = id(app, &format!("SELECT min(id) FROM project WHERE org_id = {org}"));
+    let issue = id(app, &format!("SELECT min(id) FROM issue WHERE project_id = {project}"));
+    let space = id(app, &format!("SELECT min(id) FROM wiki_space WHERE org_id = {org}"));
+    let page = id(app, &format!("SELECT min(id) FROM wiki_page WHERE space_id = {space}"));
+    let at = "'2026-01-01T00:00:00.000Z'";
+
+    exec(
+        app,
+        &format!(
+            "INSERT INTO org_former_member (org_id, user_id, left_at) VALUES ({org}, {user}, {at});
+             INSERT INTO org_join_request (org_id, user_id, created_at) VALUES ({org}, {user}, {at});
+             INSERT INTO org_setting (org_id, key, value) VALUES ({org}, 'test:{tag}', '\"x\"');
+             INSERT INTO invitation (org_id, user_id, token_hash, email, sent_at, expires_at) VALUES ({org}, {user}, 'digest-{tag}', 'x@{tag}.example', {at}, {at});
+             INSERT INTO atlassian_connection (org_id, state, connected_at) VALUES ({org}, 'connected', {at});
+             INSERT OR IGNORE INTO project_member (project_id, user_id, role) VALUES ({project}, {user}, 'admin');
+             INSERT INTO project_module_off (project_id, module_id) VALUES ({project}, 'timeline');
+             INSERT INTO project_example (project_id, kind, item_id) VALUES ({project}, 'issue', {issue});
+             INSERT INTO transition (project_id, to_status_id, name) SELECT {project}, min(id), 'go' FROM status WHERE project_id = {project};
+             INSERT INTO component (project_id, name) VALUES ({project}, 'Part {tag}');
+             INSERT INTO version (project_id, name) VALUES ({project}, 'v-{tag}');
+             INSERT INTO sprint (project_id, name) VALUES ({project}, 'Sprint {tag}');
+             INSERT INTO scheduled_task (project_id, kind, name, slot, run_as, created_at) VALUES ({project}, 'k', 'n', 'morning', {user}, {at});
+             INSERT INTO schedule_slot_run (project_id, slot, ran_for, ran_at) VALUES ({project}, 'morning', '2026-01-01', {at});
+             INSERT INTO issue_label (issue_id, label) VALUES ({issue}, 'label-{tag}');
+             INSERT INTO issue_component (issue_id, component_id) SELECT {issue}, id FROM component WHERE project_id = {project};
+             INSERT INTO issue_link (source_id, target_id, type, created_at) VALUES ({issue}, {issue}, 'relates', {at});
+             INSERT INTO comment (issue_id, author_id, body, created_at, updated_at) VALUES ({issue}, {user}, 'c', {at}, {at});
+             INSERT OR IGNORE INTO watcher (issue_id, user_id) VALUES ({issue}, {user});
+             INSERT INTO change (issue_id, actor_id, field, created_at) VALUES ({issue}, {user}, 'summary', {at});
+             INSERT INTO worklog (issue_id, user_id, minutes, started_at) VALUES ({issue}, {user}, 5, {at});
+             INSERT INTO filter (owner_id, name, query, created_at, org_id) VALUES ({user}, 'f', 'q', {at}, {org});
+             INSERT INTO notification (user_id, kind, issue_id, text, created_at, org_id) VALUES ({user}, 'k', {issue}, 't', {at}, {org});
+             INSERT INTO link (from_kind, from_id, to_kind, to_id, relation, created_at) VALUES ('thing', '{tag}', 'issue', '{issue}', 'r', {at});
+             INSERT INTO link (from_kind, from_id, to_kind, to_id, relation, created_at) VALUES ('page', '{page}', 'page', '{page}', 'r', {at});
+
+             INSERT INTO agent_run (issue_id, project_id, kind, requested_by, created_at) VALUES ({issue}, {project}, 'implement', {user}, {at});
+             INSERT INTO agent_run_event (run_id, kind, text, at) SELECT id, 'k', 't', {at} FROM agent_run WHERE project_id = {project};
+             INSERT INTO agent_proposal (run_id, kind, payload, created_at) SELECT id, 'k', '{{}}', {at} FROM agent_run WHERE project_id = {project};
+             INSERT INTO agent_run_changes (run_id, body, updated_at) SELECT id, 'b', {at} FROM agent_run WHERE project_id = {project};
+             INSERT INTO agent_runner (org_id, id, name, user_id, kinds, last_seen_at) VALUES ({org}, 'runner-{tag}', 'r', {user}, '[]', {at});
+
+             INSERT INTO gh_repo (project_id, owner, name, created_at) VALUES ({project}, 'acme', 'repo-{tag}', {at});
+             INSERT INTO gh_pr (repo_id, number, title, state, head_ref, base_ref, url, updated_at) SELECT id, 1, 't', 'open', 'h', 'main', 'u', {at} FROM gh_repo WHERE project_id = {project};
+             INSERT INTO gh_branch (repo_id, name, url, updated_at) SELECT id, 'b', 'u', {at} FROM gh_repo WHERE project_id = {project};
+             INSERT INTO gh_commit (repo_id, sha, message, url, committed_at) SELECT id, 'sha', 'm', 'u', {at} FROM gh_repo WHERE project_id = {project};
+             INSERT INTO gh_ref (issue_id, kind, ref_id) VALUES ({issue}, 'pr', 1);
+             INSERT INTO gh_drift (issue_id, kind) VALUES ({issue}, 'k');
+             INSERT INTO gh_rule (project_id, trigger, status_id) SELECT {project}, 'merged', min(id) FROM status WHERE project_id = {project};
+             INSERT INTO gh_delivery (delivery_id, event, received_at, outcome, org_id) VALUES ('d-{tag}', 'push', {at}, 'ok', {org});
+             INSERT INTO gh_installation (id, account_login, account_type, claimed_by, created_at, updated_at, org_id) VALUES ({n}, 'acct-{tag}', 'Organization', {user}, {at}, {at}, {org});
+             INSERT INTO gh_installation_repo (installation_id, github_id, owner, name) VALUES ({n}, {n}, 'acme', 'r');
+             INSERT INTO gh_unfinished_installation (installation_id, org_id, started_at) VALUES ({n}, {org}, {at});
+
+             INSERT INTO jira_project (project_id, remote_key) VALUES ({project}, 'R{tag}');
+             INSERT INTO jira_issue (issue_id, remote_id, remote_key, imported_at) VALUES ({issue}, '1', 'R-1', {at});
+             INSERT INTO jira_item (issue_id, kind, remote_id, local_id) VALUES ({issue}, 'comment', '1', 0);
+             INSERT INTO jira_sprint (project_id, remote_id, sprint_id) SELECT {project}, '1', min(id) FROM sprint WHERE project_id = {project};
+             INSERT INTO jira_version (project_id, remote_id, version_id, snapshot) SELECT {project}, '1', min(id), '{{}}' FROM version WHERE project_id = {project};
+             INSERT INTO jira_component (project_id, remote_id, component_id, snapshot) SELECT {project}, '1', min(id), '{{}}' FROM component WHERE project_id = {project};
+             INSERT INTO jira_creation (reference, project_id, created_at) VALUES ('ref-{tag}', {project}, {at});
+             INSERT INTO jira_problem (project_id, issue_id, subject, reason, since) VALUES ({project}, {issue}, 's', 'r', {at});
+             INSERT INTO jira_deleted (project_id, remote_key) VALUES ({project}, 'R-9');
+             INSERT INTO jira_pending (project_id, remote_key, reason, since) VALUES ({project}, 'R-2', 'r', {at});
+             INSERT INTO jira_dirty (issue_id, since) VALUES ({issue}, {at});
+             INSERT INTO jira_conflict (issue_id, field, local, remote, since) VALUES ({issue}, 'f', 'l', 'r', {at});
+             INSERT INTO jira_pushed_change (issue_id, history_id) VALUES ({issue}, 1);
+             INSERT INTO jira_link (source_id, target_id, type) VALUES ({issue}, {issue}, 't');
+             INSERT INTO jira_local (kind, local_id) VALUES ('issue', {issue});
+             INSERT INTO jira_local (kind, local_id) SELECT 'comment', id FROM comment WHERE issue_id = {issue};
+             INSERT INTO jira_local (kind, local_id) SELECT 'worklog', id FROM worklog WHERE issue_id = {issue};
+             INSERT INTO jira_local (kind, local_id) SELECT 'attachment', id FROM attachment WHERE issue_id = {issue};
+             INSERT INTO jira_local (kind, local_id) SELECT 'link', id FROM issue_link WHERE source_id = {issue};
+             INSERT INTO jira_local (kind, local_id) SELECT 'version', id FROM version WHERE project_id = {project};
+             INSERT INTO jira_local (kind, local_id) SELECT 'component', id FROM component WHERE project_id = {project};
+             INSERT INTO jira_local (kind, local_id) SELECT 'sprint', id FROM sprint WHERE project_id = {project};
+             INSERT INTO jira_user (org_id, account, user_id) VALUES ({org}, 'acc-{tag}', {user});
+             INSERT INTO jira_job (kind, project_key, created_at, org_id) VALUES ('import', 'K', {at}, {org});
+             INSERT INTO jira_upload (filename, content, created_at, org_id) VALUES ('f.csv', 'c', {at}, {org});
+
+             INSERT INTO wiki_detached (space_id, source_id, page_id) VALUES ({space}, 'src-{tag}', {page});
+             INSERT INTO confluence_import (space_id, last_run_at, last_report) VALUES ({space}, {at}, '{{}}');
+             INSERT INTO confluence_locked (page_id, hash, storage) VALUES ({page}, 'h', 's');
+             INSERT INTO timeline_span (issue_id, start_date) VALUES ({issue}, '2026-01-01');
+
+             INSERT INTO e2e_run (project_id, format, status, started_at, created_at) VALUES ({project}, 'json', 'passed', {at}, {at});
+             INSERT INTO e2e_test (project_id, file, title, created_at) VALUES ({project}, 'a.spec', 't', {at});
+             INSERT INTO e2e_result (run_id, test_id, status) SELECT r.id, t.id, 'passed' FROM e2e_run r, e2e_test t WHERE r.project_id = {project} AND t.project_id = {project};
+             INSERT INTO e2e_unlinked (test_id, issue_id) SELECT id, {issue} FROM e2e_test WHERE project_id = {project};
+             INSERT OR IGNORE INTO e2e_settings (project_id, git_ref, directory, install_command, run_args, video, trace, timeout_minutes, updated_at)
+                 VALUES ({project}, 'main', '', '', '', 'on', 'on', 30, {at});
+             INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at) VALUES ({project}, 'done', 'acme/r', 'main', 'on', 'on', {user}, {at});
+             INSERT INTO e2e_job_log (job_id, seq, text) SELECT id, 1, 'log' FROM e2e_job WHERE project_id = {project};
+             INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) SELECT id, 'shot.png', 'screenshot', 3, 'x', {at} FROM e2e_run WHERE project_id = {project};
+             INSERT INTO e2e_artifact_removed (run_id, path, removed_at) SELECT id, 'old.webm', {at} FROM e2e_run WHERE project_id = {project};
+             INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, tests, listed_at) VALUES ({project}, 'sha', '', 'main', '[]', {at});
+             INSERT INTO e2e_runner (org_id, id, user_id, name, last_seen_at) VALUES ({org}, 'runner-{tag}', {user}, 'r', {at});"
+        ),
+    );
+}
+
+#[tokio::test]
+async fn every_query_selects_all_of_its_organizations_rows_and_none_of_another() {
+    // Both organizations have a row in every table that holds an organization's rows.
+    let Hub { app, .. } = hub().await;
+    let olga = id(&app, "SELECT id FROM user WHERE email = 'olga@other.example'");
+    fill(&app, 1, 1, "one", 9001);
+    fill(&app, 2, olga, "two", 9002);
+
+    for table in exports::tables(&app) {
+        let Export::Rows(sql) = &table.export else { continue };
+        let name = table.table;
+        let total = count(&app, &format!("SELECT count(*) FROM {name}"), None);
+        let selected = format!("SELECT count(*) FROM ({sql})");
+        let (first, second) = (count(&app, &selected, Some(1)), count(&app, &selected, Some(2)));
+
+        assert!(first > 0 && second > 0, "{name}: each organization has rows ({first}, {second})");
+        assert_eq!(count(&app, &selected, Some(999)), 0, "{name} selects rows of an organization that has none");
+        // Every row is one organization's: a query that took another's, or left out its own,
+        // would not add up.
+        assert_eq!(first + second, total, "{name}: organization 1 has {first}, organization 2 {second}, of {total}");
+    }
+}
+
+#[tokio::test]
+async fn an_attachment_with_an_odd_name_is_where_its_row_says() {
+    let Hub { app, mut admin, .. } = hub().await;
+    let directory = app.config.attachments_dir();
+
+    for (index, name) in ["../escape\\name.txt", "..", "a/b/c.txt", " . "].iter().enumerate() {
+        let stored = format!("odd-{index}");
+        std::fs::write(directory.join(&stored), format!("odd file {index}")).unwrap();
+        app.db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO attachment (issue_id, filename, mime, size, path, uploader_id, created_at)
+                     SELECT id, ?1, 'text/plain', 10, ?2, 1, '2026-01-01T00:00:00.000Z' FROM issue WHERE key = 'WEB-1'",
+                    (name, &stored),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    let export = export(&mut admin).await;
+    let entries = download(&admin, &export).await;
+    let attachments = table(&entries, "attachment");
+    assert_eq!(attachments.len(), 5);
+
+    for attachment in attachments {
+        let path = attachment["archive_path"].as_str().unwrap();
+        assert!(entries.contains_key(path), "{path} is in the archive: {:?}", entries.keys().collect::<Vec<_>>());
+        assert!(!path.trim_start_matches("files/attachments/").split('/').skip(1).any(|part| part.is_empty() || part.chars().all(|c| c == '.')), "{path}");
+        assert_eq!(path.matches('/').count(), 3, "{path} has no folders of its own");
+    }
+}
+
+#[tokio::test]
+async fn an_archive_that_cannot_be_made_fails_and_the_next_one_is_made() {
+    let Hub { app, mut admin, .. } = hub().await;
+    // Where the archives go is taken by a file.
+    let exports_dir = app.config.data_dir.join("exports");
+    std::fs::write(&exports_dir, b"in the way").unwrap();
+
+    admin.post("/api/org/export", json!({})).await;
+    let failed = finished(&mut admin).await;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["downloadUrl"], Value::Null);
+    assert_eq!(strings(&app, "SELECT state FROM org_export"), ["failed"]);
+
+    std::fs::remove_file(&exports_dir).unwrap();
+    export(&mut admin).await;
+    assert_eq!(export_files(&app), 1, "nothing unfinished is left beside the archive");
+}

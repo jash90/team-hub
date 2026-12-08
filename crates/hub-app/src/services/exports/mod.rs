@@ -41,162 +41,13 @@ use crate::config::Config;
 use crate::db::query_all;
 use crate::error::{ApiError, ApiResult};
 
+mod tables;
+
+pub use tables::{core_tables, secret_looking, tables, Export, OrgTable, ORG_ISSUES, ORG_PROJECTS};
+use tables::entry_name;
+
 /// A ready archive can be downloaded for this many days; then it is deleted.
 pub const KEPT_DAYS: i64 = 7;
-
-/// The ids of the organization `?1`'s projects, for a query of an `OrgTable`.
-pub const ORG_PROJECTS: &str = "SELECT id FROM project WHERE org_id = ?1";
-/// The ids of the organization `?1`'s issues.
-pub const ORG_ISSUES: &str = "SELECT id FROM issue WHERE project_id IN (SELECT id FROM project WHERE org_id = ?1)";
-
-/// What goes into the archive of a table.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Export {
-    /// The rows of the organization, as this query selects them: `?1` is the organization's id,
-    /// and only its rows may come out. Select the columns by name when the table has any that is
-    /// a secret, or names one (`secret_looking`).
-    Rows(String),
-    /// Nothing, for the reason given: the table holds nothing of an organization's, or only what
-    /// may never leave the server (credentials, digests of links, sealed secrets).
-    Left(&'static str),
-}
-
-/// One table of the database and what of it goes into an organization's archive. Every table
-/// must have exactly one, the core's or a module's, so that a new table is not forgotten.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OrgTable {
-    pub table: &'static str,
-    pub export: Export,
-}
-
-impl OrgTable {
-    /// The rows `sql` selects of the organization `?1`.
-    pub fn rows(table: &'static str, sql: impl Into<String>) -> Self {
-        Self { table, export: Export::Rows(sql.into()) }
-    }
-
-    /// Nothing of the table, because of `why`.
-    pub fn left(table: &'static str, why: &'static str) -> Self {
-        Self { table, export: Export::Left(why) }
-    }
-
-    /// Every row whose `org_id` is the organization's.
-    pub fn of_org(table: &'static str) -> Self {
-        Self::rows(table, format!("SELECT * FROM {table} WHERE org_id = ?1"))
-    }
-
-    /// Every row whose `project_id` is one of the organization's projects.
-    pub fn of_projects(table: &'static str) -> Self {
-        Self::rows(table, format!("SELECT * FROM {table} WHERE project_id IN ({ORG_PROJECTS})"))
-    }
-
-    /// Every row whose `issue_id` is one of the organization's issues.
-    pub fn of_issues(table: &'static str) -> Self {
-        Self::rows(table, format!("SELECT * FROM {table} WHERE issue_id IN ({ORG_ISSUES})"))
-    }
-}
-
-/// Whether a column's name says it holds a secret, or the digest of one: such a column never goes
-/// into an archive. `secret`, `token`, `password`, `nonce`, `sealed` or `csrf` as a word of the
-/// name (`token_hash`, `api_key` does not count, `input_tokens` neither), a name ending in `_hash`,
-/// and the code that lets people ask to join (`join_code`).
-pub fn secret_looking(column: &str) -> bool {
-    let column = column.to_ascii_lowercase();
-
-    column.ends_with("_hash")
-        || column == "join_code"
-        || column.split('_').any(|word| matches!(word, "secret" | "token" | "password" | "nonce" | "sealed" | "csrf"))
-}
-
-/// The core's tables and what of each goes into an organization's archive.
-pub fn core_tables() -> Vec<OrgTable> {
-    let issues_as_text = format!("SELECT CAST(id AS TEXT) FROM ({ORG_ISSUES})");
-
-    vec![
-        OrgTable::rows("organization", "SELECT id, name, created_at, founded_by FROM organization WHERE id = ?1"),
-        // Its members and former members, whom its issues, comments and changes name; never a
-        // password hash, nor what belongs to the account alone.
-        OrgTable::rows(
-            "user",
-            "SELECT id, email, name, color, language, created_at FROM user
-             WHERE id IN (SELECT user_id FROM org_member WHERE org_id = ?1 UNION SELECT user_id FROM org_former_member WHERE org_id = ?1)",
-        ),
-        OrgTable::of_org("org_member"),
-        OrgTable::of_org("org_former_member"),
-        OrgTable::of_org("org_join_request"),
-        OrgTable::of_org("org_setting"),
-        OrgTable::of_org("org_storage"),
-        OrgTable::rows(
-            "invitation",
-            "SELECT org_id, user_id, email, name, role, invited_by, sent_at, expires_at, mailed FROM invitation WHERE org_id = ?1",
-        ),
-        OrgTable::of_org("atlassian_connection"),
-        OrgTable::of_org("project"),
-        OrgTable::of_projects("project_member"),
-        OrgTable::of_projects("project_module_off"),
-        OrgTable::of_projects("project_example"),
-        OrgTable::of_projects("issue_type"),
-        OrgTable::of_projects("status"),
-        OrgTable::of_projects("transition"),
-        OrgTable::of_projects("component"),
-        OrgTable::of_projects("version"),
-        OrgTable::of_projects("sprint"),
-        OrgTable::of_projects("scheduled_task"),
-        OrgTable::of_projects("schedule_slot_run"),
-        OrgTable::of_projects("issue"),
-        OrgTable::of_issues("issue_label"),
-        OrgTable::of_issues("issue_component"),
-        OrgTable::rows("issue_link", format!("SELECT * FROM issue_link WHERE source_id IN ({ORG_ISSUES}) AND target_id IN ({ORG_ISSUES})")),
-        OrgTable::of_issues("comment"),
-        // Where each file is in the archive, in place of where the server keeps it.
-        OrgTable::rows(
-            "attachment",
-            format!(
-                "SELECT id, issue_id, filename, mime, size, uploader_id, created_at, org_id, 'files/attachments/' || id || '/' || filename AS archive_path
-                 FROM attachment WHERE issue_id IN ({ORG_ISSUES})"
-            ),
-        ),
-        OrgTable::of_issues("watcher"),
-        OrgTable::of_issues("change"),
-        OrgTable::of_issues("worklog"),
-        OrgTable::of_org("filter"),
-        OrgTable::of_org("notification"),
-        OrgTable::of_org("event"),
-        // Links have no organization of their own: those to or from one of its issues.
-        OrgTable::rows(
-            "link",
-            format!("SELECT * FROM link WHERE (from_kind = 'issue' AND from_id IN ({issues_as_text})) OR (to_kind = 'issue' AND to_id IN ({issues_as_text}))"),
-        ),
-        OrgTable::left("mail_outbox", "mail waiting to be sent, or sent: the news itself is in the issues and notifications"),
-        OrgTable::left("mail_preference", "how each person wants their mail: their account's, not the organization's"),
-        OrgTable::left("mail_suppression", "addresses mail does not go to, for the whole instance"),
-        OrgTable::left("mail_digest", "when each person last got their daily summary"),
-        OrgTable::left("session", "sign-in sessions are credentials"),
-        OrgTable::left("api_token", "API tokens are credentials"),
-        OrgTable::left("desktop_pairing", "desktop apps asking to sign in: credentials, and gone within minutes"),
-        OrgTable::left("password_link", "links that set a new password: credentials of an account"),
-        OrgTable::left("address_link", "links that confirm an address: credentials of an account"),
-        OrgTable::left("atlassian_oauth_state", "trips to Atlassian under way: credentials"),
-        OrgTable::left("org_secret", "the organization's tokens, sealed with the instance's key"),
-        OrgTable::left("secret", "the instance's sealed tokens and people's own keys"),
-        OrgTable::left("setting", "the instance's settings"),
-        OrgTable::left("org_export", "the archives themselves"),
-        OrgTable::left("migration", "which migrations the database has had"),
-        OrgTable::left("issue_fts", "the search index, made from the issues and comments"),
-    ]
-}
-
-/// Every table of the database, the core's and every module's, and what of it goes into an
-/// archive.
-pub fn tables(app: &App) -> Vec<OrgTable> {
-    let mut tables = core_tables();
-
-    for module in &app.modules {
-        tables.extend(module.org_tables());
-    }
-
-    tables
-}
 
 fn exports_dir(config: &Config) -> PathBuf {
     config.data_dir.join("exports")
@@ -349,9 +200,10 @@ pub fn build(app: &App, id: Id) -> ApiResult<()> {
 }
 
 fn finish(app: &App, row: &Row, size: u64) -> ApiResult<()> {
+    // One moment for when it was ready and until when it is kept.
     let now = Utc::now();
     let expires = iso(now + chrono::Duration::days(KEPT_DAYS));
-    let older = app.write(Actor::system("export"), |tx| {
+    let older = app.write_at(Actor::system("export"), iso(now), |tx| {
         let updated = tx.execute(
             "UPDATE org_export SET state = 'ready', finished_at = ?2, expires_at = ?3, size_bytes = ?4 WHERE id = ?1 AND state = 'running'",
             (row.id, &tx.now, &expires, i64::try_from(size).unwrap_or(i64::MAX)),
@@ -555,17 +407,6 @@ fn write_table<W: Write + Seek>(zip: &mut ZipWriter<W>, connection: &Connection,
     zip.write_all(b"\n]\n")?;
 
     Ok(count)
-}
-
-/// A file's name as a part of a path in the archive: no folders, no control characters.
-fn entry_name(name: &str) -> String {
-    let name: String = name.chars().filter(|character| !character.is_control() && !matches!(character, '/' | '\\')).collect();
-
-    if name.trim_matches('.').trim().is_empty() {
-        "file".to_string()
-    } else {
-        name
-    }
 }
 
 /// Writes the archive of `row`'s organization to `part`. Answers its size.

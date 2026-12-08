@@ -177,6 +177,10 @@ impl Module for WikiModule {
         ]
     }
 
+    fn org_link_ends(&self) -> Vec<(&'static str, String)> {
+        vec![("page", "SELECT CAST(id AS TEXT) FROM wiki_page WHERE space_id IN (SELECT id FROM wiki_space WHERE org_id = ?1)".to_string())]
+    }
+
     fn routes(&self) -> Option<Router<App>> {
         Some(routes::router())
     }
