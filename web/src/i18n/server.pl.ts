@@ -576,6 +576,8 @@ export const exact: Record<string, string> = {
   'The authorization was declined on GitHub': 'Autoryzację odrzucono na GitHubie',
   'GitHub did not send an authorization code': 'GitHub nie przesłał kodu autoryzacji',
   'Your GitHub account cannot see this installation': 'Twoje konto GitHub nie widzi tej instalacji',
+  'Link your own GitHub account in your profile first, then finish connecting: TeamHub checks with it that you manage this installation on GitHub':
+    'Najpierw połącz własne konto GitHub w swoim profilu, a potem dokończ połączenie: TeamHub sprawdza nim, czy zarządzasz tą instalacją na GitHubie',
   'No installation in the payload': 'Brak instalacji w treści zdarzenia',
   'No GitHub App is registered': 'Nie zarejestrowano aplikacji GitHub',
   'GitHub did not say whose account this is': 'GitHub nie podał, czyje to konto',
@@ -747,6 +749,13 @@ export const patterns: Record<string, string> = {
   '{repo} is not connected to this project through the GitHub App, so its branches cannot be listed':
     'Repozytorium {repo} nie jest połączone z tym projektem przez aplikację GitHub, więc nie można pobrać listy jego branchy',
   'GitHub answered {status} when the grant was revoked': 'GitHub odpowiedział kodem {status} przy cofaniu autoryzacji',
+  'Only an owner of the GitHub organization {login} can connect its installation':
+    'Instalację może podłączyć tylko właściciel organizacji {login} na GitHubie',
+  'GitHub does not tell TeamHub who owns {login}: the GitHub App needs the organization permission Members (read), accepted on this installation':
+    'GitHub nie mówi TeamHubowi, kto jest właścicielem {login}: aplikacja GitHub potrzebuje uprawnienia organizacji Members (read), zaakceptowanego w tej instalacji',
+  'GitHub answered {status} when asked who owns {login}': 'GitHub odpowiedział kodem {status} na pytanie, kto jest właścicielem {login}',
+  'The installation is on the GitHub account {login}; only that account can connect it':
+    'Instalacja jest na koncie GitHub {login}; podłączyć ją może tylko to konto',
   "GitHub's rate limit is used up until {at} UTC; team-hub waits for it": 'Limit zapytań do GitHuba jest wyczerpany do {at} UTC; team-hub czeka na jego odnowienie',
   // ---- with a thing's name in them ----
   '{what} not found': 'Nie znaleziono: {t:what}',

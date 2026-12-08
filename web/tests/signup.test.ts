@@ -120,10 +120,15 @@ test('a lobby whose request waits names the organization and offers withdrawing 
   assert.doesNotMatch(founded, /Found my own instead/, 'an account founds one organization');
 });
 
-test('a lobby that registered through a link says the request goes out once the address is confirmed', () => {
+test('a lobby that registered with a code says the request goes out once the address is confirmed', () => {
   const html = render(h(LobbyView, { lobby: { ...base, needsConfirmation: true, pendingJoin: true }, onChange: nothing }));
 
   assert.match(html, /goes to its owners by itself/);
+  // The code may have been typed as well as come in a link: the page does not say which.
+  const lead = 'You asked to join an organization when you signed up. Once your e-mail address is confirmed, the request goes to its owners by itself.';
+  assert.ok(html.includes(lead), html);
+  assert.doesNotMatch(html, /through its link/);
+  assert.doesNotMatch(pl[lead], /link/);
   assert.match(html, /Confirm your e-mail address first/);
   assert.doesNotMatch(html, /Ask to join/);
   assert.doesNotMatch(html, /Organization name/);
@@ -137,8 +142,11 @@ test('a lobby that may not found an organization offers joining alone', () => {
   assert.match(render(h(LobbyView, { lobby: base, onChange: nothing })), /Organization name/);
 });
 
-test('a confirmed address tells whether the request to join of the link went out with it', () => {
-  assert.match(render(h(ConfirmedNote, { asked: true })), /now have your request to join/);
+test('a confirmed address tells whether the request to join it registered with went out with it', () => {
+  const asked = render(h(ConfirmedNote, { asked: true }));
+  assert.match(asked, /now have your request to join/);
+  assert.match(asked, /If the code you signed up with is right/, 'a typed code as well as one out of a link');
+  assert.doesNotMatch(asked, /link you opened/);
   assert.match(render(h(ConfirmedNote, { asked: false })), /found an organization or ask to join one now/);
 });
 

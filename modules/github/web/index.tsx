@@ -874,6 +874,11 @@ function AppCard() {
                 </span>
               </div>
             ))}
+            {owner && data.installUrl && (
+              <p className="muted">
+                {t('Only whoever manages an installation on GitHub connects it: an owner of the GitHub organization, or the GitHub user it is installed for. TeamHub checks it with the GitHub account linked in your profile, so link yours first.')}
+              </p>
+            )}
             <div className="inline-form">
               {owner && data.installUrl && (
                 <a className="button button-primary button-md" href={data.installUrl}>

@@ -147,6 +147,8 @@ export const polish: Record<string, string> = {
   'owned by {owner}': 'właściciel: {owner}',
   'private key {hint}': 'klucz prywatny {hint}',
   'Connect with GitHub': 'Połącz z GitHubem',
+  'Only whoever manages an installation on GitHub connects it: an owner of the GitHub organization, or the GitHub user it is installed for. TeamHub checks it with the GitHub account linked in your profile, so link yours first.':
+    'Instalację podłącza tylko ten, kto nią zarządza na GitHubie: właściciel organizacji na GitHubie albo użytkownik GitHuba, dla którego ją zainstalowano. TeamHub sprawdza to kontem GitHub połączonym w Twoim profilu, więc najpierw połącz swoje.',
   // the person's own GitHub account, on their profile
   'GitHub account': 'Konto GitHub',
   'Lets commits and pull requests be recognised as yours. GitHub confirms the account when you link it.':

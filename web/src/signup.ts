@@ -57,8 +57,8 @@ export function registration(
 /**
  * What the lobby of an account in no organization shows:
  * - `waiting`: its requests to join wait for an owner's answer, with founding its own instead;
- * - `pending`: it registered through a link to join and confirms its address first, after which
- *   the request goes out by itself;
+ * - `pending`: it registered with a code to join (typed, or out of a link) and confirms its address
+ *   first, after which the request goes out by itself;
  * - `choose`: founding an organization or asking to join one.
  */
 export function lobbyScreen(lobby: Lobby): 'waiting' | 'pending' | 'choose' {

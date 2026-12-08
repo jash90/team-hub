@@ -52,6 +52,8 @@ pub struct AppRegistration {
 pub struct InstallationInfo {
     pub id: i64,
     pub account_login: String,
+    /// GitHub's number of the account; it stays when the account is renamed.
+    pub account_id: Option<i64>,
     pub account_type: String,
     pub repository_selection: String,
     pub suspended: bool,
@@ -62,6 +64,7 @@ impl InstallationInfo {
         Some(Self {
             id: value["id"].as_i64()?,
             account_login: value["account"]["login"].as_str()?.to_string(),
+            account_id: value["account"]["id"].as_i64(),
             account_type: value["account"]["type"].as_str().or_else(|| value["target_type"].as_str()).unwrap_or("User").to_string(),
             repository_selection: value["repository_selection"].as_str().unwrap_or("selected").to_string(),
             suspended: !value["suspended_at"].is_null(),
@@ -321,6 +324,35 @@ pub fn user_installation_ids(app: &App, user_token: &str) -> ApiResult<Vec<i64>>
     Ok(ids)
 }
 
+/// Refuses unless the GitHub account `github_user_id`, whose user token `user_token` is, manages
+/// the account the installation is on: it is that user account itself, or an owner (`admin`) of
+/// that organization. Seeing an installation is not enough: GitHub lists one to everybody who can
+/// reach one of its repositories. The account is the one GitHub describes to the app, never one
+/// the browser sent. GitHub tells who owns an organization only to an app with the organization
+/// permission Members (read), once the installation has accepted it.
+pub fn check_manages(app: &App, user_token: &str, github_user_id: i64, info: &InstallationInfo) -> ApiResult<()> {
+    match info.account_type.as_str() {
+        "Organization" => {
+            let client = GithubClient::new(api_url(app)?, Some(user_token.to_string()));
+            let path = format!("/user/memberships/orgs/{}", crate::app_routes::encode(&info.account_login));
+            let answer = client.send("GET", &path, None, &[])?;
+
+            match answer.status {
+                200 if answer.body["state"] == "active" && answer.body["role"] == "admin" => Ok(()),
+                // A member who is not an owner, one whose invitation waits, or no member at all.
+                200 | 404 => Err(ApiError::forbidden(format!("Only an owner of the GitHub organization {} can connect its installation", info.account_login))),
+                403 => Err(ApiError::forbidden(format!(
+                    "GitHub does not tell TeamHub who owns {}: the GitHub App needs the organization permission Members (read), accepted on this installation",
+                    info.account_login
+                ))),
+                status => Err(ApiError::upstream(format!("GitHub answered {status} when asked who owns {}", info.account_login))),
+            }
+        }
+        "User" if info.account_id == Some(github_user_id) => Ok(()),
+        _ => Err(ApiError::forbidden(format!("The installation is on the GitHub account {}; only that account can connect it", info.account_login))),
+    }
+}
+
 /// Records an installation; `claimed_by` is set only once its owner has been checked, and a
 /// later report of the same installation never unsets it. The installation belongs to the
 /// organization of whoever claimed it, and to none before. An uninstalled one stays uninstalled:
@@ -558,7 +590,9 @@ pub fn manifest(base_url: &str) -> Value {
             "pull_requests": "write",
             "checks": "read",
             "statuses": "read",
-            "metadata": "read"
+            "metadata": "read",
+            // Who owns a GitHub organization: only one of its owners connects its installation.
+            "members": "read"
         },
         "default_events": ["push", "pull_request", "pull_request_review", "check_suite", "status", "create", "delete", "repository"]
     })

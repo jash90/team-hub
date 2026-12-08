@@ -94,7 +94,7 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
 
   const lead = {
     waiting: t('An owner of the organization answers your request. Until then it gives you no access; once you are let in, this page opens the organization.'),
-    pending: t('You asked to join an organization through its link. Once your e-mail address is confirmed, the request goes to its owners by itself.'),
+    pending: t('You asked to join an organization when you signed up. Once your e-mail address is confirmed, the request goes to its owners by itself.'),
     choose: lobby.canFound
       ? t('Your account does not belong to any organization yet. Found one of your own, or ask to join one with the code or link its owners gave you.')
       : t('Your account does not belong to any organization yet. Ask to join one with the code or link its owners gave you.'),
@@ -293,8 +293,8 @@ export function ConfirmView({ signedIn, onSignedIn }: { signedIn: User | null; o
 }
 
 /**
- * What the page says once an address is confirmed. `asked`: the account registered through a link
- * to join, and its request went out with the confirmation; whether the code was anybody's, the
+ * What the page says once an address is confirmed. `asked`: the account registered with a code
+ * to join (typed, or out of a link), and its request went out with the confirmation; whether the code was anybody's, the
  * lobby shows.
  */
 export function ConfirmedNote({ asked }: { asked: boolean }) {
@@ -303,7 +303,7 @@ export function ConfirmedNote({ asked }: { asked: boolean }) {
       title={t('Your address is confirmed')}
       lead={
         asked
-          ? t('If the code of the link you opened is right, the owners of its organization now have your request to join. You hear from them when one of them answers; until then the request gives you no access.')
+          ? t('If the code you signed up with is right, the owners of its organization now have your request to join. You hear from them when one of them answers; until then the request gives you no access.')
           : t('You can found an organization or ask to join one now.')
       }
     >

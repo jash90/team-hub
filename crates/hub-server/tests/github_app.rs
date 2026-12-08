@@ -112,6 +112,7 @@ async fn the_operator_registers_the_app_from_a_manifest() {
     assert_eq!(manifest["request_oauth_on_install"], false, "that redirect would drop team-hub's state");
     assert!(manifest["default_permissions"].get("workflows").is_none(), "CI files stay out of reach");
     assert_eq!(manifest["default_permissions"]["contents"], "write");
+    assert_eq!(manifest["default_permissions"]["members"], "read", "who owns a GitHub organization, asked before claiming its installation");
 
     let (_, location) = hub.admin.visit(&format!("/hooks/github/app/created?code=good&state={}", started["state"].as_str().unwrap())).await;
     assert!(location.unwrap().starts_with("/settings/github?error="), "a state is used once");
@@ -177,6 +178,7 @@ async fn an_installation_is_claimed_only_by_someone_whose_github_account_reaches
     assert!(Hub::install_as(&github, &mut member, 5).await.starts_with("/settings/github?error="), "only an owner claims");
 
     // A state another owner was handed does not work for, nor is spent by, someone else.
+    assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
     let (mut other, other_id) = hub.admin.member("Olga Owner", "olga@example.com").await;
     hub.admin.patch(&format!("/api/users/{other_id}"), json!({ "orgRole": "owner" })).await;
     let (_, location) = hub.admin.visit("/hooks/github/app/setup?installation_id=5&setup_action=install").await;
@@ -186,8 +188,8 @@ async fn an_installation_is_claimed_only_by_someone_whose_github_account_reaches
         location.unwrap().starts_with("/settings/github?error=This%20connection%20did%20not%20start"),
         "another owner's state is refused"
     );
-    let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=wrong&state={state}")).await;
-    assert!(location.unwrap().starts_with("/settings/github?error=GitHub%20did%20not%20accept"), "a bad code is GitHub's refusal");
+    let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await;
+    assert_eq!(location.as_deref(), Some("/settings/github?installed=acme"), "and still works for the owner it was handed to");
 
     assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
     let installations = hub.installations().await;
@@ -420,6 +422,7 @@ async fn what_an_unfinished_installation_sends_is_shown_to_nobody_until_its_orga
     let app = hub.app.clone();
     let github = hub.github.clone();
     let (mut second, _) = common::other_org(&app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+    assert_eq!(Hub::link_with(&github, &mut second, json!({ "id": 700, "login": "olga-gh" })).await, "/settings/profile?github=linked");
 
     // Organization 2's administrator installs the app on GitHub and leaves at the sign-in.
     let (_, location) = second.visit("/hooks/github/app/setup?installation_id=7&setup_action=install").await;
@@ -747,4 +750,126 @@ async fn removing_the_app_disconnects_each_organizations_installation_in_its_aud
     assert_eq!(serde_json::from_str::<Value>(&detail).unwrap(), json!({ "appRemoved": true }));
     let ours = app.read(|connection| Ok(connection.query_row("SELECT detail FROM org_audit WHERE org_id = 1 AND kind = 'github.disconnected'", [], |row| row.get::<_, String>(0))?)).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&ours).unwrap(), json!({ "appRemoved": true }));
+}
+
+fn count(hub: &Hub, sql: &str) -> i64 {
+    hub.app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get(0))?)).unwrap()
+}
+
+/// What claiming installation 5 stores: whether it is claimed, the claims in the audit log, and
+/// the deliveries it sent that an organization reads.
+fn claim_of_5(hub: &Hub) -> (i64, i64, i64) {
+    (
+        count(hub, "SELECT count(*) FROM gh_installation WHERE id = 5 AND claimed_by IS NOT NULL"),
+        count(hub, "SELECT count(*) FROM org_audit WHERE kind = 'github.connected'"),
+        count(hub, "SELECT count(*) FROM gh_delivery WHERE installation_id = 5 AND org_id IS NOT NULL"),
+    )
+}
+
+/// The installations organization 1 has been told to finish connecting.
+async fn unfinished(hub: &mut Hub) -> Vec<i64> {
+    let state = hub.admin.get("/api/m/github/app").await;
+
+    state["unfinished"].as_array().unwrap().iter().map(|row| row["installationId"].as_i64().unwrap()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installation_is_claimed_only_with_a_linked_github_account_that_owns_its_organization() {
+    let mut hub = web().await;
+    hub.register().await;
+    let github = hub.github.clone();
+    hub.github.state().user_installations = vec![5];
+    assert_eq!(hub.event("installation", installation(5, "created")).await, "installation created");
+    let refused = |landed: &str, start: &str| assert!(landed.starts_with(&format!("/settings/github?error={start}")), "{landed}");
+
+    // Without a linked GitHub account nothing tells who the owner is on GitHub: refused before
+    // the trip there, and the installation stays to be finished.
+    let landed = Hub::install_linked_or_not(&github, &mut hub.admin, 5).await;
+    refused(&landed, "Link%20your%20own%20GitHub%20account");
+    assert_eq!(claim_of_5(&hub), (0, 0, 0));
+    assert_eq!(unfinished(&mut hub).await, [5]);
+
+    // Nor when the link ends between the setup and the way back from GitHub.
+    assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
+    let (_, location) = hub.admin.visit("/hooks/github/app/setup?installation_id=5&setup_action=install").await;
+    let state = parameter(&location.unwrap(), "state").unwrap();
+    hub.admin.delete("/api/m/github/me/link").await;
+    let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await;
+    refused(&location.unwrap(), "Link%20your%20own%20GitHub%20account");
+    assert_eq!(claim_of_5(&hub), (0, 0, 0));
+
+    // Linked, but GitHub does not list the installation to the account.
+    assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
+    hub.github.state().user_installations = vec![];
+    refused(&hub.install(5).await, "Your%20GitHub%20account%20cannot%20see");
+    hub.github.state().user_installations = vec![5];
+
+    // GitHub lists it to whoever reaches one of its repositories: seeing it is not managing it.
+    for (membership, why) in [
+        (Some(json!({ "state": "active", "role": "member" })), "a member who is not an owner"),
+        (Some(json!({ "state": "pending", "role": "admin" })), "an owner whose invitation waits"),
+        (None, "no member at all"),
+    ] {
+        match membership {
+            Some(membership) => hub.github.state().memberships.insert("acme".to_string(), membership),
+            None => hub.github.state().memberships.remove("acme"),
+        };
+        refused(&hub.install(5).await, "Only%20an%20owner%20of%20the%20GitHub%20organization%20acme");
+        assert_eq!(claim_of_5(&hub), (0, 0, 0), "{why}: nothing stored");
+    }
+
+    // An app the organization has not let tell who owns it claims nothing either.
+    hub.github.state().memberships.insert("acme".to_string(), json!({ "state": "active", "role": "admin" }));
+    hub.github.state().members_hidden = true;
+    refused(&hub.install(5).await, "GitHub%20does%20not%20tell%20TeamHub%20who%20owns%20acme");
+    assert_eq!(claim_of_5(&hub), (0, 0, 0));
+    assert_eq!(unfinished(&mut hub).await, [5], "every refusal leaves it to be finished");
+
+    // An owner of the organization on GitHub claims it, with what it sent before, logged once.
+    hub.github.state().members_hidden = false;
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
+    assert_eq!(claim_of_5(&hub), (1, 1, 1));
+    assert_eq!(unfinished(&mut hub).await, Vec::<i64>::new());
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
+    assert_eq!(claim_of_5(&hub), (1, 1, 1), "authorized again: no second entry");
+    assert_eq!(github_audit(&hub), [("github.connected".to_string(), "Bartek Admin".to_string(), "acme".to_string())]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installation_on_a_github_user_account_is_claimed_only_by_that_account() {
+    let mut hub = web().await;
+    hub.register().await;
+    let github = hub.github.clone();
+    hub.github.state().user_installations = vec![8, 9];
+    hub.github.state().installation_accounts.insert(8, json!({ "id": 583231, "login": "octocat", "type": "User" }));
+    // A login is a name its account can give up; the number stays the account's.
+    hub.github.state().installation_accounts.insert(9, json!({ "id": 4711, "login": "octocat-old", "type": "User" }));
+    assert_eq!(Hub::link_with(&github, &mut hub.admin, json!({ "id": 583231, "login": "octocat" })).await, "/settings/profile?github=linked");
+
+    let landed = hub.install(9).await;
+    assert!(landed.starts_with("/settings/github?error=The%20installation%20is%20on%20the%20GitHub%20account%20octocat-old"), "{landed}");
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE claimed_by IS NOT NULL"), 0);
+
+    assert_eq!(hub.install(8).await, "/settings/github?installed=octocat");
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE id = 8 AND claimed_by IS NOT NULL AND org_id = 1"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_on_github_does_not_take_an_installation_another_organization_claimed() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.github.state().user_installations = vec![5];
+    hub.claim(5).await;
+    let app = hub.app.clone();
+    let github = hub.github.clone();
+    let (mut second, _) = common::other_org(&app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+    assert_eq!(Hub::link_with(&github, &mut second, json!({ "id": 700, "login": "olga-gh" })).await, "/settings/profile?github=linked");
+
+    // She owns acme on GitHub too, and the installation is listed to her.
+    let refused = Hub::install_as(&github, &mut second, 5).await;
+    assert!(refused.starts_with("/settings/github?error=Another%20organization"), "{refused}");
+    assert_eq!(count(&hub, "SELECT org_id FROM gh_installation WHERE id = 5 AND claimed_by IS NOT NULL"), 1, "organization 1 keeps it");
+    assert_eq!(count(&hub, "SELECT count(*) FROM org_audit WHERE kind = 'github.connected' AND org_id = 1"), 1);
+    assert_eq!(count(&hub, "SELECT count(*) FROM org_audit WHERE org_id = 2"), 0, "nothing in organization 2's log");
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_unfinished_installation WHERE org_id = 2"), 1, "it is only unfinished there");
 }

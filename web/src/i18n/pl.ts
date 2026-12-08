@@ -857,15 +857,15 @@ export const pl: Record<string, string> = {
   'Waiting for an answer': 'Czekasz na odpowiedź',
   'An owner of the organization answers your request. Until then it gives you no access; once you are let in, this page opens the organization.':
     'Właściciel organizacji odpowie na Twoją prośbę. Do tego czasu nie daje ona żadnego dostępu; gdy zostaniesz wpuszczony(-a), ta strona otworzy organizację.',
-  'You asked to join an organization through its link. Once your e-mail address is confirmed, the request goes to its owners by itself.':
-    'Poprosiłeś(-aś) o dołączenie do organizacji przez jej link. Gdy adres e-mail zostanie potwierdzony, prośba trafi sama do jej właścicieli.',
+  'You asked to join an organization when you signed up. Once your e-mail address is confirmed, the request goes to its owners by itself.':
+    'Przy rejestracji poprosiłeś(-aś) o dołączenie do organizacji. Gdy adres e-mail zostanie potwierdzony, prośba trafi sama do jej właścicieli.',
   'Your account does not belong to any organization yet. Ask to join one with the code or link its owners gave you.':
     'Twoje konto nie należy jeszcze do żadnej organizacji. Poproś o dołączenie do istniejącej kodem lub linkiem od jej właścicieli.',
   'You become its owner, and your requests that wait are withdrawn. It starts empty.': 'Zostaniesz jej właścicielem, a Twoje oczekujące prośby zostaną wycofane. Na początku jest pusta.',
   'Found my own instead': 'Załóż jednak własną',
   'Ask to join another': 'Poproś o dołączenie do innej',
-  'If the code of the link you opened is right, the owners of its organization now have your request to join. You hear from them when one of them answers; until then the request gives you no access.':
-    'Jeśli kod z otwartego linku jest prawidłowy, właściciele jego organizacji mają już Twoją prośbę o dołączenie. Dostaniesz wiadomość, gdy któryś z nich odpowie; do tego czasu prośba nie daje żadnego dostępu.',
+  'If the code you signed up with is right, the owners of its organization now have your request to join. You hear from them when one of them answers; until then the request gives you no access.':
+    'Jeśli kod podany przy rejestracji jest prawidłowy, właściciele jego organizacji mają już Twoją prośbę o dołączenie. Dostaniesz wiadomość, gdy któryś z nich odpowie; do tego czasu prośba nie daje żadnego dostępu.',
   'In this organization people set their own password: they get an invitation by e-mail and join once they accept it.':
     'W tej organizacji każdy ustawia hasło sam: dostaje zaproszenie e-mailem i dołącza, gdy je przyjmie.',
   'Paste the code or the whole link. An owner of the organization then accepts or declines your request.':

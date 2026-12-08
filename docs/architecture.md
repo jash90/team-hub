@@ -188,8 +188,14 @@ marked failed when it starts again, and one still being made after a day by the 
 - The instance's GitHub App (Settings → GitHub) is registered from a manifest; its private key,
   webhook secret and client secret are stored like the tokens above, and installation tokens
   live only in memory, for at most an hour. An installation number GitHub puts in a browser
-  address can be forged, so an installation is used only after the administrator who installed
-  it authorizes the app and their own GitHub token lists that installation. A new key cannot be
+  address can be forged, and GitHub lists an installation to everybody who reaches one of its
+  repositories, so an organization's owner claims an installation only with the GitHub account
+  linked in their profile, and only when that account manages it: GitHub lists the installation
+  to it, and it is the GitHub user the installation is for, or an owner (`admin`) of that GitHub
+  organization (`GET /user/memberships/orgs/{org}`, which needs the App's organization permission
+  Members: read; an App registered before it asked for it is given that permission by hand in
+  its settings on GitHub, and each installation accepts it). An installation another
+  organization here has claimed stays its own until it disconnects it. A new key cannot be
   pasted in yet: removing the app here and registering it again makes a new app, which every
   account then installs again.
 - The instance's operator (its administrator) sees the name and storage use of every
