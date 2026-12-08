@@ -74,6 +74,7 @@ text_enum!(
     AgentProvider {
         Anthropic => "anthropic",
         OpenAi => "openai",
+        OpenRouter => "openrouter",
     }
 );
 
@@ -329,9 +330,14 @@ pub struct AgentRunner {
 pub struct AgentModel {
     pub id: String,
     pub name: String,
-    /// US dollars per million tokens.
-    pub input_price: f64,
-    pub output_price: f64,
+    /// US dollars per million tokens; null for an OpenRouter model while its catalog has not been
+    /// fetched, when only its id is known.
+    pub input_price: Option<f64>,
+    pub output_price: Option<f64>,
+    /// The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+    pub context_length: Option<i64>,
+    /// Whether the model can call tools; every model offered for runs can.
+    pub supports_tools: bool,
 }
 
 /// One model provider of an organization: its key (never the key itself; its hint only to

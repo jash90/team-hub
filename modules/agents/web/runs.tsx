@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from 'react';
 
 import { api } from '@/api.ts';
+import type { AgentModel } from '@/bindings/AgentModel.ts';
 import type { AgentProposal } from '@/bindings/AgentProposal.ts';
 import type { AgentProposalKind } from '@/bindings/AgentProposalKind.ts';
+import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 import type { AgentRun } from '@/bindings/AgentRun.ts';
 import type { AgentRunChanges } from '@/bindings/AgentRunChanges.ts';
 import type { AgentRunDetail } from '@/bindings/AgentRunDetail.ts';
@@ -24,6 +26,8 @@ import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
+
+import { hasCatalog, modelOptions } from './models.ts';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -187,6 +191,17 @@ export function needsPerson(run: AgentRun): boolean {
 
 export function useAgentSettings(): Remote<AgentSettings> {
   return useRemote(() => api.get<AgentSettings>(`${BASE}/settings`), []);
+}
+
+/**
+ * The models the pickers offer for a provider: those the settings list, or for a provider with a
+ * catalog (OpenRouter) the catalog, read live. `error` says why the catalog could not be read.
+ */
+export function useProviderModels(provider: AgentProvider | undefined, listed: AgentModel[]): { models: AgentModel[]; error: string | null } {
+  const live = provider !== undefined && hasCatalog(provider);
+  const catalog = useRemote(() => (live ? api.get<AgentModel[]>(`${BASE}/providers/${provider}/models`) : Promise.resolve(null)), [live, provider]);
+
+  return { models: (live && catalog.data) || listed, error: live ? catalog.error : null };
 }
 
 function money(amount: number): string {
@@ -1146,6 +1161,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const { user, userById } = useSession();
   const [instructions, setInstructions] = useState(preset.instructions ?? '');
   const [model, setModel] = useState<string | null>(null);
+  const offered = useProviderModels(inCode ? undefined : settings.data?.provider, settings.data?.models ?? []);
   const [repository, setRepository] = useState(repo);
   const [shared, setShared] = useState(false);
   // A runner's id when the run is sent to that one; null leaves it to the queue. Inside the
@@ -1253,11 +1269,8 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
           <>
             {settings.data && (
               <Field label={t('Model')}>
-                <Picker
-                  value={model ?? settings.data.defaultModel}
-                  options={settings.data.models.map((option) => ({ value: option.id, label: option.name }))}
-                  onChange={(value) => setModel(value)}
-                />
+                <Picker value={model ?? settings.data.defaultModel} options={modelOptions(offered.models, false)} onChange={(value) => setModel(value)} />
+                {offered.error && <ErrorNote message={offered.error} />}
               </Field>
             )}
             {settings.data && settings.data.serverStatus !== 'ready' && (

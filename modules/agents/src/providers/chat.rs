@@ -1,8 +1,8 @@
 //! The OpenAI Chat Completions API, which OpenAI and many other providers speak:
 //! https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 //!
-//! Chat Completions rather than OpenAI's newer Responses API, because the providers still to
-//! come (OpenRouter, Z.AI) speak Chat Completions too, and it has all the runs need: function
+//! Chat Completions rather than OpenAI's newer Responses API, because the other providers
+//! (OpenRouter, and Z.AI still to come) speak Chat Completions too, and it has all the runs need: function
 //! tools, `tool_calls` in the answer, one `tool` message for each call, `finish_reason` and
 //! `usage`. How it maps:
 //!
@@ -18,17 +18,19 @@
 //! - `usage.prompt_tokens` and `usage.completion_tokens` are what the run is billed for; the
 //!   former includes the tokens read from the prompt cache and written to it
 //!   (`usage.prompt_tokens_details.cached_tokens`, `….cache_write_tokens`), which have prices of
-//!   their own, the latter the tokens the model reasoned with.
+//!   their own, the latter the tokens the model reasoned with;
+//! - OpenRouter also says what the request cost (`usage.cost`), which is what the run is
+//!   charged rather than a price list's estimate.
 
 use hub_app::ApiError;
 use serde_json::{json, Value};
 
-use super::{ChatDialect, Message, ModelInfo, Reply, ReplyPart, Stop, UserPart};
+use super::{ChatDialect, Message, Model, Reply, ReplyPart, Stop, UserPart};
 
 /// A reasoning model spends part of `max_completion_tokens` on reasoning it does not show
 /// (https://developers.openai.com/api/docs/guides/reasoning): a model that reasons gets as much
 /// again on top of what the answer itself may be, so that a long proposal is not cut off.
-fn completion_tokens(model: &ModelInfo, max_tokens: i64) -> i64 {
+fn completion_tokens(model: &Model, max_tokens: i64) -> i64 {
     if model.effort.is_empty() || model.effort == "none" {
         max_tokens
     } else {
@@ -68,7 +70,7 @@ fn push_messages(out: &mut Vec<Value>, message: &Message) {
 }
 
 /// The request for one step of a run. `tools` are `{ name, description, input_schema }`.
-pub fn body(dialect: &ChatDialect, model: &ModelInfo, system: &str, tools: &[Value], messages: &[Message], max_tokens: i64) -> Value {
+pub fn body(dialect: &ChatDialect, model: &Model, system: &str, tools: &[Value], messages: &[Message], max_tokens: i64) -> Value {
     let mut out = vec![json!({ "role": dialect.system_role, "content": system })];
 
     for message in messages {
@@ -88,6 +90,23 @@ pub fn body(dialect: &ChatDialect, model: &ModelInfo, system: &str, tools: &[Val
     }
 
     body
+}
+
+/// What OpenRouter says a request cost, in US dollars (its credits are dollars), always sent on a
+/// whole answer (https://openrouter.ai/docs/api_reference/overview, "Usage Object Fields"; the
+/// `usage: { include: true }` flag is deprecated and has no effect). With the organization's own
+/// key at the upstream provider (BYOK, `is_byok`), `cost` is only OpenRouter's fee and the
+/// provider's own charge is `cost_details.upstream_inference_cost`, so the two are added up;
+/// without BYOK that field repeats what `cost` already holds
+/// (https://openrouter.ai/docs/guides/features/broadcast/otel-collector,
+/// https://openrouter.ai/docs/cookbook/administration/usage-accounting). Anything that is not a
+/// finite amount of at least zero is no answer.
+fn reported_cost(usage: &Value) -> Option<f64> {
+    let amount = |value: &Value| value.as_f64().filter(|amount| amount.is_finite() && *amount >= 0.0);
+    let cost = amount(&usage["cost"])?;
+    let upstream = if usage["is_byok"].as_bool() == Some(true) { amount(&usage["cost_details"]["upstream_inference_cost"]).unwrap_or(0.0) } else { 0.0 };
+
+    Some(cost + upstream)
 }
 
 /// The answer in the provider-neutral shape. It goes back as an assistant message with its text
@@ -136,6 +155,7 @@ pub fn reply(value: &Value) -> Reply {
         cached_tokens: value["usage"]["prompt_tokens_details"]["cached_tokens"].as_i64().unwrap_or(0),
         cache_write_tokens: value["usage"]["prompt_tokens_details"]["cache_write_tokens"].as_i64().unwrap_or(0),
         output_tokens: value["usage"]["completion_tokens"].as_i64().unwrap_or(0),
+        reported_cost: reported_cost(&value["usage"]),
         echo,
     }
 }
@@ -171,17 +191,17 @@ mod tests {
     use crate::providers::{provider, AgentProvider, Wire};
     use crate::types::AgentRunKind;
 
-    fn openai() -> (&'static ChatDialect, &'static ModelInfo, &'static ModelInfo) {
+    fn openai() -> (&'static ChatDialect, Model, Model) {
         let openai = provider(AgentProvider::OpenAi);
         let Wire::ChatCompletions(dialect) = &openai.wire else { panic!("OpenAI speaks Chat Completions") };
 
-        (dialect, openai.model("gpt-6.2-sol").expect("a model"), openai.model("gpt-6-luna").expect("a model"))
+        (dialect, Model::from(openai.model("gpt-6.2-sol").expect("a model")), Model::from(openai.model("gpt-6-luna").expect("a model")))
     }
 
     #[test]
     fn a_request_carries_the_tools_as_functions_and_the_effort_the_model_takes() {
         let (dialect, sol, luna) = openai();
-        let body = body(dialect, sol, "Be careful.", &tools(AgentRunKind::Triage), &[Message::user("Run kind: triage")], max_output_tokens(AgentRunKind::Triage));
+        let body = body(dialect, &sol, "Be careful.", &tools(AgentRunKind::Triage), &[Message::user("Run kind: triage")], max_output_tokens(AgentRunKind::Triage));
 
         assert_eq!(body["messages"], json!([{ "role": "developer", "content": "Be careful." }, { "role": "user", "content": "Run kind: triage" }]));
         assert_eq!((&body["model"], &body["max_completion_tokens"], &body["reasoning_effort"]), (&json!("gpt-6.2-sol"), &json!(16_000), &json!("medium")));
@@ -191,7 +211,7 @@ mod tests {
         assert_eq!(body["tools"][0]["function"]["parameters"]["required"], json!(["text"]));
         assert!(body.get("max_tokens").is_none() && body.get("temperature").is_none() && body.get("system").is_none());
 
-        let small = super::body(dialect, luna, "Be careful.", &[], &[Message::user("Hi")], 8000);
+        let small = super::body(dialect, &luna, "Be careful.", &[], &[Message::user("Hi")], 8000);
         assert_eq!((&small["reasoning_effort"], &small["max_completion_tokens"]), (&json!("none"), &json!(8000)), "Luna calls functions only without reasoning");
         assert!(small.get("tools").is_none() && small.get("tool_choice").is_none());
     }
@@ -225,6 +245,7 @@ mod tests {
         );
         assert_eq!((reply.stop, reply.input_tokens, reply.output_tokens), (Stop::ToolUse, 120, 30));
         assert_eq!((reply.cached_tokens, reply.cache_write_tokens), (64, 16), "part of the prompt tokens, priced apart");
+        assert_eq!(reply.reported_cost, None, "OpenAI says nothing of the cost");
 
         let results = Message::User(vec![
             UserPart::ToolResult { id: "call_1".to_string(), content: "<tracker_data>{}</tracker_data>".to_string(), is_error: false },
@@ -232,7 +253,7 @@ mod tests {
             UserPart::ToolResult { id: "call_3".to_string(), content: "[]".to_string(), is_error: false },
             UserPart::Text("This is your last step.".to_string()),
         ]);
-        let body = body(dialect, sol, "S", &[], &[Message::user("Go"), Message::Assistant(reply), results], 100);
+        let body = body(dialect, &sol, "S", &[], &[Message::user("Go"), Message::Assistant(reply), results], 100);
 
         assert_eq!(
             body["messages"].as_array().unwrap()[2..],
@@ -275,5 +296,43 @@ mod tests {
             let wrong = json!({ "error": { "message": format!("Incorrect API key provided: {key} Try again.") } });
             assert_eq!(final_error(401, &wrong).map(|error| error.message).as_deref(), Some("The model provider rejected the API key (Incorrect API key provided: … Try again.)"), "{key}");
         }
+    }
+}
+
+#[cfg(test)]
+mod openrouter_tests {
+    use super::*;
+    use crate::providers::{provider, AgentProvider, Wire};
+
+    fn cost_of(usage: Value) -> Option<f64> {
+        reply(&json!({ "choices": [{ "message": { "content": "x" }, "finish_reason": "stop" }], "usage": usage })).reported_cost
+    }
+
+    #[test]
+    fn openrouters_own_cost_is_read_and_with_a_byok_key_the_upstream_charge_is_added() {
+        // The answer OpenRouter documents: without BYOK, the upstream cost repeats `cost`.
+        let plain = json!({ "prompt_tokens": 8, "completion_tokens": 10, "cost": 0.00012, "is_byok": false, "cost_details": { "upstream_inference_cost": 0.00012 } });
+        assert_eq!(cost_of(plain), Some(0.00012), "not counted twice");
+        // With BYOK, `cost` is OpenRouter's fee and the provider charges the rest.
+        let byok = json!({ "cost": 0.00001, "is_byok": true, "cost_details": { "upstream_inference_cost": 0.0002 } });
+        assert_eq!(cost_of(byok), Some(0.00021));
+        assert_eq!(cost_of(json!({ "cost": 0, "is_byok": true, "cost_details": { "upstream_inference_cost": null } })), Some(0.0));
+        assert_eq!(cost_of(json!({ "cost": 0.5 })), Some(0.5));
+
+        for nothing in [json!({}), json!({ "cost": -1 }), json!({ "cost": "0.1" }), json!({ "cost": null })] {
+            assert_eq!(cost_of(nothing.clone()), None, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn an_openrouter_request_has_the_instructions_as_system_and_caps_the_answer_with_max_tokens() {
+        let openrouter = provider(AgentProvider::OpenRouter);
+        let Wire::ChatCompletions(dialect) = &openrouter.wire else { panic!("OpenRouter speaks Chat Completions") };
+        let model = Model::unpriced("anthropic/claude-sonnet-5.5");
+        let body = body(dialect, &model, "Be careful.", &[], &[Message::user("Hi")], 8000);
+
+        assert_eq!(body["messages"][0], json!({ "role": "system", "content": "Be careful." }));
+        assert_eq!((&body["model"], &body["max_tokens"]), (&json!("anthropic/claude-sonnet-5.5"), &json!(8000)));
+        assert!(body.get("max_completion_tokens").is_none() && body.get("reasoning_effort").is_none());
     }
 }

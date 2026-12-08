@@ -131,7 +131,8 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 | `POST /proposals/{id}/decide` `{ approve, note?, payload? }` | `AgentRunDetail`; needs edit access |
 | `GET /runners` | `AgentRunner[]`: the caller's own, and other people's that are online |
 | `GET /settings` | `AgentSettings` (everyone; the keys' hints only for owners) |
-| `PUT /settings` `{ provider?, providers?: [{ id, apiKey?, clearApiKey?, apiUrl?, defaultModel? }], apiKey?, clearApiKey?, apiUrl?, defaultModel?, serverKinds?, monthlyCapUsd? }` | `AgentSettings`; owners. The top-level `apiKey` … `defaultModel` are Anthropic's, as before there were providers |
+| `PUT /settings` `{ provider?, providers?: [{ id, apiKey?, clearApiKey?, apiUrl?, defaultModel? }], apiKey?, clearApiKey?, apiUrl?, defaultModel?, serverKinds?, monthlyCapUsd? }` | `AgentSettings`; owners. The top-level `apiKey` … `defaultModel` are Anthropic's, as before there were providers. An OpenRouter `defaultModel` must be in its catalog: 400 when it is not, 502 when the catalog cannot be had |
+| `GET /providers/{id}/models` | `AgentModel[]` (everyone): Anthropic's or OpenAI's list, or OpenRouter's catalog; 502 when OpenRouter cannot be reached and no catalog is kept, 404 for an unknown provider |
 | `GET /projects/{key}/trust` | `AgentTrust` `{ kinds: ProposalKind[] }` |
 | `PUT /projects/{key}/trust` `{ kinds }` | `AgentTrust`; project administrators |
 
@@ -139,12 +140,18 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 AgentSettings = {
   // the provider the server asks now:
   keyConfigured: boolean, keyHint: string | null, apiUrl: string,
-  defaultModel: string, models: { id, name, inputPrice, outputPrice }[],  // USD per million tokens
-  provider: 'anthropic' | 'openai',    // Anthropic until an owner chooses another
+  defaultModel: string, models: AgentModel[],
+  provider: 'anthropic' | 'openai' | 'openrouter',    // Anthropic until an owner chooses another
   providers: { id, name, keyConfigured, keyHint, apiUrl, defaultModel, models }[],  // each of them
   serverKinds: RunKind[],              // what the server carries out itself
   monthlyCapUsd: number | null, spentThisMonthUsd: number,
   serverStatus: 'ready' | 'no_key' | 'cap_reached',
+}
+AgentModel = {
+  id, name,
+  inputPrice: number | null, outputPrice: number | null,  // USD per million tokens; null: not known yet
+  contextLength: number | null,                           // OpenRouter's catalog says it
+  supportsTools: boolean,
 }
 ```
 
@@ -199,12 +206,14 @@ that saved its choice before `intake` existed has to turn it on. One worker thre
 (`worker.rs`, never the Rayon pool) takes the oldest such run, reads the issue through the same
 data `get_issue` and `get_project` return (as the requester), and asks the model
 of the provider the organization chose (`providers/`): Anthropic (`POST {apiUrl}/v1/messages`,
-`anthropic-version: 2026-10-21`, tool use) or OpenAI (`POST {apiUrl}/chat/completions` with
-`apiUrl` such as `https://api.openai.com/v1`, Bearer key, function tools). Each provider has
-its own key (org secrets `agents.api_key`, `agents.api_key.openai`), address and default model;
-a key goes only to its own provider's address, and only for its own organization's runs. A run
-that names a model of another provider than the chosen one gets the chosen provider's default.
-The run records `model` and `provider`. The model's text
+`anthropic-version: 2026-10-21`, tool use), OpenAI (`POST {apiUrl}/chat/completions` with
+`apiUrl` such as `https://api.openai.com/v1`, Bearer key, function tools) or OpenRouter (the
+same with `https://openrouter.ai/api/v1`, a `system` message and `max_tokens`). Each provider
+has its own key (org secrets `agents.api_key`, `agents.api_key.openai`,
+`agents.api_key.openrouter`), address and default model; a key goes only to its own provider's
+address, and only for its own organization's runs. A run that names a model of another provider
+than the chosen one gets the chosen provider's default. The run records `model` and `provider`.
+The model's text
 becomes `message` events, its tool calls proposals; a refused proposal goes back to the model
 as an error to correct. Limits, per kind (`model::max_steps`, `max_output_tokens`, `timeout`):
 6 steps, 8,000 output tokens per answer and 180 seconds for it to come (`intake`: 8 steps,
@@ -216,7 +225,24 @@ cap of an answer (`max_completion_tokens`) is doubled for models that reason, si
 counts against it; GPT-6 Luna is asked with `reasoning_effort: none`, the only effort with which
 it calls functions on Chat Completions.
 
-Another provider that speaks Chat Completions (OpenRouter, Z.AI) is one more entry in
+OpenRouter lists no models in the code: its catalog (`providers/openrouter.rs`) is fetched from
+`GET {apiUrl}/models?supported_parameters=tools`, which needs no key, and kept in memory for six
+hours per instance and address; when it cannot be fetched again the one kept is served, however
+old. Only models that call tools and have prices are kept: prices per token become prices per
+million tokens, and a model without a price, with one that is not a number, or with a negative
+one (`-1`: routers such as `openrouter/auto`) is left out, so the monthly cap never meets a model
+it cannot price. `GET /settings` never waits for OpenRouter: it lists the catalog kept, or the
+default alone. The default, until an owner chooses another, is `anthropic/claude-sonnet-5.5`. A
+run that names an OpenRouter model (`vendor/model`) the catalog does not have fails with "The
+model … is not available on OpenRouter", rather than going to another model; without any catalog
+the run goes ahead with the id it has. An OpenRouter answer says what it cost (`usage.cost`, plus
+`cost_details.upstream_inference_cost` when the key is the organization's own at the upstream
+provider, `is_byok`), and the run is charged that; the catalog's prices are the fallback.
+Requests carry `X-Title: TeamHub`, and `HTTP-Referer` with the instance's address when
+`TEAM_HUB_BASE_URL` is an https one. A runner, whose engine is Claude's, drops a model with a `/`
+in its id when it takes a run, as it drops OpenAI's.
+
+Another provider that speaks Chat Completions (Z.AI) is one more entry in
 `providers::PROVIDERS` with its own `ChatDialect`, key secret, settings and models.
 
 Some kinds may read the tracker before they propose (`model::read_tools`): `triage` has

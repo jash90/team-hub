@@ -5,9 +5,12 @@
 //! keeps its key and settings, its models with their prices, and the wire format it speaks
 //! ([`Wire`]). The worker speaks provider-neutral [`Message`]s and gets a neutral [`Reply`]
 //! back; [`anthropic`] and [`chat`] turn those into the provider's requests and answers. A
-//! further provider that speaks Chat Completions (OpenRouter, Z.AI) is one more entry in
-//! [`PROVIDERS`] with its own [`ChatDialect`]; a provider with a wire format of its own is one
-//! more [`Wire`] and a module next to these two.
+//! further provider that speaks Chat Completions (Z.AI) is one more entry in [`PROVIDERS`] with
+//! its own [`ChatDialect`]; a provider with a wire format of its own is one more [`Wire`] and a
+//! module next to these two.
+//!
+//! OpenRouter lists no models here: it offers hundreds, and which ones changes from week to week,
+//! so [`openrouter`] fetches its catalog and the run is carried out with a [`Model`] from it.
 //!
 //! Answers are asked for whole, without streaming, as the runs have always been: nothing reads
 //! an answer before it is complete. Requests block on the network, so everything here runs on
@@ -15,6 +18,7 @@
 
 pub mod anthropic;
 pub mod chat;
+pub mod openrouter;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -29,6 +33,7 @@ const ATTEMPTS: u32 = 4;
 const MAX_WAIT: Duration = Duration::from_secs(30);
 
 /// What a model costs, in US dollars per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Prices {
     /// Input tokens neither read from the provider's prompt cache nor written to it.
     pub input: f64,
@@ -50,6 +55,48 @@ pub struct ModelInfo {
     pub effort: &'static str,
 }
 
+/// The model a run is carried out with: one of a provider's own list ([`ModelInfo`]), or one of
+/// a catalog fetched from the provider (OpenRouter's).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model {
+    pub id: String,
+    pub name: String,
+    pub prices: Prices,
+    pub long_prompt: Option<(i64, Prices)>,
+    pub fallbacks: bool,
+    pub effort: &'static str,
+    /// The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+    pub context_length: Option<i64>,
+    /// Whether the model can call tools, which every run does: a catalog keeps only such models.
+    pub tools: bool,
+}
+
+impl From<&'static ModelInfo> for Model {
+    fn from(info: &'static ModelInfo) -> Self {
+        Self {
+            id: info.id.to_string(),
+            name: info.name.to_string(),
+            prices: info.prices,
+            long_prompt: info.long_prompt,
+            fallbacks: info.fallbacks,
+            effort: info.effort,
+            context_length: None,
+            tools: true,
+        }
+    }
+}
+
+impl Model {
+    /// A model known by its id alone: OpenRouter's, while its catalog cannot be had. Its prices
+    /// are unknown, so what a run with it costs is what the provider reports
+    /// ([`Reply::reported_cost`]).
+    pub fn unpriced(id: &str) -> Self {
+        let free = Prices { input: 0.0, cached_input: 0.0, cache_write: 0.0, output: 0.0 };
+
+        Self { id: id.to_string(), name: id.to_string(), prices: free, long_prompt: None, fallbacks: false, effort: "", context_length: None, tools: true }
+    }
+}
+
 /// How a provider is spoken to.
 pub enum Wire {
     /// The Anthropic Messages API, `POST {address}/v1/messages`.
@@ -67,6 +114,8 @@ pub struct ChatDialect {
     pub max_tokens_field: &'static str,
     /// Whether the request may name the model's `reasoning_effort`.
     pub reasoning_effort: bool,
+    /// Whether requests say which application sends them (OpenRouter's `HTTP-Referer` and `X-Title`).
+    pub attribution: bool,
 }
 
 /// A provider, and where an organization keeps what it needs for it.
@@ -81,7 +130,10 @@ pub struct ProviderInfo {
     pub url_setting: &'static str,
     pub model_setting: &'static str,
     pub default_model: &'static str,
+    /// The models listed here; empty for a provider whose models come from its catalog.
     pub models: &'static [ModelInfo],
+    /// Whether the models are fetched from the provider ([`openrouter`]) rather than listed here.
+    pub catalog: bool,
 }
 
 impl ProviderInfo {
@@ -89,8 +141,12 @@ impl ProviderInfo {
         self.models.iter().find(|model| model.id == id)
     }
 
-    pub fn fallback_model(&self) -> &'static ModelInfo {
-        self.model(self.default_model).unwrap_or(&self.models[0])
+    /// The provider's own default; for a provider with a catalog, by its id alone.
+    pub fn fallback_model(&self) -> Model {
+        match self.model(self.default_model).or(self.models.first()) {
+            Some(info) => Model::from(info),
+            None => Model::unpriced(self.default_model),
+        }
     }
 }
 
@@ -168,7 +224,7 @@ pub static OPENAI_MODELS: [ModelInfo; 3] = [
 
 /// Every provider, Anthropic first: it is the one an organization uses until an owner chooses
 /// another. Anthropic keeps the secret and settings it had before there were providers.
-pub static PROVIDERS: [ProviderInfo; 2] = [
+pub static PROVIDERS: [ProviderInfo; 3] = [
     ProviderInfo {
         id: AgentProvider::Anthropic,
         name: "Anthropic",
@@ -179,18 +235,37 @@ pub static PROVIDERS: [ProviderInfo; 2] = [
         model_setting: "agents:default_model",
         default_model: "claude-sonnet-5-5",
         models: &ANTHROPIC_MODELS,
+        catalog: false,
     },
     ProviderInfo {
         id: AgentProvider::OpenAi,
         name: "OpenAI",
         // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-        wire: Wire::ChatCompletions(ChatDialect { system_role: "developer", max_tokens_field: "max_completion_tokens", reasoning_effort: true }),
+        wire: Wire::ChatCompletions(ChatDialect { system_role: "developer", max_tokens_field: "max_completion_tokens", reasoning_effort: true, attribution: false }),
         default_api_url: "https://api.openai.com/v1",
         key_secret: "agents.api_key.openai",
         url_setting: "agents:openai:api_url",
         model_setting: "agents:openai:default_model",
         default_model: "gpt-6.2-sol",
         models: &OPENAI_MODELS,
+        catalog: false,
+    },
+    // https://openrouter.ai/docs/api_reference/overview: Chat Completions at
+    // `https://openrouter.ai/api/v1/chat/completions` with a Bearer key, the instructions as a
+    // `system` message and the cap as `max_tokens`. The models are its catalog's ([`openrouter`]);
+    // the default is Anthropic's default as OpenRouter names it, so that an organization that
+    // switches keeps the model it had.
+    ProviderInfo {
+        id: AgentProvider::OpenRouter,
+        name: "OpenRouter",
+        wire: Wire::ChatCompletions(ChatDialect { system_role: "system", max_tokens_field: "max_tokens", reasoning_effort: false, attribution: true }),
+        default_api_url: "https://openrouter.ai/api/v1",
+        key_secret: "agents.api_key.openrouter",
+        url_setting: "agents:openrouter:api_url",
+        model_setting: "agents:openrouter:default_model",
+        default_model: "anthropic/claude-sonnet-5.5",
+        models: &[],
+        catalog: true,
     },
 ];
 
@@ -200,7 +275,7 @@ pub fn provider(id: AgentProvider) -> &'static ProviderInfo {
 
 /// What one request cost, from the tokens the provider says it used. Whether the prompt is a long
 /// one goes by all its tokens, cached or not.
-pub fn cost(model: &ModelInfo, reply: &Reply) -> f64 {
+pub fn cost(model: &Model, reply: &Reply) -> f64 {
     let prices = match &model.long_prompt {
         Some((limit, prices)) if reply.input_tokens > *limit => prices,
         _ => &model.prices,
@@ -277,11 +352,17 @@ pub struct Reply {
     pub cached_tokens: i64,
     pub cache_write_tokens: i64,
     pub output_tokens: i64,
+    /// What the request cost in US dollars, where the provider says so itself (OpenRouter's
+    /// `usage.cost`); the price list is the fallback.
+    pub reported_cost: Option<f64>,
     /// The answer as a message of the provider's own format, to be sent back as it is.
     pub echo: Value,
 }
 
 // ---------- the request ----------
+
+/// What OpenRouter is told the requests come from (https://openrouter.ai/docs/app-attribution).
+pub const APP_TITLE: &str = "TeamHub";
 
 /// Talks to one provider with one organization's key.
 pub struct ModelClient {
@@ -290,6 +371,8 @@ pub struct ModelClient {
     key: String,
     timeout: Duration,
     wire: &'static Wire,
+    /// The instance's public address, which a provider that wants attribution is told.
+    referer: Option<String>,
 }
 
 fn retryable(status: u16) -> bool {
@@ -311,11 +394,17 @@ impl ModelClient {
             Wire::ChatCompletions(_) => format!("{base}/chat/completions"),
         };
 
-        Self { agent: ureq::Agent::new_with_config(config), url, key: key.to_string(), timeout, wire: &provider.wire }
+        Self { agent: ureq::Agent::new_with_config(config), url, key: key.to_string(), timeout, wire: &provider.wire, referer: None }
+    }
+
+    /// The instance's public address, for a provider that is told where requests come from.
+    pub fn with_referer(mut self, referer: Option<String>) -> Self {
+        self.referer = referer;
+        self
     }
 
     /// Asks the model for the next answer of the conversation.
-    pub fn send(&self, model: &ModelInfo, system: &str, tools: &[Value], messages: &[Message], max_tokens: i64) -> ApiResult<Reply> {
+    pub fn send(&self, model: &Model, system: &str, tools: &[Value], messages: &[Message], max_tokens: i64) -> ApiResult<Reply> {
         match self.wire {
             Wire::Messages => {
                 let body = anthropic::body(model, system, tools, messages, max_tokens);
@@ -333,7 +422,16 @@ impl ModelClient {
             }
             Wire::ChatCompletions(dialect) => {
                 let body = chat::body(dialect, model, system, tools, messages, max_tokens);
-                let headers = [("authorization", format!("Bearer {}", self.key)), ("content-type", "application/json".to_string())];
+                let mut headers = vec![("authorization", format!("Bearer {}", self.key)), ("content-type", "application/json".to_string())];
+
+                // Both optional: the address only when the instance has a public one.
+                if dialect.attribution {
+                    if let Some(referer) = &self.referer {
+                        headers.push(("http-referer", referer.clone()));
+                    }
+
+                    headers.push(("x-title", APP_TITLE.to_string()));
+                }
 
                 Ok(chat::reply(&self.post(&headers, &body, chat::final_error)?))
             }
@@ -412,16 +510,16 @@ mod tests {
     use super::*;
 
     fn used(input_tokens: i64, cached_tokens: i64, cache_write_tokens: i64, output_tokens: i64) -> Reply {
-        Reply { parts: Vec::new(), stop: Stop::EndTurn, input_tokens, cached_tokens, cache_write_tokens, output_tokens, echo: Value::Null }
+        Reply { parts: Vec::new(), stop: Stop::EndTurn, input_tokens, cached_tokens, cache_write_tokens, output_tokens, reported_cost: None, echo: Value::Null }
     }
 
     #[test]
     fn cost_follows_the_price_list_and_a_long_prompt_costs_more_where_the_provider_says_so() {
         let anthropic = provider(AgentProvider::Anthropic);
         let openai = provider(AgentProvider::OpenAi);
-        let sonnet = anthropic.model("claude-sonnet-5-5").expect("the default model");
-        let haiku = anthropic.model("claude-haiku-5-5").expect("the small model");
-        let sol = openai.model("gpt-6.2-sol").expect("OpenAI's default model");
+        let sonnet = &Model::from(anthropic.model("claude-sonnet-5-5").expect("the default model"));
+        let haiku = &Model::from(anthropic.model("claude-haiku-5-5").expect("the small model"));
+        let sol = &Model::from(openai.model("gpt-6.2-sol").expect("OpenAI's default model"));
 
         assert_eq!(cost(sonnet, &used(1_000_000, 0, 0, 100_000)), 3.0);
         assert_eq!(cost(haiku, &used(100_000, 0, 0, 10_000)), 0.015);
@@ -432,14 +530,17 @@ mod tests {
         assert_eq!(cost(sol, &used(272_001, 0, 0, 0)), 1.088004);
         assert!(anthropic.model("gpt-4").is_none() && anthropic.model("gpt-6.2-sol").is_none());
         assert!(openai.model("claude-sonnet-5-5").is_none(), "each provider has its own models");
-        assert_eq!((anthropic.fallback_model().id, openai.fallback_model().id), ("claude-sonnet-5-5", "gpt-6.2-sol"));
+        assert_eq!((anthropic.fallback_model().id.as_str(), openai.fallback_model().id.as_str()), ("claude-sonnet-5-5", "gpt-6.2-sol"));
+        // OpenRouter's models are its catalog's; without it, its default is known by its id alone.
+        let openrouter = provider(AgentProvider::OpenRouter).fallback_model();
+        assert_eq!((openrouter.id.as_str(), cost(&openrouter, &used(1_000_000, 0, 0, 100_000))), ("anthropic/claude-sonnet-5.5", 0.0));
     }
 
     #[test]
     fn tokens_read_from_the_prompt_cache_cost_less_and_tokens_written_to_it_more() {
         let openai = provider(AgentProvider::OpenAi);
-        let sol = openai.model("gpt-6.2-sol").expect("OpenAI's default model");
-        let astra = openai.model("gpt-6.2-astra").expect("a model");
+        let sol = &Model::from(openai.model("gpt-6.2-sol").expect("OpenAI's default model"));
+        let astra = &Model::from(openai.model("gpt-6.2-astra").expect("a model"));
 
         // 100K prompt tokens: 80K read from the cache at $0.10, 10K written at $2.50, 10K at $2.
         assert_eq!(cost(sol, &used(100_000, 80_000, 10_000, 0)), 0.053);
@@ -451,15 +552,22 @@ mod tests {
     #[test]
     fn each_provider_keeps_its_key_and_settings_apart_and_anthropic_keeps_the_old_names() {
         let anthropic = provider(AgentProvider::Anthropic);
-        let openai = provider(AgentProvider::OpenAi);
 
         assert_eq!((anthropic.key_secret, anthropic.url_setting, anthropic.model_setting), ("agents.api_key", "agents:api_url", "agents:default_model"));
-        assert_ne!(openai.key_secret, anthropic.key_secret);
-        assert_ne!(openai.url_setting, anthropic.url_setting);
-        assert_ne!(openai.model_setting, anthropic.model_setting);
-        // The audit log's snapshot of the area `agents` sees them: `agents.` secrets, `agents:` settings.
-        assert!(openai.key_secret.starts_with("agents.") && openai.url_setting.starts_with("agents:") && openai.model_setting.starts_with("agents:"));
+
+        for (index, one) in PROVIDERS.iter().enumerate() {
+            for other in &PROVIDERS[index + 1..] {
+                assert_ne!(one.key_secret, other.key_secret);
+                assert_ne!(one.url_setting, other.url_setting);
+                assert_ne!(one.model_setting, other.model_setting);
+            }
+
+            // The audit log's snapshot of the area `agents` sees them: `agents.` secrets, `agents:` settings.
+            assert!(one.key_secret.starts_with("agents.") && one.url_setting.starts_with("agents:") && one.model_setting.starts_with("agents:"), "{}", one.name);
+        }
+
         assert_eq!(PROVIDERS[0].id, AgentProvider::Anthropic, "the default comes first");
+        assert_eq!(provider(AgentProvider::OpenRouter).key_secret, "agents.api_key.openrouter");
     }
 
     #[test]
@@ -494,7 +602,7 @@ mod tests {
         for provider in &PROVIDERS {
             let before = accepted.load(Ordering::SeqCst);
             let client = ModelClient::new(provider, &address, "sk-test", Duration::from_secs(1));
-            let error = client.send(provider.fallback_model(), "system", &[], &[Message::user("hello")], 100).err().expect("no answer");
+            let error = client.send(&provider.fallback_model(), "system", &[], &[Message::user("hello")], 100).err().expect("no answer");
 
             assert_eq!(error.message, "The model did not answer within 1 seconds");
             assert_eq!(accepted.load(Ordering::SeqCst), before + 1, "{}", provider.name);

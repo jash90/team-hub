@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::proposals::{self, Decision, Report, Settlement};
 use crate::runs::{self, Claim, Heartbeat, NewEvent, NewRun, RunFilter, RunPatch, AI_LABEL};
 use crate::settings::{self, SettingsInput};
-use crate::types::{AgentProposal, AgentProposalKind, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunner, AgentSettings, AgentTrust};
+use crate::types::{AgentModel, AgentProposal, AgentProposalKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunner, AgentSettings, AgentTrust};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -37,6 +37,7 @@ pub fn router() -> Router<App> {
         .route("/runners", get(runners))
         .route("/runners/heartbeat", post(heartbeat))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/providers/{id}/models", get(provider_models))
         .route("/projects/{key}/trust", get(get_trust).put(put_trust))
         .route("/projects/{key}/runs", post(start_project_run))
 }
@@ -98,23 +99,42 @@ async fn runners(State(app): State<App>, user: AuthUser) -> Reply<Vec<AgentRunne
     app.run(move |app| app.read(|connection| runs::runners(connection, &user, Utc::now()))).await.map(Json)
 }
 
+/// Never asks OpenRouter: a provider with a catalog lists the one kept, or its default alone.
 async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<AgentSettings> {
-    app.run(move |app| app.read(|connection| settings::load(connection, user.org, user.is_owner(), Utc::now()))).await.map(Json)
-}
-
-async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<SettingsInput>) -> Reply<AgentSettings> {
-    user.require_owner()?;
     app.run(move |app| {
-        app.db.write(|tx| {
-            let before = audit::Snapshot::take(tx, user.org, "agents")?;
-            settings::save(app, tx, user.org, &input)?;
-            audit::settings_changed(tx, &user.actor(), user.org, before)?;
+        let loaded = app.read(|connection| settings::load(connection, user.org, user.is_owner(), Utc::now()))?;
 
-            settings::load(tx, user.org, true, Utc::now())
-        })
+        Ok(settings::with_cached_catalogs(app, loaded))
     })
     .await
     .map(Json)
+}
+
+/// An OpenRouter model is checked against its catalog, fetched before the transaction opens.
+async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<SettingsInput>) -> Reply<AgentSettings> {
+    user.require_owner()?;
+    app.run(move |app| {
+        let catalog = settings::catalog_for_save(app, user.org, &input)?;
+        let saved = app.db.write(|tx| {
+            let before = audit::Snapshot::take(tx, user.org, "agents")?;
+            settings::save(app, tx, user.org, &input, catalog.as_ref())?;
+            audit::settings_changed(tx, &user.actor(), user.org, before)?;
+
+            settings::load(tx, user.org, true, Utc::now())
+        })?;
+
+        Ok(settings::with_cached_catalogs(app, saved))
+    })
+    .await
+    .map(Json)
+}
+
+/// The models of one provider, for anyone in the organization, as the settings are: the list of
+/// Anthropic or OpenAI, OpenRouter's catalog (502 when OpenRouter cannot be reached and none is kept).
+async fn provider_models(State(app): State<App>, user: AuthUser, Path(id): Path<String>) -> Reply<Vec<AgentModel>> {
+    let provider = AgentProvider::parse(&id).ok_or_else(|| hub_app::ApiError::not_found("Provider"))?;
+
+    app.run(move |app| settings::models(app, user.org, provider)).await.map(Json)
 }
 
 async fn get_trust(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<AgentTrust> {

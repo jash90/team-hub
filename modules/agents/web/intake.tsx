@@ -6,12 +6,13 @@ import type { IssueRow } from '@/bindings/IssueRow.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { canEdit } from '@/components/issue-bits.tsx';
-import { Button, Dialog, Field, Picker, useBusy } from '@/components/ui.tsx';
+import { Button, Dialog, ErrorNote, Field, Picker, useBusy } from '@/components/ui.tsx';
 import { epicTypesKey, loadEpics } from '@/epics.ts';
 import { t } from '@/i18n/index.ts';
 import { useRemote, useSession } from '@/session.tsx';
 
-import { BASE, RunCard, useAgentSettings } from './runs.tsx';
+import { modelOptions } from './models.ts';
+import { BASE, RunCard, useAgentSettings, useProviderModels } from './runs.tsx';
 
 const MAX_TEXT = 8000;
 
@@ -36,6 +37,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
   const [started, setStarted] = useState<AgentRun | null>(null);
   const [busy, run] = useBusy();
   const server = settings.data;
+  const offered = useProviderModels(server?.provider, server?.models ?? []);
   // Why the server would refuse the run now; the form says so instead of failing on "Start".
   const refusal = !server
     ? null
@@ -125,7 +127,8 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
       </Field>
       {server && (
         <Field label={t('Model')}>
-          <Picker value={model ?? server.defaultModel} options={server.models.map((option) => ({ value: option.id, label: option.name }))} onChange={(value) => setModel(value)} />
+          <Picker value={model ?? server.defaultModel} options={modelOptions(offered.models, false)} onChange={(value) => setModel(value)} />
+          {offered.error && <ErrorNote message={offered.error} />}
         </Field>
       )}
       {refusal && (

@@ -147,7 +147,8 @@ nothing and records a `tool` event "Found existing issues" with
 | `POST /runs/{id}/answer` `{ text }` | `AgentRunDetail` (adds an `answer` event; `waiting` → `running`) |
 | `POST /proposals/{id}/decide` `{ approve, note? }` | `AgentRunDetail` (applies the proposal when approved) |
 | `GET /runners` | `AgentRunner[]` the caller may see (their own, and shared ones) |
-| `GET /settings`, `PUT /settings` (owners of the organization) | the model provider the server asks, and for each provider its key (hint only), address and default model; which run kinds the server carries out |
+| `GET /settings`, `PUT /settings` (owners of the organization) | the model provider the server asks (Anthropic, OpenAI or OpenRouter), and for each provider its key (hint only), address and default model; which run kinds the server carries out. An OpenRouter default model is checked against its catalog (400 when it is not there, 502 when the catalog cannot be had) |
+| `GET /providers/{id}/models` | `AgentModel[]` `{ id, name, inputPrice, outputPrice, contextLength, supportsTools }` (USD per million tokens) for anyone in the organization: Anthropic's or OpenAI's list, or OpenRouter's catalog of models that call tools, fetched from OpenRouter and kept for six hours; 502 when OpenRouter cannot be reached and none is kept |
 
 ## For runners
 

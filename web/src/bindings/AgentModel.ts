@@ -2,6 +2,15 @@
 
 export type AgentModel = { id: string, name: string, 
 /**
- * US dollars per million tokens.
+ * US dollars per million tokens; null for an OpenRouter model while its catalog has not been
+ * fetched, when only its id is known.
  */
-inputPrice: number, outputPrice: number, };
+inputPrice: number | null, outputPrice: number | null, 
+/**
+ * The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+ */
+contextLength: number | null, 
+/**
+ * Whether the model can call tools; every model offered for runs can.
+ */
+supportsTools: boolean, };

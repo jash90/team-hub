@@ -17,7 +17,8 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
-import { BASE, RunnerLine, kindLabel, proposalLabel, useAgentSettings } from './runs.tsx';
+import { hasCatalog, modelOptions } from './models.ts';
+import { BASE, RunnerLine, kindLabel, proposalLabel, useAgentSettings, useProviderModels } from './runs.tsx';
 import { serverSave } from './server-save.ts';
 
 const OWN_MODULE = 'agents';
@@ -193,6 +194,7 @@ function dollars(amount: number): string {
 const KEY_PLACES: Record<AgentProvider, { placeholder: string; where: () => string }> = {
   anthropic: { placeholder: 'sk-ant-…', where: () => t('No key is stored. Create one in the Claude Console.') },
   openai: { placeholder: 'sk-…', where: () => t('No key is stored. Create one in the OpenAI dashboard.') },
+  openrouter: { placeholder: 'sk-or-…', where: () => t('No key is stored. Create one in the OpenRouter settings.') },
 };
 
 /** The server as an agent: which provider and model it asks, with whose key, for what, up to how much. */
@@ -206,6 +208,9 @@ function ServerSettings() {
   // The provider picked here; the server goes on asking the one it asks until Save.
   const [picked, setPicked] = useState<AgentProvider | null>(null);
   const [busy, run] = useBusy();
+  const shown = settings.data ? (settings.data.providers.find((provider) => provider.id === (picked ?? settings.data?.provider)) ?? settings.data.providers[0]) : undefined;
+  // OpenRouter's models are its catalog, read live; the others' are those the settings list.
+  const offered = useProviderModels(shown?.id, shown?.models ?? []);
 
   if (!settings.data) {
     return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={3} />;
@@ -266,12 +271,16 @@ function ServerSettings() {
           >
             <input className="input input-mono" type="password" autoComplete="off" value={apiKey} placeholder={KEY_PLACES[active.id].placeholder} onChange={(event) => setApiKey(event.target.value)} />
           </Field>
-          <Field label={t('Default model')} hint={t('Each run can choose another. Prices are per million tokens, input / output.')}>
-            <Picker
-              value={active.defaultModel}
-              options={active.models.map((model) => ({ value: model.id, label: `${model.name} · $${model.inputPrice} / $${model.outputPrice}` }))}
-              onChange={(defaultModel) => void saveProvider({ defaultModel })}
-            />
+          <Field
+            label={t('Default model')}
+            hint={
+              hasCatalog(active.id)
+                ? t('Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; type to find one by name or id. Prices are per million tokens, input / output, then how many tokens the model reads at once.')
+                : t('Each run can choose another. Prices are per million tokens, input / output.')
+            }
+          >
+            <Picker value={active.defaultModel} options={modelOptions(offered.models, true)} onChange={(defaultModel) => void saveProvider({ defaultModel })} />
+            {offered.error && <ErrorNote message={offered.error} />}
           </Field>
           <div className="agents-kinds">
             <span className="field-label">{t('What the server may do')}</span>

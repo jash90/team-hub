@@ -294,6 +294,7 @@ export const exact: Record<string, string> = {
 
   // ---- AI agents: errors ----
   Proposal: 'propozycja',
+  Provider: 'dostawca modelu',
   Changes: 'zmiany',
   'A commit is named by its hexadecimal id': 'Commit podaje się jego szesnastkowym identyfikatorem',
   'Nobody is at this runner; its pushes and pull requests are decided on the web':
@@ -378,6 +379,7 @@ export const exact: Record<string, string> = {
   'The model key for your agent runs on a shared runner; those runs are billed to it. The desktop app does not use it: it works with your own Claude sign-in.': 'Klucz modelu dla Twoich zadań agentów na wspólnym runnerze; ich koszt idzie na ten klucz. Aplikacja desktopowa go nie używa: pracuje na Twoim własnym logowaniu do Claude.',
   'The API address must start with https://': 'Adres API musi zaczynać się od https://',
   'That is not one of the models the server can use': 'To nie jest żaden z modeli, których może używać serwer',
+  'OpenRouter could not be reached, so its models cannot be listed; try again later': 'Nie udało się połączyć z OpenRouter, więc nie można pokazać jego modeli; spróbuj ponownie później',
   'The monthly cap is an amount in US dollars': 'Miesięczny limit to kwota w dolarach USA',
   'The model declined to work on this request': 'Model odmówił pracy nad tym zleceniem',
   'The arguments of this call are not valid JSON; make the call again': 'Argumenty tego wywołania nie są poprawnym JSON-em; wywołaj narzędzie ponownie',
@@ -882,6 +884,8 @@ export const patterns: Record<string, string> = {
   'The model provider answered {status}: {message}': 'Dostawca modelu odpowiedział kodem {status}: {t:message}',
   'The model provider kept failing ({failure})': 'Dostawca modelu wciąż zwracał błędy ({t:failure})',
   'The model provider says the account has no credit left ({message})': 'Dostawca modelu informuje, że na koncie nie ma już środków ({t:message})',
+  '{provider} could not be reached, so the model cannot be checked; try again later': 'Nie udało się połączyć z {provider}, więc nie można sprawdzić modelu; spróbuj ponownie później',
+  'The model {model} is not available on {provider}': 'Model {model} nie jest dostępny w {provider}',
   'status {status}': 'kod {status}',
   'unreachable: {error}': 'brak połączenia: {error}',
   "The proposal's payload is not what its kind takes: {error}": 'Treść propozycji nie pasuje do jej rodzaju: {error}',
