@@ -633,6 +633,29 @@ async fn an_import_started_while_the_worker_reads_a_project_that_only_reads_jira
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_import_that_switching_sending_on_starts_waits_for_a_read_of_the_project_under_way() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+
+    // The worker is reading WEB; an owner switches sending its changes to Jira on meanwhile. That
+    // import's job names the project, not only its key in Jira.
+    let reading = write_back::start_reading(web, || Ok(true)).unwrap().expect("a read");
+    setup.fake.take_requests();
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": true })).await;
+    let job = setup.admin.get("/jira/jobs").await[0].clone();
+    assert_eq!(number(&setup.app, &format!("SELECT project_id FROM jira_job WHERE id = {}", job["id"])), web);
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let requests = setup.fake.take_requests();
+    assert!(!searched_for(&requests, "WEB"), "WEB was imported while the worker read it: {requests:?}");
+    assert_eq!(setup.admin.get(&format!("/jira/jobs/{}", job["id"])).await["state"], "queued");
+
+    drop(reading);
+    let finished = setup.admin.finished(&job).await;
+    assert_eq!(finished["state"], "done", "{finished}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_read_that_waits_to_start_while_an_import_of_the_project_is_queued_does_not_start() {
     let setup = registered().await;
     let web = id_of(&setup.app, "WEB");

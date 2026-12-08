@@ -135,6 +135,9 @@ test('"Create bug" is not offered for the result of an exploration, in a run tha
   assert.equal(canFileBug({}, { explored: false }), true);
   // A run that explored only.
   assert.equal(canFileBug({ exploration: true }, { explored: true }), false);
+  // ... also when an older server says nothing of the result being an exploration: the run decides.
+  assert.equal(canFileBug({}, { explored: true }), false);
+  assert.equal(canFileBug({ exploration: false }, { explored: true }), false);
   // A run of the suite that also explored: its own tests are filed, the `explore` result is not.
   assert.equal(canFileBug({ exploration: true }, { explored: false }), false);
 });
