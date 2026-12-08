@@ -249,9 +249,11 @@ same as in the browser. One sign-in connects both halves of the window:
   - Git reads the repository with **your own git sign-in** (a credential helper in your git
     config, the GitHub CLI after `gh auth login` and `gh auth setup-git`, or SSH when your git
     config rewrites `https://github.com/` addresses with `url.<ssh address>.insteadOf`):
-    TeamHub hands the app no token. The app's git does not read git's system-wide config, so
-    a credential helper set only there (the default of Homebrew's git and of Git for Windows)
-    is not used: set one with `git config --global credential.helper …`, or use the GitHub CLI. When git may not read it (nobody signed in, a private repository your
+    TeamHub hands the app no token. A credential helper set in git's system-wide config (the
+    default of Homebrew's git and of Git for Windows) counts too: of that config the app's git
+    reads only the `credential.helper` and `credential.<url>.helper` entries, in their order
+    and before your global config, and nothing else (no hooks, no `insteadOf`). When git may
+    not read it (nobody signed in, a private repository your
     account cannot see), the reason says so; sign git in and try again, or clone it yourself
     and use *Choose the folder…*.
 

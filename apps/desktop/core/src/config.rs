@@ -80,7 +80,7 @@ pub fn passable(folder: &Path) {
     set_mode(folder, 0o711);
 }
 
-fn random_id() -> String {
+pub(crate) fn random_id() -> String {
     let mut bytes = [0u8; 8];
 
     if getrandom::fill(&mut bytes).is_err() {
