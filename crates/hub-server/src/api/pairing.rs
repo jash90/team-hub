@@ -9,6 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::client::ClientIp;
 use hub_app::services::pairing::{self, Claim};
+use hub_app::auth::EvenFrozen;
 use hub_app::{ApiResult, App, AuthUser};
 use hub_core::DesktopPairing;
 use serde::Deserialize;
@@ -45,11 +46,14 @@ async fn show(State(app): State<App>, user: AuthUser, Path(code): Path<String>) 
     app.run(move |app| app.read(|connection| pairing::show(connection, &user, &code))).await.map(Json)
 }
 
+/// Not while the caller's organization is to be deleted (TEAM-63): the app would get a token acting
+/// in it, which `POST /api/me/tokens` does not make either.
 async fn approve(State(app): State<App>, user: AuthUser, Path(code): Path<String>) -> Reply<DesktopPairing> {
     app.run(move |app| app.db.write(|tx| pairing::approve(tx, &user, &code))).await.map(Json)
 }
 
-async fn decline(State(app): State<App>, user: AuthUser, Path(code): Path<String>) -> Reply<Value> {
+/// Also while the caller's organization is to be deleted (TEAM-63): saying no gives nobody access.
+async fn decline(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(code): Path<String>) -> Reply<Value> {
     app.run(move |app| app.db.write(|tx| pairing::decline(tx, &user, &code))).await?;
 
     Ok(OK)

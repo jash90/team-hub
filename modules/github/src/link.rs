@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use hub_app::auth::MaybeUser;
+use hub_app::auth::{EvenFrozen, MaybeUser};
 use hub_app::db::{now_iso, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
 use hub_app::{ApiError, ApiResult, App, AuthUser, UserToken};
@@ -231,8 +231,9 @@ pub async fn get_link(State(app): State<App>, user: AuthUser) -> ApiResult<Json<
     app.run(move |app| app.read(|connection| link_state(connection, user.id))).await.map(Json)
 }
 
-/// Where the browser goes to link the person's GitHub account.
-pub async fn start_link(State(app): State<App>, user: AuthUser) -> ApiResult<Json<Value>> {
+/// Where the browser goes to link the person's GitHub account. Also while their organization is to
+/// be deleted (TEAM-63), as the way back from GitHub ([`authorized`]) is: the link is the account's.
+pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> ApiResult<Json<Value>> {
     in_person(&user)?;
 
     app.run(move |app| {
@@ -245,7 +246,9 @@ pub async fn start_link(State(app): State<App>, user: AuthUser) -> ApiResult<Jso
     .map(Json)
 }
 
-pub async fn remove_link(State(app): State<App>, user: AuthUser) -> ApiResult<Json<GithubLink>> {
+/// Also while the person's organization is to be deleted (TEAM-63): unlinking takes access away, as
+/// revoking an API token does.
+pub async fn remove_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> ApiResult<Json<GithubLink>> {
     in_person(&user)?;
 
     app.run_blocking(move |app| {

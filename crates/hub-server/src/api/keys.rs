@@ -5,6 +5,7 @@ use axum::extract::{Path, State};
 use axum::routing::{get, put};
 use axum::{Json, Router};
 use hub_app::services::personal_keys;
+use hub_app::auth::EvenFrozen;
 use hub_app::{App, AuthUser};
 use hub_core::runners::PersonalKeyState;
 use serde::Deserialize;
@@ -24,7 +25,9 @@ struct NewValue {
     value: String,
 }
 
-async fn set_key(State(app): State<App>, user: AuthUser, Path(name): Path<String>, Json(new): Json<NewValue>) -> Reply<Vec<PersonalKeyState>> {
+/// Also while the caller's organization is to be deleted (TEAM-63): a key is the account's, kept
+/// as `user:{id}:{name}` among the instance's secrets, not the organization's.
+async fn set_key(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(name): Path<String>, Json(new): Json<NewValue>) -> Reply<Vec<PersonalKeyState>> {
     app.run(move |app| {
         app.db.write(|tx| {
             personal_keys::set(app, tx, &user, &name, &new.value)?;
@@ -35,7 +38,9 @@ async fn set_key(State(app): State<App>, user: AuthUser, Path(name): Path<String
     .map(Json)
 }
 
-async fn clear_key(State(app): State<App>, user: AuthUser, Path(name): Path<String>) -> Reply<Vec<PersonalKeyState>> {
+/// Also while the caller's organization is to be deleted (TEAM-63): taking a key away takes access
+/// away, as revoking an API token does.
+async fn clear_key(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(name): Path<String>) -> Reply<Vec<PersonalKeyState>> {
     app.run(move |app| {
         app.db.write(|tx| {
             personal_keys::clear(app, tx, &user, &name)?;
