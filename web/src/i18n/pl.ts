@@ -792,6 +792,17 @@ export const pl: Record<string, string> = {
   'Whoever has the code or the link asks to join this organization; an owner then accepts or declines. A request gives no access until one of you accepts it.': 'Kto ma kod albo link, może poprosić o dołączenie do tej organizacji; właściciel prośbę przyjmuje albo odrzuca. Prośba nie daje żadnego dostępu, dopóki ktoś z Was jej nie przyjmie.',
   'Link to join': 'Link do dołączenia',
   'Make a new code': 'Utwórz nowy kod',
+  // the archive of an organization's data (TEAM-63)
+  Export: 'Eksport',
+  'An archive of everything the organization keeps: its projects, issues, pages and settings as JSON, with the files attached to issues. Files of test runs are not in it. It is made in the background and can be downloaded for 7 days.':
+    'Archiwum wszystkiego, co organizacja przechowuje: jej projektów, zadań, stron i ustawień w formacie JSON, razem z plikami załączonymi do zadań. Nie ma w nim plików z przebiegów testów. Powstaje w tle i można je pobierać przez 7 dni.',
+  'Make a new archive': 'Utwórz nowe archiwum',
+  'Make an archive': 'Utwórz archiwum',
+  'The archive is being made. This page shows the link once it is ready.': 'Archiwum powstaje. Gdy będzie gotowe, na tej stronie pojawi się link.',
+  'The archive could not be made. Try again; if it fails again, ask the instance’s operator.': 'Nie udało się utworzyć archiwum. Spróbuj ponownie, a jeśli znów się nie uda, zwróć się do operatora instancji.',
+  'The last archive has expired.': 'Ostatnie archiwum wygasło.',
+  'Download the archive': 'Pobierz archiwum',
+  '{size}, made {made}; the link works until {until}.': '{size}, utworzone {made}; link działa do {until}.',
   '{name} joined the organization': '{name} dołącza do organizacji',
   'Request declined': 'Prośba odrzucona',
   'Requests to join': 'Prośby o dołączenie',

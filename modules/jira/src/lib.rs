@@ -27,6 +27,7 @@ pub mod write_back;
 use axum::Router;
 use hub_app::db::query_one;
 use hub_app::{ApiResult, App, AuthUser, Event, KeySource, Module, ModuleMeta, Tx};
+use hub_app::services::exports::{OrgTable, ORG_ISSUES, ORG_PROJECTS};
 use hub_core::{Id, IssueRow};
 use rusqlite::Connection;
 
@@ -443,6 +444,48 @@ impl Module for JiraModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         MIGRATIONS
+    }
+
+    fn org_tables(&self) -> Vec<OrgTable> {
+        let of_issues = |table: &str| format!("SELECT id FROM {table} WHERE issue_id IN ({ORG_ISSUES})");
+        let of_projects = |table: &str| format!("SELECT id FROM {table} WHERE project_id IN ({ORG_PROJECTS})");
+        let local = format!(
+            "SELECT * FROM jira_local WHERE (kind = 'issue' AND local_id IN ({ORG_ISSUES}))
+                OR (kind = 'comment' AND local_id IN ({}))
+                OR (kind = 'worklog' AND local_id IN ({}))
+                OR (kind = 'attachment' AND local_id IN ({}))
+                OR (kind = 'link' AND local_id IN (SELECT id FROM issue_link WHERE source_id IN ({ORG_ISSUES}) OR target_id IN ({ORG_ISSUES})))
+                OR (kind = 'version' AND local_id IN ({}))
+                OR (kind = 'component' AND local_id IN ({}))
+                OR (kind = 'sprint' AND local_id IN ({}))",
+            of_issues("comment"),
+            of_issues("worklog"),
+            of_issues("attachment"),
+            of_projects("version"),
+            of_projects("component"),
+            of_projects("sprint"),
+        );
+
+        vec![
+            OrgTable::of_projects("jira_project"),
+            OrgTable::of_issues("jira_issue"),
+            OrgTable::of_issues("jira_item"),
+            OrgTable::of_projects("jira_sprint"),
+            OrgTable::of_projects("jira_version"),
+            OrgTable::of_projects("jira_component"),
+            OrgTable::of_projects("jira_creation"),
+            OrgTable::of_projects("jira_problem"),
+            OrgTable::of_projects("jira_deleted"),
+            OrgTable::of_projects("jira_pending"),
+            OrgTable::of_issues("jira_dirty"),
+            OrgTable::of_issues("jira_conflict"),
+            OrgTable::of_issues("jira_pushed_change"),
+            OrgTable::rows("jira_link", format!("SELECT * FROM jira_link WHERE source_id IN ({ORG_ISSUES}) AND target_id IN ({ORG_ISSUES})")),
+            OrgTable::rows("jira_local", local),
+            OrgTable::of_org("jira_user"),
+            OrgTable::of_org("jira_job"),
+            OrgTable::of_org("jira_upload"),
+        ]
     }
 
     fn routes(&self) -> Option<Router<App>> {

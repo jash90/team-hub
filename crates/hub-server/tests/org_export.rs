@@ -1,0 +1,480 @@
+//! An owner downloads an archive of the organization's data and files (TEAM-63). It is made in the
+//! background, holds this organization's rows and attachments and nothing of another's, never a
+//! secret, a token, a password hash or a session; only owners ask for it and download it, one at a
+//! time per organization; it can be downloaded for seven days and then the cleanup of old data
+//! deletes it; and it counts against no storage quota.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Cursor, Read};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use base64::Engine;
+use chrono::{Duration, Utc};
+use common::{other_org, Client};
+use http_body_util::BodyExt;
+use hub_app::config::FreeSpace;
+use hub_app::db::query_all;
+use hub_app::services::exports::{self, Export};
+use hub_app::services::{retention, storage};
+use hub_app::{App, Config};
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+const WEB_FILE: &[u8] = b"the bytes of the web shop's attachment";
+const OTHER_FILE: &[u8] = b"the bytes of the other company's attachment";
+
+/// What the stand-in disk answers when it cannot tell.
+const UNKNOWN: u64 = u64::MAX;
+
+/// The instance under test, which keeps 1000 bytes of disk for the database; `free` says how much
+/// the disk has free.
+fn app_with(free: Arc<AtomicU64>) -> App {
+    let directory = std::env::temp_dir().join(format!("team-hub-export-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    let probe = FreeSpace::new(move |_| Some(free.load(Ordering::SeqCst)).filter(|free| *free != UNKNOWN));
+    let config = Config { disk_reserve_bytes: 1000, free_space: probe, ..Config::for_tests(directory) };
+
+    App::new(config, modules()).expect("the test application starts")
+}
+
+/// Organization 1 (WEB, with a page and a file) whose owner is `admin`, and organization 2 (OTH,
+/// with its own) whose owner is `olga`.
+struct Hub {
+    app: App,
+    admin: Client,
+    olga: Client,
+    free: Arc<AtomicU64>,
+}
+
+async fn hub() -> Hub {
+    let free = Arc::new(AtomicU64::new(UNKNOWN));
+    let app = app_with(free.clone());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    admin.post("/api/projects", json!({ "key": "WEB", "name": "Web shop" })).await;
+    admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
+    admin.post("/api/issues/WEB-1/comments", json!({ "body": "Happens on mobile only" })).await;
+    attach(&admin, "WEB-1", WEB_FILE).await;
+    admin.post("/api/m/wiki/spaces", json!({ "key": "ENG", "name": "Engineering" })).await;
+    admin.post("/api/m/wiki/spaces/ENG/pages", json!({ "title": "Release plan", "body": "Ships WEB-1 on Friday." })).await;
+
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+    olga.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Confidential merger plan" })).await;
+    attach(&olga, "OTH-1", OTHER_FILE).await;
+    olga.post("/api/m/wiki/spaces", json!({ "key": "SEC", "name": "Secret notes" })).await;
+    olga.post("/api/m/wiki/spaces/SEC/pages", json!({ "title": "Board minutes", "body": "Nobody else may read this." })).await;
+
+    Hub { app, admin, olga, free }
+}
+
+async fn attach(client: &Client, key: &str, bytes: &[u8]) {
+    let (status, answer) = raw(client, Method::POST, &format!("/api/issues/{key}/attachments"), bytes.to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&answer));
+}
+
+/// A request as the browser sends it, answered with its status and raw body.
+async fn raw(client: &Client, method: Method, path: &str, body: Vec<u8>) -> (StatusCode, Vec<u8>) {
+    let mut request = Request::builder().method(method).uri(path).header("content-type", "text/plain").header("x-filename", "notes.txt");
+
+    if let Some(cookie) = &client.cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+
+    if let Some(csrf) = &client.csrf {
+        request = request.header("x-csrf-token", csrf);
+    }
+
+    let response = client.router.clone().oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
+    let status = response.status();
+
+    (status, response.into_body().collect().await.unwrap().to_bytes().to_vec())
+}
+
+/// Waits until the organization's newest archive is no longer being made, and answers it.
+async fn finished(client: &mut Client) -> Value {
+    for _ in 0..600 {
+        let export = client.get("/api/org/export").await;
+
+        if export["state"] != "running" {
+            return export;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("the archive was not made within 15 seconds");
+}
+
+/// Asks for an archive and waits until it is ready.
+async fn export(client: &mut Client) -> Value {
+    let started = client.post("/api/org/export", json!({})).await;
+    assert_eq!(started["state"], "running", "{started}");
+
+    let export = finished(client).await;
+    assert_eq!(export["state"], "ready", "{export}");
+
+    export
+}
+
+/// Every entry of the archive, decompressed: name → bytes.
+fn entries(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("a zip archive");
+    let mut entries = BTreeMap::new();
+
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).unwrap();
+        entries.insert(entry.name().expect("a name").to_string(), content);
+    }
+
+    entries
+}
+
+async fn download(client: &Client, export: &Value) -> BTreeMap<String, Vec<u8>> {
+    let url = export["downloadUrl"].as_str().expect("a download link");
+    let (status, bytes) = raw(client, Method::GET, url, Vec::new()).await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+
+    entries(&bytes)
+}
+
+fn table(entries: &BTreeMap<String, Vec<u8>>, name: &str) -> Vec<Value> {
+    let bytes = entries.get(&format!("data/{name}.json")).unwrap_or_else(|| panic!("data/{name}.json is in the archive"));
+
+    serde_json::from_slice::<Value>(bytes).expect("a JSON array").as_array().expect("an array").clone()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+/// The entries of the archive that hold `needle`.
+fn holding(entries: &BTreeMap<String, Vec<u8>>, needle: &[u8]) -> Vec<String> {
+    entries.iter().filter(|(_, content)| contains(content, needle)).map(|(name, _)| name.clone()).collect()
+}
+
+fn exec(app: &App, sql: &str) {
+    app.db.write(|tx| Ok(tx.execute_batch(sql)?)).unwrap_or_else(|error| panic!("{sql}: {}", error.message));
+}
+
+fn strings(app: &App, sql: &str) -> Vec<String> {
+    app.read(|connection| query_all(connection, sql, [], |row| row.get(0))).unwrap()
+}
+
+fn export_files(app: &App) -> usize {
+    std::fs::read_dir(app.config.data_dir.join("exports").join("1")).map(|files| files.flatten().count()).unwrap_or(0)
+}
+
+#[tokio::test]
+async fn the_archive_holds_this_organizations_projects_issues_pages_and_files_and_nothing_of_another() {
+    let Hub { mut admin, .. } = hub().await;
+
+    let export = export(&mut admin).await;
+    let entries = download(&admin, &export).await;
+
+    let projects = table(&entries, "project");
+    assert_eq!(projects.iter().map(|project| project["key"].as_str().unwrap()).collect::<Vec<_>>(), ["WEB"]);
+    let issues = table(&entries, "issue");
+    assert_eq!(issues.iter().map(|issue| issue["summary"].as_str().unwrap()).collect::<Vec<_>>(), ["Checkout fails"]);
+    assert_eq!(table(&entries, "comment")[0]["body"], "Happens on mobile only");
+    assert_eq!(table(&entries, "wiki_space").iter().map(|space| space["key"].as_str().unwrap()).collect::<Vec<_>>(), ["ENG"]);
+    assert_eq!(table(&entries, "wiki_page")[0]["title"], "Release plan");
+    assert!(!table(&entries, "wiki_revision").is_empty(), "the history of its pages goes too");
+    let people: BTreeSet<String> = table(&entries, "user").iter().map(|person| person["email"].as_str().unwrap().to_string()).collect();
+    assert_eq!(people, BTreeSet::from(["admin@example.com".to_string()]));
+
+    // The attachment's bytes are there, where its row says.
+    let attachments = table(&entries, "attachment");
+    assert_eq!(attachments.len(), 1);
+    let path = attachments[0]["archive_path"].as_str().expect("where the file is in the archive");
+    assert_eq!(entries.get(path).map(Vec::as_slice), Some(WEB_FILE), "{path}");
+    assert!(attachments[0].get("path").is_none(), "where the server keeps the file is not said");
+
+    let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
+    assert_eq!(manifest["organization"]["id"], 1);
+    assert_eq!(manifest["tables"]["issue"], 1);
+    assert_eq!(manifest["files"]["attachments"], 1);
+    assert!(manifest["leftOut"]["session"].is_string(), "{manifest}");
+
+    // Nothing of the other company, anywhere in it.
+    for needle in ["OTH", "Other things", "Confidential merger plan", "Secret notes", "Board minutes", "Nobody else may read this", "olga@other.example", "Olga Other"] {
+        assert_eq!(holding(&entries, needle.as_bytes()), Vec::<String>::new(), "{needle} is in the archive");
+    }
+    assert_eq!(holding(&entries, OTHER_FILE), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
+    let Hub { app, mut admin, .. } = hub().await;
+
+    // Secrets of every kind: an API token, a project's test secret, the organization's sealed
+    // token, a person's own key, and the digests of links and trips under way.
+    let token = admin.post("/api/me/tokens", json!({ "name": "laptop" })).await["token"].as_str().expect("a token").to_string();
+    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "secrets": { "SHOP_PASSWORD": "e2e-secret-value-4711" } })).await;
+    app.db
+        .write(|tx| {
+            hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "jira.token", "org-jira-token-value-4711")?;
+            hub_app::secrets::set_secret(tx, &app.config.secret_key, "user:1:anthropic_key", "personal-key-value-4711")?;
+            Ok(())
+        })
+        .unwrap();
+    exec(
+        &app,
+        "INSERT INTO invitation (org_id, user_id, token_hash, email, invited_by, sent_at, expires_at)
+             SELECT 1, id, 'invitation-digest-4711', email, 1, '2026-01-01', '2099-01-01' FROM user WHERE email = 'admin@example.com';
+         INSERT INTO password_link (user_id, token_hash, email, sent_by, org_id, sent_at, expires_at)
+             VALUES (1, 'password-link-digest-4711', 'admin@example.com', 1, 1, '2026-01-01', '2099-01-01');
+         INSERT INTO address_link (user_id, token_hash, email, sent_at, expires_at) VALUES (1, 'address-link-digest-4711', 'admin@example.com', '2026-01-01', '2099-01-01');
+         INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, org_id, created_at, expires_at)
+             VALUES ('pairing-id-4711', 'PAIR-4711', 'pairing-digest-4711', 'Laptop', 1, 1, '2026-01-01', '2099-01-01');
+         INSERT INTO atlassian_oauth_state (state_hash, org_id, user_id, session_hash, created_at) VALUES ('atlassian-state-4711', 1, 1, 'atlassian-session-4711', '2026-01-01');
+         INSERT INTO gh_oauth_state (state, user_id, kind, created_at) VALUES ('github-state-4711', 1, 'link', '2026-01-01');",
+    );
+
+    let export = export(&mut admin).await;
+    let entries = download(&admin, &export).await;
+
+    let mut secrets: Vec<Vec<u8>> = [
+        token.as_str(),
+        "e2e-secret-value-4711",
+        "org-jira-token-value-4711",
+        "personal-key-value-4711",
+        "invitation-digest-4711",
+        "password-link-digest-4711",
+        "address-link-digest-4711",
+        "pairing-digest-4711",
+        "atlassian-state-4711",
+        "atlassian-session-4711",
+        "github-state-4711",
+        "$argon2",
+    ]
+    .iter()
+    .map(|secret| secret.as_bytes().to_vec())
+    .collect();
+
+    // What the database holds of them: hashes and digests, session ids and CSRF tokens, the
+    // join code, and the sealed bytes, raw and as the archive would write a blob.
+    for sql in [
+        "SELECT password_hash FROM user WHERE password_hash IS NOT NULL",
+        "SELECT id FROM session",
+        "SELECT csrf FROM session",
+        "SELECT token_hash FROM api_token",
+        "SELECT join_code FROM organization WHERE id = 1",
+    ] {
+        let found = strings(&app, sql);
+        assert!(!found.is_empty(), "{sql} finds something to look for");
+        secrets.extend(found.into_iter().map(String::into_bytes));
+    }
+
+    let sealed: Vec<Vec<u8>> = app
+        .read(|connection| {
+            query_all(connection, "SELECT sealed FROM org_secret UNION ALL SELECT sealed FROM secret UNION ALL SELECT nonce FROM org_secret", [], |row| row.get(0))
+        })
+        .unwrap();
+    assert!(sealed.len() >= 3);
+    for bytes in sealed {
+        secrets.push(base64::engine::general_purpose::STANDARD.encode(&bytes).into_bytes());
+        secrets.push(hex::encode(&bytes).into_bytes());
+        secrets.push(bytes);
+    }
+
+    for secret in &secrets {
+        assert_eq!(holding(&entries, secret), Vec::<String>::new(), "{} is in the archive", String::from_utf8_lossy(secret));
+    }
+
+    // The tables that hold only such things are left out, and say why.
+    let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
+    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state"] {
+        assert!(manifest["leftOut"][left].is_string(), "{left} is left out: {manifest}");
+        assert!(!entries.contains_key(&format!("data/{left}.json")), "{left}");
+    }
+    // An invitation goes, without its digest.
+    assert_eq!(table(&entries, "invitation").len(), 1);
+}
+
+#[tokio::test]
+async fn only_owners_ask_for_see_and_download_an_archive_of_their_own_organization() {
+    let Hub { mut admin, mut olga, .. } = hub().await;
+    let (mut member, _) = admin.member("Mia Member", "mia@example.com").await;
+
+    assert_eq!(member.refused(Method::POST, "/api/org/export", Some(json!({}))).await, StatusCode::FORBIDDEN);
+
+    let export = export(&mut admin).await;
+    let url = export["downloadUrl"].as_str().unwrap().to_string();
+
+    assert_eq!(member.refused(Method::GET, "/api/org/export", None).await, StatusCode::FORBIDDEN);
+    assert_eq!(raw(&member, Method::GET, &url, Vec::new()).await.0, StatusCode::FORBIDDEN);
+    // Another organization's owner does not find it.
+    assert_eq!(raw(&olga, Method::GET, &url, Vec::new()).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(olga.get("/api/org/export").await, Value::Null, "organization 2 has asked for none");
+}
+
+#[tokio::test]
+async fn the_link_works_for_seven_days_and_then_the_cleanup_deletes_the_archive() {
+    let Hub { app, mut admin, .. } = hub().await;
+
+    let export = export(&mut admin).await;
+    let finished_at = chrono::DateTime::parse_from_rfc3339(export["finishedAt"].as_str().unwrap()).unwrap();
+    let expires_at = chrono::DateTime::parse_from_rfc3339(export["expiresAt"].as_str().unwrap()).unwrap();
+    assert_eq!(expires_at - finished_at, Duration::days(7));
+    assert_eq!(export_files(&app), 1);
+
+    // Six days on, the cleanup leaves it alone.
+    retention::clean(&app, Utc::now() + Duration::days(6)).unwrap();
+    assert_eq!(admin.get("/api/org/export").await["id"], export["id"]);
+    download(&admin, &export).await;
+
+    // Once it has expired the link no longer works, even before the cleanup has come by.
+    exec(&app, "UPDATE org_export SET expires_at = '2020-01-01T00:00:00.000Z'");
+    let (status, _) = raw(&admin, Method::GET, export["downloadUrl"].as_str().unwrap(), Vec::new()).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(admin.get("/api/org/export").await["downloadUrl"], Value::Null);
+
+    // The cleanup deletes the row and the file.
+    let report = retention::clean(&app, Utc::now()).unwrap();
+    let removed = report.iter().find(|(org, _)| *org == Some(1)).map(|(_, removed)| removed.clone()).unwrap_or_default();
+    assert!(removed.iter().any(|entry| entry.what == "exports" && entry.rows == 1 && entry.files == 1), "{removed:?}");
+    assert_eq!(export_files(&app), 0);
+    assert_eq!(admin.get("/api/org/export").await, Value::Null);
+    let (status, _) = raw(&admin, Method::GET, export["downloadUrl"].as_str().unwrap(), Vec::new()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_archive_counts_against_no_storage_quota() {
+    let Hub { app, mut admin, .. } = hub().await;
+    let used = |app: &App| app.read(|connection| storage::used_bytes(connection, app, 1)).unwrap();
+    let before = used(&app);
+    assert_eq!(before, WEB_FILE.len() as i64);
+
+    let export = export(&mut admin).await;
+    assert!(export["sizeBytes"].as_i64().unwrap() > 0);
+
+    assert_eq!(used(&app), before);
+    assert_eq!(storage::recount(&app).unwrap(), Vec::<i64>::new(), "no total went wrong");
+    assert_eq!(used(&app), before);
+    assert_eq!(admin.get("/api/org/storage").await["usedBytes"], before);
+}
+
+#[tokio::test]
+async fn a_second_archive_is_refused_while_one_is_being_made() {
+    let Hub { app, mut admin, mut olga, .. } = hub().await;
+
+    // One being made, as though its thread were still at work.
+    exec(&app, "INSERT INTO org_export (org_id, state, requested_by, created_at, file) VALUES (1, 'running', 1, '2026-01-01T00:00:00.000Z', '1/unfinished.zip')");
+    let (status, answer) = admin.send(Method::POST, "/api/org/export", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"]["message"], exports::already_running().message);
+    assert_eq!(admin.get("/api/org/export").await["state"], "running");
+
+    // Another organization is not held up by it.
+    export(&mut olga).await;
+
+    // When the server starts again, the one it was making has failed, and a new one may start.
+    exports::recover(&app).unwrap();
+    assert_eq!(admin.get("/api/org/export").await["state"], "failed");
+    export(&mut admin).await;
+}
+
+#[tokio::test]
+async fn a_new_archive_replaces_the_older_one() {
+    let Hub { app, mut admin, .. } = hub().await;
+
+    let first = export(&mut admin).await;
+    let second = export(&mut admin).await;
+
+    assert_ne!(first["id"], second["id"]);
+    assert_eq!(strings(&app, "SELECT CAST(id AS TEXT) FROM org_export"), [second["id"].to_string()]);
+    assert_eq!(export_files(&app), 1);
+    assert_eq!(raw(&admin, Method::GET, first["downloadUrl"].as_str().unwrap(), Vec::new()).await.0, StatusCode::NOT_FOUND);
+    download(&admin, &second).await;
+}
+
+#[tokio::test]
+async fn no_archive_is_started_while_the_disk_holds_no_more_than_the_room_kept_for_the_database() {
+    let Hub { app, mut admin, free, .. } = hub().await;
+    // The organization's attachment would leave less free than the 1000 bytes kept.
+    free.store(1000 + WEB_FILE.len() as u64 - 1, Ordering::SeqCst);
+    let (status, answer) = admin.send(Method::POST, "/api/org/export", Some(json!({}))).await;
+
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{answer}");
+    assert_eq!(strings(&app, "SELECT state FROM org_export"), Vec::<String>::new());
+
+    // With room for it, the archive is made.
+    free.store(1000 + WEB_FILE.len() as u64, Ordering::SeqCst);
+    export(&mut admin).await;
+}
+
+#[tokio::test]
+async fn every_table_is_exported_or_left_out_once_and_no_exported_column_looks_like_a_secret() {
+    let app = app_with(Arc::new(AtomicU64::new(UNKNOWN)));
+    let tables = exports::tables(&app);
+
+    // Every table of the database, but the internal ones of SQLite and of its search indexes.
+    let virtual_tables = strings(&app, "SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'");
+    let existing: BTreeSet<String> = strings(&app, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .into_iter()
+        .filter(|name| !virtual_tables.iter().any(|index| name.starts_with(&format!("{index}_"))))
+        .collect();
+
+    let mut named = BTreeSet::new();
+    for table in &tables {
+        assert!(named.insert(table.table.to_string()), "{} is named twice", table.table);
+    }
+    assert_eq!(existing.difference(&named).collect::<Vec<_>>(), Vec::<&String>::new(), "tables neither exported nor left out");
+    assert_eq!(named.difference(&existing).collect::<Vec<_>>(), Vec::<&String>::new(), "tables named that do not exist");
+
+    for table in &tables {
+        let Export::Rows(sql) = &table.export else { continue };
+        let columns: Vec<String> = app
+            .read(|connection| {
+                let mut statement = connection.prepare(sql)?;
+                let columns = statement.column_names().into_iter().map(String::from).collect();
+                // The query runs, and takes the organization as its one parameter.
+                assert_eq!(statement.parameter_count(), 1, "{}: {sql}", table.table);
+                statement.query([1])?.next()?;
+
+                Ok(columns)
+            })
+            .unwrap_or_else(|error| panic!("{}: {}", table.table, error.message));
+
+        for column in columns {
+            assert!(!exports::secret_looking(&column), "{}.{column} looks like a secret", table.table);
+        }
+    }
+
+    for secret in ["password_hash", "token_hash", "secret_hash", "state_hash", "session_hash", "csrf", "nonce", "sealed", "join_code", "api_token", "client_secret"] {
+        assert!(exports::secret_looking(secret), "{secret}");
+    }
+    for plain in ["input_tokens", "model_tokens", "hash", "body_digest", "session", "summary", "state"] {
+        assert!(!exports::secret_looking(plain), "{plain}");
+    }
+}
+
+#[tokio::test]
+async fn an_archive_is_its_organizations_alone_when_both_ask() {
+    let Hub { app, mut admin, mut olga, .. } = hub().await;
+
+    let first = export(&mut admin).await;
+    let second = export(&mut olga).await;
+    let olgas = download(&olga, &second).await;
+
+    assert_eq!(table(&olgas, "project").iter().map(|project| project["key"].as_str().unwrap()).collect::<Vec<_>>(), ["OTH"]);
+    assert_eq!(holding(&olgas, b"Checkout fails"), Vec::<String>::new());
+    assert_eq!(holding(&olgas, WEB_FILE), Vec::<String>::new());
+    let path = table(&olgas, "attachment")[0]["archive_path"].as_str().unwrap().to_string();
+    assert_eq!(olgas.get(&path).map(Vec::as_slice), Some(OTHER_FILE));
+    // Each organization keeps its own newest archive.
+    assert_eq!(strings(&app, "SELECT CAST(count(*) AS TEXT) FROM org_export"), ["2"]);
+    assert_ne!(first["id"], second["id"]);
+}

@@ -963,4 +963,25 @@ CREATE TABLE signup_join_code (
     created_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- Archives of an organization's data and files that its owners ask for (TEAM-63,
+-- `services::exports`). One is made on a thread of its own (`running`), then can be downloaded
+-- (`ready`) until `expires_at`, seven days later, when the cleanup of old data deletes the row and
+-- the file; or it `failed`, and `error` says why, for the log. `file` is where it is under the
+-- data directory's `exports` folder. At most one of an organization is being made at a time.
+CREATE TABLE org_export (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    requested_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    finished_at TEXT,
+    expires_at TEXT,
+    size_bytes INTEGER,
+    file TEXT NOT NULL,
+    error TEXT
+);
+CREATE UNIQUE INDEX org_export_running ON org_export (org_id) WHERE state = 'running';
+CREATE INDEX org_export_by_org ON org_export (org_id, id);
+"#,
 ];

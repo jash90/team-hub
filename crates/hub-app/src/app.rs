@@ -618,6 +618,15 @@ impl App {
     pub fn start_retention(&self) {
         crate::services::retention::Janitor::new(self, chrono::Utc::now).start();
     }
+
+    /// Archives of organizations that were being made when the server last stopped never finish:
+    /// they are marked failed, and what they wrote goes (`services::exports::recover`). Only the
+    /// server calls this, as it starts: a command run beside it must not fail one being made.
+    pub fn start_exports(&self) {
+        if let Err(error) = crate::services::exports::recover(self) {
+            tracing::warn!("exports: {}", error.message);
+        }
+    }
 }
 
 pub fn get_setting<T: DeserializeOwned>(connection: &Connection, key: &str) -> ApiResult<Option<T>> {

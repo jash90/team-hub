@@ -108,7 +108,7 @@ organization's audit log a year after they were written, the GitHub delivery log
 after 30 days, the transcript of a finished agent run 90 days after it ended (the run and its
 summary stay), and the recordings of test runs 30 days after they were uploaded, from disk too
 (the run, its results, screenshots and other files stay; its page says the recording was
-removed). A thread of its own looks once an hour, organization by organization, and deletes in
+removed), and an organization's archive 7 days after it was ready. A thread of its own looks once an hour, organization by organization, and deletes in
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
 for long. It logs what it removed. Mail in the outbox goes 30 days after it was sent or given up.
 
@@ -151,6 +151,23 @@ by person; Settings → Audit log); members cannot, and no organization reads an
 switched for the whole instance is in every organization's log; one the administrator is not in
 reads that the administrator of the instance did it, not which account; so does a storage quota the
 administrator changes.
+
+### An organization's archive
+
+An owner downloads an archive of everything the organization keeps (Settings → Organization →
+Export, `POST /api/org/export`, `GET /api/org/export`, `GET /api/org/export/{id}/download`;
+`crates/hub-app/src/services/exports.rs`). It is made on a thread of its own, never in the
+request, and at most one of an organization is being made at a time (409 otherwise). It is a zip
+with `data/<table>.json` for every table that holds the organization's rows, the core's and every
+module's (`Module::org_tables`), read in one snapshot of the database; the files attached to its
+issues under `files/attachments/`; and `manifest.json`, which lists the tables left out and why.
+Sign-in sessions, API tokens, digests of links, password hashes and sealed secrets never go in, nor
+any other organization's rows; the files of test runs neither (their rows do). The archive lies in
+`exports/<org>/` under the data directory, counts against no quota, and is not started while the
+disk would keep less than the room for the database once the attachments are copied (507). It can
+be downloaded for 7 days after it is ready; then the cleanup above deletes it, and a newer archive
+of the organization replaces it at once. Only members who are owners ask for, see and download it.
+An archive that was being made when the server stopped is marked failed when it starts again.
 
 ## Sign-in and safety
 

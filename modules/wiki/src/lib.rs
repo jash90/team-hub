@@ -17,6 +17,7 @@ use axum::Router;
 use hub_app::db::query_all;
 use hub_app::access::ProjectAccess;
 use hub_app::{ApiResult, App, AuthUser, Event, Module, ModuleMeta, ToolSpec, Tx};
+use hub_app::services::exports::OrgTable;
 use hub_core::templates::ProjectTemplate;
 use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
 use rusqlite::types::Value;
@@ -161,6 +162,19 @@ impl Module for WikiModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         MIGRATIONS
+    }
+
+    fn org_tables(&self) -> Vec<OrgTable> {
+        let spaces = "SELECT id FROM wiki_space WHERE org_id = ?1";
+        let pages = format!("SELECT id FROM wiki_page WHERE space_id IN ({spaces})");
+
+        vec![
+            OrgTable::of_org("wiki_space"),
+            OrgTable::rows("wiki_page", format!("SELECT * FROM wiki_page WHERE space_id IN ({spaces})")),
+            OrgTable::rows("wiki_revision", format!("SELECT * FROM wiki_revision WHERE page_id IN ({pages})")),
+            OrgTable::rows("wiki_detached", format!("SELECT * FROM wiki_detached WHERE space_id IN ({spaces})")),
+            OrgTable::left("wiki_fts", "the search index, made from the pages"),
+        ]
     }
 
     fn routes(&self) -> Option<Router<App>> {

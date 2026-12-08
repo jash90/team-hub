@@ -13,6 +13,7 @@ pub mod types;
 use axum::Router;
 use hub_app::db::query_one;
 use hub_app::{ApiError, ApiResult, App, AuthUser, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec};
+use hub_app::services::exports::OrgTable;
 use hub_core::query::{Clause, QueryFieldInfo};
 use hub_core::{DemoLanguage, IssueRow, TypeLevel};
 use rusqlite::Connection;
@@ -85,6 +86,10 @@ impl Module for TimelineModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         schema::MIGRATIONS
+    }
+
+    fn org_tables(&self) -> Vec<OrgTable> {
+        vec![OrgTable::of_issues("timeline_span")]
     }
 
     fn routes(&self) -> Option<Router<App>> {

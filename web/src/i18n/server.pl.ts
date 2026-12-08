@@ -118,6 +118,7 @@ export const exact: Record<string, string> = {
   Module: 'moduł',
   Issue: 'zadanie',
   Attachment: 'załącznik',
+  Export: 'archiwum',
   Comment: 'komentarz',
   Link: 'powiązanie',
   'Work log': 'wpis czasu pracy',
@@ -240,6 +241,9 @@ export const exact: Record<string, string> = {
     'Na serwerze kończy się miejsce na dysku, więc na razie nie przyjmuje plików. Poproś operatora instancji o zwolnienie miejsca',
   "A quota is a number of bytes from 0 to 1 PB, or none for the instance's default":
     'Limit to liczba bajtów od 0 do 1 PB albo brak, czyli domyślny limit instancji',
+  // ---- the archive of an organization's data (TEAM-63) ----
+  'An archive of this organization is being made already; wait until it is ready': 'Archiwum tej organizacji już powstaje; poczekaj, aż będzie gotowe',
+  'This archive has expired; ask for a new one': 'To archiwum wygasło; utwórz nowe',
   'Time spent looks like "1h 30m"': 'Przepracowany czas zapisuje się na przykład tak: „1h 30m”',
   'Time spent looks like "1h 30m", "45m" or "2d"': 'Przepracowany czas zapisuje się na przykład tak: „1h 30m”, „45m” albo „2d”',
   'Time spent must be at least a minute': 'Przepracowany czas to co najmniej minuta',

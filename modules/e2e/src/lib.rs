@@ -26,6 +26,7 @@ use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::services::retention::Removed;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec, Tx};
+use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
 use hub_core::{DemoLanguage, Id, IssueRow};
 use rusqlite::types::Value as SqlValue;
@@ -108,6 +109,26 @@ impl Module for E2eModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         schema::MIGRATIONS
+    }
+
+    fn org_tables(&self) -> Vec<OrgTable> {
+        let runs = format!("SELECT id FROM e2e_run WHERE project_id IN ({ORG_PROJECTS})");
+
+        vec![
+            OrgTable::of_projects("e2e_run"),
+            OrgTable::of_projects("e2e_test"),
+            OrgTable::rows("e2e_result", format!("SELECT * FROM e2e_result WHERE run_id IN ({runs})")),
+            OrgTable::rows("e2e_unlinked", format!("SELECT * FROM e2e_unlinked WHERE test_id IN (SELECT id FROM e2e_test WHERE project_id IN ({ORG_PROJECTS}))")),
+            OrgTable::of_projects("e2e_settings"),
+            OrgTable::of_projects("e2e_job"),
+            OrgTable::rows("e2e_job_log", format!("SELECT * FROM e2e_job_log WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
+            // The files of test runs stay out of the archive; what they were does not.
+            OrgTable::rows("e2e_artifact", format!("SELECT id, run_id, path, kind, size, created_at, org_id FROM e2e_artifact WHERE run_id IN ({runs})")),
+            OrgTable::rows("e2e_artifact_removed", format!("SELECT * FROM e2e_artifact_removed WHERE run_id IN ({runs})")),
+            OrgTable::of_projects("e2e_catalog"),
+            OrgTable::of_org("e2e_runner"),
+            OrgTable::of_org("e2e_storage"),
+        ]
     }
 
     fn routes(&self) -> Option<Router<App>> {

@@ -43,6 +43,7 @@ tracing.workspace = true
 tracing-subscriber = "0.3"
 tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip", "set-header"] }
 futures-util = "0.3"
+tower = { version = "0.5", features = ["util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 
 # Tests that need particular modules run only in builds that have them.
@@ -82,12 +83,16 @@ required-features = ["github", "wiki", "e2e", "agents"]
 name = "retention"
 required-features = ["github", "e2e", "agents"]
 
+[[test]]
+name = "org_export"
+required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents"]
+
 [dev-dependencies]
 rusqlite.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 hex.workspace = true
-tower = { version = "0.5", features = ["util"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 http-body-util = { version = "0.1", features = ["channel"] }
 base64 = "0.23"
 ring = "0.17"
