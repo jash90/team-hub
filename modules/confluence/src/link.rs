@@ -14,9 +14,16 @@
 //! is written to the organization's audit log (TEAM-63) with the space in Confluence it was tied to.
 //! An import without a mode leaves the space a mirror, as it always did, and nothing lets go of the
 //! spaces imported before this by itself.
+//!
+//! An organization that is to be deleted (TEAM-63) can only be read: its owners' requests to import,
+//! sync or let go are refused with 423 `org_frozen`, and an import or sync that was under way when
+//! it became frozen stores nothing (`import::store_pages`) and sends nothing more to Confluence
+//! (`push`). The spaces being imported or synced (`running`) are noted in this process only, so they
+//! never hold up the deletion.
 
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
+use hub_app::services::org_deletion;
 use hub_app::{auth, Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::{AuditKind, Id};
 use hub_mod_wiki::store::{self, SpaceRecord};
@@ -188,6 +195,9 @@ pub fn release_by_owner(app: &App, user: &AuthUser, wiki_space_key: &str) -> Api
 
     running::unless_running(app, user.org, &space.key, || {
         app.write(user.actor(), |tx| {
+            // The organization may have become frozen since the request came (TEAM-63).
+            org_deletion::refuse_if_frozen(tx, user.org)?;
+
             // Read again where it is written: it may have been let go of meanwhile.
             let space = store::space_by_key(tx, user.org, &space.key)?.filter(|space| space.source == SOURCE).ok_or_else(|| ApiError::not_found("Import"))?;
 

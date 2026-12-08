@@ -657,3 +657,93 @@ async fn letting_go_waits_for_the_database_without_holding_up_imports_and_syncs_
     drop(running::claim(&app, FIRST_ORG, "DOC").unwrap());
     assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
 }
+
+/// Marks the organization as one that is to be deleted (TEAM-63), or takes that back.
+fn freeze(app: &App, frozen: bool) {
+    let sql = if frozen {
+        "UPDATE organization SET deletion_requested_at = '2026-01-01T00:00:00.000Z', delete_after = '2026-01-08T00:00:00.000Z' WHERE id = ?1"
+    } else {
+        "UPDATE organization SET deletion_requested_at = NULL, delete_after = NULL WHERE id = ?1"
+    };
+
+    app.db.write(|tx| Ok(tx.execute(sql, [FIRST_ORG])?)).unwrap();
+}
+
+fn space_exists(app: &App, key: &str) -> bool {
+    app.read(|connection| query_one(connection, "SELECT id FROM wiki_space WHERE key = ?1", [key], |row| row.get::<_, Id>(0))).unwrap().is_some()
+}
+
+fn body_of(app: &App, space: &str, title: &str) -> String {
+    let id = space_id(app, space);
+
+    app.read(|connection| query_one(connection, "SELECT body FROM wiki_page WHERE space_id = ?1 AND title = ?2", (id, title), |row| row.get(0)))
+        .unwrap()
+        .unwrap_or_else(|| panic!("no page \"{title}\" in {space}"))
+}
+
+fn assert_frozen(status: StatusCode, answer: &Value, what: &str) {
+    assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::LOCKED, Some("org_frozen")), "{what}: {answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_that_is_to_be_deleted_refuses_imports_with_a_mode_syncs_and_letting_go() {
+    let Setup { app, owner, fake, .. } = setup().await;
+    import(&owner, "DOC", None).await;
+    let before = ties(&app, "DOC");
+    fake.take_requests();
+    freeze(&app, true);
+
+    let requests = [
+        ("/confluence/imports/DOC/release", None),
+        ("/confluence/imports/DOC/sync", None),
+        ("/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "copy" }))),
+        ("/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "sync" }))),
+        ("/confluence/import", Some(json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }))),
+    ];
+
+    for (path, body) in requests {
+        let what = format!("{path} {body:?}");
+        let (status, answer) = owner.send(Method::POST, path, body).await;
+        assert_frozen(status, &answer, &what);
+    }
+
+    assert_eq!(ties(&app, "DOC"), before, "the mirror is left as it is");
+    assert!(!space_exists(&app, "NEW"), "no space is created");
+    assert!(fake.take_requests().is_empty(), "nothing is asked of Confluence");
+    assert!(audited(&app, "twoWay").is_empty() && audited(&app, "confluenceSpace").is_empty());
+    // It can still be read.
+    assert_eq!(owner.get("/confluence/imports").await[0]["wikiSpaceKey"], "DOC");
+
+    freeze(&app, false);
+    assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_under_way_when_the_organization_is_to_be_deleted_stores_nothing_and_lets_go_of_nothing() {
+    let Setup { app, owner, fake, .. } = setup().await;
+    import(&owner, "DOC", None).await;
+    fake.edit("2", "<p>Read me again.</p>");
+    let before = ties(&app, "DOC");
+    let guide = body_of(&app, "DOC", "Guide");
+
+    for body in [
+        json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "copy" }),
+        json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "sync" }),
+        json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }),
+    ] {
+        let started = import_held_up(&owner, &fake, body.clone()).await;
+        freeze(&app, true);
+
+        let (status, answer) = started.await.unwrap();
+        assert_frozen(status, &answer, &body.to_string());
+        freeze(&app, false);
+
+        assert!(!space_exists(&app, "NEW"), "{body}: no space is created");
+        assert_eq!(ties(&app, "DOC"), before, "{body}");
+        assert_eq!(body_of(&app, "DOC", "Guide"), guide, "{body}: the change in Confluence is not stored");
+    }
+
+    assert!(audited(&app, "twoWay").is_empty() && audited(&app, "confluenceSpace").is_empty());
+    // The imports refused claim the space no longer.
+    assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
+}

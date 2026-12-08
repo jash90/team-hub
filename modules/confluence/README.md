@@ -222,6 +222,13 @@ audit log gets `settings.changed`, target `confluence`, `{ space, changes: { con
 null, twoWay: true → false (when it was on) } }` in the name of whoever let go; nothing is written
 when it is refused. The live stream gets `confluence.released`.
 
+**An organization that is to be deleted** (TEAM-63) can only be read: imports (with a mode or
+without), syncs, two-way switches and letting go are refused with 423 `org_frozen` by the request's
+extractor, and letting go checks again where it writes. An import or sync that was under way when
+the deletion was asked for stores nothing (the transaction that stores the pages checks first, so a
+copy neither creates its space nor lets go of anything) and sends no more pages to Confluence. The
+claims of `running.rs` live in this process only, so they never hold up the deletion.
+
 ## Web (`web/`)
 
 The default export of `index.tsx` is `confluenceModule`: the tab "Confluence" in the instance settings

@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::text::truncate;
 use hub_core::Id;
@@ -330,6 +331,10 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
         let mut report = ConfluenceImportReport::default();
 
         for (page, locked) in work {
+            // Nothing more goes to Confluence for an organization that became frozen meanwhile
+            // (TEAM-63); a page already sent is recorded, as Confluence has it now.
+            app.run(move |app| app.read(|connection| org_deletion::refuse_if_frozen(connection, org_id))).await?;
+
             let message = version_message(&page.editors, &fallback);
             let client = client.clone();
             let sent = page.clone();

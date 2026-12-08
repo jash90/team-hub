@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::{query_all, query_one};
-use hub_app::services::audit;
+use hub_app::services::{audit, org_deletion};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::fold;
 use hub_core::{AuditKind, Id};
@@ -206,6 +206,12 @@ fn store_pages(
         plan.pages.par_iter().map(|planned| two_way_before.then(|| writable(&planned.page))).collect();
 
     app.write(Actor::system(LABEL), |tx| {
+        // An import or sync runs on after its request, which the organization's freeze refused
+        // only when it came (TEAM-63): one that became frozen meanwhile can only be read, so
+        // nothing of it is stored, and an import from the New space dialog neither creates its
+        // space nor lets go of anything.
+        org_deletion::refuse_if_frozen(tx, org_id)?;
+
         if let Some(start) = start {
             link::check_start(tx, start, org_id, target_key)?;
         }
