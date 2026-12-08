@@ -18,6 +18,7 @@ import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
 import { BASE, RunnerLine, kindLabel, proposalLabel, useAgentSettings } from './runs.tsx';
+import { serverSave } from './server-save.ts';
 
 const OWN_MODULE = 'agents';
 
@@ -216,6 +217,8 @@ function ServerSettings() {
   const active = data.providers.find((provider) => provider.id === chosen) ?? data.providers[0];
   const save = (change: Record<string, unknown>, done?: string) => run(async () => settings.set(await api.put<AgentSettings>(`${BASE}/settings`, change)), done);
   const saveProvider = (change: Record<string, unknown>, done?: string) => save({ providers: [{ id: active.id, ...change }] }, done);
+  // The key and the choice go together: a provider without a key cannot be chosen.
+  const change = serverSave({ picked, active: active.id, keyConfigured: active.keyConfigured, apiKey, apiUrl, cap });
 
   function pick(provider: AgentProvider): void {
     setApiKey('');
@@ -225,10 +228,12 @@ function ServerSettings() {
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    const amount = cap === null ? undefined : cap.trim() === '' ? null : Number(cap.replace(',', '.'));
 
-    // The key and the choice go together, so the server never waits between them without a key.
-    void save({ provider: chosen, providers: [{ id: active.id, apiKey, apiUrl: apiUrl ?? undefined }], monthlyCapUsd: amount }, t('Saved')).then(() => {
+    if (change === null) {
+      return;
+    }
+
+    void save(change, t('Saved')).then(() => {
       setApiKey('');
       setApiUrl(null);
       setCap(null);
@@ -289,7 +294,7 @@ function ServerSettings() {
             <input className="input input-mono" value={apiUrl ?? active.apiUrl} onChange={(event) => setApiUrl(event.target.value)} />
           </Field>
           <div className="inline-form">
-            <Button variant="primary" type="submit" disabled={busy || (!apiKey.trim() && apiUrl === null && cap === null && picked === null)}>
+            <Button variant="primary" type="submit" disabled={busy || change === null}>
               {t('Save')}
             </Button>
             {active.keyConfigured && (

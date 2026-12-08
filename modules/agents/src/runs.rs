@@ -1019,6 +1019,16 @@ pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> A
         "UPDATE agent_run SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, runner_seen_at = ?4 WHERE id = ?5",
         (runner, name, user_id, &tx.now, id),
     )?;
+
+    // A run the server had started and that went back to the queue: a runner asks no provider
+    // of the server's, and its own engine cannot use a model of another provider than Anthropic.
+    if runner != SERVER_RUNNER {
+        tx.execute(
+            "UPDATE agent_run SET model = CASE WHEN provider = ?1 THEN model END, provider = NULL WHERE id = ?2 AND provider IS NOT NULL",
+            (AgentProvider::Anthropic.as_str(), id),
+        )?;
+    }
+
     add_event(tx, id, AgentEventKind::Status, &format!("Taken by {name}"), None, None)?;
 
     announce(tx, id)

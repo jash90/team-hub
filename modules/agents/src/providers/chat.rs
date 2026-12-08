@@ -16,7 +16,9 @@
 //! - `finish_reason` `stop` ends the turn, `tool_calls` asks for the tools, `length` means the
 //!   answer was cut off, `content_filter` (or a `message.refusal`) that the model declined;
 //! - `usage.prompt_tokens` and `usage.completion_tokens` are what the run is billed for; the
-//!   latter includes the tokens the model reasoned with.
+//!   former includes the tokens read from the prompt cache and written to it
+//!   (`usage.prompt_tokens_details.cached_tokens`, `….cache_write_tokens`), which have prices of
+//!   their own, the latter the tokens the model reasoned with.
 
 use hub_app::ApiError;
 use serde_json::{json, Value};
@@ -131,6 +133,8 @@ pub fn reply(value: &Value) -> Reply {
         parts,
         stop,
         input_tokens: value["usage"]["prompt_tokens"].as_i64().unwrap_or(0),
+        cached_tokens: value["usage"]["prompt_tokens_details"]["cached_tokens"].as_i64().unwrap_or(0),
+        cache_write_tokens: value["usage"]["prompt_tokens_details"]["cache_write_tokens"].as_i64().unwrap_or(0),
         output_tokens: value["usage"]["completion_tokens"].as_i64().unwrap_or(0),
         echo,
     }
@@ -202,11 +206,12 @@ mod tests {
                     "tool_calls": [
                         { "id": "call_1", "type": "function", "function": { "name": "search_issues", "arguments": "{\"query\":\"safari\"}" } },
                         { "id": "call_2", "type": "function", "function": { "name": "propose_comment", "arguments": "{\"body\": \"half" } },
+                        { "id": "call_3", "type": "function", "function": { "name": "list_statuses", "arguments": "" } },
                     ],
                 },
                 "finish_reason": "tool_calls",
             }],
-            "usage": { "prompt_tokens": 120, "completion_tokens": 30 },
+            "usage": { "prompt_tokens": 120, "completion_tokens": 30, "prompt_tokens_details": { "cached_tokens": 64, "cache_write_tokens": 16 } },
         });
         let reply = reply(&answer);
 
@@ -215,13 +220,16 @@ mod tests {
             [
                 ReplyPart::ToolCall { id: "call_1".to_string(), name: "search_issues".to_string(), input: Some(json!({ "query": "safari" })) },
                 ReplyPart::ToolCall { id: "call_2".to_string(), name: "propose_comment".to_string(), input: None },
+                ReplyPart::ToolCall { id: "call_3".to_string(), name: "list_statuses".to_string(), input: Some(json!({})) },
             ]
         );
         assert_eq!((reply.stop, reply.input_tokens, reply.output_tokens), (Stop::ToolUse, 120, 30));
+        assert_eq!((reply.cached_tokens, reply.cache_write_tokens), (64, 16), "part of the prompt tokens, priced apart");
 
         let results = Message::User(vec![
             UserPart::ToolResult { id: "call_1".to_string(), content: "<tracker_data>{}</tracker_data>".to_string(), is_error: false },
             UserPart::ToolResult { id: "call_2".to_string(), content: "Not JSON".to_string(), is_error: true },
+            UserPart::ToolResult { id: "call_3".to_string(), content: "[]".to_string(), is_error: false },
             UserPart::Text("This is your last step.".to_string()),
         ]);
         let body = body(dialect, sol, "S", &[], &[Message::user("Go"), Message::Assistant(reply), results], 100);
@@ -232,6 +240,7 @@ mod tests {
                 json!({ "role": "assistant", "content": null, "tool_calls": answer["choices"][0]["message"]["tool_calls"] }),
                 json!({ "role": "tool", "tool_call_id": "call_1", "content": "<tracker_data>{}</tracker_data>" }),
                 json!({ "role": "tool", "tool_call_id": "call_2", "content": "Error: Not JSON" }),
+                json!({ "role": "tool", "tool_call_id": "call_3", "content": "[]" }),
                 json!({ "role": "user", "content": "This is your last step." }),
             ]
         );
@@ -260,5 +269,11 @@ mod tests {
             final_error(401, &wrong).map(|error| error.message).as_deref(),
             Some("The model provider rejected the API key (Incorrect API key provided: … You can find your API key at https://platform.openai.com/account/api-keys.)")
         );
+
+        // A key masked without its prefix, and one given whole, are left out too.
+        for key in ["key-****wxyz.", "sk-abc123def456."] {
+            let wrong = json!({ "error": { "message": format!("Incorrect API key provided: {key} Try again.") } });
+            assert_eq!(final_error(401, &wrong).map(|error| error.message).as_deref(), Some("The model provider rejected the API key (Incorrect API key provided: … Try again.)"), "{key}");
+        }
     }
 }

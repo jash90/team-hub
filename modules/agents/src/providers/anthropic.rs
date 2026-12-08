@@ -85,6 +85,8 @@ pub fn reply(value: &Value) -> Reply {
         parts,
         stop,
         input_tokens: value["usage"]["input_tokens"].as_i64().unwrap_or(0),
+        cached_tokens: 0,
+        cache_write_tokens: 0,
         output_tokens: value["usage"]["output_tokens"].as_i64().unwrap_or(0),
         echo: json!({ "role": "assistant", "content": content }),
     }

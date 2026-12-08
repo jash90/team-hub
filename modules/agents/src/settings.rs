@@ -71,7 +71,7 @@ fn provider_settings(connection: &Connection, org_id: Id, provider: &ProviderInf
         models: provider
             .models
             .iter()
-            .map(|model| AgentModel { id: model.id.to_string(), name: model.name.to_string(), input_price: model.input_price, output_price: model.output_price })
+            .map(|model| AgentModel { id: model.id.to_string(), name: model.name.to_string(), input_price: model.prices.input, output_price: model.prices.output })
             .collect(),
     })
 }

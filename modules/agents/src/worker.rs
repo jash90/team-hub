@@ -324,7 +324,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
 
         usage.input += reply.input_tokens;
         usage.output += reply.output_tokens;
-        usage.cost += providers::cost(chosen, reply.input_tokens, reply.output_tokens);
+        usage.cost += providers::cost(chosen, &reply);
         app.write(actor(), |tx| {
             tx.execute(
                 "UPDATE agent_run SET input_tokens = ?1, output_tokens = ?2, cost_usd = ?3 WHERE id = ?4",

@@ -8,6 +8,7 @@ import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
 import { pl } from '../../../../web/src/i18n/pl.ts';
 import { polish } from '../../web/pl.ts';
+import { serverSave } from '../../web/server-save.ts';
 
 const server = serverTranslator(exact, patterns);
 
@@ -32,4 +33,23 @@ test('every phrase of the server agent card has its Polish', () => {
   // The module's own phrases, or the interface's common ones (Save, Saved).
   assert.deepEqual(phrases.filter((phrase) => !(phrase in polish) && !(phrase in pl)), []);
   assert.equal(polish['{provider} API key'].replace('{provider}', 'OpenAI'), 'Klucz API: OpenAI');
+});
+
+test('Save names the provider only when one is picked, and never one left without a key', () => {
+  const form = { picked: null, active: 'anthropic' as const, keyConfigured: true, apiKey: '', apiUrl: null, cap: null };
+
+  assert.equal(serverSave(form), null, 'nothing to save');
+  // Only the cap changed: a page loaded before another owner switched provider does not switch back.
+  assert.deepEqual(serverSave({ ...form, cap: '20' }), { providers: [{ id: 'anthropic', apiKey: '', apiUrl: undefined }], monthlyCapUsd: 20 });
+  assert.deepEqual(serverSave({ ...form, cap: '' })?.monthlyCapUsd, null, 'a blank cap is no cap');
+
+  const openai = { ...form, picked: 'openai' as const, active: 'openai' as const, keyConfigured: false };
+  assert.equal(serverSave(openai), null, 'OpenAI has no key yet and none is typed');
+  assert.equal(serverSave({ ...openai, apiKey: '   ', cap: '20' }), null);
+  assert.deepEqual(serverSave({ ...openai, apiKey: 'sk-new' }), {
+    provider: 'openai',
+    providers: [{ id: 'openai', apiKey: 'sk-new', apiUrl: undefined }],
+    monthlyCapUsd: undefined,
+  });
+  assert.equal(serverSave({ ...openai, keyConfigured: true })?.provider, 'openai', 'its stored key is enough');
 });
