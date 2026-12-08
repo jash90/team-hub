@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 import type { Project } from '../../bindings/Project.ts';
 import type { Sprint } from '../../bindings/Sprint.ts';
 import type { User } from '../../bindings/User.ts';
@@ -23,7 +25,7 @@ function userOption(user: User): Option<number | null> {
   };
 }
 
-export function UserPicker({ value, onChange, variant, allowNone = true, disabled }: { value: number | null; onChange: (value: number | null) => void; variant?: 'field' | 'inline'; allowNone?: boolean; disabled?: boolean }) {
+export function UserPicker({ value, onChange, variant, allowNone = true, disabled, display, align }: { value: number | null; onChange: (value: number | null) => void; variant?: 'field' | 'inline'; allowNone?: boolean; disabled?: boolean; display?: ReactNode; align?: 'start' | 'end' }) {
   const { boot } = useSession();
   // Somebody who has left the organization is offered to nobody; one an issue names still shows.
   const former = (boot.formerUsers ?? []).filter((user) => user.id === value);
@@ -39,7 +41,7 @@ export function UserPicker({ value, onChange, variant, allowNone = true, disable
     ),
   };
 
-  return <Picker value={value} options={allowNone ? [none, ...people] : people} onChange={onChange} variant={variant} disabled={disabled} label={t('Assignee')} />;
+  return <Picker value={value} options={allowNone ? [none, ...people] : people} onChange={onChange} variant={variant} disabled={disabled} label={t('Assignee')} display={display} align={align} />;
 }
 
 export function StatusPicker({ project, value, onChange, disabled, allowed }: { project: Project; value: number; onChange: (value: number) => void; disabled?: boolean; allowed?: number[] }) {

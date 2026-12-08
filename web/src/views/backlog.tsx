@@ -8,10 +8,13 @@ import type { Sprint } from '../bindings/Sprint.ts';
 import { useIssueDrag, type DropSpot } from '../components/dnd.ts';
 import { Icon } from '../components/icon.tsx';
 import { IssueLine, canEdit } from '../components/issue-bits.tsx';
-import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, Menu, Spinner, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
+import { Button, ConfirmDialog, Empty, ErrorNote, Menu, Spinner, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
+import { epicTypesKey, loadEpics } from '../epics.ts';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { changesIssues, useProject, useRemote, useStored } from '../session.tsx';
 import { EPIC_ZONE, EpicsPanel, NO_EPIC } from './backlog/epics-panel.tsx';
+import { ReadinessBar, RefineKeys, RefineTable, gapsOf, type Gap } from './backlog/refine-table.tsx';
+import { SprintDialog } from './backlog/sprint-dialog.tsx';
 import { CompleteSprintDialog, FilterBar, epicOf, matchesFilter, type IssueFilter } from './board.tsx';
 import { BulkDialog } from './search/dialogs.tsx';
 
@@ -102,13 +105,19 @@ export function BacklogView() {
     setEpicChoice(choice);
     setEpicName(summary ?? null);
   }, []);
-  const panelOn = hasEpics && showEpics;
+  // The list is for ordering and planning; the table, for filling in what issues lack.
+  const [layout, setLayout] = useStored<'list' | 'table'>(`backlog-layout:${project.key}`, 'list');
+  const table = layout === 'table';
+  const [gap, setGap] = useState<Gap | null>(null);
+  const epics = useRemote(() => (table && hasEpics ? loadEpics(project, { open: true }) : Promise.resolve([])), [project.key, epicTypesKey(project), table, hasEpics]);
+  const panelOn = hasEpics && showEpics && !table;
   // An issue moved elsewhere or deleted meanwhile is no longer selected.
   const chosen = useMemo(() => selected.filter((key) => all.some((issue) => issue.key === key)), [selected, all]);
 
   useEffect(() => {
     setSelected([]);
     chooseEpic(null);
+    setGap(null);
   }, [project.key, chooseEpic]);
 
   /** Puts an issue in an epic (or in none), with a way back. */
@@ -206,15 +215,24 @@ export function BacklogView() {
 
   // What the filter bar and the chosen epic leave; the rows, the section boxes and "Select all" go by it.
   const inEpic = (issue: IssueRow) => !panelOn || epicChoice === null || (epicOf(issue, all)[0] ?? NO_EPIC) === epicChoice;
-  const shows = (issue: IssueRow) => matchesFilter(issue, filter) && inEpic(issue);
+  const lacks = (issue: IssueRow) => !table || gap === null || gapsOf(project, issue, hasEpics).includes(gap);
+  const shows = (issue: IssueRow) => matchesFilter(issue, filter) && inEpic(issue) && lacks(issue);
   const visibleKeys = (issues: IssueRow[]) => issues.filter(shows).map((issue) => issue.key);
   const addInto = panelOn && epicChoice ? epicChoice : undefined;
   const toggle = (key: string) => setSelected(chosen.includes(key) ? chosen.filter((other) => other !== key) : [...chosen, key]);
   const sectionCheck = (issues: IssueRow[], name: string) =>
     editable && <SectionCheck keys={visibleKeys(issues)} selected={chosen} label={t('Select every issue in {name}', { name })} onChange={setSelected} />;
 
-  function rows(zone: string, issues: IssueRow[]) {
+  function rows(zone: string, issues: IssueRow[], name: string) {
     const visible = issues.filter(shows);
+
+    if (table) {
+      return visible.length > 0 ? (
+        <RefineTable project={project} issues={visible} epics={epics.data ?? []} hasEpics={hasEpics} editable={editable} name={name} selected={chosen} onToggle={toggle} onChanged={backlog.reload} />
+      ) : (
+        <div className="backlog-empty muted">{issues.length === 0 ? t('Nothing here yet.') : gap ? t('Nothing is missing here.') : t('Nothing matches the filter.')}</div>
+      );
+    }
 
     return (
       <div className={drag.spot?.zone === zone ? 'backlog-rows backlog-target' : 'backlog-rows'} {...(editable ? drag.zone(zone) : {})}>
@@ -243,10 +261,20 @@ export function BacklogView() {
       <header className="view-head">
         <div>
           <h1>{t('Backlog')}</h1>
-          <p className="muted">{data.board ? t('Only what is put on the board shows there; everything else waits here.') : kanban ? t('Issues waiting in statuses that are not on the board. Move one to a board status to start it.') : t('Drag issues to order them and to plan sprints.')}</p>
+          <p className="muted">{table ? t('What issues still lack before they can be started. Fill it in here, without opening them.') : data.board ? t('Only what is put on the board shows there; everything else waits here.') : kanban ? t('Issues waiting in statuses that are not on the board. Move one to a board status to start it.') : t('Drag issues to order them and to plan sprints.')}</p>
         </div>
         <div className="view-head-side">
-          {hasEpics && (
+          <div className="segmented" role="group" aria-label={t('Layout')}>
+            <button type="button" className={table ? '' : 'is-on'} aria-pressed={!table} onClick={() => setLayout('list')}>
+              <Icon name="list" size={14} />
+              {t('List')}
+            </button>
+            <button type="button" className={table ? 'is-on' : ''} aria-pressed={table} onClick={() => setLayout('table')}>
+              <Icon name="layers" size={14} />
+              {t('Table')}
+            </button>
+          </div>
+          {hasEpics && !table && (
             <Button icon="flag" className={showEpics ? 'is-on' : ''} aria-pressed={showEpics} onClick={() => setShowEpics(!showEpics)}>
               {t('Epics')}
             </Button>
@@ -260,6 +288,7 @@ export function BacklogView() {
       </header>
 
       <FilterBar issues={all} filter={filter} onChange={setFilter} />
+      {table && <ReadinessBar project={project} issues={all.filter((issue) => matchesFilter(issue, filter))} hasEpics={hasEpics} gap={gap} onGap={setGap} />}
 
       {chosen.length > 0 && (
         <div className="selection-bar" role="region" aria-label={t('Selected issues')}>
@@ -332,7 +361,7 @@ export function BacklogView() {
                   )}
                 </header>
                 {sprint.goal && !isFolded && <p className="backlog-goal muted">{sprint.goal}</p>}
-                {!isFolded && rows(String(sprint.id), issues)}
+                {!isFolded && rows(String(sprint.id), issues, sprint.name)}
                 {!isFolded && editable && <QuickAdd project={project} sprintId={sprint.id} parentKey={addInto} onDone={() => void backlog.reload()} />}
               </section>
             );
@@ -347,7 +376,7 @@ export function BacklogView() {
                   {countOf(data.board.length, 'issue', 'issues')} · {points(data.board)} {t('pts')}
                 </span>
               </header>
-              {rows('board', data.board)}
+              {rows('board', data.board, t('Board'))}
               {editable && <QuickAdd project={project} sprintId={null} onBoard parentKey={addInto} onDone={() => void backlog.reload()} />}
             </section>
           )}
@@ -360,9 +389,10 @@ export function BacklogView() {
                 {countOf(data.backlog.length, 'issue', 'issues')} · {points(data.backlog)} {t('pts')}
               </span>
             </header>
-            {data.backlog.length === 0 && data.sprints.length === 0 && !data.board ? <Empty icon="list" title={t('The backlog is empty')} /> : rows('backlog', data.backlog)}
+            {data.backlog.length === 0 && data.sprints.length === 0 && !data.board ? <Empty icon="list" title={t('The backlog is empty')} /> : rows('backlog', data.backlog, t('Backlog'))}
             {editable && <QuickAdd project={project} sprintId={null} parentKey={addInto} onDone={() => void backlog.reload()} />}
           </section>
+          {table && <RefineKeys hasEpics={hasEpics} />}
         </div>
       </div>
 
@@ -411,66 +441,4 @@ function doneCount(project: Project, issues: IssueRow[]): number {
   const done = new Set(project.statuses.filter((status) => status.category === 'done').map((status) => status.id));
 
   return issues.filter((issue) => done.has(issue.statusId)).length;
-}
-
-function isoDay(offset: number): string {
-  return new Date(Date.now() + offset * 24 * 3600 * 1000).toISOString().slice(0, 10);
-}
-
-function SprintDialog({ sprint, start, onClose, onDone }: { sprint: Sprint; start: boolean; onClose: () => void; onDone: () => void }) {
-  const [form, setForm] = useState({
-    name: sprint.name,
-    goal: sprint.goal,
-    startDate: sprint.startDate ?? (start ? isoDay(0) : ''),
-    endDate: sprint.endDate ?? (start ? isoDay(14) : ''),
-  });
-  const [busy, run] = useBusy();
-
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-
-    void run(async () => {
-      await api.patch(`/api/sprints/${sprint.id}`, form);
-
-      if (start) {
-        await api.post(`/api/sprints/${sprint.id}/start`, { startDate: form.startDate, endDate: form.endDate });
-        toast(t('Sprint started'));
-      }
-
-      onDone();
-      onClose();
-    });
-  }
-
-  return (
-    <Dialog
-      title={start ? t('Start {name}', { name: sprint.name }) : t('Edit sprint')}
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" type="submit" form="sprint-form" disabled={busy}>
-            {start ? t('Start sprint') : t('Save')}
-          </Button>
-        </>
-      }
-    >
-      <form id="sprint-form" className="form" onSubmit={submit}>
-        <Field label={t('Name')}>
-          <input className="input" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
-        </Field>
-        <Field label={t('Sprint goal')}>
-          <textarea className="input" rows={2} value={form.goal} onChange={(event) => setForm({ ...form, goal: event.target.value })} />
-        </Field>
-        <div className="form-row">
-          <Field label={t('Starts')}>
-            <input className="input" type="date" required={start} value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} />
-          </Field>
-          <Field label={t('Ends')}>
-            <input className="input" type="date" required={start} value={form.endDate} onChange={(event) => setForm({ ...form, endDate: event.target.value })} />
-          </Field>
-        </div>
-      </form>
-    </Dialog>
-  );
 }
