@@ -44,3 +44,13 @@ export function explorationOf(record: Record<string, unknown> | null | undefined
     warnings: findings.filter((finding) => finding.kind === 'warning').length,
   };
 }
+
+/**
+ * Whether "Create bug" is offered for a failed result: the issue it makes is linked to the result's
+ * test, which the server refuses for the result of an exploration. Not in a run that explored only,
+ * nor for the result under the virtual file `explore` of a run of the suite that also explored
+ * (`E2eRunResult.exploration`, which an older server leaves out).
+ */
+export function canFileBug(result: { exploration?: boolean }, run: { explored: boolean }): boolean {
+  return !run.explored && !result.exploration;
+}

@@ -42,6 +42,7 @@ export const polish: Record<string, string> = {
   Verifies: 'Sprawdza',
   'Failing test: {title}': 'Test nie przechodzi: {title}',
   'Created {key} and linked the test to it': 'Utworzono {key} i powiązano z nim test',
+  'Created {key}, but the test could not be linked to it: {reason}': 'Utworzono {key}, ale nie udało się powiązać z nim testu: {reason}',
   'Create bug': 'Zgłoś błąd',
   'Create issue': 'Utwórz zadanie',
   'The test is linked to the new issue, so its next results show up there.': 'Test zostanie powiązany z nowym zadaniem, więc jego kolejne wyniki będą tam widoczne.',

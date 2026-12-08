@@ -272,7 +272,8 @@ async fn an_exploration_is_listed_with_the_runs_but_is_never_the_latest_run_of_t
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_of_the_suite_that_also_explored_stays_a_run_of_the_suite_without_its_exploration_among_the_tests() {
-    let Hub { runner, viewer, .. } = hub().await;
+    let Hub { app, dev, runner, viewer, .. } = hub().await;
+    let key = issue(&app, &dev, "WEB", "Cart totals");
     // The suite's tests and, beside them, what the framework explored of a change: a record of
     // it and a result under the virtual file `explore`.
     let mut report: Value = serde_json::from_str(&suite_report()).unwrap();
@@ -287,6 +288,22 @@ async fn a_run_of_the_suite_that_also_explored_stays_a_run_of_the_suite_without_
     assert_eq!((page["latestRun"]["id"].clone(), page["latestRun"]["explored"].clone()), (posted["run"]["id"].clone(), json!(false)));
     assert_eq!((page["runs"][0]["explored"].clone(), page["counts"]["total"].clone()), (json!(false), json!(1)));
     assert_eq!(page["tests"][0]["file"], "tests/cart.e2e.ts");
+
+    // Each result says whether it is the exploration's, as linking it decides: "Create bug" is not
+    // offered for the one the server would refuse to link the new issue to, and is for the others.
+    let detail = viewer.get(&format!("/runs/{}", posted["run"]["id"])).await;
+    let results = detail["results"].as_array().unwrap();
+    let of = |file: &str| results.iter().find(|result| result["file"] == file).cloned().expect(file);
+    let (explored, cart) = (of("explore"), of("tests/cart.e2e.ts"));
+    assert_eq!((explored["exploration"].clone(), cart["exploration"].clone()), (json!(true), json!(false)));
+    for result in [&explored, &cart] {
+        let session = viewer.get(&format!("/results/{}", result["id"])).await;
+        assert_eq!(session["result"]["exploration"], result["exploration"]);
+    }
+
+    let (status, message) = dev.refused(Method::PUT, &format!("/tests/{}/issues/{key}", explored["testId"]), None).await;
+    assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "The result of an exploration is no test and verifies no issue"));
+    dev.put(&format!("/tests/{}/issues/{key}", cart["testId"])).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

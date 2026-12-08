@@ -60,7 +60,10 @@ pub struct JiraWebhookStatus {
     /// Why they are not registered, or not kept alive, in the server's words.
     pub error: Option<String>,
     /// While registered: why the last refresh failed, in the server's words. They still send until
-    /// they run out, and the refresh is tried again within the hour.
+    /// they run out, and the refresh is tried again within the hour. Absent otherwise, and from an
+    /// older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub retrying: Option<String>,
     /// How many of the projects tied to Jira the webhooks cover, and how many are left out
     /// because Jira takes no more webhooks of one person.

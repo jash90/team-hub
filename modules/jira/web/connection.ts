@@ -94,8 +94,9 @@ export function webhookNote(settings: JiraSettings): WebhookNote | null {
             expires: webhook.expiresAt ?? '',
           });
 
-      // A refresh that failed for a moment is a warning, not a failure: they still send.
-      return webhook.retrying === null
+      // A refresh that failed for a moment is a warning, not a failure: they still send. Absent
+      // when none failed, and from an older server.
+      return !webhook.retrying
         ? registered
         : {
             ...registered,

@@ -38,7 +38,15 @@ pub struct Reading(Id);
 
 impl Drop for Reading {
     fn drop(&mut self) {
-        READING.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|id| *id != self.0);
+        let mut reading = READING.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // This read only: another of the same id (of another application in this process, as in
+        // tests) is still under way.
+        if let Some(index) = reading.iter().position(|id| *id == self.0) {
+            reading.remove(index);
+        }
+
+        drop(reading);
         READING.1.notify_all();
     }
 }
@@ -63,6 +71,12 @@ pub fn letting_go(project_id: Id) -> MutexGuard<'static, Vec<Id>> {
     let reading = READING.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
     READING.1.wait_while(reading, |reading| reading.contains(&project_id)).unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Waits until project `project_id` is not being read by the worker, and holds nothing after: an
+/// import waits so, its job queued already, which keeps a later read from starting (`push::pull_only`).
+pub fn read_done(project_id: Id) {
+    drop(letting_go(project_id));
 }
 
 /// Refuses to send a project's changes to another Jira site than the one it was imported from

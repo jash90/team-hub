@@ -16,6 +16,7 @@ import { Link, setParam, useSearchParams } from '@/router.tsx';
 import { useProject, useRemote, useStored } from '@/session.tsx';
 
 import { Actions, failureOfResult, type Acting } from './actions.tsx';
+import { canFileBug } from './exploration.ts';
 import { Filmstrip, type Moment } from './filmstrip.tsx';
 import { FlowParts } from './flow.tsx';
 import { flowsOf } from './flows.ts';
@@ -905,7 +906,8 @@ export function SessionView({ id }: { id: number }) {
               {t('Job #{id} and its output', { id: data.jobId })}
             </Link>
           )}
-          {data.canEdit && failed && !run.explored && (
+          {/* An exploration's result is no test: a bug filed from it would link it to the issue, which the server refuses. */}
+          {data.canEdit && failed && canFileBug(told, run) && (
             <Button icon="plus" onClick={() => setActing({ kind: 'bug', failure: failureOfResult(told, run) })}>
               {data.bugTypeId ? t('Create bug') : t('Create issue')}
             </Button>

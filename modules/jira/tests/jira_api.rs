@@ -17,7 +17,7 @@ fn text(app: &App, sql: &str) -> Option<String> {
 
 /// What the settings say of Jira's webhooks (TEAM-57) when there are none to want.
 fn polling() -> Value {
-    json!({ "state": "polling", "error": null, "retrying": null, "projects": 0, "leftOut": 0, "expiresAt": null, "registeredAt": null, "registeredBy": null, "lastDeliveryAt": null, "live": false })
+    json!({ "state": "polling", "error": null, "projects": 0, "leftOut": 0, "expiresAt": null, "registeredAt": null, "registeredBy": null, "lastDeliveryAt": null, "live": false })
 }
 
 #[tokio::test(flavor = "multi_thread")]

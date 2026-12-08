@@ -13,9 +13,15 @@ import { startFakeModel, type FakeModel } from "../support/fake-model.ts";
 
 type Browser = WebFixtures["browser"];
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+/** One provider's own settings, as `GET` lists them in `providers`. */
+type Provider = { id: string; keyConfigured: boolean; apiUrl: string };
+/**
+ * The top-level `keyConfigured` and `apiUrl` of a `GET` describe the provider chosen, while those
+ * of a `PUT` are always Anthropic's: the suite reads and writes Anthropic's entry of `providers`.
+ */
 type Settings = {
-  keyConfigured: boolean;
-  apiUrl: string;
+  provider: string;
+  providers: Provider[];
   serverKinds: string[];
 };
 type Run = {
@@ -59,7 +65,7 @@ const SETTINGS = "/api/m/agents/settings";
 
 describe("Issues from a description", { session: "admin" }, () => {
   let model: FakeModel;
-  let before: Settings | null = null;
+  let before: { provider: string; apiUrl: string; serverKinds: string[] } | null = null;
 
   beforeAll(async () => {
     model = await startFakeModel();
@@ -69,20 +75,28 @@ describe("Issues from a description", { session: "admin" }, () => {
     await model.close();
   });
 
-  // The server's agent is pointed at the stand-in model, with a key it never checks, and the
-  // kind is switched on. An instance that has a key of its own is left alone: it would be lost.
+  // The server's agent is pointed at the stand-in model, with a key it never checks, Anthropic is
+  // chosen and the kind is switched on. An instance that has a key of its own, of any provider, is
+  // left alone: Anthropic's would be lost, and runs would stop going to the provider chosen.
   beforeEach(async ({ app, browser }) => {
     await app.open("/");
     const settings = await call<Settings>(browser, "GET", SETTINGS);
+    const anthropic = settings.providers.find(
+      (provider) => provider.id === "anthropic",
+    );
     test.skip(
-      settings.keyConfigured,
+      !anthropic || settings.providers.some((provider) => provider.keyConfigured),
       "the instance has a model key of its own, which the suite would replace",
     );
 
-    before = settings;
+    before = {
+      provider: settings.provider,
+      apiUrl: anthropic?.apiUrl ?? "",
+      serverKinds: settings.serverKinds,
+    };
     await call(browser, "PUT", SETTINGS, {
-      apiKey: "sk-e2e",
-      apiUrl: model.url,
+      provider: "anthropic",
+      providers: [{ id: "anthropic", apiKey: "sk-e2e", apiUrl: model.url }],
       serverKinds: [...new Set([...settings.serverKinds, "intake"])],
     });
   });
@@ -90,8 +104,10 @@ describe("Issues from a description", { session: "admin" }, () => {
   afterEach(async ({ browser }) => {
     if (before) {
       await call(browser, "PUT", SETTINGS, {
-        clearApiKey: true,
-        apiUrl: before.apiUrl,
+        provider: before.provider,
+        providers: [
+          { id: "anthropic", clearApiKey: true, apiUrl: before.apiUrl },
+        ],
         serverKinds: before.serverKinds,
       });
       before = null;
