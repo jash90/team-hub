@@ -205,6 +205,7 @@ async fn only_an_owner_asks_typing_the_name_and_never_for_the_first_organization
     let first = s.admin.get("/api/org").await["name"].as_str().unwrap().to_string();
     let (status, answer) = s.admin.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": first }))).await;
     assert_eq!(status, StatusCode::CONFLICT, "organization 1 is never deleted: {answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("first organization"), "{answer}");
 
     assert!(s.olga.get("/api/org").await.get("deletion").is_none());
     assert_eq!(count(&s.app, "SELECT count(*) FROM organization WHERE delete_after IS NOT NULL", []), 0);
@@ -312,6 +313,34 @@ async fn an_organization_that_holds_the_last_administrator_of_the_instance_is_no
 
     exec(&s.app, "UPDATE user SET role = 'admin' WHERE email = 'admin@example.com'", []);
     assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+}
+
+#[tokio::test]
+async fn administrators_of_organizations_that_are_to_be_deleted_do_not_keep_another_from_holding_the_last_one() {
+    let mut s = scene().await;
+    // Organization 3, whose owner Theo belongs to it alone.
+    let theo_id = s.admin.post("/api/users", json!({ "name": "Theo Third", "email": "theo@third.example", "password": "long enough" })).await["id"]
+        .as_i64()
+        .unwrap();
+    exec(&s.app, "INSERT INTO organization (id, name, join_code, created_at) VALUES (3, 'Third company', 'third', '2026-01-01')", []);
+    exec(&s.app, "UPDATE org_member SET org_id = 3, role = 'owner' WHERE user_id = ?1", [theo_id]);
+    let mut theo = Client::new(s.admin.router.clone());
+    theo.post("/api/login", json!({ "email": "theo@third.example", "password": "long enough" })).await;
+    // The instance's administrators are Mia, in organization 2 alone, and Theo, in 3 alone.
+    exec(&s.app, "UPDATE user SET role = CASE WHEN id IN (?1, ?2) THEN 'admin' ELSE 'member' END", [s.mia_id, theo_id]);
+
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    let (status, answer) = theo.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": "Third company" }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "Mia's organization is to be deleted: {answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("last administrator"), "{answer}");
+
+    // Both asked for before the roles changed: neither goes while the other is to go as well.
+    exec(&s.app, "UPDATE organization SET delete_after = (SELECT delete_after FROM organization WHERE id = 2) WHERE id = 3", []);
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new());
+    assert_eq!(count(&s.app, "SELECT count(*) FROM organization WHERE id IN (2, 3) AND deleting_since IS NULL", []), 2);
+
+    exec(&s.app, "UPDATE user SET role = 'admin' WHERE email = 'admin@example.com'", []);
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2, 3]);
 }
 
 #[tokio::test]
@@ -718,6 +747,30 @@ async fn changes_sent_to_jira_hold_the_request_back() {
     let (status, answer) = s.olga.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": OTHER }))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     assert!(answer["error"]["message"].as_str().unwrap().contains("go to Jira"), "{answer}");
+}
+
+/// Sending left on where Jira is switched off for the instance sends nothing, and its owners
+/// cannot reach it to switch it off: it holds nothing back, not even when Jira is switched on again
+/// in the week, and the deletion switches it off.
+#[tokio::test]
+async fn sending_to_jira_left_on_while_jira_is_switched_off_for_the_instance_holds_nothing_back() {
+    let mut s = scene().await;
+    exec(&s.app, "INSERT INTO jira_project (project_id, remote_key, write_back) SELECT id, 'JIR', 1 FROM project WHERE key = 'OTH'", []);
+    s.admin.put("/api/admin/modules/jira", json!({ "enabled": false })).await;
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    s.admin.put("/api/admin/modules/jira", json!({ "enabled": true })).await;
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM jira_project WHERE write_back = 1", []), 0);
+}
+
+#[tokio::test]
+async fn sending_to_jira_left_on_in_a_project_that_switched_jira_off_holds_nothing_back() {
+    let mut s = scene().await;
+    exec(&s.app, "INSERT INTO jira_project (project_id, remote_key, write_back) SELECT id, 'JIR', 1 FROM project WHERE key = 'OTH'", []);
+    s.olga.put("/api/projects/OTH/modules/jira", json!({ "enabled": false })).await;
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM jira_project WHERE write_back = 1", []), 0);
 }
 
 #[tokio::test]

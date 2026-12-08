@@ -116,7 +116,7 @@ pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) 
     }
 
     for module in &tx.app().modules {
-        module.org_deletion_refused(tx, caller.org)?;
+        module.org_deletion_refused(tx.app(), tx, caller.org)?;
     }
 
     membership::may_go(tx, caller.org)?;
@@ -296,7 +296,7 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 
     if since.is_none() {
         for module in &app.modules {
-            if let Err(refused) = app.read(|connection| module.org_deletion_refused(connection, org_id)) {
+            if let Err(refused) = app.read(|connection| module.org_deletion_refused(app, connection, org_id)) {
                 tracing::info!("the deletion of organization {org_id} waits: {}", refused.message);
                 return Ok(false);
             }

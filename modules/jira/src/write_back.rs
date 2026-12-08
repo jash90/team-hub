@@ -56,15 +56,26 @@ pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     Ok(on.unwrap_or(false))
 }
 
-/// Refuses to let organization `org_id` be deleted while one of its imports waits or runs, or the
-/// changes of one of its projects go to Jira (TEAM-63).
-pub fn org_let_go(connection: &Connection, org_id: Id) -> ApiResult<()> {
-    let sending: Option<i64> = query_one(
-        connection,
-        "SELECT 1 FROM jira_project WHERE write_back = 1 AND project_id IN (SELECT id FROM project WHERE org_id = ?1) LIMIT 1",
-        [org_id],
-        |row| row.get(0),
-    )?;
+/// Refuses to let organization `org_id` be deleted while one of its imports waits or runs, or to
+/// let it be asked for while the changes of one of its projects go to Jira (TEAM-63). Sending that
+/// is left on where the module is switched off, for the instance or the project, sends nothing, and
+/// its owners cannot reach it to switch it off; the deletion switches it off itself
+/// (`org_deleting`), so once asked for it does not wait for that either.
+pub fn org_let_go(app: &App, connection: &Connection, org_id: Id) -> ApiResult<()> {
+    let sending: Option<i64> = if app.module_enabled("jira") {
+        query_one(
+            connection,
+            &format!(
+                "SELECT 1 FROM jira_project j JOIN project p ON p.id = j.project_id JOIN organization o ON o.id = p.org_id
+                 WHERE j.write_back = 1 AND p.org_id = ?1 AND o.delete_after IS NULL AND {} LIMIT 1",
+                hub_app::services::project_modules::on_in_project("jira", "p.id")
+            ),
+            [org_id],
+            |row| row.get(0),
+        )?
+    } else {
+        None
+    };
 
     if sending.is_some() {
         return Err(ApiError::conflict("Changes in a project of this organization go to Jira; switch that off first"));

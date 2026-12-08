@@ -522,16 +522,17 @@ impl Module for JiraModule {
         Some(webhook::hooks())
     }
 
-    /// An organization is not deleted while an import of it waits or runs, nor while changes of one
-    /// of its projects go to Jira (TEAM-63), which its owners switch off first. Nothing is deleted
-    /// in Jira either way.
-    fn org_deletion_refused(&self, connection: &Connection, org_id: Id) -> ApiResult<()> {
-        write_back::org_let_go(connection, org_id)
+    /// An organization is not deleted while an import of it waits or runs, nor asked to be while
+    /// changes of one of its projects go to Jira (TEAM-63), which its owners switch off first.
+    /// Nothing is deleted in Jira either way.
+    fn org_deletion_refused(&self, app: &App, connection: &Connection, org_id: Id) -> ApiResult<()> {
+        write_back::org_let_go(app, connection, org_id)
     }
 
     /// Changes of the projects of an organization that is being deleted go to Jira no more
-    /// (TEAM-63); while it waited nobody could switch that on. Its imports, accounts and uploads go
-    /// with the rest of its rows.
+    /// (TEAM-63): what was left on while the module was switched off, for the instance or the
+    /// project, when the deletion was asked for. Its imports, accounts and uploads go with the rest
+    /// of its rows.
     fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
         let stopped = app.db.write(|tx| {
             Ok(tx.execute("UPDATE jira_project SET write_back = 0 WHERE write_back = 1 AND project_id IN (SELECT id FROM project WHERE org_id = ?1)", [org_id])?)

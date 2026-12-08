@@ -193,8 +193,10 @@ pub trait Module: Send + Sync + 'static {
 
     /// Refuses, with the reason, to delete organization `org_id` now (TEAM-63): while it imports
     /// from another system, say. Asked when an owner requests the deletion, and again before the
-    /// deletion starts, which then waits for the next round. Called for switched-off modules too.
-    fn org_deletion_refused(&self, _connection: &Connection, _org_id: Id) -> ApiResult<()> {
+    /// deletion starts, which then waits for the next round. Called for switched-off modules too,
+    /// which tell from `app` that they are off: an owner cannot reach a switched-off module to do
+    /// what it asks.
+    fn org_deletion_refused(&self, _app: &App, _connection: &Connection, _org_id: Id) -> ApiResult<()> {
         Ok(())
     }
 
