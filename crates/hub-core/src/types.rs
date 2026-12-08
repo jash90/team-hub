@@ -728,6 +728,30 @@ pub struct Bootstrap {
     /// switcher shows them once there are two. Absent from the answer of an older server.
     #[serde(default)]
     pub orgs: Vec<MyOrganization>,
+    /// The signed-in account when it belongs to no organization yet (TEAM-64): `user` is then
+    /// absent, and the session reaches nothing but the way into an organization. Absent when
+    /// signed out or in an organization, and from an older server.
+    #[serde(default)]
+    pub lobby: Option<Lobby>,
+}
+
+/// A signed-in account that belongs to no organization yet (TEAM-64): it founds one or asks to
+/// join one with its code, and reaches nothing else until it is in one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Lobby {
+    pub user: User,
+    /// The address must be confirmed through the link mailed to it before the account founds or
+    /// joins an organization. Never while the instance sends no mail.
+    pub needs_confirmation: bool,
+    /// The account may found an organization: the instance takes new ones, and it has founded
+    /// none yet.
+    pub can_found: bool,
+    /// Its requests to join that still wait for an owner's answer.
+    pub join_requests: Vec<OwnJoinRequest>,
+    /// Its requests an owner declined lately: it has no notifications to hear of them in.
+    pub declined_requests: Vec<OwnJoinRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

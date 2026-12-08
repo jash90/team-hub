@@ -4,11 +4,14 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
+use hub_app::client::ClientIp;
 use hub_app::services::invitations::{self, AddressInput, Delivery};
 use hub_app::services::membership;
 use hub_app::services::orgs;
+use hub_app::services::signup;
 use hub_app::services::users::{self, NewUser, UserPatch};
-use hub_app::{auth, App, AuthUser};
+use hub_app::auth::Account;
+use hub_app::{auth, ApiError, App, AuthUser};
 use hub_core::{Id, OrgRole, Role, User};
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,6 +22,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/users", get(list_users).post(create_user))
         .route("/users/{id}", patch(update_user))
+        .route("/me", patch(update_me))
         .route("/users/{id}/membership", delete(remove_member))
         .route("/org/leave", post(leave))
 }
@@ -53,9 +57,11 @@ struct NewPerson {
 /// hide). The message goes out when e-mail is set up. Without it the person answers once signed in
 /// if their account has proven its address; the answer carries the link for the owner to hand
 /// over when the account is blank; anybody else answers through a link the operator prints
-/// (`invitations::Delivery::WhenPossible`). An address of somebody who is already one of the
-/// organization's people is a conflict.
-async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<NewPerson>) -> Reply<Value> {
+/// (`invitations::Delivery::WhenPossible`). In an organization whose owners type no password
+/// (`signup::types_no_password`) the message must go out (`Delivery::Mail`): when it cannot, the
+/// request fails and nothing is kept, so no link is ever handed to the owner there. An address of
+/// somebody who is already one of the organization's people is a conflict.
+async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, Json(person): Json<NewPerson>) -> Reply<Value> {
     user.require_owner()?;
 
     if person.new.role.is_some_and(|role| role != Role::Member) {
@@ -70,10 +76,21 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
 
     let org_role = person.org_role.unwrap_or(OrgRole::Member);
     app.run(move |app| {
-        if app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
+        // A new address in such an organization is invited too, so nobody holds it before its
+        // holder has read the mail (`signup::types_no_password`).
+        let invites_only = !user.is_operator() && app.read(|connection| signup::types_no_password(connection, user.org))?;
+
+        if invites_only && person.new.password.is_some() {
+            return Err(ApiError::forbidden("In this organization people set their own password: leave it empty, and the invitation mailed to them sets it"));
+        }
+
+        if invites_only || app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
             let input = AddressInput { name: person.new.name.clone(), email: person.new.email.clone(), org_role: Some(org_role), language: person.language.clone() };
 
-            let (pending, link) = invitations::invite_address(app, &user, &input, Delivery::WhenPossible)?;
+            // There the message must go out: without it the owner would get the link to hand over,
+            // and with it the password of an address they need not read.
+            let delivery = if invites_only { Delivery::Mail } else { Delivery::WhenPossible };
+            let (pending, link) = invitations::invite_address(app, &user, &input, delivery, &client)?;
             let mut answer = serde_json::to_value(pending)?;
 
             if let (Some(link), Some(fields)) = (link, answer.as_object_mut()) {
@@ -91,8 +108,12 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
     .map(Json)
 }
 
-async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(id): Path<Id>, Json(patch): Json<UserPatch>) -> Reply<User> {
+async fn update_user(State(app): State<App>, user: AuthUser, client: ClientIp, headers: HeaderMap, Path(id): Path<Id>, Json(patch): Json<UserPatch>) -> Reply<User> {
     let keep = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+
+    if user.id == id && users::changes_email(&user.email, &patch) {
+        app.signup_limits.count_address_change(user.id, &client)?;
+    }
 
     app.run(move |app| {
         app.write(user.actor(), |tx| {
@@ -100,6 +121,40 @@ async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap,
 
             if user.id == id && (patch.password.is_some() || !changed.email.eq_ignore_ascii_case(&user.email)) {
                 users::end_other_sessions(tx, id, keep.as_deref())?;
+            }
+
+            Ok(changed)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+/// The caller changes their own account: what `PATCH /users/{id}` does with their own id, and the
+/// way a newcomer in no organization yet changes theirs (`users::change_newcomer`).
+///
+/// Changes of the address are counted (`signup::SignupLimits::count_address_change`), here and
+/// there: an address in use is refused, which tells that somebody has it.
+async fn update_me(State(app): State<App>, caller: Account, client: ClientIp, headers: HeaderMap, Json(patch): Json<UserPatch>) -> Reply<User> {
+    let keep = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+    let current = match &caller {
+        Account::Member(user) => &user.email,
+        Account::Newcomer(newcomer) => &newcomer.email,
+    };
+
+    if users::changes_email(current, &patch) {
+        app.signup_limits.count_address_change(caller.id(), &client)?;
+    }
+
+    app.run(move |app| {
+        app.write(caller.actor(), |tx| {
+            let (before, changed) = match &caller {
+                Account::Member(user) => (user.email.clone(), users::update_user(tx, user, user.id, &patch)?),
+                Account::Newcomer(newcomer) => (newcomer.email.clone(), users::change_newcomer(tx, newcomer.id, &patch)?),
+            };
+
+            if patch.password.is_some() || !changed.email.eq_ignore_ascii_case(&before) {
+                users::end_other_sessions(tx, caller.id(), keep.as_deref())?;
             }
 
             Ok(changed)

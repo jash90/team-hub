@@ -22,25 +22,89 @@
 //!
 //! A link to set a new password is about the account and belongs to no organization: it has a
 //! table of its own (`password_link`), one link for each account.
+//!
+//! Every message an owner sends from here, an invitation, one sent again or a link to set a new
+//! password, is counted (`InvitationLimits`): the instance's mail quota is everybody's, and no
+//! organization may use it up for the others.
 
+use axum::http::StatusCode;
 use chrono::{Duration, SecondsFormat, Utc};
 use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, OrgRole, PendingInvitation, PersonAccess, ReceivedInvitation, Role};
 use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::app::{App, Tx};
-use crate::auth::{self, AuthUser, Session};
+use crate::auth::{self, Account, AuthUser, Session};
+use crate::client::{ClientIp, Limiter};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message};
-use crate::services::membership::CAN_SIGN_IN;
+use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
 use crate::services::{joining, orgs};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
+/// Messages the owners of one organization send per day: invitations, ones sent again and links
+/// to set a new password.
+const MESSAGES_PER_ORG: u32 = 50;
+/// Such messages per day from one address that is the caller's own, whichever organizations
+/// they are sent for.
+const MESSAGES_PER_ADDRESS: u32 = 100;
+/// Such messages per day from callers without an address of their own, together.
+const MESSAGES_SHARED: u32 = 300;
+const MESSAGE_WINDOW: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+const LIMITED_KEYS: usize = 10_000;
+
+/// The messages owners send from here, counted per organization and per address, by each
+/// application on its own. A window starts with its first message and lasts a day.
+pub struct InvitationLimits {
+    per_org: Limiter,
+    per_address: Limiter,
+    shared: Limiter,
+}
+
+impl Default for InvitationLimits {
+    fn default() -> Self {
+        Self {
+            per_org: Limiter::new(MESSAGES_PER_ORG, MESSAGE_WINDOW, LIMITED_KEYS),
+            per_address: Limiter::new(MESSAGES_PER_ADDRESS, MESSAGE_WINDOW, LIMITED_KEYS),
+            shared: Limiter::new(MESSAGES_SHARED, MESSAGE_WINDOW, 1),
+        }
+    }
+}
+
+impl InvitationLimits {
+    /// Counts a message about to be sent for `org_id` from `client`; an error once the
+    /// organization, or the address, has sent too many within the day. A message the address's
+    /// count refuses is not counted against the organization.
+    pub fn count(&self, org_id: Id, client: &ClientIp) -> ApiResult<()> {
+        let key = org_id.to_string();
+
+        if !self.per_org.hit(&key) {
+            return Err(too_many_invitations());
+        }
+
+        let from_here = match client.own() {
+            Some(address) => self.per_address.hit(&address.to_string()),
+            None => self.shared.hit(""),
+        };
+
+        if !from_here {
+            self.per_org.forgive(&key);
+
+            return Err(too_many_invitations());
+        }
+
+        Ok(())
+    }
+}
+
+fn too_many_invitations() -> ApiError {
+    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_invitations", "Too many invitations were sent; try again tomorrow")
+}
 
 /// Nobody can read mail there (RFC 2606).
-fn unreachable(email: &str) -> bool {
+pub(crate) fn unreachable(email: &str) -> bool {
     let domain = email.rsplit('@').next().unwrap_or_default();
     let top = domain.rsplit('.').next().unwrap_or_default();
 
@@ -56,9 +120,10 @@ fn taken(connection: &Connection, email: &str, user_id: Id) -> ApiResult<()> {
     }
 }
 
-/// Whether `user_id` can sign in now (`membership::CAN_SIGN_IN`); `None` when there is no such account.
+/// Whether `user_id` can sign in now (`membership::CAN_SIGN_IN`), a newcomer in no organization
+/// yet (`membership::NEWCOMER`) included; `None` when there is no such account.
 fn can_sign_in(connection: &Connection, user_id: Id) -> ApiResult<Option<bool>> {
-    query_one(connection, &format!("SELECT {CAN_SIGN_IN} FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
+    query_one(connection, &format!("SELECT ({CAN_SIGN_IN}) OR ({NEWCOMER}) FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
 }
 
 /// Whether `user_id` signs in to `org_id`: an active account with a password, active in it.
@@ -336,7 +401,7 @@ fn password_message(sender: &str, name: &str, email: &str, link: &str, expires: 
     }
 }
 
-fn compose(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
+pub(crate) fn compose(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
     let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
 
     Message {
@@ -367,7 +432,7 @@ fn has_work(connection: &Connection, user_id: Id) -> ApiResult<bool> {
 
 /// Sends one of the people of the caller's organization an invitation into it. One sent before
 /// from it stops working once this one has gone out; another organization's stays.
-pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput) -> ApiResult<Invitation> {
+pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput, client: &ClientIp) -> ApiResult<Invitation> {
     let org_id = caller.org;
 
     app.read(|connection| {
@@ -405,6 +470,7 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
         Letter { inviter: &caller.name, organization: &organization, name: &person.name, email: &email, has_work: work, joins, polish: input.language == "pl" };
     let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite)?;
 
+    app.invitation_limits.count(org_id, client)?;
     mail::send(app, &message(&letter, &link, &shown(&invitation)))?;
 
     app.db.write(|tx| {
@@ -437,8 +503,14 @@ pub enum Delivery {
 /// address belongs to; only somebody who is already one of the organization's people is a conflict,
 /// which tells it nothing it does not know. With the answer comes the link itself when no message
 /// went out and the account is blank (`handed_over`), for the owner to hand over; never with
-/// `Delivery::Mail`.
-pub fn invite_address(app: &App, caller: &AuthUser, input: &AddressInput, delivery: Delivery) -> ApiResult<(PendingInvitation, Option<String>)> {
+/// `Delivery::Mail`. A message about to go out is counted (`InvitationLimits`).
+pub fn invite_address(
+    app: &App,
+    caller: &AuthUser,
+    input: &AddressInput,
+    delivery: Delivery,
+    client: &ClientIp,
+) -> ApiResult<(PendingInvitation, Option<String>)> {
     let org_id = caller.org;
     let name = users::clean_name(&input.name)?;
     let email = clean_email(&input.email)?;
@@ -468,6 +540,10 @@ pub fn invite_address(app: &App, caller: &AuthUser, input: &AddressInput, delive
     let greeting = if joins { String::new() } else { name.clone() };
     let letter = Letter { inviter: &caller.name, organization: &organization, name: &greeting, email: &email, has_work: work, joins, polish: input.language == "pl" };
     let letter = message(&letter, &link, &shown(&invitation));
+
+    if delivery == Delivery::Mail || (ready && reachable) {
+        app.invitation_limits.count(org_id, client)?;
+    }
 
     let mailed = match delivery {
         Delivery::Mail => {
@@ -552,7 +628,7 @@ pub fn belongs_to_a_stranger(connection: &Connection, org_id: Id, email: &str) -
 
 /// Sends somebody who signs in to the caller's organization a link to set a new password: what an
 /// owner does instead of typing one for them, so only whoever reads that person's mail can use it.
-pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str) -> ApiResult<Invitation> {
+pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str, client: &ClientIp) -> ApiResult<Invitation> {
     let org_id = caller.org;
     let person = app.read(|connection| {
         orgs::require_member(connection, org_id, user_id)?;
@@ -566,6 +642,7 @@ pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str) 
 
     let (token, link, invitation) = new_link(app, &person.email, InvitationKind::Password)?;
 
+    app.invitation_limits.count(org_id, client)?;
     mail::send(app, &password_message(&caller.name, &person.name, &person.email, &link, &shown(&invitation), language == "pl"))?;
 
     app.db.write(|tx| {
@@ -589,6 +666,16 @@ pub fn password_link_for_operator(app: &App, email: &str) -> ApiResult<String> {
     app.db.write(|tx| store_password_link(tx, user_id, &token, &invitation, None, None))?;
 
     Ok(link)
+}
+
+/// A link to set a new password for `user_id`, a newcomer in no organization at `email`, their
+/// address, which registering with it again mails them (`signup::register`): no owner can send
+/// them one. With when it stops working, as the mail shows it.
+pub(crate) fn newcomer_password_link(app: &App, tx: &Connection, user_id: Id, email: &str) -> ApiResult<(String, String)> {
+    let (token, link, invitation) = new_link(app, email, InvitationKind::Password)?;
+    store_password_link(tx, user_id, &token, &invitation, None, None)?;
+
+    Ok((link, shown(&invitation)))
 }
 
 fn new_link(app: &App, email: &str, kind: InvitationKind) -> ApiResult<(String, String, Invitation)> {
@@ -705,10 +792,10 @@ fn no_invitation() -> ApiError {
     ApiError::new(axum::http::StatusCode::NOT_FOUND, "no_invitation", "This invitation does not work any more; ask for a new one")
 }
 
-/// Whom a link is for, for whoever opened it (`caller`, when they are signed in): the account's
-/// name is shown to the reader of its mailbox, the organization that invites them, and whether
-/// answering sets a password or takes the account's own session.
-pub fn offer(connection: &Connection, token: &str, caller: Option<&AuthUser>) -> ApiResult<InvitationOffer> {
+/// Whom a link is for, for whoever opened it (`caller`, the account signed in, a newcomer's too):
+/// the account's name is shown to the reader of its mailbox, the organization that invites them,
+/// and whether answering sets a password or takes the account's own session.
+pub fn offer(connection: &Connection, token: &str, caller: Option<Id>) -> ApiResult<InvitationOffer> {
     match find(connection, token)? {
         Link::Password { email, name, .. } => {
             Ok(InvitationOffer { kind: InvitationKind::Password, name, email, organization: None, needs_password: true, yours: false })
@@ -731,7 +818,7 @@ pub fn offer(connection: &Connection, token: &str, caller: Option<&AuthUser>) ->
                 email,
                 organization: Some(organization),
                 needs_password,
-                yours: !needs_password && caller.is_some_and(|caller| caller.id == user_id),
+                yours: !needs_password && caller == Some(user_id),
             })
         }
     }
@@ -748,10 +835,10 @@ pub enum Accepted {
 
 /// Answers a link. A link to set a new password, or an invitation for an account that cannot sign
 /// in, sets the password and signs the account in; what the account held before does not come back
-/// with it. An invitation for an account that can sign in takes the session of that account
-/// (`caller`, with the token of its browser session): it adds the membership in the organization
-/// that invited them and nothing else.
-pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&AuthUser>, session_token: Option<&str>) -> ApiResult<Accepted> {
+/// with it. An invitation for an account that can sign in, a newcomer's in no organization yet
+/// included, takes the session of that account (`caller`, with the token of its browser session):
+/// it adds the membership in the organization that invited them and nothing else.
+pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&Account>, session_token: Option<&str>) -> ApiResult<Accepted> {
     match find(tx, token)? {
         Link::Password { user_id, email, .. } => {
             set_password(tx, None, user_id, &email, password, true)?;
@@ -779,7 +866,7 @@ pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&AuthUser>, s
                 }
 
                 match caller {
-                    Some(caller) if caller.id == user_id => in_person(caller)?,
+                    Some(caller) if caller.id() == user_id => in_person(caller.via_token())?,
                     Some(_) => return Err(ApiError::forbidden("This invitation is for another account")),
                     None => {
                         return Err(ApiError::new(
@@ -849,13 +936,15 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
 }
 
 /// Makes `user_id` an active member of `org_id`: with `role` when they were none of its people,
-/// switched on again with the role they had when they were.
+/// switched on again with the role they had when they were. A newcomer's sessions in no
+/// organization act in it from now on.
 fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     tx.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
         (org_id, user_id, role.as_str(), now_iso()),
     )?;
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+    orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
     joining::joined_otherwise(tx, org_id, user_id)?;
 
     Ok(())
@@ -907,8 +996,8 @@ fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResul
 
 /// Invitations are answered by the person in their browser: a token that leaked must not take
 /// its account into another organization, nor turn an invitation down.
-fn in_person(caller: &AuthUser) -> ApiResult<()> {
-    if caller.via_token {
+fn in_person(via_token: bool) -> ApiResult<()> {
+    if via_token {
         return Err(ApiError::forbidden("Invitations are answered in the browser, signed in, not with an API token"));
     }
 
@@ -918,7 +1007,7 @@ fn in_person(caller: &AuthUser) -> ApiResult<()> {
 /// The signed-in `caller` accepts their invitation into `org_id` without its link, which only an
 /// account that has proven its address does (`ANSWERABLE`); see `accept`.
 pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
-    in_person(caller)?;
+    in_person(caller.via_token)?;
     let (org_id, role) = waiting(tx, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
 
     join(tx, org_id, caller.id, role)?;
@@ -930,9 +1019,44 @@ pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Op
 /// (`ANSWERABLE`), or whoever made an account for somebody else's address would kill the link
 /// that went to its real owner.
 pub fn decline_received(connection: &Connection, caller: &AuthUser, org_id: Id) -> ApiResult<()> {
-    in_person(caller)?;
+    in_person(caller.via_token)?;
     let (org_id, _) = waiting(connection, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id))?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    fn from(ip: &str) -> ClientIp {
+        ClientIp { ip: Some(ip.parse::<IpAddr>().unwrap()), trusted: true }
+    }
+
+    #[test]
+    fn an_organization_sends_fifty_a_day_and_another_is_counted_on_its_own() {
+        let limits = InvitationLimits::default();
+
+        assert!((0..MESSAGES_PER_ORG).all(|n| limits.count(1, &from(&format!("203.0.113.{n}"))).is_ok()));
+        assert_eq!(limits.count(1, &from("198.51.100.1")).unwrap_err().code, "too_many_invitations");
+        assert!(limits.count(2, &from("198.51.100.1")).is_ok());
+    }
+
+    #[test]
+    fn one_address_sends_a_hundred_a_day_whichever_organizations_and_a_refusal_costs_none_of_them() {
+        let limits = InvitationLimits::default();
+        let address = from("203.0.113.9");
+
+        assert!((0..MESSAGES_PER_ADDRESS).all(|n| limits.count(Id::from(n % 4), &address).is_ok()));
+        assert_eq!(limits.count(9, &address).unwrap_err().code, "too_many_invitations");
+        // Organization 9 has sent nothing, so another address still sends its whole share for it.
+        assert!((0..MESSAGES_PER_ORG).all(|_| limits.count(9, &from("198.51.100.9")).is_ok()));
+
+        let shared = ClientIp::default();
+        assert!((0..MESSAGES_SHARED).all(|n| limits.count(Id::from(100 + n / 50), &shared).is_ok()));
+        assert!(limits.count(200, &shared).is_err(), "callers without an address of their own share one count");
+        assert!(limits.count(200, &from("198.51.100.10")).is_ok());
+    }
 }

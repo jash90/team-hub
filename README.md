@@ -127,7 +127,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_LANDING_DIR` | `landing` | Where that page is |
 | `TEAM_HUB_SECRET_KEY` | generated into the data directory | 64 hex characters; encrypts stored integration tokens |
 | `TEAM_HUB_SETUP_TOKEN` | none | When set, creating the first account asks for it. Set it wherever the address is reachable by others before you have set the instance up. |
-| `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own, a member's, from `/register` (at most 5 an hour from one address). Leave it off while the instance holds one company's work: a member sees every open project and everybody's e-mail address. |
+| `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own from `/register` (at most 5 an hour from one address), and found an organization of their own (one per account, at most 3 a day from one address). A new account belongs to no organization: it founds one, as its owner, or asks to join one with its code, and sees nothing of any organization until it is in one. See [Signing up](#signing-up). |
 | `TEAM_HUB_MAIL_PER_SECOND` | `5` | How many notification mails the queue sends a second. Resend allows a team 10 requests a second by default; raise it if your Resend plan allows more. |
 | `TEAM_HUB_CLIENT_IP_HEADER` | none | The header the proxy in front writes the caller's address to, such as `X-Real-IP` (Railway). Limits on signing in and on desktop pairing then count per address. Set it only when the server is reachable through that proxy alone and the proxy overwrites the header, or a caller could choose its own address. Without it a public address of the connection counts; a private one (most likely the proxy) counts for nobody in particular. |
 | `TEAM_HUB_ATLASSIAN_AUTH_URL` | `https://auth.atlassian.com` | Where Atlassian asks for consent and hands out tokens. Only a test or a trial against a stand-in changes it. |
@@ -166,6 +166,34 @@ In the container the binary is `/app/team-hub` (on Railway: `railway ssh`, then
 `/app/team-hub reset-password …`). It uses the same variables as the server
 (`TEAM_HUB_DATA_DIR`, `TEAM_HUB_BASE_URL`) and works for 7 days, once. Setting the password signs the person out everywhere and revokes their API
 tokens.
+
+### Signing up
+
+Where the operator has switched registration on (`TEAM_HUB_REGISTRATION=on`), anybody creates an
+account at `/register`. The account belongs to no organization, not even the first one: its
+session reaches the start screen, its own profile, its requests to join and signing out, and every
+other request answers `403 no_organization`. From there the person either founds an organization
+(`POST /api/orgs`), becomes its owner and finds it empty, with no example data, or asks to join one
+with the code or link its owners share (`POST /api/org/join`); an owner's yes moves the waiting
+session into that organization. One account founds one organization at most.
+
+While the instance sends e-mail, the address must be confirmed through the link mailed to it
+(`/confirm#…`, opened signed in to that account) before the account founds or joins anything.
+The answer to registering is then the same whether the address had an account or not, nobody is
+signed in, and an address that has an account gets a mail saying so instead of a link; signing in
+afterwards with the password typed still tells whether a new account was made. When that account
+is in no organization yet, the mail carries a link to set a new password, which no owner could
+send it: whoever reads the address gets the account back, from a forgotten password or from
+somebody who registered with an address that is not theirs. Without
+e-mail nothing is confirmed, the new account is signed in at once, and an address in use is
+refused as before.
+
+While the instance sends e-mail, a member asks to join another organization only with a confirmed
+address as well: whoever changes their address confirms the new one before asking again, through
+the link the profile mails when asking is refused. The owners of an organization founded this way
+add people by invitation, which proves the address, and type no password for anybody. Changing
+one's own address is limited to 10 tries an hour per account and per address, since the refusal of
+an address in use tells that somebody has it.
 
 ### Inviting people
 

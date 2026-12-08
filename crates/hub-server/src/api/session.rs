@@ -1,4 +1,5 @@
-//! Signing in and out, the first-run setup, registration, and the caller's API tokens.
+//! Signing in and out, the first-run setup, registration and confirming an address, and the
+//! caller's API tokens.
 
 use axum::extract::{Path, State};
 use axum::http::header::SET_COOKIE;
@@ -6,13 +7,14 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hub_app::auth::{self, MaybeUser};
+use hub_app::auth::{self, Account, MaybeUser};
 use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
+use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
-use hub_app::services::{notifications, projects, users};
+use hub_app::services::{joining, notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
-use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Role, User};
+use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Lobby, Role, User};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -23,6 +25,8 @@ pub fn routes() -> Router<App> {
         .route("/bootstrap", get(bootstrap))
         .route("/setup", post(setup))
         .route("/register", post(register))
+        .route("/confirm-address", post(confirm_address))
+        .route("/me/confirm-address", post(request_confirmation))
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/me/tokens", get(list_tokens).post(create_token))
@@ -37,6 +41,21 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
             let signed_in = caller.user.as_ref();
 
             let setup_required = users::setup_required(connection)?;
+            // An account in no organization yet sees nothing of any: only itself, its requests
+            // to join, and what it still has to do before founding or joining one.
+            let lobby = caller
+                .newcomer
+                .as_ref()
+                .map(|newcomer| -> ApiResult<Lobby> {
+                    Ok(Lobby {
+                        user: users::get_user(connection, newcomer.id)?,
+                        needs_confirmation: signup::needs_confirmation(connection, newcomer.id)?,
+                        can_found: signup::can_found(app, connection, newcomer.id)?,
+                        join_requests: joining::own(connection, newcomer.id)?,
+                        declined_requests: joining::declined(connection, newcomer.id)?,
+                    })
+                })
+                .transpose()?;
 
             Ok(Bootstrap {
                 setup_required,
@@ -51,6 +70,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
                 org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
                 orgs: signed_in.map(|user| orgs::memberships(connection, user.id)).transpose()?.unwrap_or_default(),
+                lobby,
                 user,
             })
         })
@@ -132,11 +152,17 @@ struct RegisterRequest {
     name: String,
     email: String,
     password: String,
+    /// The language of the mail registering sends: "pl", or English.
+    #[serde(default)]
+    language: String,
 }
 
-/// Anybody creates an account of their own, a member, and is signed in to it. Only where the
-/// operator has opened registration (`TEAM_HUB_REGISTRATION`), and once the instance has its
-/// administrator: before that, the first account comes from the setup.
+/// Anybody creates an account of their own, in no organization until they found one or are let
+/// into one (`signup::register`). Only where the operator has opened registration
+/// (`TEAM_HUB_REGISTRATION`), and once the instance has its administrator: before that, the first
+/// account comes from the setup. Without mail the account is signed in at once; with mail the
+/// answer is `{ "confirmationSent": true }` whether the address had an account or not, and nobody
+/// is signed in.
 async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
     if !app.config.registration {
         return Err(ApiError::new(
@@ -146,33 +172,44 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
         ));
     }
 
-    auth::count_registration(&app.sign_in_limits, &client)?;
+    app.signup_limits.count_registration(&client)?;
 
-    let (user, session) = app
-        .run(move |app| {
-            app.db.write(|tx| {
-                if users::setup_required(tx)? {
-                    return Err(ApiError::conflict("This instance is not set up yet"));
-                }
+    // An account somebody added or imported without a password keeps its address: it is claimed
+    // through an invitation, and here it is taken like any other.
+    let registration = Registration { name: request.name, email: request.email, password: request.password, language: request.language };
 
-                // An account somebody added or imported without a password keeps its address:
-                // it is claimed through an invitation, and here it is a conflict like any other.
-                let new = NewUser {
-                    name: request.name,
-                    email: request.email,
-                    password: Some(request.password),
-                    role: Some(Role::Member),
-                };
-                // Into the first organization until registration founds or joins one (TEAM-64).
-                let user = users::create_user(tx, FIRST_ORG, OrgRole::Member, &new)?;
-                let session = auth::create_session(tx, user.id)?;
+    match app.run(move |app| signup::register(app, &registration)).await? {
+        Registered::SignedIn(user, session) => Ok(signed_in(&app, user, session)),
+        Registered::Mailed => Ok(Json(json!({ "confirmationSent": true })).into_response()),
+    }
+}
 
-                Ok((user, session))
-            })
-        })
-        .await?;
+#[derive(Deserialize)]
+struct ConfirmRequest {
+    #[serde(default)]
+    token: String,
+}
 
-    Ok(signed_in(&app, user, session))
+/// The caller confirms their address with the link mailed to it (`signup::confirm`): signed in
+/// to the account it was made for, a newcomer or a member. The link signs nobody in.
+async fn confirm_address(State(app): State<App>, caller: Account, Json(request): Json<ConfirmRequest>) -> Reply<Value> {
+    app.run(move |app| app.db.write(|tx| signup::confirm(tx, &request.token, caller.id()))).await?;
+
+    Ok(Json(json!({ "confirmed": true })))
+}
+
+#[derive(Deserialize)]
+struct LanguageRequest {
+    #[serde(default)]
+    language: String,
+}
+
+/// Mails the caller a new link to confirm their address; `{ "sent": false }` when there is nothing
+/// to confirm (`signup::request_confirmation`).
+async fn request_confirmation(State(app): State<App>, caller: Account, client: ClientIp, Json(request): Json<LanguageRequest>) -> Reply<Value> {
+    let sent = app.run(move |app| signup::request_confirmation(app, caller.id(), &request.language, &client)).await?;
+
+    Ok(Json(json!({ "sent": sent })))
 }
 
 #[derive(Deserialize)]

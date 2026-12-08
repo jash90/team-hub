@@ -20,6 +20,11 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// An instance with a built interface and a landing page of one line each, so that a test
 /// can tell which of them it was given.
 fn instance(landing: bool) -> (Router, PathBuf) {
+    instance_with(landing, false)
+}
+
+/// The same, with registration open or not.
+fn instance_with(landing: bool, registration: bool) -> (Router, PathBuf) {
     let root = std::env::temp_dir().join(format!("team-hub-landing-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&root);
 
@@ -39,6 +44,7 @@ fn instance(landing: bool) -> (Router, PathBuf) {
     let mut config = Config::for_tests(root.join("data"));
     config.web_dir = web;
     config.landing_dir = landing.then_some(page);
+    config.registration = registration;
 
     (build_router(App::new(config, Vec::new()).expect("the test application starts")), root)
 }
@@ -76,6 +82,19 @@ async fn set_up(client: &mut Client) {
         .await;
 
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_account_in_no_organization_yet_sees_the_application() {
+    let (router, _) = instance_with(true, true);
+    set_up(&mut Client::new(router.clone())).await;
+    let mut newcomer = Client::new(router.clone());
+    let (status, body) =
+        newcomer.send(Method::POST, "/api/register", Some(json!({ "name": "Nina", "email": "nina@newco.dev", "password": "long enough" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Signed in, though to no organization: the application shows the way into one.
+    assert_eq!(open(&newcomer, "/").await.body, "the application");
 }
 
 #[tokio::test]

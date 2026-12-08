@@ -101,9 +101,12 @@ pub fn delivery(connection: &Connection, user_id: Id, kind: &str) -> ApiResult<D
 }
 
 /// Somebody who signed in at least once and still may: a person imported or invited who never
-/// came in gets no mail about the work they were given.
+/// came in gets no mail about the work they were given. A newcomer in no organization yet
+/// (TEAM-64) hears the answer to their request to join.
 fn receives(connection: &Connection, user_id: Id) -> ApiResult<bool> {
-    let sql = format!("SELECT {} FROM user u WHERE u.id = ?1", crate::services::membership::CAN_SIGN_IN);
+    use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
+
+    let sql = format!("SELECT ({CAN_SIGN_IN}) OR ({NEWCOMER}) FROM user u WHERE u.id = ?1");
     let found = query_one(connection, &sql, [user_id], |row| row.get(0))?;
 
     Ok(found.unwrap_or(false))

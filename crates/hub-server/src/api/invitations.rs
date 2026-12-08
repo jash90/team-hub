@@ -7,7 +7,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hub_app::auth::{self, MaybeUser};
+use hub_app::auth::{self, Account, MaybeUser};
+use hub_app::client::ClientIp;
 use hub_app::services::invitations::{self, Accepted, AddressInput, Delivery, InvitationInput};
 use hub_app::services::mail::{self, MailPatch};
 use hub_app::services::orgs;
@@ -86,9 +87,9 @@ async fn list_access(State(app): State<App>, user: AuthUser) -> Reply<Vec<Person
     app.run(move |app| app.read(|connection| invitations::list_access(connection, user.org))).await.map(Json)
 }
 
-async fn invite(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(input): Json<InvitationInput>) -> Reply<Invitation> {
+async fn invite(State(app): State<App>, user: AuthUser, client: ClientIp, Path(id): Path<Id>, Json(input): Json<InvitationInput>) -> Reply<Invitation> {
     user.require_owner()?;
-    app.run(move |app| invitations::invite(app, &user, id, &input)).await.map(Json)
+    app.run(move |app| invitations::invite(app, &user, id, &input, &client)).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -98,9 +99,9 @@ struct LinkRequest {
 }
 
 /// Mails a link to set a new password to the person's own address; the response does not carry it.
-async fn password_link(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<LinkRequest>) -> Reply<Invitation> {
+async fn password_link(State(app): State<App>, user: AuthUser, client: ClientIp, Path(id): Path<Id>, Json(request): Json<LinkRequest>) -> Reply<Invitation> {
     user.require_owner()?;
-    app.run(move |app| invitations::password_link(app, &user, id, &request.language)).await.map(Json)
+    app.run(move |app| invitations::password_link(app, &user, id, &request.language, &client)).await.map(Json)
 }
 
 /// Withdraws what the caller's organization sent one of its people: its invitation, or a link to
@@ -126,10 +127,10 @@ async fn list_pending(State(app): State<App>, user: AuthUser) -> Reply<Vec<Pendi
 
 /// An owner invites an address into their organization; the answer is the same whoever the
 /// address belongs to (`invitations::invite_address`). Sent again, the link sent before stops working.
-async fn invite_address(State(app): State<App>, user: AuthUser, Json(input): Json<AddressInput>) -> Reply<PendingInvitation> {
+async fn invite_address(State(app): State<App>, user: AuthUser, client: ClientIp, Json(input): Json<AddressInput>) -> Reply<PendingInvitation> {
     user.require_owner()?;
     // A letter goes out, so there is no link to hand over.
-    app.run(move |app| invitations::invite_address(app, &user, &input, Delivery::Mail)).await.map(|(pending, _)| Json(pending))
+    app.run(move |app| invitations::invite_address(app, &user, &input, Delivery::Mail, &client)).await.map(|(pending, _)| Json(pending))
 }
 
 async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<Value> {
@@ -176,9 +177,9 @@ struct OfferRequest {
 /// Whom a link is for. A page whose session has gone stale reads it all the same, as somebody
 /// signed out.
 async fn offer(State(app): State<App>, caller: Result<MaybeUser, ApiError>, Json(request): Json<OfferRequest>) -> Reply<InvitationOffer> {
-    let caller = caller.ok().and_then(|caller| caller.user);
+    let caller = caller.ok().and_then(|caller| caller.user.map(|user| user.id).or(caller.newcomer.map(|newcomer| newcomer.id)));
 
-    app.run(move |app| app.read(|connection| invitations::offer(connection, &request.token, caller.as_ref()))).await.map(Json)
+    app.run(move |app| app.read(|connection| invitations::offer(connection, &request.token, caller))).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -192,11 +193,13 @@ struct AcceptRequest {
 
 async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, Json(request): Json<AcceptRequest>) -> ApiResult<Response> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
+    // A newcomer in no organization yet accepts with their session too.
+    let caller = caller.user.map(Account::Member).or(caller.newcomer.map(Account::Newcomer));
     // Whoever answers without a session is nobody yet: the link speaks for them.
-    let actor = caller.user.as_ref().map_or_else(|| Actor::system("Invitation"), AuthUser::actor);
+    let actor = caller.as_ref().map_or_else(|| Actor::system("Invitation"), Account::actor);
     let accepted = app
         .run(move |app| {
-            app.write(actor, |tx| match invitations::accept(tx, &request.token, &request.password, caller.user.as_ref(), session.as_deref())? {
+            app.write(actor, |tx| match invitations::accept(tx, &request.token, &request.password, caller.as_ref(), session.as_deref())? {
                 Accepted::SignedIn(id, session) => Ok((users::get_user(tx, id)?, Some(session), None)),
                 Accepted::Joined { user_id, csrf } => Ok((users::get_user(tx, user_id)?, None, csrf)),
             })

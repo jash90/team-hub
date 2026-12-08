@@ -17,6 +17,7 @@ use crate::app::{Actor, App};
 use crate::client::{self, ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::membership;
 use crate::services::orgs::{self, OrgRole};
 
 pub const SESSION_COOKIE: &str = "th_session";
@@ -28,6 +29,9 @@ pub const ORG_HEADER: &str = "x-org";
 /// The code of the refusal of a request from a tab that shows another organization than the one
 /// its session acts in now; the tab loads again.
 pub const ORG_CHANGED: &str = "org_changed";
+/// The code of the refusal of a request that needs an organization from a session that acts in
+/// none yet (TEAM-64): the web shows the way into one.
+pub const NO_ORGANIZATION: &str = "no_organization";
 pub const TOKEN_PREFIX: &str = "th_";
 const SESSION_DAYS: i64 = 30;
 
@@ -103,10 +107,65 @@ impl AuthUser {
     }
 }
 
+/// Somebody signed in whose browser session acts in no organization (TEAM-64): an account that
+/// has founded none and been let into none yet (`membership::NEWCOMER`). It is never an
+/// [`AuthUser`], so no route that needs an organization finds a caller in it; only the bootstrap,
+/// signing out, the person's own account and the way into an organization take it ([`Account`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Newcomer {
+    pub id: Id,
+    pub name: String,
+    pub email: String,
+}
+
+/// Whoever is signed in: a member acting in an organization, or a newcomer in none yet. What the
+/// way into an organization (founding one, asking to join one), and the person's own account,
+/// take.
+#[derive(Debug, Clone)]
+pub enum Account {
+    Member(AuthUser),
+    Newcomer(Newcomer),
+}
+
+impl Account {
+    pub fn id(&self) -> Id {
+        match self {
+            Self::Member(user) => user.id,
+            Self::Newcomer(newcomer) => newcomer.id,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Member(user) => &user.name,
+            Self::Newcomer(newcomer) => &newcomer.name,
+        }
+    }
+
+    /// Signed in with an API token; a newcomer has none (making one needs an organization).
+    pub fn via_token(&self) -> bool {
+        matches!(self, Self::Member(user) if user.via_token)
+    }
+
+    /// The organization the request acts in; `None` for a newcomer.
+    pub fn org(&self) -> Option<Id> {
+        match self {
+            Self::Member(user) => Some(user.org),
+            Self::Newcomer(_) => None,
+        }
+    }
+
+    pub fn actor(&self) -> Actor {
+        Actor::user(self.id())
+    }
+}
+
 /// The caller if there is one, with the CSRF token of their session.
 pub struct MaybeUser {
     pub user: Option<AuthUser>,
     pub csrf: Option<String>,
+    /// Signed in to an account in no organization yet; `user` is then absent.
+    pub newcomer: Option<Newcomer>,
 }
 
 pub fn random_token() -> ApiResult<String> {
@@ -146,8 +205,9 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
 }
 
-/// The tries at signing in and at registering, counted in memory. Each application has its own,
-/// so two applications in one process (tests) never count each other's tries.
+/// The tries at signing in, counted in memory. Each application has its own, so two applications
+/// in one process (tests) never count each other's tries. Registering is counted with the rest of
+/// signing up (`signup::SignupLimits`).
 pub struct SignInLimits {
     /// Tries at one account from one address: what stops guessing a password.
     account_from_address: Limiter,
@@ -157,11 +217,6 @@ pub struct SignInLimits {
     /// Tries at one account from anywhere: what stops guessing from many addresses. High enough
     /// that locking somebody else out takes a lot of work.
     account: Limiter,
-    /// New accounts from one address that is the caller's own, per hour.
-    registrations_from_address: Limiter,
-    /// New accounts per hour from callers without an address of their own: behind a proxy whose
-    /// header is not configured, that is everybody together.
-    registrations_shared: Limiter,
 }
 
 impl Default for SignInLimits {
@@ -170,30 +225,10 @@ impl Default for SignInLimits {
             account_from_address: Limiter::new(10, Duration::from_secs(300), LIMITED_KEYS),
             address: Limiter::new(100, Duration::from_secs(300), LIMITED_KEYS),
             account: Limiter::new(50, Duration::from_secs(900), LIMITED_KEYS),
-            registrations_from_address: Limiter::new(5, Duration::from_secs(3600), LIMITED_KEYS),
-            registrations_shared: Limiter::new(30, Duration::from_secs(3600), 1),
         }
     }
 }
 
-/// Counts an attempt to register, made or refused: a refusal tells whether an address has an
-/// account, so trying addresses one after another is limited too.
-pub fn count_registration(limits: &SignInLimits, client: &ClientIp) -> ApiResult<()> {
-    let allowed = match client.own() {
-        Some(address) => limits.registrations_from_address.hit(&address.to_string()),
-        None => limits.registrations_shared.hit(""),
-    };
-
-    if !allowed {
-        return Err(ApiError::new(
-            axum::http::StatusCode::TOO_MANY_REQUESTS,
-            "too_many_registrations",
-            "Too many accounts were created from here; try again in an hour",
-        ));
-    }
-
-    Ok(())
-}
 const LIMITED_KEYS: usize = 10_000;
 
 /// No address is longer, so a longer text is nobody's account and needs no more of the memory.
@@ -238,16 +273,27 @@ pub struct Session {
     pub csrf: String,
 }
 
-/// A new session of `user_id`, in the first organization they belong to.
+/// A new session of `user_id`, in the first organization they belong to; in none for a newcomer
+/// (`membership::NEWCOMER`), who has never been one of any organization's people.
 pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session> {
-    let org_id = orgs::home_org(connection, user_id)?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
+    if let Some(org_id) = orgs::home_org(connection, user_id)? {
+        return create_session_in(connection, user_id, org_id);
+    }
 
-    create_session_in(connection, user_id, org_id)
+    if membership::is_newcomer(connection, user_id)? {
+        return insert_session(connection, user_id, None);
+    }
+
+    Err(ApiError::forbidden("You are not a member of any organization"))
 }
 
 /// A new session of `user_id` acting in `org_id`, which they are an active member of: the one
 /// whose invitation they have just accepted.
 pub fn create_session_in(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<Session> {
+    insert_session(connection, user_id, Some(org_id))
+}
+
+fn insert_session(connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResult<Session> {
     let session = Session { token: random_token()?, csrf: random_token()? };
     let expires = (Utc::now() + ChronoDuration::days(SESSION_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
 
@@ -355,24 +401,54 @@ pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
 }
 
 fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
+    let nobody = || MaybeUser { user: None, csrf: None, newcomer: None };
+
     if let Some(token) = bearer_token(parts) {
         let user = user_for_token(app, &token)?.ok_or_else(ApiError::unauthorized)?;
 
-        return Ok(MaybeUser { user: Some(user), csrf: None });
+        return Ok(MaybeUser { user: Some(user), csrf: None, newcomer: None });
     }
 
-    let Some(token) = cookie_value(&parts.headers, SESSION_COOKIE) else { return Ok(MaybeUser { user: None, csrf: None }) };
-    let found = app.read(|connection| {
-        query_one(
+    let Some(token) = cookie_value(&parts.headers, SESSION_COOKIE) else { return Ok(nobody()) };
+    let (member, newcomer) = app.read(|connection| {
+        let member = query_one(
             connection,
             "SELECT u.id, u.name, u.email, u.role, s.org_id, m.role, s.csrf FROM session s JOIN user u ON u.id = s.user_id
              JOIN org_member m ON m.org_id = s.org_id AND m.user_id = u.id AND m.active = 1
              WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1",
             (digest(&token), now_iso()),
             |row| Ok((user_from_row(row, false)?, row.get::<_, String>(6)?)),
-        )
+        )?;
+
+        if member.is_some() {
+            return Ok((member, None));
+        }
+
+        // Only a session that acts in no organization at all: one whose organization the person
+        // is no longer active in stays signed out, as it always was.
+        let newcomer = query_one(
+            connection,
+            "SELECT u.id, u.name, u.email, s.csrf FROM session s JOIN user u ON u.id = s.user_id
+             WHERE s.id = ?1 AND s.expires_at > ?2 AND s.org_id IS NULL AND u.active = 1",
+            (digest(&token), now_iso()),
+            |row| Ok((Newcomer { id: row.get(0)?, name: row.get(1)?, email: row.get(2)? }, row.get::<_, String>(3)?)),
+        )?;
+
+        Ok((None, newcomer))
     })?;
-    let Some((user, csrf)) = found else { return Ok(MaybeUser { user: None, csrf: None }) };
+
+    if let Some((newcomer, csrf)) = newcomer {
+        // A tab that shows an organization while its session acts in none loads again.
+        if parts.headers.contains_key(ORG_HEADER) {
+            return Err(org_changed());
+        }
+
+        check_csrf(parts, &csrf)?;
+
+        return Ok(MaybeUser { user: None, csrf: Some(csrf), newcomer: Some(newcomer) });
+    }
+
+    let Some((user, csrf)) = member else { return Ok(nobody()) };
 
     // Before the CSRF token: a tab left on another organization holds a stale token as well, and
     // it is told to load again rather than that its token is wrong. A request that names no
@@ -383,17 +459,33 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
         }
     }
 
+    check_csrf(parts, &csrf)?;
+
+    Ok(MaybeUser { user: Some(user), csrf: Some(csrf), newcomer: None })
+}
+
+/// Refuses a write that does not carry the CSRF token of its session.
+fn check_csrf(parts: &Parts, csrf: &str) -> ApiResult<()> {
     let safe = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
 
     if !safe {
         let sent = parts.headers.get(CSRF_HEADER).and_then(|value| value.to_str().ok());
 
-        if sent != Some(csrf.as_str()) {
+        if sent != Some(csrf) {
             return Err(ApiError::forbidden("Missing or stale CSRF token; reload the page"));
         }
     }
 
-    Ok(MaybeUser { user: Some(user), csrf: Some(csrf) })
+    Ok(())
+}
+
+/// The refusal of a request that needs an organization from a session that acts in none yet.
+pub fn no_organization() -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::FORBIDDEN,
+        NO_ORGANIZATION,
+        "You are not in any organization yet; found one or ask to join one",
+    )
 }
 
 /// The refusal of a request from a tab that shows another organization than its session's.
@@ -413,12 +505,31 @@ impl FromRequestParts<App> for AuthUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
-        let user = authenticate(app, parts)?.user.ok_or_else(ApiError::unauthorized)?;
+        let caller = authenticate(app, parts)?;
+        let user = match (caller.user, caller.newcomer) {
+            (Some(user), _) => user,
+            (None, Some(_)) => return Err(no_organization()),
+            (None, None) => return Err(ApiError::unauthorized()),
+        };
 
         Ok(match parts.extensions.get::<ModuleScope>() {
             Some(ModuleScope(module_id)) => user.through(module_id),
             None => user,
         })
+    }
+}
+
+impl FromRequestParts<App> for Account {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        let caller = authenticate(app, parts)?;
+
+        match (caller.user, caller.newcomer) {
+            (Some(user), _) => Ok(Self::Member(user)),
+            (None, Some(newcomer)) => Ok(Self::Newcomer(newcomer)),
+            (None, None) => Err(ApiError::unauthorized()),
+        }
     }
 }
 

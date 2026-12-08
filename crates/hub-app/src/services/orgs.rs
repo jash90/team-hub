@@ -61,16 +61,33 @@ pub fn memberships(connection: &Connection, user_id: Id) -> ApiResult<Vec<MyOrga
 /// Gives `org_id` a new name: trimmed, 1 to `LONGEST_NAME` characters. Its owners alone do this
 /// (the caller checks); everybody in it hears of it.
 pub fn rename(tx: &Tx, org_id: Id, name: &str) -> ApiResult<Organization> {
+    let name = clean_name(name)?;
+
+    tx.execute("UPDATE organization SET name = ?1 WHERE id = ?2", (name, org_id))?;
+    tx.emit_in(org_id, RENAMED, None, json!({ "name": name }))?;
+
+    organization(tx, org_id)
+}
+
+/// An organization's name as typed: trimmed, 1 to `LONGEST_NAME` characters.
+pub fn clean_name(name: &str) -> ApiResult<&str> {
     let name = name.trim();
 
     if name.is_empty() || name.chars().count() > LONGEST_NAME {
         return Err(ApiError::bad_request("The organization needs a name of 1 to 80 characters"));
     }
 
-    tx.execute("UPDATE organization SET name = ?1 WHERE id = ?2", (name, org_id))?;
-    tx.emit_in(org_id, RENAMED, None, json!({ "name": name }))?;
+    Ok(name)
+}
 
-    organization(tx, org_id)
+/// The sessions of `user_id` that act in no organization (a newcomer's, TEAM-64) act in `org_id`
+/// from now on, which the person has just become an active member of: the page they wait on finds
+/// them there when it loads again. A session in no organization holds nothing of any, so it keeps
+/// its CSRF token.
+pub fn adopt_newcomer_sessions(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<()> {
+    connection.execute("UPDATE session SET org_id = ?1 WHERE user_id = ?2 AND org_id IS NULL", (org_id, user_id))?;
+
+    Ok(())
 }
 
 /// Moves the browser session `session_token` of `user_id` to `org_id` under a new CSRF token, and

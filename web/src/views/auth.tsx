@@ -1,13 +1,13 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
-import { api, errorMessage } from '../api.ts';
+import { ApiError, api, errorMessage } from '../api.ts';
 import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
 import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, useBusy } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
 
-function AuthFrame({ title, lead, children }: { title: string; lead: string; children: ReactNode }) {
+export function AuthFrame({ title, lead, children }: { title: string; lead: string; children?: ReactNode }) {
   return (
     <div className="auth">
       <div className="auth-card">
@@ -108,17 +108,44 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
   );
 }
 
-/** Anybody creates an account of their own here, and is signed in to it straight away. */
+/**
+ * Anybody creates an account of their own here, in no organization yet (TEAM-64). Where the
+ * instance sends mail, nobody is signed in: the page says a mail is on its way, whether the
+ * address had an account already or not, and the person signs in to confirm it. Otherwise the
+ * account is signed in straight away.
+ */
 export function RegisterView({ onDone }: { onDone: () => Promise<void> }) {
   const [form, setForm] = useState({ name: '', email: '', password: '' });
+  const [mailedTo, setMailedTo] = useState<string | null>(null);
   const [busy, run] = useBusy();
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      await api.post('/api/register', form);
+      const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', { ...form, language: currentLanguage() });
+
+      if (answer.confirmationSent) {
+        setMailedTo(form.email.trim());
+        setForm({ ...form, password: '' });
+
+        return;
+      }
+
       await onDone();
     });
+  }
+
+  if (mailedTo) {
+    return (
+      <AuthFrame
+        title={t('Check your mail')}
+        lead={t('We sent a message to {email}. Open the link in it and sign in there to confirm the address.', { email: mailedTo })}
+      >
+        <button type="button" className="link-button" onClick={() => navigate('/login')}>
+          {t('Sign in')}
+        </button>
+      </AuthFrame>
+    );
   }
 
   return (
@@ -282,6 +309,34 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
   );
 }
 
+/** Whether asking to join was refused until the caller's address is confirmed (TEAM-64). */
+export function addressUnconfirmed(caught: unknown): boolean {
+  return caught instanceof ApiError && caught.code === 'address_unconfirmed';
+}
+
+/**
+ * Shown where asking to join was refused because the address is not confirmed yet, while the
+ * instance sends mail: the link that confirms it, mailed when the person asks for it.
+ */
+export function ConfirmAddressNote({ email }: { email: string }) {
+  const [busy, run] = useBusy();
+
+  function send(): void {
+    void run(async () => {
+      await api.post('/api/me/confirm-address', { language: currentLanguage() });
+    }, t('A new link is on its way to {email}', { email }));
+  }
+
+  return (
+    <div className="note" role="status">
+      <p>{t('Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.', { email })}</p>
+      <button type="button" className="link-button" disabled={busy} onClick={send}>
+        {t('Mail me the link')}
+      </button>
+    </div>
+  );
+}
+
 /**
  * Opened from the link to join an organization, which carries its code after the `#` (TEAM-62).
  * Asking needs an account: whoever is signed out signs in here first, and stays on the page.
@@ -291,6 +346,7 @@ export function JoinView({ signedIn, onSignedIn }: { signedIn: User | null; onSi
   const [code] = useState(() => window.location.hash.slice(1).trim());
   const [form, setForm] = useState({ email: '', password: '' });
   const [asked, setAsked] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [busy, run] = useBusy();
 
   function signIn(event: FormEvent): void {
@@ -350,13 +406,23 @@ export function JoinView({ signedIn, onSignedIn }: { signedIn: User | null; onSi
         disabled={busy}
         onClick={() =>
           void run(async () => {
-            await api.post('/api/org/join', { code });
+            try {
+              await api.post('/api/org/join', { code });
+            } catch (caught) {
+              if (!addressUnconfirmed(caught)) {
+                throw caught;
+              }
+
+              setUnconfirmed(true);
+              return;
+            }
             setAsked(true);
           })
         }
       >
         {t('Ask to join')}
       </Button>
+      {unconfirmed && <ConfirmAddressNote email={signedIn.email} />}
       <a href="/">{t('Go to TeamHub')}</a>
     </AuthFrame>
   );

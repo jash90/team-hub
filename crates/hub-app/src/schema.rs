@@ -862,4 +862,30 @@ CREATE TABLE atlassian_oauth_state (
 -- were read, and its unread ones by when they came.
 CREATE INDEX notification_by_org ON notification (org_id, read_at, created_at);
 "#,
+    r#"
+-- A new account belongs to no organization until it founds one or an owner lets it in (TEAM-64).
+-- Its session acts in none: `org_id` is empty, and such a session reaches only the bootstrap,
+-- signing out, its own profile and the way into an organization (`auth::Account`). Every other
+-- route joins the membership of the session's organization, so it finds no caller there.
+-- Rolling back: the previous version finds no such session, so whoever holds one is signed out,
+-- and it lets no account in no organization sign in (`CAN_SIGN_IN`) nor register again with its
+-- address: newcomers are locked out until this version is back. Their accounts, requests to join
+-- and founded organizations stay, and work again then; nothing needs undoing.
+DROP TRIGGER session_needs_org;
+DROP TRIGGER session_keeps_org;
+-- Who founded an organization through the application; one account founds one at most. The
+-- first organization came with the instance and has nobody here.
+ALTER TABLE organization ADD COLUMN founded_by INTEGER REFERENCES user (id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX organization_founded_by ON organization (founded_by) WHERE founded_by IS NOT NULL;
+-- A link mailed to an account's address to confirm that whoever holds the account reads its mail
+-- (`user.email_proven`), one for each account. It is for the address it went to: once the account
+-- has another, the link goes.
+CREATE TABLE address_link (
+    user_id INTEGER PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+"#,
 ];

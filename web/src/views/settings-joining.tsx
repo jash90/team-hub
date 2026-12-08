@@ -6,6 +6,7 @@ import type { OwnJoinRequest } from '../bindings/OwnJoinRequest.ts';
 import { Button, SettingsCard, copyText, useBusy } from '../components/ui.tsx';
 import { t, timeAgo } from '../i18n/index.ts';
 import { useLive, useRemote, useSession } from '../session.tsx';
+import { ConfirmAddressNote, addressUnconfirmed } from './auth.tsx';
 
 /** The link that asks to join with `code`; the code travels after the `#`, so it reaches no log. */
 function joinLink(code: string): string {
@@ -121,15 +122,28 @@ export function JoinRequestsCard() {
 
 /** On the profile: ask to join another organization with its code or link, and the requests still waiting. */
 export function JoinAnotherCard() {
+  const { user } = useSession();
   const requests = useRemote(() => api.get<OwnJoinRequest[]>('/api/me/join-requests'), []);
   const [code, setCode] = useState('');
   const [asked, setAsked] = useState(false);
+  // While the instance sends mail, a member asks once their address is confirmed (TEAM-64).
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [busy, run] = useBusy();
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      await api.post('/api/org/join', { code });
+      try {
+        await api.post('/api/org/join', { code });
+      } catch (caught) {
+        if (!addressUnconfirmed(caught)) {
+          throw caught;
+        }
+
+        setUnconfirmed(true);
+        return;
+      }
+      setUnconfirmed(false);
       setCode('');
       setAsked(true);
       await requests.reload();
@@ -149,6 +163,7 @@ export function JoinAnotherCard() {
           {askedNote()}
         </p>
       )}
+      {unconfirmed && <ConfirmAddressNote email={user.email} />}
       {requests.data && requests.data.length > 0 && (
         <table className="table table-plain">
           <tbody>

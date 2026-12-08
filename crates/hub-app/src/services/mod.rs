@@ -18,6 +18,7 @@ pub mod retention;
 pub mod runners;
 pub mod schedule;
 pub mod search;
+pub mod signup;
 pub mod sprints;
 pub mod templates;
 pub mod users;

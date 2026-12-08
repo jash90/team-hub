@@ -59,7 +59,8 @@ async fn page(path: &Path, cache: &'static str, policy: Option<&'static str>) ->
 
 /// Whether this request should see the page about team-hub and not the application.
 async fn is_visitor(app: &App, caller: Result<MaybeUser, ApiError>) -> bool {
-    if caller.is_ok_and(|caller| caller.user.is_some()) {
+    // A newcomer in no organization yet is signed in too: the application shows them the way in.
+    if caller.is_ok_and(|caller| caller.user.is_some() || caller.newcomer.is_some()) {
         return false;
     }
 
