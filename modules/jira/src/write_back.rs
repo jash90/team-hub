@@ -231,6 +231,21 @@ fn due(all: &[Id], failing: &[Id], wanted: &[Id], pulled: &HashMap<Id, Instant>)
         .collect()
 }
 
+/// The projects the worker's round reads from Jira now, when it last read each at `pulled`. The
+/// marks of deliveries are taken first, so that a delivery during the pull asks again for the next
+/// round.
+pub fn due_now(app: &App, pulled: &HashMap<Id, Instant>) -> Vec<Id> {
+    let wanted = wanted(app).unwrap_or_else(|error| {
+        tracing::error!("could not read which Jira projects their webhooks named: {}", error.message);
+        Vec::new()
+    });
+
+    match app.read(|connection| Ok((projects(app, connection)?, failing(connection)?))) {
+        Ok((all, failing)) => due(&all.into_iter().map(|(id, _, _)| id).collect::<Vec<_>>(), &failing, &wanted, pulled),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Starts the thread that keeps the projects in step with Jira.
 pub fn start(app: &App) {
     // Nothing is being created any more; what was, the next import brings.
@@ -254,15 +269,7 @@ pub fn start(app: &App) {
                 opened = Instant::now();
             }
 
-            // Taken before the pull, so that a delivery during it asks again for the next round.
-            let wanted = wanted(&app).unwrap_or_else(|error| {
-                tracing::error!("could not read which Jira projects their webhooks named: {}", error.message);
-                Vec::new()
-            });
-            let due: Vec<Id> = match app.read(|connection| Ok((projects(&app, connection)?, failing(connection)?))) {
-                Ok((all, failing)) => due(&all.into_iter().map(|(id, _, _)| id).collect::<Vec<_>>(), &failing, &wanted, &pulled),
-                Err(_) => Vec::new(),
-            };
+            let due = due_now(&app, &pulled);
             let round = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| push::round(&app, &mut sessions, &|id| due.contains(&id))));
 
             for id in due {

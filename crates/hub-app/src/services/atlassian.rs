@@ -863,7 +863,8 @@ pub struct Delivery {
 /// client id, `exp` and `iat`, and the site as `context.cloudId`; no `qsh`. The body is not
 /// signed, so nothing but the site is taken from the token, and the body is only a hint.
 pub fn verify_delivery(app: &App, authorization: Option<&str>) -> ApiResult<Delivery> {
-    let token = authorization.and_then(|header| header.strip_prefix("Bearer ")).map(str::trim);
+    // The scheme's name is not case-sensitive.
+    let token = authorization.map(str::trim).and_then(|header| header.split_once(' ')).filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")).map(|(_, token)| token.trim());
     let (client_id, secret) = app.read(|connection| {
         Ok((get_setting::<String>(connection, CLIENT_ID_SETTING)?.unwrap_or_default(), get_secret(connection, &app.config.secret_key, CLIENT_SECRET)?))
     })?;

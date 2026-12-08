@@ -221,6 +221,11 @@ async fn a_signed_delivery_marks_the_project_it_names_and_says_nothing_back() {
     assert_eq!(write_back::wanted(&app).unwrap(), vec![web]);
     assert_eq!(write_back::wanted(&app).unwrap(), Vec::<Id>::new());
     assert_eq!(marked(&app).1, strings(&["WEB"]), "when a delivery last named the project stays");
+
+    // The scheme's name in any case.
+    let lower = signed(CLOUD_ID).replacen("Bearer", "bearer", 1);
+    assert_eq!(deliver(&app, Some(&lower), &issue_updated("OPS-1")).await, StatusCode::NO_CONTENT);
+    assert_eq!(marked(&app).0, strings(&["OPS"]));
 }
 
 #[tokio::test]
@@ -414,25 +419,29 @@ async fn a_delivery_leads_to_a_pull_of_only_that_project() {
     assert_eq!(deliver(&setup.app, Some(&signed(CLOUD_ID)), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT);
     setup.fake.take_requests();
 
-    let app = setup.app.clone();
-    let wanted = tokio::task::spawn_blocking(move || {
-        let wanted = write_back::wanted(&app).unwrap();
-        push::round(&app, &mut HashMap::new(), &|id| wanted.contains(&id)).unwrap();
-        wanted
+    // Both were read from Jira just now, by the imports.
+    let ids: Vec<Id> = setup.app.read(|connection| query_all(connection, "SELECT project_id FROM jira_project", [], |row| row.get(0))).unwrap();
+    let just_now: HashMap<Id, std::time::Instant> = ids.iter().map(|id| (*id, std::time::Instant::now())).collect();
+    let (app, pulled) = (setup.app.clone(), just_now.clone());
+    let due = tokio::task::spawn_blocking(move || {
+        let due = write_back::due_now(&app, &pulled);
+        push::round(&app, &mut HashMap::new(), &|id| due.contains(&id)).unwrap();
+        due
     })
     .await
     .unwrap();
     let requests = setup.fake.take_requests();
 
-    assert_eq!(wanted.len(), 1);
+    assert_eq!(due.len(), 1);
     assert!(searches(&requests).iter().any(|request| request.contains("WEB")), "WEB was not read from Jira: {requests:?}");
     assert!(!requests.iter().any(|request| request.contains("APP")), "APP was read from Jira: {requests:?}");
 
     // Nothing named: a round reads nothing.
     let app = setup.app.clone();
     tokio::task::spawn_blocking(move || {
-        let wanted = write_back::wanted(&app).unwrap();
-        push::round(&app, &mut HashMap::new(), &|id| wanted.contains(&id)).unwrap();
+        let due = write_back::due_now(&app, &just_now);
+        assert_eq!(due, Vec::<Id>::new());
+        push::round(&app, &mut HashMap::new(), &|id| due.contains(&id)).unwrap();
     })
     .await
     .unwrap();
