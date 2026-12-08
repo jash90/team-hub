@@ -261,7 +261,7 @@ async fn what_does_not_match_gets_nothing() {
     assert_eq!(param(declined["redirect"].as_str().unwrap(), "error").as_deref(), Some("access_denied"));
     assert_eq!(admin.refused(Method::POST, &format!("/api/oauth/requests/{request}/approve"), Some(json!({}))).await, StatusCode::GONE);
 
-    // An expired access token, and one whose person was switched off, act no more.
+    // An expired access token acts no more.
     let code = code_for(&router, &mut admin, &client_id).await;
     let access = exchange(&router, &client_id, &code, VERIFIER).await.1["access_token"].as_str().unwrap().to_string();
     assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::OK);
@@ -308,4 +308,52 @@ async fn registration_takes_only_safe_addresses() {
     assert_eq!(status, StatusCode::CREATED, "{answer}");
     assert_eq!(answer["client_name"], "localhost", "an app without a name is called after where its answers go");
     assert!(answer.get("client_secret").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_token_endpoint_checks_where_the_code_went_and_for_what() {
+    let (_app, router, mut admin) = scene().await;
+    let client_id = register(&router, "none").await["client_id"].as_str().unwrap().to_string();
+
+    let code = code_for(&router, &mut admin, &client_id).await;
+    let body = format!("grant_type=authorization_code&code={code}&redirect_uri=https%3A%2F%2Fevil.example%2Fcb&code_verifier={VERIFIER}&client_id={client_id}");
+    assert_eq!(form(&router, "/oauth/token", &body, None).await.1["error"], "invalid_grant", "another redirect_uri");
+
+    let code = code_for(&router, &mut admin, &client_id).await;
+    let body = format!("grant_type=authorization_code&code={code}&code_verifier={VERIFIER}&client_id={client_id}&resource=https%3A%2F%2Fother.example%2Fmcp");
+    assert_eq!(form(&router, "/oauth/token", &body, None).await.1["error"], "invalid_target", "another resource");
+
+    assert_eq!(form(&router, "/oauth/token", &format!("grant_type=password&client_id={client_id}"), None).await.1["error"], "unsupported_grant_type");
+    assert_eq!(form(&router, "/oauth/token", "grant_type=authorization_code&code=x&client_id=thc_nobody", None).await.1["error"], "invalid_client");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_stops_acting_for_a_person_switched_off_or_taken_out() {
+    let (app, router, mut admin) = scene().await;
+    let client_id = register(&router, "none").await["client_id"].as_str().unwrap().to_string();
+    let (mut mia, mia_id) = admin.member("Mia Member", "mia@example.com").await;
+
+    let code = code_for(&router, &mut mia, &client_id).await;
+    let tokens = exchange(&router, &client_id, &code, VERIFIER).await.1;
+    let access = tokens["access_token"].as_str().unwrap().to_string();
+    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::OK);
+
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET active = 0 WHERE id = ?1", [mia_id])?)).unwrap();
+    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED, "switched off");
+    let refresh = tokens["refresh_token"].as_str().unwrap();
+    assert_eq!(form(&router, "/oauth/token", &format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}"), None).await.1["error"], "invalid_grant");
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET active = 1 WHERE id = ?1", [mia_id])?)).unwrap();
+    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::OK, "back on, the grant is still there");
+
+    admin.delete(&format!("/api/users/{mia_id}/membership")).await;
+    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED, "taken out of the organization");
+    let left: i64 = app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM oauth_grant WHERE user_id = ?1", [mia_id], |row| row.get(0))?)).unwrap();
+    assert_eq!(left, 0, "the grant went with the membership");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_well_known_addresses_are_not_the_web_page() {
+    let (_app, router, _admin) = scene().await;
+    let (status, _, _) = raw(&router, Method::GET, "/.well-known/openid-configuration", &[], "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

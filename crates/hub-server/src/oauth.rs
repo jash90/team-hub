@@ -22,6 +22,9 @@ pub fn routes() -> Router<App> {
         .route("/.well-known/oauth-protected-resource", get(protected_resource))
         .route("/.well-known/oauth-protected-resource/api/m/agents/mcp", get(protected_resource))
         .route("/.well-known/oauth-authorization-server", get(authorization_server))
+        // Anything else under /.well-known is not the web interface's page: a client probing for
+        // OpenID discovery, say, is told there is none.
+        .route("/.well-known/{*rest}", get(crate::api::not_found))
         .route("/oauth/register", post(register))
         .route("/oauth/authorize", get(authorize))
         .route("/oauth/token", post(token))
