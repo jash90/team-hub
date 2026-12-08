@@ -590,6 +590,49 @@ pub struct InvitationOffer {
     pub kind: InvitationKind,
     pub name: String,
     pub email: String,
+    /// The organization that invites, for an invitation; none for a link to set a new password.
+    /// Absent from the answer of an older server.
+    #[serde(default)]
+    pub organization: Option<String>,
+    /// The account cannot sign in yet, so answering sets its password. Otherwise its owner signs
+    /// in and accepts, and the password stays as it is. Absent from the answer of an older server.
+    #[serde(default = "yes")]
+    pub needs_password: bool,
+    /// Whoever opened the link is signed in to the invited account, and accepts with that session.
+    #[serde(default)]
+    pub yours: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// An invitation into an organization sent to an address rather than to one of its people
+/// (TEAM-62): it shows what the owner typed and nothing of the account the address may already
+/// have, here or in another organization, until the person accepts and joins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PendingInvitation {
+    pub email: String,
+    /// The name the owner typed.
+    pub name: String,
+    pub org_role: OrgRole,
+    pub sent_at: String,
+    pub expires_at: String,
+}
+
+/// An invitation into an organization that a signed-in person has and has not answered yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ReceivedInvitation {
+    pub org_id: Id,
+    pub organization: String,
+    /// Who sent it, when that account is still there.
+    pub invited_by: Option<String>,
+    pub sent_at: String,
+    pub expires_at: String,
 }
 
 /// A desktop app that asks to be connected to the account of whoever reads this.

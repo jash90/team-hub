@@ -149,6 +149,20 @@ In the container the binary is `/app/team-hub` (on Railway: `railway ssh`, then
 (`TEAM_HUB_DATA_DIR`, `TEAM_HUB_BASE_URL`) and works for 7 days, once. Setting the password signs the person out everywhere and revokes their API
 tokens.
 
+### Inviting people
+
+An owner invites somebody into their organization by address (People → Add person, with the
+password left blank). An invitation belongs to the organization that sent it, and two
+organizations can each invite the same person. The answer, and the list of invitations the
+owners see, show what the owner typed and nothing else: whether the address already has an
+account, here or in another organization, stays unknown until the person accepts. A new address
+gets an account without a password, which the person sets through the link. An account that can
+sign in already accepts with its own session, from the link or from its profile; it joins the
+organization and nothing else changes: its password, its name and what it has in its other
+organizations stay as they are. Somebody who left, or was removed, comes back the same way, by
+accepting. Adding somebody with a password typed for them makes no account for an address that
+has one already: that becomes an invitation too, and the typed password is not used.
+
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.
 

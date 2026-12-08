@@ -97,8 +97,9 @@ async fn removal_from_one_organization_leaves_everything_of_the_other_as_it_was(
                 "INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, created_at, expires_at, org_id) VALUES
                     ('p1', 'AAAA2222', 'x', 'Desktop', {bart_id}, '2026-01-01', '2999-01-01', 1),
                     ('p2', 'BBBB3333', 'y', 'Desktop', {bart_id}, '2026-01-01', '2999-01-01', 2);
-                 INSERT INTO invitation (user_id, token_hash, email, sent_at, expires_at, kind)
-                    VALUES ({bart_id}, 'digest', 'bart@example.com', '2026-12-01', '2999-01-01', 'invite');"
+                 INSERT INTO invitation (org_id, user_id, token_hash, email, sent_at, expires_at) VALUES
+                    (1, {bart_id}, 'digest-1', 'bart@example.com', '2026-12-01', '2999-01-01'),
+                    (2, {bart_id}, 'digest-2', 'bart@example.com', '2026-12-01', '2999-01-01');"
             ))?;
             Ok(())
         })
@@ -115,7 +116,8 @@ async fn removal_from_one_organization_leaves_everything_of_the_other_as_it_was(
     assert_eq!(count(&app, "SELECT count(*) FROM project_member m JOIN project p ON p.id = m.project_id WHERE p.key = 'OTH' AND m.user_id = ?1", bart_id), 0);
     assert_eq!(count(&app, "SELECT count(*) FROM api_token WHERE org_id = 2 AND user_id = ?1", bart_id), 0);
     assert_eq!(count(&app, "SELECT count(*) FROM desktop_pairing WHERE org_id = 2 AND user_id = ?1", bart_id), 0);
-    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE user_id = ?1", bart_id), 0, "an invitation to come in");
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 2 AND user_id = ?1", bart_id), 0, "its invitation to come in");
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", bart_id), 1, "the other organization's");
 
     // Organization 1 as it was: the membership, WEB, the token, the runner, the pairing, the session.
     assert_eq!(project_keys(&bart.get("/api/projects").await), ["WEB"]);
@@ -274,83 +276,6 @@ async fn a_former_member_stays_on_the_issues_and_is_shown_as_one_but_offered_for
     assert_eq!(count(&app, "SELECT count(*) FROM notification WHERE org_id = 2 AND user_id = ?1", bart_id), 0);
 }
 
-/// Somebody removed from every organization they had, or who left it, signs in nowhere; an owner
-/// takes them back by the address of their account, which comes back as it was: their name and
-/// password, and nothing of what went with the membership.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_owner_takes_a_former_member_back_by_the_address_of_their_account() {
-    let app = test_app(modules());
-    let mut config = app.config.clone();
-    config.registration = true;
-    let app = App::new(config, modules()).expect("an instance open to registration");
-    let mut admin = Client::new(build_router(app.clone()));
-    admin.setup(false).await;
-    admin.post("/api/projects", json!({ "key": "WEB", "name": "Web shop", "isPrivate": true })).await;
-    let (_, bart_id) = admin.member("Bart Both", "bart@example.com").await;
-    admin.put(&format!("/api/projects/WEB/members/{bart_id}"), json!({ "role": "member" })).await;
-    admin.delete(&format!("/api/users/{bart_id}/membership")).await;
-
-    let mut bart = Client::new(admin.router.clone());
-    let login = json!({ "email": "bart@example.com", "password": "long enough" });
-    assert_eq!(bart.refused(Method::POST, "/api/login", Some(login.clone())).await, StatusCode::UNAUTHORIZED);
-    // Nobody else takes his address, and registering with it makes no new account.
-    let (status, _) = Client::new(admin.router.clone()).send(Method::POST, "/api/register", Some(json!({ "name": "Not Bart", "email": "bart@example.com", "password": "taken over" }))).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-
-    // What the owner types for name and password is the account's, not theirs to change.
-    let back = admin.post("/api/users", json!({ "name": "Someone Else", "email": "Bart@Example.com", "password": "chosen by the owner", "orgRole": "member" })).await;
-    assert_eq!((back["id"].as_i64(), back["name"].as_str(), back["orgRole"].as_str()), (Some(bart_id), Some("Bart Both"), Some("member")), "{back}");
-    assert!(ids(&admin.get("/api/users").await).contains(&bart_id));
-    assert_eq!(admin.get("/api/bootstrap").await["formerUsers"], json!([]));
-
-    bart.post("/api/login", login).await;
-    assert_eq!(bart.get("/api/bootstrap").await["user"]["id"], bart_id);
-    assert_eq!(project_keys(&bart.get("/api/projects").await), Vec::<String>::new(), "his place in WEB went with the membership");
-    let (status, _) = Client::new(admin.router.clone()).send(Method::POST, "/api/login", Some(json!({ "email": "bart@example.com", "password": "chosen by the owner" }))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-    // An address somebody of the organization, or of nobody's past here, already uses is a conflict.
-    let (status, _) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Bart Again", "email": "bart@example.com" }))).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
-    let (status, _) = olga.send(Method::POST, "/api/users", Some(json!({ "name": "Bart", "email": "bart@example.com" }))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "Bart was never one of organization 2's people");
-
-    // Taken back, an administrator of the instance would administer it again: an owner who is not
-    // one leaves that to the instance's administrator, as with switching one on.
-    let igor_id = olga.post("/api/users", json!({ "name": "Igor Operator", "email": "igor@example.com", "password": "long enough" })).await["id"].as_i64().unwrap();
-    app.db.write(|tx| Ok(tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [igor_id])?)).unwrap();
-    olga.delete(&format!("/api/users/{igor_id}/membership")).await;
-    let refused = olga.send(Method::POST, "/api/users", Some(json!({ "name": "Igor", "email": "igor@example.com" }))).await;
-    assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
-    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE user_id = ?1", igor_id), 0);
-}
-
-/// Somebody whose account has no password (never accepted an invitation, or made by an import)
-/// comes back with that account: a password the owner types would not be set, so it is refused
-/// rather than dropped, and leaving it blank takes them back for an invitation to follow.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_former_member_without_a_password_is_not_taken_back_with_a_typed_one() {
-    let app = test_app(modules());
-    let mut admin = Client::new(build_router(app.clone()));
-    admin.setup(false).await;
-    let paula_id = admin.post("/api/users", json!({ "name": "Paula Paperless", "email": "paula@example.com" })).await["id"].as_i64().unwrap();
-    admin.delete(&format!("/api/users/{paula_id}/membership")).await;
-
-    let refused = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Paula", "email": "paula@example.com", "password": "chosen by the owner" }))).await;
-    assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
-    assert_eq!(
-        refused.1["error"]["message"],
-        "This person comes back with their own account, which has no password yet; leave the password blank and they set one through an invitation"
-    );
-    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE user_id = ?1", paula_id), 0);
-    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND password_hash IS NULL", paula_id), 1);
-
-    let back = admin.post("/api/users", json!({ "name": "Paula", "email": "paula@example.com", "password": null })).await;
-    assert_eq!(back["id"].as_i64(), Some(paula_id), "{back}");
-    assert!(ids(&admin.get("/api/users").await).contains(&paula_id));
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_is_not_removed_by_another_member_nor_found_in_another_organization() {
     let Scene { mut admin, mut olga, mut bart, bart_id, .. } = scene().await;
@@ -408,8 +333,8 @@ async fn only_a_promotion_to_the_instances_administrator_takes_a_pending_link_aw
         app.db
             .write(|tx| {
                 tx.execute(
-                    "INSERT OR REPLACE INTO invitation (user_id, token_hash, email, invited_by, sent_at, expires_at, kind)
-                     VALUES (?1, 'digest', 'zofia@example.com', ?2, '2026-12-01', '2999-01-01', 'invite')",
+                    "INSERT OR REPLACE INTO invitation (org_id, user_id, token_hash, email, invited_by, sent_at, expires_at)
+                     VALUES (1, ?1, 'digest', 'zofia@example.com', ?2, '2026-12-01', '2999-01-01')",
                     (zofia_id, anna_id),
                 )?;
                 Ok(())
@@ -583,14 +508,14 @@ async fn a_password_link_outlives_leaving_one_organization_but_not_the_last_and_
         app.db
             .write(|tx| {
                 tx.execute(
-                    "INSERT OR REPLACE INTO invitation (user_id, token_hash, email, sent_at, expires_at, kind) VALUES (?1, ?2, 'bart@example.com', '2026-12-01', '2999-01-01', 'password')",
+                    "INSERT OR REPLACE INTO password_link (user_id, token_hash, email, sent_at, expires_at) VALUES (?1, ?2, 'bart@example.com', '2026-12-01', '2999-01-01')",
                     (bart_id, hub_app::auth::digest(token)),
                 )?;
                 Ok(())
             })
             .unwrap()
     };
-    let links = |app: &App| count(app, "SELECT count(*) FROM invitation WHERE user_id = ?1", bart_id);
+    let links = |app: &App| count(app, "SELECT count(*) FROM password_link WHERE user_id = ?1", bart_id);
 
     // Switched off in organization 2, active in 1: the link he uses sets his password and leaves
     // him switched off in 2.

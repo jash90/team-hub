@@ -21,10 +21,9 @@
  */
 export const exact: Record<string, string> = {
   // ---- Organizations ----
-  'This person belongs to another organization too, so they cannot be invited from here':
-    'Ta osoba należy też do innej organizacji, więc nie można jej zaprosić stąd',
-  'This person comes back with their own account, which has no password yet; leave the password blank and they set one through an invitation':
-    'Ta osoba wraca z własnym kontem, które nie ma jeszcze hasła; zostaw hasło puste, a ustawi je przez zaproszenie',
+  'This person is already in this organization': 'Ta osoba już jest w tej organizacji',
+  'This invitation is for another account': 'To zaproszenie jest dla innego konta',
+  'Sign in with the invited account to accept this invitation': 'Zaloguj się na zaproszone konto, aby przyjąć to zaproszenie',
   'Only the person changes their own name': 'Imię i nazwisko zmienia tylko ta osoba',
   'Another organization on this instance uses this installation; it has to disconnect it first':
     'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',
@@ -113,6 +112,8 @@ export const exact: Record<string, string> = {
   Sprint: 'sprint',
   sprint: 'sprint',
   User: 'użytkownik',
+  Invitation: 'zaproszenie',
+  Organization: 'organizacja',
   Token: 'token',
   Version: 'wersja',
   version: 'wersja',

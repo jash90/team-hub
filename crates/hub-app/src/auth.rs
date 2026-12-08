@@ -114,10 +114,17 @@ pub fn digest(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
-pub fn hash_password(password: &str) -> ApiResult<String> {
+/// Refuses a password too short to be set.
+pub fn check_password(password: &str) -> ApiResult<()> {
     if password.chars().count() < 8 {
         return Err(ApiError::bad_request("The password needs at least 8 characters"));
     }
+
+    Ok(())
+}
+
+pub fn hash_password(password: &str) -> ApiResult<String> {
+    check_password(password)?;
 
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|error| ApiError::internal(format!("random: {error}")))?;
@@ -212,6 +219,13 @@ pub struct Session {
 /// A new session of `user_id`, in the first organization they belong to.
 pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session> {
     let org_id = orgs::home_org(connection, user_id)?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
+
+    create_session_in(connection, user_id, org_id)
+}
+
+/// A new session of `user_id` acting in `org_id`, which they are an active member of: the one
+/// whose invitation they have just accepted.
+pub fn create_session_in(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<Session> {
     let session = Session { token: random_token()?, csrf: random_token()? };
     let expires = (Utc::now() + ChronoDuration::days(SESSION_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
 

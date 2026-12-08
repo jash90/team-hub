@@ -189,11 +189,56 @@ export function InviteView({ signedIn }: { signedIn: User | null }) {
   }
 
   const reset = offer.kind === 'password';
+  const organization = offer.organization ?? '';
+
+  // An account that can sign in already accepts with its own session: the password stays as it
+  // is, and nothing else about the account changes.
+  if (!reset && !offer.needsPassword) {
+    return (
+      <AuthFrame title={t('Hello, {name}', { name: offer.name })} lead={t('{organization} invites you to join it on TeamHub.', { organization })}>
+        {offer.yours ? (
+          <Button
+            variant="primary"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                await api.post('/api/invitations/accept', { token });
+                // The session acts in the organization it joined from now on.
+                window.location.replace('/');
+              })
+            }
+          >
+            {t('Join {organization}', { organization })}
+          </Button>
+        ) : (
+          <>
+            <p className="note">
+              {signedIn
+                ? t('You are signed in as {name}. This invitation is for the account with {email}: sign in with it to accept.', { name: signedIn.name, email: offer.email })
+                : t('Sign in with {email} to accept. Your password stays as it is.', { email: offer.email })}
+            </p>
+            <p className="muted">{t('Once signed in, you also find the invitation in your profile.')}</p>
+            {!signedIn && (
+              <Button variant="primary" onClick={() => navigate('/login')}>
+                {t('Sign in')}
+              </Button>
+            )}
+          </>
+        )}
+      </AuthFrame>
+    );
+  }
 
   return (
     <AuthFrame
       title={t('Hello, {name}', { name: offer.name })}
-      lead={reset ? t('Set a new password for your account. You will be signed out everywhere else, and your API tokens stop working: runners and the desktop app need connecting again.') : t('Set a password for your account; from then on you sign in with it and this address.')}
+      lead={
+        reset
+          ? t('Set a new password for your account. You will be signed out everywhere else, and your API tokens stop working: runners and the desktop app need connecting again.')
+          : organization
+            ? t('{organization} invites you. Set a password for your account; from then on you sign in with it and this address.', { organization })
+            : t('Set a password for your account; from then on you sign in with it and this address.')
+      }
     >
       {signedIn && <p className="note">{t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}</p>}
       <form className="form" onSubmit={submit}>

@@ -690,4 +690,60 @@ CREATE TABLE org_former_member (
     PRIMARY KEY (org_id, user_id)
 );
 "#,
+    r#"
+-- Invitations belong to an organization (TEAM-62), so that two companies can each invite the
+-- same person, and each sees only its own. A link to set a new password belongs to no
+-- organization: it is about the account, so it gets a table of its own, one link for each
+-- account. `org_id` there is only who sent it, so that an organization's owners see and withdraw
+-- the links they sent; one made on the command line has none. Nothing points to `invitation`, so
+-- it is made again with the key (org_id, user_id) and its rows copied, digests and all: every link
+-- that went out keeps working.
+CREATE TABLE password_link (
+    user_id INTEGER PRIMARY KEY REFERENCES user (id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    sent_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    org_id INTEGER REFERENCES organization (id) ON DELETE SET NULL,
+    sent_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+INSERT INTO password_link (user_id, token_hash, email, sent_by, org_id, sent_at, expires_at)
+SELECT i.user_id, i.token_hash, i.email, i.invited_by,
+       CASE WHEN i.invited_by IS NULL THEN NULL ELSE
+           (SELECT min(m.org_id) FROM org_member m WHERE m.user_id = i.user_id
+              AND m.org_id IN (SELECT s.org_id FROM org_member s WHERE s.user_id = i.invited_by)) END,
+       i.sent_at, i.expires_at
+FROM invitation i WHERE i.kind = 'password';
+
+-- `name` is what the owner typed for an address, shown to the organization instead of the
+-- account's own name, and `role` what the person becomes in it on accepting. Until now only an
+-- organization that had the person to itself invited them, so the one they are a member of sent
+-- an invitation; failing that the sender's, failing that organization 1.
+CREATE TABLE invitation_next (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'member',
+    invited_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    sent_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    PRIMARY KEY (org_id, user_id)
+);
+INSERT INTO invitation_next (org_id, user_id, token_hash, email, role, invited_by, sent_at, expires_at)
+SELECT o.org_id, i.user_id, i.token_hash, i.email,
+       COALESCE((SELECT m.role FROM org_member m WHERE m.org_id = o.org_id AND m.user_id = i.user_id), 'member'),
+       i.invited_by, i.sent_at, i.expires_at
+FROM invitation i
+JOIN (SELECT i2.user_id,
+             COALESCE((SELECT min(m.org_id) FROM org_member m WHERE m.user_id = i2.user_id),
+                      (SELECT min(m.org_id) FROM org_member m WHERE m.user_id = i2.invited_by),
+                      1) AS org_id
+      FROM invitation i2) o ON o.user_id = i.user_id
+WHERE i.kind != 'password';
+DROP TABLE invitation;
+ALTER TABLE invitation_next RENAME TO invitation;
+CREATE INDEX invitation_by_user ON invitation (user_id);
+"#,
 ];
