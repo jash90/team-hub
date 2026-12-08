@@ -2,6 +2,7 @@
 // work (an import from Confluence under way, TEAM-65), nothing switches away from it or closes the
 // dialog, so the space it makes still opens and what it left out is still said.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { render } from '../../../../web/tests/render.ts';
@@ -79,4 +80,16 @@ test('the dialog of a chosen way keeps its choices, Cancel and its closing locke
     assert.equal(given?.onClose, onClose);
     assert.equal(given?.onBusy, onBusy);
   }
+});
+
+test('the New space dialog hands the busy signal of the chosen way to the lock of its dialog', () => {
+  // The dialog keeps the signal in its own state, which a render to markup cannot change, so the
+  // wiring is read from the source: the way says it is at work, and the dialog it sits in locks.
+  const source = readFileSync(new URL('../../web/dialogs.tsx', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+  const dialog = source.match(/export function NewSpaceDialog\(.*?(?= export function |$)/)?.[0] ?? '';
+  const chosen = dialog.match(/<ChosenSourceDialog .*?\/>/)?.[0] ?? '';
+
+  assert.match(dialog, /const \[sourceBusy, setSourceBusy\] = useState\(false\);/);
+  assert.match(chosen, / busy=\{sourceBusy\} /);
+  assert.match(chosen, / onBusy=\{setSourceBusy\} /);
 });
