@@ -11,23 +11,34 @@ const { pl } = await import('../src/i18n/pl.ts');
 
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 
-/** The markup with every `aria-hidden` element cut out: what assistive technology is left with. */
-function audible(html: string): string {
-  return html.replace(/<span[^>]*aria-hidden="true"[^>]*><\/span>/g, '');
-}
+/** The opening tag of every shape (a span with the `skeleton` class) in the markup. */
+const shapes = (html: string) => [...html.matchAll(/<span class="skeleton[ "][^>]*>/g)].map((match) => match[0]);
 
 test('a bare shape is hidden from assistive technology and takes its size', () => {
   assert.equal(render(h(Skeleton, { width: 40, height: 18, round: true })), '<span class="skeleton skeleton-round" style="width:40px;height:18px" aria-hidden="true"></span>');
 });
 
-test('every composite says "Loading…" once, on a busy wrapper, outside what is hidden', () => {
-  for (const element of [h(SkeletonText), h(SkeletonRows), h(SkeletonCard), h(SkeletonCards), h(SkeletonTable), h(SkeletonForm)]) {
-    const html = render(element);
+const composites = [SkeletonText, SkeletonRows, SkeletonCard, SkeletonCards, SkeletonTable, SkeletonForm];
+
+test('every composite says "Loading…" once, on a busy wrapper, and hides every shape', () => {
+  for (const composite of composites) {
+    const html = render(h(composite));
 
     assert.match(html, /^<div class="skeleton-group [^"]*" aria-busy="true"><span class="visually-hidden">Loading…<\/span>/);
     assert.equal(count(html, 'aria-busy'), 1, html);
     assert.equal(count(html, 'Loading…'), 1, html);
-    assert.equal(audible(html).replace(/<[^>]+>/g, ''), 'Loading…', html);
+    assert.equal(html.replace(/<[^>]+>/g, ''), 'Loading…', html);
+    assert.ok(shapes(html).length > 0, html);
+    assert.ok(shapes(html).every((tag) => tag.includes('aria-hidden="true"')), html);
+  }
+});
+
+test('every composite reads the label it is given instead of "Loading…"', () => {
+  for (const composite of composites) {
+    const html = render(h(composite, { label: 'Loading the backlog' }));
+
+    assert.match(html, /^<div class="skeleton-group [^"]*" aria-busy="true"><span class="visually-hidden">Loading the backlog<\/span>/, composite.name);
+    assert.equal(count(html, 'Loading…'), 0, composite.name);
   }
 });
 
@@ -52,6 +63,9 @@ test('the shapes come in the numbers asked for', () => {
   assert.equal(count(table, 'skeleton-table-head'), 1);
   assert.equal(count(table, 'class="skeleton"'), 4 * 5);
   assert.equal(count(table, 'repeat(5, minmax(0, 1fr))'), 4);
+
+  assert.equal(count(render(h(SkeletonCard, { lines: 4 })), 'skeleton-line'), 4);
+  assert.equal(count(render(h(SkeletonCards, { count: 2, lines: 4 })), 'skeleton-line'), 2 * 4);
 });
 
 test('a text block ends on a shorter line, and renders the same every time', () => {
@@ -63,6 +77,20 @@ test('a text block ends on a shorter line, and renders the same every time', () 
   assert.ok(widths.slice(0, -1).every((width) => width !== '60%'));
   assert.equal(render(h(SkeletonText, { lines: 4 })), html);
   assert.equal(render(h(SkeletonRows)), render(h(SkeletonRows)));
+});
+
+test('a one-line text block is not cut short', () => {
+  const widths = [...render(h(SkeletonText, { lines: 1 })).matchAll(/style="width:([^;"]+)"/g)].map((match) => match[1]);
+
+  assert.equal(widths.length, 1);
+  assert.notEqual(widths[0], '60%');
+});
+
+test('the titles of neighbouring rows differ in width', () => {
+  const titles = [...render(h(SkeletonRows, { rows: 3 })).matchAll(/class="skeleton skeleton-grow" style="width:([^;"]+)"/g)].map((match) => match[1]);
+
+  assert.equal(titles.length, 3);
+  assert.equal(new Set(titles).size, 3, titles.join(' '));
 });
 
 test('"Loading…" has its Polish', () => {
@@ -104,6 +132,25 @@ test('the shimmer uses the theme colours and stops entirely for reduced motion',
 
   assert.match(rule, /animation: skeleton-shimmer /);
   assert.match(rule, /background: linear-gradient\([^)]*var\(--line\)[^)]*var\(--sunk\)/);
-  assert.doesNotMatch(rule, /#[0-9a-f]{3,6}\b|rgb\(/i, 'a fixed colour would not follow dark mode');
-  assert.match(reducedMotion(css), /\.skeleton \{[^}]*animation: none;/);
+
+  const still = reducedMotion(css).match(/\.skeleton \{([^}]*)\}/)?.[1] ?? '';
+
+  assert.match(still, /animation: none;/);
+
+  // Every background takes its colours from the theme's variables only: what is left once the
+  // variables, the gradient function, the numbers and the separators are cut out must be nothing.
+  for (const body of [rule, still]) {
+    const backgrounds = [...body.matchAll(/background(?:-color|-image)?:\s*([^;]+);/g)].map((match) => match[1]);
+
+    assert.ok(backgrounds.length > 0, body);
+
+    for (const value of backgrounds) {
+      const rest = value
+        .replace(/var\(--[\w-]+\)/g, '')
+        .replace(/linear-gradient\(|\)/g, '')
+        .replace(/[\d.]+(?:%|deg)?|[,\s]/g, '');
+
+      assert.equal(rest, '', `"${value}": a fixed colour would not follow dark mode`);
+    }
+  }
 });
