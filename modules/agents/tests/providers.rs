@@ -695,6 +695,51 @@ async fn a_run_the_server_started_and_a_runner_takes_after_a_restart_keeps_no_mo
     }
 }
 
+/// The Start dialog offers the active provider's models for every kind, so a run the server never
+/// started may name an OpenAI model too; a runner that takes it gets no model of another provider,
+/// and keeps a Claude model the person named.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_taking_a_run_that_names_a_model_of_another_provider_gets_no_model() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    world.ok(Method::POST, "/runners/heartbeat", Some(json!({ "runnerId": "desk-1", "name": "Desktop", "kinds": ["custom"], "version": "1" }))).await;
+
+    for (key, named, kept) in [("WEB-1", "gpt-6.2-astra", Value::Null), ("WEB-2", "claude-opus-5-5", json!("claude-opus-5-5"))] {
+        let (_, run) = world.send(&world.token, Method::POST, &format!("/issues/{key}/runs"), Some(json!({ "kind": "custom", "model": named }))).await;
+        assert_eq!((&run["model"], &run["provider"]), (&json!(named), &Value::Null), "{run}");
+        let claimed = world.ok(Method::POST, "/runs/claim", Some(json!({ "runnerId": "desk-1", "kinds": ["custom"] }))).await;
+        let detail = world.run(&world.token, run["id"].as_i64().unwrap()).await;
+
+        assert_eq!(claimed["run"]["id"], run["id"]);
+        assert_eq!((&claimed["run"]["model"], &detail["run"]["model"], &detail["run"]["provider"]), (&kept, &kept, &Value::Null), "{named}");
+    }
+}
+
+/// The server taking back a run it had started keeps the model the run was started with.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_taking_back_a_run_it_started_keeps_its_model() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    let (_, run) = world.send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "summarize", "model": "gpt-6-luna" }))).await;
+    let id = run["id"].as_i64().unwrap();
+    world
+        .app
+        .write(Actor::system("test"), |tx| {
+            runs::hold(tx, id, "server", "Server", None)?;
+            tx.execute("UPDATE agent_run SET model = ?1, provider = ?2 WHERE id = ?3", ("gpt-6-luna", "openai", id))?;
+            runs::requeue_interrupted(tx).map(|_| ())
+        })
+        .expect("started, then requeued");
+
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+
+    assert_eq!(fake.requests()[0]["body"]["model"], "gpt-6-luna", "not the organization's default, Sol");
+    assert_eq!((&detail["run"]["model"], &detail["run"]["provider"]), (&json!("gpt-6-luna"), &json!("openai")));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn keys_are_never_given_back_and_only_owners_see_their_hints_or_change_them() {
     let world = world();

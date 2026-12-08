@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::proposals;
+use crate::providers::PROVIDERS;
 use crate::settings;
 use crate::types::{AgentEventKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner};
 
@@ -1020,13 +1021,16 @@ pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> A
         (runner, name, user_id, &tx.now, id),
     )?;
 
-    // A run the server had started and that went back to the queue: a runner asks no provider
-    // of the server's, and its own engine cannot use a model of another provider than Anthropic.
+    // A runner asks no provider of the server's, and its own engine cannot use a model of another
+    // provider than Anthropic: one the server started the run with before it went back to the
+    // queue, or one the person picked when the organization was on another provider.
     if runner != SERVER_RUNNER {
-        tx.execute(
-            "UPDATE agent_run SET model = CASE WHEN provider = ?1 THEN model END, provider = NULL WHERE id = ?2 AND provider IS NOT NULL",
-            (AgentProvider::Anthropic.as_str(), id),
-        )?;
+        let model: Option<String> = query_one(tx, "SELECT model FROM agent_run WHERE id = ?1", [id], |row| row.get(0))?.flatten();
+        let foreign = model.as_deref().is_some_and(|model| {
+            PROVIDERS.iter().any(|provider| provider.id != AgentProvider::Anthropic && provider.model(model).is_some())
+        });
+
+        tx.execute("UPDATE agent_run SET model = CASE WHEN ?1 THEN NULL ELSE model END, provider = NULL WHERE id = ?2", (foreign, id))?;
     }
 
     add_event(tx, id, AgentEventKind::Status, &format!("Taken by {name}"), None, None)?;
