@@ -179,6 +179,9 @@ such member's own runner can receive the organization's key in plain text for th
 who sets the key accepts that, the audit log names every handover (`secret.handed`: job, runner,
 provider, model), and what the model cost counts toward the organization's monthly cap. The runner
 puts the key in the environment of `e2e explore` alone, never in a file, and masks it in the log.
+That process runs the repository's code (the suite's config, setup tests and fixtures), which can
+read the key and send it anywhere: an exploration with the organization's key belongs on a ref whose
+code the organization trusts.
 
 Not built: a runner identity of its own. A shared runner signs in with a person's API token
 (an owner's for test jobs only, the instance administrator's for agent runs too), so that token

@@ -15,7 +15,7 @@ const { createElement: h } = await import('react');
 const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel, sessionProblem, SESSION_MAX } = await import(
   '../../web/explore-dialog.tsx'
 );
-const { ENDED_TEXT, KIND_TEXT, SEVERITY_TEXT, STEP_STATUS_TEXT, canFileBug, evidenceOf, explorationOf, explorationsOnly, orderFindings, reportOf, sessionStepOf, stepsRun } = await import(
+const { ENDED_TEXT, KIND_TEXT, SEVERITY_TEXT, STEP_STATUS_TEXT, canFileBug, evidenceOf, explorationOf, explorationsOnly, modelFact, orderFindings, reportOf, sessionStepOf, stepsRun } = await import(
   '../../web/exploration.ts'
 );
 const { fileBug, findingDescription } = await import('../../web/actions.tsx');
@@ -558,8 +558,14 @@ test('every phrase of explorations has its Polish', () => {
     'settings.tsx': [
       'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.',
     ],
-    'jobs.tsx': ['Signed in as', 'Model', '{model}, with the organization’s key', '{model}, once a runner takes the job', 'the suite’s own'],
+    'jobs.tsx': ['Signed in as', 'Model'],
   };
+  // What a job's page says of its model, which `modelFact` picks.
+  const models = [
+    ...new Set(
+      ['queued', 'running'].flatMap((state) => [null, 'p'].flatMap((modelProvider) => [null, 'm'].map((model) => modelFact({ state, model, modelProvider })[0]))),
+    ),
+  ];
   const ours = [
     ...phrases('explore-dialog.tsx'),
     ...phrases('exploration-report.tsx'),
@@ -575,6 +581,7 @@ test('every phrase of explorations has its Polish', () => {
     'App',
     'Exploration',
     ...Object.values(elsewhere).flat(),
+    ...models,
   ];
   // The phrases of explorations in pages that say more than that: still written there as listed.
   for (const [file, listed] of Object.entries(elsewhere)) {
@@ -591,4 +598,22 @@ test('every phrase of explorations has its Polish', () => {
     ours.filter((phrase) => !core.includes(phrase) && !(phrase in polish)),
     [],
   );
+});
+
+test('a queued exploration says its model is decided when a runner takes it, not that it is the suite’s own (TEAM-27)', () => {
+  const job = (state: string, model: string | null, modelProvider: string | null) => ({ state, model, modelProvider });
+
+  // Nothing named and not taken yet: the organization's key may still go with the claim.
+  assert.deepEqual(modelFact(job('queued', null, null)), ['decided when a runner takes the job', {}]);
+  assert.deepEqual(modelFact(job('queued', 'claude-sonnet-5-5', null)), ['{model}, once a runner takes the job', { model: 'claude-sonnet-5-5' }]);
+  // Taken with the key, or without it (or the runner said the suite's own ran).
+  assert.deepEqual(modelFact(job('running', 'claude-sonnet-5-5', 'anthropic')), ['{model}, with the organization’s key', { model: 'claude-sonnet-5-5' }]);
+  assert.deepEqual(modelFact(job('running', null, null)), ['the suite’s own', {}]);
+  assert.deepEqual(modelFact(job('succeeded', 'claude-sonnet-5-5', null)), ['the suite’s own', {}]);
+
+  for (const state of ['queued', 'running']) {
+    for (const [text] of [modelFact(job(state, null, null)), modelFact(job(state, 'm', null)), modelFact(job(state, 'm', 'p'))]) {
+      assert.ok(polish[text], text);
+    }
+  }
 });

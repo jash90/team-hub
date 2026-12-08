@@ -500,5 +500,6 @@ export const polish: Record<string, string> = {
   'Signed in as': 'Zalogowany jako',
   '{model}, with the organization’s key': '{model}, z kluczem organizacji',
   '{model}, once a runner takes the job': '{model}, gdy runner podejmie zadanie',
+  'decided when a runner takes the job': 'ustalany, gdy runner podejmie zadanie',
   'the suite’s own': 'własny model zestawu',
 };

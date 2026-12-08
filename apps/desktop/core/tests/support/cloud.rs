@@ -219,8 +219,8 @@ async fn patch_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPat
         return Json(state.e2e.jobs[index].clone()).into_response();
     }
 
-    if !body.as_object().is_some_and(|fields| fields.keys().all(|name| ["state", "step", "commit", "error"].contains(&name.as_str()))) {
-        return error(StatusCode::BAD_REQUEST, "A job takes state, step, commit and error");
+    if !body.as_object().is_some_and(|fields| fields.keys().all(|name| ["state", "step", "commit", "error", "suiteModel"].contains(&name.as_str()))) {
+        return error(StatusCode::BAD_REQUEST, "A job takes state, step, commit, error and suiteModel");
     }
 
     if !body["state"].is_null() && body["state"] != "running" && body["state"] != "failed" {

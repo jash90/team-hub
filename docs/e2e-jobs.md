@@ -97,7 +97,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 | Request | Answer |
 |---|---|
 | `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null }` (`model` only for an `explore` job: "Exploring the app"); `null` when there is none |
-| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error? }` | `E2eJob`; read `cancelRequested` from it |
+| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
@@ -354,7 +354,15 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     cache reads and writes), at the provider's prices. e2e prices only what a gateway or OpenRouter
     bills, never a direct call with a key, so the report's own estimate counts only for a provider
     whose prices team-hub does not know; steps on another model (the suite's own) count nothing. The
-    run shows that cost where its report gave none. Once the cap is reached, starting an exploration
+    run shows that cost where its report gave none. An exploration that ends with no report after
+    it got to `exploring` (cancelled, stopped at the project's limit, its runner gone, e2e or the
+    browser crashed) used the key all the same, and nothing says how much: it counts as an estimate,
+    400,000 tokens in and 20,000 out at the model's prices (`e2e explore` has a budget of steps, not
+    of tokens), and nothing for a model whose prices team-hub does not know. When the runner says the
+    suite's own model ran instead (`suiteModel`: the organization's could not be added, or the
+    suite's config has one), the job counts nothing and shows the suite's own, `modelProvider`
+    `null`: the runner has the key in plain text, so the cap holds against honest runners, not
+    against one that means to get around it. Once the cap is reached, starting an exploration
     is refused (409 "The organization has spent this month's budget for the model…") while the
     organization has a key, and a runner claiming one that was asked for before is refused the same
     way, which fails the job with that reason.
@@ -391,15 +399,32 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   cap where the provider's differ). The key is read from `TEAM_HUB_MODEL_KEY`, which only the
   `e2e explore` process has in its environment (not the install command, not the browser's install),
   never from a file; the log masks it, and the config prints which model it took:
-  `[runner] Model: <provider> / <model> (the organization's key)` or `(the suite's own model)`. The
-  packages it needs the suite may not have: the runner installs `ai`, `@ai-sdk/anthropic` and
-  `@ai-sdk/openai-compatible`, pinned to the versions e2e 0.26.1 is built with, once into a folder of
-  its own (`<data>/model-packages`, with npm, without running their scripts, readable by the job's
-  user and not writable by it), and links the ones the suite lacks into the `node_modules` of the
-  nearest folder from the suite up that has `e2e`, where both the config and e2e's own `import('ai')`
-  find them (npm, pnpm and bun layouts alike; not Yarn Plug'n'Play). The suite's package.json and
-  lockfile are not touched; the links go with the job's folder. The runner needs the npm registry for
-  that first install.
+  `[runner] Model: <provider> / <model> (the organization's key)` or `(the suite's own model)`, which
+  the runner passes on to the server (`suiteModel`). That process runs the repository's own code:
+  the suite's config (imported by the runner's), its setup tests and fixtures, and whatever e2e
+  starts for it. That code can read the key, and send it anywhere, also when the suite brings its
+  own model (the key is in the environment before the config decides). Masking covers the log, not
+  the network or the files the suite writes. So an exploration with the organization's key belongs
+  on a ref whose code the organization trusts: the requester picks the ref, and anyone who can push
+  to the repository can put code on one. The packages it needs the suite may not have: the runner
+  installs `ai`, `@ai-sdk/anthropic` and `@ai-sdk/openai-compatible`, pinned to the versions e2e
+  0.26.1 is built with, once into a folder of its own (`<data>/model-packages`, with npm, without
+  running their scripts; while that install runs the job is `installing`, and a cancel, the job's
+  time limit and the runner stopping end it). Where jobs run as another user (a runner that is root,
+  with `RUNNER_JOB_USER`, as the cloud runner image does), that folder is readable by the job's user
+  and not writable by it; where they run as the runner's own user (the desktop app, a runner that is
+  not root), a job can change it, as it can everything else of the runner's. The runner links the
+  packages where Node finds them for the file that imports each, following links to real paths as
+  Node does: the provider's package, which the config imports, into the `node_modules` of the
+  nearest folder from the suite up that has `e2e`; `ai`, which e2e's core imports
+  (`@e2e-dev/core/dist/agent/ai-sdk.js`), into the `node_modules` that holds core's real folder.
+  With npm's hoisted layout that is the same folder; with pnpm and bun's isolated linker it is the
+  folder beside core in their store (`node_modules/.pnpm/@e2e-dev+core@…/node_modules`,
+  `node_modules/.bun/…`), which the suite's folders are not above. Where the suite or e2e already
+  finds one of them, it is left alone; a link that leads out of the checkout (a global store) is an
+  error, and the suite's own model is used (not Yarn Plug'n'Play either). The suite's package.json
+  and lockfile are not touched; the links go with the job's folder. The runner needs the npm
+  registry for that first install.
 - **The report** is `.e2e/report.json`, sent with `POST /projects/{key}/runs?job={id}` as for a run.
   Its one result is under the virtual file `explore`, titled by the goal, and its files (the
   recording, a finding's screenshot) are uploaded as for a run, so the session view shows it; it is

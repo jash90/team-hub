@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
 
@@ -53,6 +53,8 @@ console.log(`signing in with ${process.env.SUITE_PASSWORD}`);
 
 if (args[0] === 'explore') {
   console.log(`model key ${process.env.TEAM_HUB_MODEL_KEY}`);
+  // What the runner's config prints when the suite's own model wins.
+  if (process.env.SUITE_OWN_MODEL) console.log("[runner] Model: the suite's own model");
 }
 
 if (mode === 'no-report') {
@@ -697,13 +699,16 @@ async fn an_exploration_without_a_goal_or_an_address_fails_before_e2e_explore_ru
 }
 
 /// The organization's model as a claim hands it (TEAM-27), and the runner's folder of the model's
-/// packages filled as an install would, so that no registry is asked.
+/// packages filled as an install would, so that no registry is asked: as loose as npm could leave
+/// them, put in place by the runner's own code, which makes them the runner's alone.
 fn organization_model(hub: &FakeHub, bench: &Bench, wire: &str) {
-    let packages = hub_desktop_core::jobs::model_packages_folder(&hub_desktop_core::headless::Folders::under(bench.data.path()).model_packages);
+    let versions = hub_desktop_core::headless::Folders::under(bench.data.path()).model_packages;
+    let (installing, packages) = (versions.join(".installing-fixture"), hub_desktop_core::jobs::model_packages_folder(&versions));
     for (name, _) in hub_desktop_core::jobs::MODEL_PACKAGES {
-        write(&packages.join("node_modules").join(name), "package.json", "{}");
+        write(&installing.join("node_modules").join(name), "package.json", "{}");
     }
-    write(&packages, ".complete", "installed");
+    loosen(&versions);
+    hub_desktop_core::jobs::put_model_packages_in_place(&installing, &packages, "installed").unwrap();
 
     hub.state().e2e.model = if wire == "messages" {
         json!({ "provider": "anthropic", "providerName": "Anthropic", "wire": "messages", "apiUrl": "http://127.0.0.1:4010",
@@ -712,6 +717,28 @@ fn organization_model(hub: &FakeHub, bench: &Bench, wire: &str) {
         json!({ "provider": "openai", "providerName": "OpenAI", "wire": "chat", "apiUrl": "http://127.0.0.1:4010/v1", "model": "gpt-6.2-sol",
                 "apiKey": "sk-org-model-key-0001", "systemRole": "developer", "maxTokensField": "max_completion_tokens" })
     };
+}
+
+/// Everything below `path` writable and readable by everybody.
+fn loosen(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = if path.is_dir() { 0o777 } else { 0o666 };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        if path.is_dir() {
+            std::fs::read_dir(path).unwrap().for_each(|entry| loosen(&entry.unwrap().path()));
+        }
+    }
+}
+
+/// The bodies of the job's writes that said the suite's own model ran instead of the organization's.
+fn said_suite_model(hub: &FakeHub, job: i64) -> Vec<Value> {
+    let path = format!("/jobs/{job}");
+
+    hub.state().writes.iter().filter(|(method, to, body)| method == "PATCH" && *to == path && body["suiteModel"] == true).map(|(_, _, body)| body.clone()).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -755,6 +782,24 @@ async fn an_exploration_takes_the_organizations_model_with_its_key_in_the_explor
     assert!(log.iter().any(|line| line.contains("Added ai, @ai-sdk/anthropic for the organization's model")), "{log:#?}");
     assert!(log.iter().any(|line| line == "model key ***"), "{log:#?}");
     assert!(!log.iter().any(|line| line.contains("sk-org-model-key-0001")), "{log:#?}");
+    assert!(said_suite_model(&hub, job).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_config_says_the_suite_brings_its_own_model_the_server_hears_it() {
+    let (bench, hub, _host) = ready("explore-own-model", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    organization_model(&hub, &bench, "messages");
+    // The suite's config has a model of its own, so the generated config says so.
+    hub.state().e2e.settings["env"]["SUITE_OWN_MODEL"] = json!("1");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    assert_eq!(hub.job(job)["state"], "succeeded");
+    // Once e2e said it, with the words after: the step to uploading at the latest.
+    let told = said_suite_model(&hub, job);
+    assert_eq!(told.last().map(|body| body["step"].clone()), Some(json!("uploading")), "{told:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -817,6 +862,8 @@ async fn when_the_models_packages_cannot_be_added_the_suites_own_model_is_used()
         log.iter().any(|line| line == "[runner] The organization's model could not be added: the suite has no e2e in a node_modules folder. The suite's own model is used."),
         "{log:#?}"
     );
+    // The server hears it with the step to exploring, before the model could have run.
+    assert_eq!(said_suite_model(&hub, job).first().map(|body| body["step"].clone()), Some(json!("exploring")));
 }
 
 /// Only where the tests themselves run as root (a container), as the cloud runner does: the job

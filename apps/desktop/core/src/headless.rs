@@ -41,7 +41,7 @@ pub struct Folders {
     pub browsers: PathBuf,
     /// The AI SDK packages an exploration with the organization's model needs and the suite may
     /// lack (docs/e2e-jobs.md → "Exploring the app"): the runner's own, kept between jobs, which
-    /// a job reads and cannot change.
+    /// a job run as another user reads and cannot change.
     pub model_packages: PathBuf,
     /// The home of the agent helper: its sessions, so a thread can be resumed.
     pub helper_home: PathBuf,

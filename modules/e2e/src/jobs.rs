@@ -340,6 +340,8 @@ fn checked_model(tx: &Tx, org_id: Id, named: Option<&str>) -> ApiResult<Option<S
 
 /// Ends a job: every way a job stops being queued, claimed or running comes through here.
 fn end(tx: &Tx, held: &Held, state: E2eJobState, error: Option<&str>) -> ApiResult<()> {
+    charge_unreported(tx, held.job.id)?;
+
     tx.execute(
         "UPDATE e2e_job SET state = ?1, error = coalesce(?2, error), finished_at = ?3, step = NULL WHERE id = ?4",
         (state.as_str(), error, &tx.now, held.job.id),
@@ -777,6 +779,10 @@ struct Patch {
     step: Option<String>,
     commit: Option<String>,
     error: Option<String>,
+    /// An exploration's runner was handed the organization's model, but the suite's own ran
+    /// instead (it brings one, or the runner could not add the organization's).
+    #[serde(rename = "suiteModel")]
+    suite_model: bool,
 }
 
 /// The runner says what it is doing; the answer tells it whether to stop (`cancelRequested`).
@@ -790,6 +796,12 @@ async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
 
             if let Some(commit) = tidy(patch.commit.as_deref(), 100) {
                 tx.execute("UPDATE e2e_job SET commit_sha = ?1 WHERE id = ?2", (commit, id))?;
+            }
+
+            // The organization's key went with the job but its model did not run: the job costs
+            // the key nothing (`charge_model`, `charge_unreported`), and shows the suite's own.
+            if patch.suite_model {
+                tx.execute("UPDATE e2e_job SET model_provider = NULL WHERE id = ?1", [id])?;
             }
 
             if held.job.cancel_requested {
@@ -1039,8 +1051,9 @@ pub fn tie_run(tx: &Tx, job_id: Id, run_id: Id, run: &ParsedRun) -> ApiResult<()
 /// gives for steps on that model, at the provider's prices (`App::model_prices`). e2e prices only
 /// what a gateway or OpenRouter bills (`readCost` in `@e2e-dev/core`), never a direct call with a
 /// key, so the report's own estimate is used only where the prices are not known. Steps on another
-/// model (the suite's own, which won over the organization's) cost the organization nothing. The
-/// run shows the cost where its report gave none.
+/// model cost the organization nothing, and so does a job whose runner said the suite's own model
+/// ran (`Patch::suite_model`, which clears `model_provider`). The run shows the cost where its
+/// report gave none.
 fn charge_model(tx: &Tx, job: &E2eJob, run_id: Id, run: &ParsedRun) -> ApiResult<()> {
     let (Some(provider), Some(model)) = (job.model_provider.as_deref(), job.model.as_deref()) else { return Ok(()) };
     let used: Vec<&ModelUsage> = run.model_usage.iter().filter(|usage| usage.model == model).collect();
@@ -1055,6 +1068,36 @@ fn charge_model(tx: &Tx, job: &E2eJob, run_id: Id, run: &ParsedRun) -> ApiResult
     if !used.is_empty() {
         tx.execute("UPDATE e2e_run SET cost_usd = coalesce(cost_usd, ?1) WHERE id = ?2", (cost, run_id))?;
     }
+
+    Ok(())
+}
+
+/// What an exploration handed the organization's model is taken to have sent and received when it
+/// ends with no report (`charge_unreported`). `e2e explore` has no token budget, only one of steps
+/// (8, each of up to 40 model calls), so this is an estimate of a usual exploration, not a bound.
+const UNREPORTED_INPUT_TOKENS: i64 = 400_000;
+const UNREPORTED_OUTPUT_TOKENS: i64 = 20_000;
+
+/// An exploration whose runner was handed the organization's model and that ends without a report
+/// (cancelled, stopped at the project's limit, its runner gone, e2e or the browser crashed) has
+/// spent the key all the same, and nothing says how much: once it got as far as exploring, it is
+/// charged `UNREPORTED_INPUT_TOKENS` and `UNREPORTED_OUTPUT_TOKENS` at the model's prices, so that
+/// cancelling one does not get around the monthly cap. A model whose prices are not known costs
+/// nothing; a job that was charged for its report (`charge_model`) is not charged again.
+fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
+    let unreported: Option<(String, String)> = query_one(
+        tx,
+        "SELECT model_provider, model FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
+         AND model_cost_usd IS NULL AND run_id IS NULL AND step IN ('exploring', 'uploading')",
+        [job_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let Some((provider, model)) = unreported else { return Ok(()) };
+    let cost = tx.app().model_prices(&provider, &model).map_or(0.0, |prices| {
+        ModelUsage { model, input_tokens: UNREPORTED_INPUT_TOKENS, output_tokens: UNREPORTED_OUTPUT_TOKENS, ..Default::default() }.cost(&prices)
+    });
+
+    tx.execute("UPDATE e2e_job SET model_cost_usd = ?1 WHERE id = ?2", (cost, job_id))?;
 
     Ok(())
 }

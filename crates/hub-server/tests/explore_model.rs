@@ -289,3 +289,58 @@ async fn what_the_organizations_model_cost_an_exploration_counts_toward_the_mont
     let spent = admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap();
     assert!((spent - 0.052).abs() < 1e-9, "{spent}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_ends_without_a_report_is_charged_an_estimate_and_one_on_the_suites_own_model_costs_nothing() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "monthlyCapUsd": 100.0 })).await;
+
+    async fn next(dev: &mut Client, runner: &mut Client) -> i64 {
+        let id = explore(dev, json!({})).await["id"].as_i64().unwrap();
+        assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], id);
+
+        id
+    }
+    async fn spent(admin: &mut Client) -> f64 {
+        admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap()
+    }
+    async fn cancelled(dev: &mut Client, runner: &mut Client, id: i64) {
+        dev.post(&format!("/api/m/e2e/jobs/{id}/cancel"), json!({})).await;
+        // The runner learns of it with its next word, which ends the job.
+        assert_eq!(runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "step": "exploring" })).await["state"], "cancelled");
+    }
+
+    // A job that failed before exploring never ran the model.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "cloning" })).await;
+    runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({ "error": "acme/shop could not be checked out" })).await;
+    assert_eq!(spent(&mut admin).await, 0.0);
+
+    // Cancelled while exploring, with no report: 400,000 tokens in and 20,000 out of Claude Sonnet
+    // 5.5, at $2 and $10 per million, are $1.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    cancelled(&mut dev, &mut runner, id).await;
+    assert!((spent(&mut admin).await - 1.0).abs() < 1e-9);
+
+    // One that sent its report is charged for that alone ($0.052), not the estimate as well.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "step": "uploading" })).await;
+    deliver(&mut runner, id, &report(&[("claude-sonnet-5-5", 30_000, 1_000, 10_000)])).await;
+    assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
+
+    // The runner says the suite's own model ran: its steps cost the key nothing, though the
+    // suite's model has the same id, and the job shows the suite's own.
+    let id = next(&mut dev, &mut runner).await;
+    let told = runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring", "suiteModel": true })).await;
+    assert_eq!(told["modelProvider"], Value::Null, "{told}");
+    deliver(&mut runner, id, &report(&[("claude-sonnet-5-5", 30_000, 1_000, 10_000)])).await;
+    assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
+
+    // Nor when it is cancelled.
+    let id = next(&mut dev, &mut runner).await;
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring", "suiteModel": true })).await;
+    cancelled(&mut dev, &mut runner, id).await;
+    assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
+}

@@ -15,6 +15,7 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
+import { modelFact } from './exploration.ts';
 import { BackIcon } from './icons.tsx';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
 
@@ -442,13 +443,7 @@ export function JobView({ id }: { id: number }) {
             </Fact>
           )}
           {job.kind === 'explore' && (
-            <Fact label={t('Model')}>
-              {job.modelProvider
-                ? t('{model}, with the organization’s key', { model: job.model ?? '' })
-                : job.model
-                  ? t('{model}, once a runner takes the job', { model: job.model })
-                  : t('the suite’s own')}
-            </Fact>
+            <Fact label={t('Model')}>{t(...modelFact(job))}</Fact>
           )}
           {job.kind !== 'list' && (
             <Fact label={t('Recording')}>
