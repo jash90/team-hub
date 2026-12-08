@@ -432,8 +432,6 @@ export const exact: Record<string, string> = {
     'Elementy zachowane z Confluence (np. makra) zostały tutaj usunięte z tej strony; przywróć je z historii strony albo odłącz stronę',
   'The push of this page to Confluence stopped unexpectedly; it goes with the next sync':
     'Wysyłanie tej strony do Confluence nieoczekiwanie się przerwało; pójdzie przy następnej synchronizacji',
-  'The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off':
-    'Adres Confluence wskazuje teraz inny serwer niż ten, z którego zaimportowano tę przestrzeń, więc nie można jej synchronizować w obie strony; przywróć poprzedni adres albo wyłącz synchronizację w obie strony',
   'The page was changed in Confluence after the version these edits started from; neither side was overwritten':
     'Strona została zmieniona w Confluence po wersji, od której zaczęły się te zmiany; żadna ze stron nie została nadpisana',
   'The page could not be converted to Markdown': 'Nie udało się przekształcić strony na Markdown',
@@ -867,6 +865,8 @@ export const patterns: Record<string, string> = {
     'Tych zmian nie wysłano do Confluence. {t:reason}. Dopóki nie zostaną wysłane, zmiany wprowadzone w Confluence tu nie docierają; odłączenie strony zachowa te zmiany tutaj jako zwykłą stronę',
   'Connected to {address}': 'Połączono z {address}',
   'Reconnect to Atlassian to grant what Confluence needs now: {scopes}': 'Połącz się ponownie z Atlassianem, aby przyznać to, czego Confluence teraz potrzebuje: {scopes}',
+  "The space {space} was imported from {address}, and the organization's Confluence is now {site}, so it cannot be synced both ways; reach {same} again, or switch two-way sync off":
+    'Przestrzeń {space} zaimportowano z {address}, a Confluence organizacji to teraz {site}, więc nie można jej synchronizować w obie strony; połącz się ponownie z {same} albo wyłącz synchronizację w obie strony',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
 
   // ---- Jira: sending changes ----

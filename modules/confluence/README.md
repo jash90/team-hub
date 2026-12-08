@@ -53,6 +53,13 @@ How Confluence is reached (`client::reach`, `source` in the settings):
   is connected, or while its connection lacks Confluence scopes (`missingScopes`).
 - `none`: nothing to reach Confluence with.
 
+Whichever way Confluence is reached, an import, sync or push into an existing two-way space whose
+`baseUrl` has another origin (scheme, host and port) than the site reached now (`Client::site`,
+never the API's address) is a 409 before anything is fetched or sent ("The space … was imported
+from …, so it cannot be synced both ways"): its pages are matched by their Confluence ids, which
+another site gives to other pages, and a push would overwrite them. A space synced one way follows
+the site reached now, its stored versions forgotten (`import::require_same_site`).
+
 - `baseUrl`: for Cloud include `/wiki` (`https://example.atlassian.net/wiki`); for Server and
   Data Center the address with its context path.
 - `email` set → `Authorization: Basic base64(email:token)` (Cloud API token);

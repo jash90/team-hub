@@ -23,7 +23,6 @@ use crate::types::{ConfluenceFailure, ConfluenceGonePage, ConfluenceHeldPage, Co
 
 pub const SOURCE: &str = "confluence";
 const LABEL: &str = "Confluence";
-pub const MOVED: &str = "The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off";
 
 /// What is stored on the knowledge base space (`source_ref`), enough to run the import again.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -140,20 +139,29 @@ fn writable(page: &RemotePage) -> Result<(), &'static str> {
     }
 }
 
-/// Refuses to sync a two-way space with another server than the one it was imported from: its
-/// page ids are that server's, and the same id on another server is another page, which a push
-/// would overwrite. Checked before anything is fetched, since an import records the server it
-/// fetched from. A space whose server was never recorded is let through.
-pub(crate) fn require_same_server(connection: &Connection, space: &SpaceRecord, site: &str) -> ApiResult<()> {
-    if moved(space, site) && push::is_two_way(connection, space.id)? {
-        return Err(ApiError::conflict(MOVED));
+/// Refuses to sync a two-way space with another Confluence site than the one it was imported
+/// from, whether Confluence is reached with the address and token of the settings or through the
+/// organization's Atlassian connection: `site` is where people open Confluence, never where its
+/// API is. The space's page ids are that site's, and the same id on another site is another page,
+/// which a push would overwrite. Checked before anything is fetched or sent, since an import
+/// records the site it fetched from. A space synced one way follows the site reached now (its
+/// versions are forgotten, see `store_pages`); one whose site was never recorded is let through.
+pub(crate) fn require_same_site(connection: &Connection, space: &SpaceRecord, site: &str) -> ApiResult<()> {
+    if !moved(space, site) || !push::is_two_way(connection, space.id)? {
+        return Ok(());
     }
 
-    Ok(())
+    let space_key = &space.key;
+    let came_from = ImportConfig::of(space).map(|config| config.base_url).unwrap_or_default();
+    let came_from = came_from.trim_end_matches('/');
+
+    Err(ApiError::conflict(format!(
+        "The space {space_key} was imported from {came_from}, and the organization's Confluence is now {site}, so it cannot be synced both ways; reach {came_from} again, or switch two-way sync off"
+    )))
 }
 
-/// Whether `base_url` is another server than the one the space was last synced with, when that
-/// one was recorded.
+/// Whether `base_url` is another site (scheme, host and port) than the one the space was last
+/// synced with, when that one was recorded.
 fn moved(space: &SpaceRecord, base_url: &str) -> bool {
     let recorded = ImportConfig::of(space).map(|config| config.base_url).unwrap_or_default();
 
@@ -369,7 +377,7 @@ pub async fn run_after(
     if let Some(space) = space {
         let site = client.site().to_string();
 
-        app.run(move |app| app.read(|connection| require_same_server(connection, &space, &site))).await?;
+        app.run(move |app| app.read(|connection| require_same_site(connection, &space, &site))).await?;
     }
 
     // Where people open Confluence, not where its API is: the same address through the

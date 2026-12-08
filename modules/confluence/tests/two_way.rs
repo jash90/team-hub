@@ -21,7 +21,6 @@ const FORMATTING: &str = "Confluence formats this page in ways the wiki cannot k
 const ATTACHMENTS: &str = "Pages with attachments can be edited only in Confluence for now";
 const MISSING: &str = "Elements kept from Confluence (such as macros) were removed from this page here; restore them from the page's history, or detach the page";
 const CONFLICT: &str = "The page was changed in Confluence after the version these edits started from; neither side was overwritten";
-const MOVED: &str = "The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off";
 const NO_WRITE: &str = "Confluence refused the change; the token's account may not be allowed to edit this page";
 const TOC: &str = r#"<ac:structured-macro ac:name="toc" ac:schema-version="1" />"#;
 
@@ -86,6 +85,11 @@ fn held(app: &App, page_id: i64) -> Option<(String, i64, Option<i64>, String, Op
         )
     })
     .unwrap()
+}
+
+/// The refusal to sync the two-way space DOC, imported from `came_from`, with `site`.
+fn moved(came_from: &str, site: &str) -> String {
+    format!("The space DOC was imported from {came_from}, and the organization's Confluence is now {site}, so it cannot be synced both ways; reach {came_from} again, or switch two-way sync off")
 }
 
 /// What a held page says on it.
@@ -553,7 +557,7 @@ async fn a_two_way_space_is_never_synced_with_another_server_than_the_one_it_cam
     // Refused before anything is fetched from it, with nothing to send yet and with an edit.
     let refusals = || async {
         for (path, body) in [("/confluence/imports/DOC/sync", json!({})), ("/confluence/import", json!({ "spaceKey": "DOC" }))] {
-            assert_eq!(owner.refused(Method::POST, path, Some(body)).await, (StatusCode::CONFLICT, MOVED.to_string()), "{path}");
+            assert_eq!(owner.refused(Method::POST, path, Some(body)).await, (StatusCode::CONFLICT, moved(&fake.base_url, &other.base_url)), "{path}");
         }
     };
     refusals().await;

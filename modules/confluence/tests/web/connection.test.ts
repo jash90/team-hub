@@ -41,18 +41,18 @@ test('an address and a token, or Server and Data Center, say nothing of Atlassia
 });
 
 test('a connection granted less than Confluence needs now says what to reconnect for, and whether the token stands in meanwhile', () => {
-  const ungranted = { ...base, atlassianState: null, siteUrl: null, missingScopes: ['write:confluence-content'] };
+  const ungranted = { ...base, atlassianState: null, siteUrl: null, missingScopes: ['read:confluence-content.all'] };
   const withToken = reconnectNote({ ...ungranted, source: 'token', tokenHint: '…1234' });
   const without = reconnectNote({ ...ungranted, source: 'none', configured: false });
 
   assert.equal(withToken?.ok, false);
-  assert.deepEqual(withToken?.values, { scopes: 'write:confluence-content' });
+  assert.deepEqual(withToken?.values, { scopes: 'read:confluence-content.all' });
   assert.match(withToken?.phrase ?? '', /^Reconnect to Atlassian to grant \{scopes\}.*uses the address, e-mail and token below\.$/);
   assert.match(without?.phrase ?? '', /^Reconnect to Atlassian to grant \{scopes\}.*nothing is read from Confluence\.$/);
 });
 
 test('every phrase about the connection has Polish', () => {
-  const ungranted = { ...base, missingScopes: ['write:confluence-content'] };
+  const ungranted = { ...base, missingScopes: ['read:confluence-content.all'] };
   const notes = [
     ...(['connected', 'choosing', 'broken'] as const).map((state) => atlassianNote({ ...base, atlassianState: state })?.phrase ?? ''),
     ...(['token', 'none'] as const).map((source) => reconnectNote({ ...ungranted, source })?.phrase ?? ''),

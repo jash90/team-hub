@@ -85,7 +85,12 @@ impl Setup {
     /// answers only under `/ex/confluence/cloud-acme` and takes only the latest access token the
     /// stand-in knows of. Nothing asked of it yet.
     fn through_atlassian(&self) {
-        self.connect(FIRST_ORG, CLOUD_ID, SITE, "at-1", "");
+        self.through_atlassian_to(SITE);
+    }
+
+    /// The same, with the site at `site`.
+    fn through_atlassian_to(&self, site: &str) {
+        self.connect(FIRST_ORG, CLOUD_ID, site, "at-1", "");
 
         {
             let mut state = self.atlassian.state();
@@ -101,8 +106,14 @@ impl Setup {
     }
 
     fn take_bearers(&self, bearers: Bearers) {
+        self.serve(CLOUD_ID, bearers);
+    }
+
+    /// The fake serves only the site `cloud_id` through Atlassian, taking the bearer tokens
+    /// `bearers` takes.
+    fn serve(&self, cloud_id: &str, bearers: Bearers) {
         self.fake.with(|upstream| {
-            upstream.prefix = Some(format!("/ex/confluence/{CLOUD_ID}"));
+            upstream.prefix = Some(format!("/ex/confluence/{cloud_id}"));
             upstream.bearers = Some(bearers);
         });
         self.calls();
@@ -136,6 +147,15 @@ impl Setup {
 /// were added.
 fn all_but(left_out: &[&str]) -> String {
     SCOPES.iter().filter(|scope| !left_out.contains(scope)).copied().collect::<Vec<_>>().join(" ")
+}
+
+/// Edits the page `title` of the space DOC here, as `client`.
+async fn edit_page(client: &Client, title: &str, body: &str) -> Value {
+    let nodes = client.get("/wiki/spaces/DOC/tree").await;
+    let id = nodes.as_array().unwrap().iter().find(|node| node["title"] == title).unwrap_or_else(|| panic!("no page \"{title}\" in {nodes}"))["id"].clone();
+    let current = client.get(&format!("/wiki/pages/{id}")).await;
+
+    client.patch(&format!("/wiki/pages/{id}"), json!({ "body": body, "baseVersion": current["version"] })).await
 }
 
 fn import() -> Option<Value> {
@@ -354,19 +374,101 @@ async fn another_organizations_connection_is_never_used() {
     assert_eq!(setup.calls().0, Vec::<String>::new());
     assert_eq!(other.get("/confluence/settings").await["source"], "none");
 
-    // Connected to a site of its own, it goes there with its own token.
+    // Connected to a site of its own, it goes there with its own token: the fake now serves only
+    // that site and takes only that token.
     setup.connect(2, "cloud-other", "https://other.atlassian.net", "at-71", "");
+    setup.serve("cloud-other", Arc::new(|token: &str| token == "at-71"));
 
-    let (status, _) = other.refused(Method::POST, "/confluence/import", import()).await;
+    assert_eq!(other.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
+
     let (addresses, signed) = setup.calls();
 
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert!(!addresses.is_empty() && addresses.iter().all(|path| path.starts_with("/ex/confluence/cloud-other/")), "{addresses:?}");
-    assert!(signed.is_empty(), "the fake serves only organization 1's site: {signed:?}");
+    assert!(!signed.is_empty() && signed.iter().all(|header| header == "Bearer at-71"), "{signed:?}");
 
     // Organization 1 still goes through its own connection, with its own token.
+    setup.serve(CLOUD_ID, Arc::new(|token: &str| token == "at-1"));
+
     assert_eq!(setup.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
-    assert!(setup.calls().1.iter().all(|header| header == "Bearer at-1"));
+
+    let signed = setup.calls().1;
+
+    assert!(!signed.is_empty() && signed.iter().all(|header| header == "Bearer at-1"), "{signed:?}");
+
+    // Both connected to the same site, each organization signs with its own token.
+    setup.connect(2, CLOUD_ID, SITE, "at-72", "");
+    setup.serve(CLOUD_ID, Arc::new(|token: &str| token == "at-1" || token == "at-72"));
+
+    assert_eq!(other.post("/confluence/import", json!({ "spaceKey": "DOC", "targetSpaceKey": "ACME" })).await["created"], 5);
+
+    let signed = setup.calls().1;
+
+    assert!(!signed.is_empty() && signed.iter().all(|header| header == "Bearer at-72"), "{signed:?}");
+
+    setup.fake.edit("4", "<p>More notes.</p>");
+
+    assert_eq!(setup.admin.post("/confluence/imports/DOC/sync", json!({})).await["updated"], 1);
+
+    let signed = setup.calls().1;
+
+    assert!(!signed.is_empty() && signed.iter().all(|header| header == "Bearer at-1"), "{signed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_way_mirror_of_one_site_is_not_synced_with_another_site_the_organization_connected_to() {
+    let setup = setup().await;
+
+    // Imported with the API token from the address in the settings, and synced both ways.
+    assert_eq!(setup.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
+    setup.admin.put("/confluence/imports/DOC/two-way", json!({ "twoWay": true })).await;
+    setup.admin.post("/confluence/imports/DOC/sync", json!({})).await;
+
+    let came_from = setup.fake.base_url.clone();
+    let guide = setup.text("SELECT source_url FROM wiki_page WHERE title = 'Guide'");
+
+    // Then an owner connects the organization to another site, on the Atlassian page, and a page
+    // is edited here.
+    setup.through_atlassian();
+    setup.fake.edit("4", "<p>More notes.</p>");
+    edit_page(&setup.admin, "Home", "Edited here.").await;
+
+    let refusal = format!(
+        "The space DOC was imported from {came_from}, and the organization's Confluence is now {SITE}/wiki, so it cannot be synced both ways; reach {came_from} again, or switch two-way sync off"
+    );
+
+    for (path, body) in [("/confluence/imports/DOC/sync", None), ("/confluence/import", import())] {
+        let (status, message) = setup.admin.refused(Method::POST, path, body).await;
+
+        assert_eq!((status, message), (StatusCode::CONFLICT, refusal.clone()), "{path}");
+    }
+
+    // Nothing was asked of the other site, let alone written there, and the mirror keeps its
+    // pages and its address.
+    assert_eq!(setup.calls().0, Vec::<String>::new());
+    assert!(setup.fake.take_writes().is_empty());
+    assert_eq!(setup.text("SELECT source_url FROM wiki_page WHERE title = 'Guide'"), guide);
+    assert_eq!(setup.admin.get("/confluence/imports").await[0]["baseUrl"], json!(came_from));
+
+    // Into another space the other site's pages are imported.
+    assert_eq!(setup.admin.post("/confluence/import", json!({ "spaceKey": "DOC", "targetSpaceKey": "ACME" })).await["created"], 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mirror_imported_with_the_api_token_syncs_through_a_connection_to_the_same_site() {
+    let setup = setup().await;
+
+    assert_eq!(setup.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
+
+    // The organization connects to the very site its API token reached.
+    setup.through_atlassian_to(setup.fake.base_url.trim_end_matches("/wiki"));
+    setup.fake.edit("4", "<p>More notes.</p>");
+
+    assert_eq!(setup.admin.post("/confluence/imports/DOC/sync", json!({})).await["updated"], 1);
+
+    let signed = setup.calls().1;
+
+    assert!(!signed.is_empty() && signed.iter().all(|header| header == "Bearer at-1"), "{signed:?}");
+    assert_eq!(setup.admin.get("/confluence/imports").await[0]["baseUrl"], json!(setup.fake.base_url));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -405,13 +507,13 @@ async fn confluence_data_center_keeps_its_address_and_token_whatever_the_atlassi
 async fn a_connection_granted_less_of_confluence_keeps_the_api_token_and_says_what_to_reconnect_for() {
     let setup = setup().await;
 
-    // Connected before the app asked to write pages: Atlassian granted the scopes asked then.
-    setup.connect(FIRST_ORG, CLOUD_ID, SITE, "at-1", &all_but(&["write:confluence-content"]));
+    // Connected before the app asked to read whole pages: Atlassian granted the scopes asked then.
+    setup.connect(FIRST_ORG, CLOUD_ID, SITE, "at-1", &all_but(&["read:confluence-content.all"]));
 
     let settings = setup.admin.get("/confluence/settings").await;
 
     assert_eq!((settings["source"].as_str(), settings["configured"].as_bool()), (Some("token"), Some(true)));
-    assert_eq!(settings["missingScopes"], json!(["write:confluence-content"]));
+    assert_eq!(settings["missingScopes"], json!(["read:confluence-content.all"]));
 
     // With its API token Confluence still works, the way it did before the connection.
     assert_eq!(setup.admin.post("/confluence/import", json!({ "spaceKey": "DOC" })).await["created"], 5);
@@ -422,7 +524,7 @@ async fn a_connection_granted_less_of_confluence_keeps_the_api_token_and_says_wh
     let cleared = setup.admin.put("/confluence/settings", json!({ "baseUrl": setup.fake.base_url, "email": EMAIL, "clearToken": true })).await;
 
     assert_eq!((cleared["source"].as_str(), cleared["configured"].as_bool()), (Some("none"), Some(false)));
-    assert_eq!(cleared["missingScopes"], json!(["write:confluence-content"]));
+    assert_eq!(cleared["missingScopes"], json!(["read:confluence-content.all"]));
 
     for (method, path, body) in [
         (Method::POST, "/confluence/test", None),
@@ -434,7 +536,7 @@ async fn a_connection_granted_less_of_confluence_keeps_the_api_token_and_says_wh
 
         assert_eq!(
             (status, message.as_str()),
-            (StatusCode::CONFLICT, "Reconnect to Atlassian to grant what Confluence needs now: write:confluence-content"),
+            (StatusCode::CONFLICT, "Reconnect to Atlassian to grant what Confluence needs now: read:confluence-content.all"),
             "{method} {path}"
         );
     }

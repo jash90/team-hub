@@ -330,7 +330,10 @@ token, renewed once when Confluence rejects it, and page links and an import's a
 site's own `https://<site>/wiki`. The e-mail and API token in the Confluence settings keep working
 until an owner connects; a connection that stopped working, or waits for its site, stops Confluence
 with that message instead of falling back to the token. Confluence Server and Data Center keep their
-address and personal access token.
+address and personal access token. A space synced both ways is synced only with the site it was
+imported from, whichever way Confluence is reached: connected to another site (or given another
+address), an organization gets an error instead of sending edits there, and switches two-way sync
+off to follow the other site one way, or imports into another space.
 
 A connection granted fewer permissions than the app asks for now (it was made before one was
 added) leaves Jira, or Confluence, on its address and API token, and their settings say which

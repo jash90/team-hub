@@ -283,7 +283,7 @@ fn record(tx: &Tx, page: &UnsentPage, outcome: Outcome, report: &mut ConfluenceI
 
 /// Sends the edits made in the wiki to the pages of the space `wiki_space_key` of the caller's
 /// organization to Confluence, and says what became of them. Nothing is sent unless the space
-/// is synced both ways, with the server it was imported from.
+/// is synced both ways, with the site it was imported from.
 pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult<ConfluenceImportReport> {
     let org_id = user.org;
     let key = wiki_space_key.to_string();
@@ -318,7 +318,7 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
     let client = app.run_blocking(move |app| client::connect(app, org_id)).await?;
     let site = client.site().to_string();
 
-    app.run(move |app| app.read(|connection| import::require_same_server(connection, &space, &site))).await?;
+    app.run(move |app| app.read(|connection| import::require_same_site(connection, &space, &site))).await?;
     let client = Arc::new(client);
     let fallback = user.name.clone();
     let actor = user.actor();
