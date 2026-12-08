@@ -45,6 +45,7 @@ type AgentRun = {
   runnerId: string | null;     // who carries it out: "server", or a runner's id
   runnerName: string | null;   // "Server", "Desktop · Bartek's MacBook"
   model: string | null;
+  provider: 'anthropic' | 'openai' | null; // whose model the server asked; null for a runner's run
   repo: string | null;         // "owner/name", for work in code
   branch: string | null;
   pullRequestUrl: string | null;
@@ -146,7 +147,7 @@ nothing and records a `tool` event "Found existing issues" with
 | `POST /runs/{id}/answer` `{ text }` | `AgentRunDetail` (adds an `answer` event; `waiting` → `running`) |
 | `POST /proposals/{id}/decide` `{ approve, note? }` | `AgentRunDetail` (applies the proposal when approved) |
 | `GET /runners` | `AgentRunner[]` the caller may see (their own, and shared ones) |
-| `GET /settings`, `PUT /settings` (owners of the organization) | model provider key (hint only), default model, which run kinds the server carries out |
+| `GET /settings`, `PUT /settings` (owners of the organization) | the model provider the server asks, and for each provider its key (hint only), address and default model; which run kinds the server carries out |
 
 ## For runners
 

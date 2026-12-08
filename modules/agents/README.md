@@ -130,15 +130,18 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 | `POST /runs/{id}/answer` `{ text }` | `AgentRunDetail`; needs edit access |
 | `POST /proposals/{id}/decide` `{ approve, note?, payload? }` | `AgentRunDetail`; needs edit access |
 | `GET /runners` | `AgentRunner[]`: the caller's own, and other people's that are online |
-| `GET /settings` | `AgentSettings` (everyone; the key's hint only for administrators) |
-| `PUT /settings` `{ apiKey?, clearApiKey?, apiUrl?, defaultModel?, serverKinds?, monthlyCapUsd? }` | `AgentSettings`; administrators |
+| `GET /settings` | `AgentSettings` (everyone; the keys' hints only for owners) |
+| `PUT /settings` `{ provider?, providers?: [{ id, apiKey?, clearApiKey?, apiUrl?, defaultModel? }], apiKey?, clearApiKey?, apiUrl?, defaultModel?, serverKinds?, monthlyCapUsd? }` | `AgentSettings`; owners. The top-level `apiKey` … `defaultModel` are Anthropic's, as before there were providers |
 | `GET /projects/{key}/trust` | `AgentTrust` `{ kinds: ProposalKind[] }` |
 | `PUT /projects/{key}/trust` `{ kinds }` | `AgentTrust`; project administrators |
 
 ```ts
 AgentSettings = {
+  // the provider the server asks now:
   keyConfigured: boolean, keyHint: string | null, apiUrl: string,
   defaultModel: string, models: { id, name, inputPrice, outputPrice }[],  // USD per million tokens
+  provider: 'anthropic' | 'openai',    // Anthropic until an owner chooses another
+  providers: { id, name, keyConfigured, keyHint, apiUrl, defaultModel, models }[],  // each of them
   serverKinds: RunKind[],              // what the server carries out itself
   monthlyCapUsd: number | null, spentThisMonthUsd: number,
   serverStatus: 'ready' | 'no_key' | 'cap_reached',
@@ -195,13 +198,26 @@ the server can run is on until an administrator chooses the kinds it takes; an i
 that saved its choice before `intake` existed has to turn it on. One worker thread
 (`worker.rs`, never the Rayon pool) takes the oldest such run, reads the issue through the same
 data `get_issue` and `get_project` return (as the requester), and asks the model
-(`POST {apiUrl}/v1/messages`, `anthropic-version: 2026-10-21`, tool use). The model's text
+of the provider the organization chose (`providers/`): Anthropic (`POST {apiUrl}/v1/messages`,
+`anthropic-version: 2026-10-21`, tool use) or OpenAI (`POST {apiUrl}/chat/completions` with
+`apiUrl` such as `https://api.openai.com/v1`, Bearer key, function tools). Each provider has
+its own key (org secrets `agents.api_key`, `agents.api_key.openai`), address and default model;
+a key goes only to its own provider's address, and only for its own organization's runs. A run
+that names a model of another provider than the chosen one gets the chosen provider's default.
+The run records `model` and `provider`. The model's text
 becomes `message` events, its tool calls proposals; a refused proposal goes back to the model
 as an error to correct. Limits, per kind (`model::max_steps`, `max_output_tokens`, `timeout`):
 6 steps, 8,000 output tokens per answer and 180 seconds for it to come (`intake`: 8 steps,
 16,000 tokens, 480 seconds), and 400,000 tokens per run. 429, 529 and 5xx are retried four times with growing pauses (or `retry-after`); an answer
-that did not come in time is not asked for again, and the run fails. Cost is computed from the
-reported usage and the price list in `settings.rs`.
+that did not come in time is not asked for again, and the run fails; an OpenAI 429 that says
+the account has no credit left is not retried. Answers are asked for whole, not streamed. Cost
+is computed from the reported usage and the price lists in `providers/mod.rs`. On OpenAI the
+cap of an answer (`max_completion_tokens`) is doubled for models that reason, since reasoning
+counts against it; GPT-6 Luna is asked with `reasoning_effort: none`, the only effort with which
+it calls functions on Chat Completions.
+
+Another provider that speaks Chat Completions (OpenRouter, Z.AI) is one more entry in
+`providers::PROVIDERS` with its own `ChatDialect`, key secret, settings and models.
 
 Some kinds may read the tracker before they propose (`model::read_tools`): `triage` has
 `find_similar_issues` (the run's project, `search::similar`) and `search_issues` (the built-in

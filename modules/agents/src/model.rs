@@ -1,5 +1,5 @@
 //! What a run says to the model: its task, its tools, its first message and its limits. How
-//! that reaches a provider is `providers.rs`.
+//! that reaches a provider is `providers/`.
 
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;

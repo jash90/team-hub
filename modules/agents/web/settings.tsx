@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
 import type { AgentInfo } from '@/bindings/AgentInfo.ts';
+import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 import type { AgentProposalKind } from '@/bindings/AgentProposalKind.ts';
 import type { AgentRunKind } from '@/bindings/AgentRunKind.ts';
 import type { AgentRunner } from '@/bindings/AgentRunner.ts';
@@ -187,7 +188,13 @@ function dollars(amount: number): string {
   return `$${amount.toFixed(amount < 1 ? 4 : 2)}`;
 }
 
-/** The server as an agent: which model it asks, with whose key, for what, up to how much. */
+/** What a key of each provider looks like, and where one is made. */
+const KEY_PLACES: Record<AgentProvider, { placeholder: string; where: () => string }> = {
+  anthropic: { placeholder: 'sk-ant-…', where: () => t('No key is stored. Create one in the Claude Console.') },
+  openai: { placeholder: 'sk-…', where: () => t('No key is stored. Create one in the OpenAI dashboard.') },
+};
+
+/** The server as an agent: which provider and model it asks, with whose key, for what, up to how much. */
 function ServerSettings() {
   const settings = useAgentSettings();
   const { user } = useSession();
@@ -202,13 +209,22 @@ function ServerSettings() {
   }
 
   const data = settings.data;
+  // The provider the server asks; its key, model and address are the ones edited here.
+  const active = data.providers.find((provider) => provider.id === data.provider) ?? data.providers[0];
   const save = (change: Record<string, unknown>, done?: string) => run(async () => settings.set(await api.put<AgentSettings>(`${BASE}/settings`, change)), done);
+  const saveProvider = (change: Record<string, unknown>, done?: string) => save({ providers: [{ id: active.id, ...change }] }, done);
+
+  function choose(provider: AgentProvider): void {
+    setApiKey('');
+    setApiUrl(null);
+    void save({ provider });
+  }
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     const amount = cap === null ? undefined : cap.trim() === '' ? null : Number(cap.replace(',', '.'));
 
-    void save({ apiKey, apiUrl: apiUrl ?? undefined, monthlyCapUsd: amount }, t('Saved')).then(() => {
+    void save({ providers: [{ id: active.id, apiKey, apiUrl: apiUrl ?? undefined }], monthlyCapUsd: amount }, t('Saved')).then(() => {
       setApiKey('');
       setApiUrl(null);
       setCap(null);
@@ -218,7 +234,7 @@ function ServerSettings() {
   return (
     <SettingsCard
       title={t('The server’s own agent')}
-      lead={t('Work that needs no repository (refining a description, breaking an issue down, summarising, triage) is done by the server itself with a Claude model. It only ever proposes; people decide.')}
+      lead={t('Work that needs no repository (refining a description, breaking an issue down, summarising, triage) is done by the server itself, with a model of the provider chosen here. It only ever proposes; people decide.')}
       action={<Tag tone={data.serverStatus === 'ready' ? 'green' : 'amber'}>{data.serverStatus === 'ready' ? t('ready for runs') : t('not taking runs')}</Tag>}
     >
       <p className="muted settings-lead">
@@ -227,14 +243,24 @@ function ServerSettings() {
       </p>
       {admin && (
         <form className="form" onSubmit={submit}>
-          <Field label={t('Claude API key')} hint={data.keyHint ? t('A key ending in {hint} is stored, encrypted. Leave blank to keep it.', { hint: data.keyHint }) : t('No key is stored. Create one in the Claude Console.')}>
-            <input className="input input-mono" type="password" autoComplete="off" value={apiKey} placeholder="sk-ant-…" onChange={(event) => setApiKey(event.target.value)} />
+          <Field label={t('Model provider')} hint={t('Each provider has its own key, models and address; the server uses the one chosen here.')}>
+            <Picker
+              value={data.provider}
+              options={data.providers.map((provider) => ({ value: provider.id, label: provider.keyConfigured ? provider.name : t('{provider} (no key yet)', { provider: provider.name }) }))}
+              onChange={(provider) => choose(provider as AgentProvider)}
+            />
+          </Field>
+          <Field
+            label={t('{provider} API key', { provider: active.name })}
+            hint={active.keyHint ? t('A key ending in {hint} is stored, encrypted. Leave blank to keep it.', { hint: active.keyHint }) : KEY_PLACES[active.id].where()}
+          >
+            <input className="input input-mono" type="password" autoComplete="off" value={apiKey} placeholder={KEY_PLACES[active.id].placeholder} onChange={(event) => setApiKey(event.target.value)} />
           </Field>
           <Field label={t('Default model')} hint={t('Each run can choose another. Prices are per million tokens, input / output.')}>
             <Picker
-              value={data.defaultModel}
-              options={data.models.map((model) => ({ value: model.id, label: `${model.name} · $${model.inputPrice} / $${model.outputPrice}` }))}
-              onChange={(defaultModel) => void save({ defaultModel })}
+              value={active.defaultModel}
+              options={active.models.map((model) => ({ value: model.id, label: `${model.name} · $${model.inputPrice} / $${model.outputPrice}` }))}
+              onChange={(defaultModel) => void saveProvider({ defaultModel })}
             />
           </Field>
           <div className="agents-kinds">
@@ -255,14 +281,14 @@ function ServerSettings() {
             <input className="input input-number" inputMode="decimal" value={cap ?? (data.monthlyCapUsd === null ? '' : String(data.monthlyCapUsd))} onChange={(event) => setCap(event.target.value)} />
           </Field>
           <Field label={t('API address')} hint={t('Only change this to go through a gateway of your own. It must be https.')}>
-            <input className="input input-mono" value={apiUrl ?? data.apiUrl} onChange={(event) => setApiUrl(event.target.value)} />
+            <input className="input input-mono" value={apiUrl ?? active.apiUrl} onChange={(event) => setApiUrl(event.target.value)} />
           </Field>
           <div className="inline-form">
             <Button variant="primary" type="submit" disabled={busy || (!apiKey.trim() && apiUrl === null && cap === null)}>
               {t('Save')}
             </Button>
-            {data.keyConfigured && (
-              <Button variant="danger" disabled={busy} onClick={() => void save({ clearApiKey: true }, t('Key removed'))}>
+            {active.keyConfigured && (
+              <Button variant="danger" disabled={busy} onClick={() => void saveProvider({ clearApiKey: true }, t('Key removed'))}>
                 {t('Remove key')}
               </Button>
             )}

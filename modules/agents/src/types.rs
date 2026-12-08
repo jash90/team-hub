@@ -69,7 +69,7 @@ text_enum!(AgentProposalKind {
 });
 text_enum!(AgentProposalState { Pending => "pending", Approved => "approved", Rejected => "rejected", Failed => "failed" });
 text_enum!(
-    /// Whom the server asks when it carries out a run itself (`providers.rs`). Runners on people's
+    /// Whom the server asks when it carries out a run itself (`providers/`). Runners on people's
     /// machines bring their own engine and are not one of these.
     AgentProvider {
         Anthropic => "anthropic",

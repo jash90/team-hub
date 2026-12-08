@@ -378,6 +378,7 @@ export const exact: Record<string, string> = {
   'That is not one of the models the server can use': 'To nie jest żaden z modeli, których może używać serwer',
   'The monthly cap is an amount in US dollars': 'Miesięczny limit to kwota w dolarach USA',
   'The model declined to work on this request': 'Model odmówił pracy nad tym zleceniem',
+  'The arguments of this call are not valid JSON; make the call again': 'Argumenty tego wywołania nie są poprawnym JSON-em; wywołaj narzędzie ponownie',
   "The model's answer was cut off before it was complete": 'Odpowiedź modelu została ucięta, zanim była kompletna',
 
   // ---- AI agents: what a run reports, and what its requester is told ----
@@ -863,6 +864,7 @@ export const patterns: Record<string, string> = {
   'The model provider rejected the API key ({message})': 'Dostawca modelu odrzucił klucz API ({t:message})',
   'The model provider answered {status}: {message}': 'Dostawca modelu odpowiedział kodem {status}: {t:message}',
   'The model provider kept failing ({failure})': 'Dostawca modelu wciąż zwracał błędy ({t:failure})',
+  'The model provider says the account has no credit left ({message})': 'Dostawca modelu informuje, że na koncie nie ma już środków ({t:message})',
   'status {status}': 'kod {status}',
   'unreachable: {error}': 'brak połączenia: {error}',
   "The proposal's payload is not what its kind takes: {error}": 'Treść propozycji nie pasuje do jej rodzaju: {error}',
