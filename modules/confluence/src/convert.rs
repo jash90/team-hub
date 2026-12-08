@@ -179,6 +179,10 @@ impl Element {
         self.elements().any(|child| matches!(child.name.as_str(), "a" | "ac:link") || child.holds_link())
     }
 
+    fn holds_inline_comment(&self) -> bool {
+        self.elements().any(|child| child.name == "ac:inline-comment-marker" || child.holds_inline_comment())
+    }
+
     /// Whether every parameter of the macro is one of `known`.
     fn parameters_within(&self, known: &[&str]) -> bool {
         self.elements().filter(|element| element.name == "ac:parameter").all(|parameter| parameter.attribute("ac:name").is_some_and(|name| known.contains(&name)))
@@ -1039,7 +1043,10 @@ impl<'s> Ctx<'s> {
             self.lose(WriteBackLoss::Formatting);
         }
 
-        if element.name == "ac:inline-comment-marker" {
+        // Code is written from its text alone, so a marker inside it is never walked.
+        let flattened = element.name == "pre" || CODE.contains(&element.name.as_str());
+
+        if element.name == "ac:inline-comment-marker" || (flattened && element.holds_inline_comment()) {
             self.lose(WriteBackLoss::InlineComments);
         }
     }
@@ -2102,7 +2109,15 @@ mod tests {
         assert_eq!(losses("<p><u>under</u></p>"), [WriteBackLoss::Formatting]);
         assert_eq!(losses("<p style=\"text-align: center;\">centred</p>"), [WriteBackLoss::Formatting]);
         assert_eq!(losses("<p><span style=\"color: red\">red</span></p>"), [WriteBackLoss::Formatting]);
-        assert_eq!(losses("<p>a <ac:inline-comment-marker ac:ref=\"6f1c\">b</ac:inline-comment-marker></p>"), [WriteBackLoss::InlineComments]);
+        for page in [
+            "<p>a <ac:inline-comment-marker ac:ref=\"6f1c\">b</ac:inline-comment-marker></p>",
+            "<p><code>a <ac:inline-comment-marker ac:ref=\"6f1c\">b</ac:inline-comment-marker></code></p>",
+            "<pre>a <ac:inline-comment-marker ac:ref=\"6f1c\">b</ac:inline-comment-marker></pre>",
+            "<h2>a <ac:inline-comment-marker ac:ref=\"6f1c\">b</ac:inline-comment-marker></h2>",
+            "<table><tr><td>a <ac:inline-comment-marker ac:ref=\"6f1c\">b</ac:inline-comment-marker></td></tr></table>",
+        ] {
+            assert_eq!(losses(page), [WriteBackLoss::InlineComments], "{page}");
+        }
         assert_eq!(losses("<table><tr><td colspan=\"2\">wide</td></tr></table>"), [WriteBackLoss::MergedCells]);
         assert_eq!(losses("<table><tr><td><ul><li>x</li></ul></td></tr></table>"), [WriteBackLoss::CellStructure]);
         assert_eq!(losses("<table><tr><td><p>one</p><p>two</p></td></tr></table>"), [WriteBackLoss::CellStructure]);
