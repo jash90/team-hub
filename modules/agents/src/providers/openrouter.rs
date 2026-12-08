@@ -18,15 +18,18 @@
 //!   reached. An answer without a single usable model is a failure too: it never replaces the
 //!   catalog kept.
 //! - One caller at a time fetches each address; while it does, the others are served what is
-//!   kept, or told at once that there is nothing, rather than wait on the same request. It is
-//!   fetched on the worker's thread or a request's blocking task, never inside a write
-//!   transaction.
+//!   kept. When nothing is kept yet, the model pickers are told at once that the catalog is
+//!   being fetched (503, [`FETCHING`]), not that OpenRouter cannot be reached; a save that
+//!   checks a model and the worker wait for that fetch instead ([`catalog_waiting`]), at most as
+//!   long as it may take. It is fetched on the worker's thread or a request's blocking task,
+//!   never inside a write transaction.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use axum::http::StatusCode;
 use hub_app::{ApiError, ApiResult, App};
 use serde_json::Value;
 
@@ -39,6 +42,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// What a person is told when there is no catalog to show: OpenRouter's own words go to the log.
 pub const UNREACHABLE: &str = "OpenRouter could not be reached, so its models cannot be listed; try again later";
+/// What a person is told while the first fetch of the catalog is under way and none is kept yet.
+pub const FETCHING: &str = "OpenRouter's models are being fetched; try again shortly";
 
 pub type Catalog = Arc<Vec<Model>>;
 
@@ -48,11 +53,23 @@ struct Kept {
     /// Until when no one fetches it again: six hours after a fetch, five minutes after a failed
     /// one, and while a fetch is under way at most as long as it may take.
     fresh_until: Instant,
+    /// How many callers are fetching it now: one, unless a fetch outlived its time and another
+    /// caller took over. Heeded only before `fresh_until`, so a fetch that never ended does not
+    /// keep the others waiting.
+    fetching: u32,
+}
+
+impl Kept {
+    fn new(now: Instant) -> Self {
+        Kept { models: None, fresh_until: now, fetching: 0 }
+    }
 }
 
 /// Keyed by the database too, so two applications in one process (tests) never share one, as
 /// `TOKENS` in the GitHub module.
 static CATALOGS: LazyLock<Mutex<HashMap<(PathBuf, String), Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Told whenever a fetch ends, well or not, for the callers that wait for it.
+static FETCHED: Condvar = Condvar::new();
 
 fn key(app: &App, api_url: &str) -> (PathBuf, String) {
     (app.config.database_path(), api_url.trim_end_matches('/').to_string())
@@ -134,8 +151,24 @@ fn fetch(api_url: &str) -> Result<Vec<Model>, String> {
     Ok(models)
 }
 
-fn lock() -> ApiResult<std::sync::MutexGuard<'static, HashMap<(PathBuf, String), Kept>>> {
-    CATALOGS.lock().map_err(|_| ApiError::internal("the OpenRouter catalog cache is poisoned"))
+type Catalogs = HashMap<(PathBuf, String), Kept>;
+
+fn lock() -> ApiResult<MutexGuard<'static, Catalogs>> {
+    CATALOGS.lock().map_err(|_| poisoned())
+}
+
+fn poisoned() -> ApiError {
+    ApiError::internal("the OpenRouter catalog cache is poisoned")
+}
+
+/// The answer while the first fetch is under way: not an outage, so not a 502.
+fn fetching() -> ApiError {
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "fetching", FETCHING)
+}
+
+/// Whether `error` says the first fetch of the catalog is still under way ([`FETCHING`]).
+pub fn is_fetching(error: &ApiError) -> bool {
+    error.status == StatusCode::SERVICE_UNAVAILABLE && error.message == FETCHING
 }
 
 /// The catalog kept for this address, however old, without asking OpenRouter: for the settings,
@@ -146,33 +179,65 @@ pub fn cached(app: &App, api_url: &str) -> Option<Catalog> {
 
 /// The catalog: the one kept while it is fresh, else fetched again; when that fails, the one
 /// kept, however old, for [`RETRY_AFTER`] more. Fails when OpenRouter cannot be reached and
-/// nothing is kept, and for [`RETRY_AFTER`] after that without asking again.
+/// nothing is kept, and for [`RETRY_AFTER`] after that without asking again; and, while another
+/// caller fetches the first one, with [`FETCHING`] at once.
 pub fn catalog(app: &App, api_url: &str) -> ApiResult<Catalog> {
+    get(app, api_url, false)
+}
+
+/// The catalog as [`catalog`], but while another caller fetches the first one, it waits for that
+/// fetch, at most as long as a fetch may take, instead of failing at once: for a save that checks
+/// a model against it and for the worker, which would otherwise go on without it.
+pub fn catalog_waiting(app: &App, api_url: &str) -> ApiResult<Catalog> {
+    get(app, api_url, true)
+}
+
+fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
     let key = key(app, api_url);
-    let served = |kept: &Kept| kept.models.clone().ok_or_else(|| ApiError::upstream(UNREACHABLE));
 
     {
         let mut catalogs = lock()?;
-        let now = Instant::now();
-        let entry = catalogs.entry(key.clone()).or_insert(Kept { models: None, fresh_until: now });
+        let until = Instant::now() + FETCH_TIMEOUT;
 
-        if now < entry.fresh_until {
-            return served(&*entry);
+        loop {
+            let now = Instant::now();
+            let entry = catalogs.entry(key.clone()).or_insert_with(|| Kept::new(now));
+
+            if now >= entry.fresh_until {
+                // This caller fetches it: until it is done, or could no longer be, the others do not.
+                entry.fresh_until = now + FETCH_TIMEOUT;
+                entry.fetching += 1;
+                break;
+            }
+
+            if let Some(models) = &entry.models {
+                return Ok(models.clone());
+            }
+
+            if entry.fetching == 0 {
+                return Err(ApiError::upstream(UNREACHABLE));
+            }
+
+            if !wait || now >= until {
+                return Err(fetching());
+            }
+
+            catalogs = FETCHED.wait_timeout(catalogs, until - now).map_err(|_| poisoned())?.0;
         }
-
-        // This caller fetches it: until it is done, or could no longer be, the others do not.
-        entry.fresh_until = now + FETCH_TIMEOUT;
     }
 
     // Not under the lock: the request may take a while, and other addresses need not wait.
     let fetched = fetch(api_url);
     let mut catalogs = lock()?;
-    let entry = catalogs.entry(key).or_insert(Kept { models: None, fresh_until: Instant::now() });
+    let entry = catalogs.entry(key).or_insert_with(|| Kept::new(Instant::now()));
+    entry.fetching = entry.fetching.saturating_sub(1);
+    FETCHED.notify_all();
 
     match fetched {
         Ok(models) => {
             let models = Arc::new(models);
-            *entry = Kept { models: Some(models.clone()), fresh_until: Instant::now() + FRESH_FOR };
+            entry.models = Some(models.clone());
+            entry.fresh_until = Instant::now() + FRESH_FOR;
 
             Ok(models)
         }
@@ -181,7 +246,7 @@ pub fn catalog(app: &App, api_url: &str) -> ApiResult<Catalog> {
             // Another caller may have fetched it meanwhile: its freshness stands.
             entry.fresh_until = entry.fresh_until.max(Instant::now() + RETRY_AFTER);
 
-            served(&*entry)
+            entry.models.clone().ok_or_else(|| ApiError::upstream(UNREACHABLE))
         }
     }
 }

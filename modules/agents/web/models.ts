@@ -6,6 +6,14 @@ export function hasCatalog(provider: AgentProvider): boolean {
   return provider === 'openrouter';
 }
 
+/**
+ * What the pickers' catalog is read for: the provider and the address it is read from, so that it
+ * is read again when an owner saves another address; null for a provider without a catalog.
+ */
+export function catalogSource(provider: AgentProvider | undefined, apiUrl: string | undefined): string | null {
+  return provider !== undefined && hasCatalog(provider) ? `${provider} ${apiUrl ?? ''}` : null;
+}
+
 /** How many tokens a model reads at once, short: "1M", "1.05M", "200K", "8192". */
 export function contextText(tokens: number): string {
   const short = (value: number) => String(Math.round(value * 100) / 100);

@@ -387,6 +387,7 @@ export const exact: Record<string, string> = {
   'The API address must start with https://': 'Adres API musi zaczynać się od https://',
   'That is not one of the models the server can use': 'To nie jest żaden z modeli, których może używać serwer',
   'OpenRouter could not be reached, so its models cannot be listed; try again later': 'Nie udało się połączyć z OpenRouter, więc nie można pokazać jego modeli; spróbuj ponownie później',
+  "OpenRouter's models are being fetched; try again shortly": 'Trwa pobieranie modeli OpenRouter; spróbuj ponownie za chwilę',
   'The monthly cap is an amount in US dollars': 'Miesięczny limit to kwota w dolarach USA',
   'The model declined to work on this request': 'Model odmówił pracy nad tym zleceniem',
   "OpenRouter did not say what the model's answer cost and its prices could not be had, so the run stopped":

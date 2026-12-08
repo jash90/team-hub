@@ -210,7 +210,7 @@ function ServerSettings() {
   const [busy, run] = useBusy();
   const shown = settings.data ? (settings.data.providers.find((provider) => provider.id === (picked ?? settings.data?.provider)) ?? settings.data.providers[0]) : undefined;
   // OpenRouter's models are its catalog, read live; the others' are those the settings list.
-  const offered = useProviderModels(shown?.id, shown?.models ?? []);
+  const offered = useProviderModels(shown?.id, shown?.apiUrl, shown?.models ?? []);
 
   if (!settings.data) {
     return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={3} />;

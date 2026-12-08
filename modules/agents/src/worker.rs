@@ -277,8 +277,9 @@ struct Usage {
 fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     let id = row.run.id;
     let kind = row.run.kind;
-    // OpenRouter's catalog, before anything is written: a run may go ahead without it.
-    let catalog = if setup.provider.catalog { openrouter::catalog(app, &setup.api_url).ok() } else { None };
+    // OpenRouter's catalog, before anything is written: a run may go ahead without it, but not
+    // merely because another caller is fetching it right now.
+    let catalog = if setup.provider.catalog { openrouter::catalog_waiting(app, &setup.api_url).ok() } else { None };
     let chosen: Model = setup.model_for(row.run.model.as_deref(), catalog.as_ref().map(|catalog| catalog.as_slice()))?;
     let client = ModelClient::new(setup.provider, &setup.api_url, &setup.api_key, model::timeout(kind)).with_referer(setup.referer.clone());
     let max_steps = model::max_steps(kind);

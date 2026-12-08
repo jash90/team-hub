@@ -203,8 +203,10 @@ pub struct SettingsInput {
 }
 
 /// The catalog a save checks a model against: fetched before the save's transaction, from the
-/// address the same save sets, if it sets one. None when the save chooses no such model, or when
-/// the catalog cannot be had, which the save then refuses.
+/// address the same save sets, if it sets one, or waited for while another caller fetches it.
+/// None when the save chooses no such model, or when the catalog cannot be had, which the save
+/// then refuses; a fetch still under way after that wait fails the save with
+/// [`openrouter::FETCHING`], not as if OpenRouter could not be reached.
 pub fn catalog_for_save(app: &App, org_id: Id, input: &SettingsInput) -> ApiResult<Option<Catalog>> {
     let Some(change) = input.providers.iter().find(|change| provider(change.id).catalog && change.default_model.is_some()) else { return Ok(None) };
     let provider = provider(change.id);
@@ -214,7 +216,11 @@ pub fn catalog_for_save(app: &App, org_id: Id, input: &SettingsInput) -> ApiResu
         None => app.read(|connection| api_url(connection, org_id, provider))?,
     };
 
-    Ok(openrouter::catalog(app, &url).ok())
+    match openrouter::catalog_waiting(app, &url) {
+        Ok(catalog) => Ok(Some(catalog)),
+        Err(error) if openrouter::is_fetching(&error) => Err(error),
+        Err(_) => Ok(None),
+    }
 }
 
 fn save_provider(app: &App, connection: &Connection, org_id: Id, provider: &ProviderInfo, input: &ProviderInput, catalog: Option<&Catalog>) -> ApiResult<()> {
