@@ -438,7 +438,9 @@ export const exact: Record<string, string> = {
   Task: 'Task',
   'The Jira address must start with https://': 'Adres Jiry musi zaczynać się od https://',
   'That does not look like a Jira address, e.g. https://example.atlassian.net': 'To nie wygląda na adres Jiry, np. https://example.atlassian.net',
-  'Set the Jira address and token first': 'Najpierw ustaw adres i token Jiry',
+  'Connect the organization to Atlassian Cloud, or set the Jira address and token first':
+    'Połącz organizację z Atlassian Cloud albo najpierw ustaw adres i token Jiry',
+  "The organization's Atlassian connection now reaches another site; start again": 'Połączenie organizacji z Atlassianem prowadzi teraz do innej witryny; zacznij od nowa',
   'Jira rejected the token': 'Jira odrzuciła token',
   "Jira refused access; the token's account may not be allowed to see this": 'Jira odmówiła dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
   'Jira has nothing at that address; check the address and the project key': 'Pod tym adresem Jira nic nie ma; sprawdź adres i klucz projektu',
@@ -856,6 +858,8 @@ export const patterns: Record<string, string> = {
   'An import of {projectKey} is still running; wait for it or cancel it': 'Import projektu {projectKey} jeszcze trwa; poczekaj na jego koniec albo go anuluj',
   'The file has no issues of {projectKey}': 'W pliku nie ma zadań projektu {projectKey}',
   'Connected to {title} at {address}': 'Połączono: {title} ({address})',
+  "This project came from {address}, and the organization's Jira is now {site}; its changes are not sent to another site. Connect the organization to {same} again, or switch sending off":
+    'Ten projekt pochodzi z {address}, a Jira organizacji to teraz {site}; jego zmiany nie są wysyłane do innej witryny. Połącz organizację ponownie z {same} albo wyłącz wysyłanie',
 
   // ---- Jira import: the report ----
   'Row {line} has no issue key': 'Wiersz {line} nie ma klucza zadania',

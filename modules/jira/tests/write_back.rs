@@ -2081,7 +2081,7 @@ fn later(setup: &Setup) {
 /// Something that happens here while Jira answers a request.
 fn meanwhile(setup: &Setup, request: &str, work: impl FnOnce(&Setup, &mut fake::Upstream) + Send + 'static) {
     let copy =
-        Setup { app: setup.app.clone(), admin: setup.admin.clone(), member: setup.member.clone(), fake: setup.fake.clone(), cloud: setup.cloud };
+        Setup { app: setup.app.clone(), admin: setup.admin.clone(), member: setup.member.clone(), fake: setup.fake.clone(), cloud: setup.cloud, atlassian: setup.atlassian.clone() };
 
     setup.fake.with(|upstream| upstream.meanwhile = Some((request.to_string(), Box::new(move |upstream| work(&copy, upstream)))));
 }

@@ -253,8 +253,19 @@ token lives an hour and is renewed when less than five minutes are left; Atlassi
 tokens, so renewals of one organization run one at a time and the new refresh token is stored at
 once. When Atlassian refuses the refresh token (the person revoked the access, changed their
 password, or it went unused for 90 days), the connection shows what Atlassian said and needs an
-owner to connect again; Atlassian being unreachable changes nothing. For now the Jira and Confluence
-imports and sending changes to Jira still use the address and API token in their own settings.
+owner to connect again; Atlassian being unreachable changes nothing.
+
+Once an organization is connected, its Jira Cloud imports and the changes it sends to Jira go
+through the connection (`https://api.atlassian.com/ex/jira/<cloud id>/…`) with its access token,
+renewed when Jira rejects it, and are written as the person who connected. Links to issues use the
+site's own address. The e-mail and API token in the Jira settings keep working until an owner
+connects, and are not used after that: a connection that stopped working, or waits for an owner to
+pick its site, stops Jira with that message until an owner connects again, and disconnecting goes
+back to the token. A connection granted fewer Jira permissions than the app asks for now (made
+before one was added) leaves Jira on the token until an owner connects again. Jira Server and Data Center (an address and a personal access token, without an
+e-mail) keep their own settings. Changes of a project are sent only to the site it was imported
+from: connected to another site, an organization gets an error instead of writing into the wrong
+Jira. Confluence still uses the address and API token in its own settings.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

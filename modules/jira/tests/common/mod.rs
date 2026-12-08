@@ -1,6 +1,9 @@
 #![allow(dead_code)]
 
 pub mod fake;
+/// PR 1's stand-in for Atlassian's token endpoint (TEAM-56), shared with the server's tests.
+#[path = "../../../../crates/hub-server/tests/common/atlassian.rs"]
+pub mod atlassian;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -22,9 +25,26 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 pub fn test_app() -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-jira-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
+
+    app_with(Config::for_tests(directory))
+}
+
+fn app_with(config: Config) -> App {
     let modules: Vec<Arc<dyn Module>> = vec![Arc::new(JiraModule)];
 
-    App::new(Config::for_tests(directory), modules).expect("the test application starts")
+    App::new(config, modules).expect("the test application starts")
+}
+
+/// An application whose Atlassian is the stand-ins: tokens from `auth_url`, the API at `api_url`.
+pub fn app_reaching(auth_url: &str, api_url: &str) -> App {
+    let directory = std::env::temp_dir().join(format!("team-hub-jira-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    let mut config = Config::for_tests(directory);
+
+    config.atlassian_auth_url = auth_url.to_string();
+    config.atlassian_api_url = api_url.to_string();
+
+    app_with(config)
 }
 
 pub fn router(app: &App) -> Router {
@@ -155,20 +175,24 @@ pub const BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tMTIzNA==";
 pub const BEARER: &str = "Bearer api-token-1234";
 
 /// An application with an administrator and a member, and a fake Jira it is configured for.
+/// Atlassian's token endpoint is the stand-in, its API the fake Jira: `connect_atlassian` makes
+/// the organization go through them.
 pub struct Setup {
     pub app: App,
     pub admin: Client,
     pub member: Client,
     pub fake: fake::Fake,
     pub cloud: bool,
+    pub atlassian: atlassian::FakeAtlassian,
 }
 
 pub async fn connected(upstream: fake::Upstream) -> Setup {
     let cloud = upstream.cloud;
-    let app = test_app();
+    let fake = fake::Fake::start(upstream).await;
+    let atlassian = atlassian::FakeAtlassian::start().await;
+    let app = app_reaching(&atlassian.url, &fake.base_url);
     let admin = person(&app, "Ada Admin", Role::Admin);
     let member = person(&app, "Marek Member", Role::Member);
-    let fake = fake::Fake::start(upstream).await;
     let settings = if cloud {
         serde_json::json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })
     } else {
@@ -177,7 +201,80 @@ pub async fn connected(upstream: fake::Upstream) -> Setup {
 
     admin.put("/jira/settings", settings).await;
 
-    Setup { app, admin, member, fake, cloud }
+    Setup { app, admin, member, fake, cloud, atlassian }
+}
+
+/// The cloud id and the address of the site organization 1 connects to.
+pub const CLOUD_ID: &str = "cloud-acme";
+pub const SITE: &str = "https://acme.atlassian.net";
+
+impl Setup {
+    /// Organization `org` connected to Atlassian as an owner's consent leaves it: the instance's
+    /// app set up, the access token `access` (good for an hour) and its refresh token `rt-…`
+    /// sealed, the site `cloud_id` at `site`. The stand-in renews that refresh token; the fake
+    /// Jira serves under `/ex/jira/<cloud_id>` and takes only the latest access token the
+    /// stand-in knows of.
+    pub fn connect_atlassian(&self, org: i64, cloud_id: &str, site: &str, access: &str) {
+        use hub_app::services::atlassian::{ACCESS_TOKEN, CLIENT_ID_SETTING, CLIENT_SECRET, REFRESH_TOKEN};
+
+        let refresh = format!("rt-{}", access.trim_start_matches("at-"));
+        let key = self.app.config.secret_key;
+
+        self.app
+            .db
+            .write(|tx| {
+                hub_app::app::set_setting(tx, CLIENT_ID_SETTING, &atlassian::CLIENT_ID)?;
+                hub_app::secrets::set_secret(tx, &key, CLIENT_SECRET, atlassian::CLIENT_SECRET)?;
+                tx.execute(
+                    "INSERT INTO atlassian_connection (org_id, state, cloud_id, site_url, site_name, expires_at, connected_by, connected_at)
+                     VALUES (?1, 'connected', ?2, ?3, 'Acme', ?4, NULL, ?5)
+                     ON CONFLICT (org_id) DO UPDATE SET state = 'connected', cloud_id = ?2, site_url = ?3, expires_at = ?4, problem = NULL",
+                    (org, cloud_id, site, (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(), hub_app::db::now_iso()),
+                )?;
+                hub_app::secrets::set_org_secret(tx, &key, org, ACCESS_TOKEN, access)?;
+                hub_app::secrets::set_org_secret(tx, &key, org, REFRESH_TOKEN, &refresh)?;
+
+                Ok(())
+            })
+            .expect("a connection to Atlassian");
+
+        {
+            let mut state = self.atlassian.state();
+
+            state.access_tokens.push(access.to_string());
+            state.valid_refresh = Some(refresh);
+            // The next token it hands out is numbered after this one.
+            state.issued = state.issued.max(access.trim_start_matches("at-").parse().unwrap_or(0));
+        }
+
+        let stand_in = self.atlassian.clone();
+        let latest: fake::Bearers = Arc::new(move |token: &str| stand_in.state().access_tokens.last().is_some_and(|latest| latest == token));
+
+        self.fake.with(|upstream| {
+            upstream.prefix = Some(format!("/ex/jira/{cloud_id}"));
+            upstream.bearers = Some(latest);
+        });
+    }
+
+    /// The access token Jira takes runs out: only a renewed one is taken from now on.
+    pub fn expire_access(&self) {
+        self.atlassian.state().access_tokens.push("ran-out".to_string());
+    }
+
+    /// Marks organization `org`'s connection: `broken`, `choosing`.
+    pub fn atlassian_state(&self, org: i64, state: &str) {
+        self.app
+            .db
+            .write(|tx| {
+                tx.execute("UPDATE atlassian_connection SET state = ?2 WHERE org_id = ?1", (org, state))?;
+                Ok(())
+            })
+            .expect("the connection's state");
+    }
+
+    pub fn renewals(&self) -> u32 {
+        self.atlassian.state().refresh_requests
+    }
 }
 
 /// Jira's way of writing an instant, here in a zone one hour ahead of UTC.

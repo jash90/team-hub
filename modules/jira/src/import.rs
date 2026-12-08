@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::client::{file_name, load_settings, Client, SearchCursor, NOT_ANSWERED, PAGE_SIZE};
+use crate::client::{self, file_name, Client, SearchCursor, NOT_ANSWERED, PAGE_SIZE};
 use crate::csv::Parsed;
 use crate::jobs;
 use crate::mapping::{self, clean_name, default_priority, default_type, fold, guess_category, type_icon, Structure};
@@ -308,18 +308,23 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
     let sending = app.read(|connection| {
         query_one(
             connection,
-            "SELECT j.write_back FROM jira_project j JOIN project p ON p.id = j.project_id
+            "SELECT j.base_url FROM jira_project j JOIN project p ON p.id = j.project_id
              WHERE j.remote_key = ?1 COLLATE NOCASE AND j.write_back = 1 AND p.org_id = ?2",
             (&request.project_key, request.admin.org),
-            |row| row.get::<_, bool>(0),
+            |row| row.get::<_, String>(0),
         )
     })?;
-    let _exclusive = sending.map(|_| write_back::exclusive());
+    let _exclusive = sending.as_ref().map(|_| write_back::exclusive());
 
     announce(app, request, JiraJobStep::Connecting)?;
 
-    let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, request.admin.org)?))?;
+    let mut client = client::connect(app, request.admin.org)?;
     client.detect()?;
+
+    // What goes to Jira goes only to the site the project came from.
+    if let Some(came_from) = &sending {
+        write_back::same_site(came_from, client.site())?;
+    }
 
     // Nothing read after this may date the mark (see `Importer::mark`). The start of the run is
     // taken from Jira's clock, by which Jira dates its issues: this machine's may differ from it.
@@ -330,7 +335,7 @@ fn run_api(app: &App, request: &Request) -> ApiResult<End> {
     let structure = mapping::fetch(&client, &request.project_key)?;
     let fields = client.fields()?;
     let known = app.read(|connection| stored(connection, request.admin.org, &structure.key))?.unwrap_or_default();
-    let mut importer = Importer::prepare(app, request, &structure, known.mapping.as_ref(), fields.clone(), client.base(), true)?;
+    let mut importer = Importer::prepare(app, request, &structure, known.mapping.as_ref(), fields.clone(), client.site(), true)?;
 
     importer.started = client.server_time;
     importer.account = client.account.clone();
@@ -391,7 +396,7 @@ fn run_csv(app: &App, request: &Request, parsed: Parsed) -> ApiResult<End> {
 
     let known = app.read(|connection| stored(connection, request.admin.org, &parsed.structure.key))?.unwrap_or_default();
     // With an address configured the issues link back to Jira; without one they still import.
-    let base_url = app.read(|connection| load_settings(connection, &app.config.secret_key, request.admin.org))?.base_url;
+    let base_url = app.read(|connection| client::reach(connection, &app.config.secret_key, request.admin.org))?.site();
     let mut importer = Importer::prepare(app, request, &parsed.structure, known.mapping.as_ref(), Fields::default(), &base_url, false)?;
 
     parsed.problems.iter().take(50).for_each(|problem| importer.note(problem.clone()));

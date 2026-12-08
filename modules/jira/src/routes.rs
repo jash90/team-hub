@@ -3,7 +3,7 @@
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET/PUT /settings` | address, e-mail, token (only its hint is ever returned) |
+//! | `GET/PUT /settings` | address, e-mail, token (only its hint is ever returned), and whether Jira Cloud goes through the organization's Atlassian connection |
 //! | `POST /test` | tries the stored connection and says which Jira answered |
 //! | `GET /projects` | Jira's projects with their issue counts |
 //! | `GET /projects/{key}/preview` | what the project consists of, and the proposed mapping |
@@ -26,7 +26,7 @@ use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
 
-use crate::client::{clean_base_url, load_settings, origin, Client, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
+use crate::client::{self, clean_base_url, load_settings, origin, Client, Reach, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
 use crate::csv::{self, Parsed};
 use crate::import::{self, Options, Request, Source};
 use crate::jobs;
@@ -68,12 +68,22 @@ pub fn router() -> Router<App> {
 fn read_settings(app: &App, org_id: Id) -> ApiResult<JiraSettings> {
     app.read(|connection| {
         let settings = load_settings(connection, &app.config.secret_key, org_id)?;
+        let with_token = !settings.base_url.is_empty() && settings.token.is_some();
+        let (source, atlassian_state, site_url) = match client::reach(connection, &app.config.secret_key, org_id)? {
+            Reach::Server(_) => ("server", None, None),
+            Reach::Atlassian(linked) => ("atlassian", Some(linked.state), linked.site_url),
+            Reach::Token(_) if with_token => ("token", None, None),
+            Reach::Token(_) => ("none", None, None),
+        };
 
         Ok(JiraSettings {
-            configured: !settings.base_url.is_empty() && settings.token.is_some(),
+            configured: with_token || source == "atlassian",
             base_url: settings.base_url,
             email: settings.email,
             token_hint: org_secret_hint(connection, org_id, TOKEN_SECRET)?,
+            source: source.to_string(),
+            atlassian_state,
+            site_url,
         })
     })
 }
@@ -121,7 +131,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json
 }
 
 async fn client(app: &App, org_id: Id) -> ApiResult<Client> {
-    app.run(move |app| app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, org_id)?))).await
+    app.run_blocking(move |app| client::connect(app, org_id)).await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
@@ -147,11 +157,11 @@ async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<JiraTe
     user.require_owner()?;
 
     let mut client = client(&app, user.org).await?;
-    let base = client.base().to_string();
+    let site = client.site().to_string();
     let result = match blocking(move || client.detect()).await {
         Ok(info) => JiraTestResult {
             ok: true,
-            message: format!("Connected to {} at {base}", if info.title.is_empty() { "Jira" } else { &info.title }),
+            message: format!("Connected to {} at {site}", if info.title.is_empty() { "Jira" } else { &info.title }),
             deployment: Some(if info.cloud { "cloud" } else { "server" }.to_string()),
             version: Some(info.version).filter(|version| !version.is_empty()),
         },
@@ -283,7 +293,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
     let job = app
         .run(move |app| {
             // Fails here, with a message for the form, when nothing is configured yet.
-            app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, user.org)?))?;
+            client::connect(app, user.org)?;
             app.write(user.actor(), |tx| jobs::create(tx, "api", &key, &user))
         })
         .await?;
@@ -593,7 +603,11 @@ async fn switch_write_back(
             .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
 
         if update.on {
-            let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, user.org)?))?;
+            let mut client = client::connect(app, user.org)?;
+            let came_from = app.read(|connection| write_back::came_from(connection, project_id))?;
+
+            // Not even switched on toward another site: its issues would be made there.
+            write_back::same_site(&came_from, client.site())?;
             client.detect()?;
 
             if !client.cloud {

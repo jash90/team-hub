@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::adf::adf_to_markdown;
 use hub_app::services::orgs::project_org;
 
-use crate::client::{load_settings, Client, CreatedIssue, AMBIGUOUS, REFERENCE};
+use crate::client::{self, Client, CreatedIssue, AMBIGUOUS, REFERENCE};
 use crate::import::{stored, LABEL};
 use crate::mapping::fold;
 use crate::push;
@@ -155,8 +155,12 @@ impl KeySource for JiraKeys {
         let Some(first) = drafts.first() else { return Ok(Vec::new()) };
         let project_id = first.project_id;
         let (key, remote_key) = app.read(|connection| project(connection, project_id))?;
-        let client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, project_org(connection, project_id)?)?))?;
+        let org_id = app.read(|connection| project_org(connection, project_id))?;
+        let client = client::connect(app, org_id)?;
+        let came_from = app.read(|connection| write_back::came_from(connection, project_id))?;
 
+        // Made only on the site the project came from, as its changes are.
+        write_back::same_site(&came_from, client.site())?;
         app.read(|connection| check_numbers(connection, project_id, &key))?;
 
         let mut tickets = Vec::new();
@@ -285,7 +289,7 @@ fn create_one(app: &App, client: &Client, project_id: Id, remote_key: &str, draf
         Ok(())
     })?;
 
-    let browse = format!("{}/browse/{}", client.base().trim_end_matches('/'), made.key);
+    let browse = format!("{}/browse/{}", client.site().trim_end_matches('/'), made.key);
 
     Ok(IssueTicket {
         number,

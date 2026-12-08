@@ -26,6 +26,29 @@ pub fn exclusive() -> MutexGuard<'static, ()> {
     EXCLUSIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Refuses to send a project's changes to another Jira site than the one it was imported from
+/// (`came_from`, its stored address): connected to Atlassian with another site, or given another
+/// address, the organization would otherwise write into the wrong Jira. A project with no address
+/// stored (from a CSV file) has nothing to compare.
+pub fn same_site(came_from: &str, site: &str) -> ApiResult<()> {
+    let came_from = came_from.trim().trim_end_matches('/');
+
+    if came_from.is_empty() || crate::client::origin(came_from) == crate::client::origin(site) {
+        return Ok(());
+    }
+
+    Err(ApiError::conflict(format!(
+        "This project came from {came_from}, and the organization's Jira is now {site}; its changes are not sent to another site. Connect the organization to {came_from} again, or switch sending off"
+    )))
+}
+
+/// The address of the site a project was imported from; empty when none is known.
+pub fn came_from(connection: &Connection, project_id: Id) -> ApiResult<String> {
+    let base_url: Option<String> = query_one(connection, "SELECT base_url FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?;
+
+    Ok(base_url.unwrap_or_default())
+}
+
 pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     let on: Option<bool> = query_one(connection, "SELECT write_back FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?;
 

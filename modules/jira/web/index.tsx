@@ -30,6 +30,7 @@ import type { WebModule } from '@/modules.ts';
 import { Link } from '@/router.tsx';
 import { useLive, useRemote, useSession } from '@/session.tsx';
 
+import { atlassianNote } from './connection.ts';
 import { polish } from './pl.ts';
 import './styles.css';
 
@@ -295,6 +296,48 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
   const [result, setResult] = useState<JiraTestResult | null>(null);
   const [busy, run] = useBusy();
   const changed = form.baseUrl.trim() !== settings.baseUrl || form.email.trim() !== settings.email || form.token.trim() !== '';
+  const note = atlassianNote(settings);
+
+  if (note) {
+    return (
+      <SettingsCard title={t('Connection')}>
+        <p className={note.ok ? 'jira-result jira-result-ok' : 'jira-result jira-result-bad'} role="status">
+          <Icon name={note.ok ? 'check' : 'alert'} />
+          <span>
+            {t(note.phrase, note.values)} <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+          </span>
+        </p>
+        <div className="inline-form">
+          <Button
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                setResult(null);
+                setResult(await api.post<JiraTestResult>(`${BASE}/test`, {}));
+              })
+            }
+          >
+            {t('Test connection')}
+          </Button>
+          {settings.tokenHint && (
+            <Button
+              variant="danger"
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  onSaved(await api.put<JiraSettings>(`${BASE}/settings`, { baseUrl: settings.baseUrl, email: settings.email, clearToken: true }));
+                  setResult(null);
+                }, t('Token removed'))
+              }
+            >
+              {t('Remove the unused token')}
+            </Button>
+          )}
+        </div>
+        {result && <TestResult result={result} />}
+      </SettingsCard>
+    );
+  }
 
   async function save(): Promise<JiraSettings> {
     const saved = await api.put<JiraSettings>(`${BASE}/settings`, form);
@@ -310,6 +353,12 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
       title={t('Connection')}
       lead={t('Jira Cloud: the address of the site, the e-mail of an account and an API token of that account. Jira Server or Data Center: the address and a personal access token, without an e-mail. Nothing is changed in Jira unless sending is switched on for a project.')}
     >
+      {settings.source === 'token' && (
+        <p className="muted">
+          {t("Jira Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.")}{' '}
+          <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+        </p>
+      )}
       <form
         className="form"
         onSubmit={(event) => {
@@ -365,17 +414,21 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
           )}
         </div>
       </form>
-      {result && (
-        <p className={result.ok ? 'jira-result jira-result-ok' : 'jira-result jira-result-bad'} role="status">
-          <Icon name={result.ok ? 'check' : 'alert'} />
-          <span>
-            {result.ok ? t('Connected.') : translateServer(result.message)}
-            {result.ok && result.deployment && ` ${result.deployment === 'cloud' ? t('This is Jira Cloud: REST v3, texts in ADF.') : t('This is Jira Server or Data Center: REST v2, texts in wiki markup.')}`}
-            {result.ok && result.version && ` ${t('Version {version}.', { version: result.version })}`}
-          </span>
-        </p>
-      )}
+      {result && <TestResult result={result} />}
     </SettingsCard>
+  );
+}
+
+function TestResult({ result }: { result: JiraTestResult }) {
+  return (
+    <p className={result.ok ? 'jira-result jira-result-ok' : 'jira-result jira-result-bad'} role="status">
+      <Icon name={result.ok ? 'check' : 'alert'} />
+      <span>
+        {result.ok ? t('Connected.') : translateServer(result.message)}
+        {result.ok && result.deployment && ` ${result.deployment === 'cloud' ? t('This is Jira Cloud: REST v3, texts in ADF.') : t('This is Jira Server or Data Center: REST v2, texts in wiki markup.')}`}
+        {result.ok && result.version && ` ${t('Version {version}.', { version: result.version })}`}
+      </span>
+    </p>
   );
 }
 

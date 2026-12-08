@@ -12,7 +12,7 @@ use hub_core::{Id, LinkType};
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
 
-use crate::client::{file_name, load_settings, Client, AMBIGUOUS};
+use crate::client::{self, file_name, Client, AMBIGUOUS};
 use crate::import::{self, body_digest, complete, link_kind, read, stored, Importer, Options, Request, LABEL};
 use crate::jobs::NO_JOB;
 use crate::mapping::{self, clean_name, fold, Structure};
@@ -29,6 +29,7 @@ use crate::write_back::{self, clear_problem, note_problem, signed};
 /// What a project's changes are sent with. Reading it takes a dozen requests.
 pub struct Session {
     project_id: Id,
+    org_id: Id,
     client: Client,
     fields: Fields,
     structure: Structure,
@@ -67,7 +68,7 @@ pub fn request(app: &App, project_id: Id, remote_key: &str) -> ApiResult<Request
 impl Session {
     pub fn open(app: &App, project_id: Id, remote_key: &str) -> ApiResult<Self> {
         let request = request(app, project_id, remote_key)?;
-        let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, request.admin.org)?))?;
+        let mut client = client::connect(app, request.admin.org)?;
 
         client.detect()?;
 
@@ -75,17 +76,21 @@ impl Session {
             return Err(ApiError::conflict("Changes can be sent to Jira Cloud only"));
         }
 
+        let came_from = app.read(|connection| write_back::came_from(connection, project_id))?;
+
+        write_back::same_site(&came_from, client.site())?;
+
         let structure = mapping::fetch(&client, remote_key)?;
         let fields = client.fields()?;
         let known = app.read(|connection| stored(connection, request.admin.org, &structure.key))?.unwrap_or_default();
-        let mut importer = Importer::prepare(app, &request, &structure, known.mapping.as_ref(), fields.clone(), client.base(), true)?;
+        let mut importer = Importer::prepare(app, &request, &structure, known.mapping.as_ref(), fields.clone(), client.site(), true)?;
 
         importer.account = client.account.clone();
 
         let mapping =
             app.read(|connection| stored(connection, request.admin.org, &structure.key))?.and_then(|stored| stored.mapping).unwrap_or_default();
 
-        Ok(Self { project_id, client, fields, structure, mapping, importer, link_types: None })
+        Ok(Self { project_id, org_id: request.admin.org, client, fields, structure, mapping, importer, link_types: None })
     }
 
     fn fetch(&mut self, key: &str) -> ApiResult<Option<(Value, RemoteIssue)>> {
@@ -1252,7 +1257,9 @@ fn send_all(app: &App, project_id: Id, remote_key: &str, session: &mut Option<Se
         return Ok(());
     }
 
-    if structural {
+    // A session kept from an earlier round is not used once the organization reaches its Jira
+    // another way: connected to Atlassian since, say, or given another token.
+    if structural || session.as_ref().is_some_and(|open| !open.client.still_current(app, open.org_id).unwrap_or(false)) {
         *session = None;
     }
 
@@ -1316,7 +1323,7 @@ pub fn pull(app: &App, project_id: Id, remote_key: &str) -> ApiResult<()> {
     let request = request(app, project_id, remote_key)?;
     import::run_unattended(app, &request)?;
 
-    let mut client = app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, request.admin.org)?))?;
+    let mut client = client::connect(app, request.admin.org)?;
 
     client.detect()?;
 
