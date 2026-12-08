@@ -289,7 +289,7 @@ export function BacklogView() {
       </header>
 
       <FilterBar issues={all} filter={filter} onChange={setFilter} />
-      {table && <ReadinessBar project={project} issues={all.filter((issue) => matchesFilter(issue, filter))} hasEpics={hasEpics} gap={gap} onGap={setGap} />}
+      {table && <ReadinessBar project={project} issues={all.filter((issue) => matchesFilter(issue, filter) && inEpic(issue))} hasEpics={hasEpics} gap={gap} onGap={setGap} />}
 
       {chosen.length > 0 && (
         <div className="selection-bar" role="region" aria-label={t('Selected issues')}>

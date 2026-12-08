@@ -4175,9 +4175,14 @@ td > .picker-field {
   white-space: nowrap;
 }
 
-.refine-table .picker-value .with-avatar > .avatar {
+/* The block above drops the flex gap: the avatar or priority icon keeps its space by margin. */
+.refine-table .picker-value .with-avatar > :first-child {
   margin-right: 7px;
   vertical-align: middle;
+}
+
+.refine-narrow .refine-priority .picker-value .with-avatar > :first-child {
+  margin-right: 0;
 }
 
 .refine-missing {
