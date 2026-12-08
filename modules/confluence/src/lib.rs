@@ -123,6 +123,10 @@ impl Module for ConfluenceModule {
                 "confluence_push",
                 format!("SELECT * FROM confluence_push WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id IN ({spaces}))"),
             ),
+            OrgTable::rows(
+                "confluence_create",
+                format!("SELECT * FROM confluence_create WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id IN ({spaces}))"),
+            ),
         ]
     }
 

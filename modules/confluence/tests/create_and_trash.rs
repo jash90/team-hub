@@ -157,6 +157,18 @@ async fn a_child_waits_for_its_parent_and_goes_in_the_sync_its_parent_goes() {
     assert_eq!((report["createdRemote"].as_i64(), report["failed"].clone()), (Some(2), json!([])), "{report}");
     let (shed_id, _, _) = fake.titled("Shed").unwrap();
     assert_eq!(fake.titled("Rake").map(|(_, parent, _)| parent), Some(Some(shed_id)));
+
+    // Parents go first by where they sit, not by when they were made: a page made first and moved
+    // under a page made after it goes in the same sync, after it.
+    let hall = create(&member, "Hall", None, "Made first.").await;
+    let wing = create(&member, "Wing", None, "Made after.").await;
+    member.post(&format!("/wiki/pages/{}/move", hall["id"]), json!({ "parentId": wing["id"], "position": 0 })).await;
+    fake.take_creates();
+    let report = sync(&owner).await;
+    assert_eq!((report["createdRemote"].as_i64(), report["refused"].clone(), report["failed"].clone()), (Some(2), json!([]), json!([])), "{report}");
+    let creates = fake.take_creates();
+    assert_eq!(creates.iter().map(|(_, body)| body["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Wing", "Hall"]);
+    assert_eq!(creates[1].1["ancestors"], json!([{ "id": creates[0].0 }]), "under the page Wing became");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -309,6 +321,14 @@ async fn a_page_made_here_like_one_already_mirrored_is_not_taken_for_it() {
     let copy = member.get(&format!("/wiki/pages/{}", copy["id"])).await;
     assert_eq!(copy["sourceId"], Value::Null, "it does not mirror the other one's page");
     assert_eq!(titled(&member, "Notes").await.iter().filter(|page| page["sourceId"] == "7").count(), 1);
+
+    // Same title and text as a page Confluence has under another parent, not mirrored here yet.
+    let tips = create(&member, "Tips", Some(&home), "Short.").await;
+    fake.add("8", "Tips", None, "<p>Short.</p>");
+    let report = sync(&owner).await;
+    assert_eq!(reasons(&report["refused"]), [("Notes".to_string(), TITLE_TAKEN.to_string()), ("Tips".to_string(), TITLE_TAKEN.to_string())], "{report}");
+    assert!(fake.take_creates().is_empty());
+    assert_eq!(member.get(&format!("/wiki/pages/{}", tips["id"])).await["sourceId"], Value::Null, "it does not take over the page at the top");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -328,17 +348,18 @@ async fn deleting_without_the_flag_is_local_and_the_page_does_not_come_back() {
     assert_eq!(fake.page("2").0, 1);
     assert!(titled(&member, "Guide").await.is_empty() && titled(&member, "Step").await.is_empty());
 
-    // What Confluence adds under it later stays out too, as under an excluded page.
+    // What Confluence adds under it later stays out too, as under an excluded page, however deep.
     fake.add("5", "Late", Some("2"), "<p>Added there.</p>");
+    fake.add("6", "Later", Some("5"), "<p>Added under that.</p>");
     let report = sync(&owner).await;
-    assert_eq!((report["skipped"].as_i64(), report["created"].as_i64()), (Some(3), Some(0)), "{report}");
-    assert!(titled(&member, "Late").await.is_empty());
+    assert_eq!((report["skipped"].as_i64(), report["created"].as_i64()), (Some(4), Some(0)), "{report}");
+    assert!(titled(&member, "Late").await.is_empty() && titled(&member, "Later").await.is_empty());
 
     // A page still mirrored here that Confluence moves under it goes on being synced.
     fake.with(|upstream| upstream.pages.iter_mut().find(|page| page.id == "4").unwrap().parent = Some("2".to_string()));
     fake.edit("4", "<p>Moved and changed.</p>");
     let report = sync(&owner).await;
-    assert_eq!((report["skipped"].as_i64(), report["updated"].as_i64()), (Some(3), Some(1)), "{report}");
+    assert_eq!((report["skipped"].as_i64(), report["updated"].as_i64()), (Some(4), Some(1)), "{report}");
     assert_eq!(page(&member, "Other").await["body"], "Moved and changed.");
 
     // Synced one way, the trash cannot be asked for, and a deleted page comes back as it always did;
@@ -421,4 +442,113 @@ async fn members_make_and_delete_pages_owners_sync_and_another_organization_cann
     delete(&member, &guide, true).await;
     let report = sync(&owner).await;
     assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(1), Some(1)), "{report}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_deleted_here_while_confluence_creates_it_does_not_come_back_with_the_fetch() {
+    let (_app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>")]).await;
+    let home = page(&member, "Home").await;
+    let made = create(&member, "Setup", Some(&home), "Install it.").await;
+
+    // Deleted here once the sync has sent it, before Confluence answers.
+    let (arrived, release) = fake.hold_next_create();
+    let (report, ()) = tokio::join!(sync(&owner), async {
+        arrived.await.expect("the create reaches Confluence");
+        delete(&member, &made, false).await;
+        release.send(()).expect("the create goes on");
+    });
+    assert_eq!(fake.take_creates().len(), 1, "Confluence made it");
+    assert_eq!((report["createdRemote"].as_i64(), report["created"].as_i64()), (Some(0), Some(0)), "{report}");
+    assert!(titled(&member, "Setup").await.is_empty(), "the fetch of the same sync does not bring it back");
+
+    // Nor does the next one; the page stays in Confluence, as nobody asked for its trash.
+    let report = sync(&owner).await;
+    assert_eq!((report["created"].as_i64(), report["trashed"].as_i64()), (Some(0), Some(0)), "{report}");
+    assert!(titled(&member, "Setup").await.is_empty());
+    assert!(fake.take_deletes().is_empty());
+    assert!(fake.titled("Setup").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_made_here_does_not_take_over_a_confluence_page_this_space_leaves_out() {
+    let app = test_app();
+    let owner = person(&app, "Ada Admin", Role::Admin);
+    let member = person(&app, "Ewa Editor", Role::Member);
+    let fake = Fake::start(BASIC).await;
+    fake.with(|upstream| upstream.spaces.push(("DOC".to_string(), "Documentation".to_string())));
+    fake.add("1", "Home", None, "<p>Welcome.</p>");
+    // Each reads as the page made here will, under the same parent: one the import excludes, one
+    // detached here, one deleted here.
+    fake.add("2", "HR", Some("1"), "<p>Same.</p>");
+    fake.add("3", "Old", Some("1"), "<p>Same.</p>");
+    fake.add("4", "Gone", Some("1"), "<p>Same.</p>");
+    owner.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    owner.post("/confluence/import", json!({ "spaceKey": "DOC", "exclude": ["HR"] })).await;
+    two_way(&owner, true).await;
+    sync(&owner).await;
+    assert!(titled(&member, "HR").await.is_empty());
+    member.post(&format!("/wiki/pages/{}/detach", page(&member, "Old").await["id"]), json!({})).await;
+    delete(&member, &page(&member, "Gone").await, false).await;
+
+    let home = page(&member, "Home").await;
+    let mut made = Vec::new();
+
+    for title in ["HR", "Old", "Gone"] {
+        made.push(create(&member, title, Some(&home), "Same.").await);
+    }
+
+    let report = sync(&owner).await;
+    let mut refused = reasons(&report["refused"]);
+    refused.sort();
+    let expected: Vec<(String, String)> = ["Gone", "HR", "Old"].iter().map(|title| (title.to_string(), TITLE_TAKEN.to_string())).collect();
+    assert_eq!((report["createdRemote"].as_i64(), refused), (Some(0), expected), "{report}");
+    assert!(fake.take_creates().is_empty());
+
+    for made in &made {
+        assert_eq!(member.get(&format!("/wiki/pages/{}", made["id"])).await["sourceId"], Value::Null, "{made}");
+    }
+
+    // Deleting them with the trash asked for sends nothing to Confluence.
+    for made in &made {
+        delete(&member, made, true).await;
+    }
+
+    assert_eq!(sync(&owner).await["trashed"], 0);
+    assert!(fake.take_deletes().is_empty());
+    assert!(titled(&member, "HR").await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_organization_mirroring_the_same_space_neither_sends_nor_cancels_what_this_one_asked_for() {
+    let (app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>"), ("2", "Guide", None, "<p>Read me.</p>")]).await;
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let other = person_in(&app, 2, "Olga Other", Role::Admin);
+    other.put("/confluence/settings", json!({ "baseUrl": fake.base_url, "email": EMAIL, "token": TOKEN })).await;
+    other.post("/confluence/import", json!({ "spaceKey": "DOC" })).await;
+    two_way(&other, true).await;
+    sync(&other).await;
+    assert_eq!(page(&other, "Guide").await["sourceId"], "2");
+
+    delete(&member, &page(&member, "Guide").await, true).await;
+    create(&member, "Setup", None, "Install it.").await;
+
+    // The other organization's sync sends neither, and goes on bringing in its own Guide.
+    fake.edit("2", "<p>Read me twice.</p>");
+    let report = sync(&other).await;
+    assert_eq!(
+        (report["trashed"].as_i64(), report["createdRemote"].as_i64(), report["updated"].as_i64(), report["skipped"].as_i64()),
+        (Some(0), Some(0), Some(1), Some(0)),
+        "{report}"
+    );
+    assert!(fake.take_deletes().is_empty() && fake.take_creates().is_empty(), "nothing was sent");
+    assert_eq!(page(&other, "Guide").await["body"], "Read me twice.");
+
+    // Switching two-way sync off and on there does not cancel the trash asked for here.
+    two_way(&other, false).await;
+    two_way(&other, true).await;
+    let report = sync(&owner).await;
+    assert_eq!((report["trashed"].as_i64(), report["createdRemote"].as_i64()), (Some(1), Some(1)), "{report}");
+    assert!(fake.in_trash("2"));
 }

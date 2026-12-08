@@ -115,8 +115,8 @@ function DeleteDialog({ page, onClose }: { page: WikiPageDetail; onClose: () => 
               <span className="muted wiki-delete-note">
                 {trash
                   ? below
-                    ? t('The next sync with Confluence moves them to its trash, where they can be restored; nothing is deleted there for good.')
-                    : t('The next sync with Confluence moves it to its trash, where it can be restored; nothing is deleted there for good.')
+                    ? t('The next sync with Confluence moves them to its trash; team-hub never deletes them there for good, and they can be restored for as long as Confluence keeps them in its trash.')
+                    : t('The next sync with Confluence moves it to its trash; team-hub never deletes it there for good, and it can be restored for as long as Confluence keeps it in its trash.')
                   : below
                     ? t('Confluence keeps them, and a sync does not bring them back here.')
                     : t('Confluence keeps it, and a sync does not bring it back here.')}

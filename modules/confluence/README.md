@@ -187,8 +187,10 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   not in Confluence yet waits for it, saying nothing of its own. For each it first looks the
   title up (`GET {base}/rest/api/content?spaceKey=K&title=T&type=page&expand=body.storage,version,ancestors`):
   Confluence keeps titles unique within a space, so a page found under the same parent that reads
-  as the page here is this page, created by a sync whose answer was lost, and is taken as created;
-  another page with the title refuses the page ("rename this page"). Otherwise it sends
+  as the page here is this page, created by a sync whose answer was lost, and is taken as created,
+  unless the space leaves it out (excluded from the import, itself or a page above it, or detached or
+  deleted here): taking such a page over would bring it in, open to edits and to the trash.
+  Another page with the title refuses the page ("rename this page"). Otherwise it sends
   `POST {base}/rest/api/content` `{ type: "page", status: "current", title, space: { key },
   ancestors: [{ id: <the parent's Confluence id> }] (none at the top of the space), version:
   { number: 1, message: "Edited in team-hub by <names>" }, body: { storage } }` with
@@ -196,7 +198,9 @@ Off for every space until an owner switches it on (`confluence_import.two_way`).
   but unanswered is refused as a duplicate when retried. On success the page gets Confluence's
   id, version and address (`store::mark_created`) and mirrors it from then on, open for editing,
   where it is here: the parent is the one it has when it is created; moves made later are not
-  sent. Refused, with the reason: a page at the top of a space imported from one page down
+  sent. A page deleted here while Confluence was creating it is remembered in `wiki_deleted` as
+  deleted here only, so the fetch does not bring the page Confluence made back; Confluence keeps
+  it. Refused, with the reason: a page at the top of a space imported from one page down
   (it would land outside the imported pages), and a page under a page that will never be in
   Confluence (detached, or made while the space was synced one way). Pages created here are not
   audited, as edits to pages are not: they are content, not settings. Whether Confluence keeps

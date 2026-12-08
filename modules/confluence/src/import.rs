@@ -54,6 +54,17 @@ struct Plan {
     listed: HashSet<String>,
 }
 
+/// Whether `config` excludes a page: it, or a page above it, is named by id or title.
+pub(crate) fn excluder(config: &ImportConfig) -> impl Fn(&RemotePage) -> bool + Send + Sync {
+    let exclude: HashSet<String> = config.exclude.iter().map(|entry| fold(entry.trim())).filter(|entry| !entry.is_empty()).collect();
+
+    move |page| {
+        let named = |id: &str, title: &str| exclude.contains(id) || exclude.contains(&fold(title.trim()));
+
+        named(&page.id, &page.title) || page.ancestors.iter().any(|ancestor| named(&ancestor.id, &ancestor.title))
+    }
+}
+
 /// Chooses the pages to store: those under the root page if one is set, minus the excluded
 /// ones with everything under them, parents before their children.
 fn plan(config: &ImportConfig, remote: Vec<RemotePage>) -> ApiResult<Plan> {
@@ -64,8 +75,7 @@ fn plan(config: &ImportConfig, remote: Vec<RemotePage>) -> ApiResult<Plan> {
         return Err(ApiError::bad_request(format!("The Confluence space {} has no page with the id {root}", config.space_key)));
     }
 
-    let exclude: HashSet<String> = config.exclude.iter().map(|entry| fold(entry.trim())).filter(|entry| !entry.is_empty()).collect();
-    let named = |id: &str, title: &str| exclude.contains(id) || exclude.contains(&fold(title.trim()));
+    let excludes = excluder(config);
     let mut excluded = 0;
     let mut pages: Vec<Planned> = Vec::new();
 
@@ -76,7 +86,7 @@ fn plan(config: &ImportConfig, remote: Vec<RemotePage>) -> ApiResult<Plan> {
             continue;
         }
 
-        if named(&page.id, &page.title) || page.ancestors.iter().any(|ancestor| named(&ancestor.id, &ancestor.title)) {
+        if excludes(&page) {
             excluded += 1;
             continue;
         }

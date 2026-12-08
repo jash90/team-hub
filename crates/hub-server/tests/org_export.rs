@@ -641,9 +641,11 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO jira_webhook (org_id, cloud_id, registered_by, registered_at) VALUES ({org}, 'cloud-{tag}', {user}, {at});
 
              INSERT INTO wiki_detached (space_id, source_id, page_id) VALUES ({space}, 'src-{tag}', {page});
+             INSERT INTO wiki_deleted (space_id, source_id, title, deleted_at) VALUES ({space}, 'gone-{tag}', 'Gone', {at});
              INSERT INTO confluence_import (space_id, last_run_at, last_report) VALUES ({space}, {at}, '{{}}');
              INSERT INTO confluence_locked (page_id, hash, storage) VALUES ({page}, 'h', 's');
              INSERT INTO confluence_push (page_id, state, reason, base_version, local_body, since) VALUES ({page}, 'conflict', 'r', 1, 'b', {at});
+             INSERT INTO confluence_create (page_id, since) VALUES ({page}, {at});
              INSERT INTO timeline_span (issue_id, start_date) VALUES ({issue}, '2026-01-01');
 
              INSERT INTO e2e_run (project_id, format, status, started_at, created_at) VALUES ({project}, 'json', 'passed', {at}, {at});

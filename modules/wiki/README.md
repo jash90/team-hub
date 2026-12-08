@@ -123,7 +123,8 @@ another version than the one the edits started from), `unsent_pages` lists such 
 names of their editors, and `mark_sent` records the version the source took (a version saved
 meanwhile stays unsent, against the new one). `mark_created` makes a page made here the mirror of
 the page the source created from it (refused when the page has a source by now, or another page
-of the space mirrors that id). `deleted_sources` lists the source ids of mirrored pages deleted
+of the space mirrors that id), and `created_for_deleted` remembers the source's page made for a
+page deleted here before the source answered, as deleted here only. `deleted_sources` lists the source ids of mirrored pages deleted
 here, `trash_requests` those to move to the source's trash, `trashed` forgets one the source has
 moved there, and `keep_deleted_here` turns the requests of a space into deletes made here only.
 

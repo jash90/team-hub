@@ -16,7 +16,7 @@
 //! first, each under the Confluence page of the page it sits under when it is created; a page
 //! whose parent is not in Confluence yet waits for it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use hub_app::db::{query_all, query_one};
@@ -399,15 +399,22 @@ enum Creation {
     Failed(String),
 }
 
-fn create_one(client: &Client, space_key: &str, page: &NewPage, parent: Option<&str>, message: &str) -> Creation {
+/// Whether the space leaves a Confluence page out: excluded from its import, or detached or
+/// deleted here.
+type LeftOut = dyn Fn(&RemotePage) -> bool + Send + Sync;
+
+fn create_one(client: &Client, space_key: &str, page: &NewPage, parent: Option<&str>, message: &str, left_out: &LeftOut) -> Creation {
     let none = BTreeMap::new();
     let Ok(exported) = std::panic::catch_unwind(|| markdown_to_storage(&page.body, &none)) else {
         return Creation::Refused(INEXACT);
     };
-    let ours = |found: &RemotePage| found.ancestors.last().map(|ancestor| ancestor.id.as_str()) == parent && already_there(&page.body, &none, found);
+    let ours = |found: &RemotePage| {
+        found.ancestors.last().map(|ancestor| ancestor.id.as_str()) == parent && !left_out(found) && already_there(&page.body, &none, found)
+    };
 
     // Titles are unique within a space: a page with this one is this page, created by a sync whose
-    // answer was lost, or another page.
+    // answer was lost, or another page. A page the space leaves out is never this page: taking it
+    // over would bring it in here, open to edits and to the trash.
     match client.find_page(space_key, &page.title) {
         Ok(Some(found)) if ours(&found) => return Creation::Created(found),
         Ok(Some(_)) => return Creation::Refused(TITLE_TAKEN),
@@ -427,7 +434,7 @@ fn create_one(client: &Client, space_key: &str, page: &NewPage, parent: Option<&
 
 /// Records what became of a page made here, and adds it to the report; answers its Confluence id
 /// once it mirrors it.
-fn record_creation(tx: &Tx, page: &NewPage, outcome: Creation, report: &mut ConfluenceImportReport) -> ApiResult<Option<String>> {
+fn record_creation(tx: &Tx, space_id: Id, page: &NewPage, outcome: Creation, report: &mut ConfluenceImportReport) -> ApiResult<Option<String>> {
     let remote = match outcome {
         Creation::Created(remote) => remote,
         Creation::Refused(reason) => {
@@ -447,12 +454,17 @@ fn record_creation(tx: &Tx, page: &NewPage, outcome: Creation, report: &mut Conf
         return Ok(Some(remote.id));
     }
 
-    // The page Confluence has with this title, under the same parent and reading the same, is
-    // already mirrored by another page here: this one is not it. A page deleted here meanwhile has
-    // nothing to say; the page Confluence made comes with the fetch.
-    if query_one(tx, "SELECT 1 FROM wiki_page WHERE id = ?1", [page.id], |row| row.get::<_, i64>(0))?.is_some() {
-        report.refused.push(ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: TITLE_TAKEN.to_string() });
+    // Deleted here meanwhile: the page Confluence made is left out of the fetch as a page deleted
+    // here is, so that it does not come back.
+    if query_one(tx, "SELECT 1 FROM wiki_page WHERE id = ?1", [page.id], |row| row.get::<_, i64>(0))?.is_none() {
+        store::created_for_deleted(tx, space_id, &remote.id, &page.title)?;
+
+        return Ok(None);
     }
+
+    // The page Confluence has with this title, under the same parent and reading the same, is
+    // already mirrored by another page here: this one is not it.
+    report.refused.push(ConfluenceHeldPage { page_id: page.id, title: page.title.clone(), reason: TITLE_TAKEN.to_string() });
 
     Ok(None)
 }
@@ -488,6 +500,8 @@ struct Work {
     creates: Vec<NewPage>,
     tree: Tree,
     trashes: Vec<store::TrashRequest>,
+    /// The Confluence ids of the pages detached or deleted here.
+    kept_out: HashSet<String>,
 }
 
 /// Sends what was done in the wiki to the space `wiki_space_key` of the caller's organization to
@@ -517,16 +531,18 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
                 let tree = tree_of(connection, space.id)?;
                 let creates = if config.space_key.is_empty() { Vec::new() } else { new_pages(connection, space.id, &tree)? };
                 let trashes = store::trash_requests(connection, space.id)?;
+                let mut kept_out = store::deleted_sources(connection, space.id)?;
+                kept_out.extend(store::detached_sources(connection, space.id)?.into_keys());
 
                 if edits.is_empty() && creates.is_empty() && trashes.is_empty() {
                     return Ok(None);
                 }
 
-                Ok(Some(Work { space, config, edits, creates, tree, trashes }))
+                Ok(Some(Work { space, config, edits, creates, tree, trashes, kept_out }))
             })
         })
         .await?;
-    let Some(Work { space, config, edits, creates, tree, trashes }) = read else {
+    let Some(Work { space, config, edits, creates, tree, trashes, kept_out }) = read else {
         return Ok(ConfluenceImportReport::default());
     };
     let space_id = space.id;
@@ -539,6 +555,8 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
     let fallback = user.name.clone();
     let actor = user.actor();
     let app = app.clone();
+    let excluded = import::excluder(&config);
+    let left_out: Arc<LeftOut> = Arc::new(move |page: &RemotePage| kept_out.contains(&page.id) || excluded(page));
     let space_key = config.space_key;
     let rooted = config.root_page_id.as_deref().is_some_and(|root| !root.trim().is_empty());
 
@@ -593,7 +611,8 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
             let client = client.clone();
             let space_key = space_key.clone();
             let sent = page.clone();
-            let outcome = tokio::task::spawn_blocking(move || create_one(&client, &space_key, &sent, parent.as_deref(), &message))
+            let left_out = left_out.clone();
+            let outcome = tokio::task::spawn_blocking(move || create_one(&client, &space_key, &sent, parent.as_deref(), &message, &*left_out))
                 .await
                 .unwrap_or_else(|_| Creation::Failed(STOPPED.to_string()));
             let actor = actor.clone();
@@ -601,7 +620,7 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
             let (next, id) = app
                 .run(move |app| {
                     app.write(actor, |tx| {
-                        let id = record_creation(tx, &page, outcome, &mut report)?;
+                        let id = record_creation(tx, space_id, &page, outcome, &mut report)?;
 
                         Ok((report, id.map(|id| (page.id, id))))
                     })

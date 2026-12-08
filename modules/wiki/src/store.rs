@@ -7,7 +7,8 @@
 //!
 //! A module that also writes pages back to their source (two-way sync) reads the pages edited
 //! here since with `unsent_pages`, and says what the source took with `mark_sent`; a page made
-//! here that the source took becomes a mirrored page with `mark_created`. The importer never
+//! here that the source took becomes a mirrored page with `mark_created` (`created_for_deleted`
+//! when it was deleted here before the source answered). The importer never
 //! overwrites a page with edits that were not sent. A mirrored page deleted here from such a
 //! space is remembered (`deleted_sources`), and moved to the source's trash when the person
 //! deleting it asked for that (`trash_requests`, `trashed`).
@@ -379,6 +380,19 @@ pub fn deleted_sources(connection: &Connection, space_id: Id) -> ApiResult<HashS
     let rows = query_all(connection, "SELECT source_id FROM wiki_deleted WHERE space_id = ?1", [space_id], |row| row.get::<_, String>(0))?;
 
     Ok(rows.into_iter().collect())
+}
+
+/// Records that the source made its page `source_id` for a page made here and deleted before the
+/// source's answer came: a sync leaves it out as a page deleted here, and the source keeps it, as
+/// nobody asked for its trash. Nothing changes when a page of the space mirrors `source_id`.
+pub fn created_for_deleted(tx: &Tx, space_id: Id, source_id: &str, title: &str) -> ApiResult<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO wiki_deleted (space_id, source_id, title, trash, deleted_at, by_user)
+         SELECT ?1, ?2, ?3, 0, ?4, NULL WHERE NOT EXISTS (SELECT 1 FROM wiki_page WHERE space_id = ?1 AND source_id = ?2)",
+        rusqlite::params![space_id, source_id, title, tx.now],
+    )?;
+
+    Ok(())
 }
 
 /// A mirrored page deleted here by someone who asked for it to go to the source's trash too.

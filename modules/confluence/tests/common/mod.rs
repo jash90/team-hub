@@ -188,6 +188,8 @@ pub struct Upstream {
     pub deletes: Vec<(String, String)>,
     /// Statuses to answer the coming DELETEs with, without moving the page to the trash.
     pub delete_failures: Vec<u16>,
+    /// Holds the next create once it arrives: says so on the first, and goes on when the second says.
+    pub create_hold: Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>,
 }
 
 /// A stand-in for Confluence on a port of this machine, serving `/wiki/rest/api`.
@@ -256,6 +258,16 @@ impl Fake {
     /// The pages Confluence created since the last call, as (page id, the body of the POST).
     pub fn take_creates(&self) -> Vec<(String, Value)> {
         self.with(|upstream| std::mem::take(&mut upstream.creates))
+    }
+
+    /// Holds the next create once it arrives, before Confluence makes the page: the first answer is
+    /// told when it arrives, and the second lets it go on.
+    pub fn hold_next_create(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (arrived, on_arrival) = tokio::sync::oneshot::channel();
+        let (release, on_release) = tokio::sync::oneshot::channel();
+        self.with(|upstream| upstream.create_hold = Some((arrived, on_release)));
+
+        (on_arrival, release)
     }
 
     /// The DELETEs of pages since the last call, as (page id, query string).
@@ -507,6 +519,13 @@ async fn update_page(State(state): State<Arc<Mutex<Upstream>>>, Path(id): Path<S
 
 /// Creates a page as Confluence does: titles are unique within a space, and the parent must exist.
 async fn create_page(State(state): State<Arc<Mutex<Upstream>>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    let hold = state.lock().expect("the fake's state").create_hold.take();
+
+    if let Some((arrived, release)) = hold {
+        let _ = arrived.send(());
+        let _ = release.await;
+    }
+
     let mut upstream = state.lock().expect("the fake's state");
 
     if let Some(refusal) = admit(&mut upstream, "POST /rest/api/content", &HashMap::new(), &headers) {

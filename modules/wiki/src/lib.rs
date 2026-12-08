@@ -190,6 +190,7 @@ impl Module for WikiModule {
             OrgTable::rows("wiki_page", format!("SELECT * FROM wiki_page WHERE space_id IN ({spaces})")),
             OrgTable::rows("wiki_revision", format!("SELECT * FROM wiki_revision WHERE page_id IN ({pages})")),
             OrgTable::rows("wiki_detached", format!("SELECT * FROM wiki_detached WHERE space_id IN ({spaces})")),
+            OrgTable::rows("wiki_deleted", format!("SELECT * FROM wiki_deleted WHERE space_id IN ({spaces})")),
             OrgTable::left("wiki_fts", "the search index, made from the pages"),
         ]
     }
