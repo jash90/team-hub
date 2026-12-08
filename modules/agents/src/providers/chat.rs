@@ -136,14 +136,28 @@ pub fn reply(value: &Value) -> Reply {
     }
 }
 
-/// A 429 that says the account has no credit left will not go away by asking again.
+/// The provider's words without anything that looks like a key: OpenAI's answer to a wrong key
+/// repeats it, masked (`sk-proj-****abcd`), and the run's events are read by everyone who sees the run.
+fn without_keys(message: &str) -> String {
+    message
+        .split(' ')
+        .map(|word| if word.contains("sk-") || word.contains("**") { "…" } else { word })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The answers that are final at once: a rejected key (told without the key), and a 429 that
+/// says the account has no credit left, which will not go away by asking again.
 pub fn final_error(status: u16, value: &Value) -> Option<ApiError> {
     let error = &value["error"];
+    let message = without_keys(error["message"].as_str().unwrap_or("no details"));
     let out_of_credit = [&error["code"], &error["type"]].iter().any(|field| field.as_str() == Some("insufficient_quota"));
 
-    (status == 429 && out_of_credit).then(|| {
-        ApiError::upstream(format!("The model provider says the account has no credit left ({})", error["message"].as_str().unwrap_or("no details")))
-    })
+    match status {
+        401 | 403 => Some(ApiError::upstream(format!("The model provider rejected the API key ({message})"))),
+        429 if out_of_credit => Some(ApiError::upstream(format!("The model provider says the account has no credit left ({message})"))),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -240,5 +254,11 @@ mod tests {
         );
         assert!(final_error(429, &json!({ "error": { "message": "Slow down", "code": "rate_limit_exceeded" } })).is_none(), "a rate limit is waited out");
         assert!(final_error(500, &spent).is_none());
+
+        let wrong = json!({ "error": { "message": "Incorrect API key provided: sk-proj-****abcd. You can find your API key at https://platform.openai.com/account/api-keys.", "code": "invalid_api_key" } });
+        assert_eq!(
+            final_error(401, &wrong).map(|error| error.message).as_deref(),
+            Some("The model provider rejected the API key (Incorrect API key provided: … You can find your API key at https://platform.openai.com/account/api-keys.)")
+        );
     }
 }

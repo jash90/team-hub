@@ -202,6 +202,8 @@ function ServerSettings() {
   const [apiKey, setApiKey] = useState('');
   const [apiUrl, setApiUrl] = useState<string | null>(null);
   const [cap, setCap] = useState<string | null>(null);
+  // The provider picked here; the server goes on asking the one it asks until Save.
+  const [picked, setPicked] = useState<AgentProvider | null>(null);
   const [busy, run] = useBusy();
 
   if (!settings.data) {
@@ -209,25 +211,28 @@ function ServerSettings() {
   }
 
   const data = settings.data;
-  // The provider the server asks; its key, model and address are the ones edited here.
-  const active = data.providers.find((provider) => provider.id === data.provider) ?? data.providers[0];
+  const chosen = picked ?? data.provider;
+  // Whose key, model and address are edited here: the provider picked, else the one the server asks.
+  const active = data.providers.find((provider) => provider.id === chosen) ?? data.providers[0];
   const save = (change: Record<string, unknown>, done?: string) => run(async () => settings.set(await api.put<AgentSettings>(`${BASE}/settings`, change)), done);
   const saveProvider = (change: Record<string, unknown>, done?: string) => save({ providers: [{ id: active.id, ...change }] }, done);
 
-  function choose(provider: AgentProvider): void {
+  function pick(provider: AgentProvider): void {
     setApiKey('');
     setApiUrl(null);
-    void save({ provider });
+    setPicked(provider === data.provider ? null : provider);
   }
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     const amount = cap === null ? undefined : cap.trim() === '' ? null : Number(cap.replace(',', '.'));
 
-    void save({ providers: [{ id: active.id, apiKey, apiUrl: apiUrl ?? undefined }], monthlyCapUsd: amount }, t('Saved')).then(() => {
+    // The key and the choice go together, so the server never waits between them without a key.
+    void save({ provider: chosen, providers: [{ id: active.id, apiKey, apiUrl: apiUrl ?? undefined }], monthlyCapUsd: amount }, t('Saved')).then(() => {
       setApiKey('');
       setApiUrl(null);
       setCap(null);
+      setPicked(null);
     });
   }
 
@@ -243,11 +248,11 @@ function ServerSettings() {
       </p>
       {admin && (
         <form className="form" onSubmit={submit}>
-          <Field label={t('Model provider')} hint={t('Each provider has its own key, models and address; the server uses the one chosen here.')}>
+          <Field label={t('Model provider')} hint={t('Each provider has its own key, models and address; the server uses the one chosen here once it is saved.')}>
             <Picker
-              value={data.provider}
+              value={chosen}
               options={data.providers.map((provider) => ({ value: provider.id, label: provider.keyConfigured ? provider.name : t('{provider} (no key yet)', { provider: provider.name }) }))}
-              onChange={(provider) => choose(provider as AgentProvider)}
+              onChange={(provider) => pick(provider as AgentProvider)}
             />
           </Field>
           <Field
@@ -284,7 +289,7 @@ function ServerSettings() {
             <input className="input input-mono" value={apiUrl ?? active.apiUrl} onChange={(event) => setApiUrl(event.target.value)} />
           </Field>
           <div className="inline-form">
-            <Button variant="primary" type="submit" disabled={busy || (!apiKey.trim() && apiUrl === null && cap === null)}>
+            <Button variant="primary" type="submit" disabled={busy || (!apiKey.trim() && apiUrl === null && cap === null && picked === null)}>
               {t('Save')}
             </Button>
             {active.keyConfigured && (

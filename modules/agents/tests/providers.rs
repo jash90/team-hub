@@ -479,7 +479,10 @@ fn golden(name: &str, requests: &[Value]) {
 async fn anthropic_requests_are_byte_for_byte_what_they_were_for_every_step() {
     let world = world();
     let (fake, address) = fake_model().await;
-    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": "sk-ant-golden-1234", "apiUrl": address }))).await;
+    // An OpenAI key that is stored but not chosen changes nothing.
+    world
+        .ok(Method::PUT, "/settings", Some(json!({ "apiKey": "sk-ant-golden-1234", "apiUrl": address, "providers": [{ "id": "openai", "apiKey": "sk-unused", "apiUrl": format!("{address}/v1") }] })))
+        .await;
 
     let cases = [("refine", "refine", "Keep it short"), ("refine-reminded", "refine", "[no-tool]"), ("triage-last-step", "triage", "[search-forever]"), ("summarize", "summarize", "")];
 
@@ -490,6 +493,7 @@ async fn anthropic_requests_are_byte_for_byte_what_they_were_for_every_step() {
         let detail = world.run(&world.token, id).await;
 
         assert_ne!(detail["run"]["state"], "failed", "{name}: {:?}", texts(&detail));
+        assert_eq!(detail["run"]["provider"], "anthropic");
         golden(&format!("anthropic-{name}"), &fake.requests());
     }
 }
@@ -768,7 +772,12 @@ async fn openais_refusals_cut_offs_bad_arguments_and_errors_are_told_plainly() {
     assert_eq!(answered.last().unwrap()["content"], "Error: The arguments of this call are not valid JSON; make the call again");
 
     let errors = [
-        (vec![(401, json!({ "error": { "message": "Incorrect API key provided" } }))], "The model provider rejected the API key (Incorrect API key provided)", 1),
+        // OpenAI repeats a wrong key, masked; the run's page, which every member reads, does not.
+        (
+            vec![(401, json!({ "error": { "message": "Incorrect API key provided: sk-open****5678. You can find your API key at https://platform.openai.com/account/api-keys.", "code": "invalid_api_key" } }))],
+            "The model provider rejected the API key (Incorrect API key provided: … You can find your API key at https://platform.openai.com/account/api-keys.)",
+            1,
+        ),
         (
             vec![(429, json!({ "error": { "message": "You exceeded your current quota.", "type": "insufficient_quota", "code": "insufficient_quota" } }))],
             "The model provider says the account has no credit left (You exceeded your current quota.)",

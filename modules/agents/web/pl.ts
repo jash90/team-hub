@@ -203,7 +203,7 @@ export const polish: Record<string, string> = {
   'not taking runs': 'nie podejmuje zleceń',
   'Spent this month: {spent}': 'Wydano w tym miesiącu: {spent}',
   'Model provider': 'Dostawca modelu',
-  'Each provider has its own key, models and address; the server uses the one chosen here.': 'Każdy dostawca ma własny klucz, modele i adres; serwer korzysta z wybranego tutaj.',
+  'Each provider has its own key, models and address; the server uses the one chosen here once it is saved.': 'Każdy dostawca ma własny klucz, modele i adres; serwer korzysta z wybranego tutaj, gdy wybór zostanie zapisany.',
   '{provider} (no key yet)': '{provider} (jeszcze bez klucza)',
   '{provider} API key': 'Klucz API: {provider}',
   'No key is stored. Create one in the OpenAI dashboard.': 'Nie zapisano klucza. Utwórz go w panelu OpenAI.',
