@@ -18,7 +18,7 @@ const { ENDED_TEXT, KIND_TEXT, SEVERITY_TEXT, STEP_STATUS_TEXT, canFileBug, evid
 );
 const { fileBug, findingDescription } = await import('../../web/actions.tsx');
 const { offsetIn, recordingFor } = await import('../../web/player.tsx');
-const { ExplorationReportView, ExplorationRow } = await import('../../web/exploration-report.tsx');
+const { ExplorationReportView, ExplorationRow, StepRow, firstPageKey, recordingNote } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
 
 type Settings = Parameters<typeof exploreBlocker>[0];
@@ -337,7 +337,7 @@ test('a bug filed from a finding says what was expected and what happened, how t
     [
       'An exploration of the app found this defect.',
       '',
-      '- Severity: critical severity',
+      '- critical severity',
       '- Page: `/cart`',
       '- Run: [Run 9](/p/WEB/tests?run=9)',
       '- Step: 2 (Discount code)',
@@ -364,17 +364,26 @@ test('a bug filed from a finding says what was expected and what happened, how t
     findingDescription(project('member'), { finding: bare, runId: 9, stepTitle: null, screenshotUrl: null }),
     ['An exploration of the app found this defect.', '', '- Run: [Run 9](/p/WEB/tests?run=9)', '', '**Expected**', '', 'Only digits can be typed', '', '**Actual**', '', '"abc" can be typed and is shown as 0'].join('\n'),
   );
+  // A warning says it is one.
+  assert.equal(report.findings[1].kind, 'warning');
+  assert.equal(
+    findingDescription(project('member'), { finding: report.findings[1], runId: 9, stepTitle: null, screenshotUrl: null }).split('\n')[0],
+    'An exploration of the app found this cosmetic warning.',
+  );
 });
 
 test('"Create bug" on a finding is offered to those who may edit the project, not to viewers', () => {
   const report = reportOf(explored) as Report;
   const run = { id: 9, durationMs: 240000, costUsd: 0.4213 } as unknown as Parameters<typeof ExplorationReportView>[0]['run'];
-  const page = (canEdit: boolean) =>
-    render(h(ExplorationReportView, { report, run, results: [], project: project(canEdit ? 'member' : 'viewer'), data: { canEdit, bugTypeId: canEdit ? 3 : null } as Parameters<typeof ExplorationReportView>[0]['data'], act: () => undefined }));
-  const editor = page(true);
+  const page = (canEdit: boolean, bugTypeId: number | null) =>
+    render(h(ExplorationReportView, { report, run, results: [], project: project(canEdit ? 'member' : 'viewer'), data: { canEdit, bugTypeId } as Parameters<typeof ExplorationReportView>[0]['data'], act: () => undefined }));
+  const editor = page(true, 3);
 
   assert.equal(editor.match(/>Create bug</g)?.length, 6);
-  assert.equal(page(false).match(/>Create bug</g), null);
+  assert.equal(page(true, null).match(/>Create issue</g)?.length, 6);
+  // Only the permission differs: a viewer gets neither.
+  assert.doesNotMatch(page(false, 3), />Create (bug|issue)</);
+  assert.doesNotMatch(page(false, null), />Create (bug|issue)</);
   // The header: why it ended, the budgets, the cost; the findings in their order, with severity in words.
   assert.match(editor, /The agent used all its steps\./);
   assert.match(editor, /5 \/ 8/);
@@ -410,8 +419,46 @@ test('a report cut to 2 MB says what it did not keep', () => {
   assert.match(page, /The steps were not kept: the report was over 2 MB\./);
   // The steps the agent ran still count: the three it lost of eight.
   assert.match(page, /3 \/ 8/);
+  // A count of nothing lost is left out.
+  const said = (trimmed: { steps: number; findings: number }) =>
+    render(h(ExplorationReportView, { report: { ...cut, trimmed }, run: { id: 9, explored: true, durationMs: 1000, costUsd: null } as Props['run'], results: [], project: project('viewer'), data: undefined, act: () => undefined }));
+  assert.match(said({ steps: 3, findings: 0 }), /The report was over 2 MB, so the run did not keep 3 steps\./);
+  assert.match(said({ steps: 0, findings: 2 }), /The report was over 2 MB, so the run did not keep 2 of the least severe findings\./);
+  assert.doesNotMatch(said({ steps: 3, findings: 0 }), /0 of the least severe/);
+  assert.doesNotMatch(said({ steps: 0, findings: 2 }), /0 steps/);
   // A report kept whole says nothing of the kind.
   assert.doesNotMatch(render(h(ExplorationReportView, { report: reportOf(explored) as Report, run: { id: 9, explored: true, durationMs: 1000, costUsd: null } as Props['run'], results: [], project: project('viewer'), data: undefined, act: () => undefined })), /over 2 MB/);
+});
+
+test('a recording that cannot be watched says why: removed, or not sent yet', () => {
+  type Part = Parameters<typeof recordingNote>[0][number];
+  const part = (url: string | null, removed: boolean) => ({ url, startsAt: 0, artifact: { removed } }) as unknown as Part;
+
+  assert.equal(recordingNote([]), null);
+  assert.equal(recordingNote([part('/files/1', false)]), null);
+  assert.equal(recordingNote([part(null, true), part('/files/2', false)]), null);
+  assert.equal(recordingNote([part(null, true)]), 'The recording was removed: recordings of test runs are kept for 30 days');
+  assert.equal(recordingNote([part(null, false)]), 'The runner has not sent the recording.');
+});
+
+test('the step the recording is at is marked for a screen reader too', () => {
+  const step = (reportOf(explored) as Report).steps[0];
+
+  assert.match(render(h(StepRow, { step, current: true, onSeek: null })), /<li[^>]*aria-current="step"/);
+  assert.doesNotMatch(render(h(StepRow, { step, current: false, onSeek: null })), /aria-current/);
+});
+
+test('the list of explorations starts again only when its first page holds other explorations', () => {
+  type Page = NonNullable<Parameters<typeof firstPageKey>[0]>;
+  const page = (ids: number[], goal = 'Check out') => ({ explorations: ids.map((id) => ({ id, goal })), more: true }) as unknown as Page;
+  const shown = firstPageKey(page([12, 11, 10]));
+
+  // Loaded again on an issue moved or a test run: the same explorations, older pages stay.
+  assert.equal(firstPageKey(page([12, 11, 10], 'Check out again')), shown);
+  // A new exploration, or one gone: the list starts again.
+  assert.notEqual(firstPageKey(page([13, 12, 11])), shown);
+  assert.notEqual(firstPageKey(page([12, 10])), shown);
+  assert.equal(firstPageKey(undefined), '');
 });
 
 test('a past exploration in the list opens its report on its run’s page and says what it found', () => {
@@ -444,7 +491,6 @@ test('every phrase of explorations has its Polish', () => {
   const elsewhere: Record<string, string[]> = {
     'actions.tsx': [
       'An exploration of the app found this {kind}.',
-      'Severity',
       'Page',
       'Step',
       'Screenshot',
@@ -486,7 +532,7 @@ test('every phrase of explorations has its Polish', () => {
     );
   }
   // What the core already translates.
-  const core = ['Cancel', 'No repository is set for this project’s tests.', 'Page'];
+  const core = ['Cancel', 'No repository is set for this project’s tests.'];
 
   assert.deepEqual(
     ours.filter((phrase) => !core.includes(phrase) && !(phrase in polish)),

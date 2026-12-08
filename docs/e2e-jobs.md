@@ -354,8 +354,9 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   (a result under `explore` of a run that explored nothing is a test as any other). The
   report's `run.explore` (goal, budgets, why it ended, the agent's summary, steps and findings, each
   finding with its severity, expected and actual behaviour and the steps to reproduce it) is kept with
-  the run as it came, at most 2 MB (past that the steps go first, then the least severe findings,
-  and the record gets `"trimmed": {"steps": n, "findings": m}`, how many of each it lost),
+  the run as it came, at most 2 MB (past that the steps go first, then the least severe findings:
+  the findings are kept issues first, then warnings, the most severe first, and the record gets
+  `"trimmed": {"steps": n, "findings": m}`, how many of each it lost),
   and `GET /runs/{id}` returns it as `explore` (`null` for a run that explored nothing). Any report
   that carries `run.explore` keeps it, posted by a runner or by CI. An issue key in the goal does not
   link the exploration's result to that issue: the goal names what was explored, not what a test

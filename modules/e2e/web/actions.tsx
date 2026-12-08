@@ -153,7 +153,7 @@ export function findingDescription(project: Project, bug: FindingBug): string {
   const lines = [t('An exploration of the app found this {kind}.', { kind: t(KIND_TEXT[finding.kind]) }), ''];
 
   if (finding.severity !== null) {
-    lines.push(`- ${t('Severity')}: ${t(SEVERITY_TEXT[finding.severity])}`);
+    lines.push(`- ${t(SEVERITY_TEXT[finding.severity])}`);
   }
 
   if (finding.path) {

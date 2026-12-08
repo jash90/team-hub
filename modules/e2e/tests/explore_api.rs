@@ -499,7 +499,7 @@ async fn past_explorations_are_listed_newest_first_a_page_at_a_time_without_the_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_of_explorations_holds_forty_unless_more_are_asked_for() {
-    let Hub { runner, viewer, .. } = hub().await;
+    let Hub { app, runner, viewer, .. } = hub().await;
 
     for n in 0..41 {
         let report = exploration_at(&format!("explore-{n}"), &format!("2026-12-08T10:{n:02}:00.000Z"), &format!("Exploration {n}"));
@@ -512,6 +512,22 @@ async fn a_page_of_explorations_holds_forty_unless_more_are_asked_for() {
     assert_eq!(page["explorations"][0]["goal"], "Exploration 40");
     let asked = viewer.get("/projects/WEB/explorations?limit=500").await;
     assert_eq!((asked["explorations"].as_array().map(Vec::len), asked["more"].clone()), (Some(41), json!(false)));
+
+    // Never more than 100 at a time: 60 more explorations (a record and no result of the suite),
+    // copied in the database rather than posted.
+    app.db
+        .write(|tx| {
+            Ok(tx.execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60)
+                 INSERT INTO e2e_run (project_id, format, status, started_at, created_at, explore)
+                 SELECT r.project_id, r.format, r.status, r.started_at, r.created_at, r.explore
+                 FROM n, (SELECT * FROM e2e_run WHERE explore IS NOT NULL ORDER BY id LIMIT 1) r",
+                [],
+            )?)
+        })
+        .unwrap();
+    let capped = viewer.get("/projects/WEB/explorations?limit=500").await;
+    assert_eq!((capped["explorations"].as_array().map(Vec::len), capped["more"].clone()), (Some(100), json!(true)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -533,6 +549,34 @@ async fn an_exploration_whose_record_has_another_shape_is_still_listed() {
         (item["goal"].as_str(), item["ended"].clone(), item["issues"].clone(), item["warnings"].clone(), item["steps"].clone(), item["findingsNotKept"].clone()),
         (Some(""), Value::Null, json!(1), json!(1), json!(12), json!(0))
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_cut_to_2_mb_is_listed_with_the_steps_and_findings_it_did_not_keep() {
+    let Hub { runner, viewer, .. } = hub().await;
+    let finding = |index: usize, kind: &str, severity: i64| json!({ "index": index, "kind": kind, "severity": severity, "expected": "e", "actual": "y".repeat(600_000), "reproduction": [] });
+    let mut report: Value = serde_json::from_str(&explore_report(GOAL)).unwrap();
+    // Over 2 MB: its two steps go, then the warning (the critical issue reported last stays).
+    report["run"]["explore"]["steps"] = json!([{ "index": 1, "title": "a" }, { "index": 2, "title": "b" }]);
+    report["run"]["explore"]["findings"] = json!([finding(0, "warning", 1), finding(1, "issue", 3), finding(2, "issue", 4), finding(3, "issue", 5)]);
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report.to_string()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+
+    let item = viewer.get("/projects/WEB/explorations").await["explorations"][0].clone();
+    assert_eq!((item["issues"].clone(), item["warnings"].clone(), item["steps"].clone(), item["findingsNotKept"].clone()), (json!(3), json!(0), json!(2), json!(1)));
+    let detail = viewer.get(&format!("/runs/{}", item["id"])).await;
+    assert_eq!(detail["explore"]["trimmed"], json!({ "steps": 2, "findings": 1 }));
+
+    // A count the record holds as it came, and one below zero, which counts as none.
+    for (lost, listed) in [(json!(2), json!(2)), (json!(-4), json!(0))] {
+        let mut report: Value = serde_json::from_str(&exploration_at(&format!("explore-lost-{lost}"), "2026-12-09T10:00:00.000Z", GOAL)).unwrap();
+        report["run"]["explore"]["trimmed"] = json!({ "steps": 3, "findings": lost });
+        let (status, posted) = post_report(&runner, "/projects/WEB/runs", &report.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+
+        let item = viewer.get("/projects/WEB/explorations").await["explorations"][0].clone();
+        assert_eq!((item["steps"].clone(), item["findingsNotKept"].clone()), (json!(4), listed), "trimmed findings {lost}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

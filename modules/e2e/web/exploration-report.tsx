@@ -33,7 +33,7 @@ import {
   type ExploreFinding,
   type ExploreStep,
 } from './exploration.ts';
-import { Player, offsetIn, recordingFor, recordingsOf, stepAt } from './player.tsx';
+import { Player, offsetIn, recordingFor, recordingsOf, stepAt, type Recording } from './player.tsx';
 import { partsToWatch } from './recordings.ts';
 import { BASE, RunStatusTag, Stat, artifactUrl, duration, isOurs, runPath } from './shared.tsx';
 
@@ -63,7 +63,7 @@ function stepAnchor(index: number): string {
   return `e2e-explore-step-${index}`;
 }
 
-function StepRow({ step, current, onSeek }: { step: ExploreStep; current: boolean; onSeek: (() => void) | null }) {
+export function StepRow({ step, current, onSeek }: { step: ExploreStep; current: boolean; onSeek: (() => void) | null }) {
   const head = (
     <>
       <span className="e2e-explore-step-number">{step.index}</span>
@@ -74,7 +74,7 @@ function StepRow({ step, current, onSeek }: { step: ExploreStep; current: boolea
   );
 
   return (
-    <li id={stepAnchor(step.index)} className={current ? 'e2e-explore-step e2e-explore-step-now' : 'e2e-explore-step'}>
+    <li id={stepAnchor(step.index)} className={current ? 'e2e-explore-step e2e-explore-step-now' : 'e2e-explore-step'} aria-current={current ? 'step' : undefined}>
       {onSeek ? (
         <button type="button" className="e2e-explore-step-head" title={t('Show this step in the recording')} onClick={onSeek}>
           {head}
@@ -181,6 +181,28 @@ function FindingCard({
   );
 }
 
+/** Why none of the exploration's recordings can be watched; null when one can, or there is none. */
+export function recordingNote(recordings: Recording[]): string | null {
+  if (recordings.length === 0 || recordings.some((recording) => recording.url !== null)) {
+    return null;
+  }
+
+  return recordings.some((recording) => recording.artifact.removed) ? t('The recording was removed: recordings of test runs are kept for 30 days') : t('The runner has not sent the recording.');
+}
+
+/** What the run did not keep of a record over 2 MB, leaving out what it lost none of. */
+function trimmedText({ steps, findings }: { steps: number; findings: number }): string | null {
+  if (steps > 0 && findings > 0) {
+    return t('The report was over 2 MB, so the run did not keep {steps} steps and {findings} of the least severe findings.', { steps, findings });
+  }
+
+  if (steps > 0) {
+    return t('The report was over 2 MB, so the run did not keep {steps} steps.', { steps });
+  }
+
+  return findings > 0 ? t('The report was over 2 MB, so the run did not keep {findings} of the least severe findings.', { findings }) : null;
+}
+
 /**
  * The report of an exploration: its goal, why it ended and the agent's summary with the budgets and
  * the cost; the steps the agent ran, each of which seeks the recording to its moment; and the
@@ -207,6 +229,8 @@ export function ExplorationReportView({ report, run, results, project, data, act
   const recording = playable === -1 ? null : (recordings[recordingIndex] ?? null);
   const current: E2eSessionStep | null = recording && recording.url !== null ? stepAt(playerSteps, recording, seconds) : null;
   const issues = report.findings.filter((finding) => finding.kind === 'issue').length;
+  const noRecording = recordingNote(recordings);
+  const lost = report.trimmed ? trimmedText(report.trimmed) : null;
   // What the exploration took: the run's, unless the run also ran the suite; then its result's own.
   const spent = run.explored || !result ? { durationMs: run.durationMs, costUsd: run.costUsd } : { durationMs: result.durationMs, costUsd: result.costUsd };
 
@@ -297,11 +321,7 @@ export function ExplorationReportView({ report, run, results, project, data, act
             <Stat label={t('time')} value={report.timeoutMs !== null ? `${duration(spent.durationMs)} / ${duration(report.timeoutMs)}` : duration(spent.durationMs)} />
             {spent.costUsd !== null && <Stat label={t('model cost')} value={cost(spent.costUsd)} />}
           </div>
-          {report.trimmed && (
-            <p className="muted">
-              {t('The report was over 2 MB, so the run did not keep {steps} steps and {findings} of the least severe findings.', { steps: report.trimmed.steps, findings: report.trimmed.findings })}
-            </p>
-          )}
+          {lost && <p className="muted">{lost}</p>}
         </div>
       </section>
 
@@ -316,6 +336,7 @@ export function ExplorationReportView({ report, run, results, project, data, act
             <Player recordings={recordings} index={recordingIndex} onIndex={setRecordingIndex} videoRef={videoRef} steps={playerSteps} current={current} onTime={follow} onStep={seek} />
           </div>
         )}
+        {noRecording && <p className="muted panel-empty">{noRecording}</p>}
         {report.steps.length === 0 ? (
           <p className="muted panel-empty">{report.trimmed && report.trimmed.steps > 0 ? t('The steps were not kept: the report was over 2 MB.') : t('The agent ran no steps.')}</p>
         ) : (
@@ -384,18 +405,31 @@ export function ExplorationRow({ item, projectKey }: { item: E2eExploration; pro
   );
 }
 
+/**
+ * Which explorations a first page of the list holds. The page is loaded again on any change to the
+ * project's runs or their issues, most of which leave it as it was: only other explorations in it
+ * start the list again.
+ */
+export function firstPageKey(page: E2eExplorations | undefined): string {
+  return page ? page.explorations.map((item) => item.id).join(',') : '';
+}
+
 /** A project's past explorations, newest first, each opening its report; older ones a page at a time. */
 export function ExplorationList({ project }: { project: Project }) {
   const first = useRemote(() => api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations`), [project.key], isOurs(project));
   const [older, setOlder] = useState<E2eExploration[]>([]);
   const [moreOlder, setMoreOlder] = useState<boolean | null>(null);
   const [busy, run] = useBusy();
+  const key = firstPageKey(first.data);
+  // The first page shown, so an older page asked for after another first page is dropped.
+  const shown = useRef(key);
 
-  // A new first page (a run arrived or went) starts the list again.
+  // A first page of other explorations (a run arrived or went) starts the list again.
   useEffect(() => {
+    shown.current = key;
     setOlder([]);
     setMoreOlder(null);
-  }, [first.data]);
+  }, [key]);
 
   if (!first.data) {
     return first.error ? <ErrorNote message={first.error} /> : <SkeletonRows rows={4} />;
@@ -422,7 +456,12 @@ export function ExplorationList({ project }: { project: Project }) {
             onClick={() =>
               void run(async () => {
                 const last = items[items.length - 1];
+                const base = key;
                 const page = await api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations?before=${last.id}`);
+
+                if (shown.current !== base) {
+                  return;
+                }
 
                 setOlder((earlier) => [...earlier, ...page.explorations]);
                 setMoreOlder(page.more);

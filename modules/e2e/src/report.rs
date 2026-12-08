@@ -669,10 +669,10 @@ pub fn parse_json(bytes: &[u8]) -> ApiResult<ParsedRun> {
 }
 
 /// The report's `run.explore` as a run keeps it: as it came, unless it is larger than
-/// `MAX_EXPLORE_BYTES`; then without its steps, and without as many of its last (least severe)
-/// findings as it takes, with `"trimmed": {"steps": n, "findings": m}` saying how many of each it
-/// lost, so a reader can tell a record that was cut from one with nothing more in it. None for
-/// anything but an object.
+/// `MAX_EXPLORE_BYTES`; then without its steps, and without as many of its least severe findings
+/// as it takes (its findings ordered as the report lists them, `finding_rank`), with
+/// `"trimmed": {"steps": n, "findings": m}` saying how many of each it lost, so a reader can tell
+/// a record that was cut from one with nothing more in it. None for anything but an object.
 fn kept_explore(explore: &Value) -> Option<String> {
     let Value::Object(fields) = explore else { return None };
     let whole = serde_json::to_string(explore).ok()?;
@@ -693,6 +693,9 @@ fn kept_explore(explore: &Value) -> Option<String> {
         Some(Value::Array(findings)) => std::mem::take(findings),
         _ => Vec::new(),
     };
+    // The framework keeps them in the order reported: a critical issue reported last is not the
+    // one to lose. A stable sort, so findings that rank alike stay in the order reported.
+    findings.sort_by_key(finding_rank);
     // Measured with the most the marker can say (every finding lost), so the record written, which
     // says how many were lost, is never longer than the one measured.
     fields.insert(TRIMMED.to_string(), serde_json::json!({ "steps": steps, "findings": findings.len() }));
@@ -723,6 +726,19 @@ fn kept_explore(explore: &Value) -> Option<String> {
     fields.insert(TRIMMED.to_string(), serde_json::json!({ "steps": steps, "findings": lost }));
 
     serde_json::to_string(&fields).ok()
+}
+
+/// Where a finding of `run.explore` ranks, as the report lists them (`orderFindings` of the web
+/// app): issues, then warnings, then anything else; the most severe first; then by `index`.
+fn finding_rank(finding: &Value) -> (u8, std::cmp::Reverse<i64>, i64) {
+    let kind = match finding.get("kind").and_then(Value::as_str) {
+        Some("issue") => 0,
+        Some("warning") => 1,
+        _ => 2,
+    };
+    let severity = finding.get("severity").and_then(Value::as_i64).unwrap_or(0);
+
+    (kind, std::cmp::Reverse(severity), finding.get("index").and_then(Value::as_i64).unwrap_or(0))
 }
 
 // ---------- JUnit XML ----------
@@ -1250,6 +1266,21 @@ mod tests {
         assert_eq!(kept["findings"].as_array().map(Vec::len), Some(2));
         assert_eq!(kept[TRIMMED], serde_json::json!({ "steps": 2, "findings": 1 }));
         assert!(kept_explore(&both).unwrap().len() <= MAX_EXPLORE_BYTES);
+    }
+
+    #[test]
+    fn a_record_cut_to_size_keeps_a_critical_issue_reported_last_and_loses_the_least_severe_findings() {
+        let finding = |index: usize, kind: &str, severity: i64| serde_json::json!({ "index": index, "kind": kind, "severity": severity, "actual": "y".repeat(500_000) });
+        // As the framework writes them: in the order reported, the critical issue last.
+        let record = serde_json::json!({ "goal": "g", "steps": [], "findings": [
+            finding(0, "warning", 1), finding(1, "warning", 3), finding(2, "issue", 2), finding(3, "warning", 2), finding(4, "issue", 4), finding(5, "issue", 5)
+        ] });
+        let kept: Value = serde_json::from_str(&kept_explore(&record).unwrap()).unwrap();
+        let ranked: Vec<(String, i64)> =
+            kept["findings"].as_array().unwrap().iter().map(|f| (f["kind"].as_str().unwrap().to_string(), f["severity"].as_i64().unwrap())).collect();
+
+        assert_eq!(ranked, vec![("issue".to_string(), 5), ("issue".to_string(), 4), ("issue".to_string(), 2), ("warning".to_string(), 3)]);
+        assert_eq!(kept[TRIMMED], serde_json::json!({ "steps": 0, "findings": 2 }));
     }
 
     #[test]
