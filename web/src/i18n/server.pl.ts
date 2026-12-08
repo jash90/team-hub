@@ -45,6 +45,18 @@ export const exact: Record<string, string> = {
   'GitHub does not let team-hub merge in this repository; the GitHub App needs write access':
     'GitHub nie pozwala team-hub scalać w tym repozytorium; aplikacja GitHub potrzebuje prawa zapisu',
   'Only an open pull request can be merged': 'Scalić można tylko otwarty pull request',
+  // ---- comments and reviews sent from team-hub as the person's own ----
+  'GitHub did not confirm it took this, but it may have; look at the conversation before sending it again':
+    'GitHub nie potwierdził, że to przyjął, ale mógł to zrobić; zanim wyślesz ponownie, sprawdź rozmowę',
+  'Link your GitHub account in Settings → Profile first: comments and reviews from here are sent as you on GitHub, never as the app':
+    'Najpierw połącz konto GitHub w Ustawienia → Profil: komentarze i recenzje stąd idą na GitHubie jako Ty, nigdy jako aplikacja',
+  'Only an open pull request can be approved or have changes requested': 'Zatwierdzić albo poprosić o zmiany można tylko w otwartym pull requeście',
+  'You cannot approve your own pull request': 'Nie możesz zatwierdzić własnego pull requesta',
+  'You cannot request changes on your own pull request': 'Nie możesz poprosić o zmiany we własnym pull requeście',
+  'A comment needs some text': 'Komentarz potrzebuje treści',
+  'A request for changes needs a few words on what to change': 'Prośba o zmiany potrzebuje kilku słów o tym, co zmienić',
+  'A review that neither approves nor asks for changes needs some text': 'Recenzja, która ani nie zatwierdza, ani nie prosi o zmiany, potrzebuje treści',
+  'A comment or a review can be at most 65536 characters long': 'Komentarz albo recenzja może mieć najwyżej 65536 znaków',
   // why a merged pull request's branch was kept (GithubMerged.branchError)
   'The branch is in a fork, which team-hub does not touch': 'Gałąź jest w forku, którego team-hub nie rusza',
   'The default branch is never deleted': 'Domyślna gałąź nigdy nie jest usuwana',
@@ -676,6 +688,11 @@ export const patterns: Record<string, string> = {
   'No mail is sent about "{kind}"': 'Nie wysyłamy maili o „{kind}”',
   'GitHub will not merge it: {said}': 'GitHub go nie scali: {t:said}',
   'GitHub answered {status} to the merge: {said}': 'GitHub odpowiedział kodem {status} na scalanie: {t:said}',
+  'Your GitHub account {login} cannot see {repo}; ask for access to it on GitHub':
+    'Twoje konto GitHub {login} nie widzi repozytorium {repo}; poproś o dostęp do niego na GitHubie',
+  'GitHub does not let your account {login} do that in {repo}: {said}': 'GitHub nie pozwala Twojemu kontu {login} zrobić tego w {repo}: {t:said}',
+  'GitHub refused it: {said}': 'GitHub tego nie przyjął: {t:said}',
+  'GitHub could not take it ({status}): {said}': 'GitHub nie mógł tego przyjąć ({status}): {t:said}',
   // ---- git access a runner is given with its work ----
   'No GitHub App installation reaches {repo} in this project, so the runner gets no git access for this run; connect the repository through the GitHub App, then start the run again':
     'Żadna instalacja aplikacji GitHub nie sięga do {repo} w tym projekcie, więc runner nie dostaje dostępu do gita dla tego uruchomienia; połącz repozytorium przez aplikację GitHub i uruchom ponownie',

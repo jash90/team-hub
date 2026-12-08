@@ -541,8 +541,14 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
             };
 
             if let Some((review, trigger)) = verdict {
-                tx.execute("UPDATE gh_pr SET review = ?1 WHERE id = ?2", (review, stored.id))?;
-                result.actions.extend(stored.issues.iter().map(|issue_id| Action::Rule { issue_id: *issue_id, trigger, closes: false }));
+                // The same review again (team-hub took it in when it was sent) runs its rule once.
+                let review_id = payload["review"]["id"].as_i64();
+                let ran: Option<i64> = query_one(tx, "SELECT review_id FROM gh_pr WHERE id = ?1", [stored.id], |row| row.get(0))?.flatten();
+                tx.execute("UPDATE gh_pr SET review = ?1, review_id = coalesce(?3, review_id) WHERE id = ?2", (review, stored.id, review_id))?;
+
+                if review_id.is_none() || review_id != ran {
+                    result.actions.extend(stored.issues.iter().map(|issue_id| Action::Rule { issue_id: *issue_id, trigger, closes: false }));
+                }
             }
 
             result.touch(&stored.issues);

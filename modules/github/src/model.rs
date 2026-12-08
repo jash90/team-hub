@@ -219,6 +219,58 @@ pub struct GithubPrConversation {
     pub truncated: bool,
     /// Why GitHub could not be asked, or could not be asked for all of it; what was read is listed anyway.
     pub error: Option<String>,
+    /// The caller may comment and review here: they may edit the project's issues.
+    pub can_reply: bool,
+    /// The GitHub login the caller linked in Settings → Profile; absent when they linked none, and
+    /// then they cannot comment or review from here: what is sent from here is theirs on GitHub,
+    /// never the app's.
+    pub login: Option<String>,
+}
+
+/// What a review sent from team-hub says about the change, as GitHub names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[ts(export)]
+pub enum ReviewEvent {
+    Approve,
+    RequestChanges,
+    /// A summary that neither approves nor asks for changes.
+    Comment,
+}
+
+impl ReviewEvent {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "APPROVE",
+            Self::RequestChanges => "REQUEST_CHANGES",
+            Self::Comment => "COMMENT",
+        }
+    }
+
+    /// It approves or asks for changes: GitHub counts it, and the project's rules follow it.
+    pub fn is_verdict(self) -> bool {
+        self != Self::Comment
+    }
+}
+
+/// A comment on a pull request's conversation, sent from team-hub as the person's own.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentInput {
+    pub body: String,
+}
+
+/// A review of a pull request, sent from team-hub as the person's own.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewInput {
+    pub event: ReviewEvent,
+    /// The summary; it may be left empty only for an approval.
+    #[serde(default)]
+    pub body: String,
+    /// The head commit the person saw (`GithubPrDetail::head_sha`): the review is of that commit,
+    /// and it is refused when commits came after it.
+    pub head_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

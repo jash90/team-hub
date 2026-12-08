@@ -4,12 +4,14 @@
 
 use axum::extract::{Path, State};
 use axum::Json;
+use hub_app::access::project_access_by_id;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use serde_json::Value;
 
 use crate::client::GithubClient;
 use crate::ingest::normalize_time;
+use crate::link::linked_login;
 use crate::model::{ConversationKind, GithubPrConversation, GithubPrConversationEntry};
 use crate::routes::pull_for_reading;
 
@@ -54,7 +56,7 @@ impl GithubClient {
     }
 }
 
-fn entry(kind: ConversationKind, item: &Value, at: &str) -> GithubPrConversationEntry {
+pub(crate) fn entry(kind: ConversationKind, item: &Value, at: &str) -> GithubPrConversationEntry {
     GithubPrConversationEntry {
         kind,
         author: item["user"]["login"].as_str().map(String::from),
@@ -68,7 +70,7 @@ fn entry(kind: ConversationKind, item: &Value, at: &str) -> GithubPrConversation
 /// What a review says, or nothing for one that is not part of the conversation: a review still
 /// pending (only its author sees it, and it has not been sent), and one that only holds comments
 /// on lines of the diff, with no summary of its own.
-fn review_kind(review: &Value) -> Option<ConversationKind> {
+pub(crate) fn review_kind(review: &Value) -> Option<ConversationKind> {
     let kind = match review["state"].as_str()? {
         "APPROVED" => ConversationKind::Approved,
         "CHANGES_REQUESTED" => ConversationKind::ChangesRequested,
@@ -127,15 +129,26 @@ pub fn conversation(comments: ApiResult<Listed>, reviews: ApiResult<Listed>) -> 
         entries.retain(|entry| entry.at <= up_to);
     }
 
-    GithubPrConversation { entries, truncated, error }
+    GithubPrConversation { entries, truncated, error, can_reply: false, login: None }
 }
 
 /// What has been said on a pull request: its comments and its reviews with their summaries,
 /// oldest first, read from GitHub for whoever sees the project of its repository. Its own call,
 /// so the rest of the page does not wait for it. When GitHub cannot be asked (no installation
-/// reaches the repository, unreachable), the answer says why in `error` instead of failing.
+/// reaches the repository, unreachable), the answer says why in `error` instead of failing. It
+/// also says whether the caller may answer from here, and as which GitHub account
+/// (`crate::replies`).
 pub async fn pull_conversation(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> ApiResult<Json<GithubPrConversation>> {
-    let (repo, number) = app.run(move |app| app.read(|connection| pull_for_reading(connection, &user, id))).await?;
+    let (repo, number, can_reply, login) = app
+        .run(move |app| {
+            app.read(|connection| {
+                let (repo, number) = pull_for_reading(connection, &user, id)?;
+                let can_reply = project_access_by_id(connection, &user, repo.project_id)?.require_edit().is_ok();
+
+                Ok((repo, number, can_reply, linked_login(connection, user.id)?))
+            })
+        })
+        .await?;
     let worker = app.clone();
 
     tokio::task::spawn_blocking(move || match GithubClient::for_repo(&worker, &repo) {
@@ -144,7 +157,7 @@ pub async fn pull_conversation(State(app): State<App>, user: AuthUser, Path(id):
     })
     .await
     .map_err(|_| ApiError::internal("reading the pull request was interrupted"))
-    .map(Json)
+    .map(|read| Json(GithubPrConversation { can_reply, login, ..read }))
 }
 
 #[cfg(test)]

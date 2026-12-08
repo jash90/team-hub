@@ -31,6 +31,8 @@ export const pl: Record<string, string> = {
   Write: 'Pisz',
   Preview: 'Podgląd',
   'Nothing to preview': 'Nie ma czego pokazać',
+  'Kept as it is in Confluence; edit it there.': 'Zachowane tak, jak jest w Confluence; edytuj tam.',
+  'Confluence: {name}. Kept as it is in Confluence; edit it there.': 'Confluence: {name}. Zachowane tak, jak jest w Confluence; edytuj tam.',
   Unassigned: 'Nieprzypisane',
   Close: 'Zamknij',
   'Choose…': 'Wybierz…',

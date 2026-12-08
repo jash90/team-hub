@@ -218,4 +218,9 @@ CREATE TABLE gh_user_link (
 UPDATE user SET github_login = NULL;
 CREATE UNIQUE INDEX user_github_login ON user (github_login) WHERE github_login IS NOT NULL;
 "#,
+    r#"
+-- The GitHub id of the last review of a pull request whose rule ran. A delivery that repeats it
+-- (GitHub's webhook after a review sent from team-hub, or a redelivery) runs no rule.
+ALTER TABLE gh_pr ADD COLUMN review_id INTEGER;
+"#,
 ];
