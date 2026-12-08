@@ -224,11 +224,12 @@ fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<Grant, Refusal>> 
 }
 
 /// Whether a refusal is of the refresh token itself: it expired, was used already, or the person
-/// revoked the app's access (`invalid_grant`). Atlassian also answers `unauthorized_client` when
-/// it no longer knows a refresh token. Only a new consent helps then. Anything else (the app's own
-/// credentials refused, say) says nothing about this organization's connection.
+/// revoked the app's access or changed their password (`invalid_grant`, as Atlassian documents
+/// it). Only a new consent helps then. Anything else (the app's own credentials refused, say)
+/// says nothing about this organization's connection, and leaves it as it is: wrongly breaking it
+/// would throw its tokens away.
 fn refuses_refresh_token(refusal: &Refusal) -> bool {
-    matches!(refusal.code.as_str(), "invalid_grant" | "unauthorized_client")
+    refusal.code == "invalid_grant"
 }
 
 #[derive(Deserialize)]
@@ -741,7 +742,7 @@ mod tests {
         let refusal = |code: &str| Refusal { code: code.to_string(), description: String::new() };
 
         assert!(refuses_refresh_token(&refusal("invalid_grant")));
-        assert!(refuses_refresh_token(&refusal("unauthorized_client")));
+        assert!(!refuses_refresh_token(&refusal("unauthorized_client")));
         assert!(!refuses_refresh_token(&refusal("invalid_client")));
         assert!(!refuses_refresh_token(&refusal("")));
     }
