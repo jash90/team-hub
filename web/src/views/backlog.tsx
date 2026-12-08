@@ -8,7 +8,7 @@ import type { Sprint } from '../bindings/Sprint.ts';
 import { useIssueDrag, type DropSpot } from '../components/dnd.ts';
 import { Icon } from '../components/icon.tsx';
 import { IssueLine, canEdit } from '../components/issue-bits.tsx';
-import { Button, ConfirmDialog, Empty, ErrorNote, Menu, Spinner, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
+import { Button, ConfirmDialog, Empty, ErrorNote, Menu, Skeleton, SkeletonGroup, SkeletonRows, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { changesIssues, useProject, useRemote, useStored } from '../session.tsx';
@@ -203,8 +203,27 @@ export function BacklogView() {
     return <ErrorNote message={backlog.error} />;
   }
 
+  // First load only: on a reload the old data stays on screen (see `components/ui/skeleton.tsx`).
   if (!backlog.data) {
-    return <Spinner />;
+    return (
+      <div className="view">
+        <header className="view-head">
+          <div>
+            <h1>{t('Backlog')}</h1>
+          </div>
+        </header>
+        <SkeletonGroup className="backlog-main">
+          {[3, 6].map((rows) => (
+            <section key={rows} className="backlog-section">
+              <header className="backlog-head">
+                <Skeleton width={140} height={14} />
+              </header>
+              <SkeletonRows rows={rows} />
+            </section>
+          ))}
+        </SkeletonGroup>
+      </div>
+    );
   }
 
   const data = backlog.data;
