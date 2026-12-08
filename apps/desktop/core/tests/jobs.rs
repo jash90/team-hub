@@ -628,6 +628,33 @@ async fn an_exploration_opens_the_address_it_was_asked_for_toward_its_goal_and_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_config_of_an_exploration_is_never_written_through_a_link_the_repository_left_at_its_path() {
+    let (bench, hub, host) = ready("explore-link", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    // A file of the runner's, outside the job's folder.
+    let target = bench.data.path().join("precious.txt");
+    std::fs::write(&target, "keep me").unwrap();
+
+    // The repository puts a link where the runner writes the exploration's config.
+    let seed = host.seed();
+    std::os::unix::fs::symlink(&target, seed.join("e2e/e2e.team-hub-explore.config.ts")).unwrap();
+    git(&seed, &["add", "--all"]);
+    git(&seed, &["commit", "-m", "A link"]);
+    git(&seed, &["push", "origin", "HEAD:main"]);
+
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    assert!(seen["config"].as_str().unwrap().contains("const url = \"http://127.0.0.1:4173\";"), "{seen:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_without_a_goal_or_an_address_fails_before_anything_runs() {
     let (bench, hub, _host) = ready("explore-nothing", "pass").await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);

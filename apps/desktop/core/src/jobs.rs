@@ -773,7 +773,7 @@ impl JobRunner {
             let app_url = job.app_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| Failure::because("The job names no address of an app to explore."))?;
             let config = suite.join(EXPLORE_CONFIG);
 
-            std::fs::write(&config, explore_config(&picked.config, app_url, job.id))
+            write_new(&config, explore_config(&picked.config, app_url, job.id).as_bytes())
                 .and_then(|()| self.hand_over_file(&config))
                 .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
             session.push(&format!("[runner] Exploring {app_url} with {} (the suite's {} pointed at it)", EXPLORE_CONFIG, picked.config));
@@ -1188,6 +1188,22 @@ pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64) -> String 
          \x20 targets: [{{ ...first, app: {{ ...first.app, url, command: undefined, readyUrl: undefined }} }}, ...others],\n\
          }};\n"
     )
+}
+
+/// Writes a file of the runner's into the job's folder, never through what is at its path: the
+/// repository and its install command, which ran as the job's user, may have put a link there to
+/// a file the runner may write and the job may not. What is there goes, and the file is made anew.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path)?,
+        Ok(_) => std::fs::remove_file(path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(bytes)
 }
 
 fn owned(words: &[&str]) -> Vec<String> {
