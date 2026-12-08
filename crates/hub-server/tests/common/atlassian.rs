@@ -109,7 +109,7 @@ fn issue(state: &mut AtlassianState, with_refresh: bool) -> Value {
     state.issued += 1;
     let access = format!("at-{}", state.issued);
     state.access_tokens.push(access.clone());
-    let mut grant = json!({ "access_token": access, "expires_in": state.expires_in, "token_type": "Bearer", "scope": "offline_access read:jira-work" });
+    let mut grant = json!({ "access_token": access, "expires_in": state.expires_in, "token_type": "Bearer", "scope": hub_app::services::atlassian::SCOPES.join(" ") });
 
     if with_refresh {
         let refresh = format!("rt-{}", state.issued);

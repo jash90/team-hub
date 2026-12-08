@@ -568,14 +568,32 @@ pub struct Linked {
     pub state: AtlassianState,
     pub cloud_id: Option<String>,
     pub site_url: Option<String>,
+    /// What Atlassian said it granted, separated by spaces; empty when it did not say.
+    pub scopes: String,
+}
+
+impl Linked {
+    /// Whether the connection was granted every Jira scope the app asks for now. One made before
+    /// a scope was added lacks it until an owner connects again; one whose grant named no scopes
+    /// is taken to have them.
+    pub fn grants_jira(&self) -> bool {
+        let granted: Vec<&str> = self.scopes.split_whitespace().collect();
+
+        granted.is_empty() || SCOPES.iter().filter(|scope| scope.contains("jira")).all(|scope| granted.contains(scope))
+    }
 }
 
 /// The organization's connection, whatever its state; none when it has none.
 pub fn linked(connection: &Connection, org_id: Id) -> ApiResult<Option<Linked>> {
-    query_one(connection, "SELECT state, cloud_id, site_url FROM atlassian_connection WHERE org_id = ?1", [org_id], |row| {
+    query_one(connection, "SELECT state, cloud_id, site_url, scopes FROM atlassian_connection WHERE org_id = ?1", [org_id], |row| {
         let state: String = row.get(0)?;
 
-        Ok(Linked { state: AtlassianState::parse(&state).unwrap_or(AtlassianState::Broken), cloud_id: row.get(1)?, site_url: row.get(2)? })
+        Ok(Linked {
+            state: AtlassianState::parse(&state).unwrap_or(AtlassianState::Broken),
+            cloud_id: row.get(1)?,
+            site_url: row.get(2)?,
+            scopes: row.get(3)?,
+        })
     })
 }
 

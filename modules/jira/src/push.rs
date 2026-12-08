@@ -76,9 +76,7 @@ impl Session {
             return Err(ApiError::conflict("Changes can be sent to Jira Cloud only"));
         }
 
-        let came_from: String =
-            app.read(|connection| Ok(query_one(connection, "SELECT base_url FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?))?
-                .unwrap_or_default();
+        let came_from = app.read(|connection| write_back::came_from(connection, project_id))?;
 
         write_back::same_site(&came_from, client.site())?;
 

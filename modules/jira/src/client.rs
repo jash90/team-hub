@@ -160,7 +160,8 @@ pub enum Reach {
     /// stopped working, or waits for an owner to pick a site, is an error, never the API token.
     Atlassian(atlassian::Linked),
     /// Jira Cloud with its address, an e-mail and an API token, as long as the organization is not
-    /// connected to Atlassian; or nothing set up yet.
+    /// connected to Atlassian, or its connection was granted less of Jira than the app asks for
+    /// now (made before a scope was added: Jira would reject what needs it); or nothing set up yet.
     Token(Settings),
 }
 
@@ -172,8 +173,8 @@ pub fn reach(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<R
     }
 
     Ok(match atlassian::linked(connection, org_id)? {
-        Some(linked) => Reach::Atlassian(linked),
-        None => Reach::Token(settings),
+        Some(linked) if linked.grants_jira() => Reach::Atlassian(linked),
+        _ => Reach::Token(settings),
     })
 }
 

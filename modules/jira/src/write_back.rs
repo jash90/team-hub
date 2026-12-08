@@ -42,6 +42,13 @@ pub fn same_site(came_from: &str, site: &str) -> ApiResult<()> {
     )))
 }
 
+/// The address of the site a project was imported from; empty when none is known.
+pub fn came_from(connection: &Connection, project_id: Id) -> ApiResult<String> {
+    let base_url: Option<String> = query_one(connection, "SELECT base_url FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?;
+
+    Ok(base_url.unwrap_or_default())
+}
+
 pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     let on: Option<bool> = query_one(connection, "SELECT write_back FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?;
 

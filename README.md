@@ -261,7 +261,8 @@ renewed when Jira rejects it, and are written as the person who connected. Links
 site's own address. The e-mail and API token in the Jira settings keep working until an owner
 connects, and are not used after that: a connection that stopped working, or waits for an owner to
 pick its site, stops Jira with that message until an owner connects again, and disconnecting goes
-back to the token. Jira Server and Data Center (an address and a personal access token, without an
+back to the token. A connection granted fewer Jira permissions than the app asks for now (made
+before one was added) leaves Jira on the token until an owner connects again. Jira Server and Data Center (an address and a personal access token, without an
 e-mail) keep their own settings. Changes of a project are sent only to the site it was imported
 from: connected to another site, an organization gets an error instead of writing into the wrong
 Jira. Confluence still uses the address and API token in its own settings.

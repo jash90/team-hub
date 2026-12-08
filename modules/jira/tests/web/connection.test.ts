@@ -22,6 +22,7 @@ test('a broken connection, or one waiting for its site, is a problem: nothing go
   assert.equal(atlassianNote({ ...base, atlassianState: 'broken' })?.ok, false);
   assert.match(atlassianNote({ ...base, atlassianState: 'broken' })?.phrase ?? '', /the API token is not used instead/);
   assert.equal(atlassianNote({ ...base, atlassianState: 'choosing' })?.ok, false);
+  assert.match(atlassianNote({ ...base, atlassianState: 'choosing' })?.phrase ?? '', /^An owner still has to choose the Atlassian site of this organization\./);
 });
 
 test('an address and a token, or Jira Server, say nothing of Atlassian', () => {

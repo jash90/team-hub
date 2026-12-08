@@ -604,6 +604,10 @@ async fn switch_write_back(
 
         if update.on {
             let mut client = client::connect(app, user.org)?;
+            let came_from = app.read(|connection| write_back::came_from(connection, project_id))?;
+
+            // Not even switched on toward another site: its issues would be made there.
+            write_back::same_site(&came_from, client.site())?;
             client.detect()?;
 
             if !client.cloud {

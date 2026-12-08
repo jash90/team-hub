@@ -157,7 +157,10 @@ impl KeySource for JiraKeys {
         let (key, remote_key) = app.read(|connection| project(connection, project_id))?;
         let org_id = app.read(|connection| project_org(connection, project_id))?;
         let client = client::connect(app, org_id)?;
+        let came_from = app.read(|connection| write_back::came_from(connection, project_id))?;
 
+        // Made only on the site the project came from, as its changes are.
+        write_back::same_site(&came_from, client.site())?;
         app.read(|connection| check_numbers(connection, project_id, &key))?;
 
         let mut tickets = Vec::new();

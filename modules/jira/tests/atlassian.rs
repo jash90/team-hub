@@ -10,7 +10,7 @@ use axum::http::{Method, StatusCode};
 use common::{connected, other_company, small, Setup, BASIC, CLOUD_ID, SITE};
 use hub_app::db::query_one;
 use hub_app::secrets::get_org_secret;
-use hub_app::services::atlassian::{ACCESS_TOKEN, REFRESH_TOKEN};
+use hub_app::services::atlassian::{ACCESS_TOKEN, REFRESH_TOKEN, SCOPES};
 use hub_app::services::issues::{create_issue, update_issue};
 use hub_app::services::orgs::FIRST_ORG;
 use hub_app::{ApiResult, App};
@@ -57,6 +57,32 @@ fn retitle(setup: &Setup, key: &str, summary: &str) {
     let id: Id = setup.app.read(|connection| Ok(connection.query_row("SELECT id FROM issue WHERE key = ?1", [key], |row| row.get(0))?)).unwrap();
 
     change(setup, |tx| update_issue(tx, id, &IssuePatch { summary: Some(summary.to_string()), ..Default::default() }));
+}
+
+/// An issue made here in project WEB, as a person makes one.
+async fn create_here(setup: &Setup, summary: &str) -> ApiResult<Id> {
+    let actor = setup.admin.user.actor();
+    let app = setup.app.clone();
+    let summary = summary.to_string();
+
+    tokio::task::spawn_blocking(move || {
+        app.write_creating(actor, |tx| {
+            create_issue(tx, FIRST_ORG, &NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { summary: Some(summary.clone()), ..Default::default() } })
+        })
+    })
+    .await
+    .unwrap()
+}
+
+/// Whether any of the requests is one a session makes when it opens: what Jira is, who the token
+/// is, the fields.
+fn opens_a_session(calls: &[(String, String)]) -> bool {
+    calls.iter().any(|call| ["/serverInfo", "/myself", "/rest/api/2/field"].iter().any(|end| path(call).ends_with(end)))
+}
+
+/// What Atlassian granted organization 1's connection.
+fn grant(setup: &Setup, scopes: &str) {
+    setup.app.db.write(|tx| Ok(tx.execute("UPDATE atlassian_connection SET scopes = ?1 WHERE org_id = ?2", (scopes, FIRST_ORG))?)).unwrap();
 }
 
 /// A round of the worker with sessions made anew; `pulling` also brings Jira's changes. What it
@@ -195,13 +221,28 @@ async fn an_access_token_that_runs_out_mid_import_is_renewed_once_and_the_import
 async fn a_token_jira_rejects_again_is_renewed_only_once() {
     let setup = through_atlassian().await;
 
-    setup.fake.with(|upstream| upstream.bearers = Some(Arc::new(|_: &str| false)));
+    // Jira rejects every token, and answers the request made again with the renewed one with a
+    // 503: the attempt after it is rejected once more, and is not renewed again.
+    let myself = format!("GET /ex/jira/{CLOUD_ID}/rest/api/3/myself");
+
+    setup.fake.with(|upstream| {
+        upstream.bearers = Some(Arc::new(|_: &str| false));
+        upstream.meanwhile = Some((
+            myself.clone(),
+            Box::new(move |upstream: &mut common::fake::Upstream| {
+                upstream.meanwhile = Some((myself, Box::new(|upstream: &mut common::fake::Upstream| upstream.failures.push((503, Some(0))))));
+            }),
+        ));
+    });
 
     let job = import_ending(&setup.admin).await;
+    let signed: Vec<String> = calls(&setup).into_iter().map(|(_, signed)| signed).collect();
 
     assert_eq!(job["state"], "failed", "{job}");
     assert_eq!(job["error"], "Jira rejected the token");
     assert_eq!(setup.renewals(), 1);
+    assert_eq!(signed.iter().filter(|signed| *signed == "Bearer at-2").count(), 2, "{signed:?}");
+    assert!(!signed.iter().any(|signed| signed == "Bearer at-3"), "{signed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -227,16 +268,7 @@ async fn changes_go_to_jira_through_atlassian_and_survive_the_token_running_out(
     assert!(calls.iter().all(|(_, signed)| signed.starts_with("Bearer at-")), "{calls:?}");
 
     // An issue made here is made in Jira through Atlassian, and links to the site.
-    let actor = setup.admin.user.actor();
-    let app = setup.app.clone();
-    let id = tokio::task::spawn_blocking(move || {
-        app.write_creating(actor, |tx| {
-            create_issue(tx, FIRST_ORG, &NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { summary: Some("Made here".to_string()), ..Default::default() } })
-        })
-    })
-    .await
-    .unwrap()
-    .unwrap();
+    let id = create_here(&setup, "Made here").await.unwrap();
     let browse = text(&setup.app, &format!("SELECT browse_url FROM jira_issue WHERE issue_id = {id}")).unwrap_or_default();
 
     assert!(browse.starts_with(&format!("{SITE}/browse/WEB-")), "{browse}");
@@ -373,6 +405,76 @@ async fn changes_go_only_to_the_site_the_project_came_from() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn issues_are_made_and_sending_switched_on_only_toward_the_site_the_project_came_from() {
+    // Imported, and sending on, with the API token, from the fake's address; then connected to
+    // another site. The fake still serves the connection's cloud id: whatever is asked of it lands.
+    let setup = connected(small(true)).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+    setup.connect_atlassian(FIRST_ORG, CLOUD_ID, "https://other.atlassian.net", "at-1");
+    calls(&setup);
+
+    let refused = format!(
+        "This project came from {}, and the organization's Jira is now https://other.atlassian.net; its changes are not sent to another site. Connect the organization to {} again, or switch sending off",
+        setup.fake.base_url, setup.fake.base_url
+    );
+    let issues = text(&setup.app, "SELECT count(*) || '' FROM issue");
+
+    assert_eq!(create_here(&setup, "Where to?").await.map_err(|error| error.message), Err(refused.clone()));
+    assert_eq!(calls(&setup), Vec::<(String, String)>::new());
+    assert_eq!(text(&setup.app, "SELECT count(*) || '' FROM issue"), issues);
+    assert_eq!(text(&setup.app, "SELECT count(*) || '' FROM jira_creation").as_deref(), Some("0"));
+
+    // Switched off, sending is not switched on again toward the other site.
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": false })).await;
+
+    assert_eq!(setup.admin.refused(Method::PUT, "/jira/write-back/WEB", Some(json!({ "on": true }))).await, (StatusCode::CONFLICT, refused));
+    assert_eq!(text(&setup.app, "SELECT write_back || '' FROM jira_project").as_deref(), Some("0"));
+    assert_eq!(calls(&setup), Vec::<(String, String)>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_granted_less_of_jira_than_the_app_asks_for_leaves_the_organization_on_its_api_token() {
+    let setup = connected(small(true)).await;
+
+    // Connected before write-back asked for more of Jira: Atlassian granted the scopes asked then.
+    let earlier: Vec<&str> = SCOPES
+        .iter()
+        .copied()
+        .filter(|scope| !["manage:jira-project", "read:board-scope.admin:jira-software", "write:issue:jira-software"].contains(scope))
+        .collect();
+
+    setup.connect_atlassian(FIRST_ORG, CLOUD_ID, &setup.fake.base_url, "at-1");
+    grant(&setup, &earlier.join(" "));
+    setup.fake.with(|upstream| {
+        upstream.prefix = None;
+        upstream.bearers = None;
+    });
+    calls(&setup);
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    let ours = calls(&setup);
+
+    assert!(!ours.is_empty());
+    assert!(ours.iter().all(|call| !path(call).starts_with("/ex/") && call.1 == BASIC), "{ours:?}");
+    assert_eq!(setup.renewals(), 0);
+    assert_eq!(setup.admin.get("/jira/settings").await["source"], "token");
+
+    // Connected again, with everything granted, Jira goes through the connection.
+    setup.connect_atlassian(FIRST_ORG, CLOUD_ID, &setup.fake.base_url, "at-2");
+    grant(&setup, &SCOPES.join(" "));
+
+    let tested = setup.admin.post("/jira/test", json!({})).await;
+    let theirs = calls(&setup);
+
+    assert_eq!(tested["ok"].as_bool(), Some(true), "{tested}");
+    assert!(!theirs.is_empty());
+    assert!(theirs.iter().all(|call| path(call).starts_with(&format!("/ex/jira/{CLOUD_ID}/")) && call.1 == "Bearer at-2"), "{theirs:?}");
+    assert_eq!(setup.admin.get("/jira/settings").await["source"], "atlassian");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_session_the_worker_kept_from_the_api_token_is_not_used_once_the_organization_is_connected() {
     let setup = connected(small(true)).await;
     let sessions: Sessions = Arc::new(Mutex::new(HashMap::new()));
@@ -385,6 +487,34 @@ async fn a_session_the_worker_kept_from_the_api_token_is_not_used_once_the_organ
     assert!(calls(&setup).iter().all(|(_, signed)| signed == BASIC));
     assert!(sessions.lock().unwrap().values().any(Option::is_some), "the worker keeps its session");
 
+    // Nothing changed in how Jira is reached: the next round goes on with the session it kept.
+    writes(&setup);
+    retitle(&setup, "WEB-7", "Still with the token");
+
+    assert_eq!(kept_round(&setup.app, &sessions).await, None);
+    assert_eq!(writes(&setup), vec!["PUT /rest/api/3/issue/WEB-7".to_string()]);
+
+    let kept = calls(&setup);
+
+    assert!(!opens_a_session(&kept), "{kept:?}");
+    assert!(kept.iter().all(|(_, signed)| signed == BASIC), "{kept:?}");
+
+    // Given another token, which is all Jira takes from now on, the session signed with the old
+    // one is not used.
+    const RENEWED_BASIC: &str = "Basic YW5uYUBleGFtcGxlLmNvbTphcGktdG9rZW4tNTY3OA==";
+
+    setup.admin.put("/jira/settings", json!({ "baseUrl": setup.fake.base_url, "email": common::EMAIL, "token": "api-token-5678" })).await;
+    setup.fake.with(|upstream| upstream.accepts = RENEWED_BASIC.to_string());
+    retitle(&setup, "WEB-7", "With the new token");
+
+    assert_eq!(kept_round(&setup.app, &sessions).await, None);
+    assert_eq!(writes(&setup), vec!["PUT /rest/api/3/issue/WEB-7".to_string()]);
+
+    let renewed = calls(&setup);
+
+    assert!(!renewed.is_empty());
+    assert!(renewed.iter().all(|(_, signed)| signed == RENEWED_BASIC), "{renewed:?}");
+
     setup.connect_atlassian(FIRST_ORG, CLOUD_ID, &setup.fake.base_url, "at-1");
     writes(&setup);
     retitle(&setup, "WEB-7", "Through Atlassian");
@@ -392,9 +522,20 @@ async fn a_session_the_worker_kept_from_the_api_token_is_not_used_once_the_organ
     assert_eq!(kept_round(&setup.app, &sessions).await, None);
     assert_eq!(writes(&setup), vec!["PUT /rest/api/3/issue/WEB-7".to_string()]);
 
-    let calls = calls(&setup);
+    let calls_through = calls(&setup);
 
-    assert!(calls.iter().all(|call| path(call).starts_with(&format!("/ex/jira/{CLOUD_ID}/")) && call.1 == "Bearer at-1"), "{calls:?}");
+    assert!(calls_through.iter().all(|call| path(call).starts_with(&format!("/ex/jira/{CLOUD_ID}/")) && call.1 == "Bearer at-1"), "{calls_through:?}");
+
+    // Still connected the same way, the session through Atlassian is kept too.
+    retitle(&setup, "WEB-7", "Through Atlassian, again");
+
+    assert_eq!(kept_round(&setup.app, &sessions).await, None);
+    assert_eq!(writes(&setup), vec!["PUT /rest/api/3/issue/WEB-7".to_string()]);
+
+    let kept = calls(&setup);
+
+    assert!(!opens_a_session(&kept), "{kept:?}");
+    assert!(kept.iter().all(|call| call.1 == "Bearer at-1"), "{kept:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
