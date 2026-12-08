@@ -1759,6 +1759,11 @@ td > .picker-field {
   flex: 1;
 }
 
+.board-sort-hint {
+  margin: 0;
+  font-size: 12px;
+}
+
 /* ---------- issue lines ---------- */
 
 .issue-line {

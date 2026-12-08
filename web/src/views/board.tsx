@@ -13,6 +13,7 @@ import { Avatar, Button, Dialog, Empty, personName, ErrorNote, Field, Picker, Pr
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { changesIssues, useProject, useRemote, useSession, useStored } from '../session.tsx';
+import { BOARD_ORDER, isBoardOrder, moveBody, movedRow, placeInColumn, readSort, sortIssues, type BoardSort, type SortKey } from './board-sort.ts';
 import type { CreateDefaults } from './create-issue.tsx';
 import { CreateIssueDialog } from './lazy.ts';
 
@@ -140,6 +141,9 @@ export function BoardView() {
   );
   const [filter, setFilter] = useState<IssueFilter>({ text: '', assignees: [], unassigned: false });
   const [grouping, setGrouping] = useStored<Grouping>(`board-group:${project.key}`, 'none');
+  const [storedSort, setSort] = useStored<BoardSort>(`board-sort:${project.key}`, BOARD_ORDER);
+  const sort = readSort(storedSort);
+  const sorted = !isBoardOrder(sort);
   const [creating, setCreating] = useState<CreateDefaults | null>(null);
   const [completing, setCompleting] = useState(false);
 
@@ -162,22 +166,23 @@ export function BoardView() {
 
     const lane = lanes.find((candidate) => candidate.id === laneId);
     const assigneeChange = grouping === 'assignee' && lane && lane.assigneeId !== undefined && lane.assigneeId !== moved.assigneeId ? lane.assigneeId : undefined;
-    const updated: IssueRow = { ...moved, statusId, assigneeId: assigneeChange === undefined ? moved.assigneeId : assigneeChange };
+    // While sorted, the neighbours on screen are in date order: only a new status is sent, so the rank stays.
+    const body = moveBody(sort, moved.statusId, statusId, spot);
 
-    // Show the card where it was dropped right away; the server's answer follows.
+    if (body === null && assigneeChange === undefined) {
+      return;
+    }
+
+    const categoryOf = (id: number) => project.statuses.find((status) => status.id === id)?.category;
+    const updated = movedRow(moved, statusId, assigneeChange === undefined ? moved.assigneeId : assigneeChange, categoryOf(statusId) === 'done', new Date().toISOString());
+
+    // Show the card where it was dropped (or, while sorted, where the sort puts it) right away; the server's answer follows.
     board.set({
       ...current,
       columns: current.columns.map((column) => {
         const without = column.issues.filter((issue) => issue.key !== key);
 
-        if (column.status.id !== statusId) {
-          return { ...column, issues: without };
-        }
-
-        const index = spot.beforeKey ? without.findIndex((issue) => issue.key === spot.beforeKey) : -1;
-        const at = index === -1 ? without.length : index;
-
-        return { ...column, issues: [...without.slice(0, at), updated, ...without.slice(at)] };
+        return { ...column, issues: column.status.id === statusId ? placeInColumn(without, updated, spot.beforeKey, sort) : without };
       }),
     });
 
@@ -186,7 +191,9 @@ export function BoardView() {
         await api.patch(`/api/issues/${key}`, { assigneeId: assigneeChange });
       }
 
-      await api.post(`/api/issues/${key}/move`, { statusId: statusId === moved.statusId ? undefined : statusId, afterKey: spot.afterKey, beforeKey: spot.beforeKey });
+      if (body !== null) {
+        await api.post(`/api/issues/${key}/move`, body);
+      }
     });
     await board.reload();
   }
@@ -281,7 +288,30 @@ export function BoardView() {
                 align="end"
               />
             </label>
+            <label className="inline-field">
+              <span className="muted">{t('Sort by')}</span>
+              <Picker
+                value={sort.key}
+                options={[
+                  { value: 'board' as SortKey, label: t('Board order') },
+                  { value: 'created' as SortKey, label: t('Created') },
+                  { value: 'updated' as SortKey, label: t('Updated') },
+                  { value: 'resolved' as SortKey, label: t('Resolved') },
+                  { value: 'due' as SortKey, label: t('Due date') },
+                  { value: 'priority' as SortKey, label: t('Priority') },
+                ]}
+                onChange={(key) => setSort({ ...sort, key })}
+                align="end"
+              />
+            </label>
+            {sorted && (
+              <Button size="sm" title={t('Reverse the order')} onClick={() => setSort({ ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' })}>
+                {sort.direction === 'asc' ? t('Ascending') : t('Descending')}
+              </Button>
+            )}
           </FilterBar>
+
+          {sorted && editable && <p className="muted board-sort-hint">{t('The cards are sorted, so dragging one does not change their order. Switch back to board order to reorder them.')}</p>}
 
           <div className="board" style={{ gridTemplateColumns: `repeat(${data.columns.length}, minmax(240px, 1fr))` }}>
             {data.columns.map((column) => {
@@ -316,19 +346,22 @@ export function BoardView() {
                   )}
                   {data.columns.map((column) => {
                     const zone = `${column.status.id}|${lane.id}`;
-                    const cards = column.issues.filter((issue) => lane.matches(issue) && matchesFilter(issue, filter));
+                    const cards = sortIssues(
+                      column.issues.filter((issue) => lane.matches(issue) && matchesFilter(issue, filter)),
+                      sort,
+                    );
 
                     return (
                       <div key={zone} className={drag.spot?.zone === zone ? 'column column-target' : 'column'} {...(editable ? drag.zone(zone) : {})}>
                         {cards.map((issue) => (
                           <Fragment key={issue.key}>
-                            {drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
+                            {!sorted && drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
                             <div className={drag.dragging === issue.key ? 'card-slot card-dragging' : 'card-slot'} {...drag.item(issue.key, editable)}>
                               <Card issue={issue} project={project} showEpic={grouping !== 'epic'} />
                             </div>
                           </Fragment>
                         ))}
-                        {drag.lineBefore(zone, null) && <div className="drop-line" />}
+                        {!sorted && drag.lineBefore(zone, null) && <div className="drop-line" />}
                         {editable && column.status.id === firstColumn && (
                           <button type="button" className="column-add" onClick={() => setCreating({ sprintId: sprint?.id ?? null, statusId: column.status.id, onBoard: true })}>
                             <Icon name="plus" size={14} /> {t('Create issue')}

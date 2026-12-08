@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "check:messages": "node scripts/check-server-messages.mjs",
-    "test": "node --test \"../modules/*/tests/web/*.test.ts\""
+    "test": "node --test \"../modules/*/tests/web/*.test.ts\" \"tests/*.test.ts\""
   },
   "dependencies": {
     "react": "^19.3.1",
