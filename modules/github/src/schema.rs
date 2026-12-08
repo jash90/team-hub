@@ -223,4 +223,9 @@ CREATE UNIQUE INDEX user_github_login ON user (github_login) WHERE github_login 
 -- (GitHub's webhook after a review sent from team-hub, or a redelivery) runs no rule.
 ALTER TABLE gh_pr ADD COLUMN review_id INTEGER;
 "#,
+    r#"
+-- When that review was submitted on GitHub (TEAM-82). A review's webhook can arrive after a newer
+-- review's: it changes the pull request's review only when it was submitted later than this.
+ALTER TABLE gh_pr ADD COLUMN review_at TEXT;
+"#,
 ];
