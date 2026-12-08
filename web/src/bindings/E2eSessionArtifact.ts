@@ -23,4 +23,9 @@ startedAt: string | null,
 /**
  * The uploaded file (`GET /artifacts/{id}`), once the runner has sent it.
  */
-artifactId: number | null, size: number | null, };
+artifactId: number | null, size: number | null, 
+/**
+ * The runner sent the file, but it was removed with the other files of the run once they
+ * were older than the period files of test runs are kept (TEAM-63).
+ */
+removed: boolean, };

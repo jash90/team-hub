@@ -857,4 +857,9 @@ CREATE TABLE atlassian_oauth_state (
     created_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- The cleanup of old notifications (TEAM-63) looks for an organization's read ones by when they
+-- were read, and its unread ones by when they came.
+CREATE INDEX notification_by_org ON notification (org_id, read_at, created_at);
+"#,
 ];

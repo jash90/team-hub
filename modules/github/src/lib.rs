@@ -22,6 +22,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use hub_app::db::query_all;
 use hub_app::services::issues::{issue_access, row_by_id};
+use hub_app::services::retention::{self, Removed};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
 use hub_core::dev::DriftKind;
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
@@ -146,6 +147,21 @@ impl Module for GithubModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         schema::MIGRATIONS
+    }
+
+    /// The organization's log of deliveries, once older than `GITHUB_DELIVERY_DAYS`; with `None`,
+    /// those of installations nobody has claimed.
+    fn clean_up(&self, app: &App, org_id: Option<Id>, now: DateTime<Utc>) -> ApiResult<Vec<Removed>> {
+        let before = retention::cutoff(now, retention::GITHUB_DELIVERY_DAYS);
+        let rows = retention::in_batches(app, |tx| {
+            Ok(tx.execute(
+                "DELETE FROM gh_delivery WHERE id IN (
+                     SELECT id FROM gh_delivery WHERE org_id IS ?1 AND received_at < ?2 ORDER BY id LIMIT ?3)",
+                (org_id, &before, retention::BATCH as i64),
+            )?)
+        })?;
+
+        Ok(vec![Removed::rows("GitHub deliveries", rows)])
     }
 
     fn routes(&self) -> Option<Router<App>> {

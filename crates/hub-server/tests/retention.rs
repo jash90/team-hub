@@ -1,0 +1,404 @@
+//! Old data goes after fixed periods, organization by organization (TEAM-63): read and unread
+//! notifications, the GitHub delivery log, the transcripts of finished agent runs and the files of
+//! test runs. Issue history and events stay forever, and files are only ever removed inside the
+//! data directory.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
+use common::{other_org, test_app, Client};
+use hub_app::db::query_one;
+use hub_app::services::retention::{self, Removed};
+use hub_app::App;
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2027, 6, 1, 12, 0, 0).unwrap()
+}
+
+fn iso(instant: DateTime<Utc>) -> String {
+    instant.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// An hour more than `days` before `now()`: just past a period of that many days.
+fn past(days: i64) -> String {
+    iso(now() - Duration::days(days) - Duration::hours(1))
+}
+
+/// An hour less than `days` before `now()`: just inside a period of that many days.
+fn inside(days: i64) -> String {
+    iso(now() - Duration::days(days) + Duration::hours(1))
+}
+
+fn count(app: &App, sql: &str) -> i64 {
+    app.read(|connection| query_one(connection, sql, [], |row| row.get(0))).unwrap().unwrap()
+}
+
+fn exec(app: &App, sql: &str, params: impl rusqlite::Params) {
+    app.db.write(|tx| Ok(tx.execute(sql, params)?)).unwrap_or_else(|error| panic!("{sql}: {}", error.message));
+}
+
+fn id(app: &App, sql: &str) -> i64 {
+    count(app, sql)
+}
+
+/// Organization 1 with project WEB and issue WEB-1, and organization 2 with project OTH and OTH-1.
+struct Scene {
+    app: App,
+    first: Client,
+    admin: i64,
+    olga: i64,
+    web: i64,
+    oth: i64,
+    web_issue: i64,
+    oth_issue: i64,
+}
+
+async fn scene() -> Scene {
+    let app = test_app(modules());
+    let mut first = Client::new(build_router(app.clone()));
+    first.setup(false).await;
+    first.post("/api/projects", json!({ "key": "WEB", "name": "Web shop" })).await;
+    first.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
+    let (mut second, olga) = other_org(&app, &mut first, "Olga Other", "olga@other.example").await;
+    second.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+    second.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Other problem" })).await;
+
+    let admin = id(&app, "SELECT id FROM user WHERE email = 'admin@example.com'");
+    let web = id(&app, "SELECT id FROM project WHERE key = 'WEB'");
+    let oth = id(&app, "SELECT id FROM project WHERE key = 'OTH'");
+    let web_issue = id(&app, "SELECT id FROM issue WHERE project_id = (SELECT id FROM project WHERE key = 'WEB')");
+    let oth_issue = id(&app, "SELECT id FROM issue WHERE project_id = (SELECT id FROM project WHERE key = 'OTH')");
+
+    Scene { app, first, admin, olga, web, oth, web_issue, oth_issue }
+}
+
+fn notify(app: &App, org: i64, user: i64, text: &str, created_at: &str, read_at: Option<&str>) {
+    exec(
+        app,
+        "INSERT INTO notification (user_id, kind, text, created_at, read_at, org_id) VALUES (?1, 'mention', ?2, ?3, ?4, ?5)",
+        (user, text, created_at, read_at, org),
+    );
+}
+
+fn notifications(app: &App, org: i64) -> Vec<String> {
+    app.read(|connection| {
+        hub_app::db::query_all(connection, "SELECT text FROM notification WHERE org_id = ?1 AND text != 'bulk' ORDER BY text", [org], |row| row.get(0))
+    })
+    .unwrap()
+}
+
+fn removed(report: &[Removed], what: &str) -> (u64, u64) {
+    report.iter().find(|entry| entry.what == what).map_or((0, 0), |entry| (entry.rows, entry.files))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_go_after_their_period_in_the_organization_cleaned() {
+    let Scene { app, admin, olga, .. } = scene().await;
+
+    // Read ones count from when they were read; unread ones from when they came.
+    notify(&app, 1, admin, "read long ago", &past(400), Some(&past(retention::READ_NOTIFICATION_DAYS)));
+    notify(&app, 1, admin, "came long ago, read lately", &past(400), Some(&inside(retention::READ_NOTIFICATION_DAYS)));
+    notify(&app, 1, admin, "unread for over a year", &past(retention::UNREAD_NOTIFICATION_DAYS), None);
+    notify(&app, 1, admin, "unread for under a year", &inside(retention::UNREAD_NOTIFICATION_DAYS), None);
+    notify(&app, 2, olga, "theirs, read long ago", &past(400), Some(&past(retention::READ_NOTIFICATION_DAYS)));
+    notify(&app, 2, olga, "theirs, unread for over a year", &past(retention::UNREAD_NOTIFICATION_DAYS), None);
+
+    // More than one batch of them, so the job goes round until nothing is left.
+    let bulk = retention::BATCH as i64 * 2 + 7;
+    app.db
+        .write(|tx| {
+            for _ in 0..bulk {
+                tx.execute(
+                    "INSERT INTO notification (user_id, kind, text, created_at, read_at, org_id) VALUES (?1, 'mention', 'bulk', ?2, ?2, 1)",
+                    (admin, past(200)),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "read notifications"), (bulk as u64 + 1, 0));
+    assert_eq!(removed(&report, "unread notifications"), (1, 0));
+    assert_eq!(notifications(&app, 1), ["came long ago, read lately", "unread for under a year"]);
+    assert_eq!(count(&app, "SELECT count(*) FROM notification WHERE text = 'bulk'"), 0);
+    // Another organization's are not touched by a round for organization 1.
+    assert_eq!(notifications(&app, 2), ["theirs, read long ago", "theirs, unread for over a year"]);
+
+    // A round for everybody takes theirs; again, nothing more goes.
+    retention::clean(&app, now()).unwrap();
+    assert_eq!(notifications(&app, 2), Vec::<String>::new());
+    assert_eq!(notifications(&app, 1), ["came long ago, read lately", "unread for under a year"]);
+    let again = retention::clean(&app, now()).unwrap();
+    assert!(again.iter().all(|(_, removed)| removed.is_empty()), "{again:?}");
+}
+
+fn deliver(app: &App, delivery: &str, org: Option<i64>, received_at: &str) {
+    exec(
+        app,
+        "INSERT INTO gh_delivery (delivery_id, event, repo, received_at, outcome, detail, org_id) VALUES (?1, 'push', 'acme/shop', ?2, 'ok', '', ?3)",
+        (delivery, received_at, org),
+    );
+}
+
+fn deliveries(app: &App) -> Vec<String> {
+    app.read(|connection| hub_app::db::query_all(connection, "SELECT delivery_id FROM gh_delivery ORDER BY delivery_id", [], |row| row.get(0))).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_github_delivery_log_keeps_thirty_days_and_unclaimed_deliveries_go_too() {
+    let Scene { app, .. } = scene().await;
+    deliver(&app, "first-old", Some(1), &past(retention::GITHUB_DELIVERY_DAYS));
+    deliver(&app, "first-young", Some(1), &inside(retention::GITHUB_DELIVERY_DAYS));
+    deliver(&app, "second-old", Some(2), &past(retention::GITHUB_DELIVERY_DAYS));
+    deliver(&app, "nobodys-old", None, &past(retention::GITHUB_DELIVERY_DAYS));
+    deliver(&app, "nobodys-young", None, &inside(retention::GITHUB_DELIVERY_DAYS));
+
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "GitHub deliveries"), (1, 0));
+    assert_eq!(deliveries(&app), ["first-young", "nobodys-old", "nobodys-young", "second-old"]);
+
+    let report = retention::clean_org(&app, None, now()).unwrap();
+    assert_eq!(removed(&report, "GitHub deliveries"), (1, 0));
+    assert_eq!(deliveries(&app), ["first-young", "nobodys-young", "second-old"]);
+
+    retention::clean(&app, now()).unwrap();
+    assert_eq!(deliveries(&app), ["first-young", "nobodys-young"]);
+}
+
+/// A run of an agent with three steps in its transcript, all written long ago; answers its id.
+fn agent_run(app: &App, project: i64, issue: i64, user: i64, state: &str, finished_at: Option<&str>) -> i64 {
+    let id = app
+        .db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO agent_run (issue_id, project_id, kind, state, requested_by, summary, created_at, finished_at)
+                 VALUES (?1, ?2, 'refine', ?3, ?4, 'What it found', ?5, ?6)",
+                (issue, project, state, user, past(400), finished_at),
+            )?;
+            let id = tx.last_insert_rowid();
+
+            for text in ["Reading the issue", "Thinking", "Done"] {
+                tx.execute("INSERT INTO agent_run_event (run_id, kind, text, at) VALUES (?1, 'message', ?2, ?3)", (id, text, past(400)))?;
+            }
+
+            Ok(id)
+        })
+        .unwrap();
+
+    id
+}
+
+fn transcript(app: &App, run: i64) -> i64 {
+    count(app, &format!("SELECT count(*) FROM agent_run_event WHERE run_id = {run}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_agent_runs_transcript_goes_ninety_days_after_it_ended_and_the_run_stays() {
+    let Scene { app, admin, olga, web, oth, web_issue, oth_issue, .. } = scene().await;
+    let days = retention::AGENT_RUN_EVENT_DAYS;
+    let ended_long_ago = agent_run(&app, web, web_issue, admin, "succeeded", Some(&past(days)));
+    let failed_long_ago = agent_run(&app, web, web_issue, admin, "failed", Some(&past(days)));
+    // Its steps are as old, but the run ended lately: the transcript stays whole.
+    let ended_lately = agent_run(&app, web, web_issue, admin, "succeeded", Some(&inside(days)));
+    // Waiting for a person since long ago: never touched while it is not finished.
+    let waiting = agent_run(&app, web, web_issue, admin, "waiting", None);
+    let theirs = agent_run(&app, oth, oth_issue, olga, "succeeded", Some(&past(days)));
+
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "agent run events"), (6, 0));
+    assert_eq!(
+        [ended_long_ago, failed_long_ago, ended_lately, waiting, theirs].map(|run| transcript(&app, run)),
+        [0, 0, 3, 3, 3]
+    );
+    // The run itself, with its summary, stays.
+    assert_eq!(count(&app, &format!("SELECT count(*) FROM agent_run WHERE id = {ended_long_ago} AND summary = 'What it found'")), 1);
+
+    retention::clean(&app, now()).unwrap();
+    assert_eq!(transcript(&app, theirs), 0);
+    assert_eq!(transcript(&app, waiting), 3);
+}
+
+fn artifacts_dir(app: &App) -> PathBuf {
+    app.config.data_dir.join("e2e-artifacts")
+}
+
+/// A run of tests in the project; answers its id.
+fn test_run(app: &App, project: i64) -> i64 {
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO e2e_run (project_id, format, status, started_at, created_at) VALUES (?1, 'json', 'passed', ?2, ?2)",
+                (project, past(400)),
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .unwrap()
+}
+
+/// A file of the run, stored under `stored`, uploaded at `created_at`; the bytes are written
+/// into the run's folder when `stored` is a plain name.
+fn test_file(app: &App, run: i64, path: &str, stored: &str, created_at: &str) -> PathBuf {
+    exec(
+        app,
+        "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, ?2, 'video', 5, ?3, ?4)",
+        (run, path, stored, created_at),
+    );
+    let folder = artifacts_dir(app).join(run.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(stored);
+
+    if !stored.contains('/') {
+        std::fs::write(&file, b"bytes").unwrap();
+    }
+
+    file
+}
+
+fn stored_paths(app: &App, run: i64) -> Vec<String> {
+    app.read(|connection| hub_app::db::query_all(connection, "SELECT path FROM e2e_artifact WHERE run_id = ?1 ORDER BY path", [run], |row| row.get(0)))
+        .unwrap()
+}
+
+fn files_removed_at(app: &App, run: i64) -> Option<String> {
+    app.read(|connection| query_one(connection, "SELECT files_removed_at FROM e2e_run WHERE id = ?1", [run], |row| row.get(0))).unwrap().flatten()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_of_test_runs_go_after_thirty_days_from_disk_too_and_the_run_stays() {
+    let Scene { app, web, oth, .. } = scene().await;
+    let days = retention::TEST_FILE_DAYS;
+    let ours = test_run(&app, web);
+    let old = test_file(&app, ours, "a/old.webm", "0123456789abcdef01234567", &past(days));
+    let young = test_file(&app, ours, "a/young.webm", "89abcdef0123456789abcdef", &inside(days));
+    let lately = test_run(&app, web);
+    let lately_file = test_file(&app, lately, "b/young.webm", "aaaaaaaaaaaaaaaaaaaaaaaa", &inside(days));
+    let theirs = test_run(&app, oth);
+    let their_file = test_file(&app, theirs, "c/old.webm", "bbbbbbbbbbbbbbbbbbbbbbbb", &past(days));
+
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "test files"), (1, 1));
+    assert!(!old.exists() && young.exists() && lately_file.exists() && their_file.exists());
+    assert_eq!(stored_paths(&app, ours), ["a/young.webm"]);
+    // The run stays, and says when it lost files; a run that lost none says nothing.
+    assert_eq!(count(&app, &format!("SELECT count(*) FROM e2e_run WHERE id IN ({ours}, {lately}, {theirs})")), 3);
+    assert_eq!(files_removed_at(&app, ours), Some(iso(now())));
+    assert_eq!(files_removed_at(&app, lately), None);
+    assert_eq!(stored_paths(&app, theirs), ["c/old.webm"]);
+
+    retention::clean(&app, now()).unwrap();
+    assert!(!their_file.exists());
+    assert_eq!(stored_paths(&app, theirs), Vec::<String>::new());
+    let again = retention::clean(&app, now()).unwrap();
+    assert!(again.iter().all(|(_, removed)| removed.is_empty()), "{again:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn more_old_test_files_than_one_batch_all_go() {
+    let Scene { app, web, .. } = scene().await;
+    let run = test_run(&app, web);
+    let many = retention::BATCH + 3;
+    let files: Vec<PathBuf> =
+        (0..many).map(|n| test_file(&app, run, &format!("a/{n}.png"), &format!("{n:024x}"), &past(retention::TEST_FILE_DAYS))).collect();
+
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "test files"), (many as u64, many as u64));
+    assert!(files.iter().all(|file| !file.exists()));
+    assert_eq!(stored_paths(&app, run), Vec::<String>::new());
+}
+
+/// A file outside the data directory, which the cleanup must never touch.
+fn outside_file(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("team-hub-retention-outside-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = directory.join("precious.txt");
+    std::fs::write(&file, b"keep me").unwrap();
+
+    file
+}
+
+fn relative_to(from: &Path, to: &Path) -> String {
+    let depth = from.components().count();
+    let mut relative = "../".repeat(depth);
+    relative.push_str(to.to_string_lossy().trim_start_matches('/'));
+
+    relative
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_outside_the_data_directory_are_never_removed() {
+    let Scene { app, web, .. } = scene().await;
+    let days = retention::TEST_FILE_DAYS;
+    let run = test_run(&app, web);
+    let folder = artifacts_dir(&app).join(run.to_string());
+
+    // A stored name that climbs out of the run's folder, and one that is a whole path.
+    let climbing = outside_file("climbing");
+    test_file(&app, run, "a/climbing.webm", &relative_to(&folder, &climbing), &past(days));
+    let absolute = outside_file("absolute");
+    test_file(&app, run, "a/absolute.webm", &absolute.to_string_lossy(), &past(days));
+
+    #[cfg(unix)]
+    {
+        // A file in the run's folder that is a link to one outside.
+        let linked = outside_file("linked");
+        test_file(&app, run, "a/linked.webm", "cccccccccccccccccccccccc", &past(days));
+        let link = folder.join("cccccccccccccccccccccccc");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&linked, &link).unwrap();
+
+        // A run whose folder is a link to a folder outside, which holds a file of the name its row gives.
+        let elsewhere = outside_file("folder").parent().unwrap().to_path_buf();
+        let precious = elsewhere.join("precious");
+        std::fs::write(&precious, b"keep me").unwrap();
+        let linked_run = test_run(&app, web);
+        std::os::unix::fs::symlink(&elsewhere, artifacts_dir(&app).join(linked_run.to_string())).unwrap();
+        exec(
+            &app,
+            "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, 'b/precious.webm', 'video', 5, 'precious', ?2)",
+            (linked_run, past(days)),
+        );
+
+        let report = retention::clean_org(&app, Some(1), now()).unwrap();
+        // The rows go; no file does.
+        assert_eq!(removed(&report, "test files"), (4, 0));
+        assert!(linked.exists() && precious.exists());
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        assert_eq!(stored_paths(&app, linked_run), Vec::<String>::new());
+    }
+
+    #[cfg(not(unix))]
+    {
+        let report = retention::clean_org(&app, Some(1), now()).unwrap();
+        assert_eq!(removed(&report, "test files"), (2, 0));
+    }
+
+    assert!(climbing.exists() && absolute.exists());
+    assert_eq!(stored_paths(&app, run), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn issue_history_and_events_are_kept_forever() {
+    let Scene { app, mut first, admin, .. } = scene().await;
+    first.patch("/api/issues/WEB-1", json!({ "points": 3 })).await;
+    first.post("/api/issues/WEB-1/comments", json!({ "body": "Seen again" })).await;
+    notify(&app, 1, admin, "read long ago", &past(400), Some(&past(400)));
+
+    // Everything written years ago.
+    exec(&app, "UPDATE change SET created_at = ?1", [past(3650)]);
+    exec(&app, "UPDATE event SET at = ?1", [past(3650)]);
+    let changes = count(&app, "SELECT count(*) FROM change");
+    let events = count(&app, "SELECT count(*) FROM event");
+    let before: Value = first.get("/api/issues/WEB-1").await["changes"].clone();
+    assert!(changes > 0 && events > 0 && before.as_array().is_some_and(|list| !list.is_empty()));
+
+    let report = retention::clean(&app, now()).unwrap();
+    assert!(report.iter().any(|(_, removed)| !removed.is_empty()), "the round removed something: {report:?}");
+    assert_eq!(count(&app, "SELECT count(*) FROM change"), changes);
+    assert_eq!(count(&app, "SELECT count(*) FROM event"), events);
+    assert_eq!(first.get("/api/issues/WEB-1").await["changes"], before);
+}

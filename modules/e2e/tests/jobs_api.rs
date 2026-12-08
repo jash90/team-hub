@@ -1088,6 +1088,35 @@ async fn a_result_remembers_its_session_from_a_real_report() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_old_files_were_removed_says_so_in_its_sessions() {
+    let hub = hub().await;
+    let Hub { app, runner, viewer, .. } = &hub;
+    let id = claimed_job(&hub).await;
+    let run = post_report(runner, &format!("/projects/WEB/runs?job={id}"), REAL_REPORT).await["run"]["id"].clone();
+    let failed = result_titled(&viewer.get(&format!("/runs/{run}")).await, "Backlog > WEB-4 the backlog lists the sprint and its issues").clone();
+    let shot_path = "checkout-backlog-web-4-the-backlog-lists-132be6b506b3b9cb/attempt-2/screenshots/003-failure.png";
+    let (_, shot) = upload(runner, &run, shot_path, b"png bytes").await;
+    runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+
+    let session = viewer.get(&format!("/results/{}", failed["id"])).await;
+    let named = session["attempts"][1]["artifacts"].as_array().unwrap().clone();
+    assert_eq!(named[3]["artifactId"], shot["id"]);
+    assert!(named.iter().all(|artifact| artifact["removed"] == json!(false)));
+
+    // A month and a day later, the files of the run are gone, from disk too.
+    let later = chrono::Utc::now() + chrono::Duration::days(hub_app::services::retention::TEST_FILE_DAYS + 1);
+    hub_app::services::retention::clean(app, later).unwrap();
+    assert_eq!(run_files(app, &run), Vec::<String>::new());
+    assert_eq!(viewer.request(Method::GET, &format!("/artifacts/{}", shot["id"]), &[], Vec::new()).await.0, StatusCode::NOT_FOUND);
+
+    // The run and its results stay; the session says the file was removed rather than never sent.
+    let session = viewer.get(&format!("/results/{}", failed["id"])).await;
+    let named = session["attempts"][1]["artifacts"].as_array().unwrap();
+    assert_eq!((named[3]["artifactId"].clone(), named[3]["removed"].clone()), (Value::Null, json!(true)));
+    assert_eq!(session["result"]["id"], failed["id"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn serial_groups_and_junit_runs_have_what_their_reports_hold() {
     let Hub { runner, viewer, .. } = hub().await;
 

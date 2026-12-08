@@ -583,6 +583,12 @@ impl App {
     pub fn start_mail(&self) {
         crate::services::outbox::Postman::new(self, chrono::Utc::now).start();
     }
+
+    /// The cleanup of old notifications, deliveries, agent transcripts and test files
+    /// (`services::retention`), on a thread of its own, on the real clock.
+    pub fn start_retention(&self) {
+        crate::services::retention::Janitor::new(self, chrono::Utc::now).start();
+    }
 }
 
 pub fn get_setting<T: DeserializeOwned>(connection: &Connection, key: &str) -> ApiResult<Option<T>> {

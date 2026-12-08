@@ -314,4 +314,6 @@ export const polish: Record<string, string> = {
   'Not a duplicate of {keys}: they do not cover this, so propose new issues.': 'To nie duplikat {keys}: te zadania tego nie obejmują, więc zaproponuj nowe.',
   'Create anyway': 'Utwórz mimo to',
   'Complete and run again': 'Uzupełnij i uruchom ponownie',
+  'The steps of this run were removed: they are kept for 90 days after a run ends.':
+    'Kroki tego uruchomienia usunięto: są przechowywane przez 90 dni od jego zakończenia.',
 };

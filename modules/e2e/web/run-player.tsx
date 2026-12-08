@@ -96,6 +96,13 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
     return found !== undefined && nextPlayable(found, -1) === null;
   }
 
+  /** Whether every recording of the test was there once, and was removed with the run's old files. */
+  function removed(index: number): boolean {
+    const found = flows[index] ? flowRecordings(flows[index], loaded) : undefined;
+
+    return found !== undefined && found.length > 0 && found.every((recording) => recording.artifact.removed);
+  }
+
   /**
    * Goes to a result, at its first part that can be played. `way` is how a result with nothing
    * to play is passed over; the ones already known to be empty are passed over at once, so the
@@ -223,7 +230,7 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
                     </span>
                   )}
                   {missing && (
-                    <span className="muted" title={t('The runner has not sent this file')}>
+                    <span className="muted" title={removed(index) ? t('The file was removed: the files of test runs are kept for 30 days') : t('The runner has not sent this file')}>
                       <Icon name="clock" size={12} />
                     </span>
                   )}

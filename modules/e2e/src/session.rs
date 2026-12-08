@@ -234,6 +234,7 @@ fn artifact_of(artifact: &DocArtifact) -> Option<E2eSessionArtifact> {
         started_at: artifact.started_at.as_deref().and_then(crate::report::normalize_time),
         artifact_id: None,
         size: None,
+        removed: false,
     })
 }
 
@@ -308,10 +309,16 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
     .into_iter()
     .collect();
 
+    // A run whose old files were removed (TEAM-63) says so of the files it no longer has.
+    let files_removed: Option<String> =
+        query_one(connection, "SELECT files_removed_at FROM e2e_run WHERE id = ?1", [run_id], |row| row.get::<_, Option<String>>(0))?.flatten();
+
     for artifact in session.attempts.iter_mut().flat_map(|attempt| attempt.artifacts.iter_mut()) {
         if let Some((id, size)) = artifact.path.as_ref().and_then(|path| uploaded.get(path)) {
             artifact.artifact_id = Some(*id);
             artifact.size = Some(*size);
+        } else if artifact.path.is_some() && files_removed.is_some() {
+            artifact.removed = true;
         }
     }
 

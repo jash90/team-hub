@@ -166,6 +166,16 @@ function statusText(text: string): string {
   return translateServer(text);
 }
 
+/** Days the steps of a finished run are kept (`AGENT_RUN_EVENT_DAYS` in `services::retention`). */
+const STEPS_KEPT_DAYS = 90;
+
+/** Whether the run's steps were removed: it ended longer ago than steps are kept, and has none. */
+function stepsRemoved(run: AgentRun, events: AgentRunEvent[]): boolean {
+  const ended = Date.parse(run.finishedAt ?? run.createdAt);
+
+  return isFinished(run.state) && events.length === 0 && Date.now() - ended > STEPS_KEPT_DAYS * 86_400_000;
+}
+
 export function isFinished(state: AgentRunState): boolean {
   return state === 'succeeded' || state === 'failed' || state === 'cancelled';
 }
@@ -1027,6 +1037,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
           {detail.data && (
             <>
               <Stream events={detail.data.events} skip={isFinished(run.state) || run.state === 'waiting' ? run.summary : null} />
+              {stepsRemoved(run, detail.data.events) && <p className="muted">{t('The steps of this run were removed: they are kept for 90 days after a run ends.')}</p>}
               {run.pendingQuestion && canDecide && <AnswerBox run={run} onAnswered={changed} />}
               {run.hasChanges && <RunChanges runId={run.id} />}
               {detail.data.proposals.length > 0 && (

@@ -270,4 +270,10 @@ SELECT org_id, id, user_id, name, projects, interactive, pinned_only, version, l
 DROP TABLE e2e_runner;
 ALTER TABLE e2e_runner_next RENAME TO e2e_runner;
 "#,
+    r#"
+-- The files of old runs go after 30 days (TEAM-63): the cleanup finds them by when they came, and
+-- a run says when it lost them, so that a page says they were removed rather than never sent.
+CREATE INDEX e2e_artifact_by_created ON e2e_artifact (created_at);
+ALTER TABLE e2e_run ADD COLUMN files_removed_at TEXT;
+"#,
 ];

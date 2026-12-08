@@ -3,6 +3,7 @@
 //! directory, in a folder per run, under a name made here. They are served with `Range`
 //! support (a video is seeked, not downloaded whole) and so that nothing in them can run.
 
+use std::collections::BTreeSet;
 use std::path::{Path as FilePath, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -15,10 +16,12 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::{Json, Router};
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use hub_app::access::project_access_by_id;
 use hub_app::auth::random_token;
 use hub_app::db::{query_all, query_one};
+use hub_app::services::retention;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -322,6 +325,95 @@ pub fn remove_run_files(app: &App, run_id: Id) {
         if let Err(error) = std::fs::remove_dir_all(&directory) {
             tracing::warn!("could not remove the artifacts of run {run_id}: {error}");
         }
+    }
+}
+
+/// Removes the files the runs of organization `org_id` uploaded more than `TEST_FILE_DAYS` before
+/// `now` (TEAM-63): their rows in small batches, each run marked as having lost files, and after
+/// each batch has committed the bytes, only ever right inside a run's folder under the data
+/// directory. Answers the rows and the files removed. A file left behind (the process stopped
+/// between the two) is one no row names, which `sweep` removes.
+pub fn expire(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<(u64, u64)> {
+    let before = retention::cutoff(now, retention::TEST_FILE_DAYS);
+    let marked = now_text(now);
+    let (mut rows, mut files) = (0, 0);
+
+    loop {
+        let gone: Vec<(Id, Id, String)> = app.db.write(|tx| {
+            let gone: Vec<(Id, Id, String)> = query_all(
+                tx,
+                "SELECT a.id, a.run_id, a.stored FROM e2e_artifact a JOIN e2e_run r ON r.id = a.run_id JOIN project p ON p.id = r.project_id
+                 WHERE p.org_id = ?1 AND a.created_at < ?2 ORDER BY a.id LIMIT ?3",
+                (org_id, &before, retention::BATCH as i64),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            let runs: BTreeSet<Id> = gone.iter().map(|(_, run_id, _)| *run_id).collect();
+
+            for (id, _, _) in &gone {
+                tx.execute("DELETE FROM e2e_artifact WHERE id = ?1", [id])?;
+            }
+
+            for run_id in runs {
+                tx.execute("UPDATE e2e_run SET files_removed_at = coalesce(files_removed_at, ?2) WHERE id = ?1", (run_id, &marked))?;
+            }
+
+            Ok(gone)
+        })?;
+
+        for (_, run_id, stored) in &gone {
+            if remove_stored(app, *run_id, stored) {
+                files += 1;
+            }
+        }
+
+        rows += gone.len() as u64;
+
+        if gone.len() < retention::BATCH {
+            return Ok((rows, files));
+        }
+
+        std::thread::yield_now();
+    }
+}
+
+fn now_text(now: DateTime<Utc>) -> String {
+    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Removes the file `stored` of run `run_id`, only when it is a plain file right inside the run's
+/// folder, under the data directory. A name that is not a plain name, a link, a run folder that
+/// leads elsewhere, or a folder of artifacts outside the data directory: all left alone. Answers
+/// whether a file went.
+fn remove_stored(app: &App, run_id: Id, stored: &str) -> bool {
+    let plain = !stored.is_empty() && stored.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+
+    if !plain {
+        tracing::warn!("run {run_id} names a stored file that is not a plain name; it is left alone");
+        return false;
+    }
+
+    let (Ok(data), Ok(root), Ok(folder)) =
+        (app.config.data_dir.canonicalize(), artifacts_dir(app).canonicalize(), run_dir(app, run_id).canonicalize())
+    else {
+        return false;
+    };
+
+    if !root.starts_with(&data) || root == data || folder != root.join(run_id.to_string()) {
+        tracing::warn!("the files of run {run_id} lead outside the data directory; they are left alone");
+        return false;
+    }
+
+    let file = folder.join(stored);
+
+    match std::fs::symlink_metadata(&file) {
+        Ok(metadata) if metadata.file_type().is_file() => match std::fs::remove_file(&file) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("could not remove a file of run {run_id}: {error}");
+                false
+            }
+        },
+        _ => false,
     }
 }
 
