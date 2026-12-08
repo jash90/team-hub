@@ -9,6 +9,7 @@ import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Avatar, Button, Empty, ErrorNote, SkeletonDetail, Tag, attempt } from '@/components/ui.tsx';
+import { hereRunner } from '@/desktop.ts';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
@@ -37,6 +38,13 @@ const STEPS: [string, string][] = [
   ['running', 'Running the suite'],
   ['uploading', 'Sending the report and recordings'],
 ];
+/** The steps of an exploration of the app (`e2e explore`). */
+const EXPLORE_STEPS: [string, string][] = [
+  ['cloning', 'Cloning the repository'],
+  ['installing', 'Installing dependencies'],
+  ['exploring', 'Exploring the app'],
+  ['uploading', 'Sending the report and recording'],
+];
 /** The steps of a job that only lists a branch's tests. */
 const LIST_STEPS: [string, string][] = [
   ['cloning', 'Cloning the repository'],
@@ -56,13 +64,23 @@ export function isActive(job: E2eJob): boolean {
 }
 
 function stepText(step: string): string {
-  const known = [...STEPS, ...LIST_STEPS].find(([word]) => word === step);
+  const known = [...STEPS, ...LIST_STEPS, ...EXPLORE_STEPS].find(([word]) => word === step);
 
   return known ? t(known[1]) : step;
 }
 
+function stepsOf(job: E2eJob): [string, string][] {
+  return job.kind === 'list' ? LIST_STEPS : job.kind === 'explore' ? EXPLORE_STEPS : STEPS;
+}
+
+/** The job's title: a run of the tests, a list of them, or an exploration. */
+export function jobTitle(job: E2eJob): string {
+  return job.kind === 'list' ? t('Test list #{id}', { id: job.id }) : job.kind === 'explore' ? t('Exploration #{id}', { id: job.id }) : t('Test job #{id}', { id: job.id });
+}
+
 export function JobStateTag({ job }: { job: E2eJob }) {
-  const text = job.kind === 'list' && job.state === 'running' ? 'Listing the tests' : STATE_TEXT[job.state];
+  const running = job.state === 'running' ? { list: 'Listing the tests', explore: 'Exploring the app', run: STATE_TEXT.running }[job.kind] : null;
+  const text = running ?? STATE_TEXT[job.state];
 
   return <Tag tone={STATE_TONE[job.state]}>{job.cancelRequested && isActive(job) ? t('Stopping…') : t(text)}</Tag>;
 }
@@ -89,6 +107,24 @@ export function useTestRunners(project: Project): Remote<Runner[]> {
     },
     [project.key],
     (event) => event.projectId === project.id && event.kind === 'e2e.job',
+  );
+}
+
+/** A runner a job can be sent to, as the dialogs that send one list it. */
+export function RunnerLine({ runner, owner }: { runner: Runner; owner: string | undefined }) {
+  const work = runner.work.find((entry) => entry.module === 'e2e');
+
+  return (
+    <span className="e2e-runner">
+      <span className="e2e-runner-name">
+        <span className={runner.online ? 'e2e-dot e2e-dot-on' : 'e2e-dot'} title={runner.online ? t('online') : t('offline')} />
+        <strong>{runner.name}</strong>
+        <span className="e2e-runner-kind">{runner.shared ? t('shared service') : runner.id === hereRunner() ? t('this computer') : runner.interactive ? t('computer') : t('service')}</span>
+      </span>
+      <span className="muted">
+        {[owner, work?.pinnedOnly ? t('only what is sent to it') : '', runner.online ? '' : t('last seen {when}', { when: timeAgo(runner.lastSeenAt) })].filter(Boolean).join(' · ')}
+      </span>
+    </span>
   );
 }
 
@@ -130,7 +166,13 @@ function JobRow({ job, project, runners }: { job: E2eJob; project: Project; runn
         <span className="e2e-job-what">
           <strong>#{job.id}</strong>
           {job.kind === 'list' && <Tag tone="neutral">{t('test list')}</Tag>}
+          {job.kind === 'explore' && <Tag tone="blue">{t('exploration')}</Tag>}
           <Origin branch={job.branch ?? job.ref} commit={job.commit} />
+          {job.goal && (
+            <span className="e2e-job-filter" title={job.goal}>
+              {job.goal}
+            </span>
+          )}
           {job.filter && (
             <span className="mono e2e-job-filter" title={job.filter}>
               {job.filter}
@@ -171,7 +213,7 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
   const [all, setAll] = useState(false);
   const runners = useTestRunners(project);
   // A list that was found is in the dialog it was asked for; one that failed says why here.
-  const listed = jobs.filter((job) => job.kind === 'run' || job.state !== 'succeeded');
+  const listed = jobs.filter((job) => job.kind !== 'list' || job.state !== 'succeeded');
   const active = listed.filter(isActive).length;
   // Whatever is under way is always shown; of what has ended, the newest few.
   const shown = all ? listed : listed.filter((job, index) => isActive(job) || index < JOBS_SHOWN);
@@ -203,7 +245,7 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
 
 /** The steps a runner goes through, with the one it is at. */
 export function Steps({ job }: { job: E2eJob }) {
-  const steps = job.kind === 'list' ? LIST_STEPS : STEPS;
+  const steps = stepsOf(job);
   const at = steps.findIndex(([word]) => word === job.step);
 
   if (!isActive(job) || job.state === 'queued') {
@@ -348,7 +390,7 @@ export function JobView({ id }: { id: number }) {
         <div className="e2e-head-title">
           {back}
           <h1>
-            {job.kind === 'list' ? t('Test list #{id}', { id: job.id }) : t('Test job #{id}', { id: job.id })} <JobStateTag job={job} />
+            {jobTitle(job)} <JobStateTag job={job} />
           </h1>
         </div>
         <div className="view-head-side">
@@ -384,7 +426,17 @@ export function JobView({ id }: { id: number }) {
               <span className="mono">{job.filter}</span>
             </Fact>
           )}
-          {job.kind === 'run' && (
+          {job.goal && (
+            <Fact label={t('Goal')}>
+              <span className="e2e-job-goal">{job.goal}</span>
+            </Fact>
+          )}
+          {job.appUrl && (
+            <Fact label={t('App')}>
+              <span className="mono">{job.appUrl}</span>
+            </Fact>
+          )}
+          {job.kind !== 'list' && (
             <Fact label={t('Recording')}>
               {t('video: {video}', { video: job.video })} · {t('trace: {trace}', { trace: job.trace })}
             </Fact>

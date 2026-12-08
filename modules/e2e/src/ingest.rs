@@ -182,8 +182,8 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
 
     tx.execute(
         "INSERT INTO e2e_run (id, project_id, external_id, name, format, status, branch, commit_sha, pr_number, ci_url, runner, error, started_at, duration_ms,
-                              total, passed, failed, flaky, skipped, agent_steps, model_calls, model_tokens, cost_usd, created_by, created_at)
-         VALUES (?25, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                              total, passed, failed, flaky, skipped, agent_steps, model_calls, model_tokens, cost_usd, created_by, created_at, explore)
+         VALUES (?25, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?26)",
         rusqlite::params![
             project_id,
             external_id,
@@ -210,6 +210,7 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
             tx.actor.user_id,
             &tx.now,
             new_id,
+            run.explore,
         ],
     )?;
     let run_id = new_id;

@@ -905,7 +905,7 @@ export function SessionView({ id }: { id: number }) {
               {t('Job #{id} and its output', { id: data.jobId })}
             </Link>
           )}
-          {data.canEdit && failed && (
+          {data.canEdit && failed && !run.explored && (
             <Button icon="plus" onClick={() => setActing({ kind: 'bug', failure: failureOfResult(told, run) })}>
               {data.bugTypeId ? t('Create bug') : t('Create issue')}
             </Button>

@@ -10,4 +10,9 @@ jobId: number | null,
 /**
  * Failures first, then flaky, passed and skipped tests.
  */
-results: Array<E2eRunResult>, };
+results: Array<E2eRunResult>, 
+/**
+ * The report's `run.explore` as it came, for a run of `e2e explore` (`docs/e2e-jobs.md` →
+ * "Exploring the app"): the goal, budgets, why it ended, the summary, steps and findings.
+ */
+explore: Record<string, unknown> | null, };

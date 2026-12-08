@@ -23,6 +23,7 @@ import { useProject, useStored } from '@/session.tsx';
 
 import { Actions, Message, failureOfTest, testMenu, type Acting } from './actions.tsx';
 import { JobView, JobsPanel, useJobs, useTestSettings } from './jobs.tsx';
+import { ExploreButton } from './explore-dialog.tsx';
 import { RunTestsButton } from './run-dialog.tsx';
 import { FlowParts } from './flow.tsx';
 import { flowsOf, type Flow } from './flows.ts';
@@ -288,6 +289,7 @@ function RunList({ data }: { data: E2eProjectTests }) {
             <span className="e2e-run-name">
               <RunStatusTag status={run.status} />
               <strong>{run.name ?? t('Run {id}', { id: run.id })}</strong>
+              {run.explored && <Tag tone="blue">{t('exploration')}</Tag>}
             </span>
             <Counts run={run} />
             <RunLine run={run} />
@@ -318,6 +320,7 @@ function TestsView() {
           <p className="muted">{t('End-to-end test runs of this project, and whether the behaviour each issue describes actually works.')}</p>
         </div>
         <div className="view-head-side">
+          <ExploreButton project={project} settings={settings.data} />
           <RunTestsButton project={project} settings={settings.data} tests={data?.tests ?? []} />
         </div>
       </header>

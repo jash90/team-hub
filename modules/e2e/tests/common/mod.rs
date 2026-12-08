@@ -119,6 +119,21 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
     }
 }
 
+/// Somebody in organization `org`, which must exist, signed in with an API token for it.
+pub fn person_in(app: &App, org: Id, name: &str, role: Role) -> Client {
+    let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
+    let org_role = if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member };
+    let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role) };
+    let user = app.db.write(|tx| create_user(tx, org, org_role, &new)).expect("a user");
+    let token = app.db.write(|tx| create_token(tx, user.id, org, "ci")).expect("a token");
+
+    Client {
+        router: router(app),
+        bearer: Some(token),
+        user: AuthUser { id: user.id, name: user.name, email, role, org, org_role, via_token: true, through: Vec::new() },
+    }
+}
+
 pub fn project(app: &App, owner: &Client, key: &str, is_private: bool) -> Id {
     let new =
         NewProject { key: key.to_string(), name: format!("Project {key}"), description: String::new(), board_mode: None, is_private, lead_id: None, template: None, language: None };

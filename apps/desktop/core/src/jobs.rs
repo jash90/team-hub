@@ -44,6 +44,9 @@ const MAX_TIMEOUT_MINUTES: u64 = 240;
 const DEFAULT_OUTPUT: &str = ".e2e";
 const REPORT_FILE: &str = "report.json";
 const TRACE_PAGE: &str = "trace.md";
+/// The config an exploration runs with, written beside the suite's own (docs/e2e-jobs.md →
+/// "Exploring the app").
+pub const EXPLORE_CONFIG: &str = "e2e.team-hub-explore.config.ts";
 /// Set by a suite that brings its own browser: nothing is downloaded then.
 const OWN_BROWSER_VARIABLE: &str = "CHROMIUM_EXECUTABLE";
 const BROWSERS_VARIABLE: &str = "PLAYWRIGHT_BROWSERS_PATH";
@@ -61,11 +64,18 @@ pub struct TestJob {
     pub repo: String,
     #[serde(rename = "ref")]
     pub reference: String,
-    /// "run" runs the suite; "list" only lists its tests. A server from before kinds sends none.
+    /// "run" runs the suite; "list" only lists its tests; "explore" explores the app toward a
+    /// goal (`e2e explore`). A server from before kinds sends none.
     #[serde(default = "default_kind")]
     pub kind: String,
     #[serde(default)]
     pub filter: Option<String>,
+    /// What an exploration is to find out, as the person typed it.
+    #[serde(default)]
+    pub goal: Option<String>,
+    /// The address an exploration opens.
+    #[serde(default)]
+    pub app_url: Option<String>,
     /// The suite's folder for a run of tests picked from a listing (docs/e2e-jobs.md →
     /// "Finding the suites"); none: the suite is found on the commit.
     #[serde(default)]
@@ -85,6 +95,10 @@ fn default_kind() -> String {
 impl TestJob {
     pub fn lists_tests(&self) -> bool {
         self.kind == "list"
+    }
+
+    pub fn explores(&self) -> bool {
+        self.kind == "explore"
     }
 }
 
@@ -751,25 +765,45 @@ impl JobRunner {
             }
         }
 
-        // 3. The suite, recording as the job asks.
-        self.step(session, "running", false).await?;
+        // 3. The suite, recording as the job asks; or the exploration, with a config of its own
+        // that opens the address it was asked for.
+        let (command, output, arguments) = if job.explores() {
+            self.step(session, "exploring", false).await?;
 
-        let run_arguments = words(&settings.run_args);
-        let output = output_folder(&run_arguments);
+            let app_url = job.app_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| Failure::because("The job names no address of an app to explore."))?;
+            let owner = match &self.options.user {
+                JobUser::Other { uid, gid, .. } => Some((*uid, *gid)),
+                JobUser::Same | JobUser::Missing { .. } => None,
+            };
 
-        if !is_inside_path(&output) {
-            return Err(Failure::because(format!("The run arguments send the output to \"{output}\", which is not a folder inside the suite.")));
-        }
+            // Into `suite`, by way of the job's folder: `source` is its "src".
+            write_below(folder, &Path::new("src").join(&picked.dir), EXPLORE_CONFIG, explore_config(&picked.config, app_url, job.id).as_bytes(), owner)
+                .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
+            session.push(&format!("[runner] Exploring {app_url} with {} (the suite's {} pointed at it)", EXPLORE_CONFIG, picked.config));
+
+            ("e2e explore", DEFAULT_OUTPUT.to_string(), explore_arguments(job).map_err(Failure::Because)?)
+        } else {
+            self.step(session, "running", false).await?;
+
+            let run_arguments = words(&settings.run_args);
+            let output = output_folder(&run_arguments);
+
+            if !is_inside_path(&output) {
+                return Err(Failure::because(format!("The run arguments send the output to \"{output}\", which is not a folder inside the suite.")));
+            }
+
+            let mut arguments = owned(&["--no", "--", "e2e", "run"]);
+
+            arguments.extend(words(job.filter.as_deref().unwrap_or_default()));
+            arguments.extend([format!("--video={}", mode(&job.video, "on")), format!("--trace={}", mode(&job.trace, "on"))]);
+            arguments.extend(run_arguments);
+
+            ("e2e run", output, arguments)
+        };
 
         // A report that came with the repository must not pass for this run's.
         let report = suite.join(&output).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);
-        let mut arguments = owned(&["--no", "--", "e2e", "run"]);
-
-        arguments.extend(words(job.filter.as_deref().unwrap_or_default()));
-        arguments.extend([format!("--video={}", mode(&job.video, "on")), format!("--trace={}", mode(&job.trace, "on"))]);
-        arguments.extend(run_arguments);
-
         let ended = self.exec(session, stop, "npx", &arguments, &suite).await?;
 
         // 4. The report, then the files it names.
@@ -777,7 +811,7 @@ impl JobRunner {
 
         let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
         let shown = Path::new(&picked.dir).join(&output).join(REPORT_FILE).display().to_string();
-        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, ended)).await;
+        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended)).await;
 
         match sent {
             Ok(Ok(lines)) => lines.iter().for_each(|line| session.push(line)),
@@ -1095,6 +1129,132 @@ fn confined(job_folder: &Path, browsers: &Path, hidden: &[PathBuf], program: &st
     wrapped
 }
 
+/// What `npx` runs for an exploration (docs/e2e-jobs.md → "Exploring the app"): `e2e explore`
+/// with the goal as one argument (never split as run arguments are), before the options, then
+/// the config that opens the job's address, the output folder, and the job's recording modes. No
+/// run arguments: they are `e2e run`'s. The options are those of `e2e explore` in the e2e
+/// package's `docs/reference/cli.mdx`.
+pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
+    let goal = job.goal.as_deref().map(str::trim).filter(|goal| !goal.is_empty()).ok_or("The job names no goal to explore toward.")?;
+
+    if goal.starts_with('-') {
+        return Err("The goal of the exploration starts with -, which e2e would take for an option.".to_string());
+    }
+
+    let mut arguments = owned(&["--no", "--", "e2e", "explore"]);
+
+    arguments.push(goal.to_string());
+    arguments.extend(owned(&["--config", EXPLORE_CONFIG, "--output", DEFAULT_OUTPUT]));
+    // An exploration is one attempt: a retry mode would record nothing.
+    arguments.push(format!("--video={}", match mode(&job.video, "on") {
+        "on-first-retry" => "on",
+        asked => asked,
+    }));
+    arguments.push(format!("--trace={}", mode(&job.trace, "on")));
+
+    Ok(arguments)
+}
+
+/// The config an exploration runs with: the suite's own (`suite_config`, the file beside it),
+/// with its first target, the one `e2e explore` opens, pointed at `app_url` and starting no app
+/// command of its own. So the exploration opens the address the job was asked for, whatever the
+/// suite's config says, and the suite keeps its agents, models, secrets and sessions.
+pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64) -> String {
+    let url = serde_json::to_string(app_url).unwrap_or_else(|_| "\"\"".to_string());
+    let base = serde_json::to_string(&format!("./{suite_config}")).unwrap_or_else(|_| "\"./e2e.config.ts\"".to_string());
+
+    format!(
+        "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
+         // target opening the address the exploration was asked for instead of starting the app itself.\n\
+         import config from {base};\n\
+         \n\
+         const url = {url};\n\
+         const [first, ...others] = config.targets;\n\
+         \n\
+         export default {{\n\
+         \x20 ...config,\n\
+         \x20 targets: [{{ ...first, app: {{ ...first.app, url, command: undefined, readyUrl: undefined }} }}, ...others],\n\
+         }};\n"
+    )
+}
+
+/// Writes a file of the runner's, `name`, into the folder `below` the job's `folder`, and gives it
+/// to `owner` (the job's user, when that is another). Never through a link: everything below
+/// `folder` is the job's user's, and the repository or its install command may have put a link
+/// in place of any folder on the way, or of the file, to where the runner may write and the job
+/// may not. So each folder is opened as itself, from the one before it, and a link there is an
+/// error; what is at `name` goes (a folder of that name stays, and is an error), and the file is
+/// made anew there and given away as it is open.
+#[cfg(unix)]
+fn write_below(folder: &Path, below: &Path, name: &str, bytes: &[u8], owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    use std::ffi::{CString, OsStr};
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    fn open_at(dir: &OwnedFd, name: &OsStr, flags: libc::c_int) -> std::io::Result<OwnedFd> {
+        let name = CString::new(name.as_bytes())?;
+        // SAFETY: `dir` is an open folder and `name` a NUL-terminated name that live through the call.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644 as libc::c_uint) };
+
+        match fd {
+            -1 => Err(std::io::Error::last_os_error()),
+            // SAFETY: a descriptor `openat` just returned, owned by nothing else.
+            fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        }
+    }
+
+    let mut dir = OwnedFd::from(std::fs::File::open(folder)?);
+
+    for part in below.components() {
+        match part {
+            Component::Normal(part) => dir = open_at(&dir, part, libc::O_RDONLY | libc::O_DIRECTORY)?,
+            Component::CurDir => {}
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a folder inside the job's", below.display()))),
+        }
+    }
+
+    let file_name = CString::new(name)?;
+
+    // SAFETY: as for `openat`; a link at the name is taken away itself, never what it points at.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), file_name.as_ptr(), 0) } != 0 {
+        let error = std::io::Error::last_os_error();
+
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+
+    let file = open_at(&dir, OsStr::new(name), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+
+    if let Some((uid, gid)) = owner {
+        // SAFETY: `file` is the file just made, open through the call.
+        if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+
+    std::fs::File::from(file).write_all(bytes)
+}
+
+/// Where a job runs as the runner's own user, which is all there is without unix.
+#[cfg(not(unix))]
+fn write_below(folder: &Path, below: &Path, name: &str, bytes: &[u8], _owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let path = folder.join(below).join(name);
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path)?,
+        Ok(_) => std::fs::remove_file(&path)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(bytes)
+}
+
 fn owned(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_string()).collect()
 }
@@ -1167,8 +1327,14 @@ fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, comm
 
 /// Sends the report and every file it names that is on disk, then the trace pages. Returns
 /// lines for the job's log; an error when there is no report to send.
-fn send_results(core: &Core, job: &TestJob, report: &Path, results: &Path, shown: &str, ended: Option<i32>) -> Result<Vec<String>, String> {
-    let no_report = || format!("The suite left no report at {shown} (e2e run ended with {}). Its output is in the log.", exit_text(ended));
+fn send_results(core: &Core, job: &TestJob, report: &Path, results: &Path, shown: &str, command: &str, ended: Option<i32>) -> Result<Vec<String>, String> {
+    let no_report = || match job.explores() {
+        true => format!(
+            "The exploration left no report at {shown} ({command} ended with {}). Its output is in the log; exploring needs an e2e in the suite that has the explore command.",
+            exit_text(ended)
+        ),
+        false => format!("The suite left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
+    };
     let meta = std::fs::symlink_metadata(report).map_err(|_| no_report())?;
 
     if !meta.is_file() || meta.len() > MAX_REPORT_BYTES {
@@ -1182,7 +1348,7 @@ fn send_results(core: &Core, job: &TestJob, report: &Path, results: &Path, shown
     let client = core.client().map_err(|error| error.to_string())?;
     let run_id = client.send_report(&job.project_key, job.id, bytes).map_err(|error| format!("The server did not take the report: {error}"))?;
     let traces = trace_pages(results).into_iter().map(|path| (path, "text/markdown".to_string()));
-    let mut lines = vec![format!("[runner] The report is sent (e2e run ended with {}).", exit_text(ended))];
+    let mut lines = vec![format!("[runner] The report is sent ({command} ended with {}).", exit_text(ended))];
     let (mut sent, mut total) = (0, 0u64);
 
     for (path, media_type) in named.into_iter().chain(traces) {
@@ -1223,6 +1389,75 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn exploration(goal: Option<&str>, video: &str) -> TestJob {
+        serde_json::from_value(json!({
+            "id": 7, "projectKey": "WEB", "repo": "acme/web", "ref": "main", "kind": "explore", "goal": goal,
+            "appUrl": "http://127.0.0.1:4173", "video": video, "trace": "",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_exploration_takes_its_goal_whole_and_records_as_one_attempt() {
+        let goal = "Try the \"Pay\" button; don't --submit twice\nthen check $HOME";
+        let arguments = explore_arguments(&exploration(Some(goal), "on-first-retry")).unwrap();
+
+        assert_eq!(
+            arguments,
+            owned(&["--no", "--", "e2e", "explore", goal, "--config", EXPLORE_CONFIG, "--output", ".e2e", "--video=on", "--trace=on"])
+        );
+        assert_eq!(explore_arguments(&exploration(Some("g"), "retain-on-failure")).unwrap()[9], "--video=retain-on-failure");
+        assert!(explore_arguments(&exploration(None, "on")).is_err());
+        assert!(explore_arguments(&exploration(Some("  "), "on")).is_err());
+        assert!(explore_arguments(&exploration(Some("--max-steps 100"), "on")).unwrap_err().contains("starts with -"));
+    }
+
+    #[test]
+    fn the_config_of_an_exploration_points_the_suites_first_target_at_the_address() {
+        let config = explore_config("e2e.config.mjs", "https://staging.example.com/a?b=\"c\"", 7);
+
+        assert!(config.starts_with("// Written by the team-hub runner for exploration job 7"), "{config}");
+        assert!(config.contains("import config from \"./e2e.config.mjs\";\n"), "{config}");
+        // The address is a string of JavaScript, whatever it holds.
+        assert!(config.contains(r#"const url = "https://staging.example.com/a?b=\"c\"";"#), "{config}");
+        assert!(config.contains("\n  ...config,\n  targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n};\n"), "{config}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_runner_writes_into_the_jobs_folder_through_no_link_the_job_put_there() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-write-below-{}", std::process::id()));
+        let (job, outside) = (root.join("job"), root.join("outside"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(job.join("src/e2e")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("kept.txt"), "keep me").unwrap();
+
+        // A folder on the way that is a link: nothing is written where it leads.
+        std::os::unix::fs::symlink(&outside, job.join("src/linked")).unwrap();
+        assert!(write_below(&job, Path::new("src/linked"), "kept.txt", b"x", None).is_err());
+        std::fs::remove_dir_all(job.join("src")).unwrap();
+        std::os::unix::fs::symlink(&outside, job.join("src")).unwrap();
+        assert!(write_below(&job, Path::new("src"), "kept.txt", b"x", None).is_err());
+        assert_eq!(std::fs::read_to_string(outside.join("kept.txt")).unwrap(), "keep me");
+        assert!(write_below(&job, Path::new("../outside"), "kept.txt", b"x", None).is_err());
+
+        // A link at the name is taken away, not written through.
+        std::fs::remove_file(job.join("src")).unwrap();
+        std::fs::create_dir_all(job.join("src/e2e")).unwrap();
+        std::os::unix::fs::symlink(outside.join("kept.txt"), job.join("src/e2e/config.ts")).unwrap();
+        write_below(&job, Path::new("src/e2e"), "config.ts", b"written", None).unwrap();
+        assert_eq!(std::fs::read_to_string(job.join("src/e2e/config.ts")).unwrap(), "written");
+        assert!(!std::fs::symlink_metadata(job.join("src/e2e/config.ts")).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(outside.join("kept.txt")).unwrap(), "keep me");
+
+        // The suite at the repository's root.
+        write_below(&job, &Path::new("src").join(""), "config.ts", b"at the root", None).unwrap();
+        assert_eq!(std::fs::read_to_string(job.join("src/config.ts")).unwrap(), "at the root");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn arguments_are_split_like_a_shell_would_and_nothing_is_run() {

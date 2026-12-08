@@ -46,6 +46,11 @@ fn counts_files(sql: &str) -> bool {
 }
 
 /// The version of the e2e module's migration that counts its files.
+/// How many migrations the e2e module has.
+fn e2e_migrations() -> usize {
+    modules().into_iter().find(|module| module.meta().id == "e2e").expect("the e2e module").migrations().len()
+}
+
 fn e2e_counting() -> usize {
     let e2e = modules().into_iter().find(|module| module.meta().id == "e2e").expect("the e2e module");
 
@@ -94,6 +99,16 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     for table in ["mail_outbox", "org_join_request", "organization"] {
         for row in dump.get_mut(table).into_iter().flatten() {
             assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: the added column is empty: {row:?}");
+        }
+    }
+
+    // Explorations (TEAM-25): the app to explore, an exploration's goal and address, and the record
+    // of one a report brings, all empty for what was there.
+    for (table, added) in [("e2e_settings", 1), ("e2e_job", 2), ("e2e_run", 1)] {
+        for row in dump.get_mut(table).into_iter().flatten() {
+            for _ in 0..added {
+                assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: the added column is empty: {row:?}");
+            }
         }
     }
 
@@ -388,9 +403,10 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // comes empty.
     let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len())
         .map(|version| format!("core {version}"))
-        .chain([format!("e2e {}", e2e_counting()), "wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string(), "wiki 7".to_string()])
+        .chain((e2e_counting()..=e2e_migrations()).map(|version| format!("e2e {version}")))
+        .chain(["wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string(), "wiki 7".to_string()])
         .collect();
-    assert_eq!(run, expected, "the two rebuilds, the core migrations after them, the counting of test run files, and nothing else, ran");
+    assert_eq!(run, expected, "the two rebuilds, the core migrations after them, the counting of test run files and the e2e migrations after it, and nothing else, ran");
 
     // Each organization's attachments, counted from their rows (TEAM-63).
     let unequal = strings(

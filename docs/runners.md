@@ -58,7 +58,9 @@ type Runner = {
 type RunnerWork = {
   module: string;               // "agents" | "e2e"
   what: string[];               // agents: the run kinds it takes; e2e: ["tests"], plus "test lists" for a runner that
-                                // lists a branch's tests and finds its suites itself (claim `kinds` with "list" and "suites")
+                                // lists a branch's tests and finds its suites itself (claim `kinds` with "list" and "suites"),
+                                // and "explorations" for one that explores an app (claim `kinds` with "explore", TEAM-25;
+                                // runners deployed before it do not say so, and explorations wait until a runner is updated)
   projects: string[] | null;    // project keys it works for; null: any it may edit
   pinnedOnly: boolean;
   online: boolean; lastSeenAt: string;

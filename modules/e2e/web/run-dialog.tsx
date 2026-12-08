@@ -27,7 +27,7 @@ import { useRemote, useSession } from '@/session.tsx';
 import { BranchPicker } from './branch-picker.tsx';
 import { flowsOf, isSetup } from './flows.ts';
 import { splitTitle } from './grouping.ts';
-import { VIDEO_MODES, Steps, canEdit, cancel, isActive, useJob, useTestRunners } from './jobs.tsx';
+import { VIDEO_MODES, RunnerLine, Steps, canEdit, cancel, isActive, useJob, useTestRunners } from './jobs.tsx';
 import { TestPicker, type PickerTest } from './picker.tsx';
 import { FILTER_MAX, jobsOf, suitesOf, type PlannedJobs } from './selection.ts';
 import { BASE, jobPath } from './shared.tsx';
@@ -64,23 +64,6 @@ function knownTest(test: E2eTest): PickerTest {
     line: test.line,
     status: test.status,
   };
-}
-
-function RunnerLine({ runner, owner }: { runner: Runner; owner: string | undefined }) {
-  const work = runner.work.find((entry) => entry.module === 'e2e');
-
-  return (
-    <span className="e2e-runner">
-      <span className="e2e-runner-name">
-        <span className={runner.online ? 'e2e-dot e2e-dot-on' : 'e2e-dot'} title={runner.online ? t('online') : t('offline')} />
-        <strong>{runner.name}</strong>
-        <span className="e2e-runner-kind">{runner.shared ? t('shared service') : runner.id === hereRunner() ? t('this computer') : runner.interactive ? t('computer') : t('service')}</span>
-      </span>
-      <span className="muted">
-        {[owner, work?.pinnedOnly ? t('only what is sent to it') : '', runner.online ? '' : t('last seen {when}', { when: timeAgo(runner.lastSeenAt) })].filter(Boolean).join(' · ')}
-      </span>
-    </span>
-  );
 }
 
 /** What the jobs will run, as the picker or the typed filter says, or why they cannot start. */

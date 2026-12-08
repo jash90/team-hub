@@ -314,4 +314,17 @@ CREATE TRIGGER e2e_artifact_recounted AFTER UPDATE OF size, org_id ON e2e_artifa
     UPDATE e2e_storage SET used_bytes = used_bytes + NEW.size WHERE org_id = NEW.org_id;
 END;
 "#,
+    // Explorations (TEAM-25, `docs/e2e-jobs.md` → "Exploring the app"): a runner explores the app
+    // at the project's address toward a goal a person typed, with `e2e explore`, and the report's
+    // record of it comes back with the run.
+    r#"
+-- The address of the app an exploration opens: a project administrator sets it; NULL: none.
+ALTER TABLE e2e_settings ADD COLUMN app_url TEXT;
+-- What an 'explore' job explores: the goal as typed, and the address as it was when it was asked for.
+ALTER TABLE e2e_job ADD COLUMN goal TEXT;
+ALTER TABLE e2e_job ADD COLUMN app_url TEXT;
+-- The report's `run.explore` as it came (goal, budgets, why it ended, summary, steps, findings), as
+-- JSON; NULL for a run that explored nothing.
+ALTER TABLE e2e_run ADD COLUMN explore TEXT;
+"#,
 ];

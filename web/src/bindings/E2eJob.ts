@@ -16,6 +16,14 @@ commit: string | null,
  */
 filter: string | null, 
 /**
+ * What an exploration is to find out, as the person typed it; only for `explore`.
+ */
+goal: string | null, 
+/**
+ * The address an exploration opens, as the settings had it when it was asked for; only for `explore`.
+ */
+appUrl: string | null, 
+/**
  * The folder of the suite the run is for, relative to the repository's root ("" for the
  * root); none: the runner finds the suite on the commit (`docs/e2e-jobs.md` → "Finding the
  * suites").

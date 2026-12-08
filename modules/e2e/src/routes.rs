@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ingest::{delete_run, delete_test, project_keys, set_manual_link, store_run, RunMeta};
-use crate::model::{bug_type_id, count_tests, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues};
+use crate::model::{bug_type_id, count_tests, latest_suite_run, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION};
 use crate::types::{E2eDashboard, E2eDashboardIssue, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
 use crate::{artifacts, branches, catalog, jobs, report, session, settings};
 
@@ -62,10 +62,11 @@ fn load_project(app: &App, user: &AuthUser, key: &str) -> ApiResult<E2eProjectTe
         || app.read(|connection| project_tests(connection, user, access.id)),
     );
     let (runs, tests) = (runs?, tests?);
-    let bug_type_id = app.read(|connection| bug_type_id(connection, access.id))?;
+    // The latest run is the suite's: the runs list also holds explorations, which are no run of its tests.
+    let (bug_type_id, latest_run) = app.read(|connection| Ok((bug_type_id(connection, access.id)?, latest_suite_run(connection, access.id)?)))?;
 
     Ok(E2eProjectTests {
-        latest_run: runs.first().cloned(),
+        latest_run,
         counts: count_tests(&tests),
         runs,
         tests,
@@ -167,7 +168,10 @@ async fn run_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
             let (run, project_id) = run_by_id(connection, id)?.ok_or_else(|| ApiError::not_found("Run"))?;
             project_access_by_id(connection, &user, project_id).map_err(|_| ApiError::not_found("Run"))?;
 
-            Ok(E2eRunDetail { results: run_results(connection, &user, id)?, job_id: jobs::job_of_run(connection, id)?, run })
+            let explore: Option<String> = connection.query_row("SELECT explore FROM e2e_run WHERE id = ?1", [id], |row| row.get(0))?;
+            let explore = explore.and_then(|text| serde_json::from_str(&text).ok());
+
+            Ok(E2eRunDetail { results: run_results(connection, &user, id)?, job_id: jobs::job_of_run(connection, id)?, run, explore })
         })
     })
     .await
@@ -220,10 +224,27 @@ async fn remove_test(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
     Ok(Json(Value::Null))
 }
 
+/// Whether the test is the result of an exploration (`project_tests` leaves it out): it verifies
+/// no issue, so linking it would count an exploration among an issue's tests.
+fn is_exploration_result(connection: &Connection, test_id: Id) -> ApiResult<bool> {
+    Ok(query_one(
+        connection,
+        "SELECT 1 FROM e2e_test t JOIN e2e_run r ON r.id = t.last_run_id WHERE t.id = ?1 AND t.file = ?2 AND r.explore IS NOT NULL",
+        (test_id, report::EXPLORE_FILE),
+        |row| row.get::<_, i64>(0),
+    )?
+    .is_some())
+}
+
 async fn set_link(app: App, user: AuthUser, test_id: Id, issue_key: String, linked: bool) -> Reply<Value> {
     app.run(move |app| {
         app.write(user.actor(), |tx| {
             editable_test(tx, &user, test_id)?;
+
+            if linked && is_exploration_result(tx, test_id)? {
+                return Err(ApiError::bad_request("The result of an exploration is no test and verifies no issue"));
+            }
+
             let (issue_id, _) = issue_access(tx, &user, &issue_key)?;
 
             set_manual_link(tx, test_id, issue_id, linked)
@@ -244,14 +265,19 @@ async fn unlink_issue(State(app): State<App>, user: AuthUser, Path((id, issue_ke
     set_link(app, user, id, issue_key, false).await
 }
 
-/// The issue's tests. None when it has none and its project has never received a run, so the
-/// panel only shows up where tests are in use.
+/// The issue's tests. None when it has none and its project has never received a run of its
+/// suite (an exploration is none), so the panel only shows up where tests are in use.
 pub fn issue_panel(connection: &Connection, issue: &IssueRow, viewer: &AuthUser) -> ApiResult<Option<E2eIssuePanel>> {
     let tests: Vec<_> =
         tests_of_issues(connection, viewer, "i.id = ?", vec![SqlValue::Integer(issue.id)])?.into_iter().map(|(_, test)| test).collect();
 
     if tests.is_empty() {
-        let in_use: Option<Id> = query_one(connection, "SELECT id FROM e2e_run WHERE project_id = ?1 LIMIT 1", [issue.project_id], |row| row.get(0))?;
+        let in_use: Option<Id> = query_one(
+            connection,
+            &format!("SELECT r.id FROM e2e_run r WHERE r.project_id = ?1 AND NOT {IS_EXPLORATION} LIMIT 1"),
+            [issue.project_id],
+            |row| row.get(0),
+        )?;
 
         if in_use.is_none() {
             return Ok(None);

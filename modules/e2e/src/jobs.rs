@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::runners::{self, Presence};
 use crate::settings;
-use crate::types::{E2eJob, E2eJobDetail, E2eJobKind, E2eJobState, E2eLogLine, E2eSettings};
+use crate::types::{E2eJob, E2eJobDetail, E2eJobKind, E2eJobState, E2eLogLine, E2eSettings, E2eVideoMode};
 
 /// Lines of a job's log that are kept; older ones go as new ones arrive.
 pub const LOG_LINES_KEPT: i64 = 2000;
@@ -30,6 +30,12 @@ const RUNNER_QUIET_MINUTES: i64 = 10;
 const RUNNER_GONE: &str = "the runner stopped answering";
 const NO_REPORT: &str = "the runner finished without sending a report";
 const NO_LIST: &str = "the runner finished without sending the tests it found";
+const NO_EXPLORATION: &str = "the runner finished without sending the report of the exploration";
+/// The goal of an exploration: what `e2e explore` takes (`docs/reference/cli.mdx`, the `[goal]` of
+/// `e2e explore`; `schema/report-v1.schema.json`, `explore.goal` has at most 2000 characters).
+const MAX_GOAL_CHARS: usize = 2000;
+const NO_APP_URL: &str =
+    "This project has no app to explore: a project administrator sets its address in Project settings → Tests (App to explore)";
 const RUNNER_FAILED: &str = "the runner could not run the suite";
 const JOBS_SHOWN: i64 = 20;
 const MAX_JOBS_SHOWN: i64 = 100;
@@ -50,8 +56,11 @@ pub fn routes() -> Router<App> {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NewJob {
-    /// Run the suite (the default), or only list its tests.
+    /// Run the suite (the default), only list its tests, or explore the app.
     pub kind: E2eJobKind,
+    /// What an exploration is to find out, in a sentence or a few; required for `explore`, and
+    /// only taken for it.
+    pub goal: Option<String>,
     #[serde(rename = "ref")]
     pub git_ref: Option<String>,
     /// The branch `ref` was taken from, when `ref` is the commit it pointed at: shown with
@@ -71,7 +80,7 @@ pub struct NewJob {
 
 const JOB_COLUMNS: &str =
     "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
-    j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch, j.suite";
+    j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch, j.suite, j.goal, j.app_url";
 
 fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     let state: String = row.get(2)?;
@@ -86,6 +95,8 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
         branch: row.get(21)?,
         commit: row.get(5)?,
         filter: row.get(6)?,
+        goal: row.get(23)?,
+        app_url: row.get(24)?,
         suite: row.get(22)?,
         video: row.get(7)?,
         trace: row.get(8)?,
@@ -115,7 +126,7 @@ fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
         connection,
         &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(23)?, runner_user_id: row.get(24)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(25)?, runner_user_id: row.get(26)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -154,9 +165,18 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     };
     let branch = tidy(new.branch.as_deref(), 200).map(|branch| settings::checked_ref(&branch)).transpose()?;
     // A list job lists every test: what is picked from that list is the filter of the run after it.
+    // An exploration runs no tests.
     let filter = match new.kind {
         E2eJobKind::Run => tidy(new.filter.as_deref(), 500),
-        E2eJobKind::List => None,
+        E2eJobKind::List | E2eJobKind::Explore => None,
+    };
+    let (goal, app_url) = match new.kind {
+        E2eJobKind::Explore => {
+            let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
+
+            (Some(checked_goal(new.goal.as_deref().unwrap_or(""))?), Some(app_url))
+        }
+        E2eJobKind::Run | E2eJobKind::List => (None, None),
     };
 
     if filter.as_deref().is_some_and(|filter| filter.chars().any(char::is_control)) {
@@ -169,14 +189,28 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         _ => None,
     };
 
-    let video = new.video.as_deref().map(settings::checked_video).transpose()?.unwrap_or(settings.video);
+    let mut video = new.video.as_deref().map(settings::checked_video).transpose()?.unwrap_or(settings.video);
+
+    // An exploration is one attempt with no retry, so a retry mode would record nothing
+    // (`docs/reference/cli.mdx`, `e2e explore` → `--trace` and `--video`).
+    if new.kind == E2eJobKind::Explore && video == E2eVideoMode::OnFirstRetry {
+        video = E2eVideoMode::On;
+    }
+
     let trace = new.trace.as_deref().map(settings::checked_trace).transpose()?.unwrap_or(settings.trace);
 
     let on_runner = tidy(new.on_runner.as_deref(), 200);
     let on_runner_name = on_runner.as_deref().map(|runner_id| runners::pinnable(tx, user, &access, runner_id)).transpose()?;
 
-    // A runner from before suites were found would list or run the folder of the settings.
+    // A runner from before suites were found would list or run the folder of the settings; one
+    // from before explorations cannot explore.
     if let Some(runner_id) = on_runner.as_deref() {
+        if new.kind == E2eJobKind::Explore && !runners::runner_explores(tx, user.org, runner_id)? {
+            return Err(ApiError::bad_request(
+                "That runner is from an older desktop app or runner: it cannot explore an app. Update it, or leave the job to any runner that fits",
+            ));
+        }
+
         if (new.kind == E2eJobKind::List || suite.is_some()) && !runners::runner_finds_suites(tx, user.org, runner_id)? {
             return Err(ApiError::bad_request(
                 "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits",
@@ -185,8 +219,9 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     }
 
     tx.execute(
-        "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite,
+                             goal, app_url)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         rusqlite::params![
             access.id,
             repo,
@@ -201,13 +236,36 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             &tx.now,
             new.kind.as_str(),
             branch,
-            suite
+            suite,
+            goal,
+            app_url
         ],
     )?;
     let id = tx.last_insert_rowid();
     announce(tx, access.id, id, E2eJobState::Queued)?;
 
     job_by_id(tx, id)
+}
+
+/// The goal of an exploration as typed: some text, at most `MAX_GOAL_CHARS`, that `e2e explore`
+/// cannot take for one of its options. Lines are kept; other control characters are not.
+fn checked_goal(text: &str) -> ApiResult<String> {
+    let kept: String = text.chars().filter(|character| !character.is_control() || *character == '\n').collect();
+    let goal = kept.trim();
+
+    if goal.is_empty() {
+        return Err(ApiError::bad_request("Say what the exploration is to find out: a goal in a sentence or a few"));
+    }
+
+    if goal.chars().count() > MAX_GOAL_CHARS {
+        return Err(ApiError::bad_request(format!("The goal of an exploration can be at most {MAX_GOAL_CHARS} characters")));
+    }
+
+    if goal.starts_with('-') {
+        return Err(ApiError::bad_request("The goal of an exploration cannot start with -"));
+    }
+
+    Ok(goal.to_string())
 }
 
 /// Ends a job: every way a job stops being queued, claimed or running comes through here.
@@ -729,14 +787,15 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
 
             let error = body.as_ref().and_then(|body| tidy(body.error.as_deref(), 4000));
 
-            // A run job delivers a report, a list job the tests it found.
+            // A run job, and an exploration, deliver a report; a list job the tests it found.
             let delivered = match held.job.kind {
-                E2eJobKind::Run => held.job.run_id.is_some(),
+                E2eJobKind::Run | E2eJobKind::Explore => held.job.run_id.is_some(),
                 E2eJobKind::List => crate::catalog::of_job(tx, id)?,
             };
             let missing = match held.job.kind {
                 E2eJobKind::Run => NO_REPORT,
                 E2eJobKind::List => NO_LIST,
+                E2eJobKind::Explore => NO_EXPLORATION,
             };
 
             match (held.job.cancel_requested, error, delivered) {
@@ -830,5 +889,14 @@ mod tests {
         assert_eq!(plain("\u{1b}[32m✓\u{1b}[0m \u{1b}[1;90mtests/cart.e2e.ts\u{1b}[39m\r"), "✓ tests/cart.e2e.ts");
         assert_eq!(plain("\u{1b}[2K\u{1b}[1Gprogress\t50%\u{7}"), "progress\t50%");
         assert_eq!(plain(&"x".repeat(MAX_LINE_CHARS + 10)).chars().count(), MAX_LINE_CHARS);
+    }
+
+    #[test]
+    fn the_goal_of_an_exploration_is_some_text_that_cannot_pass_for_an_option() {
+        assert_eq!(checked_goal("  Explore the checkout\nlike a first-time buyer\u{7} ").unwrap(), "Explore the checkout\nlike a first-time buyer");
+        assert!(checked_goal(" ").is_err());
+        assert!(checked_goal("--max-steps 100").is_err());
+        assert!(checked_goal(&"x".repeat(MAX_GOAL_CHARS + 1)).is_err());
+        assert_eq!(checked_goal(&"x".repeat(MAX_GOAL_CHARS)).unwrap().chars().count(), MAX_GOAL_CHARS);
     }
 }

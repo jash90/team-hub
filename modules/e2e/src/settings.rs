@@ -28,6 +28,7 @@ const MAX_VARIABLES: usize = 50;
 const MAX_NAME_CHARS: usize = 100;
 const MAX_VALUE_CHARS: usize = 8000;
 const MAX_COMMAND_CHARS: usize = 500;
+const MAX_APP_URL_CHARS: usize = 2000;
 
 pub fn routes() -> Router<App> {
     Router::new().route("/projects/{key}/settings", get(read_settings).put(write_settings))
@@ -55,6 +56,9 @@ pub struct SettingsInput {
     pub env: Option<BTreeMap<String, String>>,
     pub secrets: Option<BTreeMap<String, Option<String>>>,
     pub timeout_minutes: Option<i64>,
+    /// The address of the app explorations open; `null` or blank takes it away.
+    #[serde(deserialize_with = "present")]
+    pub app_url: Option<Option<String>>,
 }
 
 fn defaults() -> E2eSettings {
@@ -70,6 +74,7 @@ fn defaults() -> E2eSettings {
         env: BTreeMap::new(),
         secret_names: Vec::new(),
         timeout_minutes: DEFAULT_TIMEOUT_MINUTES,
+        app_url: None,
     }
 }
 
@@ -105,7 +110,7 @@ fn secret_names(connection: &Connection, project_id: Id) -> ApiResult<Vec<String
 pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
     let stored = query_one(
         connection,
-        "SELECT repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes FROM e2e_settings WHERE project_id = ?1",
+        "SELECT repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, app_url FROM e2e_settings WHERE project_id = ?1",
         [project_id],
         |row| {
             let (video, trace, env): (String, String, String) = (row.get(5)?, row.get(6)?, row.get(7)?);
@@ -122,6 +127,7 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
                 env: serde_json::from_str(&env).unwrap_or_default(),
                 secret_names: Vec::new(),
                 timeout_minutes: row.get(8)?,
+                app_url: row.get(9)?,
             })
         },
     )?;
@@ -238,6 +244,33 @@ fn checked_value(name: &str, value: &str) -> ApiResult<()> {
     Ok(())
 }
 
+/// The address of the app an exploration opens: an `http` or `https` address, without a user name
+/// or password in it (it is shown with the project's settings, kept with each job and written to
+/// the audit log), one line; blank for none.
+pub fn checked_app_url(text: &str) -> ApiResult<Option<String>> {
+    let text = one_line(text, "The address of the app", MAX_APP_URL_CHARS)?;
+
+    if text.is_empty() {
+        return Ok(None);
+    }
+
+    let wrong = || ApiError::bad_request("The address of the app starts with http:// or https://, for example https://staging.example.com");
+    let rest = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://")).ok_or_else(wrong)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+
+    if authority.is_empty() || text.chars().any(char::is_whitespace) {
+        return Err(wrong());
+    }
+
+    if authority.contains('@') {
+        return Err(ApiError::bad_request(
+            "The address of the app cannot hold a user name or password: keep those in the project's secrets",
+        ));
+    }
+
+    Ok(Some(text))
+}
+
 pub fn checked_video(text: &str) -> ApiResult<E2eVideoMode> {
     E2eVideoMode::parse(text.trim()).ok_or_else(|| ApiError::bad_request("The video mode is one of: on, retain-on-failure, on-first-retry, off"))
 }
@@ -294,6 +327,10 @@ fn merged(current: E2eSettings, input: &SettingsInput, known: &[ProjectRepositor
         }
 
         settings.env = env.clone();
+    }
+
+    if let Some(app_url) = &input.app_url {
+        settings.app_url = checked_app_url(app_url.as_deref().unwrap_or(""))?;
     }
 
     if let Some(minutes) = input.timeout_minutes {
@@ -413,10 +450,10 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     let settings = merged(current.clone(), input, &known)?;
 
     tx.execute(
-        "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at, app_url)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT (project_id) DO UPDATE SET repo = ?2, git_ref = ?3, directory = ?4, install_command = ?5, run_args = ?6, video = ?7, trace = ?8,
-                                                env = ?9, timeout_minutes = ?10, updated_at = ?11",
+                                                env = ?9, timeout_minutes = ?10, updated_at = ?11, app_url = ?12",
         rusqlite::params![
             access.id,
             settings.repo,
@@ -429,6 +466,7 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
             serde_json::to_string(&settings.env)?,
             settings.timeout_minutes,
             &tx.now,
+            settings.app_url,
         ],
     )?;
     save_secrets(app, tx, access.id, &settings, input.secrets.as_ref().unwrap_or(&BTreeMap::new()))?;
@@ -472,6 +510,19 @@ mod tests {
         assert!(checked_directory("../other").is_err());
         assert!(checked_directory("/etc").is_err());
         assert!(checked_directory("a//b").is_err());
+    }
+
+    #[test]
+    fn the_address_of_the_app_is_a_web_address_without_credentials() {
+        assert_eq!(checked_app_url(" https://staging.example.com/shop ").unwrap().as_deref(), Some("https://staging.example.com/shop"));
+        assert_eq!(checked_app_url("http://127.0.0.1:3000").unwrap().as_deref(), Some("http://127.0.0.1:3000"));
+        assert_eq!(checked_app_url("").unwrap(), None);
+        assert!(checked_app_url("staging.example.com").is_err());
+        assert!(checked_app_url("ftp://example.com").is_err());
+        assert!(checked_app_url("https://").is_err());
+        assert!(checked_app_url("https://ex ample.com").is_err());
+        assert!(checked_app_url("https://ada:pw@example.com").is_err());
+        assert!(checked_app_url("javascript:alert(1)").is_err());
     }
 
     #[test]

@@ -68,8 +68,9 @@ if (mode === 'slow') {
   fs.mkdirSync(path.join(attempt, 'downloads'), { recursive: true });
   fs.writeFileSync(path.join(attempt, 'screenshots', '001-failure.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
   fs.symlinkSync('/etc/hostname', path.join(attempt, 'downloads', 'link.txt'));
+  const config = args.includes('--config') ? fs.readFileSync(args[args.indexOf('--config') + 1], 'utf8') : null;
   fs.writeFileSync(path.join(attempt, 'downloads', 'env.json'), JSON.stringify({
-    env: process.env, args, cwd: process.cwd(), uid: process.getuid(),
+    env: process.env, args, cwd: process.cwd(), uid: process.getuid(), config,
     probes: Object.fromEntries((process.env.SUITE_PROBE || '').split(',').filter(Boolean).map((file) => [file, probe(file)])),
   }));
   const artifacts = [
@@ -87,10 +88,14 @@ if (mode === 'slow') {
   if (flag('trace') !== 'off') {
     fs.writeFileSync(path.join(results, 'login-signs-in-0123456789abcdef', 'trace.md'), '# signs in\n');
   }
-  const failed = mode === 'fail';
+  const explores = args[0] === 'explore';
+  const failed = mode === 'fail' || explores;
+  // An exploration's one result is under the virtual file `explore`; an issue it found fails it.
+  const explore = explores ? { goal: args[1], budgets: { maxSteps: 8, timeoutMs: 600000 }, ended: 'finished', summary: 'The cart total lags.', steps: [],
+    findings: [{ id: 'f1', index: 0, kind: 'issue', severity: 4, title: 'Total does not update', expected: 'a new total', actual: 'the old one', reproduction: ['Open /cart'], reportedAt: '2026-11-13T10:00:01.000Z' }] } : undefined;
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: {
-    id: 'run-1', status: failed ? 'failed' : 'passed', exitCode: failed ? 1 : 0,
-    results: [{ id: '0123456789abcdef0123456789abcdef', file: 'tests/login.e2e.ts', status: failed ? 'failed' : 'passed', attempts: [{ index: 0, artifacts }] }],
+    id: 'run-1', status: failed ? 'failed' : 'passed', exitCode: failed ? 1 : 0, explore,
+    results: [{ id: '0123456789abcdef0123456789abcdef', file: explores ? 'explore' : 'tests/login.e2e.ts', status: failed ? 'failed' : 'passed', attempts: [{ index: 0, artifacts }] }],
   } }));
   console.log('1 test, report written');
   process.exit(failed ? 1 : 0);
@@ -585,12 +590,99 @@ async fn a_suite_whose_e2e_cannot_list_fails_the_list_job_with_the_version_it_ne
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_claim_says_the_runner_can_list() {
+async fn an_exploration_opens_the_address_it_was_asked_for_toward_its_goal_and_its_report_comes_back() {
+    let (bench, hub, _host) = ready("explore", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let goal = "Explore the cart like a first-time buyer; stop before paying";
+    // A retry mode records nothing in an exploration, which is one attempt.
+    let job = hub.queue_explore_job(goal, "http://127.0.0.1:4173/shop", "on-first-retry");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let run_id = done["runId"].as_i64().expect("the report is tied to the job");
+
+    // An issue found exits 1, and the report still arrived: the job succeeded.
+    assert_eq!((&done["state"], &done["error"]), (&json!("succeeded"), &Value::Null));
+    assert_eq!(steps(&hub, job), vec!["cloning", "installing", "exploring", "uploading"]);
+    assert_eq!(hub.state().e2e.reports[&run_id]["run"]["explore"]["goal"], goal);
+
+    let artifacts = hub.artifacts_of(run_id);
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+
+    // The goal is one argument, before the options; no run arguments; the job's own config.
+    assert_eq!(
+        seen["args"],
+        json!(["explore", goal, "--config", "e2e.team-hub-explore.config.ts", "--output", ".e2e", "--video=on", "--trace=on"])
+    );
+    // That config is the suite's own, pointed at the job's address and starting no app itself.
+    let config = seen["config"].as_str().expect("the config the exploration ran with");
+    assert!(config.contains("import config from \"./e2e.config.ts\";"), "{config}");
+    assert!(config.contains("const url = \"http://127.0.0.1:4173/shop\";"), "{config}");
+    assert!(config.contains("app: { ...first.app, url, command: undefined, readyUrl: undefined }"), "{config}");
+    assert_eq!(seen["env"]["SUITE_PASSWORD"], "hunter2hunter2", "the project's secrets, as for a run");
+
+    let log = hub.job_log(job);
+    assert!(log.iter().any(|line| line.contains("Exploring http://127.0.0.1:4173/shop")), "{log:#?}");
+    assert!(log.iter().any(|line| line.contains("e2e explore ended with exit code 1")), "{log:#?}");
+    // The form the test of an exploration that never starts looks for.
+    assert!(log.iter().any(|line| line.starts_with("$ npx --no -- e2e explore ")), "{log:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_config_of_an_exploration_is_never_written_through_a_link_the_repository_left_at_its_path() {
+    let (bench, hub, host) = ready("explore-link", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    // A file of the runner's, outside the job's folder.
+    let target = bench.data.path().join("precious.txt");
+    std::fs::write(&target, "keep me").unwrap();
+
+    // The repository puts a link where the runner writes the exploration's config.
+    let seed = host.seed();
+    std::os::unix::fs::symlink(&target, seed.join("e2e/e2e.team-hub-explore.config.ts")).unwrap();
+    // Only the link: adding everything again would take the tools' executable bit away.
+    git(&seed, &["add", "e2e/e2e.team-hub-explore.config.ts"]);
+    git(&seed, &["commit", "-m", "A link"]);
+    git(&seed, &["push", "origin", "HEAD:main"]);
+
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    assert!(seen["config"].as_str().unwrap().contains("const url = \"http://127.0.0.1:4173\";"), "{seen:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_without_a_goal_or_an_address_fails_before_e2e_explore_runs() {
+    let (bench, hub, _host) = ready("explore-nothing", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let no_address = hub.queue_explore_job("Explore the app", "", "on");
+    let no_goal = hub.queue_explore_job("  ", "http://127.0.0.1:4173", "on");
+
+    for (job, why) in [(no_address, "no address of an app to explore"), (no_goal, "no goal")] {
+        assert!(runner.run_next(&mut stopped).await.unwrap());
+
+        let ended = hub.job(job);
+        assert_eq!(ended["state"], "failed");
+        assert!(ended["error"].as_str().unwrap().contains(why), "{ended:#}");
+        assert!(ended["runId"].is_null());
+        assert_eq!(steps(&hub, job), ["cloning", "installing", "exploring"]);
+        assert!(!hub.job_log(job).iter().any(|line| line.starts_with("$ npx --no -- e2e explore")), "{:?}", hub.job_log(job));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_says_the_runner_can_list_and_explore() {
     let (bench, hub, _host) = ready("kinds", "pass").await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites"]));
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore"]));
 }
 
 /// A monorepo shaped like accounting-app: the framework declared in the root package.json and

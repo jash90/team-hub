@@ -27,7 +27,8 @@ pub struct Presence {
     /// The team's runner: it works on anyone's jobs with that person's own keys.
     pub shared: bool,
     pub version: String,
-    /// The kinds of job it can do: "run", and "list" since runners list a branch's tests.
+    /// The kinds of job it can do: "run", "list" since runners list a branch's tests, and
+    /// "explore" since they explore an app (TEAM-25).
     pub kinds: Vec<String>,
 }
 
@@ -35,7 +36,8 @@ pub struct Presence {
 /// "suites" is not a kind of job but what a runner does with one: it finds the suites on the
 /// commit itself, and runs the suite a job names (`docs/e2e-jobs.md` → "Finding the suites").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
-    let kinds: Vec<String> = kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites"].contains(&kind.as_str())).collect();
+    let kinds: Vec<String> =
+        kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites", "explore"].contains(&kind.as_str())).collect();
 
     match kinds.is_empty() {
         true => vec!["run".to_string()],
@@ -132,6 +134,17 @@ pub fn lists_tests(kinds: &[String]) -> bool {
     kinds.iter().any(|kind| kind == "list") && finds_suites(kinds)
 }
 
+/// Whether a runner explores an app toward a goal with `e2e explore` (`docs/e2e-jobs.md` →
+/// "Exploring the app"). A runner from before explorations would take one for a run of the suite.
+pub fn explores(kinds: &[String]) -> bool {
+    kinds.iter().any(|kind| kind == "explore")
+}
+
+/// Whether the runner of `org_id` with this id explores.
+pub fn runner_explores(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| explores(&runner.kinds)))
+}
+
 /// Whether the runner of `org_id` with this id finds suites itself.
 pub fn runner_finds_suites(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| finds_suites(&runner.kinds)))
@@ -212,10 +225,12 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
             Runner {
                 work: vec![RunnerWork {
                     module: "e2e".to_string(),
-                    what: match lists_tests(&runner.kinds) {
-                        true => vec!["tests".to_string(), "test lists".to_string()],
-                        false => vec!["tests".to_string()],
-                    },
+                    what: ["tests"]
+                        .into_iter()
+                        .chain(lists_tests(&runner.kinds).then_some("test lists"))
+                        .chain(explores(&runner.kinds).then_some("explorations"))
+                        .map(str::to_string)
+                        .collect(),
                     projects: runner.projects,
                     pinned_only: runner.pinned_only,
                     online,
