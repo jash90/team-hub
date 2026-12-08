@@ -35,7 +35,7 @@ const {
   toggled,
   unfiled,
 } = await import('../../web/exploration.ts');
-const { fileBug, filedText, findingDescription, findingDraft } = await import('../../web/actions.tsx');
+const { fileBug, filedText, findingDescription, findingDraft, keepsDialog } = await import('../../web/actions.tsx');
 const { offsetIn, recordingFor } = await import('../../web/player.tsx');
 const { ExplorationReportView, ExplorationRow, StepRow, firstPageKey, olderPages, recordingNote } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -755,6 +755,10 @@ test('a finding filed at once says what the single dialog says, and the toast te
     text: '1 findings could not be filed: Every finding needs a summary',
     tone: 'error',
   });
+  // A dialog closes once anything came of it; with nothing but a failure it stays, with what was typed.
+  assert.equal(keepsDialog({ created: [], skipped: [], failed: [{ finding: 'a', error: 'x' }] }), true);
+  assert.equal(keepsDialog({ created: [filed('b', 'WEB-9')], skipped: [], failed: [{ finding: 'a', error: 'x' }] }), false);
+  assert.equal(keepsDialog({ created: [], skipped: ['a'], failed: [] }), false);
 });
 
 test('older explorations follow only the first page they were loaded after, so a new first page never shows them twice', () => {

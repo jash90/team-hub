@@ -184,5 +184,12 @@ async fn findings_are_filed_by_those_who_may_edit_the_project_and_only_findings_
     let (status, message) = dev.refused(Method::POST, &format!("/runs/{}/finding-issues", posted["run"]["id"]), Some(one)).await;
     assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "This run has no findings to file"));
 
+    // While the organization is to be deleted (TEAM-63), nothing is filed, as no write is.
+    app.db
+        .write(|tx| Ok(tx.execute("UPDATE organization SET deletion_requested_at = '2026-01-01T00:00:00.000Z', delete_after = '2026-01-08T00:00:00.000Z' WHERE id = 1", [])?))
+        .unwrap();
+    let (status, answer) = dev.send(Method::POST, &path, Some(json!({ "findings": [draft("finding-1", "Cart total does not update")] }))).await;
+    assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::LOCKED, Some("org_frozen")), "{answer}");
+
     assert_eq!(issue_count(&app), 0, "nothing refused made an issue");
 }

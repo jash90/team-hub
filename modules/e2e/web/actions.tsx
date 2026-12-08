@@ -220,6 +220,11 @@ export function filedText(filed: E2eFindingIssues): { text: string; tone: 'error
   return { text: parts.join('. '), tone: filed.failed.length > 0 ? 'error' : undefined };
 }
 
+/** Whether a dialog stays open after filing: nothing was made or skipped, and something failed. */
+export function keepsDialog(filed: E2eFindingIssues): boolean {
+  return filed.created.length === 0 && filed.skipped.length === 0 && filed.failed.length > 0;
+}
+
 /** Files a finding of an exploration as an issue of the project, linked to the finding (not to a test). */
 export function FindingBugDialog({ project, bug, bugTypeId, onClose, onDone }: { project: Project; bug: FindingBug; bugTypeId: number | null; onClose: () => void; onDone: () => void }) {
   const [summary, setSummary] = useState(() => findingDraft(project, bug).summary);
@@ -234,6 +239,12 @@ export function FindingBugDialog({ project, bug, bugTypeId, onClose, onDone }: {
       const said = filedText(filed);
 
       toast(said.text, said.tone);
+
+      // Nothing came of it but why: the dialog stays, with what was typed, to try again.
+      if (keepsDialog(filed)) {
+        return;
+      }
+
       onDone();
       onClose();
 
@@ -287,6 +298,11 @@ export function FindingsBugDialog({ project, bugs, bugTypeId, onClose, onDone }:
       const said = filedText(filed);
 
       toast(said.text, said.tone);
+
+      if (keepsDialog(filed)) {
+        return;
+      }
+
       onDone();
       onClose();
     });
