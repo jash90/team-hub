@@ -201,6 +201,14 @@ async fn every_template_in_both_languages_makes_its_full_set_of_types_statuses_a
             assert_made_from(&mut client, &app, &key, template, language).await;
         }
     }
+
+    // Samples assign nobody and mention nobody: nothing is told to anyone, by notification or mail.
+    let told: (i64, i64) = app
+        .read(|connection| {
+            Ok(connection.query_row("SELECT (SELECT count(*) FROM notification), (SELECT count(*) FROM mail_outbox)", [], |row| Ok((row.get(0)?, row.get(1)?)))?)
+        })
+        .unwrap();
+    assert_eq!(told, (0, 0));
 }
 
 #[tokio::test(flavor = "multi_thread")]

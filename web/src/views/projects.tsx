@@ -8,6 +8,7 @@ import { countOf, currentLanguage, t } from '../i18n/index.ts';
 import { NoProjects } from '../components/no-projects.tsx';
 import { Link, navigate, setParam, useSearchParams } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
+import { newProjectBody, newProjectPath } from './new-project.ts';
 
 function suggestKey(name: string): string {
   const words = name
@@ -116,10 +117,10 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
     event.preventDefault();
 
     void run(async () => {
-      const project = await api.post<Project>('/api/projects', template ? { ...form, template: template.id, language } : form);
+      const project = await api.post<Project>('/api/projects', newProjectBody(form, template?.id ?? null, language));
       await refresh();
       onClose();
-      navigate(`/p/${project.key}/${project.boardMode === 'scrum' ? 'backlog' : 'board'}`);
+      navigate(newProjectPath(project));
     });
   }
 
