@@ -34,6 +34,13 @@ CREATE TABLE confluence_locked (
     PRIMARY KEY (page_id, hash)
 );
 "#,
+    r#"
+-- Pages mirrored before locked elements were kept hold Markdown in which macros, mentions and
+-- attachments were flattened to text, and have no locked elements. A version no page has makes
+-- the next sync convert each of them again (NULL would read as version 0, which a page can have).
+UPDATE wiki_page SET source_version = -1
+WHERE source_id IS NOT NULL AND space_id IN (SELECT id FROM wiki_space WHERE source = 'confluence');
+"#,
 ];
 
 impl Module for ConfluenceModule {

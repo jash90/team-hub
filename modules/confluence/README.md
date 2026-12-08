@@ -80,7 +80,10 @@ an attachment image, an emoticon, a date, a layout, a new-editor extension, and 
 would read back as a panel. The storage of a locked element is kept byte for byte in
 `confluence_locked` (`page_id`, `hash`, `storage`; replaced whenever the import stores a new
 version of the page, deleted with the page), and the Markdown names it by the first 16 hex
-digits of its SHA-256 only:
+digits of its SHA-256 only. Pages mirrored before this was kept have flattened Markdown and no
+locked elements: migration 3 sets their `source_version` to -1, so the next sync of their space
+converts each of them again (one extra revision per page). Until then such a page must not be
+written back:
 
 - inline, and in a table cell: `[readable text](confluence-locked:name:hash)` (the Jira macro
   keeps its key as the text, so issue mentions still work);
@@ -103,8 +106,9 @@ another page) is written as the text it shows and reported in `rejected`; a lock
 Markdown no longer names is reported in `missing`. HTML in the Markdown is text, every text and
 attribute is escaped, code goes into CDATA (split at `]]>`), links to `javascript:`, `vbscript:`
 and `data:` are their text, and characters XML does not allow are dropped. Issue keys stay text
-(not the Jira macro), and `@name` stays text (not a mention). Tasks are numbered 1, 2, … on
-each write. `to_storage::write_back_losses(storage)` lists what writing a page back would
+(not the Jira macro), and `@name` stays text (not a mention). Tasks are numbered on each write,
+from above the largest `ac:task-id` among the page's locked elements, so that a new task never
+shares its id with one kept inside a layout or a macro. `to_storage::write_back_losses(storage)` lists what writing a page back would
 lose: the `losses` above, and `Inexact` when the page, imported and written back, does not read
 the same.
 

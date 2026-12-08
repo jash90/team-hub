@@ -696,7 +696,7 @@ impl Writer<'_> {
             self.out.push_str("<ac:task-list>");
 
             for item in items {
-                self.tasks += 1;
+                self.tasks = self.tasks.saturating_add(1);
                 let status = if item.task == Some(true) { "complete" } else { "incomplete" };
 
                 self.out.push_str(&format!("<ac:task><ac:task-id>{}</ac:task-id><ac:task-status>{status}</ac:task-status><ac:task-body>", self.tasks));
@@ -934,7 +934,10 @@ fn wiki_link(chars: &[Char], start: usize) -> Option<(usize, String)> {
 /// was imported: the only place a locked element is written back from.
 pub fn markdown_to_storage(markdown: &str, locked: &BTreeMap<String, String>) -> Exported {
     let blocks = Reader::new(markdown).read();
-    let mut writer = Writer { locked, used: BTreeSet::new(), rejected: Vec::new(), out: String::new(), tasks: 0 };
+    // Tasks inside locked elements go back with the ids they have; new ids start above them,
+    // since two tasks of a page with the same id are checked and unchecked together.
+    let tasks = locked.values().flat_map(|storage| storage.split("<ac:task-id>").skip(1)).filter_map(|rest| rest.split('<').next()?.trim().parse::<u64>().ok()).max().unwrap_or(0);
+    let mut writer = Writer { locked, used: BTreeSet::new(), rejected: Vec::new(), out: String::new(), tasks };
     writer.blocks(&blocks);
 
     let missing = locked.keys().filter(|id| !writer.used.contains(*id)).cloned().collect();
@@ -1077,6 +1080,19 @@ mod tests {
     }
 
     #[test]
+    fn new_task_ids_start_above_those_of_tasks_in_locked_elements() {
+        let task = |id: &str, body: &str| format!("<ac:task-list><ac:task><ac:task-id>{id}</ac:task-id><ac:task-status>incomplete</ac:task-status><ac:task-body>{body}</ac:task-body></ac:task></ac:task-list>");
+        let layout = format!("<ac:layout><ac:layout-section ac:type=\"single\"><ac:layout-cell>{}</ac:layout-cell></ac:layout-section></ac:layout>", task(" 1 ", "A"));
+        let exported = assert_round_trip(&format!("{layout}{}", task("1", "B")));
+        let ids: Vec<&str> = exported.storage.split("<ac:task-id>").skip(1).map(|rest| rest.split('<').next().unwrap()).collect();
+        assert_eq!(ids, [" 1 ", "2"], "{}", exported.storage);
+
+        // An id past what a number holds is ignored, and one at the edge does not overflow.
+        let huge = BTreeMap::from([("0123456789abcdef".to_string(), task("99999999999999999999", "x")), ("fedcba9876543210".to_string(), task(&u64::MAX.to_string(), "y"))]);
+        assert!(markdown_to_storage("- [ ] z", &huge).storage.contains(&format!("<ac:task-id>{}</ac:task-id>", u64::MAX)));
+    }
+
+    #[test]
     fn tables() {
         assert_eq!(
             storage("| Name | Value |\n| --- | --- |\n| a\\|b | one<br>two |\n| wide | |"),
@@ -1114,7 +1130,7 @@ mod tests {
             "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p><p>Text &lt;b onclick=x&gt;bold&lt;/b&gt; &amp; AT&amp;T 5 &lt; 6 \"q\"</p>"
         );
         assert_eq!(storage("[x](https://e.com/\"onmouseover=\"a)"), "<p><a href=\"https://e.com/&quot;onmouseover=&quot;a\">x</a></p>");
-        assert_eq!(storage("[click](javascript:alert(1)) [d](DATA:text/html,x) ![i](javascript:x)"), "<p>click d i</p>");
+        assert_eq!(storage("[click](javascript:alert(1)) [d](DATA:text/html,x) ![i](javascript:x) [v](VBScript:msgbox(1))"), "<p>click d i v</p>");
         assert_eq!(storage("[[Q&A \"x\" <b>]]"), "<p>[[Q&amp;A \"x\" &lt;b&gt;]]</p>");
         assert_eq!(storage("[[Q&A \"x\"]]"), "<p><ac:link><ri:page ri:content-title=\"Q&amp;A &quot;x&quot;\"/></ac:link></p>");
         assert_eq!(
