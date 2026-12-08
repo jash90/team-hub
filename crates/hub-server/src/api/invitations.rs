@@ -128,7 +128,8 @@ async fn list_pending(State(app): State<App>, user: AuthUser) -> Reply<Vec<Pendi
 /// address belongs to (`invitations::invite_address`). Sent again, the link sent before stops working.
 async fn invite_address(State(app): State<App>, user: AuthUser, Json(input): Json<AddressInput>) -> Reply<PendingInvitation> {
     user.require_owner()?;
-    app.run(move |app| invitations::invite_address(app, &user, &input, Delivery::Mail)).await.map(Json)
+    // A letter goes out, so there is no link to hand over.
+    app.run(move |app| invitations::invite_address(app, &user, &input, Delivery::Mail)).await.map(|(pending, _)| Json(pending))
 }
 
 async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<Value> {
@@ -144,7 +145,8 @@ async fn received(State(app): State<App>, user: AuthUser) -> Reply<Vec<ReceivedI
 }
 
 /// The caller accepts an invitation: they join the organization, and the browser session that
-/// accepted acts in it from now on, under the CSRF token the answer carries.
+/// accepted acts in it from now on, under the CSRF token the answer carries. Only in the browser,
+/// and only one sent to an address the account has proven (`invitations::accept_received`).
 async fn accept_received(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(org_id): Path<Id>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
     let csrf = app

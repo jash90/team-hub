@@ -7,9 +7,18 @@
 //! sign in, accepting takes its owner's session: it adds the membership and nothing else, so the
 //! password, the name and what the account holds in its other organizations stay as they are.
 //!
-//! An organization learns nothing from an invitation by address about the account the address may
-//! have: the answer is the same for a new address, a person of another organization and somebody
-//! who left this one, and its owners see what they typed until the person accepts.
+//! An organization learns nothing from an invitation by address (`POST /api/invitations`) about the
+//! account the address may have: the answer is the same for a new address, a person of another
+//! organization and somebody who left this one, and its owners see what they typed until the
+//! person accepts. Adding a person with a typed password answers with the account it made for a
+//! new address, so that one tells.
+//!
+//! Addresses are not verified when they are typed, so the link is what proves that the person
+//! reads the mail of the address an invitation went to. Accepting without it, once signed in,
+//! is for an account that has shown it already (`user.email_proven`), in its browser: an API
+//! token does not answer invitations. A link the operator prints (`team-hub reset-password`)
+//! proves the address too, since the operator vouches for whom they hand it to; a link an owner
+//! hands over themselves (`handed_over`) proves nothing.
 //!
 //! A link to set a new password is about the account and belongs to no organization: it has a
 //! table of its own (`password_link`), one link for each account.
@@ -161,7 +170,7 @@ pub fn forget_password_link(connection: &Connection, user_id: Id) -> ApiResult<(
 }
 
 /// Every link the account has, from every organization: after it became an administrator of the
-/// instance, which none of them was sent to hand over.
+/// instance, which none of them was sent to hand over, or its address changed.
 pub fn forget_all(connection: &Connection, user_id: Id) -> ApiResult<()> {
     connection.execute("DELETE FROM invitation WHERE user_id = ?1", [user_id])?;
     forget_password_link(connection, user_id)
@@ -176,15 +185,25 @@ pub fn withdraw(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<(
     Ok(())
 }
 
-/// An owner of `org_id` withdraws the invitation it sent to an address.
+/// An owner of `org_id` withdraws the invitation it sent to an address. An account the
+/// invitation made, which nobody has claimed and nothing else waits for, goes with it
+/// (`users::drop_unclaimed`): it would keep the address from registering.
 pub fn withdraw_pending(connection: &Connection, org_id: Id, email: &str) -> ApiResult<()> {
-    let deleted = connection.execute(
-        "DELETE FROM invitation WHERE org_id = ?1 AND email = ?2 AND user_id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)",
-        (org_id, email.trim().to_lowercase()),
+    let email = email.trim().to_lowercase();
+    let invited: Vec<Id> = query_all(
+        connection,
+        "SELECT user_id FROM invitation WHERE org_id = ?1 AND email = ?2 AND user_id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)",
+        (org_id, &email),
+        |row| row.get(0),
     )?;
 
-    if deleted == 0 {
+    if invited.is_empty() {
         return Err(ApiError::not_found("Invitation"));
+    }
+
+    for user_id in invited {
+        connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+        users::drop_unclaimed(connection, user_id)?;
     }
 
     Ok(())
@@ -390,7 +409,7 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
 
     app.db.write(|tx| {
         may_be_invited(tx, org_id, user_id)?;
-        store_invitation(tx, org_id, user_id, &token, &invitation, "", role, Some(caller.id))
+        store_invitation(tx, org_id, user_id, &token, &invitation, "", role, Some(caller.id), true)
     })?;
 
     Ok(invitation)
@@ -402,7 +421,9 @@ pub enum Delivery {
     /// The message must go out: the request fails as it would for any address when it cannot.
     Mail,
     /// The message goes out when it can. Otherwise the person finds the invitation once signed in
-    /// (`received`), and the answer is the same.
+    /// when their account has shown it reads the mail of its address (`received`); the owner gets
+    /// its link to hand over when the account is blank (`handed_over`); and for anybody else the
+    /// operator prints a link (`password_link_for_operator`).
     WhenPossible,
 }
 
@@ -414,8 +435,10 @@ pub enum Delivery {
 ///
 /// The answer is made of what the owner typed and the times of the link, the same whoever the
 /// address belongs to; only somebody who is already one of the organization's people is a conflict,
-/// which tells it nothing it does not know.
-pub fn invite_address(app: &App, caller: &AuthUser, input: &AddressInput, delivery: Delivery) -> ApiResult<PendingInvitation> {
+/// which tells it nothing it does not know. With the answer comes the link itself when no message
+/// went out and the account is blank (`handed_over`), for the owner to hand over; never with
+/// `Delivery::Mail`.
+pub fn invite_address(app: &App, caller: &AuthUser, input: &AddressInput, delivery: Delivery) -> ApiResult<(PendingInvitation, Option<String>)> {
     let org_id = caller.org;
     let name = users::clean_name(&input.name)?;
     let email = clean_email(&input.email)?;
@@ -446,26 +469,53 @@ pub fn invite_address(app: &App, caller: &AuthUser, input: &AddressInput, delive
     let letter = Letter { inviter: &caller.name, organization: &organization, name: &greeting, email: &email, has_work: work, joins, polish: input.language == "pl" };
     let letter = message(&letter, &link, &shown(&invitation));
 
-    match delivery {
-        Delivery::Mail => mail::send(app, &letter)?,
-        Delivery::WhenPossible if ready && reachable => {
-            if let Err(error) = mail::send(app, &letter) {
-                tracing::warn!("an invitation was kept without its message: {}", error.message);
-            }
+    let mailed = match delivery {
+        Delivery::Mail => {
+            mail::send(app, &letter)?;
+            true
         }
-        Delivery::WhenPossible => {}
-    }
+        Delivery::WhenPossible if ready && reachable => match mail::send(app, &letter) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!("an invitation was kept without its message: {}", error.message);
+                false
+            }
+        },
+        Delivery::WhenPossible => false,
+    };
 
-    app.db.write(|tx| {
+    let handed = app.db.write(|tx| {
         let user_id = match account_of(tx, org_id, &email)? {
             Some(user_id) => user_id,
             None => users::create_account(tx, &name, &email)?,
         };
 
-        store_invitation(tx, org_id, user_id, &token, &invitation, &name, role, Some(caller.id))
-    })?;
+        store_invitation(tx, org_id, user_id, &token, &invitation, &name, role, Some(caller.id), mailed)?;
 
-    Ok(PendingInvitation { email, name, org_role: role, sent_at: invitation.sent_at, expires_at: invitation.expires_at })
+        Ok(!mailed && handed_over(tx, org_id, user_id)?)
+    })?;
+    let pending = PendingInvitation { email, name, org_role: role, sent_at: invitation.sent_at, expires_at: invitation.expires_at };
+
+    Ok((pending, handed.then_some(link)))
+}
+
+/// Whether an owner of `org_id` gets the link of an invitation that went out by no mail, to hand
+/// over themselves: only for an account that is blank, with no password, and of which nothing is
+/// another organization's (no membership, former membership, invitation or link). Whoever sets
+/// its password through the link then takes nothing from anybody, as with an account the owner
+/// makes with a typed password, and proves no address (`accept`). Somebody who left this
+/// organization without ever signing in comes back this way.
+fn handed_over(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<bool> {
+    Ok(connection.query_row(
+        "SELECT u.password_hash IS NULL AND u.role = 'member'
+           AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id AND m.org_id != ?1)
+           AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id AND f.org_id != ?1)
+           AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.org_id != ?1)
+           AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
+         FROM user u WHERE u.id = ?2",
+        (org_id, user_id),
+        |row| row.get(0),
+    )?)
 }
 
 /// The account `email` belongs to, when it is none of the people of `org_id`; a conflict when it
@@ -561,11 +611,21 @@ fn shown(invitation: &Invitation) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn store_invitation(tx: &Connection, org_id: Id, user_id: Id, token: &str, invitation: &Invitation, name: &str, role: OrgRole, sender: Option<Id>) -> ApiResult<()> {
+fn store_invitation(
+    tx: &Connection,
+    org_id: Id,
+    user_id: Id,
+    token: &str,
+    invitation: &Invitation,
+    name: &str,
+    role: OrgRole,
+    sender: Option<Id>,
+    mailed: bool,
+) -> ApiResult<()> {
     tx.execute(
-        "INSERT INTO invitation (org_id, user_id, token_hash, email, name, role, invited_by, sent_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT (org_id, user_id) DO UPDATE SET token_hash = ?3, email = ?4, name = ?5, role = ?6, invited_by = ?7, sent_at = ?8, expires_at = ?9",
-        (org_id, user_id, auth::digest(token), &invitation.email, name, role.as_str(), sender, &invitation.sent_at, &invitation.expires_at),
+        "INSERT INTO invitation (org_id, user_id, token_hash, email, name, role, invited_by, sent_at, expires_at, mailed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (org_id, user_id) DO UPDATE SET token_hash = ?3, email = ?4, name = ?5, role = ?6, invited_by = ?7, sent_at = ?8, expires_at = ?9, mailed = ?10",
+        (org_id, user_id, auth::digest(token), &invitation.email, name, role.as_str(), sender, &invitation.sent_at, &invitation.expires_at, mailed),
     )?;
 
     Ok(())
@@ -595,6 +655,8 @@ enum Link {
         to_account: bool,
         /// Whoever sent it administers the instance.
         by_operator: bool,
+        /// It went out by mail, so answering it proves the address; an owner handed it over otherwise.
+        mailed: bool,
     },
 }
 
@@ -614,7 +676,7 @@ fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
 
     query_one(
         connection,
-        "SELECT i.org_id, i.user_id, i.email, u.name, i.role, o.name, i.email = u.email COLLATE NOCASE, COALESCE(s.role = 'admin', 0)
+        "SELECT i.org_id, i.user_id, i.email, u.name, i.role, o.name, i.email = u.email COLLATE NOCASE, COALESCE(s.role = 'admin', 0), i.mailed
          FROM invitation i JOIN user u ON u.id = i.user_id JOIN organization o ON o.id = i.org_id LEFT JOIN user s ON s.id = i.invited_by
          WHERE i.token_hash = ?1 AND i.expires_at > ?2",
         (&digest, &now),
@@ -630,6 +692,7 @@ fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
                 organization: row.get(5)?,
                 to_account: row.get(6)?,
                 by_operator: row.get(7)?,
+                mailed: row.get(8)?,
             })
         },
     )?
@@ -684,11 +747,23 @@ pub enum Accepted {
 pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&AuthUser>, session_token: Option<&str>) -> ApiResult<Accepted> {
     match find(tx, token)? {
         Link::Password { user_id, email, .. } => {
-            set_password(tx, None, user_id, &email, password)?;
+            set_password(tx, None, user_id, &email, password, true)?;
+
+            // Somebody active in no organization (they left their only one) signs in nowhere, so
+            // they come back through the oldest invitation waiting at this address, from whichever
+            // organization, which the link has just proven they read: without mail, the operator's
+            // link is how they answer it. The others then wait in their profile.
+            if orgs::home_org(tx, user_id)?.is_none() {
+                if let Some((org_id, role)) = waiting(tx, user_id, None)? {
+                    join(tx, org_id, user_id, role)?;
+
+                    return Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?));
+                }
+            }
 
             Ok(Accepted::SignedIn(user_id, auth::create_session(tx, user_id)?))
         }
-        Link::Invitation { org_id, user_id, email, role, to_account, by_operator, .. } => {
+        Link::Invitation { org_id, user_id, email, role, to_account, by_operator, mailed, .. } => {
             if can_sign_in(tx, user_id)? == Some(true) {
                 // An invitation follows the address it went to: once the account has another,
                 // whoever reads the new one does not answer what was sent to the old.
@@ -697,7 +772,7 @@ pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&Auth
                 }
 
                 match caller {
-                    Some(caller) if caller.id == user_id => {}
+                    Some(caller) if caller.id == user_id => in_person(caller)?,
                     Some(_) => return Err(ApiError::forbidden("This invitation is for another account")),
                     None => {
                         return Err(ApiError::new(
@@ -709,6 +784,11 @@ pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&Auth
                 }
 
                 join(tx, org_id, user_id, role)?;
+
+                if mailed {
+                    // The link went to the account's own address.
+                    tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [user_id])?;
+                }
 
                 return Ok(Accepted::Joined { user_id, csrf: move_session(tx, user_id, org_id, session_token)? });
             }
@@ -722,7 +802,7 @@ pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&Auth
                 return Err(no_invitation());
             }
 
-            set_password(tx, Some(org_id), user_id, &email, password)?;
+            set_password(tx, Some(org_id), user_id, &email, password, mailed)?;
             join(tx, org_id, user_id, role)?;
 
             Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?))
@@ -730,17 +810,18 @@ pub fn accept(tx: &Connection, token: &str, password: &str, caller: Option<&Auth
     }
 }
 
-/// Sets the account's address and password through a link to `email`. What the account had before
-/// does not come back, nor does what a session somebody else held could still collect: an app it
-/// said yes to. Every link the account has goes with it.
-fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, password: &str) -> ApiResult<()> {
+/// Sets the account's address and password through a link to `email`, which proves the address
+/// when the link was sent there (`proves`) rather than handed over by an owner. What the account
+/// had before does not come back, nor does what a session somebody else held could still collect:
+/// an app it said yes to. Every link the account has goes with it.
+fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, password: &str, proves: bool) -> ApiResult<()> {
     let hash = auth::hash_password(password)?;
     taken(tx, email, user_id)?;
     // Checked again here, not only when the link was sent: the address may have changed while it
     // was on its way, and a link made before the rule existed must not get round it.
     keeps_address(tx, org_id, user_id, email).map_err(|_| no_invitation())?;
 
-    tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1 WHERE id = ?3", (email, hash, user_id))?;
+    tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1, email_proven = ?4 WHERE id = ?3", (email, hash, user_id, proves))?;
     tx.execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;
     tx.execute("DELETE FROM api_token WHERE user_id = ?1", [user_id])?;
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1", [user_id])?;
@@ -780,39 +861,71 @@ fn move_session(tx: &Connection, user_id: Id, org_id: Id, session_token: Option<
     Ok((moved > 0).then_some(csrf))
 }
 
+/// Which invitations an account answers without their link: those sent to the address it has
+/// now, once it has shown it reads that address's mail. An address typed for it proves nothing.
+const ANSWERABLE: &str = "i.expires_at > ?2 AND i.email = u.email COLLATE NOCASE AND u.email_proven = 1";
+
 /// The invitations `user_id` has into organizations they are not active in, for them to answer
-/// once signed in: those sent to the address the account has now.
+/// once signed in (`ANSWERABLE`).
 pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedInvitation>> {
-    query_all(
-        connection,
+    let sql = format!(
         "SELECT i.org_id, o.name, s.name, i.sent_at, i.expires_at FROM invitation i JOIN organization o ON o.id = i.org_id
          LEFT JOIN user s ON s.id = i.invited_by JOIN user u ON u.id = i.user_id
-         WHERE i.user_id = ?1 AND i.expires_at > ?2 AND i.email = u.email COLLATE NOCASE
+         WHERE i.user_id = ?1 AND {ANSWERABLE}
            AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = i.org_id AND m.user_id = i.user_id AND m.active = 1)
-         ORDER BY i.sent_at",
+         ORDER BY i.sent_at"
+    );
+
+    query_all(
+        connection,
+        &sql,
         (user_id, now_iso()),
         |row| Ok(ReceivedInvitation { org_id: row.get(0)?, organization: row.get(1)?, invited_by: row.get(2)?, sent_at: row.get(3)?, expires_at: row.get(4)? }),
     )
 }
 
-/// The signed-in `caller` accepts their invitation into `org_id`; see `accept`.
-pub fn accept_received(tx: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
-    let role: String = query_one(
-        tx,
-        "SELECT i.role FROM invitation i JOIN user u ON u.id = i.user_id
-         WHERE i.org_id = ?1 AND i.user_id = ?2 AND i.expires_at > ?3 AND i.email = u.email COLLATE NOCASE",
-        (org_id, caller.id, now_iso()),
-        |row| row.get(0),
-    )?
-    .ok_or_else(no_invitation)?;
+/// The oldest invitation `user_id` answers without its link (`ANSWERABLE`), into `org_id` when it
+/// is given: the organization and the role they join as.
+fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResult<Option<(Id, OrgRole)>> {
+    let sql = format!(
+        "SELECT i.org_id, i.role FROM invitation i JOIN user u ON u.id = i.user_id
+         WHERE i.user_id = ?1 AND {ANSWERABLE} AND (?3 IS NULL OR i.org_id = ?3) ORDER BY i.sent_at LIMIT 1"
+    );
 
-    join(tx, org_id, caller.id, OrgRole::parse(&role).unwrap_or(OrgRole::Member))?;
+    query_one(connection, &sql, (user_id, now_iso(), org_id), |row| {
+        let role: String = row.get(1)?;
+
+        Ok((row.get(0)?, OrgRole::parse(&role).unwrap_or(OrgRole::Member)))
+    })
+}
+
+/// Invitations are answered by the person in their browser: a token that leaked must not take
+/// its account into another organization, nor turn an invitation down.
+fn in_person(caller: &AuthUser) -> ApiResult<()> {
+    if caller.via_token {
+        return Err(ApiError::forbidden("Invitations are answered in the browser, signed in, not with an API token"));
+    }
+
+    Ok(())
+}
+
+/// The signed-in `caller` accepts their invitation into `org_id` without its link, which only an
+/// account that has proven its address does (`ANSWERABLE`); see `accept`.
+pub fn accept_received(tx: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+    in_person(caller)?;
+    let (org_id, role) = waiting(tx, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
+
+    join(tx, org_id, caller.id, role)?;
 
     move_session(tx, caller.id, org_id, session_token)
 }
 
-/// The signed-in `caller` turns their invitation into `org_id` down.
+/// The signed-in `caller` turns their invitation into `org_id` down: only one they could accept
+/// (`ANSWERABLE`), or whoever made an account for somebody else's address would kill the link
+/// that went to its real owner.
 pub fn decline_received(connection: &Connection, caller: &AuthUser, org_id: Id) -> ApiResult<()> {
+    in_person(caller)?;
+    let (org_id, _) = waiting(connection, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id))?;
 
     Ok(())

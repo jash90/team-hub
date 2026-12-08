@@ -340,12 +340,15 @@ function PendingInvitations({ invitations, mailReady, onChanged }: { invitations
 function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; onClose: () => void; onAdded: () => void }) {
   const { refresh } = useSession();
   const [form, setForm] = useState({ name: '', email: '', password: '', orgRole: 'member' });
+  // The link of an invitation no letter carried, for the owner to give the person themselves.
+  const [handover, setHandover] = useState<string | null>(null);
   const [busy, run] = useBusy();
   const invites = mailReady && form.password === '';
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
+      let link: string | undefined;
       try {
         if (invites) {
           // Whether the address has an account already, here or elsewhere, the answer is the
@@ -355,15 +358,34 @@ function AddPersonDialog({ mailReady, onClose, onAdded }: { mailReady: boolean; 
         } else {
           // An address that has an account already becomes an invitation, and the password typed
           // here is not used: the account keeps its own.
-          const added = await api.post<User | PendingInvitation>('/api/users', { ...form, password: form.password || null, language: currentLanguage() });
+          // Without e-mail, an account that is still blank comes with the link of its invitation.
+          const added = await api.post<User | (PendingInvitation & { link?: string })>('/api/users', {
+            ...form,
+            password: form.password || null,
+            language: currentLanguage(),
+          });
           toast('id' in added ? t('Account created') : t('{email} is invited and joins once they accept', { email: form.email }));
+          link = 'link' in added ? added.link : undefined;
         }
       } finally {
         await refresh();
         onAdded();
       }
-      onClose();
+      if (link) {
+        setHandover(link);
+      } else {
+        onClose();
+      }
     });
+  }
+
+  if (handover) {
+    return (
+      <Dialog title={t('Add person')} onClose={onClose} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
+        <p>{t('No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.', { email: form.email })}</p>
+        <input className="input" readOnly aria-label={t('Invitation link')} value={handover} onFocus={(event) => event.target.select()} />
+      </Dialog>
+    );
   }
 
   return (

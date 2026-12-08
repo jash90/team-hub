@@ -324,17 +324,29 @@ async fn only_a_promotion_to_the_instances_administrator_takes_a_pending_link_aw
     let (mut anna, anna_id) = admin.member("Anna Owner", "anna@example.com").await;
     admin.patch(&format!("/api/users/{anna_id}"), json!({ "orgRole": "owner" })).await;
     let zofia = admin.post("/api/users", json!({ "name": "Zofia Maj", "email": "zofia@example.com" })).await;
+    other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
     // The instance's administrator now only acts in the organization.
     anna.patch(&format!("/api/users/{admin_id}"), json!({ "orgRole": "member" })).await;
     let zofia_id = zofia["id"].as_i64().unwrap();
+    // Another organization has her too, and sent her its own invitation.
+    join_org(&app, 2, zofia_id);
     let path = format!("/api/users/{zofia_id}");
-    let pending = |app: &App| count(app, "SELECT count(*) FROM invitation WHERE user_id = ?1", zofia_id);
+    let pending = |app: &App| {
+        count(app, "SELECT count(*) FROM invitation WHERE user_id = ?1", zofia_id) + count(app, "SELECT count(*) FROM password_link WHERE user_id = ?1", zofia_id)
+    };
     let invite = |app: &App| {
         app.db
             .write(|tx| {
+                for (org_id, digest) in [(1, "digest-1"), (2, "digest-2")] {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO invitation (org_id, user_id, token_hash, email, invited_by, sent_at, expires_at)
+                         VALUES (?3, ?1, ?4, 'zofia@example.com', ?2, '2026-12-01', '2999-01-01')",
+                        (zofia_id, anna_id, org_id, digest),
+                    )?;
+                }
                 tx.execute(
-                    "INSERT OR REPLACE INTO invitation (org_id, user_id, token_hash, email, invited_by, sent_at, expires_at)
-                     VALUES (1, ?1, 'digest', 'zofia@example.com', ?2, '2026-12-01', '2999-01-01')",
+                    "INSERT OR REPLACE INTO password_link (user_id, token_hash, email, sent_by, org_id, sent_at, expires_at)
+                     VALUES (?1, 'digest-password', 'zofia@example.com', ?2, 1, '2026-12-01', '2999-01-01')",
                     (zofia_id, anna_id),
                 )?;
                 Ok(())
@@ -345,10 +357,10 @@ async fn only_a_promotion_to_the_instances_administrator_takes_a_pending_link_aw
     admin.patch(&path, json!({ "role": "admin" })).await;
     invite(&app);
     admin.patch(&path, json!({ "role": "member" })).await;
-    assert_eq!(pending(&app), 1, "a member's link hands over less than it was sent for");
+    assert_eq!(pending(&app), 3, "a member's links hand over less than they were sent for");
 
     admin.patch(&path, json!({ "role": "admin" })).await;
-    assert_eq!(pending(&app), 0, "an administrator's account is not handed to a link sent for a member's");
+    assert_eq!(pending(&app), 0, "an administrator's account is not handed to a link sent for a member's, by any organization");
 }
 
 /// A shared runner is handed what its work needs. For a test job that is the organization's own

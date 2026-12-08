@@ -130,6 +130,7 @@ export const exact: Record<string, string> = {
   'This person can sign in already': 'Ta osoba może się już zalogować',
   'No message can reach that address; type the one this person reads': 'Pod ten adres nic nie dojdzie; wpisz ten, który ta osoba czyta',
   'This invitation does not work any more; ask for a new one': 'To zaproszenie już nie działa; poproś o nowe',
+  'Invitations are answered in the browser, signed in, not with an API token': 'Na zaproszenia odpowiada się w przeglądarce, po zalogowaniu, a nie tokenem API',
   'This person has signed in before, so the invitation can only go to the address of their account':
     'Ta osoba logowała się już na to konto, więc zaproszenie może pójść tylko na adres tego konta',
   'Only somebody who can sign in gets a link to set a new password; invite the others':

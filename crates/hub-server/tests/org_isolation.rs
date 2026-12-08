@@ -150,13 +150,8 @@ async fn a_company_does_not_change_the_account_of_somebody_who_is_in_another_too
     scene.second.patch(&format!("/api/users/{both_id}"), json!({ "active": true })).await;
     let renamed = scene.second.send(Method::PATCH, &format!("/api/users/{both_id}"), Some(json!({ "name": "Renamed" }))).await;
     assert_eq!(renamed.0, StatusCode::FORBIDDEN, "the name is the account's, which only the person changes");
-    // Somebody who never signed in is invited from either company like anybody else, and the
-    // answer says nothing of the other (TEAM-62); `org_invitations` follows such a link through.
-    scene.app.db.write(|tx| Ok(tx.execute("UPDATE user SET password_hash = NULL WHERE id = ?1", [both_id])?)).unwrap();
-    let invitation = json!({ "email": "taken.over@example.com", "language": "en" });
-    let invited = scene.second.send(Method::POST, &format!("/api/users/{both_id}/invitation"), Some(invitation)).await;
-    assert_eq!(invited.0, StatusCode::BAD_REQUEST, "no message reaches that address, whoever it is for: {}", invited.1);
-    assert!(!invited.1.to_string().contains("organization"), "{}", invited.1);
+    // Somebody who never signed in is invited from either company like anybody else (TEAM-62):
+    // this instance sends no mail, so `org_invitations` covers that.
     let unchanged = scene.second.patch(&format!("/api/users/{both_id}"), json!({ "name": "Bartosz Both" })).await;
     assert_eq!(unchanged["name"], "Bartosz Both", "a form sent back as it was changes nothing");
 

@@ -542,6 +542,9 @@ export const pl: Record<string, string> = {
   Reactivate: 'Aktywuj ponownie',
   'Account created': 'Konto utworzone',
   '{email} is invited and joins once they accept': 'Zaproszono {email}; dołączy po przyjęciu zaproszenia',
+  'No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.':
+    'E-mail nie wychodzi, więc przekaż ten link osobiście ({email}). Przez niego ta osoba ustawi hasło i dołączy; działa raz, przez 7 dni.',
+  'Invitation link': 'Link z zaproszeniem',
   'Leave blank to send an invitation instead; they join once they accept it.': 'Zostaw puste, aby zamiast tego wysłać zaproszenie; ta osoba dołączy po jego przyjęciu.',
   Invited: 'Zaproszeni',
   'They join once they accept. Until then you see what you typed.': 'Dołączą po przyjęciu zaproszenia. Do tego czasu widać to, co wpisano.',

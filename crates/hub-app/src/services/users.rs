@@ -147,7 +147,29 @@ pub(crate) fn create_account(connection: &Connection, name: &str, email: &str) -
     insert_account(connection, name, email, None, Role::Member)
 }
 
+/// An account nobody has claimed: one an invitation made for an address (`create_account`) that
+/// never got a password, is in no organization and never was, has no work and no link, and that
+/// no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
+/// it exists; once that is withdrawn or has expired, the account would only keep the address from
+/// registering or being added afresh.
+const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member'
+    AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.expires_at > ?2)
+    AND NOT EXISTS (SELECT 1 FROM issue w WHERE w.assignee_id = u.id OR w.reporter_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM comment c WHERE c.author_id = u.id)";
+
+/// Deletes `user_id` when nobody has claimed it (`UNCLAIMED`), after its last invitation went.
+pub(crate) fn drop_unclaimed(connection: &Connection, user_id: Id) -> ApiResult<()> {
+    connection.execute(&format!("DELETE FROM user WHERE id IN (SELECT u.id FROM user u WHERE u.id = ?1 AND {UNCLAIMED})"), (user_id, now_iso()))?;
+
+    Ok(())
+}
+
 fn insert_account(connection: &Connection, name: &str, email: &str, hash: Option<String>, role: Role) -> ApiResult<Id> {
+    // An account an invitation made, whose invitations have all expired, gives the address up.
+    connection.execute(&format!("DELETE FROM user WHERE id IN (SELECT u.id FROM user u WHERE u.email = ?1 AND {UNCLAIMED})"), (email, now_iso()))?;
     let taken: Option<Id> = query_one(connection, "SELECT id FROM user WHERE email = ?1", [email], |row| row.get(0))?;
 
     if taken.is_some() {
@@ -269,10 +291,11 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
             return Err(ApiError::conflict("Somebody already uses that e-mail address"));
         }
 
-        tx.execute("UPDATE user SET email = ?1 WHERE id = ?2", (email, id))?;
-        // A link sent to the old address goes. So, in effect, do invitations sent there: one is
-        // answered only while it went to the account's own address (`invitations::accept`).
-        invitations::forget_password_link(tx, id)?;
+        // A typed address proves nothing until a link sent there is used (`invitations::ANSWERABLE`).
+        tx.execute("UPDATE user SET email = ?1, email_proven = 0 WHERE id = ?2", (email, id))?;
+        // What was sent to the old address goes, from every organization: changed back, the
+        // address must not make an invitation answerable again.
+        invitations::forget_all(tx, id)?;
     }
 
     if let Some(role) = patch.role {

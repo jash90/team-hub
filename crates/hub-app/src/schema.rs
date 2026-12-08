@@ -746,4 +746,16 @@ DROP TABLE invitation;
 ALTER TABLE invitation_next RENAME TO invitation;
 CREATE INDEX invitation_by_user ON invitation (user_id);
 "#,
+    r#"
+-- Whether whoever holds the account has shown they read the mail of its address: they set its
+-- password through a link sent there, or accepted an invitation with one. A change of address
+-- clears it. An address an owner typed, or somebody registered or wrote into their profile, proves
+-- nothing, so only an account with this set accepts an invitation without its link (TEAM-62):
+-- otherwise whoever made an account for somebody else's address would answer what is sent there.
+ALTER TABLE user ADD COLUMN email_proven INTEGER NOT NULL DEFAULT 0;
+-- Whether the link of an invitation went out by mail. Without e-mail an owner hands one over
+-- themselves, to somebody whose account is blank (`invitations::handed_over`): answering it sets
+-- a password but proves no address. Every invitation before this one was mailed.
+ALTER TABLE invitation ADD COLUMN mailed INTEGER NOT NULL DEFAULT 1;
+"#,
 ];

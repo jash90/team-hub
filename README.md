@@ -156,12 +156,33 @@ password left blank). An invitation belongs to the organization that sent it, an
 organizations can each invite the same person. The answer, and the list of invitations the
 owners see, show what the owner typed and nothing else: whether the address already has an
 account, here or in another organization, stays unknown until the person accepts. A new address
-gets an account without a password, which the person sets through the link. An account that can
-sign in already accepts with its own session, from the link or from its profile; it joins the
-organization and nothing else changes: its password, its name and what it has in its other
-organizations stay as they are. Somebody who left, or was removed, comes back the same way, by
-accepting. Adding somebody with a password typed for them makes no account for an address that
-has one already: that becomes an invitation too, and the typed password is not used.
+gets an account without a password, which the person sets through the link; withdrawn or
+expired, the invitation takes that account with it once nothing else holds it, so the address
+can register or be added afresh. An account that can sign in already accepts with its own
+session, in the browser (an API token answers no invitation); it joins the organization and
+nothing else changes: its password, its name and what it has in its other organizations stay as
+they are. Somebody who left, or was removed, comes back the same way, by accepting.
+
+Addresses are not verified when they are typed, so the link is what proves that the person
+reads the mail an invitation went to. From their profile, without the link, a person answers
+only invitations sent to an address their account has proven: by setting its password through a
+link sent there, or by accepting an invitation mailed there. An account made with a typed
+password, or whose address was typed into its profile, answers through the link alone.
+
+Adding somebody with a password typed for them (the form when e-mail is not set up) makes no
+account for an address that has one already: that becomes an invitation too, and the typed
+password is not used. That form does tell the owner whether the address has an account: a new
+address becomes one of the organization's people at once, a taken one an invitation. Without
+e-mail, nobody gets a letter, so:
+
+- an account that has proven its address finds the invitation in its profile;
+- an account that is blank (no password, and nothing of it in another organization), such as
+  somebody who left without ever signing in, gets a link the owner is shown and hands over
+  themselves; it sets a password but proves no address;
+- anybody else answers through the link whoever runs the server prints with
+  `team-hub reset-password <e-mail>`. The operator vouches for whom they give it to, so it
+  proves the address; somebody who signs in to no organization joins, through it, the one whose
+  invitation has waited longest, and finds the others in their profile.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

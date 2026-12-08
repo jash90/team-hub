@@ -47,9 +47,14 @@ struct NewPerson {
 /// this one, makes no account and is no conflict: the account is invited, joins once its owner
 /// accepts, and keeps its own name and password, so a typed one is not used
 /// (`invitations::invite_address`, which wins over taking a former member back as they were).
-/// The answer is then the pending invitation, what the owner typed and nothing of the account.
-/// The message goes out when e-mail is set up; either way the person finds the invitation once
-/// signed in. An address of somebody who is already one of the organization's people is a conflict.
+/// The answer is then the pending invitation, what the owner typed and nothing of the account;
+/// it is not the account a new address gets, so this form does tell the owner that the address
+/// has one (a new address becomes one of the organization's people at once, which no answer could
+/// hide). The message goes out when e-mail is set up. Without it the person answers once signed in
+/// if their account has proven its address; the answer carries the link for the owner to hand
+/// over when the account is blank; anybody else answers through a link the operator prints
+/// (`invitations::Delivery::WhenPossible`). An address of somebody who is already one of the
+/// organization's people is a conflict.
 async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<NewPerson>) -> Reply<Value> {
     user.require_owner()?;
 
@@ -68,7 +73,14 @@ async fn create_user(State(app): State<App>, user: AuthUser, Json(person): Json<
         if app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
             let input = AddressInput { name: person.new.name.clone(), email: person.new.email.clone(), org_role: Some(org_role), language: person.language.clone() };
 
-            return Ok(serde_json::to_value(invitations::invite_address(app, &user, &input, Delivery::WhenPossible)?)?);
+            let (pending, link) = invitations::invite_address(app, &user, &input, Delivery::WhenPossible)?;
+            let mut answer = serde_json::to_value(pending)?;
+
+            if let (Some(link), Some(fields)) = (link, answer.as_object_mut()) {
+                fields.insert("link".to_string(), Value::String(link));
+            }
+
+            return Ok(answer);
         }
 
         let created = app.db.write(|tx| users::create_user(tx, user.org, org_role, &person.new))?;

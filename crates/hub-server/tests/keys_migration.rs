@@ -59,6 +59,16 @@ impl Module for Before {
 /// (TEAM-62), whose rows move to it and to `password_link`.
 const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 
+/// Takes off the column a core migration after the rebuild adds to `user`, `email_proven`
+/// (TEAM-62), which is 0 for every account: no address was proven before it.
+fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
+    for row in dump.get_mut("user").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");
+    }
+
+    dump
+}
+
 /// A database at the versions before the rebuild.
 fn old_database(config: &Config) {
     let old = Db::open(&config.database_path()).unwrap();
@@ -324,7 +334,7 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")).chain(["wiki 4".to_string()]).collect();
     assert_eq!(run, expected, "the two rebuilds, the core migrations after them, and nothing else, ran");
 
-    let after = dump(&connection);
+    let after = without_added_columns(dump(&connection));
     let changed: Vec<(&String, Option<&Vec<Vec<String>>>, Option<&Vec<Vec<String>>>)> = before
         .keys()
         .chain(after.keys())
@@ -375,7 +385,7 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     drop(connection);
     App::new(config.clone(), modules()).expect("the next start");
     let connection = Connection::open(config.database_path()).unwrap();
-    let mut again = dump(&connection);
+    let mut again = without_added_columns(dump(&connection));
     // Tables later core migrations add, which come empty (org_former_member, TEAM-62).
     again.retain(|table, rows| before.contains_key(table) || !rows.is_empty());
     // Those a later core migration made again are as the first start left them.

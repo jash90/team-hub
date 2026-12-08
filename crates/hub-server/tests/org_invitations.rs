@@ -13,6 +13,7 @@ use common::resend::Resend;
 use common::{join_org, other_org, Client};
 use hub_app::db::Db;
 use hub_app::schema::MIGRATIONS;
+use hub_app::services::{invitations, users};
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
@@ -40,8 +41,13 @@ struct Scene {
 }
 
 async fn scene() -> Scene {
+    scene_with(false).await
+}
+
+/// The same, with registration open (`TEAM_HUB_REGISTRATION`) when `registration` is set.
+async fn scene_with(registration: bool) -> Scene {
     let (resend, url) = Resend::start();
-    let app = App::new(config(url, directory()), modules()).unwrap();
+    let app = App::new(Config { registration, ..config(url, directory()) }, modules()).unwrap();
     let mut admin = Client::new(build_router(app.clone()));
     admin.setup(false).await;
     let saved = admin.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "TeamHub <hello@hub.dev>" })).await;
@@ -61,6 +67,10 @@ fn count(app: &App, sql: &str, user_id: i64) -> i64 {
     app.read(|connection| Ok(connection.query_row(sql, [user_id], |row| row.get(0))?)).expect("a count")
 }
 
+fn user_id(app: &App, email: &str) -> Option<i64> {
+    app.read(|connection| Ok(connection.query_row("SELECT id FROM user WHERE email = ?1", [email], |row| row.get(0)).ok())).expect("a lookup")
+}
+
 fn emails(list: &Value) -> Vec<String> {
     list.as_array().expect("a list").iter().map(|item| item["email"].as_str().unwrap_or("").to_string()).collect()
 }
@@ -77,6 +87,16 @@ async fn person(owner: &mut Client, name: &str, email: &str) -> (Client, i64) {
     client.post("/api/login", json!({ "email": email, "password": "long enough" })).await;
 
     (client, made["id"].as_i64().expect("a user id"))
+}
+
+/// A person of `owner`'s organization who came in through its invitation to `email`, so the
+/// account has shown it reads that address's mail; their id and a client signed in as them.
+async fn proven(owner: &mut Client, resend: &Resend, name: &str, email: &str) -> (Client, i64) {
+    owner.post("/api/invitations", json!({ "name": name, "email": email })).await;
+    let mut client = Client::new(owner.router.clone());
+    let accepted = client.post("/api/invitations/accept", json!({ "token": link_token(resend), "password": "long enough" })).await;
+
+    (client, accepted["user"]["id"].as_i64().expect("a user id"))
 }
 
 /// What an answer says once the parts the owner typed and the times of the link are set aside.
@@ -287,8 +307,10 @@ async fn accepting_leaves_what_the_person_has_in_the_other_organization_as_it_wa
 async fn a_former_member_of_their_only_organization_comes_back_through_the_link() {
     let Scene { app, mut admin, resend, .. } = scene().await;
     let (mut kate, kate_id) = person(&mut admin, "Kate Former", "kate@hub.dev").await;
-    let token = kate.post("/api/me/tokens", json!({ "name": "old" })).await["token"].as_str().unwrap().to_string();
     kate.post("/api/org/leave", json!({})).await;
+    // Leaving took her tokens of organization 1; one made since would work again once she is back,
+    // unless coming back through the link drops what the account held.
+    let token = app.db.write(|tx| users::create_token(tx, kate_id, 1, "made after leaving")).unwrap();
     assert_eq!(admin.get("/api/bootstrap").await["formerUsers"][0]["id"], kate_id);
 
     let added = admin.post("/api/users", json!({ "name": "K.", "email": "kate@hub.dev", "password": "chosen by the owner", "orgRole": "member" })).await;
@@ -406,10 +428,255 @@ async fn each_organization_sees_and_withdraws_what_it_sent() {
     // Switched off in organization 2, he gets no link from it, whether he signs in elsewhere or not.
     olga.patch(&format!("/api/users/{both_id}"), json!({ "active": false })).await;
     assert_eq!(olga.refused(Method::POST, &format!("/api/users/{both_id}/password-link"), Some(json!({}))).await, StatusCode::CONFLICT);
+
+    // Invitations too: each organization sees its own, and withdrawing one leaves the other's.
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET password_hash = NULL WHERE id = ?1", [both_id])?)).unwrap();
+    admin.post(&format!("/api/users/{both_id}/invitation"), json!({ "email": "bart@hub.dev" })).await;
+    olga.post(&format!("/api/users/{both_id}/invitation"), json!({ "email": "bart.elsewhere@other.dev" })).await;
+    let theirs = link_token(&resend);
+    let rows = async |owner: &mut Client| -> Vec<Value> {
+        owner.get("/api/admin/access").await.as_array().unwrap().iter().filter(|one| one["userId"] == both_id).cloned().collect()
+    };
+    let (one, two) = (rows(&mut admin).await, rows(&mut olga).await);
+    assert_eq!((one.len(), one[0]["invitation"]["email"].as_str()), (1, Some("bart@hub.dev")), "{one:?}");
+    assert_eq!((two.len(), two[0]["invitation"]["email"].as_str()), (1, Some("bart.elsewhere@other.dev")), "{two:?}");
+    admin.delete(&format!("/api/users/{both_id}/invitation")).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", both_id), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 2 AND user_id = ?1", both_id), 1);
+    let offer = Client::new(admin.router.clone()).post("/api/invitations/offer", json!({ "token": theirs })).await;
+    assert_eq!(offer["organization"], "Other company", "{offer}");
+}
+
+/// Addresses are not verified when typed, so an invitation goes to whoever reads the mailbox and
+/// is answered without its link only by an account that has shown it reads it. Whoever made an
+/// account for somebody else's address, with a password they know, or wrote the address into
+/// their own profile, or moved it away and back, does not answer what an organization sends there.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_typed_for_an_account_does_not_answer_an_invitation_without_its_link() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let refused_in_app = async |client: &mut Client| {
+        assert_eq!(client.get("/api/me/invitations").await, json!([]));
+        // Nor turned down, which would kill the link that went to the mailbox.
+        assert_eq!(client.refused(Method::DELETE, "/api/me/invitations/1", None).await, StatusCode::NOT_FOUND);
+        client.refused(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await
+    };
+
+    // Organization 2's owner makes an account for the address with a password she chose.
+    let (mut planted, planted_id) = person(&mut olga, "Ceo", "ceo@hub.dev").await;
+    admin.post("/api/invitations", json!({ "name": "Our CEO", "email": "ceo@hub.dev", "orgRole": "owner" })).await;
+    let mailed = link_token(&resend);
+    assert_eq!(refused_in_app(&mut planted).await, StatusCode::NOT_FOUND);
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1", planted_id), 0);
+    // Whoever reads the mailbox and holds the account answers through the link, which proves the address.
+    planted.post("/api/invitations/accept", json!({ "token": mailed })).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND email_proven = 1", planted_id), 1);
+
+    // An account that proved one address writes another into its profile.
+    let (mut mover, mover_id) = proven(&mut olga, &resend, "Mover", "mover@other.dev").await;
+    mover.patch(&format!("/api/users/{mover_id}"), json!({ "email": "boss@hub.dev", "currentPassword": "long enough" })).await;
+    admin.post("/api/invitations", json!({ "name": "Boss", "email": "boss@hub.dev", "orgRole": "owner" })).await;
+    assert_eq!(refused_in_app(&mut mover).await, StatusCode::NOT_FOUND);
+
+    // An account somebody made without a password is sent organization 1's invitation; its other
+    // organization moves it to a mailbox it reads, and its holder writes the address back.
+    let paul_id = olga.post("/api/users", json!({ "name": "Paul Paperless", "email": "paul@hub.dev" })).await["id"].as_i64().unwrap();
+    admin.post("/api/invitations", json!({ "name": "Paul", "email": "paul@hub.dev", "orgRole": "owner" })).await;
+    olga.post(&format!("/api/users/{paul_id}/invitation"), json!({ "email": "not.paul@other.dev" })).await;
+    let mut swapper = Client::new(admin.router.clone());
+    swapper.post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "long enough" })).await;
+    swapper.patch(&format!("/api/users/{paul_id}"), json!({ "email": "paul@hub.dev", "currentPassword": "long enough" })).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE user_id = ?1", paul_id), 0, "what was sent to the address went when it changed");
+    assert_eq!(refused_in_app(&mut swapper).await, StatusCode::NOT_FOUND);
+
+    for id in [mover_id, paul_id] {
+        assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1", id), 0);
+    }
+}
+
+/// An account that has proven its address answers an invitation from its profile: it joins with
+/// the role it was invited as, and the session that accepted acts in the new organization under a
+/// new CSRF token. Turning one down touches nobody else's, and an expired one is not answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proven_account_accepts_or_declines_from_its_profile() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let (mut pia, pia_id) = proven(&mut olga, &resend, "Pia Proven", "pia@other.dev").await;
+    let (mut dan, _) = proven(&mut olga, &resend, "Dan Declines", "dan@other.dev").await;
+    let (mut eve, _) = proven(&mut olga, &resend, "Eve Late", "eve@other.dev").await;
+    for (name, email) in [("Pia", "pia@other.dev"), ("Dan", "dan@other.dev"), ("Eve", "eve@other.dev")] {
+        admin.post("/api/invitations", json!({ "name": name, "email": email, "orgRole": "owner" })).await;
+    }
+
+    let mine = pia.get("/api/me/invitations").await;
+    assert_eq!((mine[0]["orgId"].as_i64(), mine.as_array().unwrap().len()), (Some(1), 1), "{mine}");
+    let before = pia.csrf.clone();
+    let accepted = pia.post("/api/me/invitations/1/accept", json!({})).await;
+    assert!(accepted["csrf"].is_string() && pia.csrf != before, "{accepted}");
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND role = 'owner' AND active = 1", pia_id), 1);
+    assert!(emails(&pia.get("/api/users").await).contains(&"admin@example.com".to_string()), "the session acts in organization 1");
+    assert_eq!(pia.get("/api/me/invitations").await, json!([]));
+
+    dan.delete("/api/me/invitations/1").await;
+    assert_eq!(dan.get("/api/me/invitations").await, json!([]));
+    assert_eq!(emails(&admin.get("/api/invitations").await), ["eve@other.dev"], "only Dan's went");
+
+    app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE email = 'eve@other.dev'", [])?)).unwrap();
+    assert_eq!(eve.get("/api/me/invitations").await, json!([]));
+    assert_eq!(eve.refused(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await, StatusCode::NOT_FOUND);
+}
+
+/// An API token answers no invitation, from the profile or through the link: that takes the
+/// account's browser session.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_api_token_answers_no_invitation() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let (mut tia, tia_id) = proven(&mut olga, &resend, "Tia Token", "tia@other.dev").await;
+    let token = tia.post("/api/me/tokens", json!({ "name": "script" })).await["token"].as_str().unwrap().to_string();
+    admin.post("/api/invitations", json!({ "name": "Tia", "email": "tia@other.dev" })).await;
+    let mailed = link_token(&resend);
+    let mut script = Client::new(admin.router.clone());
+    script.bearer = Some(token);
+
+    assert_eq!(script.refused(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await, StatusCode::FORBIDDEN);
+    assert_eq!(script.refused(Method::DELETE, "/api/me/invitations/1", None).await, StatusCode::FORBIDDEN);
+    assert_eq!(script.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": mailed }))).await, StatusCode::FORBIDDEN);
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1", tia_id), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", tia_id), 1);
+
+    tia.post("/api/me/invitations/1/accept", json!({})).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND active = 1", tia_id), 1, "in the browser it is answered");
+}
+
+/// An account an invitation made for a new address goes once its last invitation is withdrawn or
+/// has expired, so the address registers; another organization's invitation keeps it. Somebody who
+/// was one of an organization's people stays, though they never had a password. Nor does one
+/// organization withdraw what another sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_only_invitations_made_goes_with_the_last_of_them() {
+    let Scene { app, mut admin, mut olga, .. } = scene_with(true).await;
+    admin.post("/api/invitations", json!({ "name": "New", "email": "new@hub.dev" })).await;
+    olga.post("/api/invitations", json!({ "name": "New", "email": "new@hub.dev" })).await;
+    let new_id = user_id(&app, "new@hub.dev").expect("the account the invitation made");
+
+    admin.delete("/api/invitations/pending/new@hub.dev").await;
+    assert_eq!(user_id(&app, "new@hub.dev"), Some(new_id), "organization 2's invitation still waits for it");
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 2 AND user_id = ?1", new_id), 1);
+    olga.delete("/api/invitations/pending/new@hub.dev").await;
+    assert_eq!(user_id(&app, "new@hub.dev"), None);
+    let mut new = Client::new(admin.router.clone());
+    new.post("/api/register", json!({ "name": "New Person", "email": "new@hub.dev", "password": "long enough" })).await;
+
+    admin.post("/api/invitations", json!({ "name": "Late", "email": "late@hub.dev" })).await;
+    let late_id = user_id(&app, "late@hub.dev").unwrap();
+    assert_eq!(olga.refused(Method::DELETE, "/api/invitations/pending/late@hub.dev", None).await, StatusCode::NOT_FOUND, "organization 1's");
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", late_id), 1);
+    app.db.write(|tx| Ok(tx.execute("UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE user_id = ?1", [late_id])?)).unwrap();
+    let mut late = Client::new(admin.router.clone());
+    late.post("/api/register", json!({ "name": "Late Person", "email": "late@hub.dev", "password": "long enough" })).await;
+    let registered = app.read(|connection| Ok(connection.query_row("SELECT name, password_hash IS NOT NULL FROM user WHERE email = 'late@hub.dev'", [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?)).unwrap();
+    assert_eq!(registered, ("Late Person".to_string(), true), "the address was given up for the account that registered");
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE user_id = ?1", late_id), 0, "the expired invitation went with the account");
+
+    let zed_id = admin.post("/api/users", json!({ "name": "Zed Paperless", "email": "zed@hub.dev" })).await["id"].as_i64().unwrap();
+    admin.delete(&format!("/api/users/{zed_id}/membership")).await;
+    admin.post("/api/invitations", json!({ "name": "Zed", "email": "zed@hub.dev" })).await;
+    admin.delete("/api/invitations/pending/zed@hub.dev").await;
+    assert_eq!(user_id(&app, "zed@hub.dev"), Some(zed_id), "a former member is kept");
+    assert_eq!(admin.get("/api/bootstrap").await["formerUsers"][0]["id"], zed_id);
+}
+
+/// Without mail, an owner adding somebody whose account is blank (they left without ever signing
+/// in) is shown the link of the invitation to hand over. Through it the person sets a password and
+/// comes back, though the address stays unproven: nobody mailed it. An account that is not blank,
+/// because it signs in or is another organization's, comes with no link.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_mail_the_owner_hands_over_the_link_of_a_blank_account() {
+    let (app, mut admin, mut olga) = scene_without_mail().await;
+    let zed_id = admin.post("/api/users", json!({ "name": "Zed Paperless", "email": "zed@hub.dev" })).await["id"].as_i64().unwrap();
+    admin.delete(&format!("/api/users/{zed_id}/membership")).await;
+
+    let added = admin.post("/api/users", json!({ "name": "Zed", "email": "zed@hub.dev", "password": "typed by the owner", "orgRole": "owner" })).await;
+    let link = added["link"].as_str().expect("a link to hand over").to_string();
+    assert!(link.starts_with("https://hub.example/invite#"), "{link}");
+    let mut zed = Client::new(admin.router.clone());
+    let accepted = zed.post("/api/invitations/accept", json!({ "token": link.split('#').nth(1).unwrap(), "password": "zed's own one" })).await;
+    assert_eq!(accepted["user"]["id"], zed_id);
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND role = 'owner' AND active = 1", zed_id), 1);
+    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND email_proven = 0", zed_id), 1, "a link nobody mailed proves no address");
+
+    person(&mut olga, "Bart Other", "bart@other.dev").await;
+    let pat_id = olga.post("/api/users", json!({ "name": "Pat Paperless", "email": "pat@other.dev" })).await["id"].as_i64().unwrap();
+    for email in ["bart@other.dev", "pat@other.dev"] {
+        let added = admin.post("/api/users", json!({ "name": "Somebody", "email": email, "password": "typed by the owner" })).await;
+        assert!(added.get("link").is_none() && added["email"] == email, "{added}");
+    }
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", pat_id), 1);
+}
+
+/// Organization 1 and organization 2 (Olga's), on an instance that cannot send mail.
+async fn scene_without_mail() -> (App, Client, Client) {
+    let app = App::new(config("http://127.0.0.1:9".to_string(), directory()), modules()).unwrap();
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.dev").await;
+
+    (app, admin, olga)
+}
+
+/// Without mail, adding somebody whose address has an account is an invitation all the same; and
+/// so it is with mail for an address no message reaches. The account, whose address nobody has
+/// proven, does not answer it from its profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn adding_a_taken_address_is_an_invitation_whether_a_letter_can_go_or_not() {
+    let (app, mut admin, mut olga) = scene_without_mail().await;
+    let (mut bart, bart_id) = person(&mut olga, "Bart Other", "bart@other.dev").await;
+    let (status, refused) = admin.send(Method::POST, "/api/invitations", Some(json!({ "name": "N", "email": "n@new.dev" }))).await;
+    assert_ne!(status, StatusCode::OK, "an invitation by address needs mail: {refused}");
+
+    let (status, added) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Bartek", "email": "bart@other.dev", "password": "typed by the owner" }))).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let keys = |answer: &Value| answer.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert_eq!(keys(&added), ["email", "expiresAt", "name", "orgRole", "sentAt"], "{added}");
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", bart_id), 1);
+    assert_eq!(bart.get("/api/me/invitations").await, json!([]));
+    assert_eq!(bart.refused(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await, StatusCode::NOT_FOUND);
+
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let (_, ex_id) = person(&mut olga, "Ex Ample", "taken@example.com").await;
+    let letters = resend.sent.lock().unwrap().len();
+    let (status, added) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Ex", "email": "taken@example.com", "password": "typed by the owner" }))).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(keys(&added), ["email", "expiresAt", "name", "orgRole", "sentAt"], "{added}");
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", ex_id), 1);
+    assert_eq!(resend.sent.lock().unwrap().len(), letters, "no letter to an address nobody reads");
+}
+
+/// Without mail, somebody who left their only organization signs in nowhere and no letter reaches
+/// them. The link the operator prints (`team-hub reset-password`) proves the address, and they
+/// come back into the organization whose invitation waits there, with the role it gave.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_mail_a_former_member_comes_back_through_the_operators_link() {
+    let (app, mut admin, _) = scene_without_mail().await;
+    let (mut kate, kate_id) = person(&mut admin, "Kate Former", "kate@hub.dev").await;
+    kate.post("/api/org/leave", json!({})).await;
+    let added = admin.post("/api/users", json!({ "name": "Kate", "email": "kate@hub.dev", "password": "chosen by the owner", "orgRole": "owner" })).await;
+    assert!(added["id"].is_null(), "an invitation: {added}");
+    let login = json!({ "email": "kate@hub.dev", "password": "long enough" });
+    assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/login", Some(login)).await, StatusCode::UNAUTHORIZED);
+
+    let link = invitations::password_link_for_operator(&app, "kate@hub.dev").unwrap();
+    let token = link.split('#').nth(1).unwrap();
+    let mut guest = Client::new(admin.router.clone());
+    let (status, accepted) = guest.send(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "kate's new one" }))).await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["user"]["id"], kate_id);
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND role = 'owner' AND active = 1", kate_id), 1);
+    assert_eq!(guest.get("/api/bootstrap").await["user"]["id"], kate_id);
+    assert_eq!(admin.get("/api/invitations").await, json!([]));
 }
 
 /// The links that went out before invitations belonged to organizations keep working once the
-/// migration has run: a link to set a new password, and an invitation, which joins organization 1.
+/// migration has run: a link to set a new password, and an invitation, which joins the
+/// organization the person is in, failing that the sender's.
 #[tokio::test(flavor = "multi_thread")]
 async fn links_sent_before_the_migration_still_work() {
     let directory = directory();
@@ -417,20 +684,33 @@ async fn links_sent_before_the_migration_still_work() {
     std::fs::create_dir_all(&config.data_dir).unwrap();
     {
         let old = Db::open(&config.database_path()).unwrap();
-        old.migrate("core", &MIGRATIONS[..MIGRATIONS.len() - 1]).unwrap();
+        let migration = MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE password_link")).expect("the migration");
+        old.migrate("core", &MIGRATIONS[..migration]).unwrap();
         old.write(|tx| {
             tx.execute_batch(&format!(
                 "INSERT INTO user (id, email, name, password_hash, role, color, created_at) VALUES
                     (1, 'admin@hub.dev', 'Ada Admin', 'x', 'admin', '#fff', '2026-01-01'),
                     (2, 'anna@hub.dev', 'Anna Nowak', 'x', 'member', '#fff', '2026-01-01'),
-                    (3, 'jira-3@imported.invalid', 'Zofia Maj', NULL, 'member', '#fff', '2026-01-01');
+                    (3, 'jira-3@imported.invalid', 'Zofia Maj', NULL, 'member', '#fff', '2026-01-01'),
+                    (4, 'olga@other.dev', 'Olga Other', 'x', 'member', '#fff', '2026-01-01'),
+                    (5, 'oskar@other.dev', 'Oskar Other', 'x', 'member', '#fff', '2026-01-01'),
+                    (6, 'pola@other.dev', 'Pola Paperless', NULL, 'member', '#fff', '2026-01-01'),
+                    (7, 'nina@other.dev', 'Nina Nowhere', NULL, 'member', '#fff', '2026-01-01');
+                 INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other-code', '2026-01-01');
                  INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES
-                    (1, 1, 'owner', 1, '2026-01-01'), (1, 2, 'member', 1, '2026-01-01'), (1, 3, 'member', 0, '2026-01-01');
+                    (1, 1, 'owner', 1, '2026-01-01'), (1, 2, 'member', 1, '2026-01-01'), (1, 3, 'member', 0, '2026-01-01'),
+                    (2, 4, 'owner', 1, '2026-01-01'), (2, 5, 'member', 1, '2026-01-01'), (2, 6, 'owner', 0, '2026-01-01');
                  INSERT INTO invitation (user_id, token_hash, email, invited_by, sent_at, expires_at, kind) VALUES
                     (2, '{}', 'anna@hub.dev', 1, '2026-12-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z', 'password'),
-                    (3, '{}', 'zofia@hub.dev', 1, '2026-12-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z', 'invite');",
+                    (3, '{}', 'zofia@hub.dev', 1, '2026-12-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z', 'invite'),
+                    (5, '{}', 'oskar@other.dev', 4, '2026-12-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z', 'password'),
+                    (6, '{}', 'pola@other.dev', 1, '2026-12-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z', 'invite'),
+                    (7, '{}', 'nina@other.dev', 4, '2026-12-01T00:00:00.000Z', '2999-01-01T00:00:00.000Z', 'invite');",
                 hub_app::auth::digest("reset-before"),
                 hub_app::auth::digest("invite-before"),
+                hub_app::auth::digest("reset-other"),
+                hub_app::auth::digest("invite-other"),
+                hub_app::auth::digest("invite-nowhere"),
             ))?;
             Ok(())
         })
@@ -440,6 +720,12 @@ async fn links_sent_before_the_migration_still_work() {
     let app = App::new(config, modules()).unwrap();
     assert_eq!(count(&app, "SELECT org_id FROM password_link WHERE user_id = ?1", 2), 1, "sent by an owner of organization 1");
     assert_eq!(count(&app, "SELECT org_id FROM invitation WHERE user_id = ?1", 3), 1);
+    // Organization 2's: a link its owner sent, an invitation to one of its people (whoever sent
+    // it, the person's organization wins), and one to somebody in none, which the sender's gets.
+    assert_eq!(count(&app, "SELECT org_id FROM password_link WHERE user_id = ?1", 5), 2);
+    assert_eq!(count(&app, "SELECT org_id FROM invitation WHERE user_id = ?1", 6), 2);
+    assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE user_id = ?1 AND role = 'owner'", 6), 1, "the role they have there");
+    assert_eq!(count(&app, "SELECT org_id FROM invitation WHERE user_id = ?1", 7), 2);
     let router = build_router(app.clone());
 
     let mut anna = Client::new(router.clone());
