@@ -74,6 +74,16 @@ pub struct ConfluenceGonePage {
     pub title: String,
 }
 
+/// A mirrored page whose edits made here were not sent to Confluence, and why.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConfluenceHeldPage {
+    pub page_id: Id,
+    pub title: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(export)]
@@ -87,6 +97,12 @@ pub struct ConfluenceImportReport {
     pub failed: Vec<ConfluenceFailure>,
     /// Mirrored pages that Confluence no longer has. They are left as they are.
     pub gone: Vec<ConfluenceGonePage>,
+    /// Pages whose edits made here went to Confluence (two-way sync).
+    pub pushed: i64,
+    /// Pages edited here that Confluence changed too since: neither side was overwritten.
+    pub conflicts: Vec<ConfluenceHeldPage>,
+    /// Pages edited here that cannot be written back as they are, with the reason.
+    pub refused: Vec<ConfluenceHeldPage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
@@ -102,4 +118,13 @@ pub struct ConfluenceImport {
     pub base_url: String,
     pub last_run_at: Option<String>,
     pub last_report: Option<ConfluenceImportReport>,
+    /// Edits made in the wiki go back to Confluence when the space is synced.
+    pub two_way: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ConfluenceTwoWay {
+    pub two_way: bool,
 }

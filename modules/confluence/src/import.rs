@@ -4,23 +4,26 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hub_app::db::query_one;
+use hub_app::db::{query_all, query_one};
+use hub_app::services::audit::{self, Target};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::fold;
-use hub_core::Id;
+use hub_core::{AuditKind, Id};
 use hub_mod_wiki::store::{self, ImportOutcome, ImportedPage, ImportedSpace, SpaceRecord};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::client::{load_settings, Client, RemotePage};
+use crate::client::{load_settings, origin, Client, RemotePage};
 use crate::convert::{convert_storage, Converted};
 use crate::locked;
-use crate::types::{ConfluenceFailure, ConfluenceGonePage, ConfluenceImport, ConfluenceImportReport};
+use crate::push::{self, NO_BODY};
+use crate::types::{ConfluenceFailure, ConfluenceGonePage, ConfluenceHeldPage, ConfluenceImport, ConfluenceImportReport};
 
 pub const SOURCE: &str = "confluence";
 const LABEL: &str = "Confluence";
+pub const MOVED: &str = "The Confluence address now points to another server than the one this space was imported from, so it cannot be synced both ways; set the address back, or switch two-way sync off";
 
 /// What is stored on the knowledge base space (`source_ref`), enough to run the import again.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -89,7 +92,7 @@ fn plan(config: &ImportConfig, remote: Vec<RemotePage>) -> ApiResult<Plan> {
 }
 
 fn convert(page: &RemotePage) -> Result<Converted, String> {
-    let storage = page.storage.as_deref().ok_or("Confluence sent no body for this page")?;
+    let storage = page.storage.as_deref().ok_or(NO_BODY)?;
 
     std::panic::catch_unwind(|| convert_storage(storage)).map_err(|_| "The page could not be converted to Markdown".to_string())
 }
@@ -129,7 +132,46 @@ fn needs_body(known: &Known, page: &RemotePage) -> bool {
     !known.1.contains_key(&page.id) && known.0.get(&page.id) != Some(&page.version)
 }
 
+/// Whether a page of a two-way space can be edited here, and if not, why.
+fn writable(page: &RemotePage) -> Result<(), &'static str> {
+    match page.storage.as_deref() {
+        Some(storage) => push::lock_reason(storage).map_or(Ok(()), Err),
+        None => Err(NO_BODY),
+    }
+}
+
+/// Refuses to sync a two-way space with another server than the one it was imported from: its
+/// page ids are that server's, and the same id on another server is another page, which a push
+/// would overwrite. Checked before anything is fetched, since an import records the server it
+/// fetched from. A space whose server was never recorded is let through.
+pub(crate) fn require_same_server(connection: &Connection, space: &SpaceRecord, client: &Client) -> ApiResult<()> {
+    if moved(space, client.base()) && push::is_two_way(connection, space.id)? {
+        return Err(ApiError::conflict(MOVED));
+    }
+
+    Ok(())
+}
+
+/// Whether `base_url` is another server than the one the space was last synced with, when that
+/// one was recorded.
+fn moved(space: &SpaceRecord, base_url: &str) -> bool {
+    let recorded = ImportConfig::of(space).map(|config| config.base_url).unwrap_or_default();
+
+    !recorded.is_empty() && origin(&recorded) != origin(base_url)
+}
+
+fn two_way_of(connection: &Connection, space: Option<&SpaceRecord>) -> ApiResult<bool> {
+    match space {
+        Some(space) => push::is_two_way(connection, space.id),
+        None => Ok(false),
+    }
+}
+
 /// Converts what changed (in parallel: it is computation) and writes everything in one transaction.
+/// `pushed` is what the push before it did, which the report goes on from. In a two-way space,
+/// a page is open for editing here unless writing it back would lose something; a page with
+/// edits that were not sent is never overwritten, and when Confluence changed it too, it is
+/// held as a conflict.
 fn store_pages(
     app: &App,
     org_id: Id,
@@ -137,14 +179,25 @@ fn store_pages(
     target_key: &str,
     space_name: Option<String>,
     remote: Vec<RemotePage>,
+    pushed: ConfluenceImportReport,
 ) -> ApiResult<ConfluenceImportReport> {
     let plan = plan(config, remote)?;
-    let before = app.read(|connection| known(connection, target_space(connection, org_id, target_key)?.as_ref()))?;
+    let (before, two_way_before) = app.read(|connection| {
+        let space = target_space(connection, org_id, target_key)?;
+
+        Ok((known(connection, space.as_ref())?, two_way_of(connection, space.as_ref())?))
+    })?;
     let mut converted: Vec<Option<Result<Converted, String>>> =
         plan.pages.par_iter().map(|planned| needs_body(&before, &planned.page).then(|| convert(&planned.page))).collect();
+    let mut checked: Vec<Option<Result<(), &'static str>>> =
+        plan.pages.par_iter().map(|planned| two_way_before.then(|| writable(&planned.page))).collect();
 
     app.write(Actor::system(LABEL), |tx| {
-        target_space(tx, org_id, target_key)?;
+        // Synced one way with another server: the versions stored are the first server's, and no
+        // page may be taken as unchanged, or be written to later, because its number matches.
+        if let Some(space) = target_space(tx, org_id, target_key)?.filter(|space| moved(space, &config.base_url)) {
+            store::forget_source_versions(tx, space.id)?;
+        }
 
         let space = store::upsert_space(
             tx,
@@ -160,12 +213,15 @@ fn store_pages(
         )?;
         // Read again inside the transaction: this is what the pages are compared against.
         let now = known(tx, Some(&space))?;
-        let mut report = ConfluenceImportReport { wiki_space_key: space.key.clone(), skipped: plan.excluded, ..Default::default() };
+        let two_way = push::is_two_way(tx, space.id)?;
+        let mut report = ConfluenceImportReport { wiki_space_key: space.key.clone(), skipped: plan.excluded, ..pushed };
+        // Conflicts the push just recorded, with what Confluence has now: recorded once.
+        let held_by_push: HashSet<Id> = report.conflicts.iter().map(|held| held.page_id).collect();
         // Pages already here keep their place even if they cannot be stored this time.
         let mut local: HashMap<String, Id> = store::imported_pages(tx, space.id)?.into_iter().map(|(id, source_id, _)| (source_id, id)).collect();
         let mut written: Vec<Id> = Vec::new();
 
-        for (planned, converted) in plan.pages.iter().zip(converted.iter_mut()) {
+        for ((planned, converted), checked) in plan.pages.iter().zip(converted.iter_mut()).zip(checked.iter_mut()) {
             let page = &planned.page;
             let body = match (needs_body(&now, page), converted.take()) {
                 (false, _) => Ok(Converted::default()),
@@ -182,10 +238,44 @@ fn store_pages(
                     parent_id: planned.parent.as_deref().and_then(|parent| local.get(parent).copied()),
                 };
                 let (id, outcome) = store::upsert_imported_page(tx, &space, &imported).map_err(|error| error.message)?;
+                // Changed in Confluence by an edit from here it took without answering: not a
+                // conflict, and the next push records it as sent.
+                let outcome = match outcome {
+                    ImportOutcome::Unsent { changed: true } if !held_by_push.contains(&id) && push::taken(tx, id, page).map_err(|error| error.message)? => {
+                        ImportOutcome::Unsent { changed: false }
+                    }
+                    outcome => outcome,
+                };
 
                 // The locked elements belong to the version whose Markdown names them.
                 if matches!(outcome, ImportOutcome::Created | ImportOutcome::Updated) {
                     locked::replace(tx, id, &body.locked).map_err(|error| error.message)?;
+                }
+
+                // A page with no edits left to send has nothing held either.
+                if matches!(outcome, ImportOutcome::Created | ImportOutcome::Updated | ImportOutcome::Unchanged) {
+                    push::release(tx, id).map_err(|error| error.message)?;
+                }
+
+                match outcome {
+                    ImportOutcome::Created | ImportOutcome::Updated | ImportOutcome::Unchanged => {
+                        let reason = match (two_way, checked.take()) {
+                            (false, _) => Some(None),
+                            (true, Some(result)) => result.err().map(Some),
+                            (true, None) => writable(page).err().map(Some),
+                        };
+
+                        store::set_lock(tx, id, reason.is_some(), reason.flatten()).map_err(|error| error.message)?;
+                    }
+                    // Edited here, and changed in Confluence too: neither side is overwritten.
+                    ImportOutcome::Unsent { changed: true } if !held_by_push.contains(&id) => {
+                        let (local_body, base_version): (String, i64) = tx
+                            .query_row("SELECT body, coalesce(source_version, 0) FROM wiki_page WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))
+                            .map_err(|error| error.to_string())?;
+                        push::hold(tx, id, "conflict", push::CONFLICT, base_version, Some(page.version), &local_body, Some(&body.markdown))
+                            .map_err(|error| error.message)?;
+                    }
+                    ImportOutcome::Unsent { .. } | ImportOutcome::Detached => {}
                 }
 
                 Ok((id, outcome))
@@ -198,8 +288,14 @@ fn store_pages(
                     match outcome {
                         ImportOutcome::Created => report.created += 1,
                         ImportOutcome::Updated => report.updated += 1,
-                        ImportOutcome::Unchanged => report.unchanged += 1,
+                        ImportOutcome::Unchanged | ImportOutcome::Unsent { changed: false } => report.unchanged += 1,
                         ImportOutcome::Detached => report.skipped += 1,
+                        ImportOutcome::Unsent { changed: true } => {
+                            if !report.conflicts.iter().any(|held| held.page_id == id) {
+                                let title: String = tx.query_row("SELECT title FROM wiki_page WHERE id = ?1", [id], |row| row.get(0))?;
+                                report.conflicts.push(ConfluenceHeldPage { page_id: id, title, reason: push::CONFLICT.to_string() });
+                            }
+                        }
                     }
 
                     if matches!(outcome, ImportOutcome::Created | ImportOutcome::Updated) {
@@ -243,9 +339,20 @@ fn store_pages(
 }
 
 /// Runs an import: checks on the worker pool, fetches on a blocking thread, converts and
-/// stores on the worker pool again.
-/// Imports a space with the Confluence connection of the organization, into a wiki space of that organization.
-pub async fn run(app: &App, org_id: Id, mut config: ImportConfig, target_key: String) -> ApiResult<ConfluenceImportReport> {
+/// stores on the worker pool again. Imports a space with the Confluence connection of the
+/// organization, into a wiki space of that organization.
+pub async fn run(app: &App, org_id: Id, config: ImportConfig, target_key: String) -> ApiResult<ConfluenceImportReport> {
+    run_after(app, org_id, config, target_key, ConfluenceImportReport::default()).await
+}
+
+/// An import that goes on from what the push before it did (`pushed`), into one report.
+pub async fn run_after(
+    app: &App,
+    org_id: Id,
+    mut config: ImportConfig,
+    target_key: String,
+    pushed: ConfluenceImportReport,
+) -> ApiResult<ConfluenceImportReport> {
     config.space_key = config.space_key.trim().to_string();
 
     if config.space_key.is_empty() {
@@ -257,9 +364,14 @@ pub async fn run(app: &App, org_id: Id, mut config: ImportConfig, target_key: St
     let (client, exists) = app
         .run(move |app| {
             app.read(|connection| {
-                let exists = target_space(connection, org_id, &key)?.is_some();
+                let space = target_space(connection, org_id, &key)?;
+                let client = Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?;
 
-                Ok((Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?, exists))
+                if let Some(space) = &space {
+                    require_same_server(connection, space, &client)?;
+                }
+
+                Ok((client, space.is_some()))
             })
         })
         .await?;
@@ -277,7 +389,7 @@ pub async fn run(app: &App, org_id: Id, mut config: ImportConfig, target_key: St
     .await
     .map_err(|error| ApiError::internal(format!("the import stopped: {error}")))??;
 
-    app.run(move |app| store_pages(app, org_id, &config, &target_key, space_name, remote)).await
+    app.run(move |app| store_pages(app, org_id, &config, &target_key, space_name, remote, pushed)).await
 }
 
 /// The imports the viewer may see, with the outcome of their last run.
@@ -291,9 +403,9 @@ pub fn list(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<Confluenc
         }
 
         let config = ImportConfig::of(&space).unwrap_or_default();
-        let last: Option<(String, String)> =
-            query_one(connection, "SELECT last_run_at, last_report FROM confluence_import WHERE space_id = ?1", [space.id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+        let last: Option<(String, String, bool)> =
+            query_one(connection, "SELECT last_run_at, last_report, two_way FROM confluence_import WHERE space_id = ?1", [space.id], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?;
 
         imports.push(ConfluenceImport {
@@ -303,8 +415,9 @@ pub fn list(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<Confluenc
             root_page_id: config.root_page_id,
             exclude: config.exclude,
             base_url: config.base_url,
-            last_report: last.as_ref().and_then(|(_, report)| serde_json::from_str(report).ok()),
-            last_run_at: last.map(|(at, _)| at),
+            last_report: last.as_ref().and_then(|(_, report, _)| serde_json::from_str(report).ok()),
+            two_way: last.as_ref().is_some_and(|(_, _, two_way)| *two_way),
+            last_run_at: last.map(|(at, _, _)| at),
         });
     }
 
@@ -320,4 +433,44 @@ pub fn stored_config(connection: &Connection, org_id: Id, wiki_space_key: &str) 
     let config = ImportConfig::of(&space).filter(|config| !config.space_key.is_empty()).ok_or_else(|| ApiError::not_found("Import"))?;
 
     Ok((space.key, config))
+}
+
+/// Switches two-way sync of a space of the organization on or off. Switched on, its pages open
+/// for editing at the next sync, which checks each against Confluence; switched off, they are
+/// locked again at once, a held page still with the reason its edits were not sent. Edits not
+/// sent yet are kept either way: a sync never overwrites them.
+/// A switch that changes something is written to the organization's audit log (TEAM-63), as the
+/// Jira write-back switch is.
+pub fn set_two_way(tx: &hub_app::Tx, org_id: Id, wiki_space_key: &str, two_way: bool) -> ApiResult<()> {
+    let space = store::space_by_key(tx, org_id, wiki_space_key)?.filter(|space| space.source == SOURCE).ok_or_else(|| ApiError::not_found("Import"))?;
+    let before: bool = query_one(tx, "SELECT two_way FROM confluence_import WHERE space_id = ?1", [space.id], |row| row.get(0))?
+        .ok_or_else(|| ApiError::not_found("Import"))?;
+    tx.execute("UPDATE confluence_import SET two_way = ?1 WHERE space_id = ?2", (two_way, space.id))?;
+
+    if !two_way {
+        store::lock_all(tx, space.id)?;
+
+        // A held page goes on saying why: with two-way sync off, no push will say it again.
+        let held: Vec<(Id, String)> = query_all(
+            tx,
+            "SELECT h.page_id, h.reason FROM confluence_push h JOIN wiki_page p ON p.id = h.page_id WHERE p.space_id = ?1",
+            [space.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        for (page_id, reason) in held {
+            store::set_lock(tx, page_id, true, Some(&push::held_reason(&reason)))?;
+        }
+    }
+
+    if before != two_way {
+        tx.audit(
+            org_id,
+            AuditKind::SettingsChanged,
+            Target::new("settings", None, "confluence"),
+            json!({ "space": space.key, "changes": { "twoWay": audit::change(before, two_way) } }),
+        )?;
+    }
+
+    Ok(())
 }

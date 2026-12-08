@@ -10,6 +10,13 @@ body: string, position: number, version: number, authorId: number | null, update
  */
 sourceId: string | null, sourceVersion: number | null, sourceUrl: string | null, 
 /**
- * A locked page mirrors its source and cannot be edited until it is detached.
+ * A locked page mirrors its source and cannot be edited until it is detached. A page of a
+ * space synced both ways with Confluence is mirrored and still editable, unless Confluence
+ * has something on it the wiki cannot keep.
  */
-locked: boolean, };
+locked: boolean, 
+/**
+ * Why the page is locked, when there is more to it than that it mirrors its source; on a
+ * page that is not locked, why its edits did not go back to its source.
+ */
+lockedReason: string | null, };

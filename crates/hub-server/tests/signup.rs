@@ -193,6 +193,7 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("PATCH", "/api/org"),
     ("POST", "/api/issues/WEB-1/attachments"),
     ("PUT", "/api/admin/orgs/1/quota"),
+    ("PUT", "/api/m/confluence/imports/ENG/two-way"),
 ];
 
 #[tokio::test]

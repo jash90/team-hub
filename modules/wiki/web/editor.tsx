@@ -6,6 +6,7 @@ import { Icon } from '@/components/icon.tsx';
 import { MarkdownEditor } from '@/components/markdown.tsx';
 import { Button, ConfirmDialog, toast } from '@/components/ui.tsx';
 import { t, timeAgo } from '@/i18n/index.ts';
+import { translateServer } from '@/i18n/server.ts';
 import { navigate } from '@/router.tsx';
 
 import { BASE, diffLines, pagePath } from './lib.ts';
@@ -88,10 +89,10 @@ export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
         <span className="muted">{t('based on version {version}', { version: base })}</span>
       </header>
 
-      {page.locked && (
+      {(page.locked || page.lockedReason !== null) && (
         <div className="wiki-lock" role="alert">
-          <Icon name="lock" />
-          <span className="wiki-lock-text">{t('This page mirrors Confluence and cannot be saved here. Detach it on the page first.')}</span>
+          <Icon name={page.locked ? 'lock' : 'alert'} />
+          <span className="wiki-lock-text">{page.lockedReason ? translateServer(page.lockedReason) : t('This page mirrors Confluence and cannot be saved here. Detach it on the page first.')}</span>
         </div>
       )}
 
@@ -136,7 +137,15 @@ export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
 
       <label className="field">
         <span className="field-label">{t('Title')}</span>
-        <input className="input wiki-title-input" required maxLength={255} value={title} onChange={(event) => setTitle(event.target.value)} />
+        <input
+          className="input wiki-title-input"
+          required
+          maxLength={255}
+          value={title}
+          disabled={page.sourceId !== null}
+          title={page.sourceId !== null ? t('The title of a page synced with Confluence is changed in Confluence') : undefined}
+          onChange={(event) => setTitle(event.target.value)}
+        />
       </label>
 
       <div className="wiki-editor-panes">

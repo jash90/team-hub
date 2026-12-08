@@ -8,7 +8,7 @@ import { render } from './render.ts';
 // The router listens for the browser's back button when it loads.
 Object.assign(globalThis.window, { addEventListener: () => undefined });
 
-const { Markdown } = await import('../src/components/markdown.tsx');
+const { Markdown, linkify } = await import('../src/components/markdown.tsx');
 const { SessionProvider } = await import('../src/session.tsx');
 
 /** Just what `<Markdown>` reads of the session: a signed-in user and the project WEB. */
@@ -37,4 +37,38 @@ test('a locked block is a labelled box with its readable rendering, not code', (
 
   assert.match(html, /<div class="locked-block"><div class="locked-block-label">Confluence: expand\. [^<]+<\/div><div class="markdown "><p><strong>Details<\/strong><\/p><\/div><\/div>/, html);
   assert.doesNotMatch(html, /<pre|<code/, html);
+});
+
+// Linking keys and `[[links]]` leaves code alone, with fences as CommonMark closes them (TEAM-58).
+test('a fence of four backticks holds fences of three, and nothing inside it is linked', () => {
+  const block = '````confluence-locked:code:0123456789abcdef\n```\nWEB-1 and [[Guide]]\n```\n````\n';
+  const linked = linkify(`${block}After WEB-2.`, ['WEB']);
+
+  assert.equal(linked, `${block}After [WEB-2](/issue/WEB-2).`);
+});
+
+test('a tilde fence is closed only by tildes, and a longer fence closes a shorter one', () => {
+  // Nothing in it is in backticks of its own: only the tilde fence keeps WEB-1 and WEB-3 unlinked.
+  const tildes = '~~~\nWEB-1\n```\nWEB-3\n~~~\n';
+  assert.equal(linkify(`${tildes}WEB-2`, ['WEB']), `${tildes}[WEB-2](/issue/WEB-2)`);
+
+  const longer = '```\nWEB-1\n`````\n';
+  assert.equal(linkify(`${longer}WEB-2`, ['WEB']), `${longer}[WEB-2](/issue/WEB-2)`);
+});
+
+test('a fence never closed runs to the end', () => {
+  const text = 'Before WEB-1\n````\nWEB-2 [[Guide]]\n';
+
+  assert.equal(linkify(text, ['WEB']), text.replace('Before WEB-1', 'Before [WEB-1](/issue/WEB-1)'));
+});
+
+test('fences in quotes and lists, code spans and links are left alone; the text around them is linked', () => {
+  for (const fenced of ['> ~~~\n> WEB-1\n> ~~~\n', '- ~~~\n  WEB-1\n  ~~~\n', '1. ~~~\n   WEB-1\n   ~~~\n']) {
+    assert.equal(linkify(`${fenced}WEB-2`, ['WEB']), `${fenced}[WEB-2](/issue/WEB-2)`, fenced);
+  }
+
+  assert.equal(
+    linkify('`WEB-1`, ``a ` WEB-2``, ```WEB-3```, [WEB-4](/x) and WEB-5 in [[Guide]]', ['WEB']),
+    '`WEB-1`, ``a ` WEB-2``, ```WEB-3```, [WEB-4](/x) and [WEB-5](/issue/WEB-5) in [Guide](/wiki-go?title=Guide)',
+  );
 });

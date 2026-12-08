@@ -141,7 +141,7 @@ function Tree({ space, nodes, currentId, onAdd, onMoved }: TreeProps) {
               .filter(Boolean)
               .join(' ')}
             style={{ paddingLeft: 6 + level * 16 }}
-            draggable={space.canEdit && !node.locked}
+            draggable={space.canEdit && !node.locked && !node.mirrored}
             onDragStart={(event) => {
               setDragged(node.id);
               event.dataTransfer.effectAllowed = 'move';

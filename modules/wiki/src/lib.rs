@@ -135,6 +135,16 @@ DROP TRIGGER wiki_space_needs_org;
 CREATE TRIGGER project_example_page_gone AFTER DELETE ON wiki_page BEGIN
     DELETE FROM project_example WHERE kind = 'page' AND item_id = OLD.id;
 END;
+"#,
+    r#"
+-- Two-way sync (TEAM-58). `synced_version` is the version here that matches the page's version in
+-- its source (`source_version`): set by the importer when it stores a version, and when the page's
+-- edits were sent back to the source. A mirrored page whose version here is newer holds edits that
+-- were not sent, and the importer never overwrites it. `locked_reason` says why a locked page
+-- cannot be edited here, when there is more to it than that it mirrors its source.
+ALTER TABLE wiki_page ADD COLUMN synced_version INTEGER;
+UPDATE wiki_page SET synced_version = version WHERE source_id IS NOT NULL;
+ALTER TABLE wiki_page ADD COLUMN locked_reason TEXT;
 "#];
 
 impl Module for WikiModule {

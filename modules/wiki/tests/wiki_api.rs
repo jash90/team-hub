@@ -207,7 +207,7 @@ async fn pages_form_a_tree_that_can_be_rearranged() {
     assert_eq!(titles(&tree), ["Guide", "Install notes", "Linux", "Usage", "FAQ"]);
     assert_eq!(
         tree[1],
-        json!({ "id": install, "parentId": guide, "title": "Install notes", "position": 0, "updatedAt": tree[1]["updatedAt"], "locked": false })
+        json!({ "id": install, "parentId": guide, "title": "Install notes", "position": 0, "updatedAt": tree[1]["updatedAt"], "locked": false, "mirrored": false })
     );
 
     let detail = admin.get(&format!("/pages/{deep}")).await;
@@ -321,6 +321,115 @@ async fn every_save_is_a_version_and_stale_saves_are_refused() {
     assert_eq!(admin.get(&format!("{path}/revisions")).await[0]["message"], "Restored version 1");
     assert_eq!(other.post(&format!("{path}/restore"), json!({ "version": 4 })).await["version"], 4);
     assert_eq!(other.refused(Method::POST, &format!("{path}/restore"), Some(json!({ "version": 12 }))).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_to_a_mirrored_page_that_were_not_sent_are_never_overwritten_by_the_importer() {
+    let app = test_app();
+    let admin = person(&app, "Ada Admin", Role::Admin);
+    let (id, _) = import_page(&app, "MIR", "c-7", 3, "Two way", "From Confluence", None);
+    let path = format!("/pages/{id}");
+    let space_id = id_of(&admin.get("/spaces/MIR").await);
+
+    // Opened for editing (two-way sync); a reason on an open page says why its edits did not go
+    // back, and does not keep it from being edited.
+    app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, true, Some("Not now"))).unwrap();
+    assert_eq!(admin.refused(Method::PATCH, &path, Some(json!({ "body": "x", "baseVersion": 1 }))).await, (StatusCode::CONFLICT, "Not now".to_string()));
+    app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, false, Some("Not sent"))).unwrap();
+    let detail = admin.get(&path).await;
+    assert_eq!((detail["locked"].as_bool(), detail["lockedReason"].as_str()), (Some(false), Some("Not sent")));
+    app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, false, None)).unwrap();
+    let detail = admin.get(&path).await;
+    assert_eq!((detail["locked"].as_bool(), &detail["lockedReason"]), (Some(false), &Value::Null));
+    assert_eq!(admin.get("/spaces/MIR/tree").await[0]["mirrored"], true);
+    assert!(app.read(|connection| store::unsent_pages(connection, space_id)).unwrap().is_empty());
+
+    admin.patch(&path, json!({ "body": "Edited here", "baseVersion": 1 })).await;
+    let unsent = app.read(|connection| store::unsent_pages(connection, space_id)).unwrap();
+    assert_eq!(
+        unsent.iter().map(|page| (page.id, page.source_version, page.version, page.body.as_str(), page.editors.clone())).collect::<Vec<_>>(),
+        [(id, 3, 2, "Edited here", vec!["Ada Admin".to_string()])]
+    );
+
+    // Neither the same version nor a newer one from the source overwrites the edit.
+    assert_eq!(import_page(&app, "MIR", "c-7", 3, "Two way", "From Confluence", None), (id, ImportOutcome::Unsent { changed: false }));
+    assert_eq!(import_page(&app, "MIR", "c-7", 4, "Two way", "Changed there", None), (id, ImportOutcome::Unsent { changed: true }));
+    assert_eq!((admin.get(&path).await["body"].as_str(), admin.get(&path).await["version"].as_i64()), (Some("Edited here"), Some(2)));
+
+    // Sent as read (version 2) while someone saved version 3: that save stays unsent, now on top of
+    // the version the source took, and only its editor is named for it.
+    let marek = person(&app, "Marek Member", Role::Member);
+    marek.patch(&path, json!({ "body": "Edited again", "baseVersion": 2 })).await;
+    app.write(Actor::system("Confluence"), |tx| store::mark_sent(tx, id, "c-7", unsent[0].version, 5)).unwrap();
+    let unsent = app.read(|connection| store::unsent_pages(connection, space_id)).unwrap();
+    assert_eq!(
+        unsent.iter().map(|page| (page.id, page.source_version, page.version, page.body.as_str(), page.editors.clone())).collect::<Vec<_>>(),
+        [(id, 5, 3, "Edited again", vec!["Marek Member".to_string()])]
+    );
+    assert_eq!(import_page(&app, "MIR", "c-7", 5, "Two way", "From Confluence", None), (id, ImportOutcome::Unsent { changed: false }));
+    assert_eq!(admin.get(&path).await["body"], "Edited again");
+
+    // Once that is sent too, the page follows the source again.
+    app.write(Actor::system("Confluence"), |tx| store::mark_sent(tx, id, "c-7", 3, 6)).unwrap();
+    assert!(app.read(|connection| store::unsent_pages(connection, space_id)).unwrap().is_empty());
+    assert_eq!(import_page(&app, "MIR", "c-7", 6, "Two way", "ignored", None), (id, ImportOutcome::Unchanged));
+    assert_eq!(import_page(&app, "MIR", "c-7", 7, "Two way", "Changed there", None), (id, ImportOutcome::Updated));
+    let detail = admin.get(&path).await;
+    assert_eq!((detail["body"].as_str(), detail["version"].as_i64()), (Some("Changed there"), Some(4)));
+
+    // A mirrored page keeps the title its source gives it.
+    let (status, _) = admin.refused(Method::PATCH, &path, Some(json!({ "title": "Renamed", "baseVersion": 4 }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // A page detached while its edits were being sent is not marked as sent.
+    admin.patch(&path, json!({ "body": "Edited before detaching", "baseVersion": 4 })).await;
+    admin.post(&format!("{path}/detach"), json!({})).await;
+    app.write(Actor::system("Confluence"), |tx| store::mark_sent(tx, id, "c-7", 5, 8)).unwrap();
+    let source: (Option<i64>, Option<i64>) =
+        app.read(|connection| Ok(connection.query_row("SELECT source_version, synced_version FROM wiki_page WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?)).unwrap();
+    assert_eq!(source, (None, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_the_importer_stored_is_never_taken_for_an_edit_made_here() {
+    let app = test_app();
+    let (id, _) = import_page(&app, "MIR", "c-9", 1, "Page", "First", None);
+    let space_id: Id = app.read(|connection| Ok(connection.query_row("SELECT space_id FROM wiki_page WHERE id = ?1", [id], |row| row.get(0))?)).unwrap();
+    let versions = || -> (i64, Option<i64>) {
+        app.read(|connection| Ok(connection.query_row("SELECT version, synced_version FROM wiki_page WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))?))
+            .unwrap()
+    };
+    let unsent = || app.read(|connection| store::unsent_pages(connection, space_id)).unwrap();
+
+    // A version stored from the source is the source's: nothing to send, and the next one replaces it.
+    assert_eq!(import_page(&app, "MIR", "c-9", 2, "Page", "Second", None), (id, ImportOutcome::Updated));
+    assert_eq!(versions(), (2, Some(2)));
+    assert!(unsent().is_empty());
+    assert_eq!(import_page(&app, "MIR", "c-9", 3, "Page", "Third", None), (id, ImportOutcome::Updated));
+
+    // A binary from before two-way sync (run again after a rollback) stores a version without
+    // moving `synced_version`; that version is still the source's, not an edit made here.
+    app.write(Actor::system("Confluence"), |tx| {
+        tx.execute("UPDATE wiki_page SET synced_version = synced_version - 1 WHERE id = ?1", [id])?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(unsent().is_empty());
+    assert_eq!(import_page(&app, "MIR", "c-9", 3, "Page", "Third", None), (id, ImportOutcome::Unchanged));
+    assert_eq!(import_page(&app, "MIR", "c-9", 4, "Page", "Fourth", None), (id, ImportOutcome::Updated));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_mirrored_page_keeps_the_title_its_source_gives_it() {
+    let app = test_app();
+    let admin = person(&app, "Ada Admin", Role::Admin);
+    let (id, _) = import_page(&app, "MIR", "c-8", 1, "Old name", "First text", None);
+    assert_eq!(import_page(&app, "MIR", "c-8", 2, "New name", "Second text", None), (id, ImportOutcome::Updated));
+    app.write(Actor::system("Confluence"), |tx| store::set_lock(tx, id, false, None)).unwrap();
+
+    // The text goes back; the rename made in the source stays, since renames are not sent.
+    let restored = admin.post(&format!("/pages/{id}/restore"), json!({ "version": 1 })).await;
+    assert_eq!((restored["title"].as_str(), restored["body"].as_str(), restored["version"].as_i64()), (Some("New name"), Some("First text"), Some(3)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

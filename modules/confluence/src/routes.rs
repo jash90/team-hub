@@ -1,8 +1,9 @@
-//! The routes under `/api/m/confluence`. Settings and imports use the organization's token,
-//! so they are for administrators; the list of imports is for everyone who may see the spaces.
+//! The routes under `/api/m/confluence`. Settings, imports and two-way sync use the
+//! organization's token, so they are for its owners; the list of imports is for everyone who
+//! may see the spaces.
 
 use axum::extract::{Path, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::app::set_org_setting;
 use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
@@ -12,9 +13,10 @@ use hub_core::Id;
 
 use crate::client::{clean_base_url, load_settings, origin, Client, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
 use crate::import::{self, ImportConfig};
+use crate::push;
 use crate::types::{
     ConfluenceImport, ConfluenceImportReport, ConfluenceImportRequest, ConfluenceRemoteSpace, ConfluenceSettings, ConfluenceSettingsUpdate,
-    ConfluenceTestResult,
+    ConfluenceTestResult, ConfluenceTwoWay,
 };
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -27,6 +29,7 @@ pub fn router() -> Router<App> {
         .route("/import", post(start_import))
         .route("/imports", get(list_imports))
         .route("/imports/{wiki_space_key}/sync", post(sync_import))
+        .route("/imports/{wiki_space_key}/two-way", put(set_two_way))
 }
 
 fn read_settings(app: &App, org_id: Id) -> ApiResult<ConfluenceSettings> {
@@ -134,10 +137,30 @@ async fn list_imports(State(app): State<App>, user: AuthUser) -> Reply<Vec<Confl
     app.run(move |app| app.read(|connection| import::list(connection, &user))).await.map(Json)
 }
 
+/// "Sync with Confluence": sends the edits of a two-way space first, then fetches the space.
 async fn sync_import(State(app): State<App>, user: AuthUser, Path(wiki_space_key): Path<String>) -> Reply<ConfluenceImportReport> {
     user.require_owner()?;
 
-    let (target, config) = app.run(move |app| app.read(|connection| import::stored_config(connection, user.org, &wiki_space_key))).await?;
+    push::sync(&app, &user, wiki_space_key).await.map(Json)
+}
 
-    import::run(&app, user.org, config, target).await.map(Json)
+async fn set_two_way(
+    State(app): State<App>,
+    user: AuthUser,
+    Path(wiki_space_key): Path<String>,
+    Json(request): Json<ConfluenceTwoWay>,
+) -> Reply<ConfluenceImport> {
+    user.require_owner()?;
+
+    app.run(move |app| {
+        app.write(user.actor(), |tx| import::set_two_way(tx, user.org, &wiki_space_key, request.two_way))?;
+
+        app.read(|connection| {
+            let (key, _) = import::stored_config(connection, user.org, &wiki_space_key)?;
+
+            import::list(connection, &user)?.into_iter().find(|entry| entry.wiki_space_key == key).ok_or_else(|| ApiError::not_found("Import"))
+        })
+    })
+    .await
+    .map(Json)
 }

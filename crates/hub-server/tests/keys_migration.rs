@@ -76,10 +76,19 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 /// which is 0 for every account, as no address was proven before it; `mail_outbox.request_id`
 /// and `org_join_request.asked_from`, empty for every row made before there were requests to join;
 /// and `organization.founded_by` (TEAM-64), empty for every organization nobody founded through the
-/// application.
+/// application. And those the wiki's migration after its rebuild adds (TEAM-58): `wiki_page.synced_version`,
+/// the page's version for a mirrored page (every page the filler writes has a source id), and
+/// `wiki_page.locked_reason`, empty.
 fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
     for row in dump.get_mut("user").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");
+    }
+
+    // `version` is the seventh column of `wiki_page`.
+    for row in dump.get_mut("wiki_page").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "wiki_page: no page has a reason to be locked: {row:?}");
+        let synced = row.pop();
+        assert_eq!(synced.as_ref(), row.get(6), "wiki_page: a mirrored page is synced at its version: {row:?}");
     }
 
     for table in ["mail_outbox", "org_join_request", "organization"] {
@@ -367,10 +376,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // The core migrations after the rebuild run too; none of them changes a value the filler wrote
     // (TEAM-62's set the memberships of organization 1, and no integer of the filler is 1; one
     // makes `mail_outbox` again with its rows as they were and adds empty columns, taken off by
-    // `without_added_columns`).
+    // `without_added_columns`). So does the wiki's migration after its rebuild (TEAM-58), whose
+    // added columns `without_added_columns` takes off too.
     let expected: Vec<String> = (core_rebuild() + 1..=MIGRATIONS.len())
         .map(|version| format!("core {version}"))
-        .chain([format!("e2e {}", e2e_counting()), "wiki 4".to_string(), "wiki 5".to_string()])
+        .chain([format!("e2e {}", e2e_counting()), "wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string()])
         .collect();
     assert_eq!(run, expected, "the two rebuilds, the core migrations after them, the counting of test run files, and nothing else, ran");
 

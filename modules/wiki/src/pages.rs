@@ -27,9 +27,11 @@ const MAX_SUMMARY: usize = 255;
 const MAX_DEPTH: usize = 100;
 
 pub const LOCKED: &str = "This page mirrors Confluence; detach it to edit";
+pub const RENAMED: &str = "This page mirrors Confluence, where its title is changed; detach it to rename it here";
+pub const MIRRORED_MOVE: &str = "This page mirrors Confluence, which decides where it sits; detach it to move it";
 
 const PAGE_SELECT: &str = "SELECT p.id, p.space_id, s.key, p.parent_id, p.title, p.body, p.position, p.version, p.author_id, p.updated_by,
-        p.created_at, p.updated_at, p.source_id, p.source_version, p.source_url, p.locked
+        p.created_at, p.updated_at, p.source_id, p.source_version, p.source_url, p.locked, p.locked_reason
     FROM wiki_page p JOIN wiki_space s ON s.id = p.space_id";
 
 fn map_page(row: &rusqlite::Row) -> rusqlite::Result<WikiPage> {
@@ -50,6 +52,7 @@ fn map_page(row: &rusqlite::Row) -> rusqlite::Result<WikiPage> {
         source_version: row.get(13)?,
         source_url: row.get(14)?,
         locked: row.get(15)?,
+        locked_reason: row.get(16)?,
     })
 }
 
@@ -61,6 +64,7 @@ fn map_node(row: &rusqlite::Row) -> rusqlite::Result<WikiTreeNode> {
         position: row.get(3)?,
         updated_at: row.get(4)?,
         locked: row.get(5)?,
+        mirrored: row.get(6)?,
     })
 }
 
@@ -164,8 +168,8 @@ pub struct Source<'a> {
 pub fn insert_page(tx: &Tx, space_id: Id, parent_id: Option<Id>, title: &str, body: &str, source: Option<&Source>) -> ApiResult<Id> {
     tx.execute(
         "INSERT INTO wiki_page (space_id, parent_id, title, body, position, version, author_id, updated_by, created_at, updated_at,
-                                source_id, source_version, source_url, locked)
-         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6, ?7, ?7, ?8, ?9, ?10, ?11)",
+                                source_id, source_version, source_url, locked, synced_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?6, ?7, ?7, ?8, ?9, ?10, ?11, CASE WHEN ?11 THEN 1 END)",
         rusqlite::params![
             space_id,
             parent_id,
@@ -245,10 +249,10 @@ fn save(tx: &Tx, space: &SpaceRecord, page: &WikiPage, title: &str, body: &str, 
 }
 
 fn require_unlocked(page: &WikiPage) -> ApiResult<()> {
-    if page.locked {
-        Err(ApiError::conflict(LOCKED))
-    } else {
-        Ok(())
+    match (page.locked, &page.locked_reason) {
+        (false, _) => Ok(()),
+        (true, Some(reason)) => Err(ApiError::conflict(reason.clone())),
+        (true, None) => Err(ApiError::conflict(LOCKED)),
     }
 }
 
@@ -276,6 +280,11 @@ pub fn update_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, edit: &PageEdi
     let body = edit.body.unwrap_or(&page.body);
     check_body(body)?;
 
+    // A two-way page keeps the title its source gives it: renames are not sent back.
+    if page.source_id.is_some() && title != page.title {
+        return Err(ApiError::conflict(RENAMED));
+    }
+
     if title == page.title && body == page.body {
         return Ok(());
     }
@@ -286,18 +295,20 @@ pub fn update_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, edit: &PageEdi
 pub fn restore_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, version: i64) -> ApiResult<()> {
     require_unlocked(page)?;
     let revision = load_revision(tx, page.id, version)?;
+    // A mirrored page keeps the title its source gives it; only the text goes back.
+    let title = if page.source_id.is_some() { &page.title } else { &revision.info.title };
 
-    if revision.info.title == page.title && revision.body == page.body {
+    if *title == page.title && revision.body == page.body {
         return Ok(());
     }
 
-    save(tx, space, page, &revision.info.title, &revision.body, &format!("Restored version {version}"), "restored")
+    save(tx, space, page, title, &revision.body, &format!("Restored version {version}"), "restored")
 }
 
 /// Moves a page under `parent_id` (or to the top level), to index `position` among its new siblings.
 pub fn move_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage, parent_id: Option<Id>, position: i64) -> ApiResult<()> {
-    if page.locked {
-        return Err(ApiError::conflict("This page mirrors Confluence, which decides where it sits; detach it to move it"));
+    if page.locked || page.source_id.is_some() {
+        return Err(ApiError::conflict(MIRRORED_MOVE));
     }
 
     if let Some(parent_id) = parent_id {
@@ -421,7 +432,11 @@ pub fn detach_page(tx: &Tx, space: &SpaceRecord, page: &WikiPage) -> ApiResult<(
         tx.execute("INSERT OR REPLACE INTO wiki_detached (space_id, source_id, page_id) VALUES (?1, ?2, ?3)", (page.space_id, source_id, page.id))?;
     }
 
-    tx.execute("UPDATE wiki_page SET locked = 0, source_id = NULL, source_version = NULL, source_url = NULL WHERE id = ?1", [page.id])?;
+    tx.execute(
+        "UPDATE wiki_page SET locked = 0, locked_reason = NULL, source_id = NULL, source_version = NULL, source_url = NULL, synced_version = NULL
+         WHERE id = ?1",
+        [page.id],
+    )?;
 
     announce(tx, "page.updated", space, page.id, &page.title, Some("detached"))
 }
@@ -489,7 +504,7 @@ pub fn tasks_to_issues(
 pub fn tree(connection: &Connection, space_id: Id) -> ApiResult<Vec<WikiTreeNode>> {
     let nodes = query_all(
         connection,
-        "SELECT id, parent_id, title, position, updated_at, locked FROM wiki_page WHERE space_id = ?1 ORDER BY position, id",
+        "SELECT id, parent_id, title, position, updated_at, locked, source_id IS NOT NULL FROM wiki_page WHERE space_id = ?1 ORDER BY position, id",
         [space_id],
         map_node,
     )?;
@@ -595,7 +610,7 @@ pub fn page_detail(app: &App, connection: &Connection, user: &AuthUser, id: Id) 
     let (page, access) = page_access(connection, user, id)?;
     let children = query_all(
         connection,
-        "SELECT id, parent_id, title, position, updated_at, locked FROM wiki_page WHERE parent_id = ?1 ORDER BY position, id",
+        "SELECT id, parent_id, title, position, updated_at, locked, source_id IS NOT NULL FROM wiki_page WHERE parent_id = ?1 ORDER BY position, id",
         [id],
         map_node,
     )?;

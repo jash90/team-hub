@@ -1,6 +1,7 @@
 //! Talking to Confluence's REST API (Cloud and Server/Data Center share `/rest/api`).
 //! Everything here blocks on the network: call it from `spawn_blocking`, never from the
-//! worker pool.
+//! worker pool. The only write is `update_page`, which Confluence takes only on top of the
+//! version it names.
 
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use hub_app::secrets::get_org_secret;
 use hub_app::{ApiError, ApiResult};
 use hub_core::Id;
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub const BASE_URL_SETTING: &str = "confluence:base_url";
 pub const EMAIL_SETTING: &str = "confluence:email";
@@ -26,6 +27,8 @@ const MAX_ANSWER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_REQUESTS: usize = 4000;
 
 pub const REJECTED: &str = "Confluence rejected the token";
+const FORBIDDEN: &str = "Confluence refused access; the token's account may not be allowed to see this";
+const NO_WRITE: &str = "Confluence refused the change; the token's account may not be allowed to edit this page";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settings {
@@ -119,6 +122,15 @@ pub struct RemotePage {
     pub url: String,
 }
 
+/// What Confluence did with a new version of a page.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Put {
+    /// Stored as this version.
+    Saved(i64),
+    /// Refused: the page has another version than the one the change was made on top of.
+    Stale,
+}
+
 /// Confluence sends ids as strings, older servers as numbers.
 fn text_of(value: &Value) -> Option<String> {
     match value {
@@ -158,8 +170,11 @@ impl Client {
         &self.base
     }
 
-    /// One GET, answered with JSON. 429 and 5xx are tried again after a pause; a 401 is final.
-    fn get(&self, url: &str, query: &[(&str, String)]) -> ApiResult<Value> {
+    /// One request, answered with JSON. 429 and 5xx are tried again after a pause; a 401 is
+    /// final. A 409 is returned as an answer, for the caller to say what it means. Sending a
+    /// change again is safe only because a change names the version it goes on top of: a
+    /// second copy of one Confluence already took is refused as stale, never stored twice.
+    fn exchange(&self, send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> ApiResult<(u16, Value)> {
         let mut pause = BACKOFF;
         let mut last_status = 0;
 
@@ -169,13 +184,7 @@ impl Client {
                 pause = BACKOFF * 2u32.pow(attempt);
             }
 
-            let mut request = self.agent.get(url).header("Authorization", &self.authorization).header("Accept", "application/json");
-
-            for (name, value) in query {
-                request = request.query(*name, value);
-            }
-
-            let mut response = request.call().map_err(|error| ApiError::upstream(format!("Could not reach Confluence: {error}")))?;
+            let mut response = send().map_err(|error| ApiError::upstream(format!("Could not reach Confluence: {error}")))?;
             let status = response.status().as_u16();
 
             match status {
@@ -185,10 +194,20 @@ impl Client {
                         .with_config()
                         .limit(MAX_ANSWER_BYTES)
                         .read_json::<Value>()
+                        .map(|answer| (status, answer))
                         .map_err(|error| ApiError::upstream(format!("Confluence sent an answer that is not JSON ({error}); check the address")));
                 }
+                409 => return Ok((status, Value::Null)),
+                400 => {
+                    let answer = response.body_mut().with_config().limit(MAX_ANSWER_BYTES).read_json::<Value>().unwrap_or(Value::Null);
+
+                    return Err(match answer["message"].as_str().map(str::trim).filter(|message| !message.is_empty()) {
+                        Some(message) => ApiError::upstream(format!("Confluence did not take the request: {message}")),
+                        None => ApiError::upstream(format!("Confluence answered with status {status}")),
+                    });
+                }
                 401 => return Err(ApiError::upstream(REJECTED)),
-                403 => return Err(ApiError::upstream("Confluence refused access; the token's account may not be allowed to see this")),
+                403 => return Err(ApiError::upstream(FORBIDDEN)),
                 404 => return Err(ApiError::upstream("Confluence has nothing at that address; check the address and the space key")),
                 429 | 500..=599 => {
                     last_status = status;
@@ -208,6 +227,24 @@ impl Client {
         }
 
         Err(ApiError::upstream(format!("Confluence kept answering with status {last_status}; try again later")))
+    }
+
+    /// One GET, answered with JSON.
+    fn get(&self, url: &str, query: &[(&str, String)]) -> ApiResult<Value> {
+        let (status, answer) = self.exchange(|| {
+            let mut request = self.agent.get(url).header("Authorization", &self.authorization).header("Accept", "application/json");
+
+            for (name, value) in query {
+                request = request.query(*name, value);
+            }
+
+            request.call()
+        })?;
+
+        match status {
+            200..=299 => Ok(answer),
+            other => Err(ApiError::upstream(format!("Confluence answered with status {other}"))),
+        }
     }
 
     /// The address of the next page of results, when the answer names one on this server.
@@ -284,33 +321,73 @@ impl Client {
         let mut pages = Vec::new();
         let query = [("spaceKey", space_key.to_string()), ("type", "page".to_string()), ("expand", "body.storage,version,ancestors".to_string())];
 
-        self.paged("/rest/api/content", &query, |page| {
-            let Some(id) = text_of(&page["id"]) else { return };
-            let ancestors = page["ancestors"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|ancestor| {
-                    Some(RemoteAncestor { id: text_of(&ancestor["id"])?, title: ancestor["title"].as_str().unwrap_or("").to_string() })
-                })
-                .collect();
-            let url = match page["_links"]["webui"].as_str() {
-                Some(path) if path.starts_with('/') => format!("{}{path}", self.base),
-                _ => format!("{}/pages/viewpage.action?pageId={id}", self.base),
-            };
-
-            pages.push(RemotePage {
-                title: page["title"].as_str().unwrap_or("").to_string(),
-                version: page["version"]["number"].as_i64().unwrap_or(0),
-                storage: page["body"]["storage"]["value"].as_str().map(String::from),
-                ancestors,
-                url,
-                id,
-            });
-        })?;
+        self.paged("/rest/api/content", &query, |page| pages.extend(self.remote_page(page)))?;
 
         Ok(pages)
+    }
+
+    fn remote_page(&self, page: &Value) -> Option<RemotePage> {
+        let id = text_of(&page["id"])?;
+        let ancestors = page["ancestors"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|ancestor| Some(RemoteAncestor { id: text_of(&ancestor["id"])?, title: ancestor["title"].as_str().unwrap_or("").to_string() }))
+            .collect();
+        let url = match page["_links"]["webui"].as_str() {
+            Some(path) if path.starts_with('/') => format!("{}{path}", self.base),
+            _ => format!("{}/pages/viewpage.action?pageId={id}", self.base),
+        };
+
+        Some(RemotePage {
+            title: page["title"].as_str().unwrap_or("").to_string(),
+            version: page["version"]["number"].as_i64().unwrap_or(0),
+            storage: page["body"]["storage"]["value"].as_str().map(String::from),
+            ancestors,
+            url,
+            id,
+        })
+    }
+
+    /// The address of one page; its id is Confluence's, and only ever digits and letters.
+    fn content_url(&self, id: &str) -> ApiResult<String> {
+        if id.is_empty() || !id.chars().all(|character| character.is_ascii_alphanumeric()) {
+            return Err(ApiError::upstream(format!("\"{id}\" is not the id of a Confluence page")));
+        }
+
+        Ok(format!("{}/rest/api/content/{id}", self.base))
+    }
+
+    /// One page as Confluence has it now, with body and version.
+    pub fn page(&self, id: &str) -> ApiResult<RemotePage> {
+        let answer = self.get(&self.content_url(id)?, &[("expand", "body.storage,version,ancestors".to_string())])?;
+
+        self.remote_page(&answer).ok_or_else(|| ApiError::upstream("Confluence sent a page without an id"))
+    }
+
+    /// Stores a new version of a page's body, on top of version `version - 1` only. The title is
+    /// sent as Confluence has it, so the page is never renamed.
+    pub fn update_page(&self, id: &str, title: &str, version: i64, storage: &str, message: &str) -> ApiResult<Put> {
+        let url = self.content_url(id)?;
+        let body = json!({
+            "id": id,
+            "type": "page",
+            "status": "current",
+            "title": title,
+            "version": { "number": version, "message": message, "minorEdit": false },
+            "body": { "storage": { "value": storage, "representation": "storage" } },
+        });
+        let answer = self.exchange(|| {
+            self.agent.put(url.as_str()).header("Authorization", &self.authorization).header("Accept", "application/json").send_json(&body)
+        });
+
+        match answer {
+            Ok((409, _)) => Ok(Put::Stale),
+            Ok((_, answer)) => Ok(Put::Saved(answer["version"]["number"].as_i64().unwrap_or(version))),
+            Err(error) if error.message == FORBIDDEN => Err(ApiError::upstream(NO_WRITE)),
+            Err(error) => Err(error),
+        }
     }
 }
 
