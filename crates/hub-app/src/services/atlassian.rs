@@ -199,7 +199,7 @@ fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<Grant, Refusal>> 
     body["client_secret"] = json!(secret);
     let mut response = agent().post(format!("{}/oauth/token", auth_url(app))).header("Accept", "application/json").send_json(body).map_err(|error| {
         tracing::warn!("Atlassian's token endpoint is unreachable: {error}");
-        ApiError::upstream("Atlassian cannot be reached; try again later")
+        ApiError::upstream(UNREACHABLE)
     })?;
     let status = response.status().as_u16();
     let value: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
@@ -215,7 +215,7 @@ fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<Grant, Refusal>> 
 
     if status >= 500 || status < 400 {
         tracing::warn!("Atlassian's token endpoint answered {status}");
-        return Err(ApiError::upstream("Atlassian cannot be reached; try again later"));
+        return Err(ApiError::upstream(UNREACHABLE));
     }
 
     let description: String = value["error_description"].as_str().unwrap_or_default().chars().take(300).collect();
@@ -224,12 +224,16 @@ fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<Grant, Refusal>> 
 }
 
 /// Whether a refusal is of the refresh token itself: it expired, was used already, or the person
-/// revoked the app's access or changed their password (`invalid_grant`, as Atlassian documents
-/// it). Only a new consent helps then. Anything else (the app's own credentials refused, say)
-/// says nothing about this organization's connection, and leaves it as it is: wrongly breaking it
-/// would throw its tokens away.
+/// revoked the app's access or changed their password. Atlassian documents `invalid_grant` for
+/// that, and answers `unauthorized_client` saying "refresh_token is invalid" as well. Only a new
+/// consent helps then. Anything else (the app's own credentials refused, say) says nothing about
+/// this organization's connection, and leaves it as it is: wrongly breaking it would throw its
+/// tokens away.
 fn refuses_refresh_token(refusal: &Refusal) -> bool {
+    let description = refusal.description.to_ascii_lowercase();
+
     refusal.code == "invalid_grant"
+        || (refusal.code == "unauthorized_client" && description.contains("refresh_token") && description.contains("invalid"))
 }
 
 #[derive(Deserialize)]
@@ -267,7 +271,7 @@ fn accessible_sites(app: &App, access_token: &str) -> ApiResult<Vec<AtlassianSit
         .call()
         .map_err(|error| {
             tracing::warn!("Atlassian's list of sites is unreachable: {error}");
-            ApiError::upstream("Atlassian cannot be reached; try again later")
+            ApiError::upstream(UNREACHABLE)
         })?;
     let status = response.status().as_u16();
 
@@ -293,6 +297,29 @@ fn accessible_sites(app: &App, access_token: &str) -> ApiResult<Vec<AtlassianSit
 }
 
 // ---- Connecting ----
+
+const NOT_STARTED_HERE: &str = "This connection did not start here, or took too long; connect again";
+const OTHER_ORGANIZATION: &str = "This connection was started in another organization; switch back to it and connect again";
+const NO_STATE: &str = "Atlassian did not send the connection back";
+const NO_CODE: &str = "Atlassian did not send an authorization code";
+const DECLINED: &str = "The access was not granted on Atlassian";
+const UNREACHABLE: &str = "Atlassian cannot be reached; try again later";
+const NO_SITE: &str = "The Atlassian account reaches no site this app may use; ask a site administrator to grant it access";
+pub const SIGNED_OUT: &str = "Sign in to TeamHub, then connect to Atlassian again";
+
+/// What the owner's return carries back to the settings page for `error`: a fixed code the page
+/// puts in its own words, so the address cannot make the page say anything else.
+pub fn return_code(error: &ApiError) -> &'static str {
+    match error.message.as_str() {
+        NOT_STARTED_HERE | NO_STATE | NO_CODE => "state",
+        OTHER_ORGANIZATION => "organization",
+        DECLINED => "declined",
+        UNREACHABLE => "unreachable",
+        NO_SITE => "no-site",
+        SIGNED_OUT => "signed-out",
+        _ => "failed",
+    }
+}
 
 /// Where the owner goes to give their consent. The value handed to Atlassian is bound to them,
 /// to the organization they act in and to this browser session (`session_hash`).
@@ -328,7 +355,9 @@ pub fn start(app: &App, user: &AuthUser, session_hash: &str) -> ApiResult<String
 
 /// Uses up the value Atlassian sent back. It counts only for the owner who started the trip,
 /// from the same session, while that session acts in the same organization, within 15 minutes.
-fn take_state(connection: &Connection, state: &str, user: &AuthUser, session_hash: &str) -> ApiResult<()> {
+/// `Err` when it is not theirs, and stays; `Ok(Err)` when it was theirs and is used up, but does
+/// not count, so that the write deleting it still goes through.
+fn take_state(connection: &Connection, state: &str, user: &AuthUser, session_hash: &str) -> ApiResult<ApiResult<()>> {
     let hash = digest(state);
     let found: Option<(Id, Id, String, String)> = query_one(
         connection,
@@ -337,27 +366,27 @@ fn take_state(connection: &Connection, state: &str, user: &AuthUser, session_has
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
     let Some((org_id, user_id, started_in, created)) = found else {
-        return Err(ApiError::forbidden("This connection did not start here, or took too long; connect again"));
+        return Err(ApiError::forbidden(NOT_STARTED_HERE));
     };
 
     if user_id != user.id || started_in != session_hash {
         // Only the trip's owner uses it up: somebody else presenting it cannot spend it for them.
-        return Err(ApiError::forbidden("This connection did not start here, or took too long; connect again"));
+        return Err(ApiError::forbidden(NOT_STARTED_HERE));
     }
 
     connection.execute("DELETE FROM atlassian_oauth_state WHERE state_hash = ?1", [&hash])?;
 
     if org_id != user.org {
-        return Err(ApiError::forbidden("This connection was started in another organization; switch back to it and connect again"));
+        return Ok(Err(ApiError::forbidden(OTHER_ORGANIZATION)));
     }
 
     let fresh = parse_time(Some(&created)).is_some_and(|at| Utc::now() - at < ChronoDuration::minutes(STATE_MINUTES));
 
     if !fresh {
-        return Err(ApiError::forbidden("This connection did not start here, or took too long; connect again"));
+        return Ok(Err(ApiError::forbidden(NOT_STARTED_HERE)));
     }
 
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// What the owner's return from Atlassian came to.
@@ -375,22 +404,22 @@ pub fn finish(app: &App, user: &AuthUser, session_hash: &str, query: &HashMap<St
         return Err(ApiError::forbidden("An organization is connected to Atlassian in the browser, signed in, not with an API token"));
     }
 
-    let state = query.get("state").ok_or_else(|| ApiError::bad_request("Atlassian did not send the connection back"))?;
-    app.db.write(|tx| take_state(tx, state, user, session_hash))?;
+    let state = query.get("state").ok_or_else(|| ApiError::bad_request(NO_STATE))?;
+    app.db.write(|tx| take_state(tx, state, user, session_hash))??;
     // Read again now: who acts in the organization may have changed since the trip started.
     user.require_owner()?;
 
     if query.contains_key("error") {
-        return Err(ApiError::forbidden("The access was not granted on Atlassian"));
+        return Err(ApiError::forbidden(DECLINED));
     }
 
-    let code = query.get("code").filter(|code| !code.is_empty()).ok_or_else(|| ApiError::bad_request("Atlassian did not send an authorization code"))?;
+    let code = query.get("code").filter(|code| !code.is_empty()).ok_or_else(|| ApiError::bad_request(NO_CODE))?;
     let grant = token_grant(app, json!({ "grant_type": "authorization_code", "code": code, "redirect_uri": callback_url(app) }))?
         .map_err(|_| ApiError::upstream("Atlassian did not accept the authorization; connect again"))?;
     let sites = accessible_sites(app, &grant.access_token)?;
 
     if sites.is_empty() {
-        return Err(ApiError::conflict("The Atlassian account reaches no site this app may use; ask a site administrator to grant it access"));
+        return Err(ApiError::conflict(NO_SITE));
     }
 
     let choosing = sites.len() > 1;
@@ -739,11 +768,13 @@ mod tests {
 
     #[test]
     fn only_a_refusal_of_the_refresh_token_breaks_the_connection() {
-        let refusal = |code: &str| Refusal { code: code.to_string(), description: String::new() };
+        let refusal = |code: &str, description: &str| Refusal { code: code.to_string(), description: description.to_string() };
 
-        assert!(refuses_refresh_token(&refusal("invalid_grant")));
-        assert!(!refuses_refresh_token(&refusal("unauthorized_client")));
-        assert!(!refuses_refresh_token(&refusal("invalid_client")));
-        assert!(!refuses_refresh_token(&refusal("")));
+        assert!(refuses_refresh_token(&refusal("invalid_grant", "Unknown or invalid refresh token.")));
+        assert!(refuses_refresh_token(&refusal("unauthorized_client", "refresh_token is invalid")));
+        assert!(!refuses_refresh_token(&refusal("unauthorized_client", "")));
+        assert!(!refuses_refresh_token(&refusal("unauthorized_client", "Unauthorized grant type: refresh_token")));
+        assert!(!refuses_refresh_token(&refusal("invalid_client", "refresh_token is invalid")));
+        assert!(!refuses_refresh_token(&refusal("", "")));
     }
 }

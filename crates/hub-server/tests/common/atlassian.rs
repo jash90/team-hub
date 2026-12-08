@@ -3,13 +3,14 @@
 //! tokens: each renewal hands out a new one and disables the one it was asked with.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 pub const CLIENT_ID: &str = "atlassian-client";
 pub const CLIENT_SECRET: &str = "atlassian-client-secret";
@@ -33,8 +34,13 @@ pub struct AtlassianState {
     pub issued: u32,
     /// Renewals it was asked for, refused ones included.
     pub refresh_requests: u32,
-    /// How long it takes to answer a renewal, holding nothing meanwhile.
+    /// How long it takes to answer a renewal, granted or refused, holding nothing meanwhile.
     pub refresh_delay: Duration,
+    /// When set, the answer to a renewal, decided when it arrives, goes out only once the test
+    /// lets it (`notify_one`).
+    pub refresh_gate: Option<Arc<Notify>>,
+    /// How it refuses a refresh token it does not take: status, error code and description.
+    pub refusal: (StatusCode, &'static str, &'static str),
     /// Answers every request for a token with 503.
     pub down: bool,
     /// Refuses the app's own credentials.
@@ -60,6 +66,8 @@ impl FakeAtlassian {
             issued: 0,
             refresh_requests: 0,
             refresh_delay: Duration::ZERO,
+            refresh_gate: None,
+            refusal: (StatusCode::FORBIDDEN, "invalid_grant", "Unknown or invalid refresh token."),
             down: false,
             reject_client: false,
             sites: json!([{ "id": "cloud-acme", "name": "Acme", "url": "https://acme.atlassian.net", "scopes": ["read:jira-work"], "avatarUrl": "" }]),
@@ -79,6 +87,16 @@ impl FakeAtlassian {
     /// Hold it only for a statement: Atlassian cannot answer while it is held.
     pub fn state(&self) -> MutexGuard<'_, AtlassianState> {
         self.state.lock().unwrap()
+    }
+
+    /// Waits until it has been asked for `count` renewals.
+    pub async fn renewals_asked(&self, count: u32) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+
+        while self.state().refresh_requests < count {
+            assert!(Instant::now() < deadline, "Atlassian was not asked for {count} renewals");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 }
 
@@ -103,7 +121,7 @@ fn issue(state: &mut AtlassianState, with_refresh: bool) -> Value {
 }
 
 async fn token(axum::extract::State(fake): axum::extract::State<FakeAtlassian>, Json(body): Json<Value>) -> Response {
-    let delay = {
+    let (delay, gate, answer) = {
         let mut state = fake.state();
 
         if state.down {
@@ -126,23 +144,28 @@ async fn token(axum::extract::State(fake): axum::extract::State<FakeAtlassian>, 
             Some("refresh_token") => {
                 state.refresh_requests += 1;
 
-                if state.valid_refresh.is_none() || body["refresh_token"].as_str() != state.valid_refresh.as_deref() {
-                    return refused(StatusCode::FORBIDDEN, "invalid_grant", "Unknown or invalid refresh token.");
-                }
+                let answer = if state.valid_refresh.is_none() || body["refresh_token"].as_str() != state.valid_refresh.as_deref() {
+                    let (status, code, description) = state.refusal;
+                    refused(status, code, description)
+                } else {
+                    // The old refresh token stops working at once, before the answer goes out.
+                    let rotate = state.rotate;
+                    Json(issue(&mut state, rotate)).into_response()
+                };
 
-                // The old refresh token stops working at once, before the answer goes out.
-                let rotate = state.rotate;
-                let grant = issue(&mut state, rotate);
-                (state.refresh_delay, grant)
+                (state.refresh_delay, state.refresh_gate.clone(), answer)
             }
             _ => return refused(StatusCode::BAD_REQUEST, "unsupported_grant_type", "Unsupported grant type"),
         }
     };
-    let (delay, grant) = delay;
 
     tokio::time::sleep(delay).await;
 
-    Json(grant).into_response()
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
+
+    answer
 }
 
 async fn sites(axum::extract::State(fake): axum::extract::State<FakeAtlassian>, headers: HeaderMap) -> Response {

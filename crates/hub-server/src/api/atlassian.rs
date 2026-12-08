@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::auth::{cookie_value, digest, MaybeUser, SESSION_COOKIE};
-use hub_app::services::atlassian::{self, AppPatch, Finished, SETTINGS_PAGE};
+use hub_app::services::atlassian::{self, AppPatch, Finished, SETTINGS_PAGE, SIGNED_OUT};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::{AtlassianApp, AtlassianConnection};
 use serde::Deserialize;
@@ -65,25 +65,19 @@ async fn connect(State(app): State<App>, user: AuthUser, headers: HeaderMap) -> 
     app.run(move |app| atlassian::start(app, &user, &session)).await.map(|url| Json(json!({ "url": url })))
 }
 
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") })
-        .collect()
-}
-
 /// Back to the settings page of this instance, never anywhere the request names.
 fn back(parameter: &str, value: &str) -> Response {
-    (StatusCode::SEE_OTHER, [(header::LOCATION, format!("{SETTINGS_PAGE}?{parameter}={}", encode(value)))]).into_response()
+    (StatusCode::SEE_OTHER, [(header::LOCATION, format!("{SETTINGS_PAGE}?{parameter}={value}"))]).into_response()
 }
 
 /// Atlassian sends the owner's browser back here. Whatever happens, the browser goes on to the
-/// settings page, with what came of it.
+/// settings page, with a fixed code for what came of it.
 async fn callback(State(app): State<App>, user: MaybeUser, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let session = session_hash(&headers);
     let outcome: ApiResult<Finished> = app
         .run(move |app| {
-            let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub, then connect to Atlassian again"))?;
-            let session = session.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub, then connect to Atlassian again"))?;
+            let user = user.user.ok_or_else(|| ApiError::forbidden(SIGNED_OUT))?;
+            let session = session.ok_or_else(|| ApiError::forbidden(SIGNED_OUT))?;
 
             atlassian::finish(app, &user, &session, &query)
         })
@@ -92,7 +86,7 @@ async fn callback(State(app): State<App>, user: MaybeUser, headers: HeaderMap, Q
     match outcome {
         Ok(Finished::Connected) => back("atlassian", "connected"),
         Ok(Finished::Choosing) => back("atlassian", "choose"),
-        Err(error) => back("error", &error.message),
+        Err(error) => back("error", atlassian::return_code(&error)),
     }
 }
 

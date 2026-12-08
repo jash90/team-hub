@@ -566,6 +566,15 @@ export const pl: Record<string, string> = {
   'One connection for Jira and Confluence: an owner gives consent on Atlassian, for one site. For now imports and sending changes still use the address and API token set in the Jira and Confluence settings.':
     'Jedno połączenie dla Jiry i Confluence: właściciel udziela zgody na stronie Atlassiana, dla jednej witryny. Na razie importy i wysyłanie zmian nadal korzystają z adresu i tokenu API ustawionych w ustawieniach Jiry i Confluence.',
   'The organization is connected to Atlassian.': 'Organizacja jest połączona z Atlassianem.',
+  'This connection did not start here, or took too long; connect again.': 'To połączenie nie zaczęło się tutaj albo trwało zbyt długo; połącz ponownie.',
+  'This connection was started in another organization; switch back to it and connect again.':
+    'To połączenie rozpoczęto w innej organizacji; przełącz się z powrotem na nią i połącz ponownie.',
+  'The access was not granted on Atlassian.': 'Na stronie Atlassiana nie udzielono dostępu.',
+  'Atlassian cannot be reached; try again later.': 'Nie można połączyć się z Atlassianem; spróbuj ponownie później.',
+  'The Atlassian account reaches no site this app may use; ask a site administrator to grant it access.':
+    'Konto Atlassiana nie ma dostępu do żadnej witryny, z której ta aplikacja może korzystać; poproś administratora witryny o nadanie dostępu.',
+  'Sign in to TeamHub, then connect to Atlassian again.': 'Zaloguj się do TeamHub, a potem połącz z Atlassianem ponownie.',
+  'Connecting to Atlassian did not work; connect again.': 'Połączenie z Atlassianem nie powiodło się; połącz ponownie.',
   'The access reaches several sites. Choose the one this organization works in.': 'Dostęp obejmuje kilka witryn. Wybierz tę, w której pracuje ta organizacja.',
   'The access ran out and Atlassian gave nothing to renew it with.': 'Dostęp wygasł, a Atlassian nie dał niczego, czym można by go odnowić.',
   'Atlassian no longer renews the access: {detail}': 'Atlassian nie odnawia już dostępu: {detail}',

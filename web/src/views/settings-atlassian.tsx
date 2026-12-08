@@ -7,7 +7,6 @@ import type { AtlassianSite } from '../bindings/AtlassianSite.ts';
 import { Icon } from '../components/icon.tsx';
 import { Button, ErrorNote, Field, SettingsCard, SkeletonCard, SkeletonForm, Tag, copyText, useBusy } from '../components/ui.tsx';
 import { t, timeAgo } from '../i18n/index.ts';
-import { translateServer } from '../i18n/server.ts';
 import { useRemote, useSession } from '../session.tsx';
 
 /** Atlassian Cloud (TEAM-56): the organization's connection, which its owners make, and the
@@ -23,13 +22,36 @@ export function AtlassianSettings() {
   );
 }
 
+/** What the server's code for a failed return from Atlassian means. Only these codes are shown:
+ * the address is anybody's to write, so it never chooses the words. */
+export function returnError(code: string | null): string | null {
+  switch (code) {
+    case 'state':
+      return t('This connection did not start here, or took too long; connect again.');
+    case 'organization':
+      return t('This connection was started in another organization; switch back to it and connect again.');
+    case 'declined':
+      return t('The access was not granted on Atlassian.');
+    case 'unreachable':
+      return t('Atlassian cannot be reached; try again later.');
+    case 'no-site':
+      return t('The Atlassian account reaches no site this app may use; ask a site administrator to grant it access.');
+    case 'signed-out':
+      return t('Sign in to TeamHub, then connect to Atlassian again.');
+    case 'failed':
+      return t('Connecting to Atlassian did not work; connect again.');
+    default:
+      return null;
+  }
+}
+
 /** What Atlassian's return to this page said, read from the address it came back to. */
 export function ReturnNote({ returned }: { returned: string }) {
   const search = new URLSearchParams(returned);
-  const error = search.get('error');
+  const error = returnError(search.get('error'));
 
   if (error) {
-    return <ErrorNote message={translateServer(error)} />;
+    return <ErrorNote message={error} />;
   }
 
   const outcome = search.get('atlassian');

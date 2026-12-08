@@ -10,7 +10,7 @@ import { render } from './render.ts';
 // window of `render.ts` what they reach for.
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
-const { ConnectionView, ReturnNote, problemText } = await import('../src/views/settings-atlassian.tsx');
+const { ConnectionView, ReturnNote, problemText, returnError } = await import('../src/views/settings-atlassian.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
 
 type Connection = Parameters<typeof problemText>[0];
@@ -56,10 +56,26 @@ test('the sites to choose from are listed, and connecting waits for the app', ()
   assert.match(waiting, /<button[^>]*disabled=""[^>]*>Connect to Atlassian/);
 });
 
-test('the return from Atlassian is shown once, an error in the words of the interface', () => {
+test('the return from Atlassian is shown once, an error by its code in the words of the interface', () => {
   assert.match(render(h(ReturnNote, { returned: '?atlassian=connected' })), /The organization is connected to Atlassian\./);
-  assert.match(render(h(ReturnNote, { returned: '?error=The%20access%20was%20not%20granted%20on%20Atlassian' })), /The access was not granted on Atlassian/);
+  assert.match(render(h(ReturnNote, { returned: '?error=declined' })), /The access was not granted on Atlassian\./);
   assert.equal(render(h(ReturnNote, { returned: '' })), '');
+});
+
+test('an address someone else wrote does not choose what the page says', () => {
+  const crafted = '?error=Your%20session%20expired%2C%20sign%20in%20again%20at%20https%3A%2F%2Fevil.example';
+
+  assert.equal(render(h(ReturnNote, { returned: crafted })), '');
+  assert.equal(returnError('Your session expired'), null);
+});
+
+test('every code the server sends back has words', () => {
+  const source = readFileSync(new URL('../../crates/hub-app/src/services/atlassian.rs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('pub fn return_code'));
+  const codes = [...body.slice(0, body.indexOf('\n}\n')).matchAll(/=> "([a-z-]+)"/g)].map((match) => match[1]);
+
+  assert.ok(codes.length >= 7);
+  assert.deepEqual(codes.filter((code) => returnError(code) === null), []);
 });
 
 test('every phrase of the page has Polish', () => {
