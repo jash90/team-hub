@@ -821,4 +821,40 @@ CREATE TRIGGER project_example_version_gone AFTER DELETE ON version BEGIN
     DELETE FROM project_example WHERE project_id = OLD.project_id AND kind = 'version' AND item_id = OLD.id;
 END;
 "#,
+    r#"
+-- An organization's connection to Atlassian Cloud through the instance's OAuth app (TEAM-56): one
+-- site, for Jira and Confluence together. Its tokens are sealed in `org_secret`
+-- (`atlassian.access_token`, `atlassian.refresh_token`); this row says what they reach, until
+-- when the access token works, and who granted them. `state` is `choosing` while an owner picks
+-- one of several sites (`sites`, as Atlassian listed them), `connected`, or `broken` once
+-- Atlassian refused to renew the access: `problem` is then a code (`refused`, `expired`) and
+-- `problem_detail` what Atlassian said, and the tokens are gone.
+CREATE TABLE atlassian_connection (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    state TEXT NOT NULL,
+    cloud_id TEXT,
+    site_url TEXT,
+    site_name TEXT,
+    sites TEXT NOT NULL DEFAULT '[]',
+    scopes TEXT NOT NULL DEFAULT '',
+    expires_at TEXT,
+    connected_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    connected_at TEXT NOT NULL,
+    refreshed_at TEXT,
+    problem TEXT,
+    problem_detail TEXT,
+    problem_at TEXT
+);
+-- A trip to Atlassian and back that connects an organization. Only the digest of the value handed
+-- to Atlassian is kept. It counts once, for the owner who started it, from the same browser
+-- session (`session_hash`), while that session still acts in the same organization, for 15
+-- minutes; older ones are pruned when a new one starts.
+CREATE TABLE atlassian_oauth_state (
+    state_hash TEXT PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    session_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"#,
 ];

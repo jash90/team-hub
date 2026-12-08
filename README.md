@@ -122,6 +122,8 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own, a member's, from `/register` (at most 5 an hour from one address). Leave it off while the instance holds one company's work: a member sees every open project and everybody's e-mail address. |
 | `TEAM_HUB_MAIL_PER_SECOND` | `5` | How many notification mails the queue sends a second. Resend allows a team 10 requests a second by default; raise it if your Resend plan allows more. |
 | `TEAM_HUB_CLIENT_IP_HEADER` | none | The header the proxy in front writes the caller's address to, such as `X-Real-IP` (Railway). Limits on signing in and on desktop pairing then count per address. Set it only when the server is reachable through that proxy alone and the proxy overwrites the header, or a caller could choose its own address. Without it a public address of the connection counts; a private one (most likely the proxy) counts for nobody in particular. |
+| `TEAM_HUB_ATLASSIAN_AUTH_URL` | `https://auth.atlassian.com` | Where Atlassian asks for consent and hands out tokens. Only a test or a trial against a stand-in changes it. |
+| `TEAM_HUB_ATLASSIAN_API_URL` | `https://api.atlassian.com` | Where Atlassian lists the sites a token reaches and serves the Jira and Confluence APIs. The same. |
 
 ### In a container
 
@@ -225,6 +227,26 @@ Issue keys are unique only within an organization, so links that leave the appli
 an agent's answer, a copied link) name the organization: `/issue/WEB-12?org=2`. Opened by an
 active member of that organization, the page switches to it first; opened by anybody else, the
 page is not found, whatever the key would mean in their own organization.
+
+### Atlassian Cloud
+
+An organization connects to Atlassian Cloud once, for Jira and Confluence together, through the
+instance's OAuth 2.0 (3LO) app. Whoever runs the instance makes that app in Atlassian's developer
+console, with sharing turned on under Distribution, the scopes listed under Settings → Atlassian →
+Atlassian app granted under Permissions, and the callback URL shown there
+(`<TEAM_HUB_BASE_URL>/api/atlassian/callback`), then enters its client ID and secret on that page.
+An owner of an organization then clicks Connect to Atlassian under Settings → Atlassian, gives
+consent on Atlassian in the browser (an API token cannot), and picks the site when the access reaches
+several. The trip counts once, for that owner, from the same browser session, while it still acts
+in the same organization, within 15 minutes.
+
+The access token and the refresh token are sealed with the instance key and never shown. The access
+token lives an hour and is renewed when less than five minutes are left; Atlassian rotates refresh
+tokens, so renewals of one organization run one at a time and the new refresh token is stored at
+once. When Atlassian refuses the refresh token (the person revoked the access, changed their
+password, or it went unused for 90 days), the connection shows what Atlassian said and needs an
+owner to connect again; Atlassian being unreachable changes nothing. For now the Jira and Confluence
+imports and sending changes to Jira still use the address and API token in their own settings.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

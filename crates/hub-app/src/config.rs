@@ -23,6 +23,11 @@ pub struct Config {
     pub setup_token: Option<String>,
     /// Where Resend answers. Only tests and a trial against a stand-in change it.
     pub resend_url: String,
+    /// Where Atlassian signs people in and hands out tokens (`TEAM_HUB_ATLASSIAN_AUTH_URL`), and
+    /// where its API and the list of sites a token reaches answer (`TEAM_HUB_ATLASSIAN_API_URL`).
+    /// Only tests and a trial against a stand-in change them.
+    pub atlassian_auth_url: String,
+    pub atlassian_api_url: String,
     /// How many mails the queue sends a second (`TEAM_HUB_MAIL_PER_SECOND`). Resend allows a
     /// team 10 requests a second by default; half of it leaves room for invitations.
     pub mail_per_second: u32,
@@ -99,6 +104,8 @@ impl Config {
             secret_key,
             setup_token: env("TEAM_HUB_SETUP_TOKEN").map(|token| token.trim().to_string()),
             resend_url: env("TEAM_HUB_RESEND_URL").unwrap_or_else(|| "https://api.resend.com".to_string()),
+            atlassian_auth_url: env("TEAM_HUB_ATLASSIAN_AUTH_URL").unwrap_or_else(|| "https://auth.atlassian.com".to_string()),
+            atlassian_api_url: env("TEAM_HUB_ATLASSIAN_API_URL").unwrap_or_else(|| "https://api.atlassian.com".to_string()),
             mail_per_second: env("TEAM_HUB_MAIL_PER_SECOND").and_then(|value| value.trim().parse().ok()).filter(|rate| *rate > 0).unwrap_or(5),
             client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
             registration: env("TEAM_HUB_REGISTRATION")
@@ -119,6 +126,8 @@ impl Config {
             setup_token: None,
             // Nothing listens there: no test sends a message by accident.
             resend_url: "http://127.0.0.1:9".to_string(),
+            atlassian_auth_url: "http://127.0.0.1:9".to_string(),
+            atlassian_api_url: "http://127.0.0.1:9".to_string(),
             mail_per_second: 5,
             client_ip_header: None,
             registration: false,

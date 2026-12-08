@@ -1,0 +1,748 @@
+//! An organization's connection to Atlassian Cloud (TEAM-56): one consent, one site, for Jira and
+//! Confluence together, made through the instance's OAuth 2.0 (3LO) app.
+//!
+//! The instance's administrator enters the app's client id and secret once. An owner of an
+//! organization connects it: Atlassian asks for their consent, sends them back with a code, and
+//! the code becomes an access token and a refresh token, sealed in `org_secret`. Which site they
+//! reach and who granted them is in `atlassian_connection`.
+//!
+//! [`access`] hands out the access token, renewed first when it is about to run out. Atlassian
+//! rotates refresh tokens: each renewal hands out a new one and disables the one it was asked
+//! with. So renewals of one organization run one at a time, Atlassian is asked outside any write,
+//! and the new pair is stored at once, only while the refresh token it was asked with is still the
+//! stored one. When Atlassian refuses the refresh token itself, the connection is marked broken
+//! and an owner connects it again; any other failure leaves it as it is.
+//!
+//! Tokens never appear in a message, in the log, or in an answer of the API.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use hub_core::{AtlassianApp, AtlassianConnection, AtlassianSite, AtlassianState, Id};
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::app::{get_setting, set_setting, App};
+use crate::auth::{digest, random_token, AuthUser};
+use crate::db::{now_iso, query_one};
+use crate::error::{ApiError, ApiResult};
+use crate::secrets::{clear_org_secret, clear_secret, get_org_secret, get_secret, secret_hint, set_org_secret, set_secret};
+
+/// The app's client id, among the instance's settings, and its secret, among its secrets.
+pub const CLIENT_ID_SETTING: &str = "atlassian:client_id";
+pub const CLIENT_SECRET: &str = "atlassian.client_secret";
+/// An organization's tokens, among its secrets.
+pub const ACCESS_TOKEN: &str = "atlassian.access_token";
+pub const REFRESH_TOKEN: &str = "atlassian.refresh_token";
+/// Where Atlassian sends the owner back. It has to be entered as the app's callback URL.
+pub const CALLBACK_PATH: &str = "/api/atlassian/callback";
+/// Where the owner lands back in team-hub. A fixed address of this instance: nothing in the
+/// request chooses it.
+pub const SETTINGS_PAGE: &str = "/settings/atlassian";
+/// What the app asks for: offline access (the refresh token), Jira's work, people and agile
+/// boards, and Confluence's spaces and pages. The client switched in the next steps of TEAM-56
+/// settles the list against the endpoints it calls; the developer console has to grant the same.
+pub const SCOPES: &[&str] = &[
+    "offline_access",
+    "read:jira-work",
+    "write:jira-work",
+    "read:jira-user",
+    "read:board-scope:jira-software",
+    "write:board-scope:jira-software",
+    "read:sprint:jira-software",
+    "write:sprint:jira-software",
+    "read:project:jira",
+    "read:issue-details:jira",
+    "read:jql:jira",
+    "read:confluence-content.all",
+    "read:confluence-content.summary",
+    "read:confluence-space.summary",
+    "read:confluence-user",
+    "search:confluence",
+];
+
+/// A trip to Atlassian and back is good for this long.
+const STATE_MINUTES: i64 = 15;
+/// An access token with less than this left is renewed before it is handed out. Atlassian's live
+/// an hour.
+const REFRESH_MARGIN_SECONDS: i64 = 5 * 60;
+/// When Atlassian does not say how long an access token lives.
+const DEFAULT_LIFETIME_SECONDS: i64 = 3600;
+/// At most this many sites are offered to choose from.
+const MAX_SITES: usize = 50;
+
+/// What a connected organization hands its Jira and Confluence clients: the access token, the
+/// site's cloud id (the API is `…/ex/{jira|confluence}/{cloud_id}`) and the site's own address,
+/// for links people open. Deliberately not `Debug`: it holds a token.
+#[derive(Clone, PartialEq)]
+pub struct CloudAccess {
+    pub token: String,
+    pub cloud_id: String,
+    pub site_url: String,
+}
+
+/// What a code or a refresh token was traded for. Not `Debug`: it holds tokens.
+struct Grant {
+    access_token: String,
+    refresh_token: Option<String>,
+    expires_in: i64,
+    scope: String,
+}
+
+/// Atlassian's refusal of a request for a token: its error code and what it said.
+struct Refusal {
+    code: String,
+    description: String,
+}
+
+fn agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
+
+    ureq::Agent::new_with_config(config)
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") })
+        .collect()
+}
+
+fn base(app: &App) -> String {
+    app.config.base_url.trim_end_matches('/').to_string()
+}
+
+fn auth_url(app: &App) -> String {
+    app.config.atlassian_auth_url.trim_end_matches('/').to_string()
+}
+
+fn api_url(app: &App) -> String {
+    app.config.atlassian_api_url.trim_end_matches('/').to_string()
+}
+
+pub fn callback_url(app: &App) -> String {
+    format!("{}{CALLBACK_PATH}", base(app))
+}
+
+fn at(seconds_from_now: i64) -> String {
+    (Utc::now() + ChronoDuration::seconds(seconds_from_now)).to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn parse_time(text: Option<&str>) -> Option<DateTime<Utc>> {
+    text.and_then(|text| DateTime::parse_from_rfc3339(text).ok()).map(|at| at.with_timezone(&Utc))
+}
+
+// ---- The instance's app ----
+
+pub fn app_settings(app: &App, connection: &Connection) -> ApiResult<AtlassianApp> {
+    let client_id = get_setting::<String>(connection, CLIENT_ID_SETTING)?.unwrap_or_default();
+    let secret_hint = secret_hint(connection, CLIENT_SECRET)?;
+
+    Ok(AtlassianApp {
+        ready: !client_id.is_empty() && secret_hint.is_some(),
+        client_id,
+        secret_hint,
+        callback_url: callback_url(app),
+        scopes: SCOPES.iter().map(|scope| scope.to_string()).collect(),
+    })
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppPatch {
+    pub client_id: Option<String>,
+    /// An empty one forgets the secret.
+    pub client_secret: Option<String>,
+}
+
+pub fn save_app_settings(app: &App, connection: &Connection, patch: &AppPatch) -> ApiResult<AtlassianApp> {
+    if let Some(client_id) = patch.client_id.as_deref().map(str::trim) {
+        if client_id.len() > 200 || client_id.chars().any(|character| character.is_whitespace() || character.is_control()) {
+            return Err(ApiError::bad_request("That is not a client id: copy it from the app's settings in Atlassian's developer console"));
+        }
+
+        set_setting(connection, CLIENT_ID_SETTING, &client_id)?;
+    }
+
+    match patch.client_secret.as_deref().map(str::trim) {
+        Some("") => clear_secret(connection, CLIENT_SECRET)?,
+        Some(secret) => set_secret(connection, &app.config.secret_key, CLIENT_SECRET, secret)?,
+        None => {}
+    }
+
+    app_settings(app, connection)
+}
+
+/// The client id and secret, or the reason connecting cannot start.
+fn credentials(app: &App) -> ApiResult<(String, String)> {
+    app.read(|connection| {
+        let client_id = get_setting::<String>(connection, CLIENT_ID_SETTING)?.unwrap_or_default();
+        let secret = get_secret(connection, &app.config.secret_key, CLIENT_SECRET)?;
+
+        match secret {
+            Some(secret) if !client_id.is_empty() => Ok((client_id, secret)),
+            _ => Err(ApiError::conflict("The administrator of this instance has not set up the Atlassian app yet")),
+        }
+    })
+}
+
+// ---- Talking to Atlassian ----
+
+/// Asks Atlassian's token endpoint for a grant. `Err` for what says nothing about the code or the
+/// refresh token (Atlassian unreachable or failing); `Ok(Err)` for its refusal of them.
+fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<Grant, Refusal>> {
+    let (client_id, secret) = credentials(app)?;
+    body["client_id"] = json!(client_id);
+    body["client_secret"] = json!(secret);
+    let mut response = agent().post(format!("{}/oauth/token", auth_url(app))).header("Accept", "application/json").send_json(body).map_err(|error| {
+        tracing::warn!("Atlassian's token endpoint is unreachable: {error}");
+        ApiError::upstream("Atlassian cannot be reached; try again later")
+    })?;
+    let status = response.status().as_u16();
+    let value: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
+
+    if let Some(access_token) = value["access_token"].as_str().filter(|token| !token.is_empty() && status < 300) {
+        return Ok(Ok(Grant {
+            access_token: access_token.to_string(),
+            refresh_token: value["refresh_token"].as_str().filter(|token| !token.is_empty()).map(String::from),
+            expires_in: value["expires_in"].as_i64().filter(|seconds| *seconds > 0).unwrap_or(DEFAULT_LIFETIME_SECONDS),
+            scope: value["scope"].as_str().unwrap_or_default().to_string(),
+        }));
+    }
+
+    if status >= 500 || status < 400 {
+        tracing::warn!("Atlassian's token endpoint answered {status}");
+        return Err(ApiError::upstream("Atlassian cannot be reached; try again later"));
+    }
+
+    let description: String = value["error_description"].as_str().unwrap_or_default().chars().take(300).collect();
+
+    Ok(Err(Refusal { code: value["error"].as_str().unwrap_or_default().to_string(), description }))
+}
+
+/// Whether a refusal is of the refresh token itself: it expired, was used already, or the person
+/// revoked the app's access (`invalid_grant`). Atlassian also answers `unauthorized_client` when
+/// it no longer knows a refresh token. Only a new consent helps then. Anything else (the app's own
+/// credentials refused, say) says nothing about this organization's connection.
+fn refuses_refresh_token(refusal: &Refusal) -> bool {
+    matches!(refusal.code.as_str(), "invalid_grant" | "unauthorized_client")
+}
+
+#[derive(Deserialize)]
+struct Resource {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    url: String,
+}
+
+fn clean_cloud_id(id: &str) -> Option<String> {
+    let id = id.trim();
+    let valid = !id.is_empty() && id.len() <= 64 && id.chars().all(|character| character.is_ascii_alphanumeric() || character == '-');
+
+    valid.then(|| id.to_string())
+}
+
+/// A site's address as people open it: HTTPS, a host, nothing after it.
+fn clean_site_url(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let host = url.strip_prefix("https://")?;
+    let valid = !host.is_empty() && host.chars().all(|character| character.is_ascii_alphanumeric() || ".-:".contains(character));
+
+    valid.then(|| url.to_string())
+}
+
+/// The sites an access token reaches. Atlassian may list a site once for each product the app
+/// reaches there; it is one site, by its cloud id.
+fn accessible_sites(app: &App, access_token: &str) -> ApiResult<Vec<AtlassianSite>> {
+    let mut response = agent()
+        .get(format!("{}/oauth/token/accessible-resources", api_url(app)))
+        .header("Authorization", format!("Bearer {access_token}"))
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|error| {
+            tracing::warn!("Atlassian's list of sites is unreachable: {error}");
+            ApiError::upstream("Atlassian cannot be reached; try again later")
+        })?;
+    let status = response.status().as_u16();
+
+    if status != 200 {
+        tracing::warn!("Atlassian's list of sites answered {status}");
+        return Err(ApiError::upstream("Atlassian did not list the sites the access reaches; connect again"));
+    }
+
+    let resources: Vec<Resource> = serde_json::from_str(&response.body_mut().read_to_string().unwrap_or_default())
+        .map_err(|_| ApiError::upstream("Atlassian did not list the sites the access reaches; connect again"))?;
+    let mut sites: Vec<AtlassianSite> = Vec::new();
+
+    for resource in resources {
+        let (Some(cloud_id), Some(url)) = (clean_cloud_id(&resource.id), clean_site_url(&resource.url)) else { continue };
+
+        if sites.iter().all(|site| site.cloud_id != cloud_id) && sites.len() < MAX_SITES {
+            let name = if resource.name.trim().is_empty() { url.trim_start_matches("https://").to_string() } else { resource.name.trim().to_string() };
+            sites.push(AtlassianSite { cloud_id, name, url });
+        }
+    }
+
+    Ok(sites)
+}
+
+// ---- Connecting ----
+
+/// Where the owner goes to give their consent. The value handed to Atlassian is bound to them,
+/// to the organization they act in and to this browser session (`session_hash`).
+pub fn start(app: &App, user: &AuthUser, session_hash: &str) -> ApiResult<String> {
+    user.require_owner()?;
+
+    if user.via_token {
+        return Err(ApiError::forbidden("An organization is connected to Atlassian in the browser, signed in, not with an API token"));
+    }
+
+    let (client_id, _) = credentials(app)?;
+    let state = random_token()?;
+    let cutoff = (Utc::now() - ChronoDuration::minutes(STATE_MINUTES)).to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    app.db.write(|tx| {
+        tx.execute("DELETE FROM atlassian_oauth_state WHERE created_at < ?1", [&cutoff])?;
+        tx.execute(
+            "INSERT INTO atlassian_oauth_state (state_hash, org_id, user_id, session_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (digest(&state), user.org, user.id, session_hash, now_iso()),
+        )?;
+
+        Ok(())
+    })?;
+
+    Ok(format!(
+        "{}/authorize?audience=api.atlassian.com&client_id={}&scope={}&redirect_uri={}&state={state}&response_type=code&prompt=consent",
+        auth_url(app),
+        encode(&client_id),
+        encode(&SCOPES.join(" ")),
+        encode(&callback_url(app)),
+    ))
+}
+
+/// Uses up the value Atlassian sent back. It counts only for the owner who started the trip,
+/// from the same session, while that session acts in the same organization, within 15 minutes.
+fn take_state(connection: &Connection, state: &str, user: &AuthUser, session_hash: &str) -> ApiResult<()> {
+    let hash = digest(state);
+    let found: Option<(Id, Id, String, String)> = query_one(
+        connection,
+        "SELECT org_id, user_id, session_hash, created_at FROM atlassian_oauth_state WHERE state_hash = ?1",
+        [&hash],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let Some((org_id, user_id, started_in, created)) = found else {
+        return Err(ApiError::forbidden("This connection did not start here, or took too long; connect again"));
+    };
+
+    if user_id != user.id || started_in != session_hash {
+        // Only the trip's owner uses it up: somebody else presenting it cannot spend it for them.
+        return Err(ApiError::forbidden("This connection did not start here, or took too long; connect again"));
+    }
+
+    connection.execute("DELETE FROM atlassian_oauth_state WHERE state_hash = ?1", [&hash])?;
+
+    if org_id != user.org {
+        return Err(ApiError::forbidden("This connection was started in another organization; switch back to it and connect again"));
+    }
+
+    let fresh = parse_time(Some(&created)).is_some_and(|at| Utc::now() - at < ChronoDuration::minutes(STATE_MINUTES));
+
+    if !fresh {
+        return Err(ApiError::forbidden("This connection did not start here, or took too long; connect again"));
+    }
+
+    Ok(())
+}
+
+/// What the owner's return from Atlassian came to.
+pub enum Finished {
+    /// Connected to the one site the access reaches.
+    Connected,
+    /// The access reaches several sites; the owner picks one.
+    Choosing,
+}
+
+/// Atlassian sent the owner back with `query`. Checks the state, trades the code for tokens, and
+/// connects the organization to the site they reach, or lets the owner pick one of several.
+pub fn finish(app: &App, user: &AuthUser, session_hash: &str, query: &HashMap<String, String>) -> ApiResult<Finished> {
+    if user.via_token {
+        return Err(ApiError::forbidden("An organization is connected to Atlassian in the browser, signed in, not with an API token"));
+    }
+
+    let state = query.get("state").ok_or_else(|| ApiError::bad_request("Atlassian did not send the connection back"))?;
+    app.db.write(|tx| take_state(tx, state, user, session_hash))?;
+    // Read again now: who acts in the organization may have changed since the trip started.
+    user.require_owner()?;
+
+    if query.contains_key("error") {
+        return Err(ApiError::forbidden("The access was not granted on Atlassian"));
+    }
+
+    let code = query.get("code").filter(|code| !code.is_empty()).ok_or_else(|| ApiError::bad_request("Atlassian did not send an authorization code"))?;
+    let grant = token_grant(app, json!({ "grant_type": "authorization_code", "code": code, "redirect_uri": callback_url(app) }))?
+        .map_err(|_| ApiError::upstream("Atlassian did not accept the authorization; connect again"))?;
+    let sites = accessible_sites(app, &grant.access_token)?;
+
+    if sites.is_empty() {
+        return Err(ApiError::conflict("The Atlassian account reaches no site this app may use; ask a site administrator to grant it access"));
+    }
+
+    let choosing = sites.len() > 1;
+    let site = (!choosing).then(|| sites[0].clone());
+
+    app.db.write(|tx| {
+        store_tokens(app, tx, user.org, &grant)?;
+        tx.execute(
+            "INSERT INTO atlassian_connection (org_id, state, cloud_id, site_url, site_name, sites, scopes, expires_at, connected_by, connected_at,
+                                               refreshed_at, problem, problem_detail, problem_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL, NULL, NULL)
+             ON CONFLICT (org_id) DO UPDATE SET state = excluded.state, cloud_id = excluded.cloud_id, site_url = excluded.site_url,
+                 site_name = excluded.site_name, sites = excluded.sites, scopes = excluded.scopes, expires_at = excluded.expires_at,
+                 connected_by = excluded.connected_by, connected_at = excluded.connected_at, refreshed_at = NULL,
+                 problem = NULL, problem_detail = NULL, problem_at = NULL",
+            (
+                user.org,
+                if choosing { AtlassianState::Choosing.as_str() } else { AtlassianState::Connected.as_str() },
+                site.as_ref().map(|site| site.cloud_id.clone()),
+                site.as_ref().map(|site| site.url.clone()),
+                site.as_ref().map(|site| site.name.clone()),
+                serde_json::to_string(&sites)?,
+                &grant.scope,
+                at(grant.expires_in),
+                user.id,
+                now_iso(),
+            ),
+        )?;
+
+        Ok(())
+    })?;
+
+    Ok(if choosing { Finished::Choosing } else { Finished::Connected })
+}
+
+fn store_tokens(app: &App, connection: &Connection, org_id: Id, grant: &Grant) -> ApiResult<()> {
+    set_org_secret(connection, &app.config.secret_key, org_id, ACCESS_TOKEN, &grant.access_token)?;
+
+    match &grant.refresh_token {
+        Some(refresh) => set_org_secret(connection, &app.config.secret_key, org_id, REFRESH_TOKEN, refresh),
+        None => clear_org_secret(connection, org_id, REFRESH_TOKEN),
+    }
+}
+
+/// The owner picks the site the organization's connection reaches, among those Atlassian listed
+/// when they connected. Nothing the request says about a site but its cloud id is used. Once a
+/// site is chosen it stays: another one takes connecting again.
+pub fn choose_site(connection: &Connection, org_id: Id, cloud_id: &str) -> ApiResult<()> {
+    let sites: Option<String> = query_one(
+        connection,
+        "SELECT sites FROM atlassian_connection WHERE org_id = ?1 AND state = ?2",
+        (org_id, AtlassianState::Choosing.as_str()),
+        |row| row.get(0),
+    )?;
+    let Some(sites) = sites else { return Err(ApiError::conflict("There is no site to choose: connect to Atlassian first")) };
+    let sites: Vec<AtlassianSite> = serde_json::from_str(&sites).unwrap_or_default();
+    let site = sites.iter().find(|site| site.cloud_id == cloud_id).ok_or_else(|| ApiError::bad_request("The access does not reach that site"))?;
+
+    connection.execute(
+        "UPDATE atlassian_connection SET state = ?2, cloud_id = ?3, site_url = ?4, site_name = ?5 WHERE org_id = ?1",
+        (org_id, AtlassianState::Connected.as_str(), &site.cloud_id, &site.url, &site.name),
+    )?;
+
+    Ok(())
+}
+
+/// Forgets the organization's connection and its tokens.
+pub fn disconnect(connection: &Connection, org_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM atlassian_connection WHERE org_id = ?1", [org_id])?;
+    clear_org_secret(connection, org_id, ACCESS_TOKEN)?;
+    clear_org_secret(connection, org_id, REFRESH_TOKEN)?;
+
+    Ok(())
+}
+
+/// The organization's connection as its owners see it.
+pub fn status(app: &App, connection: &Connection, org_id: Id) -> ApiResult<AtlassianConnection> {
+    let app_ready = app_settings(app, connection)?.ready;
+    let found = query_one(
+        connection,
+        "SELECT c.state, c.cloud_id, c.site_url, c.site_name, c.sites, u.name, c.connected_at, c.problem, c.problem_detail, c.problem_at
+         FROM atlassian_connection c LEFT JOIN user u ON u.id = c.connected_by WHERE c.org_id = ?1",
+        [org_id],
+        |row| {
+            let state: String = row.get(0)?;
+            let cloud_id: Option<String> = row.get(1)?;
+            let site_url: Option<String> = row.get(2)?;
+            let site_name: Option<String> = row.get(3)?;
+            let sites: String = row.get(4)?;
+            let state = AtlassianState::parse(&state).unwrap_or(AtlassianState::Broken);
+            let site = match (cloud_id, site_url) {
+                (Some(cloud_id), Some(url)) => Some(AtlassianSite { cloud_id, name: site_name.unwrap_or_else(|| url.clone()), url }),
+                _ => None,
+            };
+
+            Ok(AtlassianConnection {
+                app_ready,
+                sites: if state == AtlassianState::Choosing { serde_json::from_str(&sites).unwrap_or_default() } else { Vec::new() },
+                state,
+                site,
+                connected_by: row.get(5)?,
+                connected_at: row.get(6)?,
+                problem: row.get(7)?,
+                problem_detail: row.get(8)?,
+                problem_at: row.get(9)?,
+            })
+        },
+    )?;
+
+    Ok(found.unwrap_or(AtlassianConnection {
+        app_ready,
+        state: AtlassianState::NotConnected,
+        site: None,
+        sites: Vec::new(),
+        connected_by: None,
+        connected_at: None,
+        problem: None,
+        problem_detail: None,
+        problem_at: None,
+    }))
+}
+
+/// Whether the organization is connected and working: what the Jira and Confluence clients ask
+/// before they go through the connection rather than an address and an API token.
+pub fn is_connected(connection: &Connection, org_id: Id) -> ApiResult<bool> {
+    let state: Option<String> = query_one(connection, "SELECT state FROM atlassian_connection WHERE org_id = ?1", [org_id], |row| row.get(0))?;
+
+    Ok(state.as_deref() == Some(AtlassianState::Connected.as_str()))
+}
+
+// ---- The token source ----
+
+/// What is stored of a connection that hands out tokens. Not `Debug`: it holds tokens.
+struct Stored {
+    state: String,
+    cloud_id: Option<String>,
+    site_url: Option<String>,
+    expires_at: Option<DateTime<Utc>>,
+    token: Option<String>,
+    refresh: Option<String>,
+}
+
+impl Stored {
+    fn due(&self, now: DateTime<Utc>) -> bool {
+        self.expires_at.is_none_or(|at| at - now < ChronoDuration::seconds(REFRESH_MARGIN_SECONDS))
+    }
+
+    /// The access it hands out, or why it hands out none.
+    fn access(&self) -> ApiResult<CloudAccess> {
+        match AtlassianState::parse(&self.state) {
+            Some(AtlassianState::Connected) => {}
+            Some(AtlassianState::Choosing) => return Err(ApiError::conflict("An owner still has to choose the Atlassian site of this organization")),
+            _ => return Err(broken()),
+        }
+
+        match (&self.token, &self.cloud_id, &self.site_url) {
+            (Some(token), Some(cloud_id), Some(site_url)) => {
+                Ok(CloudAccess { token: token.clone(), cloud_id: cloud_id.clone(), site_url: site_url.clone() })
+            }
+            _ => Err(broken()),
+        }
+    }
+}
+
+fn not_connected() -> ApiError {
+    ApiError::conflict("This organization is not connected to Atlassian")
+}
+
+fn broken() -> ApiError {
+    ApiError::conflict("The connection to Atlassian has stopped working; an owner of the organization connects it again")
+}
+
+fn stored(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Option<Stored>> {
+    let row: Option<(String, Option<String>, Option<String>, Option<String>)> = query_one(
+        connection,
+        "SELECT state, cloud_id, site_url, expires_at FROM atlassian_connection WHERE org_id = ?1",
+        [org_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let Some((state, cloud_id, site_url, expires_at)) = row else { return Ok(None) };
+
+    Ok(Some(Stored {
+        state,
+        cloud_id,
+        site_url,
+        expires_at: parse_time(expires_at.as_deref()),
+        token: get_org_secret(connection, key, org_id, ACCESS_TOKEN)?,
+        refresh: get_org_secret(connection, key, org_id, REFRESH_TOKEN)?,
+    }))
+}
+
+fn read_stored(app: &App, org_id: Id) -> ApiResult<Stored> {
+    app.read(|connection| stored(connection, &app.config.secret_key, org_id))?.ok_or_else(not_connected)
+}
+
+/// The organizations whose tokens are being renewed right now, per database. Atlassian takes a
+/// refresh token once: two renewals at the same time would see the second refused, and the
+/// connection broken for nothing.
+type Renewals = HashMap<(PathBuf, Id), Arc<Mutex<()>>>;
+static RENEWING: LazyLock<Mutex<Renewals>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn renewal_lock(app: &App, org_id: Id) -> ApiResult<Arc<Mutex<()>>> {
+    let mut locks = RENEWING.lock().map_err(|_| ApiError::internal("the Atlassian renewal locks are poisoned"))?;
+
+    Ok(locks.entry((app.config.database_path(), org_id)).or_default().clone())
+}
+
+/// Marks the connection broken for `problem`, while `refresh` (the refresh token that failed, or
+/// none) is still the stored one: a reconnect in the meantime stays as it is. Its tokens go; the
+/// site and who connected stay, for the owners to see what to connect again.
+fn mark_broken(app: &App, org_id: Id, refresh: Option<&str>, problem: &str, detail: &str) -> ApiResult<()> {
+    app.db.write(|tx| {
+        let state: Option<String> = query_one(tx, "SELECT state FROM atlassian_connection WHERE org_id = ?1", [org_id], |row| row.get(0))?;
+
+        if state.as_deref() != Some(AtlassianState::Connected.as_str())
+            || get_org_secret(tx, &app.config.secret_key, org_id, REFRESH_TOKEN)?.as_deref() != refresh
+        {
+            return Ok(());
+        }
+
+        tx.execute(
+            "UPDATE atlassian_connection SET state = ?2, problem = ?3, problem_detail = ?4, problem_at = ?5, expires_at = NULL WHERE org_id = ?1",
+            (org_id, AtlassianState::Broken.as_str(), problem, detail, now_iso()),
+        )?;
+        clear_org_secret(tx, org_id, ACCESS_TOKEN)?;
+        clear_org_secret(tx, org_id, REFRESH_TOKEN)?;
+
+        Ok(())
+    })
+}
+
+/// Renews the access of a connection read under its renewal lock, and answers the access that
+/// holds after it.
+fn renew(app: &App, org_id: Id, found: Stored) -> ApiResult<CloudAccess> {
+    found.access()?;
+    let now = Utc::now();
+
+    let Some(refresh) = found.refresh.clone() else {
+        // Nothing renews it: good until it runs out, then the connection is of no use.
+        if found.expires_at.is_none_or(|at| at <= now) {
+            mark_broken(app, org_id, None, "expired", "")?;
+            return Err(broken());
+        }
+
+        return found.access();
+    };
+
+    let grant = match token_grant(app, json!({ "grant_type": "refresh_token", "refresh_token": refresh }))? {
+        Ok(grant) => grant,
+        Err(refusal) if refuses_refresh_token(&refusal) => {
+            tracing::warn!("Atlassian refused to renew the access of organization {org_id} ({})", refusal.code);
+            mark_broken(app, org_id, Some(&refresh), "refused", &refusal.description)?;
+
+            return Err(broken());
+        }
+        Err(refusal) => {
+            tracing::warn!("Atlassian did not renew the access of organization {org_id} ({})", refusal.code);
+            return Err(ApiError::upstream("Atlassian did not renew the access; try again later"));
+        }
+    };
+
+    let renewed = app.db.write(|tx| {
+        // Only over the refresh token that was traded: a reconnect or a disconnect in the meantime
+        // wins, and nothing it removed comes back.
+        let state: Option<String> = query_one(tx, "SELECT state FROM atlassian_connection WHERE org_id = ?1", [org_id], |row| row.get(0))?;
+
+        if state.as_deref() != Some(AtlassianState::Connected.as_str())
+            || get_org_secret(tx, &app.config.secret_key, org_id, REFRESH_TOKEN)?.as_deref() != Some(refresh.as_str())
+        {
+            return Ok(false);
+        }
+
+        set_org_secret(tx, &app.config.secret_key, org_id, ACCESS_TOKEN, &grant.access_token)?;
+
+        // Atlassian rotates refresh tokens; one that brings none leaves the old one standing.
+        if let Some(rotated) = &grant.refresh_token {
+            set_org_secret(tx, &app.config.secret_key, org_id, REFRESH_TOKEN, rotated)?;
+        }
+
+        tx.execute(
+            "UPDATE atlassian_connection SET expires_at = ?2, refreshed_at = ?3, scopes = CASE WHEN ?4 = '' THEN scopes ELSE ?4 END WHERE org_id = ?1",
+            (org_id, at(grant.expires_in), now_iso(), &grant.scope),
+        )?;
+
+        Ok(true)
+    })?;
+
+    if renewed {
+        Ok(CloudAccess { token: grant.access_token, cloud_id: found.cloud_id.unwrap_or_default(), site_url: found.site_url.unwrap_or_default() })
+    } else {
+        read_stored(app, org_id)?.access()
+    }
+}
+
+/// The organization's access to Atlassian Cloud, renewed first when less than five minutes are
+/// left. Atlassian is asked outside any write, one renewal of an organization at a time. An error
+/// when the organization is not connected, or its connection stopped working.
+pub fn access(app: &App, org_id: Id) -> ApiResult<CloudAccess> {
+    let found = read_stored(app, org_id)?;
+    found.access()?;
+
+    if !found.due(Utc::now()) {
+        return found.access();
+    }
+
+    let lock = renewal_lock(app, org_id)?;
+    let _renewing = lock.lock().map_err(|_| ApiError::internal("an Atlassian renewal lock is poisoned"))?;
+    // Another request may have renewed it, or an owner disconnected, while this one waited.
+    let found = read_stored(app, org_id)?;
+
+    if !found.due(Utc::now()) {
+        return found.access();
+    }
+
+    renew(app, org_id, found)
+}
+
+/// The access after Atlassian answered 401 to `rejected`: renewed now, whatever its expiry says,
+/// unless another request has renewed it since.
+pub fn access_after_rejection(app: &App, org_id: Id, rejected: &str) -> ApiResult<CloudAccess> {
+    let lock = renewal_lock(app, org_id)?;
+    let _renewing = lock.lock().map_err(|_| ApiError::internal("an Atlassian renewal lock is poisoned"))?;
+    let found = read_stored(app, org_id)?;
+
+    if found.token.as_deref().is_some_and(|token| token != rejected) {
+        return found.access();
+    }
+
+    renew(app, org_id, found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_site_is_an_https_host_and_a_cloud_id_fits_into_an_address() {
+        assert_eq!(clean_site_url(" https://acme.atlassian.net/ ").as_deref(), Some("https://acme.atlassian.net"));
+        assert_eq!(clean_site_url("http://acme.atlassian.net"), None);
+        assert_eq!(clean_site_url("javascript:alert(1)"), None);
+        assert_eq!(clean_site_url("https://acme.atlassian.net/wiki?x=1"), None);
+        assert_eq!(clean_cloud_id("8594f221-9797-5f78-1fa4-485e198d7cd0").as_deref(), Some("8594f221-9797-5f78-1fa4-485e198d7cd0"));
+        assert_eq!(clean_cloud_id("../etc"), None);
+        assert_eq!(clean_cloud_id(""), None);
+    }
+
+    #[test]
+    fn only_a_refusal_of_the_refresh_token_breaks_the_connection() {
+        let refusal = |code: &str| Refusal { code: code.to_string(), description: String::new() };
+
+        assert!(refuses_refresh_token(&refusal("invalid_grant")));
+        assert!(refuses_refresh_token(&refusal("unauthorized_client")));
+        assert!(!refuses_refresh_token(&refusal("invalid_client")));
+        assert!(!refuses_refresh_token(&refusal("")));
+    }
+}

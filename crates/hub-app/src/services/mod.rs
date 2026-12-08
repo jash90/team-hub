@@ -1,3 +1,4 @@
+pub mod atlassian;
 pub mod board;
 pub mod history;
 pub mod invitations;

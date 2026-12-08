@@ -762,6 +762,62 @@ pub struct Dashboard {
     pub ext: BTreeMap<String, serde_json::Value>,
 }
 
+string_enum!(
+    /// Where an organization's connection to Atlassian Cloud stands (TEAM-56): not made, waiting
+    /// for an owner to pick one of several sites, working, or refused by Atlassian since, when an
+    /// owner connects it again.
+    AtlassianState { NotConnected => "none", Choosing => "choosing", Connected => "connected", Broken => "broken" }
+);
+
+/// The instance's OAuth app at Atlassian, which every organization connects through. Its secret
+/// is never returned, only its last characters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AtlassianApp {
+    /// A client id and a secret are both stored.
+    pub ready: bool,
+    pub client_id: String,
+    pub secret_hint: Option<String>,
+    /// The address to enter as the app's callback URL in Atlassian's developer console.
+    pub callback_url: String,
+    /// What the app asks for, to be granted to it in the developer console.
+    pub scopes: Vec<String>,
+}
+
+/// A site of Atlassian Cloud: its cloud id, the name it goes by and its address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AtlassianSite {
+    pub cloud_id: String,
+    pub name: String,
+    pub url: String,
+}
+
+/// An organization's connection to Atlassian Cloud, without its tokens, for its owners.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AtlassianConnection {
+    /// The instance's administrator has set up the OAuth app: connecting can start.
+    pub app_ready: bool,
+    pub state: AtlassianState,
+    /// The site the connection reaches, once one is chosen.
+    pub site: Option<AtlassianSite>,
+    /// The sites to choose from, while `state` is `choosing`.
+    pub sites: Vec<AtlassianSite>,
+    /// The person who granted the access, and when.
+    pub connected_by: Option<String>,
+    pub connected_at: Option<String>,
+    /// Why the connection stopped working: `refused` (Atlassian no longer renews the access) or
+    /// `expired` (the access ran out and there was nothing to renew it with).
+    pub problem: Option<String>,
+    /// What Atlassian said when it refused, as it said it.
+    pub problem_detail: Option<String>,
+    pub problem_at: Option<String>,
+}
+
 pub const PRIORITY_NAMES: [&str; 5] = ["Highest", "High", "Medium", "Low", "Lowest"];
 pub const DEFAULT_PRIORITY: i64 = 3;
 

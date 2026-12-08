@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod atlassian;
 pub mod github;
 pub mod resend;
 

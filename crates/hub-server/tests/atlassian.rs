@@ -1,0 +1,472 @@
+//! An organization connects to Atlassian Cloud through the instance's OAuth app (TEAM-56): its
+//! owner gives consent, the tokens are kept sealed, renewed one at a time and kept rotated, and a
+//! refresh token Atlassian refuses leaves the connection broken with a reason.
+
+mod common;
+
+use std::time::Duration;
+
+use axum::http::{Method, StatusCode};
+use common::atlassian::{FakeAtlassian, CLIENT_ID, CLIENT_SECRET, CODE};
+use common::{act_in, join_org, other_org, Client};
+use hub_app::secrets::get_org_secret;
+use hub_app::services::atlassian::{self, CloudAccess, ACCESS_TOKEN, REFRESH_TOKEN};
+use hub_app::{ApiResult, App, Config};
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+
+struct Hub {
+    app: App,
+    /// Organization 1's owner and the instance's administrator, signed in.
+    admin: Client,
+    atlassian: FakeAtlassian,
+}
+
+fn directory() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let directory = std::env::temp_dir().join(format!(
+        "team-hub-atlassian-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&directory);
+
+    directory
+}
+
+impl Hub {
+    /// An instance whose Atlassian app is not set up yet.
+    async fn bare() -> Self {
+        let atlassian = FakeAtlassian::start().await;
+        let config = Config {
+            base_url: "https://hub.example/".to_string(),
+            atlassian_auth_url: atlassian.url.clone(),
+            atlassian_api_url: atlassian.url.clone(),
+            ..Config::for_tests(directory())
+        };
+        let app = App::new(config, modules()).unwrap();
+        let mut admin = Client::new(build_router(app.clone()));
+        admin.setup(false).await;
+
+        Self { app, admin, atlassian }
+    }
+
+    /// An instance with its Atlassian app set up.
+    async fn start() -> Self {
+        let mut hub = Self::bare().await;
+        hub.admin.put("/api/admin/atlassian", json!({ "clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET })).await;
+
+        hub
+    }
+
+    async fn access(&self, org_id: i64) -> ApiResult<CloudAccess> {
+        self.app.run(move |app| atlassian::access(app, org_id)).await
+    }
+
+    fn secret(&self, org_id: i64, name: &'static str) -> Option<String> {
+        self.app.read(|connection| get_org_secret(connection, &self.app.config.secret_key, org_id, name)).unwrap()
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get(0))?)).unwrap()
+    }
+
+    /// Lets the stored access token have one minute left.
+    fn nearly_expired(&self, org_id: i64) {
+        let soon = (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339();
+        self.app.db.write(|tx| Ok(tx.execute("UPDATE atlassian_connection SET expires_at = ?1 WHERE org_id = ?2", (soon, org_id))?)).unwrap();
+    }
+}
+
+fn parameter(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+
+    query.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+}
+
+/// Starts connecting as `client` and answers the state handed to Atlassian.
+async fn started(client: &mut Client) -> String {
+    let url = client.post("/api/atlassian/connect", json!({})).await["url"].as_str().unwrap().to_string();
+
+    parameter(&url, "state").unwrap()
+}
+
+/// Where the browser lands when Atlassian sends it back with the code and `state`.
+async fn back_with(client: &mut Client, state: &str) -> String {
+    client.visit(&format!("/api/atlassian/callback?code={CODE}&state={state}")).await.1.unwrap()
+}
+
+/// Connects `client`'s organization all the way.
+async fn connect(client: &mut Client) -> String {
+    let state = started(client).await;
+
+    back_with(client, &state).await
+}
+
+fn without_tokens(value: &Value) {
+    let text = value.to_string();
+
+    assert!(!text.contains("at-") && !text.contains("rt-"), "no token is ever answered: {text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_administrator_sets_up_the_app_and_only_the_secret_s_hint_comes_back() {
+    let mut hub = Hub::bare().await;
+    let app = hub.admin.get("/api/admin/atlassian").await;
+    assert_eq!(app["ready"], false);
+    assert_eq!(app["callbackUrl"], "https://hub.example/api/atlassian/callback");
+    assert!(app["scopes"].as_array().unwrap().contains(&json!("offline_access")));
+
+    // Owners cannot connect before the app exists.
+    assert_eq!(hub.admin.get("/api/atlassian").await["appReady"], false);
+    assert_eq!(hub.admin.refused(Method::POST, "/api/atlassian/connect", Some(json!({}))).await, StatusCode::CONFLICT);
+
+    let app = hub.admin.put("/api/admin/atlassian", json!({ "clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET })).await;
+    assert_eq!((app["ready"].clone(), app["clientId"].clone(), app["secretHint"].clone()), (json!(true), json!(CLIENT_ID), json!("…cret")));
+    assert!(!app.to_string().contains(CLIENT_SECRET));
+    assert_eq!(hub.count("SELECT count(*) FROM secret WHERE name = 'atlassian.client_secret' AND sealed LIKE '%client-secret%'"), 0, "sealed");
+    assert_eq!(hub.admin.get("/api/atlassian").await["appReady"], true);
+
+    // The app is the instance's: an owner of an organization who does not run the instance, and a
+    // member, neither see nor change it.
+    let (mut olga, _) = other_org(&hub.app, &mut hub.admin, "Olga Owner", "olga@example.com").await;
+    let (mut mia, _) = hub.admin.member("Mia Member", "mia@example.com").await;
+
+    for client in [&mut olga, &mut mia] {
+        assert_eq!(client.refused(Method::GET, "/api/admin/atlassian", None).await, StatusCode::FORBIDDEN);
+        assert_eq!(client.refused(Method::PUT, "/api/admin/atlassian", Some(json!({ "clientSecret": "mine" }))).await, StatusCode::FORBIDDEN);
+    }
+
+    // An empty secret forgets it.
+    assert_eq!(hub.admin.put("/api/admin/atlassian", json!({ "clientSecret": "" })).await["ready"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_connects_the_organization_to_its_one_site_and_the_tokens_stay_sealed() {
+    let mut hub = Hub::start().await;
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "none");
+
+    let url = hub.admin.post("/api/atlassian/connect", json!({})).await["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with(&format!("{}/authorize?audience=api.atlassian.com&client_id={CLIENT_ID}&scope=offline_access%20", hub.atlassian.url)), "{url}");
+    assert_eq!(parameter(&url, "redirect_uri").as_deref(), Some("https%3A%2F%2Fhub.example%2Fapi%2Fatlassian%2Fcallback"));
+    assert_eq!(parameter(&url, "response_type").as_deref(), Some("code"));
+    assert_eq!(parameter(&url, "prompt").as_deref(), Some("consent"));
+    let state = parameter(&url, "state").unwrap();
+    assert_eq!(hub.count(&format!("SELECT count(*) FROM atlassian_oauth_state WHERE state_hash = '{state}'")), 0, "only its digest is kept");
+
+    assert_eq!(back_with(&mut hub.admin, &state).await, "/settings/atlassian?atlassian=connected");
+    let connection = hub.admin.get("/api/atlassian").await;
+    assert_eq!(connection["state"], "connected");
+    assert_eq!(connection["site"], json!({ "cloudId": "cloud-acme", "name": "Acme", "url": "https://acme.atlassian.net" }));
+    assert_eq!(connection["connectedBy"], "Bartek Admin");
+    assert_eq!(connection["sites"], json!([]));
+    without_tokens(&connection);
+
+    let access = hub.access(1).await.unwrap();
+    assert_eq!((access.token.as_str(), access.cloud_id.as_str(), access.site_url.as_str()), ("at-1", "cloud-acme", "https://acme.atlassian.net"));
+    assert_eq!(hub.secret(1, REFRESH_TOKEN).as_deref(), Some("rt-1"));
+    assert_eq!(hub.count("SELECT count(*) FROM org_secret WHERE name LIKE 'atlassian.%' AND (sealed LIKE '%at-1%' OR sealed LIKE '%rt-1%')"), 0, "sealed");
+    assert_eq!(hub.atlassian.state().refresh_requests, 0, "a fresh token is handed out as it is");
+    assert!(atlassian_connected(&hub.app, 1));
+
+    // Disconnecting forgets the connection and its tokens.
+    assert_eq!(hub.admin.delete("/api/atlassian").await["state"], "none");
+    assert_eq!(hub.secret(1, ACCESS_TOKEN), None);
+    assert_eq!(hub.secret(1, REFRESH_TOKEN), None);
+    assert!(hub.access(1).await.is_err());
+    assert!(!atlassian_connected(&hub.app, 1));
+}
+
+fn atlassian_connected(app: &App, org_id: i64) -> bool {
+    app.read(|connection| atlassian::is_connected(connection, org_id)).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_access_that_reaches_several_sites_waits_for_the_owner_to_pick_one() {
+    let mut hub = Hub::start().await;
+    // Atlassian lists a site once for each product the app reaches there.
+    hub.atlassian.state().sites = json!([
+        { "id": "cloud-acme", "name": "Acme", "url": "https://acme.atlassian.net", "scopes": ["read:jira-work"] },
+        { "id": "cloud-acme", "name": "Acme", "url": "https://acme.atlassian.net", "scopes": ["read:confluence-content.all"] },
+        { "id": "cloud-beta", "name": "Beta", "url": "https://beta.atlassian.net/", "scopes": ["read:jira-work"] },
+        { "id": "cloud-evil", "name": "Evil", "url": "javascript:alert(1)", "scopes": ["read:jira-work"] }
+    ]);
+
+    assert_eq!(connect(&mut hub.admin).await, "/settings/atlassian?atlassian=choose");
+    let connection = hub.admin.get("/api/atlassian").await;
+    assert_eq!(connection["state"], "choosing");
+    assert_eq!(
+        connection["sites"],
+        json!([
+            { "cloudId": "cloud-acme", "name": "Acme", "url": "https://acme.atlassian.net" },
+            { "cloudId": "cloud-beta", "name": "Beta", "url": "https://beta.atlassian.net" }
+        ])
+    );
+    assert_eq!(connection["site"], Value::Null);
+    let waiting = hub.access(1).await.err().unwrap();
+    assert_eq!(waiting.message, "An owner still has to choose the Atlassian site of this organization");
+
+    assert_eq!(hub.admin.refused(Method::PUT, "/api/atlassian/site", Some(json!({ "cloudId": "cloud-evil" }))).await, StatusCode::BAD_REQUEST);
+    assert_eq!(hub.admin.refused(Method::PUT, "/api/atlassian/site", Some(json!({ "cloudId": "cloud-other" }))).await, StatusCode::BAD_REQUEST);
+    let chosen = hub.admin.put("/api/atlassian/site", json!({ "cloudId": "cloud-beta" })).await;
+    assert_eq!((chosen["state"].clone(), chosen["site"]["url"].clone()), (json!("connected"), json!("https://beta.atlassian.net")));
+    assert_eq!(hub.access(1).await.unwrap().cloud_id, "cloud-beta");
+
+    // Chosen once: another site takes connecting again.
+    assert_eq!(hub.admin.refused(Method::PUT, "/api/atlassian/site", Some(json!({ "cloudId": "cloud-acme" }))).await, StatusCode::CONFLICT);
+
+    // An account that reaches no site connects nothing.
+    hub.atlassian.state().sites = json!([]);
+    let refused = connect(&mut hub.admin).await;
+    assert!(refused.starts_with("/settings/atlassian?error=The%20Atlassian%20account%20reaches%20no%20site"), "{refused}");
+    assert_eq!(hub.access(1).await.unwrap().cloud_id, "cloud-beta", "the connection made before stays");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_return_counts_once_for_the_owner_and_the_session_that_started_it() {
+    let mut hub = Hub::start().await;
+
+    // A state nobody handed out.
+    assert!(back_with(&mut hub.admin, "made-up").await.starts_with("/settings/atlassian?error="));
+
+    // The same owner in another browser, and nobody signed in: refused, and not used up.
+    let state = started(&mut hub.admin).await;
+    let mut other_browser = Client::new(hub.admin.router.clone());
+    other_browser.post("/api/login", json!({ "email": "admin@example.com", "password": "correct horse" })).await;
+    assert!(back_with(&mut other_browser, &state).await.starts_with("/settings/atlassian?error=This%20connection%20did%20not%20start%20here"));
+    let (_, signed_out) = Client::new(hub.admin.router.clone()).visit(&format!("/api/atlassian/callback?code={CODE}&state={state}")).await;
+    assert!(signed_out.unwrap().starts_with("/settings/atlassian?error=Sign%20in"));
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "none");
+    assert_eq!(back_with(&mut hub.admin, &state).await, "/settings/atlassian?atlassian=connected");
+
+    // Used once.
+    assert!(back_with(&mut hub.admin, &state).await.starts_with("/settings/atlassian?error="));
+    hub.admin.delete("/api/atlassian").await;
+
+    // Too old.
+    let state = started(&mut hub.admin).await;
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE atlassian_oauth_state SET created_at = '2026-01-01T00:00:00.000Z'", [])?)).unwrap();
+    assert!(back_with(&mut hub.admin, &state).await.starts_with("/settings/atlassian?error="));
+
+    // Declined on Atlassian.
+    let state = started(&mut hub.admin).await;
+    let (_, declined) = hub.admin.visit(&format!("/api/atlassian/callback?error=access_denied&state={state}")).await;
+    assert_eq!(declined.as_deref(), Some("/settings/atlassian?error=The%20access%20was%20not%20granted%20on%20Atlassian"));
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "none");
+    assert_eq!(hub.atlassian.state().issued, 1, "no code was traded after the first connection");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_return_after_the_session_moved_to_another_organization_connects_neither() {
+    let mut hub = Hub::start().await;
+    // Organization 2, which the administrator owns as well.
+    other_org(&hub.app, &mut hub.admin, "Olga Owner", "olga@example.com").await;
+    join_org(&hub.app, 2, 1);
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET role = 'owner' WHERE org_id = 2 AND user_id = 1", [])?)).unwrap();
+
+    let state = started(&mut hub.admin).await;
+    // Switched to organization 2 in another tab of the same browser.
+    act_in(&hub.app, 1, 2);
+    let refused = back_with(&mut hub.admin, &state).await;
+    assert!(refused.starts_with("/settings/atlassian?error=This%20connection%20was%20started%20in%20another%20organization"), "{refused}");
+    assert_eq!(hub.count("SELECT count(*) FROM atlassian_connection"), 0);
+    assert!(hub.access(1).await.is_err());
+    assert!(hub.access(2).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_in_the_browser_connects_and_another_organization_neither_sees_nor_uses_it() {
+    let mut hub = Hub::start().await;
+    let (mut mia, _) = hub.admin.member("Mia Member", "mia@example.com").await;
+    assert_eq!(mia.refused(Method::POST, "/api/atlassian/connect", Some(json!({}))).await, StatusCode::FORBIDDEN);
+    assert_eq!(mia.refused(Method::GET, "/api/atlassian", None).await, StatusCode::FORBIDDEN);
+
+    // An owner's API token does not connect: the return comes to a browser session.
+    let token = hub.admin.post("/api/me/tokens", json!({ "name": "script" })).await["token"].as_str().unwrap().to_string();
+    let mut script = Client::new(hub.admin.router.clone());
+    script.bearer = Some(token);
+    assert_eq!(script.refused(Method::POST, "/api/atlassian/connect", Some(json!({}))).await, StatusCode::FORBIDDEN);
+
+    assert_eq!(connect(&mut hub.admin).await, "/settings/atlassian?atlassian=connected");
+
+    // Organization 2's owner sees no connection, uses none, and ends none.
+    let (mut olga, _) = other_org(&hub.app, &mut hub.admin, "Olga Owner", "olga@example.com").await;
+    let theirs = olga.get("/api/atlassian").await;
+    assert_eq!((theirs["state"].clone(), theirs["site"].clone(), theirs["connectedBy"].clone()), (json!("none"), Value::Null, Value::Null));
+    assert_eq!(hub.access(2).await.err().unwrap().message, "This organization is not connected to Atlassian");
+    olga.delete("/api/atlassian").await;
+    assert_eq!(olga.refused(Method::PUT, "/api/atlassian/site", Some(json!({ "cloudId": "cloud-acme" }))).await, StatusCode::CONFLICT);
+    assert_eq!(hub.access(1).await.unwrap().token, "at-1");
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "connected");
+
+    // Organization 1's state in organization 2's browser.
+    let state = started(&mut hub.admin).await;
+    assert!(back_with(&mut olga, &state).await.starts_with("/settings/atlassian?error="));
+    assert_eq!(olga.get("/api/atlassian").await["state"], "none");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_near_its_end_is_renewed_first_and_the_refresh_token_rotated() {
+    let mut hub = Hub::start().await;
+    connect(&mut hub.admin).await;
+
+    hub.nearly_expired(1);
+    let renewed = hub.access(1).await.unwrap();
+    assert_eq!(renewed.token, "at-2");
+    assert_eq!(hub.secret(1, ACCESS_TOKEN).as_deref(), Some("at-2"));
+    assert_eq!(hub.secret(1, REFRESH_TOKEN).as_deref(), Some("rt-2"), "the rotated refresh token is kept");
+    assert_eq!(hub.access(1).await.unwrap().token, "at-2", "and handed out as it is while it is fresh");
+    assert_eq!(hub.atlassian.state().refresh_requests, 1);
+
+    // A renewal that brings no new refresh token leaves the old one standing.
+    hub.atlassian.state().rotate = false;
+    hub.nearly_expired(1);
+    assert_eq!(hub.access(1).await.unwrap().token, "at-3");
+    assert_eq!(hub.secret(1, REFRESH_TOKEN).as_deref(), Some("rt-2"));
+    hub.nearly_expired(1);
+    assert_eq!(hub.access(1).await.unwrap().token, "at-4");
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "connected");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renewals_at_the_same_time_ask_atlassian_once() {
+    let mut hub = Hub::start().await;
+    connect(&mut hub.admin).await;
+    // Atlassian takes its time, and a refresh token works once: a second renewal asked with the
+    // same one would be refused, and the connection broken.
+    hub.atlassian.state().refresh_delay = Duration::from_millis(400);
+    hub.nearly_expired(1);
+
+    let mut waiting = Vec::new();
+
+    for _ in 0..4 {
+        let app = hub.app.clone();
+        waiting.push(tokio::spawn(async move { app.run(|app| atlassian::access(app, 1)).await }));
+    }
+
+    let mut tokens = Vec::new();
+
+    for handle in waiting {
+        tokens.push(handle.await.unwrap().map(|access| access.token).map_err(|error| error.message));
+    }
+
+    assert_eq!(tokens, vec![Ok("at-2".to_string()); 4]);
+    assert_eq!(hub.atlassian.state().refresh_requests, 1);
+    assert_eq!(hub.secret(1, REFRESH_TOKEN).as_deref(), Some("rt-2"));
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "connected");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_token_atlassian_refuses_leaves_the_connection_broken_with_its_reason() {
+    let mut hub = Hub::start().await;
+    connect(&mut hub.admin).await;
+
+    // The person revoked the app's access on Atlassian.
+    hub.atlassian.state().valid_refresh = None;
+    hub.nearly_expired(1);
+    let error = hub.access(1).await.err().unwrap();
+    assert_eq!(error.message, "The connection to Atlassian has stopped working; an owner of the organization connects it again");
+
+    let connection = hub.admin.get("/api/atlassian").await;
+    assert_eq!(connection["state"], "broken");
+    assert_eq!(connection["problem"], "refused");
+    assert_eq!(connection["problemDetail"], "Unknown or invalid refresh token.");
+    assert!(connection["problemAt"].is_string());
+    assert_eq!(connection["site"]["cloudId"], "cloud-acme", "the site and who connected stay, to show what to connect again");
+    assert_eq!(connection["connectedBy"], "Bartek Admin");
+    assert_eq!(hub.secret(1, ACCESS_TOKEN), None, "the tokens go");
+    assert_eq!(hub.secret(1, REFRESH_TOKEN), None);
+    assert_eq!(hub.access(1).await.err().unwrap().message, error.message, "and nothing is asked of Atlassian any more");
+    assert_eq!(hub.atlassian.state().refresh_requests, 1);
+
+    // Connecting again mends it.
+    assert_eq!(connect(&mut hub.admin).await, "/settings/atlassian?atlassian=connected");
+    let connection = hub.admin.get("/api/atlassian").await;
+    assert_eq!((connection["state"].clone(), connection["problem"].clone()), (json!("connected"), Value::Null));
+    assert_eq!(hub.access(1).await.unwrap().token, "at-2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_access_without_a_refresh_token_works_until_it_runs_out() {
+    let mut hub = Hub::start().await;
+    // Granted without offline access.
+    hub.atlassian.state().offline = false;
+    connect(&mut hub.admin).await;
+
+    hub.nearly_expired(1);
+    assert_eq!(hub.access(1).await.unwrap().token, "at-1", "still good for a minute");
+
+    hub.app
+        .db
+        .write(|tx| Ok(tx.execute("UPDATE atlassian_connection SET expires_at = '2026-01-01T00:00:00Z' WHERE org_id = 1", [])?))
+        .unwrap();
+    assert!(hub.access(1).await.is_err());
+    let connection = hub.admin.get("/api/atlassian").await;
+    assert_eq!((connection["state"].clone(), connection["problem"].clone()), (json!("broken"), json!("expired")));
+    assert_eq!(hub.atlassian.state().refresh_requests, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn atlassian_down_or_refusing_the_app_leaves_the_connection_as_it_is() {
+    let mut hub = Hub::start().await;
+    connect(&mut hub.admin).await;
+    hub.nearly_expired(1);
+
+    hub.atlassian.state().down = true;
+    assert_eq!(hub.access(1).await.err().unwrap().status, StatusCode::BAD_GATEWAY);
+    hub.atlassian.state().down = false;
+    hub.atlassian.state().reject_client = true;
+    assert_eq!(hub.access(1).await.err().unwrap().status, StatusCode::BAD_GATEWAY);
+    hub.atlassian.state().reject_client = false;
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "connected");
+    assert_eq!(hub.secret(1, REFRESH_TOKEN).as_deref(), Some("rt-1"));
+
+    assert_eq!(hub.access(1).await.unwrap().token, "at-2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_during_a_renewal_is_not_undone_by_it() {
+    let mut hub = Hub::start().await;
+    connect(&mut hub.admin).await;
+    hub.atlassian.state().refresh_delay = Duration::from_millis(500);
+    hub.nearly_expired(1);
+
+    let app = hub.app.clone();
+    let renewing = tokio::spawn(async move { app.run(|app| atlassian::access(app, 1)).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    hub.admin.delete("/api/atlassian").await;
+
+    assert_eq!(renewing.await.unwrap().err().unwrap().message, "This organization is not connected to Atlassian");
+    assert_eq!(hub.admin.get("/api/atlassian").await["state"], "none");
+    assert_eq!(hub.count("SELECT count(*) FROM org_secret WHERE name LIKE 'atlassian.%'"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_atlassian_rejected_is_renewed_at_once_unless_renewed_since() {
+    let mut hub = Hub::start().await;
+    connect(&mut hub.admin).await;
+
+    let renewed = hub.app.run(|app| atlassian::access_after_rejection(app, 1, "at-1")).await.unwrap();
+    assert_eq!(renewed.token, "at-2");
+    // Another request that was turned away with the old token gets the new one.
+    let again = hub.app.run(|app| atlassian::access_after_rejection(app, 1, "at-1")).await.unwrap();
+    assert_eq!(again.token, "at-2");
+    assert_eq!(hub.atlassian.state().refresh_requests, 1);
+}
+
+#[test]
+fn a_connection_goes_with_its_organization() {
+    let directory = directory();
+    let app = App::new(Config::for_tests(directory), modules()).unwrap();
+
+    app.db
+        .write(|tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?;
+            tx.execute("INSERT INTO atlassian_connection (org_id, state, connected_at) VALUES (2, 'connected', '2026-01-01')", [])?;
+            tx.execute("DELETE FROM organization WHERE id = 2", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let left: i64 = app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM atlassian_connection", [], |row| row.get(0))?)).unwrap();
+    assert_eq!(left, 0);
+}
