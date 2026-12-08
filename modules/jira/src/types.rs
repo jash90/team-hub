@@ -69,6 +69,23 @@ pub struct JiraWebhookStatus {
     pub registered_by: Option<String>,
     /// When a delivery last named one of the organization's projects.
     pub last_delivery_at: Option<String>,
+    /// The webhooks are registered, not run out, and a delivery came since they were registered
+    /// and within the last two hours: the projects they cover are checked once an hour besides
+    /// what the deliveries say. Otherwise every tied project is read every 5 minutes.
+    pub live: bool,
+}
+
+/// How a project tied to Jira is kept in step with it (TEAM-57).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum JiraFreshness {
+    /// Read when one of the organization's webhooks names it, and once an hour besides.
+    Webhooks,
+    /// Read every 5 minutes, and when a webhook names it.
+    Polling,
+    /// Not read by itself: it came from a file, or from another site than the organization's Jira.
+    Never,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, TS)]
@@ -453,6 +470,8 @@ pub struct JiraWriteBack {
     pub problems: Vec<JiraProblem>,
     /// Keys of the issues that are only here.
     pub local_issues: Vec<String>,
+    /// How it is kept in step with Jira; a project that only reads Jira is read all the same.
+    pub freshness: JiraFreshness,
 }
 
 /// A field changed here and in Jira to different values.

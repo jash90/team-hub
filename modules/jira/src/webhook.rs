@@ -7,8 +7,10 @@
 //! comes through the usual pull, never from the body.
 //!
 //! - The site is the organizations connected to Atlassian with that cloud id; the project is one of
-//!   theirs that is pulled today (its changes go to Jira, and the module is on for it) and came from
-//!   that site. Others, and projects no organization has, are left alone.
+//!   theirs that is tied to Jira (whether its changes go there or it only reads Jira), has the
+//!   module on, and came from that site. Others, projects let go of, those of an organization that
+//!   is to be deleted, and projects no organization has, are left alone. A project that only reads
+//!   Jira is only read: nothing of it is sent.
 //! - Sprint and version events are not filtered by Jira (no JQL): they are matched here, by the
 //!   sprint or version the project has from Jira, and a sprint also by the board it was made on.
 //! - `jira:issue_deleted` is acknowledged and ignored for now: an issue deleted in Jira stays here.
@@ -109,7 +111,7 @@ fn subject(payload: &Value) -> Subject {
 }
 
 /// Takes a delivery whose token named the site `cloud_id`: marks the projects it names to be pulled
-/// and wakes the worker. The projects marked; none for a delivery that names nothing pulled here.
+/// and wakes the worker. The projects marked; none for a delivery that names nothing tied here.
 pub fn receive(app: &App, cloud_id: &str, body: &[u8]) -> ApiResult<Vec<Id>> {
     let Ok(payload) = serde_json::from_slice::<Value>(body) else { return Ok(Vec::new()) };
     let subject = subject(&payload);
@@ -138,7 +140,7 @@ pub fn receive(app: &App, cloud_id: &str, body: &[u8]) -> ApiResult<Vec<Id>> {
     Ok(named)
 }
 
-/// The projects pulled today that the delivery names, in every organization connected to the site.
+/// The tied projects that the delivery names, in every organization connected to the site.
 fn named(connection: &Connection, cloud_id: &str, subject: &Subject) -> ApiResult<Vec<Id>> {
     let sites: Vec<(Id, String)> = query_all(
         connection,
@@ -149,7 +151,7 @@ fn named(connection: &Connection, cloud_id: &str, subject: &Subject) -> ApiResul
     let mut named = Vec::new();
 
     for (org_id, site_url) in sites {
-        for (project_id, remote_key, base_url, board) in write_back::pulled_in(connection, org_id)? {
+        for (project_id, remote_key, base_url, board) in write_back::tied_in(connection, org_id)? {
             let base_url = base_url.trim().trim_end_matches('/');
 
             // Imported from another site, it is another project of Jira's with the same key.

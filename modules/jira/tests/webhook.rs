@@ -1,7 +1,8 @@
 //! Deliveries of Jira's dynamic webhooks (TEAM-57) at `/hooks/jira/events`: only one signed with
 //! the instance's Atlassian app (HS256, its client secret, its client id as issuer, not run out) is
 //! read; it marks the project of its own site's organization that it names, if that project is
-//! pulled today, and the next round of the worker reads that project from Jira, and only that one.
+//! tied to Jira (its changes sent there or not), and the next round of the worker reads that
+//! project from Jira, and only that one.
 mod common;
 
 use std::collections::HashMap;
@@ -176,7 +177,7 @@ fn connect(app: &App, org: Id, cloud_id: &str, site: &str) {
 /// ```text
 /// organization 1, site cloud-acme:  WEB  ← Jira's WEB, sending, board 7, sprint 41, version 10001
 ///                                   OPS  ← Jira's OPS, sending, sprint 50, version 10002
-///                                   OLD  ← Jira's OLD, copied once (not sending)
+///                                   OLD  ← Jira's OLD, only read from Jira (not sending)
 ///                                   ELS  ← Jira's ELS of another site, sending
 /// organization 2, site cloud-other: THEIRS ← its own Jira's WEB, sending, board 7, sprint 41, version 10001
 /// ```
@@ -306,20 +307,28 @@ async fn a_delivery_from_another_organizations_site_changes_only_that_organizati
 }
 
 #[tokio::test]
-async fn a_project_that_is_not_pulled_or_not_known_is_left_alone() {
+async fn a_project_that_is_not_tied_or_not_known_is_left_alone() {
     let app = sites();
 
     for key in [
         // Nobody here has it.
         "NOPE-1",
-        // Copied once: nothing is read from Jira for it.
-        "OLD-1",
         // Imported from another site with this key.
         "ELS-1",
     ] {
         assert_eq!(deliver(&app, Some(&signed(CLOUD_ID)), &issue_updated(key)).await, StatusCode::NO_CONTENT, "{key}");
         nothing_marked(&app);
     }
+
+    // Only read from Jira, its changes not sent there: read all the same (TEAM-57).
+    assert_eq!(deliver(&app, Some(&signed(CLOUD_ID)), &issue_updated("OLD-1")).await, StatusCode::NO_CONTENT);
+    assert_eq!(marked(&app), (strings(&["OLD"]), strings(&["OLD"])));
+    forget_marks(&app);
+
+    // Let go of: no longer tied, nothing to mark.
+    app.db.write(|tx| Ok(tx.execute("DELETE FROM jira_project WHERE project_id = (SELECT id FROM project WHERE key = 'OLD')", [])?)).unwrap();
+    assert_eq!(deliver(&app, Some(&signed(CLOUD_ID)), &issue_updated("OLD-1")).await, StatusCode::NO_CONTENT);
+    nothing_marked(&app);
 
     // The module switched off for the project.
     app.db.write(|tx| Ok(tx.execute("INSERT INTO project_module_off (project_id, module_id) SELECT id, 'jira' FROM project WHERE key = 'WEB'", [])?)).unwrap();
@@ -359,11 +368,13 @@ async fn sprint_and_version_events_mark_the_projects_that_have_them() {
         (json!({ "webhookEvent": "sprint_closed", "sprint": { "id": 50, "originBoardId": 12 } }), vec!["OPS"]),
         (json!({ "webhookEvent": "jira:version_released", "version": { "id": "10002", "projectId": 10010, "name": "2.0" } }), vec!["OPS"]),
         (json!({ "webhookEvent": "jira:version_updated", "version": { "id": "10001", "projectId": 10000, "name": "1.0" } }), vec!["WEB"]),
-        // Nobody's sprint, board or version; or a project that is only copied.
+        // Of a project that only reads Jira: read all the same.
+        (json!({ "webhookEvent": "sprint_started", "sprint": { "id": 60 } }), vec!["OLD"]),
+        (json!({ "webhookEvent": "jira:version_released", "version": { "id": "10003" } }), vec!["OLD"]),
+        // Nobody's sprint, board or version.
         (json!({ "webhookEvent": "sprint_updated", "sprint": { "id": 88, "originBoardId": 99 } }), vec![]),
-        (json!({ "webhookEvent": "sprint_started", "sprint": { "id": 60 } }), vec![]),
         (json!({ "webhookEvent": "jira:version_created", "version": { "id": "19999", "projectId": 10000 } }), vec![]),
-        (json!({ "webhookEvent": "jira:version_released", "version": { "id": "10003" } }), vec![]),
+        (json!({ "webhookEvent": "jira:version_released", "version": { "id": "10004" } }), vec![]),
     ];
 
     for (event, expected) in cases {

@@ -696,6 +696,63 @@ pub fn start(app: &App) {
     }
 }
 
+// ---- What the pull makes of them ----
+
+/// The webhooks count as working while a delivery came within this long, and after they were
+/// registered: until then, and once they fall silent, the projects are read every 5 minutes.
+pub const HEARD_WITHIN: Duration = Duration::hours(2);
+
+/// An organization's webhooks that are working: what the projects they cover are known by.
+pub struct Live {
+    /// The origin of the site they were registered on.
+    site: String,
+    /// Their filters, as `jira_webhook.jql` keeps them.
+    jql: String,
+}
+
+impl Live {
+    /// Whether they cover the tied project with key `remote_key` in Jira, imported from `base_url`:
+    /// one of their site whose key is in a filter (not one Jira took no more webhooks for).
+    pub fn covers(&self, remote_key: &str, base_url: &str) -> bool {
+        let base_url = base_url.trim().trim_end_matches('/');
+
+        !base_url.is_empty() && origin(base_url) == self.site && self.jql.contains(&quoted(&remote_key.trim().to_uppercase()))
+    }
+}
+
+/// The organization's webhooks, when they are working at `now`: wanted and registered as planned
+/// (the connection usable, on the same site), without a failure, not run out, and heard from within
+/// [`HEARD_WITHIN`] since they were registered. A registration alone proves nothing: a webhook
+/// Jira stopped sending would keep the projects waiting for an hour.
+pub fn live(app: &App, connection: &Connection, org_id: Id, now: DateTime<Utc>) -> ApiResult<Option<Live>> {
+    let Plan::Wanted(wanted) = plan(app, connection, org_id)? else { return Ok(None) };
+    let Some(row) = row(connection, org_id)? else { return Ok(None) };
+
+    if row.ids.is_empty() || row.error.is_some() || row.cloud_id != wanted.cloud_id || row.expires_at.is_none_or(|at| at <= now) {
+        return Ok(None);
+    }
+
+    let heard: Option<String> = connection.query_row(
+        "SELECT max(j.webhook_at) FROM jira_project j JOIN project p ON p.id = j.project_id WHERE p.org_id = ?1",
+        [org_id],
+        |row| row.get(0),
+    )?;
+    let heard = moment(heard.as_deref());
+    let registered = moment(Some(&row.registered_at));
+
+    if !heard.is_some_and(|heard| heard > now - HEARD_WITHIN && registered.is_none_or(|registered| heard >= registered)) {
+        return Ok(None);
+    }
+
+    let site = crate::client::reach(connection, &app.config.secret_key, org_id)?.site();
+
+    if site.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(Live { site: origin(&site), jql: row.jql }))
+}
+
 // ---- What the owners see ----
 
 /// Where the organization's webhooks stand, for the Jira settings.
@@ -721,6 +778,7 @@ pub fn status(app: &App, connection: &Connection, org_id: Id) -> ApiResult<JiraW
         registered_at: alive.map(|row| row.registered_at.clone()),
         registered_by: alive.and(registered_by),
         last_delivery_at,
+        live: live(app, connection, org_id, Utc::now())?.is_some(),
     };
 
     match plan {
@@ -749,6 +807,21 @@ mod tests {
 
     fn keys(keys: &[&str]) -> Vec<String> {
         keys.iter().map(|key| key.to_string()).collect()
+    }
+
+    #[test]
+    fn working_webhooks_cover_the_projects_of_their_site_in_their_filters_only() {
+        let (specs, _) = specs(&keys(&["AB", "WEB"]));
+        let live = Live { site: origin("https://acme.atlassian.net"), jql: joined(&specs) };
+
+        assert!(live.covers("WEB", "https://acme.atlassian.net"));
+        assert!(live.covers("web", "https://ACME.atlassian.net/"));
+        // Not a key of the filters, though it is the start of one.
+        assert!(!live.covers("A", "https://acme.atlassian.net"));
+        assert!(!live.covers("OPS", "https://acme.atlassian.net"));
+        // Of another site, or of a file.
+        assert!(!live.covers("WEB", "https://elsewhere.atlassian.net"));
+        assert!(!live.covers("WEB", ""));
     }
 
     #[test]

@@ -30,7 +30,7 @@ import type { WebModule } from '@/modules.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useLive, useRemote, useSession } from '@/session.tsx';
 
-import { atlassianNote, reconnectNote, webhookNote } from './connection.ts';
+import { atlassianNote, freshnessPhrase, reconnectNote, webhookNote } from './connection.ts';
 import { polish } from './pl.ts';
 import { canKeepInSync, importRequest, leftOut, needsConsent, NO_OPTIONS, type ImportOptions } from './request.ts';
 import './styles.css';
@@ -1368,6 +1368,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
           ]}
         />
       )}
+      <p className="muted">{t(freshnessPhrase(project.freshness))}</p>
       {project.error && <ErrorNote message={translateServer(project.error)} />}
       {project.conflicts.length > 0 && (
         <MapTable

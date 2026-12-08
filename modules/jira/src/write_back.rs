@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, Tx};
@@ -14,7 +15,9 @@ use serde_json::{json, Value};
 use crate::import::{body_digest, LABEL};
 use crate::placement;
 use crate::push;
+use crate::registration::{self, Live};
 use crate::synced::{snapshot, Synced};
+use crate::types::JiraFreshness;
 
 /// What a text of somebody else begins with in Jira, where one account writes for everybody.
 const VIA: &str = "** via TeamHub:";
@@ -116,11 +119,11 @@ pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
-/// Of `jira_project j` joined to `project p`: the projects the worker sends and pulls, those whose
-/// changes go to Jira and that have not switched the module off. Not those of an organization that
-/// is to be deleted (TEAM-63), which nothing changes, from Jira either: neither the worker nor a
-/// delivery of Jira's webhooks touches them.
-const PULLED: &str = "j.write_back = 1 AND p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira')
+/// Of `jira_project j` joined to `project p`: the projects tied to Jira that are kept in step with
+/// it, those that have not switched the module off. Not those of an organization that is to be
+/// deleted (TEAM-63), which nothing changes, from Jira either: neither the worker nor a delivery
+/// of Jira's webhooks touches them. A project let go of (`link::release`) has no row at all.
+const TIED: &str = "p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira')
     AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)";
 
 /// The projects whose changes go to Jira: id, key here, and the same in Jira.
@@ -131,21 +134,37 @@ pub fn projects(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String
 
     query_all(
         connection,
-        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE {PULLED} ORDER BY p.id"),
+        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.write_back = 1 AND {TIED} ORDER BY p.id"),
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
 }
 
-/// The same projects of organization `org_id`, as a delivery of Jira's webhooks matches them: id,
-/// key in Jira, the address of the site they were imported from, and the board of Jira's they
-/// follow. Whether the module is on at all is the caller's to ask.
-pub fn pulled_in(connection: &Connection, org_id: Id) -> ApiResult<Vec<(Id, String, String, Option<String>)>> {
+/// The tied projects whose changes do not go to Jira, which the worker only reads from there
+/// (TEAM-57): id, key here, and the same in Jira.
+pub fn read_only(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String, String)>> {
+    if !app.module_enabled("jira") {
+        return Ok(Vec::new());
+    }
+
+    query_all(
+        connection,
+        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.write_back = 0 AND {TIED} ORDER BY p.id"),
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+}
+
+/// The tied projects of organization `org_id`, as a delivery of Jira's webhooks matches them,
+/// whether their changes go to Jira or not: id, key in Jira, the address of the site they were
+/// imported from, and the board of Jira's they follow. Whether the module is on at all is the
+/// caller's to ask.
+pub fn tied_in(connection: &Connection, org_id: Id) -> ApiResult<Vec<(Id, String, String, Option<String>)>> {
     query_all(
         connection,
         &format!(
             "SELECT p.id, j.remote_key, j.base_url, j.remote_board FROM jira_project j JOIN project p ON p.id = j.project_id
-             WHERE p.org_id = ?1 AND {PULLED} ORDER BY p.id"
+             WHERE p.org_id = ?1 AND {TIED} ORDER BY p.id"
         ),
         [org_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -234,9 +253,19 @@ pub fn unsigned(text: &str) -> String {
 
 /// How long the worker waits after a change, so that what is changed together goes together.
 const SETTLE: Duration = Duration::from_secs(2);
-/// How often it looks by itself: for what could not be sent, and for what changed in Jira.
+/// How often it looks by itself: for what could not be sent, and for what changed in Jira. A
+/// project whose last round failed is read again this often.
 const LOOK: Duration = Duration::from_secs(60);
-const PULL: Duration = Duration::from_secs(5 * 60);
+/// How often a tied project is read from Jira while nothing says what changed there: Jira Server
+/// and Data Center, Jira Cloud with an API token, and webhooks that are not registered, failed,
+/// do not cover the project or fell silent.
+pub const PULL: Duration = Duration::from_secs(5 * 60);
+/// How often a project the organization's working webhooks cover is read besides what they say
+/// (TEAM-57): for a delivery lost on the way, and for what Jira sends no event for (the order of
+/// the issues, the board and the backlog).
+pub const SAFETY_PULL: Duration = Duration::from_secs(60 * 60);
+/// How long what a session knows of a project's configuration is used.
+const SESSION_KEPT: Duration = Duration::from_secs(5 * 60);
 
 static WOKEN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
@@ -254,18 +283,92 @@ fn wait() {
     *woken = false;
 }
 
-/// The projects the last round of which failed.
-fn failing(connection: &Connection) -> ApiResult<Vec<Id>> {
-    query_all(connection, "SELECT project_id FROM jira_project WHERE write_back = 1 AND write_back_error IS NOT NULL", [], |row| row.get(0))
+/// How a tied project is kept in step with Jira: by the organization's working webhooks, when they
+/// cover it (`live`); never by itself when it only reads Jira and came from a file or from another
+/// site than the organization's Jira now (`site`), whose project of that key is another one; on a
+/// timer otherwise. A project whose changes go to Jira is read even from another site: that round
+/// fails, and says why (`same_site`).
+fn freshness(sends: bool, remote_key: &str, base_url: &str, site: &str, live: Option<&Live>) -> JiraFreshness {
+    let base_url = base_url.trim().trim_end_matches('/');
+
+    if live.is_some_and(|live| live.covers(remote_key, base_url)) {
+        JiraFreshness::Webhooks
+    } else if !sends && (base_url.is_empty() || site.is_empty() || crate::client::origin(base_url) != crate::client::origin(site)) {
+        JiraFreshness::Never
+    } else {
+        JiraFreshness::Polling
+    }
 }
 
-/// Of the projects `all`, those the next round reads from Jira: the ones a delivery of Jira's
-/// webhooks named (`wanted`), and the others once `PULL` went by since they were read last
-/// (`pulled`), or `LOOK` for those whose last round failed.
-fn due(all: &[Id], failing: &[Id], wanted: &[Id], pulled: &HashMap<Id, Instant>) -> Vec<Id> {
-    all.iter()
-        .copied()
-        .filter(|id| wanted.contains(id) || pulled.get(id).is_none_or(|at| at.elapsed() > if failing.contains(id) { LOOK } else { PULL }))
+/// How often a tied project is read from Jira by itself: every `LOOK` while its last round failed,
+/// once an hour while working webhooks cover it, every `PULL` otherwise, and never when it is not
+/// read at all (not even when a webhook names it).
+fn every(freshness: JiraFreshness, failing: bool) -> Option<Duration> {
+    match freshness {
+        JiraFreshness::Never => None,
+        _ if failing => Some(LOOK),
+        JiraFreshness::Webhooks => Some(SAFETY_PULL),
+        JiraFreshness::Polling => Some(PULL),
+    }
+}
+
+/// A tied project, as the worker decides when to read it.
+struct Kept {
+    id: Id,
+    freshness: JiraFreshness,
+    /// Its last round failed.
+    failing: bool,
+}
+
+/// The tied projects the worker keeps in step with Jira, of organization `org_id` (of every one:
+/// `None`), and how, at `now`. None while the module is switched off for the instance.
+fn kept(app: &App, connection: &Connection, org_id: Option<Id>, now: DateTime<Utc>) -> ApiResult<Vec<Kept>> {
+    if !app.module_enabled("jira") {
+        return Ok(Vec::new());
+    }
+
+    let tied: Vec<(Id, Id, String, String, bool, bool)> = query_all(
+        connection,
+        &format!(
+            "SELECT p.id, p.org_id, j.remote_key, j.base_url, j.write_back, j.write_back_error IS NOT NULL FROM jira_project j JOIN project p ON p.id = j.project_id
+             WHERE {TIED} AND (?1 IS NULL OR p.org_id = ?1) ORDER BY p.id"
+        ),
+        [org_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+    )?;
+    let mut orgs: HashMap<Id, (String, Option<Live>)> = HashMap::new();
+    let mut kept = Vec::with_capacity(tied.len());
+
+    for (id, org, remote_key, base_url, sends, failing) in tied {
+        if !orgs.contains_key(&org) {
+            let site = crate::client::reach(connection, &app.config.secret_key, org)?.site();
+
+            orgs.insert(org, (site, registration::live(app, connection, org, now)?));
+        }
+
+        let (site, live) = &orgs[&org];
+
+        kept.push(Kept { id, freshness: freshness(sends, &remote_key, &base_url, site, live.as_ref()), failing });
+    }
+
+    Ok(kept)
+}
+
+/// How each tied project of organization `org_id` is kept in step with Jira now, for its settings.
+pub fn freshness_in(app: &App, connection: &Connection, org_id: Id) -> ApiResult<HashMap<Id, JiraFreshness>> {
+    Ok(kept(app, connection, Some(org_id), Utc::now())?.into_iter().map(|kept| (kept.id, kept.freshness)).collect())
+}
+
+/// Of the tied projects `kept`, each with how often it is read by itself (`every`), those the next
+/// round reads from Jira at `now`: the ones a delivery of Jira's webhooks named (`wanted`), and the
+/// others once that long went by since they were read last (`pulled`). One that is never read is
+/// not read when named either.
+fn due(kept: &[(Id, Option<Duration>)], wanted: &[Id], pulled: &HashMap<Id, Instant>, now: Instant) -> Vec<Id> {
+    kept.iter()
+        .filter(|(id, every)| {
+            every.is_some_and(|every| wanted.contains(id) || pulled.get(id).is_none_or(|at| now.saturating_duration_since(*at) > every))
+        })
+        .map(|(id, _)| *id)
         .collect()
 }
 
@@ -278,9 +381,16 @@ pub fn due_now(app: &App, pulled: &HashMap<Id, Instant>) -> Vec<Id> {
         Vec::new()
     });
 
-    match app.read(|connection| Ok((projects(app, connection)?, failing(connection)?))) {
-        Ok((all, failing)) => due(&all.into_iter().map(|(id, _, _)| id).collect::<Vec<_>>(), &failing, &wanted, pulled),
-        Err(_) => Vec::new(),
+    match app.read(|connection| kept(app, connection, None, Utc::now())) {
+        Ok(kept) => {
+            let every: Vec<(Id, Option<Duration>)> = kept.iter().map(|kept| (kept.id, every(kept.freshness, kept.failing))).collect();
+
+            due(&every, &wanted, pulled, Instant::now())
+        }
+        Err(error) => {
+            tracing::error!("could not read which Jira projects to read: {}", error.message);
+            Vec::new()
+        }
     }
 }
 
@@ -302,7 +412,7 @@ pub fn start(app: &App) {
             std::thread::sleep(SETTLE);
 
             // What a session knows of the project's configuration does not keep.
-            if opened.elapsed() > PULL {
+            if opened.elapsed() > SESSION_KEPT {
                 sessions.clear();
                 opened = Instant::now();
             }
@@ -578,13 +688,53 @@ mod tests {
     fn a_project_a_webhook_named_is_read_at_the_next_round_and_only_that_one() {
         let now = Instant::now();
         let pulled: HashMap<Id, Instant> = [(1, now), (2, now), (3, now)].into_iter().collect();
+        let polled = |ids: &[Id]| ids.iter().map(|id| (*id, Some(PULL))).collect::<Vec<_>>();
 
         // All read just now: only the named one is read again.
-        assert_eq!(due(&[1, 2, 3], &[], &[2], &pulled), vec![2]);
-        assert_eq!(due(&[1, 2, 3], &[], &[], &pulled), Vec::<Id>::new());
-        // Named, but no longer pulled (its sending was switched off meanwhile): not read.
-        assert_eq!(due(&[1, 3], &[], &[2], &pulled), Vec::<Id>::new());
+        assert_eq!(due(&polled(&[1, 2, 3]), &[2], &pulled, now), vec![2]);
+        assert_eq!(due(&polled(&[1, 2, 3]), &[], &pulled, now), Vec::<Id>::new());
+        // Named, but no longer tied (let go of meanwhile, or switched off): not read.
+        assert_eq!(due(&polled(&[1, 3]), &[2], &pulled, now), Vec::<Id>::new());
         // Never read yet: read anyway.
-        assert_eq!(due(&[1, 4], &[], &[], &pulled), vec![4]);
+        assert_eq!(due(&polled(&[1, 4]), &[], &pulled, now), vec![4]);
+        // Named, but never read by itself (it came from a file): not read either.
+        assert_eq!(due(&[(2, None), (5, None)], &[2], &pulled, now), Vec::<Id>::new());
+    }
+
+    #[test]
+    fn working_webhooks_make_the_timer_hourly_and_anything_else_keeps_five_minutes() {
+        let now = Instant::now();
+        let ten_minutes_ago = now - Duration::from_secs(10 * 60);
+        let two_hours_ago = now - Duration::from_secs(2 * 60 * 60);
+        let pulled: HashMap<Id, Instant> = [(1, ten_minutes_ago), (2, ten_minutes_ago), (3, two_hours_ago), (4, ten_minutes_ago)].into_iter().collect();
+        let kept = [
+            (1, every(JiraFreshness::Webhooks, false)),
+            (2, every(JiraFreshness::Polling, false)),
+            (3, every(JiraFreshness::Webhooks, false)),
+            (4, every(JiraFreshness::Never, false)),
+        ];
+
+        // Read ten minutes ago: due on the 5-minute timer, not while webhooks work; an hour later
+        // the safety check reads it all the same.
+        assert_eq!(due(&kept, &[], &pulled, now), vec![2, 3]);
+        assert_eq!(every(JiraFreshness::Webhooks, false), Some(SAFETY_PULL));
+        assert_eq!(every(JiraFreshness::Polling, false), Some(PULL));
+        // A failing project is tried again after a minute, webhooks or not.
+        assert_eq!(every(JiraFreshness::Webhooks, true), Some(LOOK));
+        assert_eq!(every(JiraFreshness::Never, true), None);
+    }
+
+    #[test]
+    fn only_a_project_that_reads_jira_from_a_file_or_another_site_is_never_read() {
+        const SITE: &str = "https://acme.atlassian.net";
+
+        assert_eq!(freshness(false, "WEB", SITE, SITE, None), JiraFreshness::Polling);
+        assert_eq!(freshness(true, "WEB", SITE, SITE, None), JiraFreshness::Polling);
+        assert_eq!(freshness(false, "WEB", "", SITE, None), JiraFreshness::Never);
+        assert_eq!(freshness(false, "WEB", "https://elsewhere.atlassian.net/", SITE, None), JiraFreshness::Never);
+        // Sending to another site fails, and says so: it stays on the timer.
+        assert_eq!(freshness(true, "WEB", "https://elsewhere.atlassian.net", SITE, None), JiraFreshness::Polling);
+        // Jira Server or Data Center: its address is the site.
+        assert_eq!(freshness(false, "WEB", "https://jira.example.com/", "https://jira.example.com", None), JiraFreshness::Polling);
     }
 }
