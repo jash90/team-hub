@@ -635,6 +635,29 @@ pub struct ReceivedInvitation {
     pub expires_at: String,
 }
 
+/// Somebody asking to join the organization with its code, for its owners to answer. Asking
+/// shows the owners the person's name and address; it gives the person nothing until one says yes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JoinRequest {
+    pub id: Id,
+    pub user_id: Id,
+    pub name: String,
+    pub email: String,
+    pub created_at: String,
+}
+
+/// A request of the signed-in person to join an organization, still waiting for its owners.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OwnJoinRequest {
+    pub id: Id,
+    pub organization: String,
+    pub created_at: String,
+}
+
 /// A desktop app that asks to be connected to the account of whoever reads this.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

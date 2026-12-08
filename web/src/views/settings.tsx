@@ -13,6 +13,7 @@ import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
+import { JoinAnotherCard, JoinCodeCard, JoinRequestsCard } from './settings-joining.tsx';
 import { People } from './settings-people.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
@@ -52,7 +53,13 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'notifications' && <NotificationsCard />}
         {active === 'tokens' && <Tokens />}
         {active === 'keys' && <Keys />}
-        {active === 'users' && owner && <People />}
+        {active === 'users' && owner && (
+          <>
+            <People />
+            <JoinRequestsCard />
+            <JoinCodeCard />
+          </>
+        )}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
@@ -141,6 +148,7 @@ function Profile() {
           ]}
         />
       </SettingsCard>
+      <JoinAnotherCard />
       <SettingsCard
         title={t('Leave the organization')}
         lead={t('You stop being one of its people: its projects, tokens and runners are no longer yours. Your account stays, and the issues you worked on keep your name. Without another organization you cannot sign in until one takes you in.')}

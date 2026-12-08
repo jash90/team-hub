@@ -39,6 +39,17 @@ pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> Api
     Ok(())
 }
 
+/// Tells `user_id` something about the organization `org_id` itself rather than about an issue
+/// (somebody asks to join it, the answer to such a request), among their notifications there.
+pub fn notify_in_org(tx: &Tx, user_id: Id, org_id: Id, kind: &str, text: &str) -> ApiResult<()> {
+    tx.execute(
+        "INSERT INTO notification (user_id, kind, issue_id, actor_id, text, created_at, org_id) VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6)",
+        (user_id, kind, tx.actor.user_id, text, &tx.now, org_id),
+    )?;
+
+    Ok(())
+}
+
 /// [`notify`], and a mail about it queued for those who want news of `kind` mailed at once.
 pub fn notify_and_mail(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str, news: News) -> ApiResult<()> {
     notify(tx, user_id, kind, issue_id, text)?;

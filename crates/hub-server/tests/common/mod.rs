@@ -30,11 +30,13 @@ pub struct Client {
     pub cookie: Option<String>,
     pub csrf: Option<String>,
     pub bearer: Option<String>,
+    /// Sent with every request, as a proxy in front would add them (`X-Real-IP`, say).
+    pub headers: Vec<(String, String)>,
 }
 
 impl Client {
     pub fn new(router: Router) -> Self {
-        Self { router, cookie: None, csrf: None, bearer: None }
+        Self { router, cookie: None, csrf: None, bearer: None, headers: Vec::new() }
     }
 
     pub async fn send(&mut self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -50,6 +52,10 @@ impl Client {
 
         if let Some(bearer) = &self.bearer {
             request = request.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+        }
+
+        for (name, value) in &self.headers {
+            request = request.header(name.as_str(), value.as_str());
         }
 
         let request = match body {

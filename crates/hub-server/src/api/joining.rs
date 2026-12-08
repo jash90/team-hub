@@ -1,0 +1,89 @@
+//! Joining an organization with its code: the code its owners share, the requests people make
+//! with it, and the owners' answers (`hub_app::services::joining`).
+
+use axum::extract::{Path, State};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use hub_app::client::ClientIp;
+use hub_app::services::joining;
+use hub_app::{App, AuthUser};
+use hub_core::{Id, JoinRequest, OwnJoinRequest};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::shared::{Reply, OK};
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/org/join-code", get(join_code).post(new_join_code))
+        .route("/org/join", post(ask))
+        .route("/org/join-requests", get(waiting))
+        .route("/org/join-requests/{id}/approve", post(approve))
+        .route("/org/join-requests/{id}/reject", post(reject))
+        .route("/me/join-requests", get(own))
+        .route("/me/join-requests/{id}", delete(withdraw))
+}
+
+/// The organization's code, for its owners to share as it is or as the link `/join#<code>`.
+async fn join_code(State(app): State<App>, user: AuthUser) -> Reply<Value> {
+    user.require_owner()?;
+    let code = app.run(move |app| app.read(|connection| joining::join_code(connection, user.org))).await?;
+
+    Ok(Json(json!({ "code": code })))
+}
+
+/// A new code; the old one, and every link with it, stops working.
+async fn new_join_code(State(app): State<App>, user: AuthUser) -> Reply<Value> {
+    user.require_owner()?;
+    let code = app.run(move |app| app.db.write(|tx| joining::new_join_code(tx, user.org))).await?;
+
+    Ok(Json(json!({ "code": code })))
+}
+
+#[derive(Deserialize)]
+struct AskRequest {
+    #[serde(default)]
+    code: String,
+}
+
+/// The caller asks to join the organization of a code. The answer is the same whatever the code
+/// is (`joining::ask`); every try counts against the caller's account and address.
+async fn ask(State(app): State<App>, user: AuthUser, client: ClientIp, Json(request): Json<AskRequest>) -> Reply<Value> {
+    joining::in_person(&user)?;
+    app.join_limits.count(user.id, &client)?;
+    app.run(move |app| app.write(user.actor(), |tx| joining::ask(tx, &user, &request.code))).await?;
+
+    Ok(OK)
+}
+
+/// The requests waiting in the caller's organization, for its owners.
+async fn waiting(State(app): State<App>, user: AuthUser) -> Reply<Vec<JoinRequest>> {
+    user.require_owner()?;
+    app.run(move |app| app.read(|connection| joining::waiting(connection, user.org))).await.map(Json)
+}
+
+async fn approve(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+    decide(app, user, id, true).await
+}
+
+async fn reject(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+    decide(app, user, id, false).await
+}
+
+async fn decide(app: App, user: AuthUser, id: Id, approve: bool) -> Reply<Value> {
+    user.require_owner()?;
+    app.run(move |app| app.write(user.actor(), |tx| joining::decide(tx, &user, id, approve))).await?;
+
+    Ok(OK)
+}
+
+/// The caller's own requests still waiting.
+async fn own(State(app): State<App>, user: AuthUser) -> Reply<Vec<OwnJoinRequest>> {
+    app.run(move |app| app.read(|connection| joining::own(connection, user.id))).await.map(Json)
+}
+
+async fn withdraw(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+    app.run(move |app| app.write(user.actor(), |tx| joining::withdraw(tx, &user, id))).await?;
+
+    Ok(OK)
+}

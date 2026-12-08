@@ -32,6 +32,9 @@ export const exact: Record<string, string> = {
   'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',
   'This is the last owner of the organization': 'To ostatni właściciel organizacji',
   'This is the last administrator of this instance': 'To ostatni administrator tej instancji',
+  'Too many attempts to join; try again in an hour': 'Zbyt wiele prób dołączenia; spróbuj ponownie za godzinę',
+  'Requests to join are made in the browser, signed in, not with an API token': 'Prośby o dołączenie wysyła się w przeglądarce, po zalogowaniu, nie tokenem API',
+  'You have 5 requests to join waiting already; withdraw one first': 'Masz już 5 oczekujących próśb o dołączenie; najpierw wycofaj którąś',
 
   // ---- acting on a pull request from team-hub ----
   'The pull request got new commits since the page was loaded; look at them first':
@@ -114,6 +117,7 @@ export const exact: Record<string, string> = {
   User: 'użytkownik',
   Invitation: 'zaproszenie',
   Organization: 'organizacja',
+  'Join request': 'prośba o dołączenie',
   Token: 'token',
   Version: 'wersja',
   version: 'wersja',
@@ -624,6 +628,10 @@ export const exact: Record<string, string> = {
 };
 
 export const patterns: Record<string, string> = {
+  // ---- requests to join an organization ----
+  '{name} asks to join the organization': '{name} prosi o dołączenie do organizacji',
+  'Your request to join {organization} was accepted': 'Twoja prośba o dołączenie do organizacji „{organization}” została przyjęta',
+  'Your request to join {organization} was declined': 'Twoja prośba o dołączenie do organizacji „{organization}” została odrzucona',
   'No mail is sent about "{kind}"': 'Nie wysyłamy maili o „{kind}”',
   'GitHub will not merge it: {said}': 'GitHub go nie scali: {t:said}',
   'GitHub answered {status} to the merge: {said}': 'GitHub odpowiedział kodem {status} na scalanie: {t:said}',

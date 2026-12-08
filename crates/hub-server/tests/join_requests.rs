@@ -1,0 +1,488 @@
+//! Joining an organization with its code (TEAM-62): an owner shares the code, somebody signed in
+//! asks with it, and any owner of that organization says yes or no. Trying codes tells nobody
+//! which organizations exist; asking gives nothing until an owner says yes; only that
+//! organization's owners hear of a request, and nothing about another organization changes.
+
+mod common;
+
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use axum::http::{Method, StatusCode};
+use chrono::Utc;
+use common::resend::Resend;
+use common::{join_org, other_org, Client};
+use hub_app::auth;
+use hub_app::services::outbox::Postman;
+use hub_app::{App, Config};
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+fn directory() -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!("team-hub-join-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+
+    directory
+}
+
+/// Organization 1 ("team-hub"), owned by the instance's administrator, with Rita as a member;
+/// organization 2 ("Other company", code `other`), owned by Olga and Otto, with Mia as a member.
+/// E-mail is set up.
+struct Scene {
+    app: App,
+    admin: Client,
+    olga: Client,
+    otto: Client,
+    mia: Client,
+    rita: Client,
+    admin_id: i64,
+    olga_id: i64,
+    otto_id: i64,
+    mia_id: i64,
+    rita_id: i64,
+    resend: Arc<Resend>,
+}
+
+async fn scene() -> Scene {
+    scene_with(None).await
+}
+
+/// The same; with `client_ip_header`, the server stands behind a proxy that names the caller's
+/// address in that header.
+async fn scene_with(client_ip_header: Option<&str>) -> Scene {
+    let (resend, url) = Resend::start();
+    let config = Config {
+        resend_url: url,
+        base_url: "https://hub.example/".to_string(),
+        client_ip_header: client_ip_header.map(str::to_string),
+        ..Config::for_tests(directory())
+    };
+    let app = App::new(config, modules()).unwrap();
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let saved = admin.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "TeamHub <hello@hub.dev>" })).await;
+    assert_eq!(saved["ready"], true, "{saved}");
+    let admin_id = admin.get("/api/bootstrap").await["user"]["id"].as_i64().unwrap();
+    let (mut olga, olga_id) = other_org(&app, &mut admin, "Olga Other", "olga@other.dev").await;
+    let (otto, otto_id) = olga.member("Otto Owner", "otto@other.dev").await;
+    olga.patch(&format!("/api/users/{otto_id}"), json!({ "orgRole": "owner" })).await;
+    let (mia, mia_id) = olga.member("Mia Member", "mia@other.dev").await;
+    let (rita, rita_id) = admin.member("Rita Requester", "rita@one.dev").await;
+
+    Scene { app, admin, olga, otto, mia, rita, admin_id, olga_id, otto_id, mia_id, rita_id, resend }
+}
+
+async fn ask(client: &mut Client, code: &str) -> (StatusCode, Value) {
+    client.send(Method::POST, "/api/org/join", Some(json!({ "code": code }))).await
+}
+
+fn count(app: &App, sql: &str, params: impl rusqlite::Params) -> i64 {
+    app.read(|connection| Ok(connection.query_row(sql, params, |row| row.get(0))?)).expect("a count")
+}
+
+/// Requests of anybody to `org_id`, whatever became of them.
+fn requests(app: &App, org_id: i64) -> i64 {
+    count(app, "SELECT count(*) FROM org_join_request WHERE org_id = ?1", [org_id])
+}
+
+/// The notifications of `user_id`: their organization, kind and text.
+fn notifications(app: &App, user_id: i64) -> Vec<(i64, String, String)> {
+    app.read(|connection| {
+        hub_app::db::query_all(connection, "SELECT org_id, kind, text FROM notification WHERE user_id = ?1 ORDER BY id", [user_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+    })
+    .unwrap()
+}
+
+fn ids(list: &Value) -> Vec<i64> {
+    list.as_array().expect("a list").iter().map(|item| item["id"].as_i64().unwrap()).collect()
+}
+
+fn member(app: &App, org_id: i64, user_id: i64) -> Option<(String, bool)> {
+    app.read(|connection| {
+        hub_app::db::query_one(connection, "SELECT role, active = 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_see_and_replace_the_code_and_a_replaced_one_joins_nothing() {
+    let mut scene = scene().await;
+
+    assert_eq!(scene.olga.get("/api/org/join-code").await["code"], "other");
+    let first = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+    assert_eq!(first.len(), 32, "organization 1 got a random code: {first}");
+    assert_eq!(scene.mia.refused(Method::GET, "/api/org/join-code", None).await, StatusCode::FORBIDDEN, "a member does not hand out the code");
+    assert_eq!(scene.mia.refused(Method::POST, "/api/org/join-code", None).await, StatusCode::FORBIDDEN);
+
+    let fresh = scene.olga.post("/api/org/join-code", json!({})).await["code"].as_str().unwrap().to_string();
+    assert_ne!(fresh, "other");
+    assert_eq!(scene.otto.get("/api/org/join-code").await["code"], fresh.as_str(), "every owner sees the new code");
+    assert_eq!(scene.admin.get("/api/org/join-code").await["code"], first.as_str(), "another organization keeps its own");
+
+    let (status, body) = ask(&mut scene.rita, "other").await;
+    assert_eq!((status, body), (StatusCode::OK, Value::Null));
+    assert_eq!(requests(&scene.app, 2), 0, "the replaced code asks nobody");
+
+    ask(&mut scene.rita, &format!("https://hub.example/join#{}", fresh.to_uppercase())).await;
+    assert_eq!(requests(&scene.app, 2), 1, "the new one does, typed or as its link");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_asks_to_join_its_own_organization_alone() {
+    let mut scene = scene().await;
+
+    ask(&mut scene.rita, "other").await;
+
+    assert_eq!(requests(&scene.app, 2), 1);
+    assert_eq!(requests(&scene.app, 1), 0);
+    let waiting = scene.olga.get("/api/org/join-requests").await;
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{waiting}");
+    assert_eq!(waiting[0]["userId"], scene.rita_id);
+    assert_eq!(waiting[0]["name"], "Rita Requester");
+    assert_eq!(waiting[0]["email"], "rita@one.dev");
+    assert_eq!(scene.admin.get("/api/org/join-requests").await, json!([]), "organization 1 has nothing to answer");
+
+    let own = scene.rita.get("/api/me/join-requests").await;
+    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(own[0]["organization"], "Other company");
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_code_answers_as_a_right_one_does() {
+    let mut scene = scene().await;
+    let own_code = scene.admin.get("/api/org/join-code").await["code"].as_str().unwrap().to_string();
+
+    let right = ask(&mut scene.rita, "other").await;
+    let answers = [
+        ask(&mut scene.rita, "not-a-code").await,
+        ask(&mut scene.rita, "").await,
+        // Asked again while the first one waits.
+        ask(&mut scene.rita, " OTHER ").await,
+        // The organization she is in already.
+        ask(&mut scene.rita, &own_code).await,
+    ];
+
+    assert_eq!(right, (StatusCode::OK, Value::Null));
+    for answer in answers {
+        assert_eq!(answer, right, "every code gets the same answer");
+    }
+
+    assert_eq!(requests(&scene.app, 2), 1, "one request, however often she asked");
+    assert_eq!(requests(&scene.app, 1), 0, "asking to join one's own organization makes nothing");
+    assert_eq!(notifications(&scene.app, scene.olga_id).len(), 1, "the owners heard once");
+
+    // Somebody switched off in an organization is still one of its people: asking does not let
+    // them back in, and says so no more than any other code would.
+    scene.olga.patch(&format!("/api/users/{}", scene.mia_id), json!({ "active": false })).await;
+    join_org(&scene.app, 1, scene.mia_id);
+    let mut mia = Client::new(scene.admin.router.clone());
+    mia.post("/api/login", json!({ "email": "mia@other.dev", "password": "long enough" })).await;
+    assert_eq!(ask(&mut mia, "other").await, right);
+    assert_eq!(requests(&scene.app, 2), 1);
+    assert_eq!(member(&scene.app, 2, scene.mia_id), Some(("member".to_string(), false)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tries_are_limited_per_account() {
+    let mut scene = scene().await;
+
+    for attempt in 0..10 {
+        assert_eq!(ask(&mut scene.rita, &format!("guess-{attempt}")).await.0, StatusCode::OK);
+    }
+
+    let (status, body) = ask(&mut scene.rita, "other").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(requests(&scene.app, 2), 0, "a refused try asks nobody, even with the right code");
+
+    // Another account is counted on its own.
+    let (mut ann, _) = scene.admin.member("Ann", "ann@one.dev").await;
+    assert_eq!(ask(&mut ann, "other").await.0, StatusCode::OK);
+    assert_eq!(requests(&scene.app, 2), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tries_are_limited_per_address_across_accounts() {
+    let mut scene = scene_with(Some("x-real-ip")).await;
+    let mut people = Vec::new();
+
+    for n in 0..4 {
+        let (mut person, _) = scene.admin.member(&format!("Person {n}"), &format!("person{n}@one.dev")).await;
+        person.headers.push(("x-real-ip".to_string(), "203.0.113.9".to_string()));
+        people.push(person);
+    }
+
+    // Ten tries each from three accounts: the address's thirty.
+    for person in people.iter_mut().take(3) {
+        for attempt in 0..10 {
+            assert_eq!(ask(person, &format!("guess-{attempt}")).await.0, StatusCode::OK);
+        }
+    }
+
+    assert_eq!(ask(&mut people[3], "other").await.0, StatusCode::TOO_MANY_REQUESTS, "a fourth account from the same address is refused");
+
+    people[3].headers = vec![("x-real-ip".to_string(), "198.51.100.7".to_string())];
+    assert_eq!(ask(&mut people[3], "other").await.0, StatusCode::OK, "from another address it is not");
+    assert_eq!(requests(&scene.app, 2), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_most_five_requests_wait_and_the_limit_comes_before_the_code() {
+    let mut scene = scene().await;
+    scene
+        .app
+        .db
+        .write(|tx| {
+            for org in 3..=8 {
+                tx.execute(
+                    "INSERT INTO organization (id, name, join_code, created_at) VALUES (?1, ?2, ?3, '2026-01-01')",
+                    (org, format!("Company {org}"), format!("code-{org}")),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    for org in 3..=7 {
+        assert_eq!(ask(&mut scene.rita, &format!("code-{org}")).await.0, StatusCode::OK);
+    }
+
+    let (status, body) = ask(&mut scene.rita, "code-8").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(ask(&mut scene.rita, "no-such-code").await.0, StatusCode::CONFLICT, "a wrong code is refused alike: the limit tells nothing about codes");
+    assert_eq!(requests(&scene.app, 8), 0);
+
+    let first = ids(&scene.rita.get("/api/me/join-requests").await)[0];
+    scene.rita.delete(&format!("/api/me/join-requests/{first}")).await;
+    assert_eq!(ask(&mut scene.rita, "code-8").await.0, StatusCode::OK, "a withdrawn one makes room");
+    assert_eq!(requests(&scene.app, 8), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approval_adds_the_membership_and_moves_nothing_else() {
+    let mut scene = scene().await;
+    let token = scene.rita.post("/api/me/tokens", json!({ "name": "ci" })).await["token"].as_str().unwrap().to_string();
+    let mut machine = Client { bearer: Some(token), ..Client::new(scene.admin.router.clone()) };
+    ask(&mut scene.rita, "other").await;
+    let request = ids(&scene.otto.get("/api/org/join-requests").await)[0];
+
+    // Any owner answers, not only the first.
+    scene.otto.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("member".to_string(), true)));
+    assert_eq!(member(&scene.app, 1, scene.rita_id), Some(("member".to_string(), true)), "her first organization stays as it was");
+    let sessions = count(&scene.app, "SELECT count(*) FROM session WHERE user_id = ?1 AND org_id != 1", [scene.rita_id]);
+    assert_eq!(sessions, 0, "her sessions stay where they were");
+    assert_eq!(scene.rita.get("/api/bootstrap").await["user"]["orgRole"], "member");
+    assert!(ids(&machine.get("/api/users").await).contains(&scene.rita_id), "her token still works where it did");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM api_token WHERE user_id = ?1 AND org_id = 1", [scene.rita_id]), 1);
+
+    assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]));
+    assert_eq!(scene.rita.get("/api/me/join-requests").await, json!([]));
+    let people = ids(&scene.olga.get("/api/users").await);
+    assert!(people.contains(&scene.rita_id), "she is one of organization 2's people now: {people:?}");
+    assert_eq!(scene.olga.refused(Method::POST, &format!("/api/org/join-requests/{request}/approve"), Some(json!({}))).await, StatusCode::NOT_FOUND);
+
+    // She hears it where she asked from, organization 1.
+    let told = notifications(&scene.app, scene.rita_id);
+    assert_eq!(told, vec![(1, "join_answer".to_string(), "Your request to join Other company was accepted".to_string())]);
+    let listed = scene.rita.get("/api/notifications").await;
+    assert_eq!(listed[0]["text"], "Your request to join Other company was accepted");
+    assert_eq!(listed[0]["issueKey"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_former_member_comes_back_as_a_member() {
+    let mut scene = scene().await;
+    join_org(&scene.app, 2, scene.rita_id);
+    scene.olga.patch(&format!("/api/users/{}", scene.rita_id), json!({ "orgRole": "owner" })).await;
+    scene.olga.delete(&format!("/api/users/{}/membership", scene.rita_id)).await;
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+
+    ask(&mut scene.rita, "other").await;
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+    scene.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("member".to_string(), true)), "a member again, not the owner she was");
+    let users = scene.olga.get("/api/users").await;
+    let rita = users.as_array().unwrap().iter().find(|user| user["id"] == scene.rita_id).expect("listed");
+    assert_ne!(rita["former"], true, "no longer shown as a former member: {rita}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_request_grants_nothing_and_holds_the_door_for_a_while() {
+    let mut scene = scene().await;
+    ask(&mut scene.rita, "other").await;
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+
+    scene.olga.post(&format!("/api/org/join-requests/{request}/reject"), json!({})).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+    assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]));
+    assert_eq!(scene.rita.get("/api/me/join-requests").await, json!([]));
+    assert_eq!(
+        notifications(&scene.app, scene.rita_id),
+        vec![(1, "join_answer".to_string(), "Your request to join Other company was declined".to_string())]
+    );
+    assert_eq!(scene.otto.refused(Method::POST, &format!("/api/org/join-requests/{request}/approve"), Some(json!({}))).await, StatusCode::NOT_FOUND);
+
+    // Asking again straight away reaches nobody: the owners said no.
+    assert_eq!(ask(&mut scene.rita, "other").await, (StatusCode::OK, Value::Null));
+    assert_eq!(requests(&scene.app, 2), 1);
+    assert_eq!(notifications(&scene.app, scene.olga_id).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_requester_withdraws_their_own_request_and_nobody_elses() {
+    let mut scene = scene().await;
+    let (mut ann, _) = scene.admin.member("Ann", "ann@one.dev").await;
+    ask(&mut scene.rita, "other").await;
+    ask(&mut ann, "other").await;
+    let own = ids(&scene.rita.get("/api/me/join-requests").await);
+    let anns = ids(&ann.get("/api/me/join-requests").await);
+
+    assert_eq!(ann.refused(Method::DELETE, &format!("/api/me/join-requests/{}", own[0]), None).await, StatusCode::NOT_FOUND, "not hers to withdraw");
+    scene.rita.delete(&format!("/api/me/join-requests/{}", own[0])).await;
+
+    assert_eq!(scene.rita.get("/api/me/join-requests").await, json!([]));
+    assert_eq!(ids(&scene.olga.get("/api/org/join-requests").await), anns, "Ann's still waits");
+    assert_eq!(scene.rita.refused(Method::DELETE, &format!("/api/me/join-requests/{}", own[0]), None).await, StatusCode::NOT_FOUND);
+    assert_eq!(scene.olga.refused(Method::POST, &format!("/api/org/join-requests/{}/approve", own[0]), Some(json!({}))).await, StatusCode::NOT_FOUND);
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+
+    // Withdrawn is not refused: she may ask again.
+    ask(&mut scene.rita, "other").await;
+    assert_eq!(scene.rita.get("/api/me/join-requests").await.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_organizations_active_owners_hear_of_a_request() {
+    let mut scene = scene().await;
+    let (_, idle_id) = scene.olga.member("Idle Owner", "idle@other.dev").await;
+    scene.olga.patch(&format!("/api/users/{idle_id}"), json!({ "orgRole": "owner" })).await;
+    scene.olga.patch(&format!("/api/users/{idle_id}"), json!({ "active": false })).await;
+
+    ask(&mut scene.rita, "other").await;
+
+    let told = |user_id| notifications(&scene.app, user_id);
+    assert_eq!(told(scene.olga_id), vec![(2, "join_request".to_string(), "Rita Requester asks to join the organization".to_string())]);
+    assert_eq!(told(scene.otto_id).len(), 1);
+    assert!(told(scene.mia_id).is_empty(), "a member is not asked");
+    assert!(told(idle_id).is_empty(), "an owner switched off is not asked");
+    assert!(told(scene.admin_id).is_empty(), "the owner of another organization hears nothing");
+    assert!(told(scene.rita_id).is_empty());
+
+    let listed = scene.olga.get("/api/notifications").await;
+    assert_eq!(listed[0]["kind"], "join_request");
+    assert_eq!(listed[0]["issueKey"], Value::Null);
+    assert_eq!(scene.admin.get("/api/notifications").await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owners_are_mailed_and_the_requester_hears_the_answer_by_mail() {
+    let mut scene = scene().await;
+    let postman = Postman::new(&scene.app, Utc::now);
+    let sent = |resend: &Resend| -> Vec<Value> { resend.sent.lock().unwrap().iter().map(|(_, body)| body.clone()).collect() };
+    let before = scene.resend.count();
+
+    ask(&mut scene.rita, "other").await;
+    assert_eq!(scene.resend.count(), before, "nothing goes out while the request is saved");
+    postman.round().unwrap();
+
+    let mails: Vec<Value> = sent(scene.resend.as_ref())[before..].to_vec();
+    let mut to: Vec<String> = mails.iter().map(|mail| mail["to"][0].as_str().unwrap().to_string()).collect();
+    to.sort();
+    assert_eq!(to, vec!["olga@other.dev".to_string(), "otto@other.dev".to_string()], "the owners alone");
+    let text = mails[0]["text"].as_str().unwrap();
+    assert!(text.contains("Rita Requester (rita@one.dev) asks to join the organization \u{201c}Other company\u{201d}"), "{text}");
+    assert!(text.contains("https://hub.example/settings/users"), "{text}");
+    assert!(mails[0]["headers"]["List-Unsubscribe"].is_null(), "nobody chooses this mail off");
+
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+    scene.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+    postman.round().unwrap();
+
+    let answer = scene.resend.last();
+    assert_eq!(answer["to"], json!(["rita@one.dev"]));
+    assert!(answer["text"].as_str().unwrap().contains("was accepted"), "{answer}");
+    let total = scene.resend.count();
+
+    // A request withdrawn before its mail went out is mailed to nobody.
+    let (mut ann, _) = scene.admin.member("Ann", "ann@one.dev").await;
+    ask(&mut ann, "other").await;
+    let anns = ids(&ann.get("/api/me/join-requests").await)[0];
+    ann.delete(&format!("/api/me/join-requests/{anns}")).await;
+    postman.round().unwrap();
+    assert_eq!(scene.resend.count(), total);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_gives_no_access_before_it_is_approved() {
+    let mut scene = scene().await;
+    scene.olga.post("/api/projects", json!({ "key": "OTH", "name": "Other work" })).await;
+    ask(&mut scene.rita, "other").await;
+
+    assert_eq!(scene.rita.refused(Method::GET, "/api/projects/OTH", None).await, StatusCode::NOT_FOUND);
+    assert_eq!(scene.rita.refused(Method::POST, "/api/me/invitations/2/accept", Some(json!({}))).await, StatusCode::NOT_FOUND);
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+    assert!(!ids(&scene.olga.get("/api/users").await).contains(&scene.rita_id), "not one of organization 2's people");
+    let acting = scene.app.read(|connection| auth::acting_in(connection, scene.rita_id, 2)).unwrap();
+    assert!(acting.is_none(), "nothing acts as her in organization 2");
+
+    let mut again = Client::new(scene.admin.router.clone());
+    again.post("/api/login", json!({ "email": "rita@one.dev", "password": "long enough" })).await;
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM session WHERE user_id = ?1 AND org_id = 2", [scene.rita_id]), 0, "a new session starts in her own organization");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_of_one_organization_neither_sees_nor_answers_anothers_requests() {
+    let mut scene = scene().await;
+    ask(&mut scene.rita, "other").await;
+    let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+
+    assert_eq!(scene.admin.get("/api/org/join-requests").await, json!([]));
+    for path in [format!("/api/org/join-requests/{request}/approve"), format!("/api/org/join-requests/{request}/reject")] {
+        assert_eq!(scene.admin.refused(Method::POST, &path, Some(json!({}))).await, StatusCode::NOT_FOUND, "{path}: as a missing one");
+        assert_eq!(scene.mia.refused(Method::POST, &path, Some(json!({}))).await, StatusCode::FORBIDDEN, "{path}: a member answers nothing");
+    }
+    assert_eq!(scene.mia.refused(Method::GET, "/api/org/join-requests", None).await, StatusCode::FORBIDDEN);
+
+    assert_eq!(ids(&scene.olga.get("/api/org/join-requests").await), vec![request], "it still waits");
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+    assert_eq!(member(&scene.app, 1, scene.rita_id), Some(("member".to_string(), true)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_api_token_does_not_ask_or_withdraw() {
+    let mut scene = scene().await;
+    let token = scene.rita.post("/api/me/tokens", json!({ "name": "ci" })).await["token"].as_str().unwrap().to_string();
+    let mut machine = Client { bearer: Some(token), ..Client::new(scene.admin.router.clone()) };
+
+    assert_eq!(ask(&mut machine, "other").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(requests(&scene.app, 2), 0);
+
+    ask(&mut scene.rita, "other").await;
+    let own = ids(&machine.get("/api/me/join-requests").await);
+    assert_eq!(machine.refused(Method::DELETE, &format!("/api/me/join-requests/{}", own[0]), None).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_an_invitation_closes_the_request_it_made_needless() {
+    let mut scene = scene().await;
+    ask(&mut scene.rita, "other").await;
+    scene.olga.post("/api/invitations", json!({ "name": "Rita", "email": "rita@one.dev", "language": "en" })).await;
+    let text = scene.resend.last()["text"].as_str().unwrap().to_string();
+    let token = text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string();
+
+    scene.rita.post("/api/invitations/accept", json!({ "token": token })).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("member".to_string(), true)));
+    assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]), "nothing left to answer");
+    assert_eq!(scene.rita.get("/api/me/join-requests").await, json!([]));
+}

@@ -23,6 +23,12 @@ use crate::services::mail::{self, escape, Message, Refusal};
 /// watches, and the status of issues one reported) waits a few minutes, so that the changes
 /// of an issue come in one mail.
 pub const KINDS: [&str; 4] = ["assigned", "mention", "agent", "watching"];
+/// Mail about a request to join an organization (TEAM-62): to each of its owners when somebody
+/// asks, and to whoever asked when an owner answers. It is about who is let into an organization,
+/// as an invitation is, so nobody chooses it off or into the daily summary, and it carries no
+/// unsubscribe link.
+pub const JOIN_REQUEST: &str = "join_request";
+pub const JOIN_ANSWER: &str = "join_answer";
 const GROUPED: &str = "watching";
 const GROUP_MINUTES: i64 = 5;
 /// The first organization of the person `p.user_id`, as `orgs::home_org` picks it.
@@ -124,6 +130,23 @@ pub fn queue(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, news: News) -> ApiR
         "INSERT INTO mail_outbox (user_id, issue_id, kind, topic, excerpt, actor_id, created_at, next_attempt_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         (user_id, issue_id, kind, news.topic, news.excerpt, tx.actor.user_id, &tx.now, due),
+    )?;
+
+    Ok(())
+}
+
+/// Queues a mail about the request to join `request_id` for `user_id` (`JOIN_REQUEST` or
+/// `JOIN_ANSWER`), in the transaction that made the news. Nothing is queued while sending is not
+/// set up, for somebody who cannot sign in, or for news the person made themselves. What it says is
+/// written when it goes out, and only if it still holds then (`about_request`).
+pub fn queue_about_request(tx: &Tx, user_id: Id, kind: &str, request_id: Id) -> ApiResult<()> {
+    if tx.actor.user_id == Some(user_id) || !mail::ready(tx)? || !receives(tx, user_id)? {
+        return Ok(());
+    }
+
+    tx.execute(
+        "INSERT INTO mail_outbox (user_id, request_id, kind, actor_id, created_at, next_attempt_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        (user_id, request_id, kind, tx.actor.user_id, &tx.now),
     )?;
 
     Ok(())
@@ -247,13 +270,15 @@ pub fn language_of(app: &App, user_id: Id) -> ApiResult<String> {
 struct Queued {
     id: Id,
     user_id: Id,
-    issue_id: Id,
+    /// None for news about a request to join, which `request_id` names instead.
+    issue_id: Option<Id>,
     kind: String,
     topic: String,
     excerpt: String,
     actor_id: Option<Id>,
     created_at: String,
     attempts: i64,
+    request_id: Option<Id>,
 }
 
 fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
@@ -267,6 +292,7 @@ fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
         actor_id: row.get(6)?,
         created_at: row.get(7)?,
         attempts: row.get(8)?,
+        request_id: row.get(9)?,
     })
 }
 
@@ -314,7 +340,7 @@ impl Postman {
         let due = self.app.read(|connection| {
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id FROM mail_outbox
                  WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 AND (batch_id IS NULL OR batch_id = id)
                  ORDER BY id LIMIT ?2",
                 (&now, i64::from(self.app.config.mail_per_second)),
@@ -375,7 +401,7 @@ impl Postman {
 
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id FROM mail_outbox
                  WHERE batch_id = ?1 OR id = ?1 ORDER BY id",
                 [head.id],
                 queued_row,
@@ -534,6 +560,10 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
         return Ok(Err("Mail to this address bounced or was reported as spam"));
     }
 
+    if let Some(request_id) = queued.request_id {
+        return about_request(app, connection, queued, request_id, email);
+    }
+
     if delivery(connection, queued.user_id, &queued.kind)? != Delivery::Now {
         return Ok(Err("The person no longer wants this mail at once"));
     }
@@ -606,6 +636,69 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
             ("List-Unsubscribe".to_string(), format!("<{unsubscribe}>")),
             ("List-Unsubscribe-Post".to_string(), "List-Unsubscribe=One-Click".to_string()),
         ],
+    }))
+}
+
+/// The mail about a request to join, or why it is no longer to be sent: one to an owner goes only
+/// while the request still waits and they still own the organization; the answer goes to whoever
+/// asked once an owner gave one (a withdrawn request is answered by nobody).
+fn about_request(app: &App, connection: &Connection, queued: &Queued, request_id: Id, email: String) -> ApiResult<Result<Message, &'static str>> {
+    let found = query_one(
+        connection,
+        "SELECT r.org_id, o.name, u.name, u.email, r.decision FROM org_join_request r
+         JOIN organization o ON o.id = r.org_id JOIN user u ON u.id = r.user_id WHERE r.id = ?1",
+        [request_id],
+        |row| Ok((row.get::<_, Id>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
+    )?;
+    let Some((org_id, organization, name, address, decision)) = found else {
+        return Ok(Err("The request is gone"));
+    };
+    let language: String = query_one(connection, "SELECT language FROM user WHERE id = ?1", [queued.user_id], |row| row.get(0))?.unwrap_or_default();
+    let words = Words::of(&language);
+    let base = app.config.base_url.trim_end_matches('/');
+
+    let (subject, lines, button, link) = match (queued.kind.as_str(), decision.as_deref()) {
+        (JOIN_REQUEST, None) => {
+            let owns: Option<i64> = query_one(
+                connection,
+                "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND role = 'owner' AND active = 1",
+                (org_id, queued.user_id),
+                |row| row.get(0),
+            )?;
+
+            if owns.is_none() {
+                return Ok(Err("The person no longer owns the organization"));
+            }
+
+            let (subject, lines, button) = words.asks_to_join(&name, &address, &organization);
+            (subject, lines, button, format!("{base}/settings/users"))
+        }
+        (JOIN_REQUEST, Some(_)) => return Ok(Err("The request was answered or withdrawn meanwhile")),
+        (JOIN_ANSWER, Some("approved")) => {
+            let (subject, lines, button) = words.join_answer(&organization, true);
+            (subject, lines, button, format!("{base}/"))
+        }
+        (JOIN_ANSWER, Some("rejected")) => {
+            let (subject, lines, button) = words.join_answer(&organization, false);
+            (subject, lines, button, format!("{base}/settings/profile"))
+        }
+        _ => return Ok(Err("There is no answer to tell")),
+    };
+    let footer = words.organization_footer();
+    let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
+
+    Ok(Ok(Message {
+        to: email,
+        subject,
+        text: format!("{}\n\n{button}:\n{link}\n\n--\n{footer}\n", lines.join("\n\n")),
+        html: format!(
+            "<div style=\"font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#1f2430;max-width:520px\">{paragraphs}\
+             <p><a href=\"{link}\" style=\"display:inline-block;padding:10px 18px;border-radius:6px;background:#4f46e5;color:#ffffff;text-decoration:none\">{}</a></p>\
+             <p style=\"font-size:13px;color:#667085\">{}</p></div>",
+            escape(&button),
+            escape(&footer),
+        ),
+        headers: Vec::new(),
     }))
 }
 
@@ -839,6 +932,63 @@ impl Words {
             "Dostajesz ten mail zgodnie z ustawieniami powiadomień.".to_string()
         } else {
             "You get this mail because of your notification settings.".to_string()
+        }
+    }
+
+    /// Somebody asks to join: the subject, the lines and the button of the mail to an owner.
+    fn asks_to_join(&self, name: &str, address: &str, organization: &str) -> (String, Vec<String>, String) {
+        if self.polish {
+            (
+                format!("{name} prosi o dołączenie do organizacji „{organization}”"),
+                vec![
+                    format!("{name} ({address}) prosi o dołączenie do organizacji „{organization}” w TeamHub, używając jej kodu."),
+                    "Prośba nie daje żadnego dostępu, dopóki któryś z właścicieli jej nie przyjmie. Możesz ją przyjąć albo odrzucić w ustawieniach, w zakładce Osoby.".to_string(),
+                ],
+                "Zobacz prośby".to_string(),
+            )
+        } else {
+            (
+                format!("{name} asks to join \u{201c}{organization}\u{201d}"),
+                vec![
+                    format!("{name} ({address}) asks to join the organization \u{201c}{organization}\u{201d} on TeamHub with its code."),
+                    "The request gives no access until one of the owners accepts it. Accept or decline it in Settings, under People.".to_string(),
+                ],
+                "See the requests".to_string(),
+            )
+        }
+    }
+
+    /// The answer to a request: the subject, the lines and the button of the mail to whoever asked.
+    fn join_answer(&self, organization: &str, accepted: bool) -> (String, Vec<String>, String) {
+        match (self.polish, accepted) {
+            (true, true) => (
+                format!("Dołączasz do organizacji „{organization}”"),
+                vec![format!("Twoja prośba o dołączenie do organizacji „{organization}” w TeamHub została przyjęta. Jesteś teraz jedną z jej osób.")],
+                "Otwórz TeamHub".to_string(),
+            ),
+            (true, false) => (
+                format!("Prośba o dołączenie do organizacji „{organization}”"),
+                vec![format!("Twoja prośba o dołączenie do organizacji „{organization}” w TeamHub została odrzucona.")],
+                "Otwórz profil".to_string(),
+            ),
+            (false, true) => (
+                format!("You are joining \u{201c}{organization}\u{201d}"),
+                vec![format!("Your request to join the organization \u{201c}{organization}\u{201d} on TeamHub was accepted. You are one of its people now.")],
+                "Open TeamHub".to_string(),
+            ),
+            (false, false) => (
+                format!("Your request to join \u{201c}{organization}\u{201d}"),
+                vec![format!("Your request to join the organization \u{201c}{organization}\u{201d} on TeamHub was declined.")],
+                "Open your profile".to_string(),
+            ),
+        }
+    }
+
+    fn organization_footer(&self) -> String {
+        if self.polish {
+            "Ten mail dotyczy członkostwa w organizacjach w TeamHub.".to_string()
+        } else {
+            "This mail is about membership of organizations on TeamHub.".to_string()
         }
     }
 

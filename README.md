@@ -184,6 +184,24 @@ e-mail, nobody gets a letter, so:
   proves the address; somebody who signs in to no organization joins, through it, the one whose
   invitation has waited longest, and finds the others in their profile.
 
+### Joining with a code
+
+Each organization has a join code. Its owners find it, as a link `/join#<code>` to copy, under
+Settings → People, and can make a new one: the old code and every link with it stop working, while
+requests already made with it stay. Somebody signed in pastes the code or the link under
+Settings → Profile → Join another organization, or opens the link (it signs them in first). That
+only asks: every active owner of the organization gets a notification and a mail, and the request
+gives no access until one of them accepts it on the People page. Accepting makes the person a
+member, a former member included, and changes nothing else about them; declining tells them so.
+The person sees their requests waiting on their profile and can withdraw them.
+
+Asking answers the same whatever the code is: wrong, replaced, of an organization the person is
+in already, asked with before, or of one that declined them in the last 7 days, so trying codes
+tells nobody which organizations exist. Tries are limited to 10 an hour per account and 30 an hour
+per address (counted only when the address is the caller's own, see
+`TEAM_HUB_CLIENT_IP_HEADER`), a person may have at most 5 requests waiting, and requests are
+made in the browser, not with an API token.
+
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.
 

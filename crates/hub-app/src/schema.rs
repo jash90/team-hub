@@ -758,4 +758,41 @@ ALTER TABLE user ADD COLUMN email_proven INTEGER NOT NULL DEFAULT 0;
 -- a password but proves no address. Every invitation before this one was mailed.
 ALTER TABLE invitation ADD COLUMN mailed INTEGER NOT NULL DEFAULT 1;
 "#,
+    r#"
+-- Asking to join an organization with its code (TEAM-62). `asked_from` is the organization the
+-- person acted in when they asked: the answer is told there, where they see it. At most one
+-- request of a person to an organization waits at a time.
+ALTER TABLE org_join_request ADD COLUMN asked_from INTEGER REFERENCES organization (id) ON DELETE SET NULL;
+CREATE UNIQUE INDEX org_join_request_waiting ON org_join_request (org_id, user_id) WHERE decision IS NULL;
+CREATE INDEX org_join_request_by_user ON org_join_request (user_id);
+
+-- The mail queue carries news that is about no issue: a request to join, to the organization's
+-- owners, and the answer, to whoever asked. SQLite cannot drop the NOT NULL of `issue_id`, so
+-- the table is made again and its rows copied with their ids; nothing points to it.
+CREATE TABLE mail_outbox_next (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    issue_id INTEGER REFERENCES issue (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    excerpt TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    sent_at TEXT,
+    given_up_at TEXT,
+    error TEXT,
+    batch_id INTEGER,
+    request_id INTEGER REFERENCES org_join_request (id) ON DELETE CASCADE,
+    CHECK (issue_id IS NOT NULL OR request_id IS NOT NULL)
+);
+INSERT INTO mail_outbox_next (id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at,
+                              given_up_at, error, batch_id)
+SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at, given_up_at, error, batch_id
+FROM mail_outbox;
+DROP TABLE mail_outbox;
+ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
+CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
+"#,
 ];
