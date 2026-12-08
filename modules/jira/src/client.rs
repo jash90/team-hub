@@ -149,6 +149,10 @@ impl Settings {
     pub fn is_server(&self) -> bool {
         !self.base_url.trim().is_empty() && self.email.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
     }
+
+    fn has_token(&self) -> bool {
+        !self.base_url.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
+    }
 }
 
 /// How an organization's Jira is reached (TEAM-56).
@@ -161,8 +165,9 @@ pub enum Reach {
     Atlassian(atlassian::Linked),
     /// Jira Cloud with its address, an e-mail and an API token, as long as the organization is not
     /// connected to Atlassian, or its connection was granted less of Jira than the app asks for
-    /// now (made before a scope was added: Jira would reject what needs it); or nothing set up yet.
-    Token(Settings),
+    /// now (`missing`, made before a scope was added: Jira would reject what needs it, so an owner
+    /// connects again to grant it); or nothing set up yet.
+    Token { settings: Settings, missing: Vec<&'static str> },
 }
 
 pub fn reach(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Reach> {
@@ -174,15 +179,22 @@ pub fn reach(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<R
 
     Ok(match atlassian::linked(connection, org_id)? {
         Some(linked) if linked.grants_jira() => Reach::Atlassian(linked),
-        _ => Reach::Token(settings),
+        Some(linked) => Reach::Token { settings, missing: linked.missing("jira") },
+        None => Reach::Token { settings, missing: Vec::new() },
     })
+}
+
+/// What a connection granted less of Jira than the app asks for now answers instead of going
+/// through: the scopes an owner grants by connecting again.
+pub fn reconnect_to_grant(missing: &[&str]) -> ApiError {
+    ApiError::conflict(format!("Reconnect to Atlassian to grant what Jira needs now: {}", missing.join(", ")))
 }
 
 impl Reach {
     /// The address of the site people open, for links; empty when none is known.
     pub fn site(&self) -> String {
         match self {
-            Reach::Server(settings) | Reach::Token(settings) => settings.base_url.trim().trim_end_matches('/').to_string(),
+            Reach::Server(settings) | Reach::Token { settings, .. } => settings.base_url.trim().trim_end_matches('/').to_string(),
             Reach::Atlassian(linked) => linked.site_url.clone().unwrap_or_default(),
         }
     }
@@ -193,7 +205,10 @@ impl Reach {
 /// thread that may block, never inside `app.read` or a write.
 pub fn connect(app: &App, org_id: Id) -> ApiResult<Client> {
     match app.read(|connection| reach(connection, &app.config.secret_key, org_id))? {
-        Reach::Server(settings) | Reach::Token(settings) => Client::new(&settings),
+        // Without a token of its own, a connection that lacks scopes says so rather than "set the
+        // address and token".
+        Reach::Token { settings, missing } if !settings.has_token() && !missing.is_empty() => Err(reconnect_to_grant(&missing)),
+        Reach::Server(settings) | Reach::Token { settings, .. } => Client::new(&settings),
         Reach::Atlassian(_) => Client::through_atlassian(app, org_id, &atlassian::access(app, org_id)?),
     }
 }
@@ -394,7 +409,7 @@ impl Client {
             (Auth::Atlassian { cloud_id, .. }, Reach::Atlassian(linked)) => {
                 linked.state == AtlassianState::Connected && linked.cloud_id.as_deref() == Some(cloud_id.as_str())
             }
-            (Auth::Fixed(header), Reach::Server(settings) | Reach::Token(settings)) => {
+            (Auth::Fixed(header), Reach::Server(settings) | Reach::Token { settings, .. }) => {
                 let token = settings.token.as_deref().unwrap_or_default();
 
                 clean_base_url(&settings.base_url).is_ok_and(|base| base == self.base) && authorization(&settings.email, token) == *header

@@ -45,7 +45,7 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
 
     assert_eq!(
         admin.get("/jira/settings").await,
-        json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false, "source": "none", "atlassianState": null, "siteUrl": null })
+        json!({ "baseUrl": "", "email": "", "tokenHint": null, "configured": false, "source": "none", "atlassianState": null, "siteUrl": null, "missingScopes": [] })
     );
     assert_eq!(admin.get("/jira/jobs").await, json!([]));
     assert_eq!(admin.refused(Method::GET, "/jira/jobs/7", None).await.0, StatusCode::NOT_FOUND);
@@ -76,7 +76,7 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
     assert_eq!(
         saved,
         json!({ "baseUrl": "https://example.atlassian.net", "email": "anna@example.com", "tokenHint": "…9876", "configured": true,
-                "source": "token", "atlassianState": null, "siteUrl": null })
+                "source": "token", "atlassianState": null, "siteUrl": null, "missingScopes": [] })
     );
     assert!(!admin.get("/jira/settings").await.to_string().contains("secret-token"));
 
@@ -92,7 +92,7 @@ async fn everything_is_for_administrators_and_the_token_is_never_shown() {
     assert_eq!(
         kept,
         json!({ "baseUrl": "https://example.atlassian.net/jira", "email": "", "tokenHint": "…9876", "configured": true,
-                "source": "server", "atlassianState": null, "siteUrl": null })
+                "source": "server", "atlassianState": null, "siteUrl": null, "missingScopes": [] })
     );
 
     // The stored token is not sent to another server just because the address changed.

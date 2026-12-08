@@ -30,7 +30,7 @@ import type { WebModule } from '@/modules.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useLive, useRemote, useSession } from '@/session.tsx';
 
-import { atlassianNote } from './connection.ts';
+import { atlassianNote, reconnectNote } from './connection.ts';
 import { polish } from './pl.ts';
 import { canKeepInSync, importRequest, leftOut, needsConsent, NO_OPTIONS, type ImportOptions } from './request.ts';
 import './styles.css';
@@ -294,6 +294,7 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
   const [busy, run] = useBusy();
   const changed = form.baseUrl.trim() !== settings.baseUrl || form.email.trim() !== settings.email || form.token.trim() !== '';
   const note = atlassianNote(settings);
+  const reconnect = reconnectNote(settings);
 
   if (note) {
     return (
@@ -350,11 +351,20 @@ function Connection({ settings, onSaved }: { settings: JiraSettings; onSaved: (s
       title={t('Connection')}
       lead={t('Jira Cloud: the address of the site, the e-mail of an account and an API token of that account. Jira Server or Data Center: the address and a personal access token, without an e-mail. Nothing is changed in Jira unless sending is switched on for a project.')}
     >
-      {settings.source === 'token' && (
-        <p className="muted">
-          {t("Jira Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.")}{' '}
-          <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+      {reconnect ? (
+        <p className="jira-result jira-result-bad" role="status">
+          <Icon name="alert" />
+          <span>
+            {t(reconnect.phrase, reconnect.values)} <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+          </span>
         </p>
+      ) : (
+        settings.source === 'token' && (
+          <p className="muted">
+            {t("Jira Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.")}{' '}
+            <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+          </p>
+        )
       )}
       <form
         className="form"

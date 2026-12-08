@@ -15,6 +15,7 @@ import type { WebModule } from '@/modules.ts';
 import { Link } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
+import { atlassianNote, reconnectNote } from './connection.ts';
 import { polish } from './pl.ts';
 import './styles.css';
 
@@ -106,6 +107,8 @@ function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSav
   const [testing, setTesting] = useState(false);
   const [busy, run] = useBusy();
   const changed = form.baseUrl.trim() !== settings.baseUrl || form.email.trim() !== settings.email || form.token.trim() !== '';
+  const note = atlassianNote(settings);
+  const reconnect = reconnectNote(settings);
 
   function save(event: FormEvent): void {
     event.preventDefault();
@@ -124,11 +127,64 @@ function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSav
     setTesting(false);
   }
 
+  const answer = result && (
+    <div className={result.ok ? 'confluence-answer confluence-answer-ok' : 'confluence-answer confluence-answer-failed'} role="status">
+      <Icon name={result.ok ? 'check' : 'alert'} />
+      <span>
+        <strong>{result.ok ? t('It works.') : t('It does not work.')}</strong> {translateServer(result.message)}
+      </span>
+    </div>
+  );
+
+  // Confluence Cloud goes through the organization's Atlassian connection: no address or token to enter.
+  if (note) {
+    return (
+      <SettingsCard title={t('Connection')}>
+        <div className={note.ok ? 'confluence-answer confluence-answer-ok' : 'confluence-answer confluence-answer-failed'} role="status">
+          <Icon name={note.ok ? 'check' : 'alert'} />
+          <span>
+            {t(note.phrase, note.values)} <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+          </span>
+        </div>
+        <div className="inline-form confluence-actions">
+          <Button icon="play" disabled={testing || busy} onClick={() => void test()}>
+            {testing ? t('Testing…') : t('Test connection')}
+          </Button>
+          {settings.tokenHint && (
+            <Button
+              variant="danger"
+              disabled={busy}
+              onClick={() => void run(async () => onSaved(await api.put<ConfluenceSettings>(`${BASE}/settings`, { baseUrl: settings.baseUrl, email: settings.email, clearToken: true })), t('Token removed'))}
+            >
+              {t('Remove the unused token')}
+            </Button>
+          )}
+        </div>
+        {answer}
+      </SettingsCard>
+    );
+  }
+
   return (
     <SettingsCard
       title={t('Connection')}
       lead={t('The address and one token for the whole organization. The token is stored encrypted and never shown again; imports can read whatever its account can read in Confluence.')}
     >
+      {reconnect ? (
+        <div className="confluence-answer confluence-answer-failed" role="status">
+          <Icon name="alert" />
+          <span>
+            {t(reconnect.phrase, reconnect.values)} <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+          </span>
+        </div>
+      ) : (
+        settings.source === 'token' && (
+          <p className="muted">
+            {t("Confluence Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.")}{' '}
+            <Link href="/settings/atlassian">{t('Atlassian connection')}</Link>
+          </p>
+        )
+      )}
       <form className="form" onSubmit={save}>
         <Field label={t('Confluence address')} hint={t('Cloud: https://your-site.atlassian.net/wiki (with /wiki). Server and Data Center: the address people open, with its context path.')}>
           <input className="input input-mono" value={form.baseUrl} placeholder="https://example.atlassian.net/wiki" onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} />
@@ -154,14 +210,7 @@ function Connection({ settings, onSaved }: { settings: ConfluenceSettings; onSav
             </Button>
           )}
         </div>
-        {result && (
-          <div className={result.ok ? 'confluence-answer confluence-answer-ok' : 'confluence-answer confluence-answer-failed'} role="status">
-            <Icon name={result.ok ? 'check' : 'alert'} />
-            <span>
-              <strong>{result.ok ? t('It works.') : t('It does not work.')}</strong> {translateServer(result.message)}
-            </span>
-          </div>
-        )}
+        {answer}
       </form>
     </SettingsCard>
   );
@@ -348,10 +397,13 @@ function AdminSettings() {
     <>
       <Connection settings={settings.data} onSaved={settings.set} />
       {settings.data.configured ? (
-        <ImportForm key={`${settings.data.baseUrl}|${settings.data.email}|${settings.data.tokenHint}`} onDone={() => void imports.reload()} />
+        <ImportForm
+          key={`${settings.data.source}|${settings.data.atlassianState}|${settings.data.siteUrl}|${settings.data.baseUrl}|${settings.data.email}|${settings.data.tokenHint}`}
+          onDone={() => void imports.reload()}
+        />
       ) : (
         <SettingsCard title={t('Import a space')}>
-          <p className="muted">{t('Store the address and a token above first.')}</p>
+          <p className="muted">{t('Connect the organization to Atlassian, or store the address and a token above first.')}</p>
         </SettingsCard>
       )}
       {imports.error && <ErrorNote message={imports.error} />}

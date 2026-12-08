@@ -1,5 +1,9 @@
 #![allow(dead_code)]
 
+/// PR 1's stand-in for Atlassian's token endpoint (TEAM-56), shared with the server's tests.
+#[path = "../../../../crates/hub-server/tests/common/atlassian.rs"]
+pub mod atlassian;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,11 +27,26 @@ use tower::ServiceExt;
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 pub fn test_app() -> App {
+    app_with(|_| {})
+}
+
+/// An application whose Atlassian is the stand-ins: tokens from `auth_url`, the API at `api_url`.
+pub fn app_reaching(auth_url: &str, api_url: &str) -> App {
+    app_with(|config| {
+        config.atlassian_auth_url = auth_url.to_string();
+        config.atlassian_api_url = api_url.to_string();
+    })
+}
+
+fn app_with(change: impl FnOnce(&mut Config)) -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-confluence-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
     let modules: Vec<Arc<dyn Module>> = vec![Arc::new(WikiModule), Arc::new(ConfluenceModule)];
+    let mut config = Config::for_tests(directory);
 
-    App::new(Config::for_tests(directory), modules).expect("the test application starts")
+    change(&mut config);
+
+    App::new(config, modules).expect("the test application starts")
 }
 
 pub fn router(app: &App) -> Router {
@@ -124,6 +143,9 @@ pub struct FakePage {
     pub parent: Option<String>,
 }
 
+/// Which bearer tokens the server takes, when another stand-in hands them out.
+pub type Bearers = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 #[derive(Default)]
 pub struct Upstream {
     pub pages: Vec<FakePage>,
@@ -150,6 +172,12 @@ pub struct Upstream {
     /// Pages someone edits in Confluence right after they are read one by one, once each, with
     /// the storage they then have.
     pub edited_after_read: Vec<(String, String)>,
+    /// Served through Atlassian: only under this prefix (`/ex/confluence/<cloud id>`), anything
+    /// else is not found, and with a bearer token `bearers` takes instead of `accepts`.
+    pub prefix: Option<String>,
+    pub bearers: Option<Bearers>,
+    /// The path of every request as it arrived, the prefix included, found or not.
+    pub addresses: Vec<String>,
 }
 
 /// A stand-in for Confluence on a port of this machine, serving `/wiki/rest/api`.
@@ -169,9 +197,12 @@ impl Fake {
             .route("/wiki/rest/api/content", get(content))
             .route("/wiki/rest/api/content/{id}", get(one_page).put(update_page))
             .with_state(state.clone());
+        let through = state.clone();
+        // Through Atlassian the site's API is under its cloud id; the rest is as on the site.
+        let served = tower::ServiceBuilder::new().map_request(move |request: Request<Body>| under_prefix(&through, request)).service(routes);
 
         tokio::spawn(async move {
-            axum::serve(listener, routes).await.expect("the fake Confluence serves");
+            axum::serve(listener, axum::ServiceExt::<Request<Body>>::into_make_service(served)).await.expect("the fake Confluence serves");
         });
 
         Self { state, base_url }
@@ -218,6 +249,25 @@ impl Fake {
     }
 }
 
+/// Takes the prefix off a request made through Atlassian. One outside the prefix while the fake is
+/// served through Atlassian, or one through Atlassian while it is not, finds nothing.
+fn under_prefix(state: &Arc<Mutex<Upstream>>, mut request: Request<Body>) -> Request<Body> {
+    let mut upstream = state.lock().expect("the fake's state");
+    let path = request.uri().path().to_string();
+    let query = request.uri().query().map(|query| format!("?{query}")).unwrap_or_default();
+
+    upstream.addresses.push(path.clone());
+
+    let rest = match &upstream.prefix {
+        Some(prefix) => path.strip_prefix(prefix.as_str()).filter(|rest| rest.starts_with('/')).map(String::from),
+        None => Some(path.clone()).filter(|path| !path.starts_with("/ex/")),
+    };
+
+    *request.uri_mut() = format!("{}{query}", rest.as_deref().unwrap_or("/outside-the-prefix")).parse().expect("a path");
+
+    request
+}
+
 fn number(query: &HashMap<String, String>, name: &str, default: usize) -> usize {
     query.get(name).and_then(|value| value.parse().ok()).unwrap_or(default)
 }
@@ -233,7 +283,13 @@ fn admit(upstream: &mut Upstream, path: &str, query: &HashMap<String, String>, h
         return Some((status, "try later").into_response());
     }
 
-    if authorization != upstream.accepts {
+    let accepted = match (&upstream.bearers, authorization.strip_prefix("Bearer ")) {
+        (Some(bearers), Some(token)) => bearers(token),
+        (Some(_), None) => false,
+        (None, _) => authorization == upstream.accepts,
+    };
+
+    if !accepted {
         return Some((StatusCode::UNAUTHORIZED, Json(json!({ "message": "Basic authentication with passwords is deprecated" }))).into_response());
     }
 

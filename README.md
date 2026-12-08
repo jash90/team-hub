@@ -319,11 +319,23 @@ renewed when Jira rejects it, and are written as the person who connected. Links
 site's own address. The e-mail and API token in the Jira settings keep working until an owner
 connects, and are not used after that: a connection that stopped working, or waits for an owner to
 pick its site, stops Jira with that message until an owner connects again, and disconnecting goes
-back to the token. A connection granted fewer Jira permissions than the app asks for now (made
-before one was added) leaves Jira on the token until an owner connects again. Jira Server and Data Center (an address and a personal access token, without an
+back to the token. Jira Server and Data Center (an address and a personal access token, without an
 e-mail) keep their own settings. Changes of a project are sent only to the site it was imported
 from: connected to another site, an organization gets an error instead of writing into the wrong
-Jira. Confluence still uses the address and API token in its own settings.
+Jira.
+
+Confluence Cloud goes the same way once the organization is connected: its imports and syncs read
+through `https://api.atlassian.com/ex/confluence/<cloud id>/wiki/…` with the connection's access
+token, renewed once when Confluence rejects it, and page links and an import's address use the
+site's own `https://<site>/wiki`. The e-mail and API token in the Confluence settings keep working
+until an owner connects; a connection that stopped working, or waits for its site, stops Confluence
+with that message instead of falling back to the token. Confluence Server and Data Center keep their
+address and personal access token.
+
+A connection granted fewer permissions than the app asks for now (it was made before one was
+added) leaves Jira, or Confluence, on its address and API token, and their settings say which
+permissions an owner grants by connecting again; without a token, every call to that product
+answers "Reconnect to Atlassian to grant …" with those permissions.
 
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.

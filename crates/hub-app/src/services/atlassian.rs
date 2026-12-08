@@ -48,8 +48,12 @@ pub const SETTINGS_PAGE: &str = "/settings/atlassian";
 /// boards, and Confluence's spaces and pages. The Jira entries are those Atlassian's API
 /// reference names for the endpoints the Jira client calls: `manage:jira-project` for the versions
 /// and components write-back creates and edits, `read:board-scope.admin:jira-software` for a
-/// board's configuration and features, `write:issue:jira-software` for ranking. The developer
-/// console has to grant the same; a scope added later takes every organization connecting again.
+/// board's configuration and features, `write:issue:jira-software` for ranking. The Confluence
+/// entries are those its reference names for the endpoints the Confluence client calls: the spaces
+/// (`read:confluence-space.summary`), the pages with their bodies (`read:confluence-content.summary`,
+/// `read:confluence-content.all`) and a new version of a page (`write:confluence-content`). The
+/// developer console has to grant the same; a scope added later takes every organization
+/// connecting again, and until it does [`Linked::missing`] names what its grant lacks.
 pub const SCOPES: &[&str] = &[
     "offline_access",
     "read:jira-work",
@@ -70,6 +74,7 @@ pub const SCOPES: &[&str] = &[
     "read:confluence-space.summary",
     "read:confluence-user",
     "search:confluence",
+    "write:confluence-content",
 ];
 
 /// A trip to Atlassian and back is good for this long.
@@ -584,13 +589,27 @@ pub struct Linked {
 }
 
 impl Linked {
-    /// Whether the connection was granted every Jira scope the app asks for now. One made before
-    /// a scope was added lacks it until an owner connects again; one whose grant named no scopes
-    /// is taken to have them.
-    pub fn grants_jira(&self) -> bool {
+    /// The scopes of `product` (`jira`, `confluence`) the app asks for now that the connection was
+    /// not granted, in the order the app asks for them. One made before a scope was added lacks it
+    /// until an owner connects again; one whose grant named no scopes is taken to have them all.
+    pub fn missing(&self, product: &str) -> Vec<&'static str> {
         let granted: Vec<&str> = self.scopes.split_whitespace().collect();
 
-        granted.is_empty() || SCOPES.iter().filter(|scope| scope.contains("jira")).all(|scope| granted.contains(scope))
+        if granted.is_empty() {
+            return Vec::new();
+        }
+
+        SCOPES.iter().copied().filter(|scope| scope.contains(product) && !granted.contains(scope)).collect()
+    }
+
+    /// Whether the connection was granted every Jira scope the app asks for now.
+    pub fn grants_jira(&self) -> bool {
+        self.missing("jira").is_empty()
+    }
+
+    /// Whether the connection was granted every Confluence scope the app asks for now.
+    pub fn grants_confluence(&self) -> bool {
+        self.missing("confluence").is_empty()
     }
 }
 
@@ -853,6 +872,34 @@ mod tests {
         for scope in ["manage:jira-project", "read:board-scope.admin:jira-software", "write:issue:jira-software", "write:sprint:jira-software"] {
             assert!(SCOPES.contains(&scope), "{scope}");
         }
+    }
+
+    #[test]
+    fn the_app_asks_for_what_the_confluence_client_reads_and_writes() {
+        // The spaces, the pages with their bodies, and a new version of a page (TEAM-58).
+        for scope in ["read:confluence-space.summary", "read:confluence-content.summary", "read:confluence-content.all", "write:confluence-content"] {
+            assert!(SCOPES.contains(&scope), "{scope}");
+        }
+    }
+
+    #[test]
+    fn a_grant_made_before_a_scope_was_added_names_what_it_lacks_per_product() {
+        let linked = |scopes: &str| Linked { state: AtlassianState::Connected, cloud_id: None, site_url: None, scopes: scopes.to_string() };
+        let without = |left_out: &[&str]| SCOPES.iter().filter(|scope| !left_out.contains(scope)).copied().collect::<Vec<_>>().join(" ");
+
+        let earlier = linked(&without(&["write:confluence-content"]));
+
+        assert_eq!(earlier.missing("confluence"), vec!["write:confluence-content"]);
+        assert!(earlier.grants_jira() && !earlier.grants_confluence());
+
+        let older = linked(&without(&["manage:jira-project", "write:confluence-content"]));
+
+        assert_eq!(older.missing("jira"), vec!["manage:jira-project"]);
+        assert!(!older.grants_jira());
+
+        // Everything granted, or a grant that named nothing: nothing lacks.
+        assert!(linked(&SCOPES.join(" ")).missing("confluence").is_empty());
+        assert!(linked("").missing("jira").is_empty() && linked("").grants_confluence());
     }
 
     #[test]

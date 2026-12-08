@@ -459,7 +459,12 @@ async fn a_connection_granted_less_of_jira_than_the_app_asks_for_leaves_the_orga
     assert!(!ours.is_empty());
     assert!(ours.iter().all(|call| !path(call).starts_with("/ex/") && call.1 == BASIC), "{ours:?}");
     assert_eq!(setup.renewals(), 0);
-    assert_eq!(setup.admin.get("/jira/settings").await["source"], "token");
+
+    // The settings say what an owner connects again for.
+    let settings = setup.admin.get("/jira/settings").await;
+
+    assert_eq!(settings["source"], "token");
+    assert_eq!(settings["missingScopes"], json!(["manage:jira-project", "read:board-scope.admin:jira-software", "write:issue:jira-software"]));
 
     // Connected again, with everything granted, Jira goes through the connection.
     setup.connect_atlassian(FIRST_ORG, CLOUD_ID, &setup.fake.base_url, "at-2");
@@ -472,6 +477,37 @@ async fn a_connection_granted_less_of_jira_than_the_app_asks_for_leaves_the_orga
     assert!(!theirs.is_empty());
     assert!(theirs.iter().all(|call| path(call).starts_with(&format!("/ex/jira/{CLOUD_ID}/")) && call.1 == "Bearer at-2"), "{theirs:?}");
     assert_eq!(setup.admin.get("/jira/settings").await["source"], "atlassian");
+    assert_eq!(setup.admin.get("/jira/settings").await["missingScopes"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_granted_less_of_jira_without_an_api_token_says_what_to_reconnect_for() {
+    const RECONNECT: &str = "Reconnect to Atlassian to grant what Jira needs now: manage:jira-project";
+
+    // Imported, and sending on, with the API token; then connected before write-back asked for
+    // versions and components, and the token removed.
+    let setup = connected(small(true)).await;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+    setup.connect_atlassian(FIRST_ORG, CLOUD_ID, &setup.fake.base_url, "at-1");
+    grant(&setup, &SCOPES.iter().copied().filter(|scope| *scope != "manage:jira-project").collect::<Vec<_>>().join(" "));
+
+    let cleared = setup.admin.put("/jira/settings", json!({ "baseUrl": setup.fake.base_url, "email": common::EMAIL, "clearToken": true })).await;
+
+    assert_eq!((cleared["source"].as_str(), cleared["configured"].as_bool()), (Some("none"), Some(false)));
+    assert_eq!(cleared["missingScopes"], json!(["manage:jira-project"]));
+    calls(&setup);
+
+    // Every way to Jira says what to connect again for, instead of "set the address and token".
+    assert_eq!(setup.admin.refused(Method::POST, "/jira/import", Some(json!({ "projectKey": "WEB" }))).await, (StatusCode::CONFLICT, RECONNECT.to_string()));
+    assert_eq!(setup.admin.refused(Method::POST, "/jira/test", None).await, (StatusCode::CONFLICT, RECONNECT.to_string()));
+
+    retitle(&setup, "WEB-7", "Not sent");
+
+    assert_eq!(round(&setup.app, false).await.as_deref(), Some(RECONNECT));
+    assert_eq!(calls(&setup), Vec::<(String, String)>::new());
+    assert_eq!(setup.renewals(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

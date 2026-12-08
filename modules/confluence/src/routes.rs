@@ -1,6 +1,6 @@
 //! The routes under `/api/m/confluence`. Settings, imports and two-way sync use the
-//! organization's token, so they are for its owners; the list of imports is for everyone who
-//! may see the spaces.
+//! organization's token, or its Atlassian connection, so they are for its owners; the list of
+//! imports is for everyone who may see the spaces.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
@@ -11,7 +11,7 @@ use hub_app::services::audit;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 
-use crate::client::{clean_base_url, load_settings, origin, Client, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
+use crate::client::{self, clean_base_url, load_settings, origin, Client, Reach, BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET};
 use crate::import::{self, ImportConfig};
 use crate::push;
 use crate::types::{
@@ -35,12 +35,23 @@ pub fn router() -> Router<App> {
 fn read_settings(app: &App, org_id: Id) -> ApiResult<ConfluenceSettings> {
     app.read(|connection| {
         let settings = load_settings(connection, &app.config.secret_key, org_id)?;
+        let with_token = !settings.base_url.is_empty() && settings.token.is_some();
+        let (source, atlassian_state, site_url, missing) = match client::reach(connection, &app.config.secret_key, org_id)? {
+            Reach::Server(_) => ("server", None, None, Vec::new()),
+            Reach::Atlassian(linked) => ("atlassian", Some(linked.state), linked.site_url, Vec::new()),
+            Reach::Token { missing, .. } if with_token => ("token", None, None, missing),
+            Reach::Token { missing, .. } => ("none", None, None, missing),
+        };
 
         Ok(ConfluenceSettings {
-            configured: !settings.base_url.is_empty() && settings.token.is_some(),
+            configured: with_token || source == "atlassian",
             base_url: settings.base_url,
             email: settings.email,
             token_hint: org_secret_hint(connection, org_id, TOKEN_SECRET)?,
+            source: source.to_string(),
+            atlassian_state,
+            site_url,
+            missing_scopes: missing.into_iter().map(String::from).collect(),
         })
     })
 }
@@ -89,7 +100,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json
 }
 
 async fn client(app: &App, org_id: Id) -> ApiResult<Client> {
-    app.run(move |app| app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key, org_id)?))).await
+    app.run_blocking(move |app| client::connect(app, org_id)).await
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> ApiResult<T> + Send + 'static) -> ApiResult<T> {
@@ -101,9 +112,9 @@ async fn test_connection(State(app): State<App>, user: AuthUser) -> Reply<Conflu
     user.require_owner()?;
 
     let client = client(&app, user.org).await?;
-    let base = client.base().to_string();
+    let site = client.site().to_string();
     let result = match blocking(move || client.check()).await {
-        Ok(()) => ConfluenceTestResult { ok: true, message: format!("Connected to {base}") },
+        Ok(()) => ConfluenceTestResult { ok: true, message: format!("Connected to {site}") },
         Err(error) => ConfluenceTestResult { ok: false, message: error.message },
     };
 

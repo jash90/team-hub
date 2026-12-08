@@ -19,12 +19,26 @@ export const polish: Record<string, string> = {
   'It does not work.': 'Nie działa.',
   'Remove token': 'Usuń token',
   'Token removed': 'Token usunięty',
+  'Atlassian connection': 'Połączenie z Atlassianem',
+  'Remove the unused token': 'Usuń nieużywany token',
+  "Confluence Cloud can go through the organization's Atlassian connection instead of an API token; once it is connected, the token is no longer used.":
+    'Confluence Cloud może działać przez połączenie organizacji z Atlassianem zamiast tokenu API; po połączeniu token przestaje być używany.',
+  "Confluence Cloud goes through the organization's Atlassian connection, to {site}. The address, e-mail and token are not used.":
+    'Confluence Cloud działa przez połączenie organizacji z Atlassianem, z witryną {site}. Adres, e-mail i token nie są używane.',
+  'An owner still has to choose the Atlassian site of this organization. Until then nothing is read from Confluence.':
+    'Właściciel musi jeszcze wybrać witrynę Atlassiana dla tej organizacji. Do tego czasu nic nie jest odczytywane z Confluence.',
+  'The connection to Atlassian has stopped working. Until an owner connects it again, nothing is read from Confluence; the API token is not used instead.':
+    'Połączenie z Atlassianem przestało działać. Dopóki właściciel nie połączy go ponownie, nic nie jest odczytywane z Confluence; token API nie jest używany zamiast niego.',
+  "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Confluence needed them. Until then Confluence Cloud uses the address, e-mail and token below.":
+    'Połącz się ponownie z Atlassianem, aby przyznać {scopes}: połączenie organizacji powstało, zanim Confluence ich potrzebowało. Do tego czasu Confluence Cloud używa adresu, e-maila i tokenu poniżej.',
+  "Reconnect to Atlassian to grant {scopes}: the organization's connection was made before Confluence needed them. Until then nothing is read from Confluence.":
+    'Połącz się ponownie z Atlassianem, aby przyznać {scopes}: połączenie organizacji powstało, zanim Confluence ich potrzebowało. Do tego czasu nic nie jest odczytywane z Confluence.',
 
   // import
   'Import a space': 'Importuj przestrzeń',
   'Copies the pages of a Confluence space into a knowledge base space as a read-only mirror. Running it again later brings the copy up to date.':
     'Kopiuje strony przestrzeni Confluence do przestrzeni bazy wiedzy jako kopię tylko do odczytu. Ponowne uruchomienie później aktualizuje kopię.',
-  'Store the address and a token above first.': 'Najpierw zapisz powyżej adres i token.',
+  'Connect the organization to Atlassian, or store the address and a token above first.': 'Połącz organizację z Atlassianem albo najpierw zapisz powyżej adres i token.',
   'Reload spaces': 'Wczytaj przestrzenie ponownie',
   'Asking Confluence for its spaces…': 'Pytam Confluence o przestrzenie…',
   'Confluence space': 'Przestrzeń Confluence',

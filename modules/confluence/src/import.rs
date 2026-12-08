@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::client::{load_settings, origin, Client, RemotePage};
+use crate::client::{self, origin, RemotePage};
 use crate::convert::{convert_storage, Converted};
 use crate::locked;
 use crate::push::{self, NO_BODY};
@@ -144,8 +144,8 @@ fn writable(page: &RemotePage) -> Result<(), &'static str> {
 /// page ids are that server's, and the same id on another server is another page, which a push
 /// would overwrite. Checked before anything is fetched, since an import records the server it
 /// fetched from. A space whose server was never recorded is let through.
-pub(crate) fn require_same_server(connection: &Connection, space: &SpaceRecord, client: &Client) -> ApiResult<()> {
-    if moved(space, client.base()) && push::is_two_way(connection, space.id)? {
+pub(crate) fn require_same_server(connection: &Connection, space: &SpaceRecord, site: &str) -> ApiResult<()> {
+    if moved(space, site) && push::is_two_way(connection, space.id)? {
         return Err(ApiError::conflict(MOVED));
     }
 
@@ -361,22 +361,20 @@ pub async fn run_after(
 
     let target_key = target_key.trim().to_uppercase();
     let key = target_key.clone();
-    let (client, exists) = app
-        .run(move |app| {
-            app.read(|connection| {
-                let space = target_space(connection, org_id, &key)?;
-                let client = Client::new(&load_settings(connection, &app.config.secret_key, org_id)?)?;
+    let space = app.run(move |app| app.read(|connection| target_space(connection, org_id, &key))).await?;
+    let exists = space.is_some();
+    // Outside any read: through the Atlassian connection the token may be renewed first.
+    let client = app.run_blocking(move |app| client::connect(app, org_id)).await?;
 
-                if let Some(space) = &space {
-                    require_same_server(connection, space, &client)?;
-                }
+    if let Some(space) = space {
+        let site = client.site().to_string();
 
-                Ok((client, space.is_some()))
-            })
-        })
-        .await?;
+        app.run(move |app| app.read(|connection| require_same_server(connection, &space, &site))).await?;
+    }
 
-    config.base_url = client.base().to_string();
+    // Where people open Confluence, not where its API is: the same address through the
+    // Atlassian connection as with the token of the settings.
+    config.base_url = client.site().to_string();
 
     let space_key = config.space_key.clone();
     let (remote, space_name) = tokio::task::spawn_blocking(move || {
