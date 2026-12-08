@@ -53,6 +53,8 @@ export const core = {
   repos: () => call<RepoStatus[]>('repos'),
   checkRepo: (path: string, githubRepo: string | null) => call<RepoCheck>('check_repo', { path, githubRepo }),
   mapRepo: (projectKey: string, path: string, githubRepo: string | null) => call<RepoMapping>('map_repo', { projectKey, path, githubRepo }),
+  /** Clones a repository connected to the project into a new folder `<parent>/<name>` and maps it. */
+  cloneRepo: (projectKey: string, githubRepo: string, parent: string) => call<RepoMapping>('clone_repo', { projectKey, githubRepo, parent }),
   unmapRepo: (id: number) => call<null>('unmap_repo', { id }),
   threads: () => call<Thread[]>('threads'),
   thread: (id: number) => call<ThreadDetail>('thread', { id }),

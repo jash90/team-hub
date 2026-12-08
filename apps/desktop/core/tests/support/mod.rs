@@ -1314,6 +1314,11 @@ pub fn open(label: &str) -> Bench {
 }
 
 pub fn open_in(data: TempDir) -> Bench {
+    open_with(data, |_| {})
+}
+
+/// `open_in`, with something of the options changed first.
+pub fn open_with(data: TempDir, change: impl FnOnce(&mut OpenOptions)) -> Bench {
     let keychain = Arc::new(MemoryKeychain::default());
     let mut options = OpenOptions::new(Paths::under(data.path()), keychain.clone());
 
@@ -1322,6 +1327,7 @@ pub fn open_in(data: TempDir) -> Bench {
     options.poll_every = Duration::from_millis(100);
     options.sandbox = Some(SandboxState::Unavailable);
     options.github_cli = Some(false);
+    change(&mut options);
 
     let desktop = Desktop::open(options).unwrap();
     let events = desktop.subscribe();

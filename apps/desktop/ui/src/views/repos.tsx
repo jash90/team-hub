@@ -2,7 +2,7 @@
 import { useState } from 'react';
 
 import { Icon } from '@web/components/icon.tsx';
-import { Button, Empty, ErrorNote, Spinner, Tag, useBusy } from '@web/components/ui.tsx';
+import { Button, Empty, ErrorNote, Spinner, Tag, toast, useBusy } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import type { RepoCheck } from '../bindings/RepoCheck.ts';
@@ -63,6 +63,10 @@ function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: str
   const code = useRemote(() => core.projectCode(projectKey), [projectKey]);
   const [check, setCheck] = useState<{ result: RepoCheck; githubRepo: string | null } | null>(null);
   const [busy, run] = useBusy();
+  // The repository git is cloning now, and why the last clone did not work: git's reason is
+  // long and says what to do, so it stays on the page instead of in a toast.
+  const [cloning, setCloning] = useState<string | null>(null);
+  const [cloneError, setCloneError] = useState<string | null>(null);
   const connected = code.data?.repos ?? [];
   const mapped = new Set(clones.map((clone) => clone.mapping.githubRepo?.toLowerCase()));
 
@@ -71,6 +75,27 @@ function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: str
 
     if (folder) {
       setCheck({ result: await core.checkRepo(folder, githubRepo), githubRepo });
+    }
+  }
+
+  async function clone(githubRepo: string): Promise<void> {
+    const parent = await pickFolder(t('The folder to clone {repo} into (it gets a new folder named after the repository)', { repo: githubRepo }));
+
+    if (!parent) {
+      return;
+    }
+
+    setCloning(githubRepo);
+    setCloneError(null);
+
+    try {
+      await core.cloneRepo(projectKey, githubRepo, parent);
+      toast(t('Cloned and mapped'));
+      onChanged();
+    } catch (reason) {
+      setCloneError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setCloning(null);
     }
   }
 
@@ -102,12 +127,19 @@ function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: str
           {mapped.has(repo.fullName.toLowerCase()) ? (
             <Tag tone="green">{t('mapped')}</Tag>
           ) : (
-            <Button size="sm" icon="folder" onClick={() => pick(repo.fullName)}>
-              {t('Choose the folder…')}
-            </Button>
+            <>
+              <Button size="sm" icon="branch" disabled={cloning !== null} onClick={() => clone(repo.fullName)} title={t('Clone the repository with your own git sign-in, then map the clone')}>
+                {cloning === repo.fullName ? t('Cloning…') : t('Clone…')}
+              </Button>
+              <Button size="sm" icon="folder" disabled={cloning !== null} onClick={() => pick(repo.fullName)}>
+                {t('Choose the folder…')}
+              </Button>
+            </>
           )}
         </div>
       ))}
+      {cloning && <Spinner label={t('Cloning {repo}; a large repository takes a while.', { repo: cloning })} />}
+      {cloneError && <ErrorNote message={cloneError} />}
       {connected.length === 0 && clones.length === 0 && <p className="muted">{t('No repository is connected to this project on the server. You can still map a clone; its origin is then not checked.')}</p>}
       {check && (
         <div className={check.result.matches && check.result.isRepository ? 'note desk-check-ok' : 'note note-error'}>

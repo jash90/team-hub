@@ -235,6 +235,21 @@ same as in the browser. One sign-in connects both halves of the window:
   that are themselves plain files, and agent threads cannot read that folder.
 - Then map repositories: **Repositories → Choose the folder…** next to a project's GitHub
   repository. The app checks that the clone's `origin` is that repository.
+- No clone yet? **Repositories → Clone…** next to the repository asks for a folder, clones
+  `https://github.com/<owner>/<name>.git` into a new folder `<name>` inside it, with the
+  default branch checked out (a normal working copy), and maps it as if you had chosen it.
+  - Only a repository connected to the project on the server is cloned, and only into a
+    `<name>` folder that is missing or empty: a folder with anything in it is refused, never
+    overwritten.
+  - Git clones into `<name>.unfinished` first and renames it when the clone is whole; a clone
+    that fails leaves no folder behind. A `<name>.unfinished` that is already there is left
+    alone, and the clone is refused until you remove it.
+  - Git reads the repository with **your own git sign-in** (a credential helper in your git
+    config, the GitHub CLI after `gh auth login` and `gh auth setup-git`, or SSH when your git
+    config rewrites `https://github.com/` addresses with `url.<ssh address>.insteadOf`):
+    TeamHub hands the app no token. When git may not read it (nobody signed in, a private repository your
+    account cannot see), the reason says so; sign git in and try again, or clone it yourself
+    and use *Choose the folder…*.
 
 ## How a thread works
 
@@ -291,7 +306,7 @@ A job uses the clone mapped to the project when there is one (fetched with your 
 sign-in; your checkout, index and branches are not touched: the job gets a folder of its
 own with a copy of the one commit), and otherwise clones the repository by itself under the
 app's data folder, again with whatever git on this computer is signed in with. The app has
-no GitHub token of its own.
+no GitHub token of its own; *Repositories → Clone…* clones with the same sign-in.
 
 What is and is not kept apart:
 

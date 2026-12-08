@@ -29,7 +29,7 @@ use crate::model::{
 use crate::policy;
 use crate::protocol::{self, HubTool};
 use crate::push_guard;
-use crate::repos::{Repos, WorkGit};
+use crate::repos::{self, Repos, WorkGit};
 use crate::runs::{
     AgentRun, AgentRunDetail, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
 };
@@ -63,6 +63,9 @@ pub struct OpenOptions {
     pub github_cli: Option<bool>,
     /// Set for a runner nobody sits at (docs/cloud-runner.md); none: the desktop app.
     pub headless: Option<Headless>,
+    /// Where Repositories → Clone… clones `owner/name` from. None: GitHub (`https://github.com`);
+    /// tests name a folder of bare repositories instead.
+    pub clone_base: Option<String>,
 }
 
 impl OpenOptions {
@@ -77,6 +80,7 @@ impl OpenOptions {
             sandbox: None,
             github_cli: None,
             headless: None,
+            clone_base: None,
         }
     }
 }
@@ -134,6 +138,8 @@ pub struct Core {
     jobs_wake: Arc<Notify>,
     /// The desktop app's own clones, for test jobs of repositories it has no mapped clone of.
     job_clones: Repos,
+    /// Where a repository the person clones from Repositories comes from.
+    clone_base: String,
     paths: Paths,
     store: Arc<Store>,
     keychain: Arc<dyn Keychain>,
@@ -818,6 +824,102 @@ impl Core {
 
     pub fn unmap_repo(&self, id: i64) -> CoreResult<()> {
         self.store.remove_repo(id)
+    }
+
+    /// Clones a repository connected to the project into a new folder `<parent>/<name>`, with
+    /// the default branch checked out, and maps it as if the person had chosen that folder.
+    /// Git reads the repository with the person's own sign-in: the app has no token of its own.
+    /// Nothing that was there is removed, and a clone that fails leaves no folder behind.
+    pub fn clone_repo(&self, project_key: &str, github_repo: &str, parent: &str) -> CoreResult<RepoMapping> {
+        let project_key = project_key.trim().to_uppercase();
+
+        if !hub_core::keys::is_project_key(&project_key) {
+            return Err(CoreError::not_possible(format!("\"{project_key}\" is not a project key")));
+        }
+
+        let (owner, repo) = repos::parse_name(github_repo)?;
+        let full_name = self.connected_repository(&project_key, &owner, &repo)?;
+        // The server's spelling names the folder; only the letters' case can differ from `repo`.
+        let name = full_name.rsplit('/').next().unwrap_or(&repo).to_string();
+        let parent = PathBuf::from(parent.trim());
+
+        if !parent.is_absolute() || !parent.is_dir() {
+            return Err(CoreError::not_possible(format!("\"{}\" is not a folder on this computer: choose the folder to clone into", parent.display())));
+        }
+
+        let target = parent.join(&name);
+        let target_was_empty = match std::fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Ok(found) if found.is_dir() && std::fs::read_dir(&target)?.next().is_none() => true,
+            Ok(_) => {
+                return Err(CoreError::not_possible(format!(
+                    "{} already exists and is not empty. Choose another folder to clone into, or choose the folder of a clone you already have",
+                    target.display()
+                )))
+            }
+            Err(error) => return Err(error.into()),
+        };
+        // Made here and now, so it is this clone's alone: a folder of that name that was there
+        // already is the person's, or another clone's, and is left as it is.
+        let unfinished = parent.join(format!("{name}.unfinished"));
+
+        if let Err(error) = std::fs::create_dir(&unfinished) {
+            return Err(match error.kind() {
+                std::io::ErrorKind::AlreadyExists => CoreError::not_possible(format!(
+                    "{} is in the way: a clone that did not finish, or a folder of yours. Remove it, then clone again",
+                    unfinished.display()
+                )),
+                _ => error.into(),
+            });
+        }
+
+        let url = repos::clone_url(&self.clone_base, &owner, &repo);
+        let cloned = git::clone_working_copy(&url, &unfinished, Some(&git::RemoteAuth::PersonsOwn))
+            .map_err(|error| repos::clone_failure(&full_name, error))
+            .and_then(|()| {
+                if target_was_empty {
+                    std::fs::remove_dir(&target)?;
+                }
+
+                Ok(std::fs::rename(&unfinished, &target)?)
+            });
+
+        if let Err(error) = cloned {
+            let _ = std::fs::remove_dir_all(&unfinished);
+
+            if target_was_empty {
+                let _ = std::fs::create_dir(&target);
+            }
+
+            return Err(error);
+        }
+
+        self.map_repo(&project_key, Some(&full_name), &target.to_string_lossy()).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&target);
+
+            if target_was_empty {
+                let _ = std::fs::create_dir(&target);
+            }
+        })
+    }
+
+    /// The server's name of `owner/repo` when it is one of the project's repositories there;
+    /// the app clones nothing else.
+    fn connected_repository(&self, project_key: &str, owner: &str, repo: &str) -> CoreResult<String> {
+        let wanted = format!("{owner}/{repo}");
+        let connected = match self.seen(self.client()?.project_repositories(project_key)) {
+            Ok(connected) => connected,
+            Err(error) if error.is_not_found() => {
+                return Err(CoreError::not_possible(format!(
+                    "The server does not list the repositories of project {project_key}, so the app cannot check that {wanted} is one of them. Clone it yourself and choose the folder of your clone"
+                )))
+            }
+            Err(error) => return Err(error),
+        };
+
+        connected.into_iter().map(|known| known.full_name).find(|known| known.eq_ignore_ascii_case(&wanted)).ok_or_else(|| {
+            CoreError::not_possible(format!("{wanted} is not connected to project {project_key} on the server, so the app does not clone it"))
+        })
     }
 
     /// Every mapped repository as it is on disk now. Repositories are independent, so they
@@ -2741,6 +2843,7 @@ impl Desktop {
             headless,
             jobs_wake: Arc::new(Notify::new()),
             job_clones: Repos::of_the_person(options.paths.root().join("repos")),
+            clone_base: options.clone_base.unwrap_or_else(|| repos::GITHUB.to_string()),
             paths: options.paths,
             store: Arc::clone(&store),
             keychain: options.keychain,

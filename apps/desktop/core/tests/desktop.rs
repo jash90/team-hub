@@ -382,6 +382,142 @@ async fn a_repository_is_mapped_only_when_its_origin_is_the_named_one() {
     assert!(listed[0].worktrees.is_empty());
 }
 
+/// A desktop app that clones from `base`, connected to a hub on which project WEB has the
+/// repository Acme/Web.
+async fn cloning_from(label: &str, base: &str) -> (Bench, FakeHub) {
+    let hub = FakeHub::start().await;
+    let base = base.to_string();
+    let bench = support::open_with(support::TempDir::new(label), move |options| options.clone_base = Some(base));
+
+    hub.state().repositories = Some(json!([{ "fullName": "acme/api", "defaultBranch": "main" }, { "fullName": "Acme/Web", "defaultBranch": "main" }]));
+    bench.connect(&hub).await;
+
+    (bench, hub)
+}
+
+fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+
+    names.sort();
+    names
+}
+
+async fn clone_into(bench: &Bench, github_repo: &str, parent: &Path) -> Result<Value, String> {
+    commands::invoke(&bench.desktop, "clone_repo", json!({ "projectKey": "web", "githubRepo": github_repo, "parent": parent.to_string_lossy() })).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_repository_is_cloned_into_a_new_folder_with_its_default_branch_and_mapped() {
+    let github = support::cloud::github("clone").await;
+    let (bench, _hub) = cloning_from("clone", &github.root.path().to_string_lossy()).await;
+    let parent = support::TempDir::new("clone-into");
+    let mapping = clone_into(&bench, "acme/web", parent.path()).await.unwrap();
+    let clone = parent.path().join("Web");
+
+    // Mapped exactly as a folder chosen by hand, under the server's name of the repository.
+    assert_eq!(mapping["projectKey"], "WEB");
+    assert_eq!(mapping["githubRepo"], "Acme/Web");
+    assert_eq!(mapping["path"], clone.to_string_lossy().as_ref());
+
+    // A working copy the person can use: the default branch is checked out, nothing changed.
+    assert_eq!(std::fs::read_to_string(clone.join("README.md")).unwrap(), "# web\n");
+    assert_eq!(git(&clone, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
+    assert_eq!(git(&clone, &["status", "--porcelain"]), "");
+    assert_eq!(names_in(parent.path()), ["Web"], "the unfinished folder is gone");
+
+    let listed = bench.desktop.run(|core| core.repos()).await.unwrap();
+
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].remote_matches, listed[0].default_branch.as_deref()), (Some(true), Some("origin/main")));
+
+    // The folder is there now and not empty: refused, and the clone in it is left as it was.
+    std::fs::write(clone.join("mine.txt"), "my own work\n").unwrap();
+
+    let refused = clone_into(&bench, "acme/web", parent.path()).await.unwrap_err();
+
+    assert!(refused.contains("already exists and is not empty"), "{refused}");
+    assert_eq!(std::fs::read_to_string(clone.join("mine.txt")).unwrap(), "my own work\n");
+    assert_eq!(names_in(parent.path()), ["Web"]);
+    assert_eq!(bench.desktop.run(|core| core.repos()).await.unwrap().len(), 1);
+
+    // An empty folder of that name is taken for the clone.
+    let other = support::TempDir::new("clone-into-empty");
+
+    std::fs::create_dir(other.path().join("Web")).unwrap();
+    clone_into(&bench, "Acme/Web", other.path()).await.unwrap();
+    assert!(other.path().join("Web/src/login.ts").exists());
+    assert_eq!(names_in(other.path()), ["Web"]);
+    assert_eq!(bench.desktop.run(|core| core.repos()).await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clone_git_may_not_read_says_how_to_sign_git_in_and_leaves_no_folder() {
+    // GitHub that answers only to a token: the app sends none of its own.
+    let github = support::cloud::github("clone-refused").await;
+    let (bench, _hub) = cloning_from("clone-refused", &github.url).await;
+    let parent = support::TempDir::new("clone-refused-into");
+    let refused = clone_into(&bench, "acme/web", parent.path()).await.unwrap_err();
+
+    assert!(refused.contains("could not read Acme/Web with your own git sign-in"), "{refused}");
+    assert!(refused.contains("gh auth setup-git") && refused.contains("choose the folder of your clone"), "{refused}");
+    assert!(names_in(parent.path()).is_empty(), "{:?}", names_in(parent.path()));
+    assert!(github.requests.lock().unwrap().iter().all(|(_, authorised)| !authorised));
+    assert!(bench.desktop.run(|core| core.repos()).await.unwrap().is_empty());
+
+    // A clone that fails for another reason says it as it is, and leaves nothing behind either.
+    let nowhere = support::TempDir::new("clone-nowhere");
+    let (bench, _hub) = cloning_from("clone-nowhere-app", &nowhere.path().to_string_lossy()).await;
+    let failed = clone_into(&bench, "acme/web", parent.path()).await.unwrap_err();
+
+    assert!(failed.contains("Acme/Web could not be cloned") && !failed.contains("Sign git in"), "{failed}");
+    assert!(names_in(parent.path()).is_empty(), "{:?}", names_in(parent.path()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_repository_of_the_project_is_cloned_and_only_into_a_folder_that_is_there() {
+    let github = support::cloud::github("clone-checks").await;
+    let (bench, hub) = cloning_from("clone-checks", &github.root.path().to_string_lossy()).await;
+    let parent = support::TempDir::new("clone-checks-into");
+
+    let other = clone_into(&bench, "acme/mobile", parent.path()).await.unwrap_err();
+    assert!(other.contains("acme/mobile is not connected to project WEB"), "{other}");
+
+    for bad in ["../web", "acme/web/../../x", "web"] {
+        let refused = clone_into(&bench, bad, parent.path()).await.unwrap_err();
+
+        assert!(refused.contains("is not a repository name"), "{bad}: {refused}");
+    }
+
+    let missing = parent.path().join("missing");
+
+    for folder in [missing.as_path(), Path::new("relative/folder")] {
+        let refused = clone_into(&bench, "acme/web", folder).await.unwrap_err();
+
+        assert!(refused.contains("is not a folder on this computer"), "{refused}");
+    }
+
+    assert!(!missing.exists());
+
+    // A folder left in the way is the person's: named, and not removed.
+    std::fs::create_dir(parent.path().join("Web.unfinished")).unwrap();
+    std::fs::write(parent.path().join("Web.unfinished/keep.txt"), "keep\n").unwrap();
+
+    let in_the_way = clone_into(&bench, "acme/web", parent.path()).await.unwrap_err();
+
+    assert!(in_the_way.contains("Web.unfinished is in the way"), "{in_the_way}");
+    assert!(parent.path().join("Web.unfinished/keep.txt").exists());
+    std::fs::remove_dir_all(parent.path().join("Web.unfinished")).unwrap();
+
+    // A server too old to list a project's repositories: nothing is cloned on trust.
+    hub.state().repositories = None;
+
+    let unlisted = clone_into(&bench, "acme/web", parent.path()).await.unwrap_err();
+
+    assert!(unlisted.contains("does not list the repositories of project WEB"), "{unlisted}");
+    assert!(names_in(parent.path()).is_empty(), "{:?}", names_in(parent.path()));
+    assert!(bench.desktop.run(|core| core.repos()).await.unwrap().is_empty());
+}
+
 // ---------- the life of a thread ----------
 
 #[tokio::test(flavor = "multi_thread")]

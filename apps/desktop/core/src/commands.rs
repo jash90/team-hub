@@ -90,6 +90,15 @@ struct RepoPath {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CloneRepo {
+    project_key: String,
+    github_repo: String,
+    /// The folder the clone gets a new folder in, named after the repository.
+    parent: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct MapRepo {
     project_key: String,
     path: String,
@@ -165,7 +174,7 @@ fn answer<T: Serialize>(value: CoreResult<T>) -> CoreResult<Value> {
 }
 
 /// Every command the interface may call.
-pub const COMMANDS: [&str; 41] = [
+pub const COMMANDS: [&str; 42] = [
     "status",
     "connect",
     "sign_in",
@@ -190,6 +199,7 @@ pub const COMMANDS: [&str; 41] = [
     "repos",
     "check_repo",
     "map_repo",
+    "clone_repo",
     "unmap_repo",
     "threads",
     "thread",
@@ -312,6 +322,11 @@ async fn dispatch(desktop: &Desktop, command: &str, args: Value) -> CoreResult<V
             let MapRepo { project_key, path, github_repo } = arguments(command, args)?;
 
             desktop.run(move |core| answer(core.map_repo(&project_key, github_repo.as_deref(), &path))).await
+        }
+        "clone_repo" => {
+            let CloneRepo { project_key, github_repo, parent } = arguments(command, args)?;
+
+            desktop.run(move |core| answer(core.clone_repo(&project_key, &github_repo, &parent))).await
         }
         "unmap_repo" => {
             let ById { id } = arguments(command, args)?;

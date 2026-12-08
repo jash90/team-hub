@@ -678,11 +678,21 @@ fn remote_git(auth: Option<&RemoteAuth>) -> Command {
 /// Clones `url` into `path` without checking anything out: the clone only holds history, and
 /// every piece of work gets a tree of its own.
 pub fn clone(url: &str, path: &Path, auth: Option<&RemoteAuth>) -> CoreResult<()> {
+    clone_with(url, path, auth, &["--no-checkout"])
+}
+
+/// Clones `url` into `path` as a person's own working copy: the default branch is checked out,
+/// and nothing of the clone's configuration remembers how it was made.
+pub fn clone_working_copy(url: &str, path: &Path, auth: Option<&RemoteAuth>) -> CoreResult<()> {
+    clone_with(url, path, auth, &[])
+}
+
+fn clone_with(url: &str, path: &Path, auth: Option<&RemoteAuth>, options: &[&str]) -> CoreResult<()> {
     if url.starts_with('-') {
         return Err(CoreError::git("clone", "the repository's address is not usable"));
     }
 
-    let output = remote_git(auth).args(["clone", "--quiet", "--no-checkout", "--", url]).arg(path).output()?;
+    let output = remote_git(auth).args(["clone", "--quiet"]).args(options).args(["--", url]).arg(path).output()?;
 
     finished(output, &["clone"]).map(|_| ())
 }

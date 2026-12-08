@@ -63,6 +63,44 @@ pub fn parse_name(name: &str) -> CoreResult<(String, String)> {
     }
 }
 
+/// Where `owner/name` is cloned from under `base`: `https://github.com/acme/web.git`.
+pub fn clone_url(base: &str, owner: &str, repo: &str) -> String {
+    format!("{}/{owner}/{repo}.git", base.trim().trim_end_matches('/'))
+}
+
+/// What git says when it may not read a repository: nobody signed in, a sign-in it does not
+/// take, or a private repository GitHub hides from whoever asked.
+fn is_refused_access(reason: &str) -> bool {
+    let reason = reason.to_lowercase();
+
+    [
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "authentication failed",
+        "invalid username or password",
+        "repository not found",
+        "permission denied",
+        "access denied",
+        "returned error: 401",
+        "returned error: 403",
+    ]
+    .iter()
+    .any(|sign| reason.contains(sign))
+}
+
+/// A clone the person asked for that did not work, said so they know what to do next. The
+/// app has no GitHub token of its own: git reads the repository with the person's sign-in.
+pub fn clone_failure(name: &str, error: CoreError) -> CoreError {
+    match error {
+        CoreError::Git { command, reason } if is_refused_access(&reason) => CoreError::not_possible(format!(
+            "Git on this computer could not read {name} with your own git sign-in (git {command}: {reason}). Sign git in to GitHub, with a credential helper or with the GitHub CLI (gh auth login, then gh auth setup-git), and try again; or clone it yourself and choose the folder of your clone"
+        )),
+        CoreError::Git { command, reason } => CoreError::not_possible(format!("{name} could not be cloned (git {command}: {reason})")),
+        error => error,
+    }
+}
+
 impl Repos {
     /// A headless runner's clones, under `root`, of repositories at `base` unless the work says
     /// another address.
@@ -112,7 +150,7 @@ impl Repos {
     }
 
     fn url_of(&self, work: Option<&WorkGit>, owner: &str, repo: &str) -> String {
-        format!("{}/{owner}/{repo}.git", self.base_of(work))
+        clone_url(self.base_of(work), owner, repo)
     }
 
     fn alone<T>(&self, clone: &Path, work: impl FnOnce() -> CoreResult<T>) -> CoreResult<T> {
@@ -246,6 +284,33 @@ mod tests {
             assert_eq!(enterprise.url_of(Some(&work), "acme", "web"), "https://ghes.example/acme/web.git", "{odd:?}");
             assert!(matches!(enterprise.auth_of(Some(&work)), Ok(Some(RemoteAuth::Token { base, .. })) if base == "https://ghes.example"), "{odd:?}");
         }
+    }
+
+    #[test]
+    fn a_repository_is_cloned_from_its_address_on_github() {
+        assert_eq!(clone_url(GITHUB, "acme", "web"), "https://github.com/acme/web.git");
+        assert_eq!(clone_url(" https://github.com/ ", "acme", "web"), "https://github.com/acme/web.git");
+    }
+
+    #[test]
+    fn a_clone_git_may_not_read_says_how_to_sign_git_in() {
+        for reason in [
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "remote: Repository not found.\nfatal: repository 'https://github.com/acme/secret.git/' not found",
+            "remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/acme/web.git/'",
+            "fatal: unable to access 'https://github.com/acme/web.git/': The requested URL returned error: 403",
+        ] {
+            let said = clone_failure("acme/web", CoreError::git("clone", reason)).to_string();
+
+            assert!(said.contains("acme/web") && said.contains("Sign git in") && said.contains("gh auth setup-git"), "{said}");
+            assert!(said.contains("choose the folder of your clone"), "{said}");
+        }
+
+        // Anything else is said as it is, without sending the person to sign in.
+        let offline = clone_failure("acme/web", CoreError::git("clone", "fatal: unable to access: Could not resolve host: github.com")).to_string();
+
+        assert!(offline.contains("could not be cloned") && offline.contains("Could not resolve host") && !offline.contains("Sign git in"), "{offline}");
+        assert!(matches!(clone_failure("acme/web", CoreError::NotConnected), CoreError::NotConnected));
     }
 
     #[test]
