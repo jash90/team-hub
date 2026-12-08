@@ -146,6 +146,9 @@ export, which waits in the database for a few days, is refused then too, but cou
   it authorizes the app and their own GitHub token lists that installation. A new key cannot be
   pasted in yet: removing the app here and registering it again makes a new app, which every
   account then installs again.
+- The instance's operator (its administrator) sees the name and storage use of every
+  organization and sets its quota (Settings → Storage), and gets no rights inside any of them:
+  an organization's projects, issues and settings are only its members'.
 - A private project is indistinguishable from a missing one for people outside it.
 - Attachments are served so that nothing in them can run script.
 

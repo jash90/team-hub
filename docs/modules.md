@@ -204,9 +204,9 @@ interface then asks for the list of projects again.
   role or "not found"; call `.require_edit()` / `.require_admin()` before changing things.
   An organization's settings and connections need `user.require_owner()`: its owners
   (`org_member.role`) run it, and own every project in it. What is every organization's at
-  once (switching modules, sending mail, the GitHub App's registration) needs
-  `user.require_operator()`: the instance's administrator (`user.role`), who owns nothing in an
-  organization for being it (TEAM-62). Work in the background acts as a person through
+  once (switching modules, sending mail, the GitHub App's registration, every organization's
+  storage use and quota) needs `user.require_operator()`: the instance's administrator
+  (`user.role`), who owns nothing in an organization for being it (TEAM-62). Work in the background acts as a person through
   `hub_app::auth::acting_in(connection, user_id, org_id)`, with their role in the project's
   organization. Whether somebody is active is their membership's (`org_member.active`), each
   organization's own; the account's `user.active` is no organization's to change. A person

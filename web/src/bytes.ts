@@ -42,6 +42,15 @@ export function gbToBytes(text: string): number | null {
   return Math.round(Number(trimmed) * GB);
 }
 
+/**
+ * Whether saving `bytes` as an organization's quota changes anything: a value other than its
+ * quota, or its quota while that is still the instance's default, which then stays when the
+ * default changes.
+ */
+export function changesQuota(storage: { quotaBytes: number; customQuota: boolean }, bytes: number | null): boolean {
+  return bytes !== null && (!storage.customQuota || bytes !== storage.quotaBytes);
+}
+
 /** How full a quota is, from 0 to 1; past it counts as full. */
 export function share(used: number, quota: number): number {
   if (quota <= 0) {

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { bytesToGb, formatBytes, gbToBytes, share } from '../src/bytes.ts';
+import { bytesToGb, changesQuota, formatBytes, gbToBytes, share } from '../src/bytes.ts';
 
 const GB = 1024 ** 3;
 
@@ -41,4 +41,15 @@ test('how full a quota is stays between empty and full', () => {
   assert.equal(share(150, 100), 1, 'past the quota is full');
   assert.equal(share(1, 0), 1, 'a quota of nothing is full once anything is kept');
   assert.equal(share(0, 0), 0);
+});
+
+test('a quota can be saved when it differs, or to keep the default value as its own', () => {
+  const byDefault = { quotaBytes: 5 * GB, customQuota: false };
+  const own = { quotaBytes: 5 * GB, customQuota: true };
+
+  assert.equal(changesQuota(byDefault, 5 * GB), true, 'the default value, pinned so a new default leaves it alone');
+  assert.equal(changesQuota(byDefault, 6 * GB), true);
+  assert.equal(changesQuota(own, 5 * GB), false, 'its own quota already');
+  assert.equal(changesQuota(own, 6 * GB), true);
+  assert.equal(changesQuota(byDefault, null), false, 'not a number');
 });

@@ -40,8 +40,8 @@ pub struct AuthUser {
     pub id: Id,
     pub name: String,
     pub email: String,
-    /// The role on the instance: [`Role::Admin`] is its operator, which gives no power in any
-    /// organization.
+    /// The role on the instance: [`Role::Admin`] is its operator, who sees every organization's
+    /// name and storage use and sets its quota, and has no other power in any organization.
     pub role: Role,
     /// The organization the request acts in: the session's, or the token's. The caller is an
     /// active member of it, checked on every request.
@@ -89,7 +89,8 @@ impl AuthUser {
     }
 
     /// Whether the caller runs the instance: what is every organization's at once (the modules,
-    /// sending mail, the GitHub App). It says nothing about any organization.
+    /// sending mail, the GitHub App, the disk: each organization's name, storage use and quota).
+    /// It gives no rights inside any organization.
     pub fn is_operator(&self) -> bool {
         self.role == Role::Admin
     }

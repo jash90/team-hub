@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgStorage } from '../bindings/OrgStorage.ts';
-import { bytesToGb, gbToBytes, share } from '../bytes.ts';
+import { bytesToGb, changesQuota, gbToBytes, share } from '../bytes.ts';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
 import { formatSize, t } from '../i18n/index.ts';
 import { useRemote } from '../session.tsx';
@@ -122,7 +122,7 @@ function QuotaRow({ storage, onSaved }: { storage: OrgStorage; onSaved: () => vo
       <td>
         <form className="inline-form" onSubmit={submit}>
           <input className="input" inputMode="decimal" aria-label={t('Quota (GB)')} value={text} onChange={(event) => setText(event.target.value)} />
-          <Button type="submit" disabled={busy || bytes === null || bytes === storage.quotaBytes}>
+          <Button type="submit" disabled={busy || !changesQuota(storage, bytes)}>
             {t('Save')}
           </Button>
           {storage.customQuota && (

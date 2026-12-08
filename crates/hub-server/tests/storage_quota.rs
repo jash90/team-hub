@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration, TimeZone, Utc};
 use common::{other_org, Client};
-use http_body_util::BodyExt;
+use http_body_util::channel::Sender;
+use http_body_util::{BodyExt, Channel};
 use hub_app::config::FreeSpace;
 use hub_app::db::query_one;
 use hub_app::services::storage;
@@ -23,6 +24,8 @@ use hub_app::{App, Config};
 use hub_mod_e2e::artifacts;
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tower::ServiceExt;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -117,7 +120,7 @@ async fn hub(quota: i64) -> Hub {
 }
 
 /// A request with a raw body, as the browser or a runner sends a file.
-async fn raw(client: &Client, method: Method, path: &str, headers: &[(&str, String)], body: Vec<u8>) -> (StatusCode, Value) {
+async fn raw(client: &Client, method: Method, path: &str, headers: &[(&str, String)], body: impl Into<Body>) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(path);
 
     if let Some(cookie) = &client.cookie {
@@ -132,7 +135,7 @@ async fn raw(client: &Client, method: Method, path: &str, headers: &[(&str, Stri
         request = request.header(*name, value);
     }
 
-    let response = client.router.clone().oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
+    let response = client.router.clone().oneshot(request.body(body.into()).unwrap()).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
 
@@ -154,6 +157,29 @@ async fn artifact(client: &Client, run: i64, path: &str, size: usize, declared: 
     }
 
     raw(client, Method::PUT, &format!("/api/m/e2e/runs/{run}/artifacts?path={path}"), &headers, vec![b'v'; size]).await
+}
+
+/// A file of a test run whose body arrives while the test sends it: the server reads a chunk only
+/// once it is sent, and the body ends when the sender is dropped. With `declared`, the request
+/// says how long the body is.
+fn streamed(client: &Client, run: i64, path: &str, declared: Option<usize>) -> (Sender<Bytes>, JoinHandle<(StatusCode, Value)>) {
+    let (sender, body) = Channel::<Bytes>::new(1);
+    let mut headers = vec![("content-type", "application/octet-stream".to_string())];
+
+    if let Some(size) = declared {
+        headers.push(("content-length", size.to_string()));
+    }
+
+    let (client, path) = (client.clone(), format!("/api/m/e2e/runs/{run}/artifacts?path={path}"));
+    let answer = tokio::spawn(async move { raw(&client, Method::PUT, &path, &headers, Body::new(body)).await });
+
+    (sender, answer)
+}
+
+/// The server's answer, which must come within a few seconds: the test would otherwise wait for a
+/// body the server should not be waiting for.
+async fn answered(answer: JoinHandle<(StatusCode, Value)>) -> (StatusCode, Value) {
+    timeout(std::time::Duration::from_secs(10), answer).await.expect("the server answers without waiting for the rest of the body").unwrap()
 }
 
 fn code(answer: &Value) -> &str {
@@ -227,6 +253,50 @@ async fn a_test_run_file_is_counted_and_one_past_the_quota_leaves_nothing_on_dis
 }
 
 #[tokio::test]
+async fn a_test_run_file_is_refused_before_more_of_it_is_read_than_the_quota_has_room_for() {
+    let hub = hub(100).await;
+    let Hub { app, admin, web_run, .. } = &hub;
+    assert_eq!(attach(admin, "WEB-1", 90).await.0, StatusCode::OK);
+
+    // Said to be longer than the room left: refused before a byte of the body is read.
+    let (_sender, answer) = streamed(admin, *web_run, "a/declared.png", Some(11));
+    let (status, answer) = answered(answer).await;
+    assert_eq!((status, code(&answer)), (StatusCode::PAYLOAD_TOO_LARGE, "storage_quota"), "{answer}");
+
+    // Not said: refused as soon as more has arrived than there is room for, though the body goes on.
+    let (mut sender, answer) = streamed(admin, *web_run, "a/undeclared.png", None);
+    sender.send_data(Bytes::from(vec![b'v'; 11])).await.unwrap();
+    let (status, answer) = answered(answer).await;
+    assert_eq!((status, code(&answer)), (StatusCode::PAYLOAD_TOO_LARGE, "storage_quota"), "{answer}");
+    drop(sender);
+
+    assert_eq!(count(app, "SELECT count(*) FROM e2e_artifact"), 0);
+    assert_eq!(run_files(app, *web_run), 0);
+    assert_eq!(used(app, 1), 90);
+}
+
+#[tokio::test]
+async fn a_test_run_file_is_refused_when_the_quota_filled_up_while_it_arrived() {
+    let hub = hub(100).await;
+    let Hub { app, admin, web_run, .. } = &hub;
+
+    // The upload starts with the whole quota free, and its first chunk is read.
+    let (mut sender, answer) = streamed(admin, *web_run, "a/race.png", None);
+    sender.send_data(Bytes::from(vec![b'v'; 10])).await.unwrap();
+    sender.send_data(Bytes::from(vec![b'v'; 10])).await.unwrap();
+
+    // Meanwhile another upload takes most of it. The file, 20 bytes, fits the room the upload
+    // started with, but no longer what is left: it is looked at again before it is recorded.
+    assert_eq!(attach(admin, "WEB-1", 90).await.0, StatusCode::OK);
+    drop(sender);
+    let (status, answer) = answered(answer).await;
+    assert_eq!((status, code(&answer)), (StatusCode::PAYLOAD_TOO_LARGE, "storage_quota"), "{answer}");
+    assert_eq!(count(app, "SELECT count(*) FROM e2e_artifact"), 0);
+    assert_eq!(run_files(app, *web_run), 0);
+    assert_eq!(used(app, 1), 90);
+}
+
+#[tokio::test]
 async fn the_operator_raises_a_quota_and_the_upload_then_goes_through() {
     let hub = hub(100).await;
     let Hub { app, admin, olga, .. } = &hub;
@@ -256,6 +326,13 @@ async fn the_operator_raises_a_quota_and_the_upload_then_goes_through() {
     let second = organizations.iter().find(|org| org["orgId"] == 2).unwrap();
     assert_eq!((first["usedBytes"].as_i64(), first["quotaBytes"].as_i64(), first["customQuota"].as_bool()), (Some(130), Some(200), Some(true)));
     assert_eq!((second["usedBytes"].as_i64(), second["quotaBytes"].as_i64(), second["customQuota"].as_bool()), (Some(0), Some(100), Some(false)));
+
+    // Seeing every organization gives the operator no way into one they are no member of.
+    assert_eq!(admin.refused(Method::GET, "/api/projects/OTH", None).await, StatusCode::NOT_FOUND);
+
+    // The default's own value, set, becomes the organization's own quota: a new default leaves it.
+    let pinned = admin.put("/api/admin/orgs/2/quota", json!({ "quotaBytes": 100 })).await;
+    assert_eq!((pinned["quotaBytes"].as_i64(), pinned["customQuota"].as_bool()), (Some(100), Some(true)));
 
     // Lowered below what it uses, it deletes nothing; uploads wait until enough is gone. Back to
     // the default with none.
@@ -405,8 +482,15 @@ async fn the_cleanup_of_old_recordings_gives_their_bytes_back() {
     assert_eq!((rows, files), (1, 1));
     assert_eq!((used(app, 1), used(app, 2)), (30, 200));
 
-    // The whole round, every organization; and it counts again at its end without changing a
-    // total that was right.
+    let (rows, files) = artifacts::expire(app, 2, later).unwrap();
+    assert_eq!((rows, files), (1, 1));
+    assert_eq!((used(app, 1), used(app, 2)), (30, 0));
+    assert_eq!(storage::recount(app).unwrap(), Vec::<i64>::new(), "the totals were right without counting again");
+
+    // The whole round, every organization, ends by counting again: a total gone wrong is right
+    // again after it, and one that was right stays.
+    exec(app, "UPDATE org_storage SET attachment_bytes = 999 WHERE org_id = 1");
+    exec(app, "DELETE FROM e2e_storage WHERE org_id = 1");
     hub_app::services::retention::clean(app, later).unwrap();
     assert_eq!((used(app, 1), used(app, 2)), (30, 0));
 }
@@ -414,30 +498,32 @@ async fn the_cleanup_of_old_recordings_gives_their_bytes_back() {
 #[tokio::test]
 async fn usage_is_counted_again_from_the_rows() {
     let hub = hub(1_000_000).await;
-    let Hub { app, admin, olga, web_run, .. } = &hub;
+    let Hub { app, admin, olga, web_run, oth_run, .. } = &hub;
 
     attach(admin, "WEB-1", 12).await;
     artifact(admin, *web_run, "a/shot.png", 8, true).await;
     attach(olga, "OTH-1", 5).await;
+    artifact(olga, *oth_run, "a/shot.png", 6, true).await;
 
     // A row written straight into the table, as an older version or a fixture would: it gets its
     // organization and counts.
     exec(
         app,
-        &format!("INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES ({web_run}, 'b/old.png', 'screenshot', 4, 'old', '2027-01-01T00:00:00.000Z')"),
+        &format!("INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES ({web_run}, 'b/old.png', 'screenshot', 5, 'old', '2027-01-01T00:00:00.000Z')"),
     );
     assert_eq!(count(app, "SELECT org_id FROM e2e_artifact WHERE path = 'b/old.png'"), 1);
-    assert_eq!((used(app, 1), used(app, 2)), (24, 5));
+    assert_eq!((used(app, 1), used(app, 2)), (25, 11));
     assert_eq!(storage::recount(app).unwrap(), Vec::<i64>::new());
 
-    // A total gone wrong is put right, and said: the core's for attachments, the e2e module's
-    // for test run files.
+    // A total gone wrong is put right, and said: the core's for organization 1's attachments,
+    // the e2e module's for organization 2's test run files.
     exec(app, "UPDATE org_storage SET attachment_bytes = 999 WHERE org_id = 1");
-    exec(app, "DELETE FROM e2e_storage WHERE org_id = 1");
-    exec(app, "DELETE FROM org_storage WHERE org_id = 2");
-    assert_ne!(used(app, 1), 24);
+    exec(app, "DELETE FROM e2e_storage WHERE org_id = 2");
+    assert_eq!((used(app, 1), used(app, 2)), (1012, 5));
     assert_eq!(storage::recount(app).unwrap(), vec![1, 2]);
-    assert_eq!((used(app, 1), used(app, 2)), (24, 5));
+    assert_eq!((used(app, 1), used(app, 2)), (25, 11));
     assert_eq!(count(app, "SELECT attachment_bytes FROM org_storage WHERE org_id = 1"), 12);
-    assert_eq!(count(app, "SELECT used_bytes FROM e2e_storage WHERE org_id = 1"), 12);
+    assert_eq!(count(app, "SELECT used_bytes FROM e2e_storage WHERE org_id = 1"), 13);
+    assert_eq!(count(app, "SELECT attachment_bytes FROM org_storage WHERE org_id = 2"), 5);
+    assert_eq!(count(app, "SELECT used_bytes FROM e2e_storage WHERE org_id = 2"), 6);
 }
