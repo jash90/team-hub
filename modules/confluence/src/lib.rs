@@ -14,6 +14,7 @@ pub mod types;
 
 use axum::Router;
 use hub_app::{App, Module, ModuleMeta};
+use hub_app::services::exports::OrgTable;
 
 pub struct ConfluenceModule;
 
@@ -85,6 +86,22 @@ impl Module for ConfluenceModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         MIGRATIONS
+    }
+
+    fn org_tables(&self) -> Vec<OrgTable> {
+        let spaces = "SELECT id FROM wiki_space WHERE org_id = ?1";
+
+        vec![
+            OrgTable::rows("confluence_import", format!("SELECT * FROM confluence_import WHERE space_id IN ({spaces})")),
+            OrgTable::rows(
+                "confluence_locked",
+                format!("SELECT * FROM confluence_locked WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id IN ({spaces}))"),
+            ),
+            OrgTable::rows(
+                "confluence_push",
+                format!("SELECT * FROM confluence_push WHERE page_id IN (SELECT id FROM wiki_page WHERE space_id IN ({spaces}))"),
+            ),
+        ]
     }
 
     fn routes(&self) -> Option<Router<App>> {

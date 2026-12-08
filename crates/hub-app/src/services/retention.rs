@@ -10,7 +10,9 @@
 //! - the transcript of finished agent runs, after 90 days (the agents module); the run itself,
 //!   with its summary, stays;
 //! - the recordings of test runs, after 30 days, from disk too (the e2e module); the run, its
-//!   results, its screenshots and its other files stay.
+//!   results, its screenshots and its other files stay;
+//! - an archive of the organization's data that an owner asked for, 7 days after it was ready,
+//!   from disk too, and a failed one 7 days after it was asked for (`services::exports`).
 //!
 //! Files removed here stop counting against the organization's storage quota (`services::storage`);
 //! each round ends by counting every organization's usage again.
@@ -97,6 +99,7 @@ pub fn clean_org(app: &App, org_id: Option<Id>, now: DateTime<Utc>) -> ApiResult
     if let Some(org_id) = org_id {
         removed.extend(notifications(app, org_id, now)?);
         removed.push(audit_log(app, org_id, now)?);
+        removed.extend(super::exports::clean_up(app, org_id, now)?);
     }
 
     for module in &app.modules {

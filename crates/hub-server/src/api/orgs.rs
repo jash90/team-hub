@@ -1,18 +1,25 @@
 //! The organization the caller acts in, the ones they belong to, switching a browser session
-//! between them (TEAM-62), and founding a new one (TEAM-64).
+//! between them (TEAM-62), founding a new one (TEAM-64), and the archive of its data that its
+//! owners download (TEAM-63).
 
-use axum::extract::{Query, State};
-use axum::http::HeaderMap;
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::Utc;
 use hub_app::auth::{self, Account};
 use hub_app::client::ClientIp;
 use hub_app::services::audit::{self, AuditQuery};
-use hub_app::services::{orgs, signup, storage};
-use hub_app::{ApiError, App, AuthUser};
-use hub_core::{AuditPage, Id, MyOrganization, OrgStorage, Organization};
+use hub_app::services::{exports, orgs, signup, storage};
+use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_core::{AuditPage, Id, MyOrganization, OrgExport, OrgStorage, Organization};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
 
 use super::shared::Reply;
 
@@ -22,6 +29,8 @@ pub fn routes() -> Router<App> {
         .route("/org", get(current).patch(rename))
         .route("/org/storage", get(org_storage))
         .route("/org/audit", get(audit_log))
+        .route("/org/export", get(latest_export).post(start_export))
+        .route("/org/export/{id}/download", get(download_export))
         .route("/session/org", post(switch))
         .route("/orgs", post(found))
 }
@@ -81,6 +90,46 @@ async fn audit_log(State(app): State<App>, user: AuthUser, Query(query): Query<A
     }
 
     app.run(move |app| app.read(|connection| audit::list(connection, user.org, &query))).await.map(Json)
+}
+
+/// Its owners ask for an archive of the organization's data and files (TEAM-63). It is made in the
+/// background; the answer is the archive as it starts. Refused (409) while one is being made.
+async fn start_export(State(app): State<App>, user: AuthUser) -> Reply<OrgExport> {
+    app.run(move |app| {
+        let export = exports::request(app, &user)?;
+        exports::spawn(app, export.id);
+
+        Ok(export)
+    })
+    .await
+    .map(Json)
+}
+
+/// The organization's newest archive, being made, ready or failed, or none; for its owners.
+async fn latest_export(State(app): State<App>, user: AuthUser) -> Reply<Option<OrgExport>> {
+    user.require_owner()?;
+    app.run(move |app| app.read(|connection| exports::latest(connection, user.org, Utc::now()))).await.map(Json)
+}
+
+/// Streams a ready archive to an owner of its organization, for seven days after it was made.
+async fn download_export(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, request: Request) -> ApiResult<Response> {
+    let (file, name) = app.run(move |app| app.read(|connection| exports::download(app, connection, &user, id, Utc::now()))).await?;
+    // `ServeFile` streams from disk and answers `Range`, so a broken download can go on.
+    let answer = ServeFile::new(&file).oneshot(request).await.map_err(|error| ApiError::internal(format!("export: {error}")))?;
+
+    if answer.status() == StatusCode::NOT_FOUND {
+        return Err(ApiError::not_found("Export"));
+    }
+
+    let mut answer = answer.map(Body::new).into_response();
+    let disposition = format!("attachment; filename=\"{name}\"");
+    let headers = answer.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    headers.insert(CONTENT_DISPOSITION, HeaderValue::from_str(&disposition).map_err(|_| ApiError::internal("the name of an archive is not a header value"))?);
+    headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+
+    Ok(answer)
 }
 
 #[derive(Deserialize)]

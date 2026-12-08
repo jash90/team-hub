@@ -476,6 +476,9 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "org_audit_append_only".to_string(),
         "CREATE TRIGGER org_audit_append_only BEFORE UPDATE ON org_audit\nBEGIN SELECT RAISE(ABORT, 'the audit log is only ever added to'); END".to_string(),
     );
+    // The archives of an organization's data (TEAM-63): one being made at a time, found by organization.
+    expected.insert("org_export_running".to_string(), "CREATE UNIQUE INDEX org_export_running ON org_export (org_id) WHERE state = 'running'".to_string());
+    expected.insert("org_export_by_org".to_string(), "CREATE INDEX org_export_by_org ON org_export (org_id, id)".to_string());
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

@@ -709,6 +709,36 @@ pub struct InstanceStorage {
     pub organizations: Vec<OrgStorage>,
 }
 
+string_enum!(
+    /// Where an archive of an organization's data stands (TEAM-63): being made in the background,
+    /// ready to download until it expires, or failed.
+    OrgExportState { Running => "running", Ready => "ready", Failed => "failed" }
+);
+
+/// An archive of an organization's data and files that one of its owners asked for (TEAM-63). It
+/// is made in the background; once ready its owners download it from `download_url` until
+/// `expires_at`, seven days later, when it is deleted. Only the newest ready one is kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OrgExport {
+    pub id: Id,
+    pub state: OrgExportState,
+    /// The owner who asked for it; `None` once their account is gone.
+    pub requested_by: Option<Id>,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+    /// Until when a ready archive can be downloaded.
+    pub expires_at: Option<String>,
+    /// The size of a ready archive.
+    pub size_bytes: Option<i64>,
+    /// Where an owner downloads a ready archive that has not expired.
+    pub download_url: Option<String>,
+    /// While this archive is being made, or once it failed: the earlier one that can still be
+    /// downloaded, if any. Only a newer archive that is ready replaces it.
+    pub earlier: Option<Box<OrgExport>>,
+}
+
 /// A desktop app that asks to be connected to the account of whoever reads this.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -885,6 +915,7 @@ string_enum!(
         OrgRenamed => "org.renamed",
         OrgFounded => "org.founded",
         OrgQuotaChanged => "org.quota_changed",
+        OrgExported => "org.exported",
         MemberAdded => "member.added",
         MemberRoleChanged => "member.role_changed",
         MemberInstanceRoleChanged => "member.instance_role_changed",

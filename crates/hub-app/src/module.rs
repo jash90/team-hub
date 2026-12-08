@@ -15,6 +15,7 @@ use crate::access::ProjectAccess;
 use crate::app::{Actor, App, Event, Tx};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
+use crate::services::exports::OrgTable;
 use crate::services::retention::Removed;
 
 #[derive(Debug, Clone, Copy)]
@@ -214,6 +215,25 @@ pub trait Module: Send + Sync + 'static {
     /// at the end of each round, in a write transaction.
     fn recount_stored_bytes(&self, _connection: &Connection) -> ApiResult<Vec<Id>> {
         Ok(Vec::new())
+    }
+
+    /// Every table of the module's, and what of it goes into the archive of an organization's
+    /// data that its owners download (TEAM-63, `services::exports`): its rows, as a query whose
+    /// `?1` is the organization's id and that selects nothing of another organization
+    /// (`OrgTable::of_org`, `of_projects`, `of_issues` cover most tables), or nothing, with the
+    /// reason (`OrgTable::left`): credentials, digests and sealed secrets never go, nor a column
+    /// whose name looks like one (`exports::secret_looking`). Every table the module's migrations
+    /// make must be here, once; a test checks it. Called for switched-off modules too.
+    fn org_tables(&self) -> Vec<OrgTable> {
+        Vec::new()
+    }
+
+    /// The kinds of things this module puts at an end of a `link` besides issues (the wiki:
+    /// `page`), each with a query of the ids, as text, of the organization `?1`'s. An
+    /// organization's archive takes the links with an end among its things, besides those with
+    /// an end at one of its issues. Called for switched-off modules too.
+    fn org_link_ends(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
     }
 
     /// Called after the transaction that produced the event has committed.

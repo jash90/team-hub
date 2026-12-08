@@ -32,6 +32,7 @@ use hub_app::access::{not_archived, visible_projects};
 use hub_app::db::{placeholders, query_all};
 use hub_app::services::retention::{self, Removed};
 use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta, Tx};
+use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
 use hub_core::{DemoLanguage, Id, IssueRow};
 use rusqlite::types::Value as SqlValue;
@@ -68,6 +69,18 @@ impl Module for AgentsModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         schema::MIGRATIONS
+    }
+
+    fn org_tables(&self) -> Vec<OrgTable> {
+        let runs = format!("SELECT id FROM agent_run WHERE project_id IN ({ORG_PROJECTS})");
+
+        vec![
+            OrgTable::of_projects("agent_run"),
+            OrgTable::rows("agent_run_event", format!("SELECT * FROM agent_run_event WHERE run_id IN ({runs})")),
+            OrgTable::rows("agent_proposal", format!("SELECT * FROM agent_proposal WHERE run_id IN ({runs})")),
+            OrgTable::rows("agent_run_changes", format!("SELECT * FROM agent_run_changes WHERE run_id IN ({runs})")),
+            OrgTable::of_org("agent_runner"),
+        ]
     }
 
     fn routes(&self) -> Option<Router<App>> {

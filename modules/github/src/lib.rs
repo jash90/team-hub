@@ -25,6 +25,7 @@ use hub_app::db::query_all;
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::services::retention::{self, Removed};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
+use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::dev::DriftKind;
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
 use hub_core::{DemoLanguage, Id, IssueRow};
@@ -148,6 +149,26 @@ impl Module for GithubModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         schema::MIGRATIONS
+    }
+
+    fn org_tables(&self) -> Vec<OrgTable> {
+        let repos = format!("SELECT id FROM gh_repo WHERE project_id IN ({ORG_PROJECTS})");
+
+        vec![
+            OrgTable::of_projects("gh_repo"),
+            OrgTable::rows("gh_pr", format!("SELECT * FROM gh_pr WHERE repo_id IN ({repos})")),
+            OrgTable::rows("gh_branch", format!("SELECT * FROM gh_branch WHERE repo_id IN ({repos})")),
+            OrgTable::rows("gh_commit", format!("SELECT * FROM gh_commit WHERE repo_id IN ({repos})")),
+            OrgTable::of_issues("gh_ref"),
+            OrgTable::of_issues("gh_drift"),
+            OrgTable::of_projects("gh_rule"),
+            OrgTable::of_org("gh_delivery"),
+            OrgTable::of_org("gh_installation"),
+            OrgTable::rows("gh_installation_repo", "SELECT * FROM gh_installation_repo WHERE installation_id IN (SELECT id FROM gh_installation WHERE org_id = ?1)"),
+            OrgTable::of_org("gh_unfinished_installation"),
+            OrgTable::left("gh_oauth_state", "trips to GitHub under way: credentials"),
+            OrgTable::left("gh_user_link", "the GitHub account each person linked: their account's, not the organization's"),
+        ]
     }
 
     /// The organization's log of deliveries, once older than `GITHUB_DELIVERY_DAYS`; with `None`,
