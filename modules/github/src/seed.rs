@@ -4,7 +4,7 @@
 //! Titles, branch names and commit messages come in both languages of the demo; numbers,
 //! dates and commit SHAs are the same in both.
 
-use chrono::{Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
 use hub_app::{Actor, ApiResult, App};
 use hub_core::demo::{DemoLanguage, DemoText as Text};
@@ -15,8 +15,11 @@ use crate::drift::recompute_all;
 use crate::ingest::ingest;
 use crate::routes::connect_repo;
 
-fn at(day: i64, hour: i64) -> String {
-    (Utc::now() + Duration::days(day) - Duration::hours(hour % 6) - Duration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true)
+/// A moment `day` days from `now` (negative: before it). Every time of one seeding is taken from
+/// the same `now`, so the order of pull requests and commits is the same in every seeding, also
+/// when one runs across the turn of a second.
+fn at(now: DateTime<Utc>, day: i64, hour: i64) -> String {
+    (now + Duration::days(day) - Duration::hours(hour % 6) - Duration::minutes(10)).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 /// The shop's repository is named in the language of the demo, the platform's reads the same in both.
@@ -245,7 +248,7 @@ fn commit_sha(repo: Text, branch: Text, message: &str) -> String {
     sha(&format!("{}{}{message}", repo.pl, branch.pl))
 }
 
-fn push(language: DemoLanguage, repo: Text, branch: Text, author: &str, messages: &[Text], day: i64) -> Value {
+fn push(now: DateTime<Utc>, language: DemoLanguage, repo: Text, branch: Text, author: &str, messages: &[Text], day: i64) -> Value {
     let repo_name = repo.pick(language);
     let commits: Vec<Value> = messages
         .iter()
@@ -256,7 +259,7 @@ fn push(language: DemoLanguage, repo: Text, branch: Text, author: &str, messages
             json!({
                 "id": id,
                 "message": message.pick(language),
-                "timestamp": at(day, index as i64),
+                "timestamp": at(now, day, index as i64),
                 "url": format!("https://github.com/{repo_name}/commit/{id}"),
                 "author": { "name": author, "username": author, "email": format!("{author}@users.noreply.github.com") },
             })
@@ -273,7 +276,7 @@ fn push(language: DemoLanguage, repo: Text, branch: Text, author: &str, messages
     })
 }
 
-fn pull_request(language: DemoLanguage, pull: &Pull, author: &str, action: &str) -> Value {
+fn pull_request(now: DateTime<Utc>, language: DemoLanguage, pull: &Pull, author: &str, action: &str) -> Value {
     let merged = action == "closed";
     let repo = pull.repo.pick(language);
     let head = commit_sha(pull.repo, pull.branch, pull.commits.last().unwrap_or(&pull.branch).pl);
@@ -288,16 +291,16 @@ fn pull_request(language: DemoLanguage, pull: &Pull, author: &str, action: &str)
             "state": if merged { "closed" } else { "open" },
             "draft": pull.draft,
             "merged": merged,
-            "merged_at": pull.merged.filter(|_| merged).map(|day| at(day, 1)),
-            "closed_at": pull.merged.filter(|_| merged).map(|day| at(day, 1)),
+            "merged_at": pull.merged.filter(|_| merged).map(|day| at(now, day, 1)),
+            "closed_at": pull.merged.filter(|_| merged).map(|day| at(now, day, 1)),
             "user": { "login": author },
             "head": { "ref": pull.branch.pick(language), "sha": head },
             "base": { "ref": "main" },
             "html_url": format!("https://github.com/{repo}/pull/{}", pull.number),
             "additions": 40 + pull.number * 7 % 300,
             "deletions": 5 + pull.number * 3 % 80,
-            "created_at": at(pull.opened, 3),
-            "updated_at": at(pull.merged.unwrap_or(pull.opened.max(-1)), 1),
+            "created_at": at(now, pull.opened, 3),
+            "updated_at": at(now, pull.merged.unwrap_or(pull.opened.max(-1)), 1),
         },
     })
 }
@@ -338,27 +341,28 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
     })?;
 
     let org_id = app.read(|connection| hub_app::services::orgs::project_org(connection, web))?;
+    let now = Utc::now();
     let deliver = |day: i64, event: &str, payload: &Value| {
-        app.write_at(Actor::system("GitHub"), at(day, 2), |tx| ingest(tx, org_id, event, payload).map(|_| ()))
+        app.write_at(Actor::system("GitHub"), at(now, day, 2), |tx| ingest(tx, org_id, event, payload).map(|_| ()))
     };
 
     for pull in PULLS {
         let author = login(pull.author);
 
         if !pull.commits.is_empty() {
-            deliver(pull.opened, "push", &push(language, pull.repo, pull.branch, author, pull.commits, pull.opened))?;
+            deliver(pull.opened, "push", &push(now, language, pull.repo, pull.branch, author, pull.commits, pull.opened))?;
         }
 
-        deliver(pull.opened, "pull_request", &pull_request(language, pull, author, "opened"))?;
+        deliver(pull.opened, "pull_request", &pull_request(now, language, pull, author, "opened"))?;
 
         if let Some(review) = pull.review {
-            let mut payload = pull_request(language, pull, author, "submitted");
+            let mut payload = pull_request(now, language, pull, author, "submitted");
             payload["review"] = json!({ "state": review });
             deliver(pull.merged.unwrap_or(pull.opened), "pull_request_review", &payload)?;
         }
 
         if let Some(checks) = pull.checks {
-            let head = pull_request(language, pull, author, "opened")["pull_request"]["head"]["sha"].clone();
+            let head = pull_request(now, language, pull, author, "opened")["pull_request"]["head"]["sha"].clone();
             let suite = if checks == "pending" {
                 json!({ "head_sha": head, "status": "in_progress" })
             } else {
@@ -369,12 +373,12 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
         }
 
         if let Some(day) = pull.merged {
-            deliver(day, "pull_request", &pull_request(language, pull, author, "closed"))?;
+            deliver(day, "pull_request", &pull_request(now, language, pull, author, "closed"))?;
         }
     }
 
     for branch in LOOSE_BRANCHES {
-        deliver(branch.day, "push", &push(language, branch.repo, branch.name, login(branch.author), branch.commits, branch.day))?;
+        deliver(branch.day, "push", &push(now, language, branch.repo, branch.name, login(branch.author), branch.commits, branch.day))?;
     }
 
     app.db.write(|tx| recompute_all(tx).map(|_| ()))
