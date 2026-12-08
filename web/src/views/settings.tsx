@@ -12,6 +12,7 @@ import { useModules } from '../modules.ts';
 import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { AtlassianSettings } from './settings-atlassian.tsx';
+import { AuditLog } from './settings-audit.tsx';
 import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
@@ -32,6 +33,8 @@ export function SettingsView({ tab }: { tab?: string }) {
     { id: 'tokens', label: t('API tokens') },
     { id: 'keys', label: t('My keys') },
     { id: 'organization', label: t('Organization') },
+    // Who changed what in the organization (TEAM-63): its owners', and the operator's.
+    ...(owner || operator ? [{ id: 'audit', label: t('Audit log') }] : []),
     ...(operator
       ? [
           { id: 'mail', label: t('E-mail') },
@@ -62,6 +65,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'tokens' && <Tokens />}
         {active === 'keys' && <Keys />}
         {active === 'organization' && <OrganizationSettings />}
+        {active === 'audit' && (owner || operator) && <AuditLog />}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
         {active === 'storage' && operator && <InstanceStorageCard />}

@@ -36,7 +36,7 @@ async fn join_code(State(app): State<App>, user: AuthUser) -> Reply<Value> {
 /// A new code; the old one, and every link with it, stops working.
 async fn new_join_code(State(app): State<App>, user: AuthUser) -> Reply<Value> {
     user.require_owner()?;
-    let code = app.run(move |app| app.db.write(|tx| joining::new_join_code(tx, user.org))).await?;
+    let code = app.run(move |app| app.db.write(|tx| joining::new_join_code(tx, &user.actor(), user.org))).await?;
 
     Ok(Json(json!({ "code": code })))
 }

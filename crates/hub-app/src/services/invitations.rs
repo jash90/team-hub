@@ -29,15 +29,17 @@
 
 use axum::http::StatusCode;
 use chrono::{Duration, SecondsFormat, Utc};
-use hub_core::{Id, Invitation, InvitationKind, InvitationOffer, OrgRole, PendingInvitation, PersonAccess, ReceivedInvitation, Role};
+use hub_core::{AuditKind, Id, Invitation, InvitationKind, InvitationOffer, OrgRole, PendingInvitation, PersonAccess, ReceivedInvitation, Role};
 use rusqlite::Connection;
 use serde::Deserialize;
+use serde_json::json;
 
-use crate::app::{App, Tx};
+use crate::app::{Actor, App, Tx};
 use crate::auth::{self, Account, AuthUser, Session};
 use crate::client::{ClientIp, Limiter};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
 use crate::services::{joining, orgs};
@@ -243,17 +245,32 @@ pub fn forget_all(connection: &Connection, user_id: Id) -> ApiResult<()> {
 
 /// An owner of `org_id` withdraws what it sent `user_id`: its invitation, and a link to set a new
 /// password one of its owners sent. Another organization's stay.
-pub fn withdraw(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+pub fn withdraw(connection: &Connection, actor: &Actor, org_id: Id, user_id: Id) -> ApiResult<()> {
+    let sent = sent_to(connection, org_id, user_id)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     connection.execute("DELETE FROM password_link WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
 
+    if let Some((email, name)) = sent {
+        // One of the organization's people: their name is no secret to it.
+        let name = if name.is_empty() { get_user(connection, user_id)?.name } else { name };
+        audit::record(connection, actor, org_id, AuditKind::InvitationWithdrawn, Target::invitation(&email, &name), json!({}))?;
+    }
+
     Ok(())
+}
+
+/// Who acts, in the audit log, when somebody turns an invitation down (`decline_received`).
+pub const INVITED: &str = "invited";
+
+/// The address and the name an invitation of `org_id` to `user_id` went out with, if one waits.
+fn sent_to(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<Option<(String, String)>> {
+    query_one(connection, "SELECT email, name FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| Ok((row.get(0)?, row.get(1)?)))
 }
 
 /// An owner of `org_id` withdraws the invitation it sent to an address. An account the
 /// invitation made, which nobody has claimed and nothing else waits for, goes with it
 /// (`users::drop_unclaimed`): it would keep the address from registering.
-pub fn withdraw_pending(connection: &Connection, org_id: Id, email: &str) -> ApiResult<()> {
+pub fn withdraw_pending(connection: &Connection, actor: &Actor, org_id: Id, email: &str) -> ApiResult<()> {
     let email = email.trim().to_lowercase();
     let invited: Vec<Id> = query_all(
         connection,
@@ -267,8 +284,13 @@ pub fn withdraw_pending(connection: &Connection, org_id: Id, email: &str) -> Api
     }
 
     for user_id in invited {
+        let sent = sent_to(connection, org_id, user_id)?;
         connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
         users::drop_unclaimed(connection, user_id)?;
+
+        if let Some((email, name)) = sent {
+            audit::record(connection, actor, org_id, AuditKind::InvitationWithdrawn, Target::invitation(&email, &name), json!({}))?;
+        }
     }
 
     Ok(())
@@ -475,7 +497,8 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
 
     app.db.write(|tx| {
         may_be_invited(tx, org_id, user_id)?;
-        store_invitation(tx, org_id, user_id, &token, &invitation, "", role, Some(caller.id), true)
+        store_invitation(tx, org_id, user_id, &token, &invitation, "", role, Some(caller.id), true)?;
+        audit::record(tx, &caller.actor(), org_id, AuditKind::InvitationSent, Target::invitation(&email, &person.name), json!({ "role": role }))
     })?;
 
     Ok(invitation)
@@ -567,6 +590,7 @@ pub fn invite_address(
         };
 
         store_invitation(tx, org_id, user_id, &token, &invitation, &name, role, Some(caller.id), mailed)?;
+        audit::record(tx, &caller.actor(), org_id, AuditKind::InvitationSent, Target::invitation(&email, &name), json!({ "role": role }))?;
 
         Ok(!mailed && handed_over(tx, org_id, user_id)?)
     })?;
@@ -946,6 +970,8 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
     joining::joined_otherwise(tx, org_id, user_id)?;
+    // Whoever answers without a session is the person the link was for.
+    audit::record(tx, &Actor::user(user_id), org_id, AuditKind::InvitationAccepted, Target::user(tx, user_id)?, json!({ "role": role }))?;
 
     Ok(())
 }
@@ -1021,7 +1047,14 @@ pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Op
 pub fn decline_received(connection: &Connection, caller: &AuthUser, org_id: Id) -> ApiResult<()> {
     in_person(caller.via_token)?;
     let (org_id, _) = waiting(connection, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
+    let sent = sent_to(connection, org_id, caller.id)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id))?;
+
+    // Named as the organization invited them, and by nobody's account: who the account is stays
+    // the person's own, as the invitation never told the organization.
+    if let Some((email, name)) = sent {
+        audit::record(connection, &Actor::system(INVITED), org_id, AuditKind::InvitationDeclined, Target::invitation(&email, &name), json!({}))?;
+    }
 
     Ok(())
 }

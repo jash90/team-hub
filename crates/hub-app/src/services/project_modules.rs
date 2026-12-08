@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hub_core::{Id, IssueRow};
+use hub_core::{AuditKind, Id, IssueRow};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -12,6 +12,7 @@ use crate::access::ProjectAccess;
 use crate::app::Tx;
 use crate::db::query_all;
 use crate::error::ApiResult;
+use crate::services::audit::Target;
 
 /// Ids of the modules switched off in the project.
 pub fn disabled_modules(connection: &Connection, project_id: Id) -> ApiResult<Vec<String>> {
@@ -30,10 +31,15 @@ pub fn on_in_project(module_id: &str, column: &str) -> String {
 pub fn set_project_module(tx: &Tx, access: &ProjectAccess, module_id: &str, enabled: bool) -> ApiResult<()> {
     access.require_admin()?;
 
-    if enabled {
-        tx.execute("DELETE FROM project_module_off WHERE project_id = ?1 AND module_id = ?2", (access.id, module_id))?;
+    let switched = if enabled {
+        tx.execute("DELETE FROM project_module_off WHERE project_id = ?1 AND module_id = ?2", (access.id, module_id))?
     } else {
-        tx.execute("INSERT OR IGNORE INTO project_module_off (project_id, module_id) VALUES (?1, ?2)", (access.id, module_id))?;
+        tx.execute("INSERT OR IGNORE INTO project_module_off (project_id, module_id) VALUES (?1, ?2)", (access.id, module_id))?
+    };
+
+    if switched > 0 {
+        let target = Target::in_project(access, "module", None, module_id);
+        tx.audit_project(access, AuditKind::ProjectModuleSwitched, target, json!({ "enabled": enabled }))?;
     }
 
     tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key, "module": module_id, "enabled": enabled }))

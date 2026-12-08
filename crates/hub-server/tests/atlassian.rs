@@ -194,6 +194,55 @@ async fn an_owner_connects_the_organization_to_its_one_site_and_the_tokens_stay_
     assert!(!atlassian_connected(&hub.app, 1));
 }
 
+/// The audit log of organization 1 (TEAM-63), oldest first: kind, who (a name or a system's
+/// label) and the target, for what Atlassian did.
+fn audit(app: &App) -> Vec<(String, String, String)> {
+    app.read(|connection| {
+        hub_app::db::query_all(
+            connection,
+            "SELECT kind, coalesce(actor_name, actor_label, ''), target_label FROM org_audit WHERE org_id = 1 AND kind LIKE 'atlassian.%' ORDER BY id",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+    })
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connecting_choosing_a_site_breaking_and_disconnecting_are_in_the_audit_log_and_no_token_is() {
+    let mut hub = Hub::start().await;
+    hub.atlassian.state().sites = json!([
+        { "id": "cloud-acme", "name": "Acme", "url": "https://acme.atlassian.net", "scopes": ["read:jira-work"] },
+        { "id": "cloud-beta", "name": "Beta", "url": "https://beta.atlassian.net", "scopes": ["read:jira-work"] }
+    ]);
+    let entry = |kind: &str, who: &str, target: &str| (kind.to_string(), who.to_string(), target.to_string());
+
+    connect(&mut hub.admin).await;
+    hub.admin.put("/api/atlassian/site", json!({ "cloudId": "cloud-beta" })).await;
+    assert_eq!(audit(&hub.app), [entry("atlassian.connected", "Bartek Admin", ""), entry("atlassian.site_chosen", "Bartek Admin", "Beta")]);
+
+    // Atlassian stops renewing the access: nobody did it, Atlassian did.
+    hub.atlassian.state().valid_refresh = None;
+    hub.nearly_expired(1);
+    assert!(hub.access(1).await.is_err());
+    assert_eq!(audit(&hub.app).last(), Some(&entry("atlassian.broken", "Atlassian", "")));
+
+    // A renewal that only rotates the tokens is nobody's change: it writes nothing.
+    hub.atlassian.state().sites = json!([{ "id": "cloud-acme", "name": "Acme", "url": "https://acme.atlassian.net", "scopes": ["read:jira-work"] }]);
+    connect(&mut hub.admin).await;
+    hub.nearly_expired(1);
+    hub.access(1).await.unwrap();
+    hub.admin.delete("/api/atlassian").await;
+    // Disconnecting what is not connected changes nothing.
+    hub.admin.delete("/api/atlassian").await;
+
+    let kinds: Vec<String> = audit(&hub.app).into_iter().map(|(kind, _, _)| kind).collect();
+    assert_eq!(kinds, ["atlassian.connected", "atlassian.site_chosen", "atlassian.broken", "atlassian.connected", "atlassian.disconnected"]);
+    assert_eq!(audit(&hub.app)[3].2, "Acme");
+    let everything = hub.count("SELECT count(*) FROM org_audit WHERE (coalesce(actor_name, '') || coalesce(actor_label, '') || kind || target_label || detail) GLOB '*[ar]t-[0-9]*'");
+    assert_eq!(everything, 0, "no token is ever written to the log");
+}
+
 fn atlassian_connected(app: &App, org_id: i64) -> bool {
     app.read(|connection| atlassian::is_connected(connection, org_id)).unwrap()
 }

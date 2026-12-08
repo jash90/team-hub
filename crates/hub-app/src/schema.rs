@@ -924,4 +924,30 @@ CREATE TRIGGER attachment_recounted AFTER UPDATE OF size, org_id ON attachment W
     UPDATE org_storage SET attachment_bytes = attachment_bytes + NEW.size WHERE org_id = NEW.org_id;
 END;
 "#,
+    r#"
+-- The audit log of each organization (TEAM-63): who changed its people, settings, keys,
+-- connections and projects, and when, written in the transaction of the change itself. Rows are
+-- only ever added; the cleanup removes them a year later (`services::retention`), and they go with
+-- their organization. Whoever acted, and what it was done to, are kept as ids with their names as
+-- they were, not as foreign keys: the log outlives deleted projects and accounts. A key is named,
+-- never its value nor its hint.
+CREATE TABLE org_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    actor_id INTEGER,
+    actor_name TEXT,
+    actor_label TEXT,
+    kind TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id INTEGER,
+    target_label TEXT NOT NULL DEFAULT '',
+    project TEXT,
+    detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX org_audit_by_org ON org_audit (org_id, id);
+CREATE INDEX org_audit_by_age ON org_audit (org_id, at);
+CREATE TRIGGER org_audit_append_only BEFORE UPDATE ON org_audit
+BEGIN SELECT RAISE(ABORT, 'the audit log is only ever added to'); END;
+"#,
 ];

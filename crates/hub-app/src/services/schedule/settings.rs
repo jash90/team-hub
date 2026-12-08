@@ -8,6 +8,7 @@ use serde_json::json;
 use crate::app::{get_org_setting, set_org_setting, Tx};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit;
 
 const SETTING: &str = "schedule";
 
@@ -43,7 +44,9 @@ pub fn save_settings(tx: &Tx, user: &AuthUser, wanted: &ScheduleSettings) -> Api
         return Err(ApiError::bad_request("The morning run has to come before the afternoon one"));
     }
 
+    let before = audit::Snapshot::take(tx, user.org, SETTING)?;
     set_org_setting(tx, user.org, SETTING, &saved)?;
+    audit::settings_changed(tx, &tx.actor, user.org, before)?;
     tx.emit_in(user.org, "schedule.settings", None, json!({ "timezone": saved.timezone }))?;
 
     Ok(saved)

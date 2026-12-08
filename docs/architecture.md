@@ -103,7 +103,8 @@ needs no new table.
 Issue history (`change`) and the journal of events (`event`) are kept forever. What only piles
 up is removed once it is older than a fixed period, set in one place
 (`crates/hub-app/src/services/retention.rs`) and the same for every organization: read
-notifications 90 days after they were read, unread ones after a year, the GitHub delivery log
+notifications 90 days after they were read, unread ones after a year, the entries of an
+organization's audit log a year after they were written, the GitHub delivery log
 after 30 days, the transcript of a finished agent run 90 days after it ended (the run and its
 summary stay), and the recordings of test runs 30 days after they were uploaded, from disk too
 (the run, its results, screenshots and other files stay; its page says the recording was
@@ -130,6 +131,22 @@ The database and the files share one disk. The instance keeps room on it for the
 (`TEAM_HUB_DISK_RESERVE`, 2 GB): once a file would leave less free than that, every upload is
 refused with 507, whatever the quotas say, while everything else goes on writing. The Jira CSV
 export, which waits in the database for a few days, is refused then too, but counts against no quota.
+
+### The audit log of an organization
+
+Each organization has an append-only log (`org_audit`, `crates/hub-app/src/services/audit.rs`) of
+who changed its people (roles, switching off and on, adding, removing, leaving, invitations,
+requests to join, the join code), its name, its settings and keys, its connections to Atlassian
+and GitHub, the modules, API tokens, and the administration of its projects (their settings,
+statuses, issue types, components, members, transitions and modules). An entry is written in the
+transaction of the change it describes, so a change that is rolled back leaves none, and only for
+a real change. It names whoever acted (a person, or a system such as `GitHub`), what was changed,
+by id and by its name at the time, and what changed by name; a key is named with whether it was
+set, rotated or removed, never its value nor its hint. The owners of the organization and the
+administrator of the instance acting in it read it (`GET /api/org/audit`, newest first, by kind
+and by person; Settings → Audit log); members cannot, and no organization reads another's. A
+module switched for the whole instance is in every organization's log; one the administrator is
+not in reads that the administrator of the instance did it, not which account.
 
 ## Sign-in and safety
 

@@ -56,7 +56,7 @@ struct ModuleRequest {
 async fn set_module(State(app): State<App>, user: AuthUser, Path(id): Path<String>, Json(request): Json<ModuleRequest>) -> Reply<Value> {
     user.require_operator()?;
     app.run(move |app| {
-        app.set_module_enabled(&id, request.enabled)?;
+        app.set_module_enabled(&user.actor(), &id, request.enabled)?;
 
         // The switch is the instance's, so every organization's open browsers load or drop the
         // module's screens.

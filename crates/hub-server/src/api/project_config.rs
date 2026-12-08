@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{patch, post, put};
 use axum::{Json, Router};
 use hub_app::services::project_modules;
-use hub_app::services::projects::{self, ComponentInput, StatusInput, TransitionInput, TypeInput};
+use hub_app::services::projects::{self, ComponentInput, Part, StatusInput, TransitionInput, TypeInput};
 use hub_app::{ApiError, App, AuthUser};
 use hub_core::{Id, Project, ProjectRole};
 use serde::Deserialize;
@@ -26,7 +26,7 @@ pub fn routes() -> Router<App> {
 }
 
 async fn add_status(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(input): Json<StatusInput>) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::add_status(tx, access, &input).map(|_| ())).await
+    configure(app, user, key, move |tx, access| projects::audit_added(tx, access, Part::Status, projects::add_status(tx, access, &input)?)).await
 }
 
 async fn update_status(
@@ -35,27 +35,27 @@ async fn update_status(
     Path((key, id)): Path<(String, Id)>,
     Json(input): Json<StatusInput>,
 ) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::update_status(tx, access, id, &input)).await
+    configure(app, user, key, move |tx, access| projects::audit_change(tx, access, Part::Status, id, || projects::update_status(tx, access, id, &input))).await
 }
 
 async fn delete_status(State(app): State<App>, user: AuthUser, Path((key, id)): Path<(String, Id)>, Query(target): Query<MoveTo>) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::delete_status(tx, access, id, target.move_to)).await
+    configure(app, user, key, move |tx, access| projects::audit_change(tx, access, Part::Status, id, || projects::delete_status(tx, access, id, target.move_to))).await
 }
 
 async fn add_type(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(input): Json<TypeInput>) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::add_type(tx, access, &input).map(|_| ())).await
+    configure(app, user, key, move |tx, access| projects::audit_added(tx, access, Part::Type, projects::add_type(tx, access, &input)?)).await
 }
 
 async fn update_type(State(app): State<App>, user: AuthUser, Path((key, id)): Path<(String, Id)>, Json(input): Json<TypeInput>) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::update_type(tx, access, id, &input)).await
+    configure(app, user, key, move |tx, access| projects::audit_change(tx, access, Part::Type, id, || projects::update_type(tx, access, id, &input))).await
 }
 
 async fn delete_type(State(app): State<App>, user: AuthUser, Path((key, id)): Path<(String, Id)>, Query(target): Query<MoveTo>) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::delete_type(tx, access, id, target.move_to)).await
+    configure(app, user, key, move |tx, access| projects::audit_change(tx, access, Part::Type, id, || projects::delete_type(tx, access, id, target.move_to))).await
 }
 
 async fn add_component(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(input): Json<ComponentInput>) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::add_component(tx, access, &input).map(|_| ())).await
+    configure(app, user, key, move |tx, access| projects::audit_added(tx, access, Part::Component, projects::add_component(tx, access, &input)?)).await
 }
 
 async fn update_component(
@@ -64,11 +64,11 @@ async fn update_component(
     Path((key, id)): Path<(String, Id)>,
     Json(input): Json<ComponentInput>,
 ) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::update_component(tx, access, id, &input)).await
+    configure(app, user, key, move |tx, access| projects::audit_change(tx, access, Part::Component, id, || projects::update_component(tx, access, id, &input))).await
 }
 
 async fn delete_component(State(app): State<App>, user: AuthUser, Path((key, id)): Path<(String, Id)>) -> Reply<Project> {
-    configure(app, user, key, move |tx, access| projects::delete_component(tx, access, id)).await
+    configure(app, user, key, move |tx, access| projects::audit_change(tx, access, Part::Component, id, || projects::delete_component(tx, access, id))).await
 }
 
 #[derive(Deserialize)]

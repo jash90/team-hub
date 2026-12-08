@@ -28,6 +28,9 @@ export const exact: Record<string, string> = {
   'Another organization on this instance uses this installation; it has to disconnect it first':
     'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',
   'Only an owner of the organization can do that': 'To może zrobić tylko właściciel organizacji',
+  'Only an owner of the organization or the administrator of this instance can read its audit log':
+    'Dziennik zmian organizacji może czytać tylko jej właściciel albo administrator tej instancji',
+  'That is not a kind of entry of the audit log': 'Nie ma takiego rodzaju wpisu w dzienniku zmian',
   'Only the administrator of this instance can do that': 'To może zrobić tylko administrator tej instancji',
   'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',
   'This is the last owner of the organization': 'To ostatni właściciel organizacji',

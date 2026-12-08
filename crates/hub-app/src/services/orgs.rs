@@ -1,7 +1,7 @@
 //! Organizations: a company and the people in it (TEAM-54). For now there is one, number 1,
 //! and everybody belongs to it; the plan in TEAM-52 cuts them off from each other step by step.
 
-use hub_core::{Id, MyOrganization, Organization};
+use hub_core::{AuditKind, Id, MyOrganization, Organization};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -9,6 +9,7 @@ use crate::app::Tx;
 use crate::auth::{self, AuthUser};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::{change, Target};
 
 /// The organization everything belonged to before there were organizations. Code that does not
 /// know a better one yet names it, so that the later steps of TEAM-52 can find every such place.
@@ -62,9 +63,14 @@ pub fn memberships(connection: &Connection, user_id: Id) -> ApiResult<Vec<MyOrga
 /// (the caller checks); everybody in it hears of it.
 pub fn rename(tx: &Tx, org_id: Id, name: &str) -> ApiResult<Organization> {
     let name = clean_name(name)?;
+    let before = organization(tx, org_id)?.name;
 
     tx.execute("UPDATE organization SET name = ?1 WHERE id = ?2", (name, org_id))?;
     tx.emit_in(org_id, RENAMED, None, json!({ "name": name }))?;
+
+    if before != name {
+        tx.audit(org_id, AuditKind::OrgRenamed, Target::new("organization", Some(org_id), name), json!({ "name": change(before, name) }))?;
+    }
 
     organization(tx, org_id)
 }

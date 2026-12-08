@@ -21,16 +21,17 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use hub_core::{AtlassianApp, AtlassianConnection, AtlassianSite, AtlassianState, Id};
+use hub_core::{AtlassianApp, AtlassianConnection, AtlassianSite, AtlassianState, AuditKind, Id};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::app::{get_setting, set_setting, App};
+use crate::app::{get_setting, set_setting, Actor, App};
 use crate::auth::{digest, random_token, AuthUser};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_org_secret, clear_secret, get_org_secret, get_secret, secret_hint, set_org_secret, set_secret};
+use crate::services::audit::{self, Target};
 
 /// The app's client id, among the instance's settings, and its secret, among its secrets.
 pub const CLIENT_ID_SETTING: &str = "atlassian:client_id";
@@ -454,6 +455,9 @@ pub fn finish(app: &App, user: &AuthUser, session_hash: &str, query: &HashMap<St
                 now_iso(),
             ),
         )?;
+        // Its tokens are part of the connection, not keys of their own in the log.
+        let target = Target::new("site", None, site.as_ref().map(|site| site.name.clone()).unwrap_or_default());
+        audit::record(tx, &user.actor(), user.org, AuditKind::AtlassianConnected, target, json!({ "choosing": choosing }))?;
 
         Ok(())
     })?;
@@ -473,7 +477,7 @@ fn store_tokens(app: &App, connection: &Connection, org_id: Id, grant: &Grant) -
 /// The owner picks the site the organization's connection reaches, among those Atlassian listed
 /// when they connected. Nothing the request says about a site but its cloud id is used. Once a
 /// site is chosen it stays: another one takes connecting again.
-pub fn choose_site(connection: &Connection, org_id: Id, cloud_id: &str) -> ApiResult<()> {
+pub fn choose_site(connection: &Connection, actor: &Actor, org_id: Id, cloud_id: &str) -> ApiResult<()> {
     let sites: Option<String> = query_one(
         connection,
         "SELECT sites FROM atlassian_connection WHERE org_id = ?1 AND state = ?2",
@@ -488,15 +492,22 @@ pub fn choose_site(connection: &Connection, org_id: Id, cloud_id: &str) -> ApiRe
         "UPDATE atlassian_connection SET state = ?2, cloud_id = ?3, site_url = ?4, site_name = ?5 WHERE org_id = ?1",
         (org_id, AtlassianState::Connected.as_str(), &site.cloud_id, &site.url, &site.name),
     )?;
+    audit::record(connection, actor, org_id, AuditKind::AtlassianSiteChosen, Target::new("site", None, site.name.clone()), json!({ "url": site.url }))?;
 
     Ok(())
 }
 
 /// Forgets the organization's connection and its tokens.
-pub fn disconnect(connection: &Connection, org_id: Id) -> ApiResult<()> {
+pub fn disconnect(connection: &Connection, actor: &Actor, org_id: Id) -> ApiResult<()> {
+    let site: Option<Option<String>> = query_one(connection, "SELECT site_name FROM atlassian_connection WHERE org_id = ?1", [org_id], |row| row.get(0))?;
     connection.execute("DELETE FROM atlassian_connection WHERE org_id = ?1", [org_id])?;
     clear_org_secret(connection, org_id, ACCESS_TOKEN)?;
     clear_org_secret(connection, org_id, REFRESH_TOKEN)?;
+
+    // Only a connection there was is one that went.
+    if let Some(site) = site {
+        audit::record(connection, actor, org_id, AuditKind::AtlassianDisconnected, Target::new("site", None, site.unwrap_or_default()), json!({}))?;
+    }
 
     Ok(())
 }
@@ -701,6 +712,8 @@ fn mark_broken(app: &App, org_id: Id, refresh: Option<&str>, problem: &str, deta
         )?;
         clear_org_secret(tx, org_id, ACCESS_TOKEN)?;
         clear_org_secret(tx, org_id, REFRESH_TOKEN)?;
+        // Nobody did this: Atlassian stopped renewing the access.
+        audit::record(tx, &Actor::system("Atlassian"), org_id, AuditKind::AtlassianBroken, Target::new("site", None, ""), json!({ "problem": problem }))?;
 
         Ok(())
     })

@@ -21,6 +21,7 @@ use axum::{Json, Router};
 use hub_app::app::set_org_setting;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
+use hub_app::services::audit;
 use hub_app::services::orgs::project_org;
 use hub_app::services::storage;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
@@ -113,6 +114,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json
                 return Err(ApiError::bad_request("The address points to another server; enter the token for it"));
             }
 
+            let before = audit::Snapshot::take(tx, user.org, "jira")?;
             set_org_setting(tx, user.org, BASE_URL_SETTING, &base_url)?;
             set_org_setting(tx, user.org, EMAIL_SETTING, &email)?;
 
@@ -122,7 +124,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json
                 clear_org_secret(tx, user.org, TOKEN_SECRET)?;
             }
 
-            Ok(())
+            audit::settings_changed(tx, &user.actor(), user.org, before)
         })?;
 
         read_settings(app, user.org)

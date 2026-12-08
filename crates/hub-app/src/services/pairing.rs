@@ -226,8 +226,10 @@ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
         }
 
         let token = users::create_token(tx, user_id, org_id, &name)?;
+        // Not `last_insert_rowid`: the audit log's entry about the token came after it.
+        let token_id: Id = tx.query_row("SELECT id FROM api_token WHERE token_hash = ?1", [auth::digest(&token)], |row| row.get(0))?;
 
-        Ok(Claim::Granted { token, token_id: tx.last_insert_rowid() })
+        Ok(Claim::Granted { token, token_id })
     })
 }
 

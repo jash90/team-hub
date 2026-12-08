@@ -10,15 +10,16 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use hub_core::{Id, JoinRequest, OrgRole, OwnJoinRequest};
+use hub_core::{AuditKind, Id, JoinRequest, OrgRole, OwnJoinRequest};
 use rusqlite::Connection;
 use serde_json::json;
 
-use crate::app::Tx;
+use crate::app::{Actor, Tx};
 use crate::auth::{self, Account, AuthUser};
 use crate::client::{ClientIp, Limiter};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::{self, Target};
 use crate::services::{notifications, orgs, outbox, signup};
 
 /// How many requests one person may have waiting at a time, in all organizations together.
@@ -97,9 +98,11 @@ pub fn join_code(connection: &Connection, org_id: Id) -> ApiResult<String> {
 
 /// Gives `org_id` a new code: the old one, and every link with it, stops working. Requests
 /// already made with it stay, for the owners to answer.
-pub fn new_join_code(connection: &Connection, org_id: Id) -> ApiResult<String> {
+pub fn new_join_code(connection: &Connection, actor: &Actor, org_id: Id) -> ApiResult<String> {
     let code = auth::random_token()?[..32].to_string();
     connection.execute("UPDATE organization SET join_code = ?1 WHERE id = ?2", (&code, org_id))?;
+    // That the code changed, never the code.
+    audit::record(connection, actor, org_id, AuditKind::JoinCodeRenewed, Target::new("organization", Some(org_id), ""), json!({}))?;
 
     Ok(code)
 }
@@ -263,6 +266,9 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: bool) -> ApiR
         // An invitation into this organization has nothing left to offer.
         tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     }
+
+    let decided = if approve { AuditKind::JoinRequestApproved } else { AuditKind::JoinRequestRejected };
+    tx.audit(org_id, decided, Target::user(tx, user_id)?, json!({ "request": request_id }))?;
 
     let organization: String = tx.query_row("SELECT name FROM organization WHERE id = ?1", [org_id], |row| row.get(0))?;
     let text = if approve {

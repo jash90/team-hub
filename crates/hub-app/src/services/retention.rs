@@ -5,6 +5,7 @@
 //! never touched here. What goes, per organization:
 //!
 //! - read notifications, 90 days after they were read; unread ones a year after they came;
+//! - the entries of the audit log (`services::audit`), a year after they were written;
 //! - the GitHub delivery log, after 30 days (the github module);
 //! - the transcript of finished agent runs, after 90 days (the agents module); the run itself,
 //!   with its summary, stays;
@@ -38,6 +39,8 @@ pub const GITHUB_DELIVERY_DAYS: i64 = 30;
 pub const AGENT_RUN_EVENT_DAYS: i64 = 90;
 /// The recordings a test run uploaded (`e2e_artifact` of kind `video`, and the bytes on disk).
 pub const RECORDING_DAYS: i64 = 30;
+/// The entries of an organization's audit log (`org_audit`).
+pub const AUDIT_DAYS: i64 = 365;
 
 /// At most this many rows go in one transaction.
 pub const BATCH: usize = 500;
@@ -93,6 +96,7 @@ pub fn clean_org(app: &App, org_id: Option<Id>, now: DateTime<Utc>) -> ApiResult
 
     if let Some(org_id) = org_id {
         removed.extend(notifications(app, org_id, now)?);
+        removed.push(audit_log(app, org_id, now)?);
     }
 
     for module in &app.modules {
@@ -170,6 +174,19 @@ fn notifications(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Vec<Rem
     })?;
 
     Ok(vec![Removed::rows("read notifications", read), Removed::rows("unread notifications", unread)])
+}
+
+/// The entries of the audit log written longer ago than a year.
+fn audit_log(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Removed> {
+    let before = cutoff(now, AUDIT_DAYS);
+    let rows = in_batches(app, |tx| {
+        Ok(tx.execute(
+            "DELETE FROM org_audit WHERE id IN (SELECT id FROM org_audit WHERE org_id = ?1 AND at < ?2 ORDER BY id LIMIT ?3)",
+            (org_id, &before, BATCH as i64),
+        )?)
+    })?;
+
+    Ok(Removed::rows("audit log entries", rows))
 }
 
 /// The job: a round now and then, on the clock given, on a thread of its own.

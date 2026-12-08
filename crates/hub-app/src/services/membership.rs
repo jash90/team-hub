@@ -9,12 +9,14 @@
 //! invites their address and they accept (`invitations::invite_address`). Nobody is put back into
 //! an organization without saying yes.
 
-use hub_core::Id;
+use hub_core::{AuditKind, Id};
 use rusqlite::Connection;
+use serde_json::json;
 
 use crate::app::Tx;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
+use crate::services::audit::Target;
 use crate::services::{invitations, orgs};
 
 /// Whether the person `u` can sign in: an active account with a password, and an active
@@ -148,6 +150,10 @@ pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     )?;
     move_sessions(tx, org_id, user_id)?;
     invitations::forget_on_departure(tx, org_id, user_id)?;
+
+    // What went with the membership is part of it, not entries of its own.
+    let kind = if tx.actor.user_id == Some(user_id) { AuditKind::MemberLeft } else { AuditKind::MemberRemoved };
+    tx.audit(org_id, kind, Target::user(tx, user_id)?, json!({}))?;
 
     Ok(())
 }

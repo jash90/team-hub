@@ -676,3 +676,53 @@ async fn the_branches_to_test_are_listed_through_the_app_for_anybody_who_sees_th
     let tokens: Vec<String> = hub.github.calls().into_iter().map(|call| call.authorization).collect();
     assert!(!tokens.is_empty() && tokens.iter().all(|token| token.starts_with("Bearer ghs_")), "{tokens:?}");
 }
+
+/// What organization 1's audit log says about GitHub (TEAM-63), oldest first: kind, who, target.
+fn github_audit(hub: &Hub) -> Vec<(String, String, String)> {
+    hub.app
+        .read(|connection| {
+            hub_app::db::query_all(
+                connection,
+                "SELECT kind, coalesce(actor_name, actor_label, ''), target_label FROM org_audit WHERE org_id = 1 AND kind LIKE 'github.%' ORDER BY id",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+        })
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connecting_disconnecting_and_uninstalling_an_installation_are_in_the_audit_log() {
+    let mut hub = web().await;
+    hub.register().await;
+    let entry = |kind: &str, who: &str| (kind.to_string(), who.to_string(), "acme".to_string());
+
+    hub.claim(5).await;
+    assert_eq!(github_audit(&hub), [entry("github.connected", "Bartek Admin")]);
+    // Authorized again while it is this organization's: nothing changed.
+    hub.claim(5).await;
+    assert_eq!(github_audit(&hub).len(), 1);
+
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    hub.claim(5).await;
+    // GitHub says the installation was removed there: nobody here did it.
+    hub.event("installation", installation(5, "deleted")).await;
+
+    assert_eq!(
+        github_audit(&hub),
+        [entry("github.connected", "Bartek Admin"), entry("github.disconnected", "Bartek Admin"), entry("github.connected", "Bartek Admin"), entry("github.uninstalled", "GitHub")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_app_disconnects_each_organizations_installation_in_its_audit_log() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.claim(5).await;
+
+    hub.admin.delete("/api/m/github/app").await;
+
+    let entries = github_audit(&hub);
+    assert_eq!(entries.last(), Some(&("github.disconnected".to_string(), "Bartek Admin".to_string(), "acme".to_string())));
+    assert_eq!(entries.len(), 2);
+}

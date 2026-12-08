@@ -58,7 +58,8 @@ async fn one_address_creates_only_a_few_accounts_an_hour() {
 
 #[tokio::test]
 async fn somebody_registers_and_is_signed_in_to_no_organization() {
-    let router = build_router(open());
+    let app = open();
+    let router = build_router(app.clone());
     let mut admin = Client::new(router.clone());
     admin.setup(false).await;
 
@@ -79,6 +80,10 @@ async fn somebody_registers_and_is_signed_in_to_no_organization() {
     let boot = visitor.get("/api/bootstrap").await;
     assert!(boot["user"].is_null(), "{boot}");
     assert_eq!(boot["lobby"]["user"]["name"], "Ola Nowak");
+
+    // She joined no organization, so no organization's audit log has anything of hers (TEAM-63).
+    let logged: Option<i64> = app.read(|connection| hub_app::db::query_one(connection, "SELECT count(*) FROM org_audit", [], |row| row.get(0))).unwrap();
+    assert_eq!(logged, Some(0));
 
     // Signs in again with the address written the way it was typed.
     let mut again = Client::new(router.clone());

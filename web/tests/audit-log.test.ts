@@ -1,0 +1,61 @@
+// The organization's audit log as its owners read it (`src/views/audit-log.ts`, `src/views/settings-audit.tsx`, TEAM-63).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import './render.ts';
+
+const { AUDIT_GROUPS, AUDIT_KINDS, auditActor, auditDetails, auditSummary } = await import('../src/views/audit-log.ts');
+const { pl } = await import('../src/i18n/pl.ts');
+
+type Entry = Parameters<typeof auditSummary>[0];
+
+const base: Entry = {
+  id: 1,
+  at: '2026-12-08T10:00:00.000Z',
+  actorId: 7,
+  actorName: 'Anna Owner',
+  actorLabel: null,
+  kind: 'member.role_changed',
+  targetType: 'user',
+  targetId: 9,
+  targetLabel: 'Kate Member',
+  project: null,
+  detail: {},
+};
+
+test('every kind the server writes has words, and the words name the target', () => {
+  const source = readFileSync(new URL('../src/bindings/AuditKind.ts', import.meta.url), 'utf8');
+  const kinds = [...source.matchAll(/"([a-z_.]+)"/g)].map((match) => match[1]);
+
+  assert.ok(kinds.length > 40);
+  assert.deepEqual(kinds.filter((kind) => !(kind in AUDIT_KINDS)), []);
+  assert.equal(auditSummary(base), 'Changed the role in the organization: Kate Member');
+});
+
+test('every phrase of the log has Polish', () => {
+  const page = readFileSync(new URL('../src/views/settings-audit.tsx', import.meta.url), 'utf8');
+  const logic = readFileSync(new URL('../src/views/audit-log.ts', import.meta.url), 'utf8');
+  const phrases = [...`${page}\n${logic}`.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)].map((match) => match[1]);
+  const words = [...Object.values(AUDIT_KINDS), ...AUDIT_GROUPS.map((group) => group.label)];
+
+  assert.ok(phrases.length > 10);
+  assert.deepEqual([...phrases, ...words].filter((phrase) => !(phrase in pl)), []);
+});
+
+test('what changed reads as before → after, field by field', () => {
+  assert.deepEqual(auditDetails({ ...base, detail: { role: { from: 'member', to: 'owner' } } }), ['role: member → owner']);
+  assert.deepEqual(
+    auditDetails({ ...base, kind: 'project.updated', project: 'WEB', detail: { changes: { archived: { from: 0, to: 1 }, lead: { from: null, to: 'Anna' } } } }),
+    ['Project: WEB', 'archived: 0 → 1', 'lead: — → Anna'],
+  );
+  assert.deepEqual(auditDetails({ ...base, kind: 'module.switched', detail: { enabled: false } }), ['switched off']);
+  assert.deepEqual(auditDetails({ ...base, kind: 'secret.set', detail: {} }), []);
+});
+
+test('a system, the instance and an invited person are named without an account', () => {
+  assert.equal(auditActor(base), 'Anna Owner');
+  assert.equal(auditActor({ ...base, actorId: null, actorName: null, actorLabel: 'instance' }), 'The administrator of this instance');
+  assert.equal(auditActor({ ...base, actorId: null, actorName: null, actorLabel: 'invited' }), 'The invited person');
+  assert.equal(auditActor({ ...base, actorId: null, actorName: null, actorLabel: 'GitHub' }), 'GitHub');
+});
