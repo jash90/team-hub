@@ -345,6 +345,16 @@ added) leaves Jira, or Confluence, on its address and API token, and their setti
 permissions an owner grants by connecting again; without a token, every call to that product
 answers "Reconnect to Atlassian to grant …" with those permissions.
 
+Jira's webhooks for such an organization arrive at `<TEAM_HUB_BASE_URL>/hooks/jira/events`
+(registering them comes in a later step). A delivery is read only when its `Authorization` bearer
+token is an HS256 JWT signed with the app's client secret, issued for its client ID and not
+expired; anything else gets 401. The site is taken from the token (`context.cloudId`), never from
+the body. A delivery only wakes the pull of the project it names, among those of the organizations
+connected to that site that send their changes to Jira and came from that site; sprint and version
+events are matched to projects by the sprints, versions and board each has from Jira, and deleted
+issues are ignored for now. Every delivery whose token holds gets 204, whether it named anything
+here or not.
+
 Back up the data directory. Without the instance key the stored integration tokens cannot be
 read and have to be entered again; everything else is in `team-hub.db`.
 

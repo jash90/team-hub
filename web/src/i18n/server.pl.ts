@@ -541,6 +541,7 @@ export const exact: Record<string, string> = {
   "That is not a client id: copy it from the app's settings in Atlassian's developer console":
     'To nie jest identyfikator klienta: skopiuj go z ustawień aplikacji w konsoli deweloperskiej Atlassiana',
   'The administrator of this instance has not set up the Atlassian app yet': 'Administrator tej instancji nie skonfigurował jeszcze aplikacji Atlassiana',
+  "The delivery is not signed by this instance's Atlassian app": 'Ta wiadomość nie jest podpisana przez aplikację Atlassiana tej instancji',
   'Atlassian cannot be reached; try again later': 'Nie można połączyć się z Atlassianem; spróbuj ponownie później',
   'Atlassian did not list the sites the access reaches; connect again': 'Atlassian nie podał witryn, do których daje dostęp; połącz ponownie',
   'An organization is connected to Atlassian in the browser, signed in, not with an API token':

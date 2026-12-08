@@ -838,9 +838,205 @@ pub fn access_after_rejection(app: &App, org_id: Id, rejected: &str) -> ApiResul
     renew(app, org_id, found)
 }
 
+// ---- Deliveries of Jira's webhooks (TEAM-57) ----
+
+/// The one answer to a delivery whose token does not hold, whatever is wrong with it: missing,
+/// malformed, of another algorithm, signed with another secret, run out, or for another app.
+pub const NOT_SIGNED: &str = "The delivery is not signed by this instance's Atlassian app";
+/// A token longer than this is not read at all.
+const MAX_DELIVERY_TOKEN_BYTES: usize = 8 * 1024;
+/// How far the clocks of Atlassian and this machine may disagree.
+const DELIVERY_LEEWAY_SECONDS: f64 = 60.0;
+
+/// What a delivery of a dynamic webhook of Jira says of itself once its token holds: the cloud id
+/// of the site it comes from, from the token's signed claims; none when the token names no site.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delivery {
+    pub cloud_id: Option<String>,
+}
+
+/// Checks the `Authorization` header of a delivery of one of Jira's dynamic webhooks.
+///
+/// Atlassian signs a delivery to an OAuth 2.0 app with a JWT in `Authorization: Bearer`, made with
+/// the app's client secret. Its documentation says no more than that. What the token holds was
+/// observed in real deliveries (n8n's Jira trigger verifies the same): HS256, `iss` the app's
+/// client id, `exp` and `iat`, and the site as `context.cloudId`; no `qsh`. The body is not
+/// signed, so nothing but the site is taken from the token, and the body is only a hint.
+pub fn verify_delivery(app: &App, authorization: Option<&str>) -> ApiResult<Delivery> {
+    let token = authorization.and_then(|header| header.strip_prefix("Bearer ")).map(str::trim);
+    let (client_id, secret) = app.read(|connection| {
+        Ok((get_setting::<String>(connection, CLIENT_ID_SETTING)?.unwrap_or_default(), get_secret(connection, &app.config.secret_key, CLIENT_SECRET)?))
+    })?;
+    let now = Utc::now().timestamp() as f64;
+
+    match (token, secret) {
+        (Some(token), Some(secret)) => check_delivery(token, &client_id, &secret, now)
+            .map(|cloud_id| Delivery { cloud_id })
+            .ok_or_else(|| ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_signature", NOT_SIGNED)),
+        _ => Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_signature", NOT_SIGNED)),
+    }
+}
+
+/// The site a delivery's token names, when the token holds at `now` (seconds since the epoch);
+/// `None` when it does not. Only HS256 is taken, decided by the header before anything is
+/// computed: `none` and every other algorithm are refused, whatever the signature is.
+fn check_delivery(token: &str, client_id: &str, secret: &str, now: f64) -> Option<Option<String>> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+
+    if token.len() > MAX_DELIVERY_TOKEN_BYTES || client_id.is_empty() || secret.is_empty() {
+        return None;
+    }
+
+    let mut parts = token.split('.');
+    let (header_part, claims_part, signature_part) = (parts.next()?, parts.next()?, parts.next()?);
+
+    if parts.next().is_some() {
+        return None;
+    }
+
+    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header_part).ok()?).ok()?;
+
+    if header.get("alg").and_then(Value::as_str) != Some("HS256") {
+        return None;
+    }
+
+    let signature = URL_SAFE_NO_PAD.decode(signature_part).ok()?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
+
+    mac.update(header_part.as_bytes());
+    mac.update(b".");
+    mac.update(claims_part.as_bytes());
+    // In constant time.
+    mac.verify_slice(&signature).ok()?;
+
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims_part).ok()?).ok()?;
+
+    if !claims.is_object() || claims.get("exp")?.as_f64()? + DELIVERY_LEEWAY_SECONDS < now {
+        return None;
+    }
+
+    for not_before in ["iat", "nbf"] {
+        if let Some(value) = claims.get(not_before) {
+            if value.as_f64()? > now + DELIVERY_LEEWAY_SECONDS {
+                return None;
+            }
+        }
+    }
+
+    if claims.get("iss").and_then(Value::as_str) != Some(client_id) {
+        return None;
+    }
+
+    Some(claims["context"]["cloudId"].as_str().and_then(clean_cloud_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A token as Atlassian makes one, with this header and these claims, signed with `secret`.
+    fn token(header: &Value, claims: &Value, secret: &str) -> String {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+
+        let signed = format!("{}.{}", URL_SAFE_NO_PAD.encode(header.to_string()), URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).unwrap();
+
+        mac.update(signed.as_bytes());
+
+        format!("{signed}.{}", URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+    }
+
+    const NOW: f64 = 1_800_000_000.0;
+
+    fn claims() -> Value {
+        json!({ "iss": "client-1", "iat": NOW as i64 - 5, "exp": NOW as i64 + 180, "context": { "cloudId": "cloud-acme" } })
+    }
+
+    fn hs256() -> Value {
+        json!({ "alg": "HS256", "typ": "JWT" })
+    }
+
+    #[test]
+    fn a_delivery_signed_with_the_client_secret_names_its_site() {
+        assert_eq!(check_delivery(&token(&hs256(), &claims(), "secret-1"), "client-1", "secret-1", NOW), Some(Some("cloud-acme".to_string())));
+
+        // Valid, but naming no site, or one that cannot be a cloud id: nobody's.
+        let mut no_site = claims();
+        no_site.as_object_mut().unwrap().remove("context");
+        assert_eq!(check_delivery(&token(&hs256(), &no_site, "secret-1"), "client-1", "secret-1", NOW), Some(None));
+
+        let mut odd_site = claims();
+        odd_site["context"]["cloudId"] = json!("../other");
+        assert_eq!(check_delivery(&token(&hs256(), &odd_site, "secret-1"), "client-1", "secret-1", NOW), Some(None));
+    }
+
+    #[test]
+    fn a_forged_or_tampered_token_is_refused() {
+        let good = token(&hs256(), &claims(), "secret-1");
+
+        assert_eq!(check_delivery(&token(&hs256(), &claims(), "secret-2"), "client-1", "secret-1", NOW), None);
+
+        // Other claims under the signature of the first.
+        let mut other = claims();
+        other["context"]["cloudId"] = json!("cloud-other");
+        let forged_claims = {
+            use base64::Engine;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(other.to_string())
+        };
+        let mut parts: Vec<&str> = good.split('.').collect();
+        parts[1] = &forged_claims;
+        assert_eq!(check_delivery(&parts.join("."), "client-1", "secret-1", NOW), None);
+
+        for broken in ["", "a.b", "a.b.c.d", "not a token", &format!("{good}x"), &good.replacen('.', "", 1)] {
+            assert_eq!(check_delivery(broken, "client-1", "secret-1", NOW), None, "{broken}");
+        }
+
+        // Nothing to check against.
+        assert_eq!(check_delivery(&good, "client-1", "", NOW), None);
+        assert_eq!(check_delivery(&good, "", "secret-1", NOW), None);
+        assert_eq!(check_delivery(&"a".repeat(MAX_DELIVERY_TOKEN_BYTES + 1), "client-1", "secret-1", NOW), None);
+    }
+
+    #[test]
+    fn only_hs256_is_taken_whatever_the_signature() {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+
+        // `none` with no signature at all.
+        let unsigned = format!("{}.{}.", URL_SAFE_NO_PAD.encode(json!({ "alg": "none" }).to_string()), URL_SAFE_NO_PAD.encode(claims().to_string()));
+        assert_eq!(check_delivery(&unsigned, "client-1", "secret-1", NOW), None);
+
+        // Headers of other algorithms (or none) whose signature is a correct HS256 one with the
+        // secret: only the header's algorithm refuses them.
+        for header in [json!({ "alg": "none" }), json!({ "alg": "HS512" }), json!({ "alg": "RS256" }), json!({ "alg": "hs256" }), json!({ "typ": "JWT" })] {
+            assert_eq!(check_delivery(&token(&header, &claims(), "secret-1"), "client-1", "secret-1", NOW), None, "{header}");
+        }
+    }
+
+    #[test]
+    fn a_token_that_ran_out_or_is_not_for_this_app_is_refused() {
+        let with = |change: &dyn Fn(&mut Value)| {
+            let mut claims = claims();
+            change(&mut claims);
+            check_delivery(&token(&hs256(), &claims, "secret-1"), "client-1", "secret-1", NOW)
+        };
+
+        assert_eq!(with(&|claims| claims["exp"] = json!(NOW as i64 - 61)), None);
+        // Within what the clocks may disagree by.
+        assert!(with(&|claims| claims["exp"] = json!(NOW as i64 - 30)).is_some());
+        assert_eq!(with(&|claims| { claims.as_object_mut().unwrap().remove("exp"); }), None);
+        assert_eq!(with(&|claims| claims["exp"] = json!("never")), None);
+        assert_eq!(with(&|claims| claims["iat"] = json!(NOW as i64 + 3600)), None);
+        assert_eq!(with(&|claims| claims["nbf"] = json!(NOW as i64 + 3600)), None);
+        assert_eq!(with(&|claims| claims["iss"] = json!("client-2")), None);
+        assert_eq!(with(&|claims| { claims.as_object_mut().unwrap().remove("iss"); }), None);
+    }
 
     #[test]
     fn a_site_is_an_https_host_and_a_cloud_id_fits_into_an_address() {

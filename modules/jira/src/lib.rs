@@ -21,6 +21,7 @@ pub mod structure;
 pub mod synced;
 pub mod to_adf;
 pub mod types;
+pub mod webhook;
 pub mod wiki;
 pub mod write_back;
 
@@ -428,7 +429,29 @@ UPDATE jira_job SET project_id = coalesce(
      WHERE p.org_id = jira_job.org_id AND j.remote_key = jira_job.project_key COLLATE NOCASE ORDER BY p.id LIMIT 1)
 );
 "#,
+    WEBHOOKS,
 ];
+
+/// Jira's webhooks (TEAM-57). An organization's one dynamic registration, made through its
+/// Atlassian connection by a later step, which also refreshes it before Jira lets it run out after
+/// 30 days: the site, the ids Jira gave the webhooks, the filter they were registered with, when
+/// they run out, who registered them and when, and what went wrong last. Deliveries come to
+/// `/hooks/jira/events` (webhook.rs): `webhook_at` is when one last named a project, and
+/// `pull_wanted` that the worker reads the project from Jira at its next round.
+const WEBHOOKS: &str = "
+CREATE TABLE jira_webhook (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    cloud_id TEXT NOT NULL,
+    webhook_ids TEXT NOT NULL DEFAULT '[]',
+    jql TEXT NOT NULL DEFAULT '',
+    expires_at TEXT,
+    registered_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    registered_at TEXT NOT NULL,
+    error TEXT
+);
+ALTER TABLE jira_project ADD COLUMN webhook_at TEXT;
+ALTER TABLE jira_project ADD COLUMN pull_wanted INTEGER NOT NULL DEFAULT 0;
+";
 
 impl Module for JiraModule {
     fn meta(&self) -> ModuleMeta {
@@ -490,6 +513,11 @@ impl Module for JiraModule {
 
     fn routes(&self) -> Option<Router<App>> {
         Some(routes::router())
+    }
+
+    /// Deliveries of Jira's webhooks, which wake the pull of the project they name.
+    fn hooks(&self) -> Option<Router<App>> {
+        Some(webhook::hooks())
     }
 
     /// "Imported from Jira", with the way back to the original.
