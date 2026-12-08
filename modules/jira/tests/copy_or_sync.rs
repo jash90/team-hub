@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use common::{connected, small, Setup};
-use hub_app::db::{query_all, query_one};
+use common::{connected, small, Setup, CLOUD_ID, SITE};
+use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::issues::{create_issue, update_issue};
+use hub_app::services::orgs::FIRST_ORG;
 use hub_app::{ApiResult, App};
 use hub_core::{Id, IssuePatch, NewIssue, Role};
 use hub_mod_jira::types::JiraImportMode;
@@ -224,6 +225,17 @@ async fn round(app: &App, pulling: bool) -> Option<String> {
     .unwrap()
 }
 
+/// The requests the fake Jira got since the last call, as `METHOD path`, each with the
+/// `Authorization` header it came with.
+fn calls(setup: &Setup) -> Vec<(String, String)> {
+    setup.fake.with(|upstream| {
+        let requests = std::mem::take(&mut upstream.requests);
+        let signed = std::mem::take(&mut upstream.signed);
+
+        requests.into_iter().zip(signed).collect()
+    })
+}
+
 /// Every job of the organization has ended; the newest is returned.
 async fn settled(setup: &Setup) -> Value {
     let jobs = setup.admin.get("/jira/jobs").await;
@@ -330,6 +342,81 @@ async fn sync_is_refused_for_jira_server() {
 
     assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "Changes can be sent to Jira Cloud only"));
     assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_job"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_goes_to_jira_cloud_through_the_organizations_atlassian_connection() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    // Connected to Atlassian, with the API token still stored from before: only the connection counts.
+    setup.connect_atlassian(FIRST_ORG, CLOUD_ID, SITE, "at-1");
+    calls(&setup);
+
+    setup.admin.import(json!({ "projectKey": "WEB", "mode": "sync" })).await;
+
+    let job = settled(&setup).await;
+
+    assert_eq!(job["state"], "done", "{job}");
+    assert_eq!(count(app, "SELECT write_back FROM jira_project"), 1);
+    assert_eq!(count(app, "SELECT write_back_by FROM jira_project"), setup.admin.user.id);
+    assert_eq!(text(app, "SELECT base_url FROM jira_project").as_deref(), Some(SITE));
+
+    edit(&setup, "WEB-7", &titled("Edited here"));
+    assert_eq!(round(app, false).await, None);
+    assert_eq!(setup.fake.with(|upstream| upstream.issue("WEB-7").summary.clone()), "Edited here");
+
+    let calls = calls(&setup);
+    let through = format!("/ex/jira/{CLOUD_ID}/");
+
+    assert!(calls.len() > 10, "{calls:?}");
+    assert!(calls.iter().all(|(call, signed)| call.split(' ').nth(1).is_some_and(|path| path.starts_with(&through)) && signed == "Bearer at-1"), "{calls:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_is_refused_for_jira_data_center_whatever_the_atlassian_connection() {
+    let setup = connected(small(false)).await;
+
+    // Connected to Atlassian Cloud (for Confluence, say), the organization's Jira stays Data Center.
+    setup
+        .app
+        .db
+        .write(|tx| {
+            Ok(tx.execute(
+                "INSERT INTO atlassian_connection (org_id, state, cloud_id, site_url, site_name, expires_at, connected_at)
+                 VALUES (?1, 'connected', ?2, ?3, 'Acme', ?4, ?5)",
+                (FIRST_ORG, CLOUD_ID, SITE, (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(), now_iso()),
+            )?)
+        })
+        .unwrap();
+
+    let (status, message) = setup.admin.refused(Method::POST, "/jira/import", Some(json!({ "projectKey": "WEB", "mode": "sync" }))).await;
+
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "Changes can be sent to Jira Cloud only"));
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_job"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_is_not_switched_on_toward_another_site_than_the_project_came_from() {
+    let setup = imported().await;
+    let app = &setup.app;
+    let before = ties(app);
+
+    // The organization was connected to another site while the project was read.
+    setup.connect_atlassian(FIRST_ORG, CLOUD_ID, "https://other.atlassian.net", "at-1");
+
+    let job = read_through(&setup);
+    let jobs = count(app, "SELECT count(*) FROM jira_job");
+    let refused = format!(
+        "This project came from {}, and the organization's Jira is now https://other.atlassian.net; its changes are not sent to another site. Connect the organization to {} again, or switch sending off",
+        setup.fake.base_url, setup.fake.base_url
+    );
+
+    assert_eq!(finish(&setup, job, JiraImportMode::Sync).await, Err(refused));
+    assert_eq!(count(app, "SELECT write_back FROM jira_project"), 0);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs);
+    assert_eq!(state(app, job), "running");
+    assert_eq!(ties(app), before);
 }
 
 #[tokio::test(flavor = "multi_thread")]

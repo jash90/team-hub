@@ -13,6 +13,7 @@ use hub_app::db::query_one;
 use hub_app::{auth, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
 
+use crate::client;
 use crate::import::{self, Options, Request, Source};
 use crate::jobs;
 use crate::types::{JiraImportMode, JiraJobState};
@@ -119,6 +120,11 @@ pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode)
                 let remote_key: String = query_one(tx, "SELECT remote_key FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get(0))?
                     .ok_or_else(|| ApiError::conflict("Import the project from Jira first"))?;
 
+                // Not switched on toward another site than the one the project came from, as
+                // switching it on by hand is not: the connection may have moved while it was read.
+                let site = client::reach(tx, &app.config.secret_key, requester.org)?.site();
+
+                write_back::same_site(&write_back::came_from(tx, project_id)?, &site)?;
                 write_back::switch_on(tx, project_id, &requester)?;
 
                 let job = jobs::create(tx, "api", &remote_key, &requester)?;
