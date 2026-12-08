@@ -10,12 +10,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use hub_app::auth::{self, Account};
+use hub_app::auth::{self, Account, EvenFrozen};
 use hub_app::client::ClientIp;
 use hub_app::services::audit::{self, AuditQuery};
-use hub_app::services::{exports, orgs, signup, storage};
+use hub_app::services::{exports, org_deletion, orgs, signup, storage};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
-use hub_core::{AuditPage, Id, MyOrganization, OrgExport, OrgStorage, Organization};
+use hub_core::{AuditPage, Id, MyOrganization, OrgDeletion, OrgExport, OrgStorage, Organization};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -31,6 +31,7 @@ pub fn routes() -> Router<App> {
         .route("/org/audit", get(audit_log))
         .route("/org/export", get(latest_export).post(start_export))
         .route("/org/export/{id}/download", get(download_export))
+        .route("/org/deletion", post(request_deletion).delete(cancel_deletion))
         .route("/session/org", post(switch))
         .route("/orgs", post(found))
 }
@@ -133,6 +134,34 @@ async fn download_export(State(app): State<App>, user: AuthUser, Path(id): Path<
 }
 
 #[derive(Deserialize)]
+struct DeletionRequest {
+    /// The organization's name, as the owner typed it.
+    #[serde(default)]
+    confirm: String,
+}
+
+/// An owner asks to delete the organization with everything in it (`org_deletion::request`): it is
+/// frozen for a week, during which any owner can take the request back, and then deleted.
+async fn request_deletion(State(app): State<App>, user: AuthUser, Json(request): Json<DeletionRequest>) -> Reply<OrgDeletion> {
+    user.require_owner()?;
+    app.run(move |app| app.write(user.actor(), |tx| org_deletion::request(tx, &user, &request.confirm, chrono::Utc::now()))).await.map(Json)
+}
+
+/// An owner takes the request to delete the organization back, while it waits: what the frozen
+/// organization still takes.
+async fn cancel_deletion(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> Reply<Organization> {
+    user.require_owner()?;
+    app.run(move |app| {
+        app.write(user.actor(), |tx| {
+            org_deletion::cancel(tx, &user)?;
+            orgs::organization(tx, user.org)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SwitchRequest {
     org_id: Id,
@@ -141,7 +170,9 @@ struct SwitchRequest {
 /// The browser session that asks acts in another organization of the caller's from now on, under
 /// the CSRF token the answer carries (`orgs::switch`). The person's other sessions stay where they
 /// are; a tab of this browser still showing the old organization is told to load again (`X-Org`).
-async fn switch(State(app): State<App>, user: AuthUser, headers: HeaderMap, Json(request): Json<SwitchRequest>) -> Reply<Value> {
+///
+/// A session in an organization that is to be deleted switches away from it too (TEAM-63).
+async fn switch(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap, Json(request): Json<SwitchRequest>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
     let csrf = app.run(move |app| app.db.write(|tx| orgs::switch(tx, &user, request.org_id, session.as_deref()))).await?;
 

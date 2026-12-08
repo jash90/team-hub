@@ -27,6 +27,7 @@ pub mod write_back;
 
 use axum::Router;
 use hub_app::db::query_one;
+use hub_app::services::retention::Removed;
 use hub_app::{ApiResult, App, AuthUser, Event, KeySource, Module, ModuleMeta, Tx};
 use hub_app::services::exports::{OrgTable, ORG_ISSUES, ORG_PROJECTS};
 use hub_core::{Id, IssueRow};
@@ -519,6 +520,24 @@ impl Module for JiraModule {
     /// Deliveries of Jira's webhooks, which wake the pull of the project they name.
     fn hooks(&self) -> Option<Router<App>> {
         Some(webhook::hooks())
+    }
+
+    /// An organization is not deleted while an import of it waits or runs, nor while changes of one
+    /// of its projects go to Jira (TEAM-63), which its owners switch off first. Nothing is deleted
+    /// in Jira either way.
+    fn org_deletion_refused(&self, connection: &Connection, org_id: Id) -> ApiResult<()> {
+        write_back::org_let_go(connection, org_id)
+    }
+
+    /// Changes of the projects of an organization that is being deleted go to Jira no more
+    /// (TEAM-63); while it waited nobody could switch that on. Its imports, accounts and uploads go
+    /// with the rest of its rows.
+    fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
+        let stopped = app.db.write(|tx| {
+            Ok(tx.execute("UPDATE jira_project SET write_back = 0 WHERE write_back = 1 AND project_id IN (SELECT id FROM project WHERE org_id = ?1)", [org_id])?)
+        })?;
+
+        Ok(vec![Removed::rows("projects sending changes to Jira", stopped as u64)])
     }
 
     /// "Imported from Jira", with the way back to the original.

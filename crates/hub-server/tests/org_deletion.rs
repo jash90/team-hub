@@ -1,0 +1,532 @@
+//! An owner deletes an organization with everything in it (TEAM-63). The request freezes it for a
+//! week, readable and changed by nobody, while any owner can take it back; then the cleanup
+//! deletes every row and file of it, in batches, carrying on after a stop. Organization 1 is never
+//! deleted, other organizations lose nothing, and people who belonged to it alone keep their
+//! accounts, in no organization.
+//!
+//! Also the audit log's entries for a change of one's own role through `PATCH /api/me`, and for a
+//! change of the role on the instance, which every organization of the person logs.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::{DateTime, Duration, Utc};
+use common::{act_in, join_org, other_org, test_app, Client};
+use http_body_util::BodyExt;
+use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion;
+use hub_app::services::retention::Removed;
+use hub_app::{ApiError, ApiResult, App, Config, Module, ModuleMeta};
+use hub_core::Id;
+use hub_server::{build_router, modules};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+const OTHER: &str = "Other company";
+
+fn count(app: &App, sql: &str, params: impl rusqlite::Params) -> i64 {
+    app.read(|connection| query_one(connection, sql, params, |row| row.get(0))).unwrap().unwrap_or(0)
+}
+
+fn exec(app: &App, sql: &str, params: impl rusqlite::Params) {
+    app.db.write(|tx| Ok(tx.execute(sql, params)?)).unwrap_or_else(|error| panic!("{sql}: {}", error.message));
+}
+
+fn ids(app: &App, sql: &str, params: impl rusqlite::Params) -> Vec<i64> {
+    app.read(|connection| query_all(connection, sql, params, |row| row.get(0))).unwrap()
+}
+
+/// A week and a day from now: past the grace period of a deletion requested now.
+fn week_later() -> DateTime<Utc> {
+    Utc::now() + Duration::days(org_deletion::GRACE_DAYS + 1)
+}
+
+fn code(answer: &Value) -> &str {
+    answer["error"]["code"].as_str().unwrap_or("")
+}
+
+/// Every table with a column of this name.
+fn tables_with(app: &App, column: &str) -> Vec<String> {
+    app.read(|connection| {
+        query_all(
+            connection,
+            "SELECT m.name FROM sqlite_master m WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite_%'
+               AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) c WHERE c.name = ?1) ORDER BY 1",
+            [column],
+            |row| row.get(0),
+        )
+    })
+    .unwrap()
+}
+
+/// What is left anywhere in the database of organization `org`, of its projects and of its issues,
+/// found by walking the schema, so that a table a module adds later is looked at too.
+fn leftovers(app: &App, org: Id, projects: &[Id], issues: &[Id]) -> Vec<String> {
+    let mut found = Vec::new();
+    let (projects, issues) = (serde_json::to_string(projects).unwrap(), serde_json::to_string(issues).unwrap());
+    let mut look = |what: String, rows: i64| {
+        if rows > 0 {
+            found.push(format!("{what}: {rows}"));
+        }
+    };
+
+    for table in tables_with(app, "org_id") {
+        look(format!("{table}.org_id"), count(app, &format!("SELECT count(*) FROM \"{table}\" WHERE org_id = ?1"), [org]));
+    }
+
+    for table in tables_with(app, "project_id") {
+        look(format!("{table}.project_id"), count(app, &format!("SELECT count(*) FROM \"{table}\" WHERE project_id IN (SELECT value FROM json_each(?1))"), [&projects]));
+    }
+
+    for table in tables_with(app, "issue_id") {
+        look(format!("{table}.issue_id"), count(app, &format!("SELECT count(*) FROM \"{table}\" WHERE issue_id IN (SELECT value FROM json_each(?1))"), [&issues]));
+    }
+
+    look(
+        "link".to_string(),
+        count(
+            app,
+            "SELECT count(*) FROM link WHERE (from_kind = 'issue' AND from_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1)))
+                OR (to_kind = 'issue' AND to_id IN (SELECT CAST(value AS TEXT) FROM json_each(?1)))",
+            [&issues],
+        ),
+    );
+    look("issue_fts".to_string(), count(app, "SELECT count(*) FROM issue_fts WHERE rowid IN (SELECT value FROM json_each(?1))", [&issues]));
+    look("organization".to_string(), count(app, "SELECT count(*) FROM organization WHERE id = ?1", [org]));
+    look("org_deletion_file".to_string(), count(app, "SELECT count(*) FROM org_deletion_file", []));
+    look("foreign keys".to_string(), count(app, "SELECT count(*) FROM pragma_foreign_key_check", []));
+
+    found
+}
+
+/// How many rows of organization 1 each table holds, its sessions aside (people of a deleted
+/// organization move theirs there).
+fn first_org_rows(app: &App) -> Vec<(String, i64)> {
+    let mut rows: Vec<(String, i64)> = tables_with(app, "org_id")
+        .into_iter()
+        .filter(|table| table != "session")
+        .map(|table| {
+            let rows = count(app, &format!("SELECT count(*) FROM \"{table}\" WHERE org_id = 1"), []);
+            (table, rows)
+        })
+        .collect();
+    rows.push(("issue".to_string(), count(app, "SELECT count(*) FROM issue WHERE project_id IN (SELECT id FROM project WHERE org_id = 1)", [])));
+    rows.push((
+        "comment".to_string(),
+        count(app, "SELECT count(*) FROM comment WHERE issue_id IN (SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 1)", []),
+    ));
+
+    rows
+}
+
+/// A write refused because the organization is to be deleted.
+async fn refused_frozen(client: &mut Client, method: Method, path: &str, body: Option<Value>) {
+    let (status, answer) = client.send(method.clone(), path, body).await;
+    assert_eq!((status, code(&answer)), (StatusCode::LOCKED, org_deletion::FROZEN), "{method} {path}: {answer}");
+}
+
+/// A request with a raw body, as the browser sends a file.
+async fn attach(client: &Client, key: &str) -> Value {
+    let mut request = Request::builder().method(Method::POST).uri(format!("/api/issues/{key}/attachments"));
+
+    if let Some(cookie) = &client.cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+
+    if let Some(csrf) = &client.csrf {
+        request = request.header("x-csrf-token", csrf);
+    }
+
+    let request = request.header("content-type", "text/plain").header("x-filename", "notes.txt").body(Body::from(vec![b'a'; 64])).unwrap();
+    let response = client.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Organization 1 with its owner, the instance's administrator, and project WEB; organization 2,
+/// "Other company", with its owner Olga, Mia who belongs to it alone, Kai who belongs to both and
+/// acts in it, and project OTH with issue OTH-1.
+struct Scene {
+    app: App,
+    admin: Client,
+    olga: Client,
+    mia: Client,
+    kai: Client,
+    olga_id: Id,
+    mia_id: Id,
+    kai_id: Id,
+}
+
+async fn scene_with(modules: Vec<Arc<dyn Module>>) -> Scene {
+    scene_in(test_app(modules)).await
+}
+
+async fn scene_in(app: App) -> Scene {
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    admin.post("/api/projects", json!({ "key": "WEB", "name": "Web shop" })).await;
+    admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
+    let (mut olga, olga_id) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+    olga.post("/api/issues", json!({ "projectKey": "OTH", "summary": "Other problem" })).await;
+    let (mia, mia_id) = olga.member("Mia Member", "mia@other.example").await;
+    let (_, kai_id) = admin.member("Kai Both", "kai@both.example").await;
+    join_org(&app, 2, kai_id);
+    let mut kai = Client::new(admin.router.clone());
+    kai.post("/api/login", json!({ "email": "kai@both.example", "password": "long enough" })).await;
+    act_in(&app, kai_id, 2);
+    kai.get("/api/bootstrap").await;
+
+    Scene { app, admin, olga, mia, kai, olga_id, mia_id, kai_id }
+}
+
+async fn scene() -> Scene {
+    scene_with(modules()).await
+}
+
+#[tokio::test]
+async fn only_an_owner_asks_typing_the_name_and_never_for_the_first_organization() {
+    let mut s = scene().await;
+
+    let (status, answer) = s.mia.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": OTHER }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a member who is no owner: {answer}");
+
+    let (status, _) = s.olga.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": "Other" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the name has to be typed as it is");
+
+    let first = s.admin.get("/api/org").await["name"].as_str().unwrap().to_string();
+    let (status, answer) = s.admin.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": first }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "organization 1 is never deleted: {answer}");
+
+    assert!(s.olga.get("/api/org").await.get("deletion").is_none());
+    assert_eq!(count(&s.app, "SELECT count(*) FROM organization WHERE delete_after IS NOT NULL", []), 0);
+}
+
+#[tokio::test]
+async fn a_request_freezes_the_organization_until_an_owner_takes_it_back() {
+    let mut s = scene().await;
+    let token = s.mia.post("/api/me/tokens", json!({ "name": "script" })).await["token"].as_str().unwrap().to_string();
+    let mut script = Client::new(s.admin.router.clone());
+    script.bearer = Some(token);
+
+    let deletion = s.olga.post("/api/org/deletion", json!({ "confirm": format!("  {OTHER} ") })).await;
+    let after = DateTime::parse_from_rfc3339(deletion["deleteAfter"].as_str().unwrap()).unwrap().with_timezone(&Utc);
+    assert!((after - Utc::now() - Duration::days(7)).num_minutes().abs() < 5, "a week from now: {deletion}");
+    assert_eq!(deletion["requestedBy"], "Olga Other");
+
+    // Everybody in it sees that it is to be deleted, and when.
+    assert_eq!(s.mia.get("/api/bootstrap").await["org"]["deletion"]["deleteAfter"], deletion["deleteAfter"]);
+    let mine = s.kai.get("/api/me/orgs").await;
+    assert!(mine.as_array().unwrap().iter().any(|org| org["id"] == 2 && org["deleteAfter"] == deletion["deleteAfter"]), "{mine}");
+    // And so does the instance's administrator, with its storage.
+    let instance = s.admin.get("/api/admin/orgs").await;
+    let listed = instance["organizations"].as_array().unwrap();
+    assert!(listed.iter().any(|org| org["orgId"] == 2 && org["deleteAfter"] == deletion["deleteAfter"]), "{instance}");
+    assert!(listed.iter().any(|org| org["orgId"] == 1 && org.get("deleteAfter").is_none()), "{instance}");
+
+    // It is read as before, and nobody writes to it: an owner, a member, an API token, a module.
+    assert_eq!(s.mia.get("/api/issues/OTH-1").await["summary"], "Other problem");
+    refused_frozen(&mut s.olga, Method::POST, "/api/issues", Some(json!({ "projectKey": "OTH", "summary": "One more" }))).await;
+    refused_frozen(&mut s.mia, Method::PATCH, "/api/issues/OTH-1", Some(json!({ "summary": "Changed" }))).await;
+    refused_frozen(&mut s.olga, Method::PATCH, "/api/org", Some(json!({ "name": "Renamed" }))).await;
+    refused_frozen(&mut s.kai, Method::POST, "/api/org/leave", None).await;
+    refused_frozen(&mut script, Method::POST, "/api/issues", Some(json!({ "projectKey": "OTH", "summary": "By script" }))).await;
+    // Reading through the agents' endpoint goes on.
+    s.mia.post("/api/m/agents/mcp", json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).await;
+    // Their own role neither, through their own account.
+    let (status, _) = s.olga.send(Method::PATCH, "/api/me", Some(json!({ "orgRole": "member" }))).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM issue WHERE project_id = (SELECT id FROM project WHERE key = 'OTH')", []), 1);
+    // A request to join it with its code does nothing.
+    exec(&s.app, "UPDATE organization SET join_code = 'other-code' WHERE id = 2", []);
+    let (status, _) = s.admin.send(Method::POST, "/api/org/join", Some(json!({ "code": "other-code" }))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_join_request WHERE org_id = 2", []), 0);
+
+    // Another organization goes on as before; switching to it and revoking a token go through.
+    s.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Still works" })).await;
+    let token_id = s.mia.get("/api/me/tokens").await[0]["id"].as_i64().unwrap();
+    s.mia.delete(&format!("/api/me/tokens/{token_id}")).await;
+    s.kai.post("/api/session/org", json!({ "orgId": 1 })).await;
+    s.kai.post("/api/session/org", json!({ "orgId": 2 })).await;
+
+    // A member does not take it back; the cleanup does not delete it before the week is over.
+    assert_eq!(s.mia.refused(Method::DELETE, "/api/org/deletion", None).await, StatusCode::FORBIDDEN);
+    assert_eq!(org_deletion::run_due(&s.app, Utc::now() + Duration::days(6)).unwrap(), Vec::<Id>::new());
+    assert_eq!(count(&s.app, "SELECT count(*) FROM project WHERE key = 'OTH'", []), 1);
+
+    // An owner takes it back, and it is changed again as before.
+    let org = s.olga.delete("/api/org/deletion").await;
+    assert!(org.get("deletion").is_none(), "{org}");
+    s.olga.post("/api/issues", json!({ "projectKey": "OTH", "summary": "One more" })).await;
+    assert_eq!(s.olga.refused(Method::DELETE, "/api/org/deletion", None).await, StatusCode::CONFLICT, "nothing to take back");
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new(), "taken back, it is not deleted");
+
+    // The log says who asked and who took it back; organization 1's says nothing of it.
+    let log = s.olga.get("/api/org/audit").await;
+    let entries: Vec<&Value> = log["entries"].as_array().unwrap().iter().filter(|entry| entry["kind"].as_str().unwrap().starts_with("org.")).collect();
+    let kinds: Vec<&str> = entries.iter().map(|entry| entry["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["org.deletion_cancelled", "org.deletion_requested"], "{log}");
+    assert_eq!(entries[1]["actorName"], "Olga Other");
+    assert_eq!(entries[1]["detail"]["deleteAfter"], deletion["deleteAfter"]);
+    let first = s.admin.get("/api/org/audit").await;
+    assert!(!first.to_string().contains("org.deletion"), "{first}");
+}
+
+#[tokio::test]
+async fn a_busy_import_holds_the_request_back() {
+    let mut s = scene().await;
+    exec(&s.app, "INSERT INTO jira_job (kind, project_key, state, step, created_at, org_id) VALUES ('import', 'JIR', 'running', 'issues', '2027-01-01', 2)", []);
+
+    let (status, answer) = s.olga.send(Method::POST, "/api/org/deletion", Some(json!({ "confirm": OTHER }))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer["error"]["message"].as_str().unwrap().contains("Jira import"), "{answer}");
+}
+
+#[tokio::test]
+async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_another() {
+    let mut s = scene().await;
+    let web_file = attach(&s.admin, "WEB-1").await;
+    let oth_file = attach(&s.olga, "OTH-1").await;
+    s.mia.post("/api/issues/OTH-1/comments", json!({ "body": "Seen it, @Olga Other" })).await;
+    s.olga.post("/api/filters", json!({ "name": "Mine", "query": "assignee = currentUser()", "shared": true })).await;
+    s.mia.post("/api/me/tokens", json!({ "name": "script" })).await;
+    exec(
+        &s.app,
+        "INSERT INTO e2e_run (project_id, format, status, started_at, created_at)
+         SELECT id, 'json', 'passed', '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z' FROM project WHERE key = 'OTH'",
+        [],
+    );
+    let run = count(&s.app, "SELECT max(id) FROM e2e_run", []);
+    let run_dir = s.app.config.data_dir.join("e2e-artifacts").join(run.to_string());
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join("video.webm"), b"recording").unwrap();
+    let export = s.app.config.data_dir.join("exports").join("2");
+    std::fs::create_dir_all(&export).unwrap();
+    std::fs::write(export.join("archive.zip"), b"zip").unwrap();
+    let attachment = |file: &Value| s.app.config.attachments_dir().join(count_path(&s.app, file["id"].as_i64().unwrap()));
+    let (web_path, oth_path) = (attachment(&web_file), attachment(&oth_file));
+    assert!(web_path.exists() && oth_path.exists());
+
+    let projects = ids(&s.app, "SELECT id FROM project WHERE org_id = 2", []);
+    let issues = ids(&s.app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
+    let before = first_org_rows(&s.app);
+    let olga_session = s.olga.clone();
+
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+
+    assert_eq!(leftovers(&s.app, 2, &projects, &issues), Vec::<String>::new());
+    assert!(!oth_path.exists() && !run_dir.exists() && !export.exists(), "its files go from disk");
+    assert!(web_path.exists(), "another organization's files stay");
+    assert_eq!(first_org_rows(&s.app), before, "organization 1 loses nothing");
+    assert_eq!(s.admin.get("/api/issues/WEB-1").await["summary"], "Checkout fails");
+
+    // Who belonged to it alone keeps the account, in no organization: where a new account starts.
+    for (client, id) in [(olga_session, s.olga_id), (s.mia.clone(), s.mia_id)] {
+        let mut client = client;
+        let boot = client.get("/api/bootstrap").await;
+        assert!(boot["lobby"].is_object() && boot["user"].is_null(), "an open session lands in the lobby: {boot}");
+        assert_eq!(count(&s.app, "SELECT count(*) FROM user WHERE id = ?1", [id]), 1);
+    }
+    let mut again = Client::new(s.admin.router.clone());
+    again.post("/api/login", json!({ "email": "mia@other.example", "password": "long enough" })).await;
+    assert!(again.get("/api/bootstrap").await["lobby"].is_object(), "and signs in to it");
+
+    // Who belongs to another one too keeps that, and their session acts there now.
+    let boot = s.kai.get("/api/bootstrap").await;
+    assert_eq!(boot["org"]["id"], 1, "{boot}");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE user_id = ?1 AND org_id = 1 AND active = 1", [s.kai_id]), 1);
+
+    // Running it again changes nothing.
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new());
+}
+
+/// The stored name of attachment `id`.
+fn count_path(app: &App, id: Id) -> String {
+    app.read(|connection| query_one(connection, "SELECT path FROM attachment WHERE id = ?1", [id], |row| row.get::<_, String>(0))).unwrap().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_demo_of_every_module_goes_with_its_organization() {
+    let app = test_app(modules());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(true).await;
+
+    // The demo is organization 1's: everything of it becomes organization 2's, and organization 1
+    // starts again with its owner and a project of its own.
+    app.db
+        .write(|tx| {
+            tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Demo company', 'demo', '2026-01-01')", [])?;
+            let tables: Vec<String> = query_all(
+                tx,
+                "SELECT m.name FROM sqlite_master m WHERE m.type = 'table' AND m.name NOT IN ('organization', 'org_deletion_file') AND m.name NOT LIKE 'sqlite_%'
+                   AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) c WHERE c.name = 'org_id')",
+                [],
+                |row| row.get(0),
+            )?;
+
+            for table in tables {
+                tx.execute(&format!("UPDATE \"{table}\" SET org_id = 2 WHERE org_id = 1"), [])?;
+            }
+
+            tx.execute("INSERT INTO org_member (org_id, user_id, role, active, created_at) SELECT 1, user_id, 'owner', 1, created_at FROM org_member WHERE org_id = 2 AND role = 'owner'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    admin.post("/api/session/org", json!({ "orgId": 1 })).await;
+    admin.post("/api/projects", json!({ "key": "KEEP", "name": "Kept" })).await;
+    admin.post("/api/issues", json!({ "projectKey": "KEEP", "summary": "Stays" })).await;
+    admin.post("/api/session/org", json!({ "orgId": 2 })).await;
+
+    let projects = ids(&app, "SELECT id FROM project WHERE org_id = 2", []);
+    let issues = ids(&app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
+    assert!(projects.len() > 1 && issues.len() > 10, "the demo has something to delete");
+    for table in ["wiki_page", "event", "comment"] {
+        assert!(count(&app, &format!("SELECT count(*) FROM {table}"), []) > 0, "the demo has {table}");
+    }
+
+    admin.post("/api/org/deletion", json!({ "confirm": "Demo company" })).await;
+    assert_eq!(org_deletion::run_due(&app, week_later()).unwrap(), vec![2]);
+
+    assert_eq!(leftovers(&app, 2, &projects, &issues), Vec::<String>::new());
+    assert_eq!(count(&app, "SELECT count(*) FROM wiki_page", []), 0, "every page of the demo was its");
+    assert_eq!(count(&app, "SELECT count(*) FROM wiki_fts", []), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM link WHERE from_kind = 'page' OR to_kind = 'page'", []), 0);
+    assert_eq!(admin.get("/api/bootstrap").await["org"]["id"], 1, "its owner acts in the organization they still have");
+    assert_eq!(admin.get("/api/issues/KEEP-1").await["summary"], "Stays");
+}
+
+/// A module whose part of a deletion fails the first time, as a stop in the middle would.
+struct Stumbling(AtomicBool);
+
+impl Module for Stumbling {
+    fn meta(&self) -> ModuleMeta {
+        ModuleMeta { id: "stumbling", name: "Stumbling", description: "Fails once.", version: "0", depends_on: &[], default_enabled: true }
+    }
+
+    fn org_deleting(&self, _app: &App, _org_id: Id) -> ApiResult<Vec<Removed>> {
+        if self.0.swap(false, Ordering::SeqCst) {
+            return Err(ApiError::internal("stopped half way"));
+        }
+
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_that_stopped_half_way_carries_on_in_the_next_round() {
+    let mut all = modules();
+    all.push(Arc::new(Stumbling(AtomicBool::new(true))));
+    let mut s = scene_with(all).await;
+    let oth_file = attach(&s.olga, "OTH-1").await;
+    let oth_path = s.app.config.attachments_dir().join(count_path(&s.app, oth_file["id"].as_i64().unwrap()));
+    let projects = ids(&s.app, "SELECT id FROM project WHERE org_id = 2", []);
+    let issues = ids(&s.app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new(), "it stopped");
+    // Its people are gone already, and the deletion can no longer be taken back.
+    assert!(s.mia.get("/api/bootstrap").await["lobby"].is_object());
+    assert_eq!(count(&s.app, "SELECT count(*) FROM organization WHERE id = 2 AND deleting_since IS NOT NULL", []), 1);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 2", []), 0);
+    assert_eq!(s.olga.get("/api/bootstrap").await["org"], Value::Null);
+
+    // The process also stopped once between deleting a file's row and the file: the note is there.
+    let stray = s.app.config.attachments_dir().join("left-behind");
+    std::fs::write(&stray, b"x").unwrap();
+    exec(&s.app, "INSERT INTO org_deletion_file (deleted_org, path, noted_at) VALUES (2, 'attachments/left-behind', '2027-01-01')", []);
+
+    // The next round carries on, even before the week would be over for a new request.
+    assert_eq!(org_deletion::run_due(&s.app, Utc::now()).unwrap(), vec![2]);
+    assert_eq!(leftovers(&s.app, 2, &projects, &issues), Vec::<String>::new());
+    assert!(!oth_path.exists() && !stray.exists());
+}
+
+#[tokio::test]
+async fn a_file_noted_outside_the_data_directory_is_left_alone() {
+    let s = scene().await;
+    let outside: PathBuf = std::env::temp_dir().join(format!("team-hub-outside-{}", std::process::id()));
+    std::fs::write(&outside, b"keep").unwrap();
+    let up = Path::new("..").join(outside.file_name().unwrap());
+    exec(&s.app, "INSERT INTO org_deletion_file (deleted_org, path, noted_at) VALUES (2, ?1, '2027-01-01')", [up.to_str().unwrap()]);
+    exec(&s.app, "INSERT INTO org_deletion_file (deleted_org, path, noted_at) VALUES (2, ?1, '2027-01-01')", [outside.to_str().unwrap()]);
+    exec(&s.app, "INSERT INTO org_deletion_file (deleted_org, path, noted_at) VALUES (2, '', '2027-01-01')", []);
+
+    org_deletion::run_due(&s.app, Utc::now()).unwrap();
+
+    assert!(outside.exists(), "nothing outside the data directory is removed");
+    assert!(s.app.config.data_dir.exists(), "nor the data directory itself");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_deletion_file", []), 0, "the notes go all the same");
+    let _ = std::fs::remove_file(outside);
+}
+
+#[tokio::test]
+async fn a_new_organization_never_gets_the_number_of_a_deleted_one() {
+    let directory = std::env::temp_dir().join(format!("team-hub-org-deletion-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let app = App::new(Config { registration: true, ..Config::for_tests(directory) }, modules()).unwrap();
+    let mut s = scene_in(app).await;
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    org_deletion::run_due(&s.app, week_later()).unwrap();
+
+    // Olga, in no organization now, founds a new one, once her page has loaded again.
+    s.olga.get("/api/bootstrap").await;
+    let founded = s.olga.post("/api/orgs", json!({ "name": "Fresh start" })).await;
+    assert_eq!(founded["organization"]["id"], 3, "{founded}");
+}
+
+#[tokio::test]
+async fn an_owner_who_changes_their_own_role_through_their_account_is_in_the_log() {
+    let mut s = scene().await;
+    s.olga.patch(&format!("/api/users/{}", s.mia_id), json!({ "orgRole": "owner" })).await;
+
+    s.mia.patch("/api/me", json!({ "orgRole": "member" })).await;
+
+    let log = s.olga.get("/api/org/audit?kind=member.role_changed").await;
+    let entry = &log["entries"][0];
+    assert_eq!((entry["actorId"].as_i64(), entry["targetId"].as_i64()), (Some(s.mia_id), Some(s.mia_id)), "{log}");
+    assert_eq!(entry["detail"]["role"], json!({ "from": "owner", "to": "member" }));
+    // A save that changes nothing of the organization's writes nothing.
+    let about_mia = |log: &Value| log["entries"].as_array().unwrap().iter().filter(|entry| entry["targetId"] == s.mia_id).count();
+    let before = about_mia(&s.olga.get("/api/org/audit").await);
+    s.mia.patch("/api/me", json!({ "name": "Mia Renamed" })).await;
+    assert_eq!(about_mia(&s.olga.get("/api/org/audit").await), before);
+}
+
+#[tokio::test]
+async fn a_change_of_the_role_on_the_instance_is_in_the_log_of_every_organization_of_the_person() {
+    let mut s = scene().await;
+
+    s.admin.patch(&format!("/api/users/{}", s.kai_id), json!({ "role": "admin" })).await;
+
+    let kind = "/api/org/audit?kind=member.instance_role_changed";
+    let first = s.admin.get(kind).await;
+    assert_eq!(first["entries"].as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(first["entries"][0]["actorName"], "Bartek Admin");
+    let other = s.olga.get(kind).await;
+    assert_eq!(other["entries"].as_array().unwrap().len(), 1, "{other}");
+    let entry = &other["entries"][0];
+    assert_eq!((entry["actorId"].clone(), entry["actorLabel"].clone()), (Value::Null, json!("instance")), "not which account: {other}");
+    assert_eq!(entry["targetId"], s.kai_id);
+    assert_eq!(entry["detail"]["role"], json!({ "from": "member", "to": "admin" }));
+}
+
+#[tokio::test]
+async fn a_github_delivery_to_an_organization_that_is_to_be_deleted_is_ignored() {
+    let mut s = scene().await;
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+
+    let ingested = s
+        .app
+        .write(hub_app::Actor::system("GitHub"), |tx| hub_mod_github::ingest::ingest(tx, 2, "push", &json!({ "repository": { "full_name": "o/r" } })))
+        .unwrap();
+    assert_eq!(ingested.outcome, "ignored: the organization is to be deleted");
+}

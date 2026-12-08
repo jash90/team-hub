@@ -43,6 +43,19 @@ export function onOrgChanged(listener: (() => void) | null): void {
   orgChanged = listener;
 }
 
+/** The refusal of a write to an organization that is to be deleted (TEAM-63). */
+export const ORG_FROZEN = 'org_frozen';
+
+let orgFrozen: (() => void) | null = null;
+
+/**
+ * Who is told that a write was refused because the organization is to be deleted: the page loads
+ * the organization again, and shows that it can only be read until then.
+ */
+export function onOrgFrozen(listener: (() => void) | null): void {
+  orgFrozen = listener;
+}
+
 type ErrorBody = { error?: { code?: string; message?: string } };
 
 function parse(text: string): unknown {
@@ -78,6 +91,10 @@ async function send<T>(method: string, path: string, body?: BodyInit, headers: R
       } else {
         window.location.reload();
       }
+    }
+
+    if (response.status === 423 && error?.code === ORG_FROZEN) {
+      orgFrozen?.();
     }
 
     // The server's own messages are English; this is the one place they all come through.

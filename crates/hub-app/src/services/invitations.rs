@@ -980,6 +980,8 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
 /// switched on again with the role they had when they were. A newcomer's sessions in no
 /// organization act in it from now on.
 fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
+    // An organization that is to be deleted takes nobody in (TEAM-63).
+    super::org_deletion::refuse_if_frozen(tx, org_id)?;
     tx.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
         (org_id, user_id, role.as_str(), now_iso()),

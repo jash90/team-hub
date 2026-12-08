@@ -7,7 +7,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hub_app::auth::{self, Account, MaybeUser};
+use hub_app::auth::{self, Account, EvenFrozen, MaybeUser};
 use hub_app::client::ClientIp;
 use hub_app::services::invitations::{self, Accepted, AddressInput, Delivery, InvitationInput};
 use hub_app::services::mail::{self, MailPatch};
@@ -151,7 +151,8 @@ async fn received(State(app): State<App>, user: AuthUser) -> Reply<Vec<ReceivedI
 /// The caller accepts an invitation: they join the organization, and the browser session that
 /// accepted acts in it from now on, under the CSRF token the answer carries. Only in the browser,
 /// and only one sent to an address the account has proven (`invitations::accept_received`).
-async fn accept_received(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(org_id): Path<Id>) -> Reply<Value> {
+/// Taken from an organization that is to be deleted too (TEAM-63): the invitation is another one's.
+async fn accept_received(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap, Path(org_id): Path<Id>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
     let csrf = app
         .run(move |app| {
@@ -166,7 +167,7 @@ async fn accept_received(State(app): State<App>, user: AuthUser, headers: Header
     Ok(Json(json!({ "csrf": csrf })))
 }
 
-async fn decline_received(State(app): State<App>, user: AuthUser, Path(org_id): Path<Id>) -> Reply<Value> {
+async fn decline_received(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(org_id): Path<Id>) -> Reply<Value> {
     app.run(move |app| app.db.write(|tx| invitations::decline_received(tx, &user, org_id))).await?;
 
     Ok(OK)

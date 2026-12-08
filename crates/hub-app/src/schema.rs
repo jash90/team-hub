@@ -984,4 +984,28 @@ CREATE TABLE org_export (
 CREATE UNIQUE INDEX org_export_running ON org_export (org_id) WHERE state = 'running';
 CREATE INDEX org_export_by_org ON org_export (org_id, id);
 "#,
+    r#"
+-- Deleting an organization (TEAM-63). An owner asks (`deletion_requested_at`, by
+-- `deletion_requested_by`); until `delete_after`, seven days later, the organization can only be
+-- read and any owner can take the request back. Then the cleanup deletes it in small batches
+-- (`services::org_deletion`), starting by writing `deleting_since`, after which there is no way
+-- back. The row itself goes last: while it is there, a deletion that stopped half way (a restart)
+-- is carried on.
+ALTER TABLE organization ADD COLUMN deletion_requested_at TEXT;
+ALTER TABLE organization ADD COLUMN deletion_requested_by INTEGER REFERENCES user (id) ON DELETE SET NULL;
+ALTER TABLE organization ADD COLUMN delete_after TEXT;
+ALTER TABLE organization ADD COLUMN deleting_since TEXT;
+CREATE INDEX organization_to_delete ON organization (delete_after) WHERE delete_after IS NOT NULL;
+-- Files of a deleted organization still on disk: written in the transaction that deletes the rows
+-- naming them, and removed once it has committed. One left here (the process stopped in between)
+-- is removed by the next round. `path` is relative to the data directory; `deleted_org` is not
+-- called `org_id`, so that the sweep of every table with that column leaves it alone. Nothing points here and
+-- this points nowhere: a file outlives the rows it belonged to.
+CREATE TABLE org_deletion_file (
+    id INTEGER PRIMARY KEY,
+    deleted_org INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    noted_at TEXT NOT NULL
+);
+"#,
 ];

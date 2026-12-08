@@ -7,7 +7,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hub_app::auth::{self, Account, MaybeUser};
+use hub_app::auth::{self, Account, EvenFrozen, MaybeUser};
 use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
@@ -270,7 +270,8 @@ async fn create_token(State(app): State<App>, user: AuthUser, Json(request): Jso
     Ok(Json(json!({ "token": token })))
 }
 
-async fn delete_token(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+/// Revoking a token takes access away, which an organization that is to be deleted allows too (TEAM-63).
+async fn delete_token(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id): Path<Id>) -> Reply<Value> {
     app.run(move |app| app.db.write(|tx| users::delete_token(tx, user.id, id))).await?;
 
     Ok(OK)

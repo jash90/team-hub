@@ -403,8 +403,18 @@ pub fn audit_changes(tx: &Tx, caller: &AuthUser, before: &User, after: &User) ->
         tx.audit(caller.org, if after.active { AuditKind::MemberActivated } else { AuditKind::MemberDeactivated }, target(), json!({}))?;
     }
 
+    // The role on the instance is the account's, whichever organization it was changed from: the
+    // log of every organization the person is one of the people of says so, as a module switched
+    // for all of them does. One the administrator is none of the people of reads that the
+    // administrator of the instance did it, not which account.
     if before.role != after.role {
-        tx.audit(caller.org, AuditKind::MemberInstanceRoleChanged, target(), json!({ "role": change(before.role.as_str(), after.role.as_str()) }))?;
+        let detail = json!({ "role": change(before.role.as_str(), after.role.as_str()) });
+        let orgs: Vec<Id> = query_all(tx, "SELECT org_id FROM org_member WHERE user_id = ?1 ORDER BY org_id", [after.id], |row| row.get(0))?;
+
+        for org_id in orgs {
+            let shown = audit::as_operator(tx, &tx.actor, org_id)?;
+            audit::record(tx, &shown, org_id, AuditKind::MemberInstanceRoleChanged, target(), detail.clone())?;
+        }
     }
 
     Ok(())

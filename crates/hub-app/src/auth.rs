@@ -502,21 +502,51 @@ impl FromRequestParts<App> for MaybeUser {
     }
 }
 
+/// The member a request acts as, in an organization, before the freeze of an organization that is
+/// to be deleted is looked at.
+fn member(app: &App, parts: &Parts) -> ApiResult<AuthUser> {
+    let caller = authenticate(app, parts)?;
+    let user = match (caller.user, caller.newcomer) {
+        (Some(user), _) => user,
+        (None, Some(_)) => return Err(no_organization()),
+        (None, None) => return Err(ApiError::unauthorized()),
+    };
+
+    Ok(match parts.extensions.get::<ModuleScope>() {
+        Some(ModuleScope(module_id)) => user.through(module_id),
+        None => user,
+    })
+}
+
+/// A member, for a request that only reads, or that changes an organization which is not to be
+/// deleted: while it is (TEAM-63, `org_deletion`), every other request is refused with
+/// `org_deletion::FROZEN`, in the core's routes and the modules' alike, for a browser session and
+/// an API token alike. What a frozen organization still takes asks for [`EvenFrozen`] instead.
 impl FromRequestParts<App> for AuthUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
-        let caller = authenticate(app, parts)?;
-        let user = match (caller.user, caller.newcomer) {
-            (Some(user), _) => user,
-            (None, Some(_)) => return Err(no_organization()),
-            (None, None) => return Err(ApiError::unauthorized()),
-        };
+        let user = member(app, parts)?;
+        let reads = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
 
-        Ok(match parts.extensions.get::<ModuleScope>() {
-            Some(ModuleScope(module_id)) => user.through(module_id),
-            None => user,
-        })
+        if !reads {
+            app.read(|connection| crate::services::org_deletion::refuse_if_frozen(connection, user.org))?;
+        }
+
+        Ok(user)
+    }
+}
+
+/// A member whose request goes through while their organization is to be deleted (TEAM-63): taking
+/// the deletion back, switching the browser session to another organization, revoking an API
+/// token. Nothing else asks for it.
+pub struct EvenFrozen(pub AuthUser);
+
+impl FromRequestParts<App> for EvenFrozen {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        member(app, parts).map(Self)
     }
 }
 

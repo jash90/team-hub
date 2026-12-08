@@ -31,6 +31,16 @@ export const exact: Record<string, string> = {
   'Only an owner of the organization or the administrator of this instance can read its audit log':
     'Dziennik zmian organizacji może czytać tylko jej właściciel albo administrator tej instancji',
   'That is not a kind of entry of the audit log': 'Nie ma takiego rodzaju wpisu w dzienniku zmian',
+  'This organization is to be deleted: until then it can only be read, and only an owner can take the deletion back':
+    'Ta organizacja ma zostać usunięta: do tego czasu można ją tylko przeglądać, a usunięcie może wycofać tylko właściciel',
+  'The first organization of this instance cannot be deleted': 'Pierwszej organizacji tej instancji nie można usunąć',
+  "Type the organization's name to delete it": 'Wpisz nazwę organizacji, aby ją usunąć',
+  'The organization is to be deleted already': 'Ta organizacja już ma zostać usunięta',
+  'The organization is not to be deleted': 'Ta organizacja nie ma zostać usunięta',
+  'The deletion has started and can no longer be taken back': 'Usuwanie już się zaczęło i nie można go wycofać',
+  'Changes in a project of this organization go to Jira; switch that off first': 'Zmiany w jednym z projektów tej organizacji trafiają do Jiry; najpierw to wyłącz',
+  'A Jira import of this organization is running; wait until it is done or cancel it': 'Trwa import z Jiry do tej organizacji; poczekaj, aż się skończy, albo go anuluj',
+  'the organization is to be deleted': 'organizacja ma zostać usunięta',
   'Only the administrator of this instance can do that': 'To może zrobić tylko administrator tej instancji',
   'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',
   'This is the last owner of the organization': 'To ostatni właściciel organizacji',

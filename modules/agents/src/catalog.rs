@@ -1,5 +1,6 @@
 //! Every tool an agent can call: the tracker's own, then those of each enabled module.
 
+use hub_app::services::org_deletion;
 use hub_app::{ApiResult, App, AuthUser, ToolSpec};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -70,6 +71,15 @@ pub fn listing(app: &App) -> Vec<Value> {
 
 /// Runs a tool as `user`; none when nothing has a tool of that name.
 pub fn call(app: &App, user: &AuthUser, name: &str, arguments: &Value) -> Option<ApiResult<Value>> {
+    // In an organization that is to be deleted only what reads goes on (TEAM-63).
+    let writes = tools(app).iter().any(|(spec, _)| spec.name == name && !spec.read_only);
+
+    if writes {
+        if let Err(error) = app.read(|connection| org_deletion::refuse_if_frozen(connection, user.org)) {
+            return Some(Err(error));
+        }
+    }
+
     builtin::call(app, user, name, arguments)
         .or_else(|| runner_tools::call(app, user, name, arguments))
         .or_else(|| app.enabled_modules().find_map(|module| module.call_tool(app, &user.through(module.meta().id), name, arguments)))

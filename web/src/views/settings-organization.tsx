@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { Organization } from '../bindings/Organization.ts';
+import { DeleteOrganizationCard } from '../components/org-deletion.tsx';
 import { Avatar, Button, Field, SettingsCard, Tag, useBusy } from '../components/ui.tsx';
 import { t } from '../i18n/index.ts';
 import { useSession } from '../session.tsx';
@@ -13,8 +14,8 @@ import { OrgStorageCard } from './settings-storage.tsx';
 /**
  * The organization the session acts in (TEAM-62): its name, which its owners change, and its
  * people with their roles. Owners also manage the people, the requests to join and the join code
- * here, see what the organization's files take against its storage quota and download an archive
- * of its data (TEAM-63); everybody else sees who is in it.
+ * here, see what the organization's files take against its storage quota, download an archive
+ * of its data and may ask to delete it (TEAM-63); everybody else sees who is in it.
  */
 export function OrganizationSettings() {
   const { user } = useSession();
@@ -30,6 +31,7 @@ export function OrganizationSettings() {
           <JoinCodeCard />
           <OrgStorageCard />
           <OrgExportCard />
+          <DeleteOrganizationCard />
         </>
       ) : (
         <Members />

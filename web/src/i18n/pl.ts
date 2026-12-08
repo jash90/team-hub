@@ -702,8 +702,9 @@ export const pl: Record<string, string> = {
     'Liczą się załączniki i pliki przebiegów testów. Gdy limit się wyczerpie, nowe pliki są odrzucane; nic nie jest usuwane, by zrobić miejsce. Stare nagrania testów znikają po 30 dniach. Limit może zmienić operator instancji.',
   'The quota is used up: new files are refused until some are deleted or the quota is raised.':
     'Limit jest wyczerpany: nowe pliki są odrzucane, dopóki część nie zostanie usunięta albo limit nie zostanie podniesiony.',
-  'What each organization’s files take, and its quota. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.':
-    'Ile miejsca zajmują pliki każdej organizacji i jaki ma limit. Niższy limit niczego nie usuwa: pliki organizacji są odrzucane, dopóki wystarczająco dużo nie zniknie. Gdy na dysku zostaje mniej wolnego miejsca, niż jest zarezerwowane dla bazy danych, odrzucany jest każdy plik.',
+  'What each organization’s files take, and its quota; an organization its owners asked to delete says when it goes. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.':
+    'Ile miejsca zajmują pliki każdej organizacji i jaki ma limit; przy organizacji, której usunięcia zażądali właściciele, widać, kiedy zniknie. Niższy limit niczego nie usuwa: pliki organizacji są odrzucane, dopóki wystarczająco dużo nie zniknie. Gdy na dysku zostaje mniej wolnego miejsca, niż jest zarezerwowane dla bazy danych, odrzucany jest każdy plik.',
+  'Deleted after {date}': 'Do usunięcia po {date}',
   'Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.':
     'Wolne na dysku: nieznane. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
   'Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.':
@@ -738,6 +739,9 @@ export const pl: Record<string, string> = {
   'Founded the organization: {target}': 'Założono organizację: {target}',
   'Changed the storage quota: {target}': 'Zmieniono limit miejsca na pliki: {target}',
   'Asked for an archive of the organization’s data': 'Zlecono utworzenie archiwum danych organizacji',
+  'Asked to delete the organization: {target}': 'Zażądano usunięcia organizacji: {target}',
+  'Kept the organization instead of deleting it: {target}': 'Wycofano usunięcie organizacji: {target}',
+  'To be deleted after': 'Do usunięcia po',
   Quota: 'Limit',
   'Added a person: {target}': 'Dodano osobę: {target}',
   'Changed the role in the organization: {target}': 'Zmieniono rolę w organizacji: {target}',
@@ -1043,6 +1047,20 @@ export const pl: Record<string, string> = {
   'removed from the schedule:': 'usunął(-ęła) z harmonogramu:',
   'This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.': 'Ta karta pokazuje inną organizację niż ta, w której teraz pracujesz. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
   Reload: 'Odśwież',
+  // deleting an organization (TEAM-63)
+  'This organization will be deleted with everything in it after {date}. Until then it can only be read.':
+    'Ta organizacja zostanie usunięta razem ze wszystkim, co zawiera, po {date}. Do tego czasu można ją tylko przeglądać.',
+  'Keep the organization': 'Zachowaj organizację',
+  '{name} (to be deleted)': '{name} (do usunięcia)',
+  'The organization stays': 'Organizacja zostaje',
+  'Delete the organization': 'Usuwanie organizacji',
+  'Deletes the organization with all its projects, issues, pages, files and settings. For a week it can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.':
+    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień można ją tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
+  'Delete organization': 'Usuń organizację',
+  '{name} asked to delete the organization. It can only be read until {date}; then it is deleted for good.':
+    '{name} zażądał(a) usunięcia organizacji. Do {date} można ją tylko przeglądać; potem zostanie usunięta na dobre.',
+  'Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.':
+    'Znikną wszystkie projekty, zadania, strony, przebiegi testów i agentów, pliki, ustawienia i klucze organizacji, a jej połączenia z GitHubem i Atlassianem zostaną tu zapomniane. W GitHubie, Jirze ani Confluence nic nie zostanie usunięte. Przez tydzień wszyscy mogą ją jeszcze przeglądać, a każdy właściciel może ją zachować.',
 };
 
 /** Polish plural forms (one, few, many), keyed by the English singular. */

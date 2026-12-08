@@ -1,0 +1,148 @@
+import { useEffect, useState, type FormEvent } from 'react';
+
+import { api, onOrgFrozen } from '../api.ts';
+import type { OrgDeletion } from '../bindings/OrgDeletion.ts';
+import type { Organization } from '../bindings/Organization.ts';
+import { formatDateTime, t } from '../i18n/index.ts';
+import { useSession } from '../session.tsx';
+import { Button, Dialog, Field, SettingsCard, useBusy } from './ui.tsx';
+
+/** The first organization of the instance, which is never deleted. */
+const FIRST_ORG = 1;
+
+/** Takes the request to delete the organization back, and loads the organization again. */
+function useKeep(): [boolean, () => void] {
+  const { refresh } = useSession();
+  const [busy, run] = useBusy();
+
+  return [
+    busy,
+    () =>
+      void run(async () => {
+        await api.del<Organization>('/api/org/deletion');
+        await refresh();
+      }, t('The organization stays')),
+  ];
+}
+
+/**
+ * Shown to everybody in an organization an owner asked to delete (TEAM-63): until the date it can
+ * only be read, and an owner can keep it. A write refused because of it loads the organization
+ * again, so a tab opened before the request learns of it too.
+ */
+export function OrgDeletionNotice() {
+  const { boot, user, refresh } = useSession();
+  const [busy, keep] = useKeep();
+  const deletion = boot.org?.deletion;
+
+  useEffect(() => {
+    onOrgFrozen(() => void refresh().catch(() => undefined));
+
+    return () => onOrgFrozen(null);
+  }, [refresh]);
+
+  if (!deletion) {
+    return null;
+  }
+
+  return (
+    <div className="org-changed org-deletion" role="status">
+      <span>{t('This organization will be deleted with everything in it after {date}. Until then it can only be read.', { date: formatDateTime(deletion.deleteAfter) })}</span>
+      {user.orgRole === 'owner' && (
+        <Button variant="primary" disabled={busy} onClick={keep}>
+          {t('Keep the organization')}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Deleting the organization, for its owners (TEAM-63): asked for by typing its name, then a week in
+ * which it can only be read and any owner can keep it. Not offered for the first organization of
+ * the instance.
+ */
+export function DeleteOrganizationCard() {
+  const { boot } = useSession();
+  const [asking, setAsking] = useState(false);
+  const org = boot.org;
+
+  if (!org || org.id === FIRST_ORG) {
+    return null;
+  }
+
+  if (org.deletion) {
+    return <PendingDeletion deletion={org.deletion} />;
+  }
+
+  return (
+    <SettingsCard
+      title={t('Delete the organization')}
+      lead={t('Deletes the organization with all its projects, issues, pages, files and settings. For a week it can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.')}
+    >
+      <Button variant="danger" onClick={() => setAsking(true)}>
+        {t('Delete organization')}
+      </Button>
+      {asking && <DeleteOrganizationDialog name={org.name} onClose={() => setAsking(false)} />}
+    </SettingsCard>
+  );
+}
+
+function PendingDeletion({ deletion }: { deletion: OrgDeletion }) {
+  const [busy, keep] = useKeep();
+
+  return (
+    <SettingsCard title={t('Delete the organization')}>
+      <p>
+        {t('{name} asked to delete the organization. It can only be read until {date}; then it is deleted for good.', {
+          name: deletion.requestedBy ?? '—',
+          date: formatDateTime(deletion.deleteAfter),
+        })}
+      </p>
+      <Button variant="primary" disabled={busy} onClick={keep}>
+        {t('Keep the organization')}
+      </Button>
+    </SettingsCard>
+  );
+}
+
+// The name has to be typed: a week later this cannot be taken back.
+function DeleteOrganizationDialog({ name, onClose }: { name: string; onClose: () => void }) {
+  const { refresh } = useSession();
+  const [typed, setTyped] = useState('');
+  const [busy, run] = useBusy();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => {
+      await api.post<OrgDeletion>('/api/org/deletion', { confirm: typed.trim() });
+      onClose();
+      await refresh();
+    });
+  }
+
+  return (
+    <Dialog
+      title={t('Delete {name}?', { name })}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="danger" type="submit" form="delete-organization" disabled={busy || typed.trim() !== name}>
+            {t('Delete organization')}
+          </Button>
+        </>
+      }
+    >
+      <form id="delete-organization" className="form" onSubmit={submit}>
+        <p>
+          {t('Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.')}
+        </p>
+        <Field label={t('Type {key} to confirm', { key: name })}>
+          <input className="input" autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}

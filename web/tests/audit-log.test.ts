@@ -71,3 +71,12 @@ test('a system, the instance and an invited person are named without an account'
   assert.equal(auditActor({ ...base, actorId: null, actorName: null, actorLabel: 'invited' }), 'The invited person');
   assert.equal(auditActor({ ...base, actorId: null, actorName: null, actorLabel: 'GitHub' }), 'GitHub');
 });
+
+test('a request to delete the organization says when it goes, and the undo has words of its own', () => {
+  const lines = auditDetails({ ...base, kind: 'org.deletion_requested', targetType: 'organization', detail: { deleteAfter: '2026-12-15T10:00:00.000Z' } });
+
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^To be deleted after: \d/);
+  assert.ok(!lines[0].includes('T10:00'), 'a date as people read it, not the stored one');
+  assert.equal(auditSummary({ ...base, kind: 'org.deletion_cancelled', targetLabel: 'Acme' }), 'Kept the organization instead of deleting it: Acme');
+});

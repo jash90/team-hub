@@ -23,6 +23,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use hub_app::db::query_all;
 use hub_app::services::issues::{issue_access, row_by_id};
+use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
@@ -184,6 +185,28 @@ impl Module for GithubModule {
         })?;
 
         Ok(vec![Removed::rows("GitHub deliveries", rows)])
+    }
+
+    /// What an organization that is being deleted kept of GitHub (TEAM-63): its log of deliveries,
+    /// a batch at a time, and its installations, which are only forgotten here, with the tokens
+    /// held for them. They stay installed on GitHub until somebody removes them there; nothing is
+    /// asked of GitHub.
+    fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
+        let deliveries = org_deletion::in_batches(app, |tx| {
+            Ok(tx.execute(
+                "DELETE FROM gh_delivery WHERE id IN (SELECT id FROM gh_delivery WHERE org_id = ?1 ORDER BY id LIMIT ?2)",
+                (org_id, retention::BATCH as i64),
+            )?)
+        })?;
+        let installations: Vec<Id> =
+            app.read(|connection| query_all(connection, "SELECT id FROM gh_installation WHERE org_id = ?1 ORDER BY id", [org_id], |row| row.get(0)))?;
+        app.db.write(|tx| Ok(tx.execute("DELETE FROM gh_installation WHERE org_id = ?1", [org_id])?))?;
+
+        for installation in &installations {
+            app::forget_installation_token(app, *installation);
+        }
+
+        Ok(vec![Removed::rows("GitHub deliveries", deliveries), Removed::rows("GitHub installations", installations.len() as u64)])
     }
 
     fn routes(&self) -> Option<Router<App>> {

@@ -30,7 +30,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::access::{not_archived, visible_projects};
 use hub_app::db::{placeholders, query_all};
+use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
+use hub_app::auth::EvenFrozen;
 use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta, Tx};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
@@ -122,6 +124,20 @@ impl Module for AgentsModule {
 
     fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
         proposals::forget_trust(tx, project_id)
+    }
+
+    /// The runs of an organization that is being deleted (TEAM-63), a batch at a time, each with
+    /// its transcript, proposals and changes. Its runners go with the rest of its rows.
+    fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
+        let runs = org_deletion::in_batches(app, |tx| {
+            Ok(tx.execute(
+                "DELETE FROM agent_run WHERE id IN (
+                     SELECT r.id FROM agent_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1 ORDER BY r.id LIMIT ?2)",
+                (org_id, retention::BATCH as i64),
+            )?)
+        })?;
+
+        Ok(vec![Removed::rows("agent runs", runs)])
     }
 
     /// The transcript of the organization's finished runs, once the run ended longer ago than
@@ -286,7 +302,9 @@ fn rejected(id: Value, error: &RpcError) -> Response {
     (StatusCode::BAD_REQUEST, Json(rpc::failure(id, error))).into_response()
 }
 
-async fn mcp(State(app): State<App>, user: AuthUser, headers: HeaderMap, body: Bytes) -> Response {
+/// While the organization is to be deleted (TEAM-63) its tools that only read still answer; the
+/// others are refused (`catalog::call`).
+async fn mcp(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
         return rejected(Value::Null, &RpcError::new(rpc::PARSE_ERROR, "Parse error: the request body is not JSON"));
     };

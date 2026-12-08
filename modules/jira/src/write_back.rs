@@ -56,6 +56,30 @@ pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     Ok(on.unwrap_or(false))
 }
 
+/// Refuses to let organization `org_id` be deleted while one of its imports waits or runs, or the
+/// changes of one of its projects go to Jira (TEAM-63).
+pub fn org_let_go(connection: &Connection, org_id: Id) -> ApiResult<()> {
+    let sending: Option<i64> = query_one(
+        connection,
+        "SELECT 1 FROM jira_project WHERE write_back = 1 AND project_id IN (SELECT id FROM project WHERE org_id = ?1) LIMIT 1",
+        [org_id],
+        |row| row.get(0),
+    )?;
+
+    if sending.is_some() {
+        return Err(ApiError::conflict("Changes in a project of this organization go to Jira; switch that off first"));
+    }
+
+    let importing: Option<i64> =
+        query_one(connection, "SELECT 1 FROM jira_job WHERE state IN ('queued', 'running') AND org_id = ?1 LIMIT 1", [org_id], |row| row.get(0))?;
+
+    if importing.is_some() {
+        return Err(ApiError::conflict("A Jira import of this organization is running; wait until it is done or cancel it"));
+    }
+
+    Ok(())
+}
+
 /// Refuses to let a project be deleted that an import of its organization or the worker is busy
 /// with, or will be.
 pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {

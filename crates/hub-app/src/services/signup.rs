@@ -562,11 +562,12 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
         }
 
         let code = auth::random_token()?[..32].to_string();
+        // Never the number of one deleted (TEAM-63): a link that names it must not lead here.
+        let org_id = super::org_deletion::next_org_id(tx)?;
         tx.execute(
-            "INSERT INTO organization (name, join_code, created_at, founded_by) VALUES (?1, ?2, ?3, ?4)",
-            (&name, &code, &tx.now, user_id),
+            "INSERT INTO organization (id, name, join_code, created_at, founded_by) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (org_id, &name, &code, &tx.now, user_id),
         )?;
-        let org_id = tx.last_insert_rowid();
 
         orgs::add_member(tx, org_id, user_id, OrgRole::Owner)?;
         // The first entry of the new organization's log, by its founder, who is its owner by it:
