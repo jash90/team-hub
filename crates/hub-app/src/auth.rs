@@ -1,6 +1,5 @@
 //! Who is calling: a browser session (cookie plus CSRF token) or an API token (Bearer).
 
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -147,26 +146,42 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
 }
 
-/// Tries at one account from one address: what stops guessing a password.
-static ACCOUNT_FROM_ADDRESS: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(10, Duration::from_secs(300), LIMITED_KEYS));
-/// Tries from one address at any account: what stops trying one password on many accounts.
-/// Counted only for an address that is the caller's own, or a proxy would lock everybody out.
-static ADDRESS: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(100, Duration::from_secs(300), LIMITED_KEYS));
-/// Tries at one account from anywhere: what stops guessing from many addresses. High enough
-/// that locking somebody else out takes a lot of work.
-static ACCOUNT: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(50, Duration::from_secs(900), LIMITED_KEYS));
-/// New accounts from one address that is the caller's own, per hour.
-static REGISTRATIONS_FROM_ADDRESS: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(5, Duration::from_secs(3600), LIMITED_KEYS));
-/// New accounts per hour from callers without an address of their own: behind a proxy whose
-/// header is not configured, that is everybody together.
-static REGISTRATIONS_SHARED: LazyLock<Limiter> = LazyLock::new(|| Limiter::new(30, Duration::from_secs(3600), 1));
+/// The tries at signing in and at registering, counted in memory. Each application has its own,
+/// so two applications in one process (tests) never count each other's tries.
+pub struct SignInLimits {
+    /// Tries at one account from one address: what stops guessing a password.
+    account_from_address: Limiter,
+    /// Tries from one address at any account: what stops trying one password on many accounts.
+    /// Counted only for an address that is the caller's own, or a proxy would lock everybody out.
+    address: Limiter,
+    /// Tries at one account from anywhere: what stops guessing from many addresses. High enough
+    /// that locking somebody else out takes a lot of work.
+    account: Limiter,
+    /// New accounts from one address that is the caller's own, per hour.
+    registrations_from_address: Limiter,
+    /// New accounts per hour from callers without an address of their own: behind a proxy whose
+    /// header is not configured, that is everybody together.
+    registrations_shared: Limiter,
+}
+
+impl Default for SignInLimits {
+    fn default() -> Self {
+        Self {
+            account_from_address: Limiter::new(10, Duration::from_secs(300), LIMITED_KEYS),
+            address: Limiter::new(100, Duration::from_secs(300), LIMITED_KEYS),
+            account: Limiter::new(50, Duration::from_secs(900), LIMITED_KEYS),
+            registrations_from_address: Limiter::new(5, Duration::from_secs(3600), LIMITED_KEYS),
+            registrations_shared: Limiter::new(30, Duration::from_secs(3600), 1),
+        }
+    }
+}
 
 /// Counts an attempt to register, made or refused: a refusal tells whether an address has an
 /// account, so trying addresses one after another is limited too.
-pub fn count_registration(client: &ClientIp) -> ApiResult<()> {
+pub fn count_registration(limits: &SignInLimits, client: &ClientIp) -> ApiResult<()> {
     let allowed = match client.own() {
-        Some(address) => REGISTRATIONS_FROM_ADDRESS.hit(&address.to_string()),
-        None => REGISTRATIONS_SHARED.hit(""),
+        Some(address) => limits.registrations_from_address.hit(&address.to_string()),
+        None => limits.registrations_shared.hit(""),
     };
 
     if !allowed {
@@ -193,11 +208,11 @@ fn login_keys(email: &str, client: &ClientIp) -> (String, String, Option<String>
 
 /// Counts a sign-in attempt; an error once there have been too many in a short time from this
 /// address at this account, from this address at all, or at this account at all.
-pub fn count_login_attempt(email: &str, client: &ClientIp) -> ApiResult<()> {
+pub fn count_login_attempt(limits: &SignInLimits, email: &str, client: &ClientIp) -> ApiResult<()> {
     let (pair, account, address) = login_keys(email, client);
     // In this order, and a try one limit refuses is not counted by the next: one address that
     // keeps trying must not use up the account's limit and lock its owner out everywhere.
-    let allowed = ACCOUNT_FROM_ADDRESS.hit(&pair) && address.as_deref().is_none_or(|address| ADDRESS.hit(address)) && ACCOUNT.hit(&account);
+    let allowed = limits.account_from_address.hit(&pair) && address.as_deref().is_none_or(|address| limits.address.hit(address)) && limits.account.hit(&account);
 
     if !allowed {
         return Err(ApiError::new(axum::http::StatusCode::TOO_MANY_REQUESTS, "too_many_attempts", "Too many attempts; try again in a few minutes"));
@@ -207,14 +222,14 @@ pub fn count_login_attempt(email: &str, client: &ClientIp) -> ApiResult<()> {
 }
 
 /// After a sign-in that worked: the attempt does not count against the account or the address.
-pub fn forget_login_attempts(email: &str, client: &ClientIp) {
+pub fn forget_login_attempts(limits: &SignInLimits, email: &str, client: &ClientIp) {
     let (pair, account, address) = login_keys(email, client);
 
-    ACCOUNT_FROM_ADDRESS.clear(&pair);
-    ACCOUNT.forgive(&account);
+    limits.account_from_address.clear(&pair);
+    limits.account.forgive(&account);
 
     if let Some(address) = address {
-        ADDRESS.forgive(&address);
+        limits.address.forgive(&address);
     }
 }
 

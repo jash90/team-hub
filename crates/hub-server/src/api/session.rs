@@ -146,7 +146,7 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
         ));
     }
 
-    auth::count_registration(&client)?;
+    auth::count_registration(&app.sign_in_limits, &client)?;
 
     let (user, session) = app
         .run(move |app| {
