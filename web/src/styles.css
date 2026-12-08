@@ -848,6 +848,66 @@ a.issue-key:hover {
   gap: 6px;
 }
 
+.skeleton-board {
+  display: grid;
+  gap: 0 10px;
+  align-items: start;
+  overflow-x: hidden;
+}
+
+.skeleton-column {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 90px;
+  padding: 10px 7px 7px;
+  border-radius: var(--radius);
+  background: var(--sunk);
+}
+
+.skeleton-board-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.skeleton-board-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.skeleton-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 28px;
+  align-items: start;
+}
+
+.skeleton-detail-main {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.skeleton-detail-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.skeleton-detail .skeleton-field {
+  gap: 6px;
+}
+
+
 .empty {
   display: flex;
   flex-direction: column;
@@ -3581,6 +3641,7 @@ td > .picker-field {
 
 @media (max-width: 1100px) {
   .issue-columns,
+  .skeleton-detail,
   .dashboard-grid {
     grid-template-columns: minmax(0, 1fr);
   }

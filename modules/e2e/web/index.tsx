@@ -14,7 +14,7 @@ import type { IssueRow } from '@/bindings/IssueRow.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon, type IconName } from '@/components/icon.tsx';
 import { IssueKey } from '@/components/issue-bits.tsx';
-import { Button, Empty, ErrorNote, Field, Menu, SettingsCard, Spinner, Tabs, Tag, attempt, copyText } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, Field, Menu, SettingsCard, SkeletonForm, SkeletonRows, Tabs, Tag, attempt, copyText } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { lazyView } from '@/lazy.tsx';
 import type { WebModule } from '@/modules.ts';
@@ -323,7 +323,7 @@ function TestsView() {
       </header>
 
       {tests.error && !data && <ErrorNote message={tests.error} />}
-      {!data && !tests.error && <Spinner />}
+      {!data && !tests.error && <SkeletonRows rows={8} />}
 
       {runId === null && jobs.data && <JobsPanel project={project} jobs={jobs.data} />}
 
@@ -385,7 +385,7 @@ function ProjectSettings({ project }: { project: Project }) {
   const tests = useTests(project);
 
   if (!tests.data) {
-    return tests.error ? <ErrorNote message={tests.error} /> : <Spinner />;
+    return tests.error ? <ErrorNote message={tests.error} /> : <SkeletonForm fields={3} />;
   }
 
   const { baseUrl, ingestUrl, latestRun } = tests.data;

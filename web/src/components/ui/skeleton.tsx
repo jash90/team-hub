@@ -129,3 +129,67 @@ export function SkeletonForm({ fields = 3, label }: { fields?: number; label?: s
     </SkeletonGroup>
   );
 }
+
+/**
+ * A page in the app's frame (`.view`, with the heading bar on top) whose content is `children`,
+ * list rows unless told otherwise. A route shows the same one while its code, its project and
+ * its data arrive, so the page keeps one shape until the content replaces it.
+ */
+export function SkeletonPage({ rows = 6, className, label, children }: { rows?: number; className?: string; label?: string; children?: ReactNode }) {
+  return (
+    <SkeletonGroup label={label} className={classes('view', className)}>
+      <header className="view-head">
+        <div>
+          <Skeleton width={180} height={22} />
+        </div>
+      </header>
+      {children ?? <SkeletonRows rows={rows} />}
+    </SkeletonGroup>
+  );
+}
+
+/** A board: `columns` columns side by side, each a name over a few cards. */
+export function SkeletonBoard({ columns = 4, cards = 3, label }: { columns?: number; cards?: number; label?: string }) {
+  return (
+    <SkeletonGroup label={label} className="skeleton-board-frame">
+      <div className="skeleton-board" style={{ gridTemplateColumns: `repeat(${columns}, minmax(240px, 1fr))` }}>
+        {Array.from({ length: columns }, (_, column) => (
+          <div key={column} className="skeleton-column">
+            <Skeleton width={CELL_WIDTHS[column % CELL_WIDTHS.length]} height={14} />
+            {/* Fewer cards further right, the way work thins out towards done. */}
+            {Array.from({ length: Math.max(1, cards - (column % cards)) }, (_, card) => (
+              <div key={card} className="skeleton-board-card">
+                <Skeleton width={TITLE_WIDTHS[(column + card) % TITLE_WIDTHS.length]} />
+                <Skeleton width="85%" />
+                <div className="skeleton-board-card-foot">
+                  <Skeleton width={56} />
+                  <Skeleton width={22} height={22} round />
+                </div>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </SkeletonGroup>
+  );
+}
+
+/** A detail page: a title and text in the main column, `fields` labelled values at the side. */
+export function SkeletonDetail({ fields = 5, lines = 4, label }: { fields?: number; lines?: number; label?: string }) {
+  return (
+    <SkeletonGroup label={label} className="skeleton-detail">
+      <div className="skeleton-detail-main">
+        <Skeleton width="55%" height={24} />
+        <SkeletonText lines={lines} />
+      </div>
+      <div className="skeleton-detail-side">
+        {Array.from({ length: fields }, (_, index) => (
+          <div key={index} className="skeleton-field">
+            <Skeleton width={index % 2 === 0 ? 70 : 90} />
+            <Skeleton width={CELL_WIDTHS[index % CELL_WIDTHS.length]} height={18} />
+          </div>
+        ))}
+      </div>
+    </SkeletonGroup>
+  );
+}

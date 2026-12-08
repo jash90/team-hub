@@ -4,7 +4,7 @@ import { api } from '@/api.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Empty, ErrorNote, Menu, Spinner, Tag, attempt } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, Menu, Tag, attempt } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useStored } from '@/session.tsx';
@@ -14,6 +14,7 @@ import { NewPageDialog, SpaceSettingsDialog } from './dialogs.tsx';
 import { BASE, isPageEvent, pagePath, titleIndex, useSpaces } from './lib.ts';
 import { PageArea, type PageMode } from './page.tsx';
 import { LockIcon } from './parts.tsx';
+import { SpaceSkeleton } from './placeholders.tsx';
 
 type TreeProps = {
   space: WikiSpace;
@@ -248,7 +249,7 @@ export function SpaceView({ spaceKey, pageId, mode }: { spaceKey: string; pageId
   }
 
   if (!space.data || !tree.data) {
-    return <Spinner />;
+    return <SpaceSkeleton treeHidden={treeHidden} />;
   }
 
   const current = pageId ?? nodes[0]?.id ?? null;

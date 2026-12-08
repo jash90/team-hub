@@ -5,7 +5,7 @@ import type { AgentRun } from '@/bindings/AgentRun.ts';
 import type { AgentRunner } from '@/bindings/AgentRunner.ts';
 import { canEdit } from '@/components/issue-bits.tsx';
 import { NoProjects, useCurrentProjects } from '@/components/no-projects.tsx';
-import { Button, Empty, ErrorNote, Picker, Spinner } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, Picker, SkeletonRows } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { useRemote, useSession, useStored } from '@/session.tsx';
 
@@ -74,7 +74,7 @@ export function AgentsPage() {
         </div>
       </div>
       {runs.error && !runs.data && <ErrorNote message={runs.error} />}
-      {!runs.data && !runs.error && <Spinner />}
+      {!runs.data && !runs.error && <SkeletonRows rows={6} />}
       {runs.data && all.length === 0 && current.length === 0 && <NoProjects />}
       {runs.data && all.length === 0 && current.length > 0 && (
         <Empty icon="bot" title={t('No agent has been given work yet')}>

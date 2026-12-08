@@ -23,7 +23,7 @@ import type { StatusCategory } from '@/bindings/StatusCategory.ts';
 import type { TypeLevel } from '@/bindings/TypeLevel.ts';
 import { Icon } from '@/components/icon.tsx';
 import { PRIORITIES } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, Spinner, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Spinner, Tag, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -956,7 +956,7 @@ function AdminSettings() {
   }
 
   if (!settings.data) {
-    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner />;
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={4} />;
   }
 
   return (

@@ -20,7 +20,7 @@ import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, IssueLine, canEdit } from '@/components/issue-bits.tsx';
 import { RepositoryInput } from '@/components/repository-input.tsx';
-import { Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Spinner, Tabs, Tag, attempt, copyText, toast, useBusy } from '@/components/ui.tsx';
+import { Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Skeleton, SkeletonCard, SkeletonCards, SkeletonForm, SkeletonGroup, SkeletonRows, Tabs, Tag, attempt, copyText, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -347,7 +347,23 @@ function CodeView() {
   }
 
   if (!code.data) {
-    return <Spinner />;
+    return (
+      <SkeletonGroup className="view">
+        <header className="view-head">
+          <div>
+            <h1>{t('Code')}</h1>
+            <p className="muted">{t('Pull requests of this project, and where issue statuses and code disagree.')}</p>
+          </div>
+        </header>
+        <SkeletonCards count={2} lines={2} />
+        <section className="panel">
+          <header className="panel-head">
+            <Skeleton width={180} height={14} />
+          </header>
+          <SkeletonRows rows={5} />
+        </section>
+      </SkeletonGroup>
+    );
   }
 
   const data = code.data;
@@ -469,7 +485,7 @@ function ProjectSettings({ project }: { project: Project }) {
   const admin = project.role === 'admin';
 
   if (!code.data) {
-    return code.error ? <ErrorNote message={code.error} /> : <Spinner />;
+    return code.error ? <ErrorNote message={code.error} /> : <SkeletonForm fields={3} />;
   }
 
   const data = code.data;
@@ -560,7 +576,7 @@ function AdminSettings() {
   const owner = useSession().user.orgRole === 'owner';
 
   if (!settings.data) {
-    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner />;
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={3} />;
   }
 
   return (
@@ -710,7 +726,9 @@ function GithubAccountCard() {
           link.error ? (
             <ErrorNote message={link.error} />
           ) : (
-            <Spinner />
+            <SkeletonGroup>
+              <Skeleton width={260} height={32} />
+            </SkeletonGroup>
           )
         ) : data.linked ? (
           <div className="inline-form">
@@ -774,7 +792,7 @@ function AppCard() {
   }, []);
 
   if (!app.data) {
-    return app.error ? <ErrorNote message={app.error} /> : <Spinner />;
+    return app.error ? <ErrorNote message={app.error} /> : <SkeletonCard lines={3} />;
   }
 
   const data = app.data;

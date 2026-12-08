@@ -6,7 +6,7 @@ import type { Project } from '../../bindings/Project.ts';
 import { Icon } from '../../components/icon.tsx';
 import { IssueKey, IssueLine, TypeIcon, canEdit } from '../../components/issue-bits.tsx';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
-import { Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, Spinner, attempt, copyText } from '../../components/ui.tsx';
+import { Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, attempt, copyText } from '../../components/ui.tsx';
 import { t, timeAgo } from '../../i18n/index.ts';
 import { useModules } from '../../modules.ts';
 import { Link, navigate, setParam } from '../../router.tsx';
@@ -16,6 +16,7 @@ import { Activity } from './activity.tsx';
 import { LinkDialog, WorkDialog } from './dialogs.tsx';
 import type { Patch } from './patch.ts';
 import { IssueSide } from './side.tsx';
+import { IssuePlaceholder } from '../placeholders.tsx';
 
 export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' | 'drawer' }) {
   const projectKey = issueKey.split('-')[0];
@@ -36,11 +37,7 @@ export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' |
   }
 
   if (!issue.data || !project.data) {
-    return (
-      <div className="issue-frame">
-        <Spinner />
-      </div>
-    );
+    return <IssuePlaceholder />;
   }
 
   return <IssueBody issue={issue.data} project={project.data} mode={mode} reload={() => void issue.reload()} />;

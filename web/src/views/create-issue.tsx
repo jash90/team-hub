@@ -6,7 +6,7 @@ import type { Project } from '../bindings/Project.ts';
 import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { MarkdownEditor } from '../components/markdown.tsx';
 import { NoProjects } from '../components/no-projects.tsx';
-import { Button, Dialog, Field, Picker, Spinner, Tabs, attempt, toast, useBusy } from '../components/ui.tsx';
+import { Button, Dialog, ErrorNote, Field, Picker, Skeleton, SkeletonGroup, Tabs, attempt, toast, useBusy } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { t } from '../i18n/index.ts';
 import { useModules } from '../modules.ts';
@@ -136,7 +136,17 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
             <Field label={t('Project')}>
               <Picker value={key} options={projects.map((candidate) => ({ value: candidate.key, label: `${candidate.name} (${candidate.key})` }))} onChange={setKey} />
             </Field>
-            <Field label={t('Type')}>{loaded && draft.typeId !== null ? <TypePicker project={loaded} value={draft.typeId} onChange={(typeId) => setDraft({ ...draft, typeId })} levels={draft.parentKey && type?.level === 'subtask' ? ['subtask'] : ['epic', 'standard']} /> : <Spinner />}</Field>
+            <Field label={t('Type')}>
+              {loaded && draft.typeId !== null ? (
+                <TypePicker project={loaded} value={draft.typeId} onChange={(typeId) => setDraft({ ...draft, typeId })} levels={draft.parentKey && type?.level === 'subtask' ? ['subtask'] : ['epic', 'standard']} />
+              ) : project.error ? (
+                <ErrorNote message={project.error} />
+              ) : (
+                <SkeletonGroup>
+                  <Skeleton width="100%" height={32} />
+                </SkeletonGroup>
+              )}
+            </Field>
           </div>
           <Field label={t('Summary')}>
             <input className="input" autoFocus required maxLength={255} value={draft.summary} onChange={(event) => setDraft({ ...draft, summary: event.target.value })} />

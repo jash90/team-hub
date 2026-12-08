@@ -6,7 +6,7 @@ import { createElement as h } from 'react';
 
 import { render } from './render.ts';
 
-const { Skeleton, SkeletonCard, SkeletonCards, SkeletonForm, SkeletonGroup, SkeletonRows, SkeletonTable, SkeletonText } = await import('../src/components/ui/skeleton.tsx');
+const { Skeleton, SkeletonBoard, SkeletonCard, SkeletonCards, SkeletonDetail, SkeletonForm, SkeletonGroup, SkeletonPage, SkeletonRows, SkeletonTable, SkeletonText } = await import('../src/components/ui/skeleton.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
 
 const count = (html: string, needle: string) => html.split(needle).length - 1;
@@ -18,7 +18,7 @@ test('a bare shape is hidden from assistive technology and takes its size', () =
   assert.equal(render(h(Skeleton, { width: 40, height: 18, round: true })), '<span class="skeleton skeleton-round" style="width:40px;height:18px" aria-hidden="true"></span>');
 });
 
-const composites = [SkeletonText, SkeletonRows, SkeletonCard, SkeletonCards, SkeletonTable, SkeletonForm];
+const composites = [SkeletonText, SkeletonRows, SkeletonCard, SkeletonCards, SkeletonTable, SkeletonForm, SkeletonPage, SkeletonBoard, SkeletonDetail];
 
 test('every composite says "Loading…" once, on a busy wrapper, and hides every shape', () => {
   for (const composite of composites) {
@@ -153,4 +153,40 @@ test('the shimmer uses the theme colours and stops entirely for reduced motion',
       assert.equal(rest, '', `"${value}": a fixed colour would not follow dark mode`);
     }
   }
+});
+
+// TEAM-72: the page-sized shapes.
+test('a board has the columns asked for, laid out side by side, and at least one card in each', () => {
+  const html = render(h(SkeletonBoard, { columns: 5, cards: 3 }));
+
+  assert.equal(count(html, 'class="skeleton-column"'), 5);
+  assert.match(html, /grid-template-columns:repeat\(5, minmax\(240px, 1fr\)\)/);
+
+  const columns = html.split('class="skeleton-column"').slice(1);
+
+  assert.ok(columns.every((column) => count(column, 'class="skeleton-board-card"') >= 1), html);
+  assert.equal(count(html, 'class="skeleton-board-card"'), 3 + 2 + 1 + 3 + 2);
+});
+
+test('a detail page has a title, its text and the fields asked for at the side', () => {
+  const html = render(h(SkeletonDetail, { fields: 4, lines: 5 }));
+
+  assert.equal(count(html, 'class="skeleton-field"'), 4);
+  assert.equal(count(html, 'skeleton-line'), 5);
+  assert.equal(count(html, 'aria-busy'), 1);
+});
+
+test('a page sits in the app frame with its heading bar, and shows rows unless given its content', () => {
+  const rows = render(h(SkeletonPage, { rows: 4 }));
+
+  assert.match(rows, /^<div class="skeleton-group view" aria-busy="true">/);
+  assert.equal(count(rows, 'class="view-head"'), 1);
+  assert.equal(count(rows, 'class="skeleton-row"'), 4);
+
+  const board = render(h(SkeletonPage, { className: 'view-board' }, h(SkeletonBoard, { columns: 2 })));
+
+  assert.match(board, /^<div class="skeleton-group view view-board" aria-busy="true">/);
+  assert.equal(count(board, 'class="skeleton-row"'), 0);
+  assert.equal(count(board, 'class="skeleton-column"'), 2);
+  assert.equal(count(board, 'aria-busy'), 1);
 });

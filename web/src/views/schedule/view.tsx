@@ -6,7 +6,7 @@ import type { ScheduledTask } from '../../bindings/ScheduledTask.ts';
 import type { TaskKind } from '../../bindings/TaskKind.ts';
 import type { TaskSlot } from '../../bindings/TaskSlot.ts';
 import { canEdit } from '../../components/issue-bits.tsx';
-import { Button, Empty, ErrorNote, Spinner, toast, useBusy } from '../../components/ui.tsx';
+import { Button, Empty, ErrorNote, SkeletonCards, toast, useBusy } from '../../components/ui.tsx';
 import { countOf, t } from '../../i18n/index.ts';
 import { useProject, useRemote, useSession } from '../../session.tsx';
 import { TaskCard } from './card.tsx';
@@ -100,8 +100,18 @@ export function ScheduleView() {
     return <ErrorNote message={tasks.error} />;
   }
 
+  // First load only: on a reload the old data stays on screen (see `components/ui/skeleton.tsx`).
   if (!tasks.data) {
-    return <Spinner />;
+    return (
+      <div className="view schedule">
+        <header className="view-head">
+          <div>
+            <h1>{t('Schedule')}</h1>
+          </div>
+        </header>
+        <SkeletonCards count={4} lines={2} />
+      </div>
+    );
   }
 
   return (

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { api, query } from '@/api.ts';
 import type { WikiSearchHit } from '@/bindings/WikiSearchHit.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Empty, ErrorNote, Spinner, Tag } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, SkeletonCards, SkeletonGroup, SkeletonRows, Spinner, Tag } from '@/components/ui.tsx';
 import { countOf, t } from '@/i18n/index.ts';
 import { Link, navigate, setParam, useSearchParams } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -49,8 +49,23 @@ export function HomeView() {
     return <ErrorNote message={spaces.error} />;
   }
 
-  if (!spaces.data || bound) {
+  // On the way to the project's own space: nothing to sketch here, the space comes next.
+  if (bound) {
     return <Spinner />;
+  }
+
+  if (!spaces.data) {
+    return (
+      <SkeletonGroup className="view wiki">
+        <header className="view-head">
+          <div>
+            <h1>{t('Knowledge base')}</h1>
+            <p className="muted">{t('Pages your team writes and keeps: decisions, notes, runbooks. They link to the issues they talk about.')}</p>
+          </div>
+        </header>
+        <SkeletonCards count={6} />
+      </SkeletonGroup>
+    );
   }
 
   return (
@@ -98,7 +113,7 @@ export function HomeView() {
             {hits.data && <span className="tab-count">{hits.data.length}</span>}
           </header>
           {hits.error && <ErrorNote message={hits.error} />}
-          {!hits.data && !hits.error && <Spinner />}
+          {!hits.data && !hits.error && <SkeletonRows rows={3} />}
           {hits.data?.length === 0 && <p className="muted panel-empty">{t('No page matches.')}</p>}
           {hits.data?.map((hit) => (
             <Link key={hit.pageId} href={pagePath(hit.spaceKey, hit.pageId)} className="wiki-hit">

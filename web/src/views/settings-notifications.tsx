@@ -1,7 +1,7 @@
 import { api } from '../api.ts';
 import type { Delivery } from '../bindings/Delivery.ts';
 import type { MailPreferences } from '../bindings/MailPreferences.ts';
-import { ErrorNote, Picker, SettingsCard, Spinner, attempt, type Option } from '../components/ui.tsx';
+import { ErrorNote, Picker, SettingsCard, SkeletonRows, attempt, type Option } from '../components/ui.tsx';
 import { t } from '../i18n/index.ts';
 import { useRemote } from '../session.tsx';
 
@@ -29,7 +29,11 @@ export function NotificationsCard() {
   }
 
   if (!preferences.data) {
-    return <Spinner />;
+    return (
+      <SettingsCard title={t('E-mail notifications')}>
+        <SkeletonRows rows={KINDS.length} />
+      </SettingsCard>
+    );
   }
 
   const kinds = preferences.data.kinds;

@@ -1,19 +1,22 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 
-import { ErrorNote, Spinner } from './components/ui.tsx';
+import { ErrorNote, SkeletonPage } from './components/ui.tsx';
 import { t } from './i18n/index.ts';
 
 export type LazyView<P> = ((props: P) => ReactNode) & {
   /** Fetches the view's code ahead of the first render. Fails when the fetch fails. */
   preload: () => Promise<void>;
+  /** What stands in for the view while its code is on the way; its route shows it while the data comes, too. */
+  fallback: ReactNode;
 };
 
 /**
  * A view whose code is a chunk of its own, fetched the first time the view is needed, or
  * ahead of time with `preload`. Once the code is here the view renders at once, with no
- * placeholder in between; until then it shows `fallback` (a spinner unless told otherwise).
+ * placeholder in between; until then it shows `fallback`, a skeleton in the shape of the page
+ * (list rows unless told otherwise).
  */
-export function lazyView<P extends object>(load: () => Promise<ComponentType<P>>, fallback: ReactNode = <Spinner />): LazyView<P> {
+export function lazyView<P extends object>(load: () => Promise<ComponentType<P>>, fallback: ReactNode = <SkeletonPage />): LazyView<P> {
   let loaded: ComponentType<P> | null = null;
   let pending: Promise<void> | null = null;
 
@@ -64,7 +67,7 @@ export function lazyView<P extends object>(load: () => Promise<ComponentType<P>>
     return failed ? <ErrorNote message={t('This page could not be loaded. Reload to try again.')} /> : fallback;
   }
 
-  return Object.assign(View, { preload });
+  return Object.assign(View, { preload, fallback });
 }
 
 /** Runs `work` when the browser has nothing better to do. */

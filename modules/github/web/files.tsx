@@ -5,7 +5,7 @@ import type { FileChange } from '@/bindings/FileChange.ts';
 import type { GithubPrFile } from '@/bindings/GithubPrFile.ts';
 import type { GithubPrFiles } from '@/bindings/GithubPrFiles.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Spinner, Tag } from '@/components/ui.tsx';
+import { SkeletonRows, Tag } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { useRemote } from '@/session.tsx';
@@ -60,7 +60,7 @@ export function PullFiles({ id, url }: { id: number; url: string }) {
       {files.error && !files.data ? (
         <p className="muted">{t('Read from GitHub, which could not be asked: {reason}', { reason: translateServer(files.error) })}</p>
       ) : !files.data ? (
-        <Spinner />
+        <SkeletonRows rows={4} />
       ) : list.length === 0 ? (
         <p className="muted">{t('No files changed.')}</p>
       ) : (

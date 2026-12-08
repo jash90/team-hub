@@ -5,7 +5,7 @@ import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
 import type { E2eSession } from '@/bindings/E2eSession.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Spinner } from '@/components/ui.tsx';
+import { Button, Skeleton, SkeletonGroup } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 
@@ -180,9 +180,9 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
       <div className="e2e-run-player-body">
         <div className="e2e-run-player-stage">
           {recordings === undefined ? (
-            <div className="e2e-stage-empty">
-              <Spinner />
-            </div>
+            <SkeletonGroup>
+              <Skeleton width="100%" height={220} />
+            </SkeletonGroup>
           ) : !Array.isArray(recordings) || nothing ? (
             <div className="e2e-stage-empty">
               <strong>{t('The recording of this test has not arrived')}</strong>

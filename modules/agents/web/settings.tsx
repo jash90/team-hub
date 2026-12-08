@@ -10,7 +10,7 @@ import type { AgentToolInfo } from '@/bindings/AgentToolInfo.ts';
 import type { AgentTrust } from '@/bindings/AgentTrust.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { JsonValue } from '@/bindings/serde_json/JsonValue.ts';
-import { Button, ErrorNote, Field, Picker, SettingsCard, Spinner, Tag, attempt, copyText, useBusy } from '@/components/ui.tsx';
+import { Button, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -122,7 +122,7 @@ export function AgentsSettings() {
         lead={t('TeamHub speaks MCP (Model Context Protocol), the standard way for coding agents such as Claude Code to use the tools of other systems. A connected agent can read, create and update issues from inside a repository, as you and with your permissions.')}
       >
         {info.error && <ErrorNote message={info.error} />}
-        {!info.data && !info.error && <Spinner />}
+        {!info.data && !info.error && <SkeletonText lines={6} />}
         {info.data && (
           <ol className="agents-steps">
             <li>
@@ -153,7 +153,7 @@ export function AgentsSettings() {
         action={tools.data && <span className="tab-count">{tools.data.length}</span>}
       >
         {tools.error && <ErrorNote message={tools.error} />}
-        {!tools.data && !tools.error && <Spinner />}
+        {!tools.data && !tools.error && <SkeletonRows rows={6} />}
         {groups.map((group) => (
           <section key={group} className="agents-group">
             <h3>{moduleName(group)}</h3>
@@ -198,7 +198,7 @@ function ServerSettings() {
   const [busy, run] = useBusy();
 
   if (!settings.data) {
-    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner />;
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={3} />;
   }
 
   const data = settings.data;
@@ -300,7 +300,7 @@ export function ProjectTrust({ project }: { project: Project }) {
   const admin = project.role === 'admin';
 
   if (!trust.data) {
-    return trust.error ? <ErrorNote message={trust.error} /> : <Spinner />;
+    return trust.error ? <ErrorNote message={trust.error} /> : <SkeletonForm fields={3} />;
   }
 
   const kinds = trust.data.kinds;

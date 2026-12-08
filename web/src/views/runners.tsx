@@ -4,7 +4,7 @@ import { api } from '../api.ts';
 import type { Runner } from '../bindings/Runner.ts';
 import type { RunnerWork } from '../bindings/RunnerWork.ts';
 import { Icon } from '../components/icon.tsx';
-import { Empty, ErrorNote, Spinner, Tag } from '../components/ui.tsx';
+import { Empty, ErrorNote, SkeletonRows, Tag } from '../components/ui.tsx';
 import { hereRunner } from '../desktop.ts';
 import { t, timeAgo } from '../i18n/index.ts';
 import { useModules } from '../modules.ts';
@@ -44,7 +44,7 @@ export function RunnersView() {
         </div>
       </header>
       {runners.error && <ErrorNote message={runners.error} />}
-      {!runners.data && !runners.error && <Spinner />}
+      {!runners.data && !runners.error && <SkeletonRows rows={3} />}
       {runners.data?.length === 0 && (
         <Empty icon="layers" title={t('No runner has connected yet')}>
           {t('Open the desktop app and connect it to this server with an API token, or deploy the cloud runner next to the server. Either shows up here as soon as it has said hello.')}

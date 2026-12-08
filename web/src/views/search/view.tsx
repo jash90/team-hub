@@ -7,7 +7,7 @@ import type { SearchResult } from '../../bindings/SearchResult.ts';
 import { Icon } from '../../components/icon.tsx';
 import { PRIORITIES } from '../../components/issue-bits.tsx';
 import { NoProjects } from '../../components/no-projects.tsx';
-import { Button, Empty, ErrorNote, Menu, Spinner } from '../../components/ui.tsx';
+import { Button, Empty, ErrorNote, Menu, SkeletonTable } from '../../components/ui.tsx';
 import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { navigate, setParam, usePath, useSearchParams } from '../../router.tsx';
@@ -127,7 +127,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
 
       {error && <ErrorNote message={`${translateServer(error.message)} (${t('at character {position}', { position: error.position + 1 })})`} />}
       {result.error && <ErrorNote message={result.error} />}
-      {!result.data && !result.error && <Spinner />}
+      {!result.data && !result.error && <SkeletonTable rows={8} columns={6} />}
 
       {result.data && !error && (
         <>

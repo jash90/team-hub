@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { api, errorMessage } from '../api.ts';
 import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
-import { Button, ErrorNote, Field, Spinner, useBusy } from '../components/ui.tsx';
+import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, useBusy } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
 
@@ -193,10 +193,16 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
     );
   }
 
+  // The invitation is on its way: the card it will be shown in, with its heading and a field.
   if (!offer) {
     return (
-      <div className="center-screen">
-        <Spinner />
+      <div className="auth">
+        <SkeletonGroup className="auth-card">
+          <Skeleton width={140} height={28} />
+          <Skeleton width="60%" height={22} />
+          <SkeletonText lines={2} />
+          <SkeletonForm fields={1} />
+        </SkeletonGroup>
       </div>
     );
   }

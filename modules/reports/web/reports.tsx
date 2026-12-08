@@ -10,7 +10,7 @@ import type { ReportUnit } from '@/bindings/ReportUnit.ts';
 import type { ReportVelocity } from '@/bindings/ReportVelocity.ts';
 import type { ReportWorkload } from '@/bindings/ReportWorkload.ts';
 import { IssueKey, categoryLabel, openIssue, sprintLabel } from '@/components/issue-bits.tsx';
-import { Avatar, Empty, ErrorNote, Picker, Spinner } from '@/components/ui.tsx';
+import { Avatar, Empty, ErrorNote, Picker, Skeleton, SkeletonGroup } from '@/components/ui.tsx';
 import { formatDate, formatShortDate, t } from '@/i18n/index.ts';
 import { useRemote, useSession } from '@/session.tsx';
 
@@ -105,7 +105,10 @@ function Report<T>({ title, reading, controls, report, children }: ReportProps<T
         {report.error && report.data === undefined ? (
           <ErrorNote message={report.error} />
         ) : report.data === undefined ? (
-          <Spinner />
+          // As tall as a chart (`HEIGHT` in charts.tsx), so the panel keeps its size when it comes.
+          <SkeletonGroup className="reports-body">
+            <Skeleton width="100%" height={280} />
+          </SkeletonGroup>
         ) : (
           <div className={report.stale ? 'reports-body reports-stale' : 'reports-body'}>{children(report.data)}</div>
         )}

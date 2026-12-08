@@ -1577,6 +1577,18 @@
   }
 }
 
+/* With reduced motion the frame placeholder and the live dot hold still. */
+@media (prefers-reduced-motion: reduce) {
+  .e2e-frame-wait {
+    animation: none;
+    background: var(--line);
+  }
+
+  .e2e-live:not(.e2e-live-off) .e2e-live-dot {
+    animation: none;
+  }
+}
+
 .e2e-frame-label {
   display: flex;
   align-items: baseline;
@@ -2690,4 +2702,11 @@
   .e2e-flow-strip {
     flex-direction: column;
   }
+}
+
+/* A run's first load: its summary over the panel of its tests. */
+.e2e-run-placeholder {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }

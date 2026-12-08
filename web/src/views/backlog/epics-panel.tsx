@@ -9,7 +9,7 @@ import type { useIssueDrag } from '../../components/dnd.ts';
 import { EpicFacts, useEpicIssues } from '../../components/epic-facts.tsx';
 import { Icon } from '../../components/icon.tsx';
 import { openIssue } from '../../components/issue-bits.tsx';
-import { Button, ErrorNote, ProgressBar, Spinner } from '../../components/ui.tsx';
+import { Button, ErrorNote, ProgressBar, SkeletonCard, SkeletonGroup, SkeletonText } from '../../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../../epics.ts';
 import { t } from '../../i18n/index.ts';
 import { Link } from '../../router.tsx';
@@ -60,7 +60,13 @@ export function EpicsPanel({ project, editable, choice, onChoose, drag, onHide }
         {t('All issues')}
       </button>
       {epics.error && <ErrorNote message={epics.error} />}
-      {!epics.data && !epics.error && <Spinner />}
+      {!epics.data && !epics.error && (
+        <SkeletonGroup className="skeleton-text">
+          {[0, 1, 2, 3].map((index) => (
+            <SkeletonCard key={index} lines={1} />
+          ))}
+        </SkeletonGroup>
+      )}
       {epics.data?.map((epic) => (
         <div key={epic.id} className={`epics-panel-epic${choice === epic.key ? ' is-on' : ''}${target(EPIC_ZONE + epic.key)}`} {...dropProps(EPIC_ZONE + epic.key)}>
           <PanelEpic project={project} epic={epic} chosen={choice === epic.key} onChoose={() => (choice === epic.key ? onChoose(null) : onChoose(epic.key, epic.summary))} />
@@ -136,5 +142,5 @@ function PanelFacts({ project, epicKey }: { project: Project; epicKey: string })
     return <ErrorNote message={issues.error} />;
   }
 
-  return issues.data ? <EpicFacts project={project} epicKey={epicKey} data={issues.data} layout="list" /> : <Spinner />;
+  return issues.data ? <EpicFacts project={project} epicKey={epicKey} data={issues.data} layout="list" /> : <SkeletonText lines={3} />;
 }

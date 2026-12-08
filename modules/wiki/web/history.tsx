@@ -6,7 +6,7 @@ import type { WikiPageDetail } from '@/bindings/WikiPageDetail.ts';
 import type { WikiRevision } from '@/bindings/WikiRevision.ts';
 import type { WikiRevisionInfo } from '@/bindings/WikiRevisionInfo.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ConfirmDialog, ErrorNote, Picker, Spinner, Tag, toast } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Picker, SkeletonTable, SkeletonText, Tag, toast } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { Link, navigate, useSearchParams } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
@@ -61,7 +61,7 @@ export function HistoryView({ page, titles, spaceKeys, onRestored }: Props) {
         revisions.error ? (
           <ErrorNote message={revisions.error} />
         ) : (
-          <Spinner />
+          <SkeletonTable rows={5} columns={4} />
         )
       ) : (
         <RevisionList page={page} revisions={revisions.data} history={history} onRestore={ask} />
@@ -165,7 +165,7 @@ function RevisionView({ page, version, titles, spaceKeys, onRestore }: RevisionP
   const revision = useRemote(() => api.get<WikiRevision>(`${BASE}/pages/${page.id}/revisions/${version}`), [page.id, version]);
 
   if (!revision.data) {
-    return revision.error ? <ErrorNote message={revision.error} /> : <Spinner />;
+    return revision.error ? <ErrorNote message={revision.error} /> : <SkeletonText lines={8} />;
   }
 
   const data = revision.data;
@@ -204,7 +204,7 @@ function DiffPane({ page, from, to }: { page: WikiPageDetail; from: number; to: 
   const history = pagePath(page.spaceKey, page.id, 'history');
 
   if (!diff.data) {
-    return diff.error ? <ErrorNote message={diff.error} /> : <Spinner />;
+    return diff.error ? <ErrorNote message={diff.error} /> : <SkeletonText lines={8} />;
   }
 
   return (
