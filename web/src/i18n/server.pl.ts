@@ -1285,6 +1285,8 @@ export const patterns: Record<string, string> = {
     'Konto testowe {account} nie ma loginu: administrator projektu wpisuje go w Ustawienia projektu → Testy',
   'The test account {account} has no password: a project administrator types it in Project settings → Tests':
     'Konto testowe {account} nie ma hasła: administrator projektu wpisuje je w Ustawienia projektu → Testy',
+  'The secret {name} holds the login of the test account {account}, which the scenario signs in as: e2e would hide that login in the sign-in, so leave the secret out of the steps':
+    'Sekret {name} zawiera login konta testowego {account}, na które loguje się scenariusz: e2e ukryłby ten login przy logowaniu, więc nie używaj tego sekretu w krokach',
   "The scenario's run left no report at {report} ({command} ended with {how}): {line}":
     'Uruchomienie scenariusza nie zostawiło raportu w {report} ({command} zakończyło się: {t:how}): {line}',
   "The scenario's run left no report at {report} ({command} ended with {how}). Its output is in the log.":

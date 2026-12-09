@@ -74,6 +74,26 @@ export function sessionOf(choice: string): string | null {
   return choice === '' ? null : choice;
 }
 
+/** What “Start exploring” posts: the goal trimmed, and the session of the choice (`sessionOf`). */
+export function explorePayload(goal: string, onRunner: string | null, model: string | null, session: string) {
+  return { kind: 'explore', goal: goal.trim(), onRunner, model, session: sessionOf(session) };
+}
+
+/** “Start signed in as”: no sign-in or one of the project's test accounts, picked from a list. */
+export function SessionField({ settings, value, onChange }: { settings: E2eSettings; value: string; onChange: (value: string) => void }) {
+  return (
+    <Field label={t('Start signed in as')} hint={sessionHint(settings)}>
+      <select className="input" value={value} aria-label={t('Start signed in as')} onChange={(event) => onChange(event.target.value)}>
+        {sessionChoices(settings).map((choice) => (
+          <option key={choice.value} value={choice.value}>
+            {choice.label}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
 /**
  * What the field says under it: how an account's session comes about, and for a project with a
  * repository, whose suite may be the one that runs, that it has to save the session under the
@@ -181,15 +201,9 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
     }
 
     void run(async () => {
-      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, {
-        kind: 'explore',
-        goal: goal.trim(),
-        onRunner: pinned?.id ?? null,
-        // Only one a member picked, and only with a key to ask it with: left out, the provider's
-        // default when a runner takes the job, or the suite's own model without a key.
-        model: orgModel ? model : null,
-        session: sessionOf(session),
-      });
+      // The model only one a member picked, and only with a key to ask it with: left out, the
+      // provider's default when a runner takes the job, or the suite's own model without a key.
+      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, explorePayload(goal, pinned?.id ?? null, orgModel ? model : null, session));
 
       onClose();
       navigate(jobPath(project.key, job.id));
@@ -226,15 +240,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
             onChange={(event) => setGoal(event.target.value)}
           />
         </Field>
-        <Field label={t('Start signed in as')} hint={sessionHint(settings)}>
-          <select className="input" value={session} aria-label={t('Start signed in as')} onChange={(event) => setSession(event.target.value)}>
-            {sessionChoices(settings).map((choice) => (
-              <option key={choice.value} value={choice.value}>
-                {choice.label}
-              </option>
-            ))}
-          </select>
-        </Field>
+        <SessionField settings={settings} value={session} onChange={setSession} />
         {orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>
             <select className="input" value={model ?? orgModel.defaultModel} aria-label={t('Model')} onChange={(event) => setModel(event.target.value)}>

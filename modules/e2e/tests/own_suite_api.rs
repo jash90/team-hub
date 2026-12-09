@@ -172,7 +172,7 @@ async fn a_test_account_has_a_login_people_see_and_a_password_sealed_for_it_apar
         (json!({ "name": "lead", "login": " ", "password": "another long one" }), "Type the login of the test account lead"),
         (json!({ "name": "lead", "login": "lea@example.test", "password": "12345" }), "The password of the test account lead needs at least 6 characters: e2e refuses a shorter one"),
     ] {
-        let accounts = json!({ "accounts": [{ "name": "admin", "login": LOGIN }, lead] });
+        let accounts = json!({ "accounts": [{ "name": "admin", "login": LOGIN, "previousName": "admin" }, lead] });
         let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(accounts)).await;
         assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, why));
     }
@@ -190,7 +190,7 @@ async fn a_test_account_has_a_login_people_see_and_a_password_sealed_for_it_apar
     // An empty password keeps the stored one: its sealed bytes stay as they were, and nothing is audited of it.
     let sealed = || texts(&app, "SELECT hex(sealed) FROM secret WHERE substr(name, 1, 12) = 'e2e-account:' ORDER BY name");
     let before = sealed();
-    let kept = admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "admin", "login": "ada.admin@example.test", "password": "" }] })).await;
+    let kept = admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "admin", "login": "ada.admin@example.test", "password": "", "previousName": "admin" }] })).await;
     assert_eq!(kept["accounts"], json!([{ "name": "admin", "login": "ada.admin@example.test", "hasPassword": true }]));
     assert_eq!(sealed(), before);
     assert_eq!(texts(&app, "SELECT target_label FROM org_audit WHERE kind LIKE 'secret.%' ORDER BY id"), ["account admin"]);
@@ -202,7 +202,7 @@ async fn a_test_account_has_a_login_people_see_and_a_password_sealed_for_it_apar
     admin
         .put_json(
             "/projects/WEB/settings",
-            json!({ "accounts": [{ "name": "admin", "login": LOGIN }, { "name": "lead", "login": "lea@example.test", "password": "another long one" }] }),
+            json!({ "accounts": [{ "name": "admin", "login": LOGIN, "previousName": "admin" }, { "name": "lead", "login": "lea@example.test", "password": "another long one" }] }),
         )
         .await;
     let swapped = json!({ "accounts": [
@@ -213,6 +213,16 @@ async fn a_test_account_has_a_login_people_see_and_a_password_sealed_for_it_apar
     let handed = handed_secrets(&dev, &runner).await;
     assert_eq!((handed["E2E_USER_LEAD_USERNAME"].as_str(), handed["E2E_USER_LEAD_PASSWORD"].as_str()), (Some(LOGIN), Some(PASSWORD)));
     assert_eq!((handed["E2E_USER_ADMIN_USERNAME"].as_str(), handed["E2E_USER_ADMIN_PASSWORD"].as_str()), (Some("lea@example.test"), Some("another long one")));
+
+    // Without the name it was stored under an account is new, even under a stored name: it takes no
+    // password, nor the one of an account removed in the same save, and an emptied login is refused.
+    for (accounts, why) in [
+        (json!([{ "name": "admin", "login": "new@example.test" }]), "Type the password of the test account admin"),
+        (json!([{ "name": "admin", "login": "", "previousName": "admin" }]), "Type the login of the test account admin"),
+    ] {
+        let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "accounts": accounts }))).await;
+        assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, why));
+    }
 
     // An account renamed in a save leaves nothing to a new one sent under its old name.
     let (status, message) = admin
@@ -295,8 +305,17 @@ async fn accounts_that_named_two_secrets_take_their_values_once_and_the_secrets_
     assert_eq!(handed["ADMIN_USER"].as_str(), Some(LOGIN));
 
     // The form sends the accounts back as they are: `lead` may stay without a login until one is typed.
-    let saved = admin.put_json("/projects/WEB/settings", json!({ "ref": "develop", "accounts": [{ "name": "admin", "login": LOGIN }, { "name": "lead", "login": "" }] })).await;
+    let back = json!([{ "name": "admin", "login": LOGIN, "previousName": "admin" }, { "name": "lead", "login": "", "previousName": "lead" }]);
+    let saved = admin.put_json("/projects/WEB/settings", json!({ "ref": "develop", "accounts": back })).await;
     assert_eq!(saved["ref"], "develop");
+
+    // An account left without a password (its secret gone) renamed onto the name of one removed in
+    // the same save takes nothing of the removed one's password.
+    exec(&app, &format!("DELETE FROM secret WHERE name = 'e2e-account:{}:lead'", web_id(&app)));
+    let renamed = admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "admin", "login": "lea@example.test", "previousName": "lead" }] })).await;
+    assert_eq!(renamed["accounts"], json!([{ "name": "admin", "login": "lea@example.test", "hasPassword": false }]));
+    assert_eq!(account_keys(&app), Vec::<String>::new());
+    assert!(handed_secrets(&dev, &runner).await.get("E2E_USER_ADMIN_PASSWORD").is_none());
     // Removing a former account secret takes its flag with it.
     let removed = admin.put_json("/projects/WEB/settings", json!({ "secrets": { "ADMIN_USER": null } })).await;
     assert_eq!(removed["formerAccountSecrets"], json!(["ADMIN_PASSWORD", "LEAD_PASSWORD"]));
@@ -315,21 +334,52 @@ async fn accounts_of_the_old_shape_missed_at_start_are_turned_at_a_save_or_a_cla
     assert!(!texts(&app, "SELECT accounts FROM e2e_settings")[0].contains("usernameSecret"));
 
     // So does a save of anything else.
-    exec(&app, &format!("DELETE FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'; DELETE FROM e2e_former_account_secret;"));
+    let reset = "DELETE FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'; DELETE FROM e2e_former_account_secret;";
+    exec(&app, reset);
     legacy_accounts(&app);
     admin.put_json("/projects/WEB/settings", json!({ "ref": "develop" })).await;
     assert_eq!(dev.get("/projects/WEB/settings").await["accounts"][0], json!({ "name": "admin", "login": LOGIN, "hasPassword": true }));
 
-    // A secret that cannot be opened stops neither the save nor the claim: its account asks for the value.
-    exec(&app, "DELETE FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'; UPDATE secret SET sealed = x'00' WHERE substr(name, -11) = ':ADMIN_USER';");
+    // And a save from a form that read them before: the login it sends empty is the one the save just
+    // took from the user name secret; `lead`, whose secrets are gone, stays without one.
+    exec(&app, reset);
     legacy_accounts(&app);
-    admin.put_json("/projects/WEB/settings", json!({ "ref": "main" })).await;
-    assert_eq!(dev.get("/projects/WEB/settings").await["accounts"][0], json!({ "name": "admin", "login": "", "hasPassword": true }));
+    let back = json!([{ "name": "admin", "login": "", "previousName": "admin" }, { "name": "lead", "login": "", "previousName": "lead" }]);
+    let saved = admin.put_json("/projects/WEB/settings", json!({ "ref": "develop", "accounts": back })).await;
+    assert_eq!(
+        saved["accounts"],
+        json!([{ "name": "admin", "login": LOGIN, "hasPassword": true }, { "name": "lead", "login": "", "hasPassword": false }])
+    );
+
+    // A secret that is there but cannot be opened (another instance key) turns nothing: the project
+    // keeps the old shape, and a save fails, until the key is right again.
+    exec(&app, reset);
+    let sealed = texts(&app, "SELECT hex(sealed) FROM secret WHERE substr(name, -11) = ':ADMIN_USER'").remove(0);
+    exec(&app, "UPDATE secret SET sealed = x'00' WHERE substr(name, -11) = ':ADMIN_USER';");
+    legacy_accounts(&app);
+    let (status, _) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "ref": "main" }))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(hub_mod_e2e::settings::migrate_all_accounts(&app).unwrap(), 0);
+    assert!(texts(&app, "SELECT accounts FROM e2e_settings")[0].contains(r#""usernameSecret":"ADMIN_USER""#));
+    assert_eq!(texts(&app, "SELECT name FROM e2e_former_account_secret"), Vec::<String>::new());
+    exec(&app, &format!("UPDATE secret SET sealed = x'{sealed}' WHERE substr(name, -11) = ':ADMIN_USER';"));
+    assert_eq!(hub_mod_e2e::settings::migrate_all_accounts(&app).unwrap(), 1);
+    assert_eq!(dev.get("/projects/WEB/settings").await["accounts"][0], json!({ "name": "admin", "login": LOGIN, "hasPassword": true }));
 
     // An entry that is neither shape is left out, and the others are still read; reading writes nothing.
     exec(&app, r#"UPDATE e2e_settings SET accounts = '[{"name":"admin","login":"ada@example.test"},{"name":7},"x"]'"#);
     assert_eq!(dev.get("/projects/WEB/settings").await["accounts"], json!([{ "name": "admin", "login": LOGIN, "hasPassword": true }]));
     assert!(texts(&app, "SELECT accounts FROM e2e_settings")[0].contains(r#""x""#));
+
+    // A password e2e would refuse (under 6 characters) is not copied: the account asks for one, and
+    // the runner gets nothing of it.
+    exec(&app, reset);
+    admin.put_json("/projects/WEB/settings", json!({ "secrets": { "ADMIN_PASSWORD": "abc" } })).await;
+    legacy_accounts(&app);
+    assert_eq!(hub_mod_e2e::settings::migrate_all_accounts(&app).unwrap(), 1);
+    assert_eq!(dev.get("/projects/WEB/settings").await["accounts"][0], json!({ "name": "admin", "login": LOGIN, "hasPassword": false }));
+    let handed = handed_secrets(&dev, &runner).await;
+    assert!(handed.get("E2E_USER_ADMIN_PASSWORD").is_none() && handed.get("E2E_USER_ADMIN_USERNAME").is_none(), "{handed}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

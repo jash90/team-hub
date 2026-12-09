@@ -594,7 +594,8 @@ pub struct E2eAccountInput {
     pub login: String,
     /// A new password; none or empty keeps the stored one.
     pub password: Option<String>,
-    /// The name it had, for an account renamed in this save: its stored password moves with it.
+    /// The name it was stored under before this save, renamed or not: its stored password goes with
+    /// it. None for a new account, which takes nothing stored before, even under a name an account had.
     pub previous_name: Option<String>,
 }
 

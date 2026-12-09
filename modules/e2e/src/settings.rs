@@ -471,20 +471,13 @@ pub(crate) fn account_variable(name: &str) -> String {
 }
 
 /// A test account as a save takes it: name and login checked, a new password when one was typed,
-/// and the name it had before when it was renamed.
+/// and the name it was stored under before this save (none for a new account).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CheckedAccount {
     name: String,
     login: String,
     password: Option<String>,
     previous_name: Option<String>,
-}
-
-impl CheckedAccount {
-    /// The name the account was stored under before this save.
-    fn stored_as(&self) -> &str {
-        self.previous_name.as_deref().unwrap_or(&self.name)
-    }
 }
 
 /// The test accounts as typed: at most `MAX_ACCOUNTS`, each with a name that can be a session's, a
@@ -665,43 +658,48 @@ fn sealed_values(connection: &Connection, project_id: Id) -> ApiResult<BTreeMap<
 }
 
 /// The accounts of a save as the settings hold them, and their passwords stored, moved and removed
-/// (TEAM-89). Each account keeps the password stored under the name it had (`previous_name` for a
-/// rename) unless a new one was typed; a password no account keeps is removed. Every password is
-/// read before any is written, so two accounts that swap names each keep their own. Refused: a new
-/// account without a login or a password; an account stored without one (from before TEAM-89, its
-/// secret gone) may stay so, and cannot sign in until a project administrator types it.
-fn save_accounts(app: &App, tx: &Tx, project_id: Id, stored: &[E2eAccount], accounts: &[CheckedAccount]) -> ApiResult<Vec<E2eAccount>> {
+/// (TEAM-89). An account sent with `previous_name` is the stored account of that name, renamed or
+/// not: it keeps that account's password unless a new one was typed. One sent without it is new and
+/// takes nothing stored before, even under a name an account had. A password no account keeps is
+/// removed. Every password is read before any is written, so two accounts that swap names each keep
+/// their own. An empty login keeps the stored one for an account `migrated` just gave one (the form
+/// read it before, without a login). Refused: a new account without a login or a password, and an
+/// emptied login; an account stored without one (from before TEAM-89, its secret gone) may stay so,
+/// and cannot sign in until a project administrator types it.
+fn save_accounts(
+    app: &App,
+    tx: &Tx,
+    project_id: Id,
+    stored: &[E2eAccount],
+    migrated: &[String],
+    accounts: &[CheckedAccount],
+) -> ApiResult<Vec<E2eAccount>> {
     let before = account_passwords(app, tx, project_id)?;
     let mut after: BTreeMap<String, String> = BTreeMap::new();
-    // The names other accounts of the save had before they were renamed: an account sent under one
-    // of them, without a name of its own before, is a new one, and takes nothing of the old.
-    let renamed_from: std::collections::BTreeSet<&str> =
-        accounts.iter().filter_map(|account| account.previous_name.as_deref().filter(|previous| *previous != account.name)).collect();
+    let mut saved: Vec<E2eAccount> = Vec::new();
 
     for account in accounts {
-        let new = account.previous_name.is_none() && renamed_from.contains(account.name.as_str());
-        let had = match new {
-            true => None,
-            false => stored.iter().find(|known| known.name == account.stored_as()).or_else(|| stored.iter().find(|known| known.name == account.name)),
+        let had = account.previous_name.as_deref().and_then(|previous| stored.iter().find(|known| known.name == previous));
+        let login = match had {
+            Some(had) if account.login.is_empty() && migrated.contains(&had.name) => had.login.clone(),
+            _ => account.login.clone(),
         };
 
-        if account.login.is_empty() && had.is_none_or(|had| !had.login.is_empty()) {
+        if login.is_empty() && had.is_none_or(|had| !had.login.is_empty()) {
             return Err(ApiError::bad_request(format!("Type the login of the test account {}", account.name)));
         }
 
-        let kept = match new {
-            true => None,
-            false => before.get(account.stored_as()).or_else(|| before.get(&account.name)).cloned(),
-        };
-        let password = account.password.clone().or(kept);
+        let kept = had.and_then(|had| before.get(&had.name)).cloned();
 
-        match password {
+        match account.password.clone().or(kept) {
             Some(password) => {
                 after.insert(account.name.clone(), password);
             }
             None if had.is_some_and(|had| !had.has_password) => {}
             None => return Err(ApiError::bad_request(format!("Type the password of the test account {}", account.name))),
         }
+
+        saved.push(E2eAccount { has_password: after.contains_key(&account.name), name: account.name.clone(), login });
     }
 
     let names: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
@@ -714,10 +712,7 @@ fn save_accounts(app: &App, tx: &Tx, project_id: Id, stored: &[E2eAccount], acco
         }
     }
 
-    Ok(accounts
-        .iter()
-        .map(|account| E2eAccount { name: account.name.clone(), login: account.login.clone(), has_password: after.contains_key(&account.name) })
-        .collect())
+    Ok(saved)
 }
 
 /// Writes what a save changed to the audit log of the project's organization (TEAM-63): one
@@ -780,7 +775,7 @@ fn audit_saved(tx: &Tx, access: &ProjectAccess, before: &E2eSettings, after: &E2
 pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &SettingsInput) -> ApiResult<E2eSettings> {
     let access = project_access(tx, user, project_key)?;
     access.require_admin()?;
-    migrate_accounts(app, tx, access.id)?;
+    let migrated = migrate_accounts(app, tx, access.id)?;
 
     let known = app.project_repositories(tx, access.id)?;
     let current = load_with_project_repo(app, tx, access.id)?;
@@ -788,7 +783,7 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     let mut settings = merged(current.clone(), input, &known)?;
 
     if let Some(accounts) = &input.accounts {
-        settings.accounts = save_accounts(app, tx, access.id, &current.accounts, &checked_accounts(accounts)?)?;
+        settings.accounts = save_accounts(app, tx, access.id, &current.accounts, &migrated, &checked_accounts(accounts)?)?;
     }
 
     tx.execute(
@@ -828,35 +823,32 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
 /// types it. The old secrets stay: a suite in the repository may read them (`process.env.<NAME>`,
 /// as the `e2e.config.ts` of the scenario pull requests of TEAM-30 does); they are listed as former
 /// account secrets until a person removes them. One `SettingsChanged` entry, by the system, says so.
-/// Nothing to do, and nothing written, for a project with no account of the old shape. Run when the
-/// module starts (`migrate_all_accounts`), and before a save and a claim read the accounts.
-pub fn migrate_accounts(app: &App, tx: &Tx, project_id: Id) -> ApiResult<bool> {
+/// A secret that is there but cannot be opened (the instance key is not the one it was sealed with)
+/// fails the call, so that nothing of the old accounts is lost: the project stays in the old shape
+/// until the key is right. Nothing to do, and nothing written, for a project with no account of the
+/// old shape. Answers the names of the accounts it turned. Run when the module starts
+/// (`migrate_all_accounts`), and before a save, a claim and a scenario's run read the accounts.
+pub fn migrate_accounts(app: &App, tx: &Tx, project_id: Id) -> ApiResult<Vec<String>> {
     let Some(text) = query_one(tx, "SELECT accounts FROM e2e_settings WHERE project_id = ?1", [project_id], |row| row.get::<_, String>(0))? else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     let kept = kept_accounts(&text, project_id);
 
     if !kept.iter().any(|account| matches!(account, KeptAccount::Legacy(_))) {
-        return Ok(false);
+        return Ok(Vec::new());
     }
 
     let key = &app.config.secret_key;
     let mut accounts: Vec<StoredAccount> = Vec::new();
     let mut former: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut turned: Vec<String> = Vec::new();
 
     for account in kept {
         match account {
             KeptAccount::Current(account) => accounts.push(account),
             KeptAccount::Legacy(account) => {
-                // A secret that cannot be opened is as good as gone: the account then asks for the value,
-                // and a claim or a save of the project is never stopped by it.
-                let value_of = |secret: &str| {
-                    get_secret(tx, key, &secret_key(project_id, secret)).unwrap_or_else(|error| {
-                        tracing::warn!("the secret {secret} of project {project_id} could not be read for its test account: {}", error.message);
-                        None
-                    })
-                };
-                let (login, password) = (value_of(&account.username_secret), value_of(&account.password_secret));
+                let value_of = |secret: &str| get_secret(tx, key, &secret_key(project_id, secret));
+                let (login, password) = (value_of(&account.username_secret)?, value_of(&account.password_secret)?);
 
                 for (secret, value) in [(&account.username_secret, &login), (&account.password_secret, &password)] {
                     if value.is_some() {
@@ -871,6 +863,7 @@ pub fn migrate_accounts(app: &App, tx: &Tx, project_id: Id) -> ApiResult<bool> {
 
                 let login: String = login.unwrap_or_default().trim().chars().filter(|character| !character.is_control()).take(MAX_LOGIN_CHARS).collect();
 
+                turned.push(account.name.clone());
                 accounts.push(StoredAccount { name: account.name, login });
             }
         }
@@ -897,7 +890,7 @@ pub fn migrate_accounts(app: &App, tx: &Tx, project_id: Id) -> ApiResult<bool> {
     )?;
     tx.emit("e2e.settings", Some(project_id), None, json!({}))?;
 
-    Ok(true)
+    Ok(turned)
 }
 
 /// `migrate_accounts` for every project that still has an account of the old shape, each in a
@@ -910,8 +903,8 @@ pub fn migrate_all_accounts(app: &App) -> ApiResult<usize> {
 
     for project_id in projects {
         match app.write(Actor::system("Tests"), |tx| migrate_accounts(app, tx, project_id)) {
-            Ok(true) => changed += 1,
-            Ok(false) => {}
+            Ok(turned) if !turned.is_empty() => changed += 1,
+            Ok(_) => {}
             Err(error) => tracing::warn!("could not give the test accounts of project {project_id} a login and password of their own: {}", error.message),
         }
     }

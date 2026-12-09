@@ -155,6 +155,29 @@ async fn a_scenario_is_queued_for_a_runner_with_its_test_and_no_secret_in_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn accounts_still_in_the_shape_from_before_team_89_are_turned_when_a_run_starts() {
+    let hub = hub().await;
+    hub.admin.put_json("/projects/WEB/settings", json!({ "secrets": { "ADMIN_USER": ADMIN_EMAIL, "ADMIN_PASSWORD": ADMIN_PASSWORD } })).await;
+    // As the database held them: the account names two secrets, and has no password of its own.
+    hub.app
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                r#"DELETE FROM secret WHERE substr(name, 1, 12) = 'e2e-account:';
+                   UPDATE e2e_settings SET accounts = '[{"name":"admin","usernameSecret":"ADMIN_USER","passwordSecret":"ADMIN_PASSWORD"}]';"#,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let id = start(&hub, "Sign in", &[sign_in(1), act(2, "Receipt", "Open the receipt")]).unwrap();
+    assert_eq!(hub.dev.get(&format!("/jobs/{id}")).await["job"]["state"], "queued");
+    let stored: String = hub.app.read(|connection| Ok(connection.query_row("SELECT accounts FROM e2e_settings", [], |row| row.get(0))?)).unwrap();
+    assert_eq!(stored, format!(r#"[{{"name":"admin","login":"{ADMIN_EMAIL}"}}]"#));
+    assert_eq!(hub.dev.get("/projects/WEB/settings").await["accounts"], json!([{ "name": "admin", "login": ADMIN_EMAIL, "hasPassword": true }]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_cannot_run_or_would_show_a_secret_is_refused_and_queues_nothing() {
     let hub = hub().await;
 
@@ -176,7 +199,7 @@ async fn what_cannot_run_or_would_show_a_secret_is_refused_and_queues_nothing() 
         refusal(&hub, &[sign_in(1)]),
         (StatusCode::BAD_REQUEST, "The test account admin has no login: a project administrator types it in Project settings → Tests".to_string())
     );
-    hub.admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "admin", "login": ADMIN_EMAIL }] })).await;
+    hub.admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "admin", "login": ADMIN_EMAIL, "previousName": "admin" }] })).await;
     let mut stranger = sign_in(1);
     stranger.account = Some("owner".into());
     assert_eq!(refusal(&hub, &[stranger]), (StatusCode::BAD_REQUEST, "Step 1 signs in as owner, which is not one of the project's test accounts".to_string()));

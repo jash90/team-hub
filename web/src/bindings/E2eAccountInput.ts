@@ -9,6 +9,7 @@ export type E2eAccountInput = { name: string, login: string,
  */
 password: string | null, 
 /**
- * The name it had, for an account renamed in this save: its stored password moves with it.
+ * The name it was stored under before this save, renamed or not: its stored password goes with
+ * it. None for a new account, which takes nothing stored before, even under a name an account had.
  */
 previousName: string | null, };

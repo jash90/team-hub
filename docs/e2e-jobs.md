@@ -797,8 +797,11 @@ of the app's code or dependencies.
   `GET` says only `hasPassword`. `e2e_settings.accounts` and `e2e_job.scaffold_accounts` hold
   `[{ name, login }]`, never a password. A save refuses a new account without a login or a password
   (400 "Type the login…", "Type the password of the test account NAME") and a password shorter than
-  6 characters (code points; e2e's `MIN_SECRET_LENGTH`); the whole save then keeps nothing. A password
-  left out keeps the stored one; `previousName` moves it with a renamed account (all are read before
+  6 characters (code points; e2e's `MIN_SECRET_LENGTH`), and an emptied login; the whole save then
+  keeps nothing. `previousName` is the name an account was stored under, renamed or not (the form
+  sends it for every saved row); an account sent without it is new and takes nothing stored before,
+  even under the name of an account removed in the same save. A password left out keeps the stored
+  one of the account `previousName` names, and moves with it when it is renamed (all are read before
   any is written, so two accounts may swap names); an account no longer sent takes its password
   with it, and so does the project's deletion (and so the organization's). The audit log shows the
   accounts by name and login in `SettingsChanged`, and a password set, replaced or removed as
@@ -814,6 +817,9 @@ of the app's code or dependencies.
   repository's own suite keeps its own credentials and sessions, but the variables below reach every
   job: for a credential of the same name they win over the suite's config value, and e2e ignores
   them for a name its config does not declare (`docs/reference/environment.mdx` of the e2e package).
+  A scenario that signs in as an account cannot name a secret whose value its login holds (400 "The
+  secret NAME holds the login of the test account…"): the run would register the secret, and e2e
+  would hide the login in the sign-in's own params.
 - **Accounts from before TEAM-89.** They named two of the project's secrets
   (`{ name, usernameSecret, passwordSecret }`). Reading takes either shape, entry by entry (one that
   is neither is left out and logged, and never empties the list), and writes nothing.
@@ -821,13 +827,20 @@ of the app's code or dependencies.
   password a copy of the password secret's value (not when it is shorter than 6 characters), one
   `SettingsChanged` entry by the system says "accounts migrated". An account whose secret is gone
   keeps an empty login or no password: a save may keep it so, and a scenario that signs in as it is
-  refused ("The test account NAME has no login…"). It runs when the module starts, for every project
+  refused ("The test account NAME has no login…"). A save in which it turns them takes an empty
+  login sent for one of them as its new login (the form read it before, without one). A secret that
+  is there but cannot be opened with the instance key fails it, and nothing is written: the project
+  keeps the old shape (start-up logs it; a save or a claim of the project fails) until the key is
+  the right one again. It runs when the module starts, for every project
   with such an account, and in a save, a claim and the start of a scenario's run before they read
   the accounts. The old secrets are never deleted: a suite in the repository may read them (the
   `e2e.config.ts` the scenario pull requests of TEAM-30 committed reads `process.env.<NAME>`).
   `e2e_former_account_secret` (project, name) records them, and the settings list such a secret that
-  is still there in `formerAccountSecrets`, which "Sekrety" marks "nie używany przez konta"; removing
-  the secret removes its row. The table goes with the project and into the organization's export.
+  is still there in `formerAccountSecrets`, which "Sekrety" marks "nieużywany przez konta"; removing
+  the secret removes its row. A run signs in with the account's own login and password: for a
+  credential of the account's name the `E2E_USER_*` variables win, so such a secret matters only in
+  that an old committed config declares the credential while it is there, never by its value (the
+  badge's tooltip says so). The table goes with the project and into the organization's export.
 - **When the runner uses it.** A job without a repository (an exploration of a project that has only
   an app: `repo` and `ref` are `""`, and there is no commit, branch or `--changed-since`), or an
   exploration or `scenarios` job whose commit has no suite while the claim carries a scaffold. A run

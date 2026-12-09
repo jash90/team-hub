@@ -425,9 +425,9 @@ export const polish: Record<string, string> = {
   'Empty keeps the stored password.': 'Puste pole zachowuje zapisane hasło.',
   'Remove account': 'Usuń konto',
   'Add account': 'Dodaj konto',
-  'no longer used by accounts': 'nie używany przez konta',
-  'It held a test account’s user name or password before accounts had their own. A suite in the repository may still read it: remove it once nothing does.':
-    'Przechowywał nazwę użytkownika albo hasło konta testowego, zanim konta miały własne. Zestaw testów w repozytorium może go jeszcze czytać: usuń go, gdy nic go już nie czyta.',
+  'no longer used by accounts': 'nieużywany przez konta',
+  'It held a test account’s user name or password before accounts had their own. A run signs in with the account’s own login and password, whatever this secret holds; a suite in the repository may still read it to declare the account. Remove it once nothing does.':
+    'Przechowywał nazwę użytkownika albo hasło konta testowego, zanim konta miały własne. Przebieg loguje się własnym loginem i hasłem konta, bez względu na wartość tego sekretu; zestaw testów w repozytorium może go jeszcze czytać, żeby zadeklarować konto. Usuń go, gdy nic go już nie czyta.',
   'Scenarios go to the project’s repository as a pull request, and it has none: a project administrator sets it in the project’s test settings.':
     'Scenariusze trafiają do repozytorium projektu jako pull request, a projekt go nie ma: ustawia je administrator projektu w ustawieniach testów.',
   'No app to explore is set for this project.': 'Ten projekt nie ma ustawionej aplikacji do eksplorowania.',
@@ -524,7 +524,7 @@ export const polish: Record<string, string> = {
   'Start signed in as': 'Zacznij zalogowany jako',
   'no sign-in': 'bez logowania',
   'A test account’s setup test signs in first.': 'Najpierw loguje się test przygotowawczy konta testowego.',
-  'The session must be saved in the repository’s suite under the account’s name.': 'Sesja musi być zapisana w suicie repozytorium pod nazwą konta.',
+  'The session must be saved in the repository’s suite under the account’s name.': 'Sesja musi być zapisana w zestawie testów repozytorium pod nazwą konta.',
   'The project has no test accounts: a project administrator adds them in Project settings → Tests.':
     'Projekt nie ma kont testowych: administrator projektu dodaje je w Ustawienia projektu → Testy.',
   'Never type a password into the goal: the model reads it and the job list shows it.': 'Nigdy nie wpisuj hasła w cel: czyta go model i widać go na liście zadań.',

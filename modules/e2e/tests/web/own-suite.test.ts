@@ -12,7 +12,7 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { ExploreButton, explorers, hasRepository, sessionChoices, sessionHint, sessionOf } = await import('../../web/explore-dialog.tsx');
+const { ExploreButton, explorePayload, explorers, hasRepository, SessionField, sessionChoices, sessionHint, sessionOf } = await import('../../web/explore-dialog.tsx');
 const { accountRows, accountsToSave, Secrets } = await import('../../web/settings.tsx');
 const { noRepositoryHint } = await import('../../web/scenarios.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -86,6 +86,14 @@ test('“Start signed in as” offers no sign-in or one of the project’s test 
   assert.equal(sessionOf(''), null);
   assert.equal(sessionOf('admin'), 'admin');
 
+  // The dialog's field is a list to pick from, never free text with suggestions, and what it posts names the pick.
+  const field = render(h(SessionField, { settings: appOnly, value: 'admin', onChange: () => undefined }));
+  assert.match(field, /<select[^>]*aria-label="Start signed in as"/);
+  assert.match(field, /<option value="">no sign-in<\/option><option value="admin" selected="">admin<\/option>/);
+  assert.doesNotMatch(field, /<datalist|<input/);
+  assert.deepEqual(explorePayload(' Check out ', null, null, 'admin'), { kind: 'explore', goal: 'Check out', onRunner: null, model: null, session: 'admin' });
+  assert.equal(explorePayload('Check out', 'r1', 'm', '').session, null);
+
   // A suite of the repository has to save the session under the account's name itself.
   assert.doesNotMatch(sessionHint(appOnly), /repository’s suite/);
   assert.match(sessionHint({ ...appOnly, projectRepo: 'acme/web' }), /The session must be saved in the repository’s suite under the account’s name\./);
@@ -96,12 +104,16 @@ test('“Start signed in as” offers no sign-in or one of the project’s test 
   assert.match(html, /Explore the app/);
 });
 
-test('test accounts are saved trimmed with a login, a password only when one is typed, and the name a renamed one had', () => {
+test('test accounts are saved trimmed with a login, a password only when one is typed, and the name each was saved under', () => {
   const rows = accountRows(appOnly.accounts);
   assert.deepEqual(rows, [{ name: 'admin', login: 'ada@example.test', password: '', hasPassword: true, savedAs: 'admin' }]);
 
   // Nothing typed: the stored password stays, and the account keeps its name.
-  assert.deepEqual(accountsToSave(rows), [{ name: 'admin', login: 'ada@example.test', password: null, previousName: null }]);
+  assert.deepEqual(accountsToSave(rows), [{ name: 'admin', login: 'ada@example.test', password: null, previousName: 'admin' }]);
+  // Removed, then added again under its name: a new account, which keeps nothing of the old one.
+  assert.deepEqual(accountsToSave([{ name: 'admin', login: 'new@example.test', password: '', hasPassword: false, savedAs: null }]), [
+    { name: 'admin', login: 'new@example.test', password: null, previousName: null },
+  ]);
   // Renamed, with a new password; a new account; a row without a name is left out.
   assert.deepEqual(
     accountsToSave([
@@ -140,7 +152,7 @@ test('“Create scenarios” says why it cannot without a repository, in Polish 
     'Remove account',
     'Add account',
     'no longer used by accounts',
-    'It held a test account’s user name or password before accounts had their own. A suite in the repository may still read it: remove it once nothing does.',
+    'It held a test account’s user name or password before accounts had their own. A run signs in with the account’s own login and password, whatever this secret holds; a suite in the repository may still read it to declare the account. Remove it once nothing does.',
     'The project has no repository: the runner explores in team-hub’s own suite.',
     'Start signed in as',
     'no sign-in',

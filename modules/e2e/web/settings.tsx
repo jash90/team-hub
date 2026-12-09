@@ -72,8 +72,9 @@ export function accountRows(accounts: E2eAccount[]): AccountRow[] {
 
 /**
  * The accounts as they are saved: the rows with a name, name and login trimmed, a password only
- * when one was typed (none keeps the stored one), and the name it was saved under when it changed,
- * so that its stored password goes with it.
+ * when one was typed (none keeps the stored one), and the name each was saved under, so that its
+ * stored password goes with it when it is renamed. A new row has none: it takes nothing stored
+ * before, even under the name of an account removed in the same save.
  */
 export function accountsToSave(rows: AccountRow[]): E2eAccountInput[] {
   return rows
@@ -81,7 +82,7 @@ export function accountsToSave(rows: AccountRow[]): E2eAccountInput[] {
     .map((row) => {
       const name = row.name.trim();
 
-      return { name, login: row.login.trim(), password: row.password === '' ? null : row.password, previousName: row.savedAs !== null && row.savedAs !== name ? row.savedAs : null };
+      return { name, login: row.login.trim(), password: row.password === '' ? null : row.password, previousName: row.savedAs };
     });
 }
 
@@ -176,7 +177,7 @@ export function Secrets({
             <span className="mono e2e-secret-name">{key}</span>
             {change === null ? <Tag tone="red">{t('will be removed')}</Tag> : change !== undefined ? <Tag tone="amber">{isStored ? t('will be replaced') : t('new, not saved yet')}</Tag> : <Tag tone="green">{t('set')}</Tag>}
             {isStored && change !== null && former.includes(key) && (
-              <Tag title={t('It held a test account’s user name or password before accounts had their own. A suite in the repository may still read it: remove it once nothing does.')}>{t('no longer used by accounts')}</Tag>
+              <Tag title={t('It held a test account’s user name or password before accounts had their own. A run signs in with the account’s own login and password, whatever this secret holds; a suite in the repository may still read it to declare the account. Remove it once nothing does.')}>{t('no longer used by accounts')}</Tag>
             )}
             {replacing === key && (
               <input
