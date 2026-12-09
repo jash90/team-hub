@@ -772,12 +772,16 @@ export const exact: Record<string, string> = {
   'The downloaded file is no longer kept, so it was not compared': 'Pobrany plik nie jest już przechowywany, więc nie został porównany',
   'The expected file was deleted, so nothing was compared': 'Plik oczekiwany został usunięty, więc nic nie zostało porównane',
   'The files could not be compared: reading one of them failed': 'Nie udało się porównać plików: odczyt jednego z nich się nie powiódł',
+  'The comparison of the files did not finish: the server stopped while it compared them': 'Porównanie plików nie dobiegło końca: serwer zatrzymał się w jego trakcie',
+  "A scenario run's result is still being compared with this test file: try again in a moment":
+    'Wynik przebiegu scenariusza jest jeszcze porównywany z tym plikiem testowym: spróbuj ponownie za chwilę',
   // What differs between the downloaded file and the expected one (compare.rs).
   'another format': 'inny format',
   'e2e may have masked secrets in the downloaded text file': 'e2e mógł zamaskować sekrety w pobranym pliku tekstowym',
   'the PDF is encrypted': 'PDF jest zaszyfrowany',
   'the ZIP files unpack to more than 500 MB': 'pliki ZIP po rozpakowaniu zajmują ponad 500 MB',
   'ZIP files are nested more than 3 deep': 'pliki ZIP są zagnieżdżone głębiej niż na 3 poziomy',
+  'the pages of the PDF files decode to more than 500 MB': 'strony plików PDF po zdekodowaniu zajmują ponad 500 MB',
   // Scenarios composed of the library's steps (TEAM-84).
   'A scenario needs a name': 'Scenariusz potrzebuje nazwy',
   'The name of a scenario is one line of plain text': 'Nazwa scenariusza to jeden wiersz zwykłego tekstu',
@@ -1342,6 +1346,7 @@ export const patterns: Record<string, string> = {
   'pages: {actual} instead of {expected}': 'liczba stron: {actual} zamiast {expected}',
   'page {n}: the text differs (expected “{was}”, got “{is}”)': 'strona {n}: tekst się różni (oczekiwano „{was}”, jest „{is}”)',
   'size {aw}x{ah} instead of {ew}x{eh}': 'rozmiar {aw}x{ah} zamiast {ew}x{eh}',
+  'page {n}: the images or forms it draws differ': 'strona {n}: rysowane na niej obrazy lub formularze się różnią',
   '{count} pixels differ ({percent}%)': 'różniące się piksele: {count} ({percent}%)',
   'missing from the ZIP: {name}': 'brak w pliku ZIP: {name}',
   'not expected in the ZIP: {name}': 'nieoczekiwany w pliku ZIP: {name}',

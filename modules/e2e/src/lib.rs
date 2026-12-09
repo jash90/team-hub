@@ -422,6 +422,12 @@ impl Module for E2eModule {
     fn start(&self, app: &App) {
         let app = app.clone();
 
+        // Before any comparison of this server's: checks a comparison started and never decided
+        // were being compared when the server stopped (TEAM-89).
+        if let Err(error) = result_check::abandon_unfinished(&app) {
+            tracing::warn!("could not decide the comparisons the server stopped in: {}", error.message);
+        }
+
         let spawned = std::thread::Builder::new().name("e2e-jobs".to_string()).spawn(move || {
             let mut swept: Option<Instant> = None;
 

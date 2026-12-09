@@ -194,14 +194,14 @@ async fn only_the_step_that_downloads_the_result_waits_for_the_download() {
     let code = hub.dev.get(&format!("/library/scenarios/{first}/code")).await["code"].as_str().unwrap().to_string();
 
     assert!(code.contains("test(\"Orders export\", async ({ app, agent, browser }) => {"), "{code}");
-    assert!(code.contains("  await test.step(\"1. Orders\", async () => {\n    await browser.waitForDownload(() => agent.act(\"Open the list of orders\"));\n  });\n"), "{code}");
+    assert!(code.contains("  await test.step(\"1. Orders\", async () => {\n    await browser.waitForDownload(() => agent.act(\"Open the list of orders\"), { timeout: 0 });\n  });\n"), "{code}");
     assert!(code.contains("  await test.step(\"2. Export\", async () => {\n    await agent.act(\"Export the orders as CSV\");\n  });\n"), "{code}");
     assert_eq!(code.matches("waitForDownload").count(), 1, "{code}");
 
     // By default the last step downloads it.
     let last = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
     let code = hub.dev.get(&format!("/library/scenarios/{last}/code")).await["code"].as_str().unwrap().to_string();
-    assert!(code.contains("    await agent.act(\"Open the list of orders\");\n") && code.contains("    await browser.waitForDownload(() => agent.act(\"Export the orders as CSV\"));\n"), "{code}");
+    assert!(code.contains("    await agent.act(\"Open the list of orders\");\n") && code.contains("    await browser.waitForDownload(() => agent.act(\"Export the orders as CSV\"), { timeout: 0 });\n"), "{code}");
 
     // A scenario without an expected result reads as before TEAM-89.
     let plain = scenario(&hub, None, None).await["id"].as_i64().unwrap();
@@ -212,7 +212,7 @@ async fn only_the_step_that_downloads_the_result_waits_for_the_download() {
     let (_, started) = hub.dev.send(Method::POST, &format!("/library/scenarios/{first}/runs"), Some(json!({}))).await;
     let job = started["jobId"].as_i64().unwrap();
     let queued: String = hub.app.read(|connection| Ok(connection.query_row("SELECT code FROM e2e_job_file WHERE job_id = ?1 AND path = 'tests/scenario.e2e.ts'", [job], |row| row.get(0))?)).unwrap();
-    assert!(queued.contains("await browser.waitForDownload(() => agent.act(\"Open the list of orders\"));"), "{queued}");
+    assert!(queued.contains("await browser.waitForDownload(() => agent.act(\"Open the list of orders\"), { timeout: 0 });"), "{queued}");
     let runs = hub.dev.get(&format!("/library/scenarios/{first}/runs")).await;
     assert_eq!(
         runs[0]["resultCheck"],
@@ -287,7 +287,7 @@ async fn a_check_left_behind_is_compared_by_the_background_work_and_written_once
     assert_eq!(checked(&hub, id).await["differences"], json!(["kept"]));
 
     // A job that ended with a report and was never compared (the server stopped in between) is.
-    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL WHERE job_id = ?1", [job])?)).unwrap();
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
     hub_mod_e2e::result_check::compare_pending(&hub.app).unwrap();
     let runs = hub.dev.get(&format!("/library/scenarios/{id}/runs")).await;
     assert_eq!(runs[0]["resultCheck"]["outcome"], json!("matches"));
@@ -331,8 +331,71 @@ async fn a_check_whose_expected_file_is_gone_by_its_comparison_says_so() {
     checked(&hub, id).await;
 
     // As if the file had gone before the comparison (a project's files deleted with it from disk).
-    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, expected_file_id = NULL WHERE job_id = ?1", [job])?)).unwrap();
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, expected_file_id = NULL, compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
     hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
     let check = hub.dev.get(&format!("/library/scenarios/{id}/runs")).await[0]["resultCheck"].clone();
     assert_eq!((check["outcome"].as_str(), check["differences"].clone()), (Some("unreadable"), json!(["The expected file was deleted, so nothing was compared"])));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comparison_the_server_stopped_in_is_not_started_again_and_is_unreadable_once_it_starts() {
+    let hub = hub().await;
+    let id = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
+    let job = run(&hub, id, "run-1", &[DOWNLOAD], &[(DOWNLOAD, ORDERS)]).await;
+    checked(&hub, id).await;
+
+    // As if the server had stopped while it compared the files, perhaps taken down by them.
+    hub.app
+        .db
+        .write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = '2026-12-09T10:00:00Z' WHERE job_id = ?1", [job])?))
+        .unwrap();
+    hub_mod_e2e::result_check::compare_pending(&hub.app).unwrap();
+    hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
+    assert_eq!(hub.dev.get(&format!("/library/scenarios/{id}/runs")).await[0]["resultCheck"]["outcome"], Value::Null);
+
+    // When the server starts again, it is decided without comparing the files again.
+    hub_mod_e2e::result_check::abandon_unfinished(&hub.app).unwrap();
+    let check = hub.dev.get(&format!("/library/scenarios/{id}/runs")).await[0]["resultCheck"].clone();
+    assert_eq!(
+        (check["outcome"].as_str(), check["differences"].clone()),
+        (Some("unreadable"), json!(["The comparison of the files did not finish: the server stopped while it compared them"]))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_downloaded_file_larger_than_is_compared_is_unreadable() {
+    let hub = hub().await;
+    let id = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
+    let job = run(&hub, id, "run-1", &[DOWNLOAD], &[(DOWNLOAD, ORDERS)]).await;
+    checked(&hub, id).await;
+
+    // As if the artifact were one byte past what is compared.
+    hub.app
+        .db
+        .write(|tx| {
+            tx.execute("UPDATE e2e_artifact SET size = ?2 WHERE id = (SELECT download_artifact_id FROM e2e_scenario_run_check WHERE job_id = ?1)", rusqlite::params![job, 100 * 1024 * 1024 + 1])?;
+            Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', compare_started_at = NULL WHERE job_id = ?1", [job])?)
+        })
+        .unwrap();
+    hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
+    let check = hub.dev.get(&format!("/library/scenarios/{id}/runs")).await[0]["resultCheck"].clone();
+    assert_eq!((check["outcome"].as_str(), check["differences"].clone()), (Some("unreadable"), json!(["The downloaded file is larger than 100 MB, too large to compare"])));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expected_file_a_run_that_ended_is_still_compared_with_is_not_deleted_and_says_so() {
+    let hub = hub().await;
+    let id = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
+    let job = run(&hub, id, "run-1", &[DOWNLOAD], &[(DOWNLOAD, ORDERS)]).await;
+    checked(&hub, id).await;
+    hub.dev.put_json(&format!("/library/scenarios/{id}"), json!({ "name": "Orders export", "steps": [{ "stepId": hub.open }, { "stepId": hub.export }] })).await;
+
+    // The job has ended, and its result is not compared yet.
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
+    let (status, message) = hub.dev.refused(Method::DELETE, &format!("/test-files/{}", hub.expected), None).await;
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "A scenario run's result is still being compared with this test file: try again in a moment"));
+
+    // Once it is compared, the file goes.
+    hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
+    hub.dev.delete(&format!("/test-files/{}", hub.expected)).await;
 }

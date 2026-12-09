@@ -1092,8 +1092,12 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   step). `e2e_scenario_run_check` (`job_id` PK, `expected_file_id` `ON DELETE SET NULL`,
   `expected_name`, `expected_sha256`, `expected_stored`, `download_position`, `download_path`,
   `download_redaction`, `outcome`, `differences` as a JSON list of texts, `download_artifact_id`,
-  `checked_at`). Both go with the project, with the organization (the checks in batches before the
-  jobs) and into its export (`expected_stored`, where the server keeps the bytes, left out).
+  `checked_at`, `compare_started_at`). Both go with the project, with the organization (the checks in
+  batches before the jobs) and into its export (`expected_stored`, where the server keeps the bytes,
+  and `compare_started_at` left out). A test file a check without an outcome names is not deleted
+  either: 409 "A scenario's run that has not ended yet needs this test file…" while the run goes on,
+  "A scenario run's result is still being compared with this test file: try again in a moment" once
+  it has ended.
 - **Saving.** `expectedFileId` and `downloadPosition` in the scenario's input. Refused: an expected file
   that is not one of the project's test files, and a step outside the steps ("The step that
   downloads the result is step N, but the scenario has M steps…"). Without an expected file a step
@@ -1101,10 +1105,14 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   `downloadPosition`. In the editor, moving steps keeps the step that downloads; removing it puts the
   last step back in its place and says so ("The step that downloaded the result was removed…").
 - **The test.** Only the step that downloads changes: its agent action runs inside
-  `browser.waitForDownload(() => agent.act(...))` (`library_test_downloading`), and the test takes
+  `browser.waitForDownload(() => agent.act(...), { timeout: 0 })` (`library_test_downloading`), and the test takes
   `browser` beside `app` and `agent`. e2e registers the file the app offers while the action runs as
   a `download` artifact of the attempt (the trigger is any async function, and the wait covers its
-  whole time; the listener is on the page before the trigger runs). This was tried on e2e 0.26.1 with
+  whole time; the listener is on the page before the trigger runs). The wait's own budget is
+  `actionTimeout` (30 s) unless the call names one, shorter than an `agent.act` may take
+  (`config.timeout`, 120 s): `timeout: 0` lets it last until the test's deadline, as the action alone
+  would. A step that ends without a download then waits for the rest of that deadline before it
+  fails. This was tried on e2e 0.26.1 with
   `@e2e-dev/web` 0.17.2, the click made by the agent inside `agent.act`. The steps are numbered as
   before, so their results read the same. The expected file is never handed to the runner: the model
   does not see it.
@@ -1119,8 +1127,12 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   at once ("The run ended without a report…"). With one, the files are compared on a thread of
   their own after the finish has committed (`compare_in_background`), and again by the module's
   background thread for any check of an ended job still without an outcome (after a restart, or a job
-  ended for a runner gone quiet). A check is written once (`WHERE outcome IS NULL`) and emits
-  `e2e.library`. Outcomes:
+  ended for a runner gone quiet). A check is compared once: the comparison first notes when it starts
+  (`compare_started_at`), and one already started is not started again. A check started and still
+  without an outcome when the server starts was being compared when the server stopped, perhaps taken
+  down by the files: it is `unreadable` ("The comparison of the files did not finish…",
+  `abandon_unfinished`, before the module's thread starts), never compared again. A check is written
+  once (`WHERE outcome IS NULL`) and emits `e2e.library`. Outcomes:
   - `missing`: no download in the report ("The app downloaded no file in the run"), a download that
     never reached team-hub, or a stored file that is gone;
   - `unreadable`: a file that is not what its first bytes say, past a limit, a reader that fails
@@ -1129,17 +1141,28 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   - `matches` or `differs`, with what differs.
 - **By type** (told by the first bytes, never the name; files of two types differ by that alone,
   "file type: ZIP instead of PDF"; the same bytes always match):
-  - PDF (lopdf): the number of pages ("pages: 2 instead of 3", the pages both have still compared) and
+  - PDF (lopdf): the number of pages ("pages: 2 instead of 3", the pages both have still compared),
     the text of each page, whitespace collapsed ("page N: the text differs (expected "…", got
-    "…")", up to 80 characters of each from a little before the first difference). Metadata is
-    ignored. One that does not open with an empty password is "the PDF is encrypted". At most 2000
-    pages.
+    "…")", up to 80 characters of each from a little before the first difference), and the images
+    and form XObjects each page draws (`Do`), by the SHA-256 of their decoded content (as stored when
+    it does not decode here, a JPEG), whatever their names, forms opened up to 32 deep ("page N: the
+    images or forms it draws differ"). lopdf reads text only from a page's own content, so a form's
+    text counts through its digest. Not compared: what a page draws with its own operators besides
+    text (lines, shapes, inline images). Metadata is ignored. One that does not open with an empty
+    password is "the PDF is encrypted". At most 2000 pages; each stream, and the content of each
+    page, decoded to at most 16 MB; and the pages of all the PDFs of one comparison decode to at most
+    500 MB, a page's content charged for each page (a content stream many pages share too). The
+    object streams a PDF holds are decoded as it loads, each to at most 16 MB, and their number is
+    bounded only by the file's size.
   - Image (PNG, JPEG, GIF, WebP; any two compared by pixels): the size ("size WxH instead of WxH"),
     then each pixel as RGBA: one differs when a channel is off by more than 8 ("N pixels differ
     (P%)"). At most 50 megapixels, checked from the header before decoding.
   - ZIP: missing and extra files by name, and each file both have compared by its own type ("file
     a/b.pdf: …"). At most 2000 files a ZIP, 3 levels of ZIP inside ZIP, and 500 MB unpacked in all
-    for one comparison, each file read through `take()` so a ZIP bomb stops at the limit.
+    for one comparison, each file read through `take()` so a ZIP bomb stops at the limit. In an Office
+    document the part that holds its metadata, with the time it was saved, is left out: in an OOXML
+    package (`[Content_Types].xml`: XLSX, DOCX) `docProps/core.xml` and `docProps/app.xml`, in an ODF
+    one (`mimetype`: ODS, ODT) `meta.xml`. In any other ZIP those are files like the rest.
   - Anything else byte for byte ("the content differs (A bytes instead of B)"). For a `.txt`, `.csv`,
     `.json`, `.html` or `.htm` download that e2e scanned for secrets (`redaction: "complete"`) or
     that holds its `<secret:` mark, "e2e may have masked secrets in the downloaded text file" is added.

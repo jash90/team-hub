@@ -249,53 +249,58 @@ function RunHistory({ project, scenario }: { project: Project; scenario: E2eLibr
         <p className="muted">{t('The scenario has not run yet.')}</p>
       ) : (
         <ol className="e2e-scenario-run-list">
-          {runs.data.map((run) => {
-            const { passed, total } = passedOf(run.steps);
-            const verdict = scenarioVerdict(run);
-
-            return (
-              <li key={run.jobId} className="e2e-scenario-run">
-                <header className="e2e-library-step-head">
-                  <Tag tone={RUN_STATE_TONE[run.state]}>{t(RUN_STATE_TEXT[run.state])}</Tag>
-                  {verdict !== null && <Tag tone={VERDICT_TONE[verdict]}>{t(VERDICT_TEXT[verdict])}</Tag>}
-                  <span className="muted" title={formatDateTime(run.createdAt)}>
-                    {[run.requestedBy, run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                  <span className="e2e-library-step-actions">
-                    <Link href={jobPath(project.key, run.jobId)} className="e2e-more">
-                      {t('Job')}
-                    </Link>
-                    {run.runId !== null && (
-                      <Link href={runPath(project.key, run.runId)} className="e2e-more">
-                        {t('Report')}
-                      </Link>
-                    )}
-                    {run.resultId !== null && (
-                      <Link href={sessionPath(project.key, run.resultId)} className="e2e-more">
-                        {t('Player')}
-                      </Link>
-                    )}
-                  </span>
-                </header>
-                {run.error && <p className="e2e-library-warning">{translateServer(run.error)}</p>}
-                {run.resultCheck && <ResultCheck check={run.resultCheck} />}
-                <ol className="e2e-scenario-run-steps">
-                  {run.steps.map((step) => (
-                    <RunStepRow
-                      key={step.position}
-                      step={step}
-                      href={run.resultId !== null ? sessionPath(project.key, run.resultId) : run.runId !== null ? runPath(project.key, run.runId) : null}
-                    />
-                  ))}
-                </ol>
-              </li>
-            );
-          })}
+          {runs.data.map((run) => (
+            <RunRow key={run.jobId} project={project} run={run} />
+          ))}
         </ol>
       )}
     </section>
+  );
+}
+
+/** One run of the scenario: its state, its verdict, the check of its result, each step with how it went. */
+export function RunRow({ project, run }: { project: Project; run: E2eLibraryScenarioRun }) {
+  const { passed, total } = passedOf(run.steps);
+  const verdict = scenarioVerdict(run);
+
+  return (
+    <li className="e2e-scenario-run">
+      <header className="e2e-library-step-head">
+        <Tag tone={RUN_STATE_TONE[run.state]}>{t(RUN_STATE_TEXT[run.state])}</Tag>
+        {verdict !== null && <Tag tone={VERDICT_TONE[verdict]}>{t(VERDICT_TEXT[verdict])}</Tag>}
+        <span className="muted" title={formatDateTime(run.createdAt)}>
+          {[run.requestedBy, run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+        <span className="e2e-library-step-actions">
+          <Link href={jobPath(project.key, run.jobId)} className="e2e-more">
+            {t('Job')}
+          </Link>
+          {run.runId !== null && (
+            <Link href={runPath(project.key, run.runId)} className="e2e-more">
+              {t('Report')}
+            </Link>
+          )}
+          {run.resultId !== null && (
+            <Link href={sessionPath(project.key, run.resultId)} className="e2e-more">
+              {t('Player')}
+            </Link>
+          )}
+        </span>
+      </header>
+      {run.error && <p className="e2e-library-warning">{translateServer(run.error)}</p>}
+      {run.resultCheck && <ResultCheck check={run.resultCheck} />}
+      <ol className="e2e-scenario-run-steps">
+        {run.steps.map((step) => (
+          <RunStepRow
+            key={step.position}
+            step={step}
+            href={run.resultId !== null ? sessionPath(project.key, run.resultId) : run.runId !== null ? runPath(project.key, run.runId) : null}
+          />
+        ))}
+      </ol>
+    </li>
   );
 }
 
@@ -490,7 +495,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
           <p className="muted">
             {expected === null
               ? t('Pick a test file to check what the app offers for download against it.')
-              : t('That step waits for the file the app offers for download; once the run ends, it is compared with the expected file by content: PDF by its pages and their text, images pixel by pixel, ZIP files by the files inside, anything else byte for byte.')}
+              : t('That step waits for the file the app offers for download; once the run ends, it is compared with the expected file by content: PDF by its pages, their text and the images they draw, images pixel by pixel, ZIP files by the files inside, anything else byte for byte.')}
           </p>
           {downloadLost && <p className="e2e-library-warning">{t('The step that downloaded the result was removed: the last step downloads it now.')}</p>}
         </section>

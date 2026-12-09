@@ -11,8 +11,10 @@
 //! - When the job ends without a report, the outcome is `missing` at once (`job_ended`); with one,
 //!   the files are compared outside the write that ended it (`compare_in_background`), and again by
 //!   the module's background thread for any job that ended and was not compared (`compare_pending`):
-//!   after a restart, or a job the server ended for a runner that went quiet. Each check is written
-//!   once: the first comparison to finish wins.
+//!   after a restart, or a job the server ended for a runner that went quiet. A check is compared
+//!   once: the comparison notes when it starts (`compare_started_at`), and one already started is not
+//!   started again. A check started and not decided when the server starts was being compared when it
+//!   stopped, perhaps taken down by the files: it is unreadable (`abandon_unfinished`).
 //!
 //! The job's state stays as the runner left it: a run whose steps all passed but whose result does
 //! not match counts as failed where its scenario's runs are shown.
@@ -40,6 +42,7 @@ const NOT_UPLOADED: &str = "The file the app downloaded did not reach team-hub, 
 const DOWNLOAD_GONE: &str = "The downloaded file is no longer kept, so it was not compared";
 const EXPECTED_GONE: &str = "The expected file was deleted, so nothing was compared";
 const READER_FAILED: &str = "The files could not be compared: reading one of them failed";
+const UNFINISHED: &str = "The comparison of the files did not finish: the server stopped while it compared them";
 
 /// Notes the expected file of the run of `job_id` as it is now: test file `expected_file_id`, and
 /// the step that downloads the result, `download_position` (counted from 1).
@@ -159,6 +162,13 @@ fn is_stored_name(stored: &str) -> bool {
     !stored.is_empty() && stored.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
 }
 
+/// The comparison `compare` makes. The files come from the app under test: a reader that panics on
+/// one makes it unreadable, and never takes the module's background thread down with the check left
+/// undecided.
+fn guarded(compare: impl FnOnce() -> compare::Comparison) -> compare::Comparison {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(compare)).unwrap_or_else(|_| compare::Comparison::unreadable(READER_FAILED))
+}
+
 /// How the files of check `pending` compare, and the artifact compared.
 fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, Vec<String>, Option<Id>)> {
     let missing = |why: &str| Ok((E2eResultCheckOutcome::Missing, vec![why.to_string()], None));
@@ -188,10 +198,7 @@ fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, V
         _ => return Ok((E2eResultCheckOutcome::Missing, vec![DOWNLOAD_GONE.to_string()], Some(artifact_id))),
     };
     let name = path.rsplit('/').next().unwrap_or(path);
-    // The files come from the app under test: a reader that panics on one makes it unreadable, and
-    // never takes the module's background thread down with the check left undecided.
-    let comparison = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compare::compare_download(&expected, &actual, name, pending.masked)))
-        .unwrap_or_else(|_| compare::Comparison::unreadable(READER_FAILED));
+    let comparison = guarded(|| compare::compare_download(&expected, &actual, name, pending.masked));
     let outcome = match comparison.outcome {
         Outcome::Matches => E2eResultCheckOutcome::Matches,
         Outcome::Differs => E2eResultCheckOutcome::Differs,
@@ -202,15 +209,15 @@ fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, V
 }
 
 /// Compares the files of the check of the run of `job_id`, once its job has ended, and writes the
-/// outcome; a check already decided, or of a job still open, is left alone. The files are read and
-/// compared outside any write.
+/// outcome; a check already decided or being compared, or of a job still open, is left alone. The
+/// files are read and compared outside any write.
 pub fn compare_job(app: &App, job_id: Id) -> ApiResult<()> {
     let pending = app.read(|connection| {
         query_one(
             connection,
             "SELECT j.project_id, j.run_id, k.expected_file_id, k.expected_stored, k.download_path, k.download_redaction
              FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id
-             WHERE k.job_id = ?1 AND k.outcome IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled')",
+             WHERE k.job_id = ?1 AND k.outcome IS NULL AND k.compare_started_at IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled')",
             [job_id],
             |row| {
                 let redaction: Option<String> = row.get(5)?;
@@ -227,9 +234,42 @@ pub fn compare_job(app: &App, job_id: Id) -> ApiResult<()> {
         )
     })?;
     let Some(pending) = pending else { return Ok(()) };
-    let (outcome, differences, artifact_id) = compared(app, &pending)?;
+    let started = app.write(Actor::system("Tests"), |tx| {
+        Ok(tx.execute(
+            "UPDATE e2e_scenario_run_check SET compare_started_at = ?2 WHERE job_id = ?1 AND outcome IS NULL AND compare_started_at IS NULL",
+            rusqlite::params![job_id, &tx.now],
+        )?)
+    })?;
 
-    app.write(Actor::system("Tests"), |tx| decide(tx, job_id, outcome, &differences, artifact_id))?;
+    // Another comparison started first.
+    if started == 0 {
+        return Ok(());
+    }
+
+    let decided = compared(app, &pending).and_then(|(outcome, differences, artifact_id)| app.write(Actor::system("Tests"), |tx| decide(tx, job_id, outcome, &differences, artifact_id)));
+
+    // Not decided for a reason of the server's (the database), not the files': it is compared again.
+    if decided.is_err() {
+        let _ = app.write(Actor::system("Tests"), |tx| {
+            Ok(tx.execute("UPDATE e2e_scenario_run_check SET compare_started_at = NULL WHERE job_id = ?1 AND outcome IS NULL", [job_id])?)
+        });
+    }
+
+    decided.map(|_| ())
+}
+
+/// Checks whose comparison started and was never decided: the server stopped while it compared
+/// them, perhaps taken down by the files. They are unreadable, not compared again, so a file that
+/// takes the server down does so once. Called once, when the module's background thread starts,
+/// before any comparison of this server's.
+pub fn abandon_unfinished(app: &App) -> ApiResult<()> {
+    let unfinished: Vec<Id> = app.read(|connection| {
+        query_all(connection, "SELECT job_id FROM e2e_scenario_run_check WHERE outcome IS NULL AND compare_started_at IS NOT NULL ORDER BY job_id", [], |row| row.get(0))
+    })?;
+
+    for job_id in unfinished {
+        app.write(Actor::system("Tests"), |tx| decide(tx, job_id, E2eResultCheckOutcome::Unreadable, &[UNFINISHED.to_string()], None))?;
+    }
 
     Ok(())
 }
@@ -251,7 +291,7 @@ pub fn compare_pending(app: &App) -> ApiResult<()> {
         query_all(
             connection,
             "SELECT k.job_id FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id
-             WHERE k.outcome IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled') ORDER BY k.job_id LIMIT ?1",
+             WHERE k.outcome IS NULL AND k.compare_started_at IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled') ORDER BY k.job_id LIMIT ?1",
             [PENDING_AT_ONCE],
             |row| row.get(0),
         )
@@ -314,6 +354,12 @@ mod tests {
         assert_eq!(downloaded(&json!({ "attempts": [{ "artifacts": [artifact("x", "complete")] }, { "artifacts": [] }] })), None);
         assert_eq!(downloaded(&json!({ "attempts": [] })), None);
         assert_eq!(downloaded(&json!({})), None);
+    }
+
+    #[test]
+    fn a_reader_that_panics_makes_the_files_unreadable() {
+        assert_eq!(guarded(|| panic!("a reader failed")), compare::Comparison::unreadable(READER_FAILED));
+        assert_eq!(guarded(|| compare::compare(b"a", b"a")).outcome, Outcome::Matches);
     }
 
     #[test]

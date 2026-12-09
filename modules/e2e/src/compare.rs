@@ -5,28 +5,44 @@
 //! The type is told by the first bytes of each file (`%PDF-`, `PK\x03\x04`, an image's signature),
 //! never by its name, and files of two types differ by that alone:
 //!
-//! - PDF: the number of pages, and the text of each page, whitespace collapsed; metadata (dates,
-//!   producer, ids) is ignored. An encrypted PDF that does not open with an empty password, or one
-//!   that does not parse, cannot be compared.
+//! - PDF: the number of pages, the text of each page, whitespace collapsed, and the images and form
+//!   XObjects each page draws (`Do`), by the digests of their decoded content, whatever their names;
+//!   metadata (dates, producer, ids) is ignored. Not compared: what a page draws with its own
+//!   operators besides text (lines, shapes, inline images). An encrypted PDF that does not open with
+//!   an empty password, or one that does not parse, cannot be compared.
 //! - image (PNG, JPEG, GIF, WebP): the size, and then each pixel: one differs when any of its RGBA
 //!   channels differs by more than `PIXEL_TOLERANCE`, so a re-encoded image still matches.
 //! - ZIP: the names of its files, and the content of each file both have, compared by its own type.
+//!   In an Office document (OOXML, with `[Content_Types].xml`; ODF, with `mimetype`) the part that
+//!   holds its metadata (`docProps/core.xml` and `docProps/app.xml`; `meta.xml`) is left out: it
+//!   carries the time the file was saved.
 //! - anything else: byte for byte.
 //!
-//! Every reading is bounded (`MAX_PDF_PAGES`, `MAX_IMAGE_PIXELS`, `MAX_ZIP_ENTRIES`, `MAX_ZIP_DEPTH`,
-//! `MAX_UNPACKED_BYTES`), so a file built to exhaust memory is `Unreadable`, never a crash. At most
-//! `MAX_DIFFERENCES` differences are kept.
+//! Readings are bounded (`MAX_PDF_PAGES`, `MAX_PDF_STREAM_BYTES`, `MAX_DECODED_PDF_BYTES`,
+//! `MAX_IMAGE_PIXELS`, `MAX_ZIP_ENTRIES`, `MAX_ZIP_DEPTH`, `MAX_UNPACKED_BYTES`), so a file built to
+//! use up memory is `Unreadable`. One bound is per stream only: the object streams a PDF holds are
+//! decoded as it loads, each up to `MAX_PDF_STREAM_BYTES`, and their number is bounded only by the
+//! file's size. At most `MAX_DIFFERENCES` differences are kept.
 //!
 //! The texts are English, as everything the server says; the interface puts them into Polish
 //! (`web/src/i18n/server.pl.ts`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Cursor, Read};
 
 use image::ImageFormat;
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use sha2::{Digest, Sha256};
 
 /// The most pages of a PDF that are compared.
 pub const MAX_PDF_PAGES: usize = 2000;
+/// The most bytes one stream of a PDF, or the content of one of its pages, is decoded to.
+pub const MAX_PDF_STREAM_BYTES: usize = 16 * 1024 * 1024;
+/// How deep forms inside forms are opened to find what they draw.
+const MAX_FORM_DEPTH: usize = 32;
+/// The most bytes decoded from the pages of all the PDFs of one comparison together: their content,
+/// once for each page. The images and forms they draw are decoded within what is left, once each.
+pub const MAX_DECODED_PDF_BYTES: u64 = 500 * 1024 * 1024;
 /// The largest image compared, in pixels (width times height).
 pub const MAX_IMAGE_PIXELS: u64 = 50_000_000;
 /// How far a channel of a pixel (0 to 255) may be off before the pixel counts as different.
@@ -53,6 +69,11 @@ const ANOTHER_FORMAT: &str = "another format";
 const MAYBE_MASKED: &str = "e2e may have masked secrets in the downloaded text file";
 const ZIP_TOO_LARGE: &str = "the ZIP files unpack to more than 500 MB";
 const ZIP_TOO_DEEP: &str = "ZIP files are nested more than 3 deep";
+const PDF_TOO_LARGE: &str = "the pages of the PDF files decode to more than 500 MB";
+/// The parts of an OOXML package (`[Content_Types].xml`) that hold its metadata.
+const OOXML_METADATA: [&str; 2] = ["docProps/core.xml", "docProps/app.xml"];
+/// The part of an ODF package (`mimetype`) that holds its metadata.
+const ODF_METADATA: &str = "meta.xml";
 
 /// How a downloaded file compares with the expected one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,9 +150,26 @@ impl Kind {
     }
 }
 
-/// What a comparison may still unpack from ZIPs.
+/// What a comparison may still unpack from ZIPs, and decode from the pages of PDFs.
 struct Budget {
     unpacked_left: u64,
+    decoded_left: u64,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self { unpacked_left: MAX_UNPACKED_BYTES, decoded_left: MAX_DECODED_PDF_BYTES }
+    }
+
+    /// The most bytes the next PDF stream may decode to: what is left, at most `MAX_PDF_STREAM_BYTES`.
+    fn stream_limit(&self) -> usize {
+        usize::try_from(self.decoded_left).unwrap_or(usize::MAX).min(MAX_PDF_STREAM_BYTES)
+    }
+
+    /// Takes `bytes` decoded from a PDF off what is left.
+    fn decoded(&mut self, bytes: usize) {
+        self.decoded_left = self.decoded_left.saturating_sub(bytes as u64);
+    }
 }
 
 /// The downloaded file `actual` (the app named it `actual_name`, the last part of its path in the
@@ -151,7 +189,7 @@ pub fn compare_download(expected: &[u8], actual: &[u8], actual_name: &str, maske
 
 /// `actual` compared with `expected` by content, by the type of each (see the module's notes).
 pub fn compare(expected: &[u8], actual: &[u8]) -> Comparison {
-    let mut budget = Budget { unpacked_left: MAX_UNPACKED_BYTES };
+    let mut budget = Budget::new();
 
     match compare_at(expected, actual, 1, &mut budget) {
         Ok(differences) if differences.is_empty() => Comparison { outcome: Outcome::Matches, differences },
@@ -190,7 +228,7 @@ fn compare_at(expected: &[u8], actual: &[u8], depth: usize, budget: &mut Budget)
     }
 
     match expected_kind {
-        Kind::Pdf => compare_pdfs(expected, actual),
+        Kind::Pdf => compare_pdfs(expected, actual, budget),
         Kind::Image(_) => compare_images(expected, actual),
         Kind::Zip => compare_zips(expected, actual, depth, budget),
         Kind::Bytes => Ok(vec![format!("the content differs ({} bytes instead of {})", actual.len(), expected.len())]),
@@ -204,9 +242,24 @@ fn collapsed(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The text of each page of a PDF, in order, whitespace collapsed.
-fn pdf_pages(bytes: &[u8]) -> Result<Vec<String>, String> {
-    let mut document = lopdf::Document::load_mem(bytes).map_err(|error| format!("the PDF cannot be read: {error}"))?;
+/// What is compared of a page of a PDF: its text, whitespace collapsed, and the digests of the
+/// images and forms it draws, sorted, so their names do not count.
+#[derive(Debug, PartialEq, Eq)]
+struct Page {
+    text: String,
+    drawn: Vec<[u8; 32]>,
+}
+
+/// Whether a lopdf error says a stream would decode past its limit.
+fn past_limit(error: &lopdf::Error) -> bool {
+    matches!(error, lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. }))
+}
+
+/// The pages of a PDF, in order. Each page's content is decoded once to be charged to the budget
+/// and once more as its text is read, so a content stream many pages share is charged for each.
+fn pdf_pages(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Page>, String> {
+    let options = lopdf::LoadOptions::with_max_decompressed_size(MAX_PDF_STREAM_BYTES);
+    let mut document = Document::load_mem_with_options(bytes, options).map_err(|error| format!("the PDF cannot be read: {error}"))?;
 
     // A PDF that is only "protected" (an owner password) opens with an empty user password.
     if document.is_encrypted() && document.decrypt("").is_err() {
@@ -219,10 +272,78 @@ fn pdf_pages(bytes: &[u8]) -> Result<Vec<String>, String> {
         return Err(format!("the PDF has more than {MAX_PDF_PAGES} pages"));
     }
 
-    pages
-        .keys()
-        .map(|number| document.extract_text(&[*number]).map(|text| collapsed(&text)).map_err(|error| format!("page {number} of the PDF cannot be read: {error}")))
-        .collect()
+    let mut digests: HashMap<ObjectId, [u8; 32]> = HashMap::new();
+    let mut read = Vec::with_capacity(pages.len());
+
+    for (number, page_id) in pages {
+        let unreadable = |error: lopdf::Error| format!("page {number} of the PDF cannot be read: {error}");
+        let limit = budget.stream_limit();
+        let content = match document.get_page_content_with_limit(page_id, limit) {
+            Ok(content) => content,
+            Err(error) if past_limit(&error) && limit < MAX_PDF_STREAM_BYTES => return Err(PDF_TOO_LARGE.to_string()),
+            Err(error) => return Err(unreadable(error)),
+        };
+        budget.decoded(content.len());
+        drop(content);
+
+        let text = document.extract_text_with_limit(&[number], MAX_PDF_STREAM_BYTES).map_err(unreadable)?;
+        let mut drawn = Vec::new();
+        let mut seen = BTreeSet::new();
+
+        for resources in page_resources(&document, page_id) {
+            drawn_by(&document, resources, 1, &mut seen, &mut digests, &mut drawn, budget);
+        }
+
+        drawn.sort_unstable();
+        read.push(Page { text: collapsed(&text), drawn });
+    }
+
+    Ok(read)
+}
+
+/// The resource dictionaries of a page, its own or inherited, nearest first.
+fn page_resources(document: &Document, page_id: ObjectId) -> Vec<&Dictionary> {
+    let Ok((inline, ids)) = document.get_page_resources(page_id) else { return Vec::new() };
+
+    inline.into_iter().chain(ids.into_iter().filter_map(|id| document.get_dictionary(id).ok())).collect()
+}
+
+/// Adds the digests of the XObjects `resources` names, and of those the forms among them name in
+/// turn, to `drawn`; `seen` keeps a form that names itself from being opened again. A stream is
+/// decoded once for the file (`digests`), within the budget; one that does not decode here (a JPEG's
+/// `DCTDecode`, or past the budget) is taken as it is stored, which is in memory already.
+fn drawn_by(document: &Document, resources: &Dictionary, depth: usize, seen: &mut BTreeSet<ObjectId>, digests: &mut HashMap<ObjectId, [u8; 32]>, drawn: &mut Vec<[u8; 32]>, budget: &mut Budget) {
+    let Ok(xobjects) = resources.get(b"XObject").and_then(|object| document.dereference(object)).and_then(|(_, object)| object.as_dict()) else {
+        return;
+    };
+
+    for (_, value) in xobjects.iter() {
+        let Ok(id) = value.as_reference() else { continue };
+
+        if !seen.insert(id) {
+            continue;
+        }
+
+        let Ok(stream) = document.get_object(id).and_then(Object::as_stream) else { continue };
+        let digest = *digests.entry(id).or_insert_with(|| match stream.decompressed_content_with_limit(budget.stream_limit()) {
+            Ok(content) => {
+                budget.decoded(content.len());
+                Sha256::digest(&content).into()
+            }
+            Err(_) => Sha256::digest(&stream.content).into(),
+        });
+
+        drawn.push(digest);
+
+        // A form draws with resources of its own; forms nested deeper are taken by their own content.
+        if depth >= MAX_FORM_DEPTH {
+            continue;
+        }
+
+        if let Ok(inner) = stream.dict.get(b"Resources").and_then(|object| document.dereference(object)).and_then(|(_, object)| object.as_dict()) {
+            drawn_by(document, inner, depth + 1, seen, digests, drawn, budget);
+        }
+    }
 }
 
 /// Where two texts first differ: up to `EXCERPT_CHARS` characters of each from a little before it.
@@ -248,8 +369,8 @@ fn excerpts(expected: &str, actual: &str) -> (String, String) {
     (excerpt(&expected), excerpt(&actual))
 }
 
-fn compare_pdfs(expected: &[u8], actual: &[u8]) -> Result<Vec<String>, String> {
-    let (expected, actual) = (pdf_pages(expected)?, pdf_pages(actual)?);
+fn compare_pdfs(expected: &[u8], actual: &[u8], budget: &mut Budget) -> Result<Vec<String>, String> {
+    let (expected, actual) = (pdf_pages(expected, budget)?, pdf_pages(actual, budget)?);
     let mut differences = Vec::new();
 
     if expected.len() != actual.len() {
@@ -257,11 +378,15 @@ fn compare_pdfs(expected: &[u8], actual: &[u8]) -> Result<Vec<String>, String> {
     }
 
     // The pages both have are compared still, so a page added at the end shows as only that.
-    for (index, (expected_text, actual_text)) in expected.iter().zip(&actual).enumerate() {
-        if expected_text != actual_text {
-            let (was, is) = excerpts(expected_text, actual_text);
+    for (index, (expected_page, actual_page)) in expected.iter().zip(&actual).enumerate() {
+        if expected_page.text != actual_page.text {
+            let (was, is) = excerpts(&expected_page.text, &actual_page.text);
 
             differences.push(format!("page {}: the text differs (expected “{was}”, got “{is}”)", index + 1));
+        }
+
+        if expected_page.drawn != actual_page.drawn {
+            differences.push(format!("page {}: the images or forms it draws differ", index + 1));
         }
     }
 
@@ -343,13 +468,33 @@ fn zip_files(bytes: &[u8], budget: &mut Budget) -> Result<BTreeMap<String, Vec<u
     Ok(files)
 }
 
+/// The parts of `files` that hold an Office document's metadata, when the ZIP is one.
+fn metadata_parts(files: &BTreeMap<String, Vec<u8>>) -> Vec<&'static str> {
+    let mut parts = Vec::new();
+
+    if files.contains_key("[Content_Types].xml") {
+        parts.extend(OOXML_METADATA);
+    }
+
+    if files.contains_key("mimetype") {
+        parts.push(ODF_METADATA);
+    }
+
+    parts
+}
+
 fn compare_zips(expected: &[u8], actual: &[u8], depth: usize, budget: &mut Budget) -> Result<Vec<String>, String> {
     if depth > MAX_ZIP_DEPTH {
         return Err(ZIP_TOO_DEEP.to_string());
     }
 
-    let (expected, actual) = (zip_files(expected, budget)?, zip_files(actual, budget)?);
+    let (mut expected, mut actual) = (zip_files(expected, budget)?, zip_files(actual, budget)?);
     let mut differences: Vec<String> = Vec::new();
+
+    for name in metadata_parts(&expected).into_iter().chain(metadata_parts(&actual)) {
+        expected.remove(name);
+        actual.remove(name);
+    }
 
     differences.extend(expected.keys().filter(|name| !actual.contains_key(*name)).map(|name| format!("missing from the ZIP: {name}")));
     differences.extend(actual.keys().filter(|name| !expected.contains_key(*name)).map(|name| format!("not expected in the ZIP: {name}")));
@@ -359,7 +504,7 @@ fn compare_zips(expected: &[u8], actual: &[u8], depth: usize, budget: &mut Budge
 
         match compare_at(expected_content, actual_content, depth + 1, budget) {
             Ok(inner) => differences.extend(inner.into_iter().map(|difference| format!("file {name}: {difference}"))),
-            Err(reason) if reason == ZIP_TOO_LARGE || reason == ZIP_TOO_DEEP => return Err(reason),
+            Err(reason) if reason == ZIP_TOO_LARGE || reason == ZIP_TOO_DEEP || reason == PDF_TOO_LARGE => return Err(reason),
             Err(reason) => return Err(format!("file {name}: {reason}")),
         }
     }
@@ -373,7 +518,7 @@ mod tests {
 
     use image::{Rgba, RgbaImage};
     use lopdf::content::{Content, Operation};
-    use lopdf::{dictionary, Document, Object, Stream};
+    use lopdf::{dictionary, EncryptionState, EncryptionVersion, Permissions, Stream};
     use zip::write::SimpleFileOptions;
 
     use super::*;
@@ -416,6 +561,58 @@ mod tests {
         bytes
     }
 
+    /// A one-page PDF showing `text` and drawing, by name, each XObject `drawn` adds to the document.
+    fn pdf_drawing(text: &str, drawn: impl FnOnce(&mut Document) -> Vec<(&'static str, ObjectId)>) -> Vec<u8> {
+        let mut document = Document::with_version("1.5");
+        let pages_id = document.new_object_id();
+        let font_id = document.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier" });
+        let mut operations = vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![72.into(), 720.into()]),
+            Operation::new("Tj", vec![Object::string_literal(text)]),
+            Operation::new("ET", vec![]),
+        ];
+        let mut xobjects = Dictionary::new();
+
+        for (name, id) in drawn(&mut document) {
+            xobjects.set(name, id);
+            operations.push(Operation::new("Do", vec![Object::Name(name.as_bytes().to_vec())]));
+        }
+
+        let resources_id = document.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id }, "XObject" => xobjects });
+        let content_id = document.add_object(Stream::new(dictionary! {}, Content { operations }.encode().unwrap()));
+        let page_id = document.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => content_id, "Resources" => resources_id });
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1, "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()] }),
+        );
+        let catalog_id = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        document.trailer.set("Root", catalog_id);
+
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// An image XObject of one grey pixel.
+    fn image(document: &mut Document, grey: u8) -> ObjectId {
+        document.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8 },
+            vec![grey],
+        ))
+    }
+
+    /// A form XObject that shows `text`, and draws the XObjects `inner` names.
+    fn form(document: &mut Document, text: &str, inner: Dictionary) -> ObjectId {
+        let content = Content { operations: vec![Operation::new("BT", vec![]), Operation::new("Tj", vec![Object::string_literal(text)]), Operation::new("ET", vec![])] };
+
+        document.add_object(Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()], "Resources" => dictionary! { "XObject" => inner } },
+            content.encode().unwrap(),
+        ))
+    }
+
     fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
         let image = RgbaImage::from_fn(width, height, |x, y| Rgba(pixel(x, y)));
         let mut bytes = Cursor::new(Vec::new());
@@ -455,9 +652,9 @@ mod tests {
 
     #[test]
     fn a_pdf_a_browser_printed_is_read_by_its_text_so_a_reprint_matches_and_another_total_differs() {
-        let pages = pdf_pages(PRINTED).unwrap();
+        let pages = pdf_pages(PRINTED, &mut Budget::new()).unwrap();
         assert_eq!(pages.len(), 1);
-        assert!(pages[0].contains("Faktura 2026/12/001") && pages[0].contains("120,00"), "{pages:?}");
+        assert!(pages[0].text.contains("Faktura 2026/12/001") && pages[0].text.contains("120,00"), "{pages:?}");
 
         assert_ne!(PRINTED, PRINTED_AGAIN, "printed twice, the bytes differ (the dates in it)");
         assert_eq!(compare(PRINTED, PRINTED_AGAIN).outcome, Outcome::Matches);
@@ -485,6 +682,69 @@ mod tests {
         let difference = &comparison.differences[0];
         assert!(difference.starts_with("page 1: the text differs (expected “…"), "{difference}");
         assert!(difference.contains("total 120.00”, got “…") && difference.ends_with("total 130.00”)"), "{difference}");
+    }
+
+    #[test]
+    fn what_a_page_draws_besides_its_text_is_compared_by_content_whatever_its_name() {
+        let logo = |grey: u8, name: &'static str| pdf_drawing("Invoice 1", move |document| vec![(name, image(document, grey))]);
+
+        // The same image under another name matches; another image on the same text differs.
+        assert_eq!(compare(&logo(10, "Im1"), &logo(10, "X7")).outcome, Outcome::Matches);
+        assert_eq!(compare(&logo(10, "Im1"), &logo(200, "Im1")), differs(&["page 1: the images or forms it draws differ"]));
+
+        // A form is compared by what it shows, and by what the forms and images inside it draw.
+        let stamped = |text: &'static str| pdf_drawing("Invoice 1", move |document| vec![("Fm1", form(document, text, Dictionary::new()))]);
+        assert_eq!(compare(&stamped("PAID"), &stamped("PAID")).outcome, Outcome::Matches);
+        assert_eq!(compare(&stamped("PAID"), &stamped("DUE")), differs(&["page 1: the images or forms it draws differ"]));
+        let nested = |grey: u8| {
+            pdf_drawing("Invoice 1", move |document| {
+                let inner = image(document, grey);
+                vec![("Fm1", form(document, "Logo", dictionary! { "Im1" => inner }))]
+            })
+        };
+        assert_eq!(compare(&nested(10), &nested(10)).outcome, Outcome::Matches);
+        assert_eq!(compare(&nested(10), &nested(200)), differs(&["page 1: the images or forms it draws differ"]));
+    }
+
+    #[test]
+    fn the_pages_of_pdfs_decode_within_one_budget_for_the_comparison_a_shared_content_charged_for_each_page() {
+        let three = pdf(&["Total 120.00 PLN"; 3], "x");
+        let page = {
+            let mut budget = Budget::new();
+            pdf_pages(&pdf(&["Total 120.00 PLN"], "x"), &mut budget).unwrap();
+            MAX_DECODED_PDF_BYTES - budget.decoded_left
+        };
+
+        let mut enough = Budget { decoded_left: 3 * page, ..Budget::new() };
+        assert_eq!(pdf_pages(&three, &mut enough).map(|pages| pages.len()), Ok(3));
+        assert_eq!(enough.decoded_left, 0);
+        let mut short = Budget { decoded_left: 2 * page + page / 2, ..Budget::new() };
+        assert_eq!(pdf_pages(&three, &mut short), Err(PDF_TOO_LARGE.to_string()));
+
+        // Inside a ZIP the reason is said as it is, not as a file of the ZIP's.
+        let mut budget = Budget { decoded_left: page, ..Budget::new() };
+        let zipped = |text: &str| zip_of(&[("invoice.pdf", &pdf(&[text], "x"))]);
+        assert_eq!(compare_at(&zipped("Total 120.00 PLN"), &zipped("Total 130.00 PLN"), 1, &mut budget), Err(PDF_TOO_LARGE.to_string()));
+    }
+
+    #[test]
+    fn an_office_document_is_compared_without_the_part_that_holds_the_time_it_was_saved() {
+        let core = |at: &str| format!("<cp:coreProperties><dcterms:modified>{at}</dcterms:modified></cp:coreProperties>");
+        let xlsx = |at: &str, cell: &[u8]| {
+            zip_of(&[("[Content_Types].xml", b"<Types/>"), ("docProps/core.xml", core(at).as_bytes()), ("docProps/app.xml", format!("<TotalTime>{}</TotalTime>", at.len()).as_bytes()), ("xl/worksheets/sheet1.xml", cell)])
+        };
+        assert_eq!(compare(&xlsx("2026-12-09T10:00:00Z", b"<v>120</v>"), &xlsx("2026-12-09T10:05:00Z!", b"<v>120</v>")).outcome, Outcome::Matches);
+        assert_eq!(compare(&xlsx("2026-12-09T10:00:00Z", b"<v>120</v>"), &xlsx("2026-12-09T10:05:00Z", b"<v>130</v>")), differs(&["file xl/worksheets/sheet1.xml: the content differs (10 bytes instead of 10)"]));
+
+        let ods = |at: &str| zip_of(&[("mimetype", b"application/vnd.oasis.opendocument.spreadsheet"), ("meta.xml", format!("<meta:creation-date>{at}</meta:creation-date>").as_bytes()), ("content.xml", b"<table/>")]);
+        assert_eq!(compare(&ods("2026-12-09T10:00:00"), &ods("2026-12-09T10:05:00")).outcome, Outcome::Matches);
+
+        // In a ZIP that is no Office document, those names are files like any other.
+        let plain = |at: &str| zip_of(&[("meta.xml", at.as_bytes()), ("docProps/core.xml", at.as_bytes())]);
+        assert_eq!(
+            compare(&plain("10:00"), &plain("10:05")),
+            differs(&["file docProps/core.xml: the content differs (5 bytes instead of 5)", "file meta.xml: the content differs (5 bytes instead of 5)"])
+        );
     }
 
     #[test]
@@ -560,11 +820,48 @@ mod tests {
         assert_eq!(compare(&deep(b"one"), &deep(b"two")), Comparison::unreadable(ZIP_TOO_DEEP));
 
         // A ZIP that unpacks past what a comparison unpacks, read only that far.
-        let mut budget = Budget { unpacked_left: 1000 };
+        let mut budget = Budget { unpacked_left: 1000, ..Budget::new() };
         assert_eq!(zip_files(&zip_of(&[("big.txt", &[b'x'; 1001])]), &mut budget), Err(ZIP_TOO_LARGE.to_string()));
-        let mut budget = Budget { unpacked_left: 1001 };
+        let mut budget = Budget { unpacked_left: 1001, ..Budget::new() };
         assert_eq!(zip_files(&zip_of(&[("big.txt", &[b'x'; 1001])]), &mut budget).map(|files| files.len()), Ok(1));
         assert_eq!(budget.unpacked_left, 0);
+
+        // An image larger than is decoded, told by its header alone: a PNG that says it is 10000x6000.
+        let mut large = png(1, 1, |_, _| [0, 0, 0, 255]);
+        large[16..20].copy_from_slice(&10_000u32.to_be_bytes());
+        large[20..24].copy_from_slice(&6_000u32.to_be_bytes());
+        let crc = crc32(&large[12..29]);
+        large[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(compare(&large, &png(1, 1, |_, _| [0, 0, 0, 255])), Comparison::unreadable("the image has more than 50 megapixels"));
+
+        // A PDF with more pages than are read.
+        let pages = vec![""; MAX_PDF_PAGES + 1];
+        assert_eq!(compare(&pdf(&pages, "x"), &pdf(&["a"], "x")), Comparison::unreadable("the PDF has more than 2000 pages"));
+
+        // A PDF that opens only with a password.
+        let mut document = Document::load_mem(&pdf(&["Total"], "x")).unwrap();
+        document.trailer.set("ID", Object::Array(vec![Object::string_literal(b"0123456789abcdef".to_vec()), Object::string_literal(b"fedcba9876543210".to_vec())]));
+        let version = EncryptionVersion::V2 { document: &document, owner_password: "owner", user_password: "user", key_length: 128, permissions: Permissions::all() };
+        let state = EncryptionState::try_from(version).unwrap();
+        document.encrypt(&state).unwrap();
+        let mut encrypted = Vec::new();
+        document.save_to(&mut encrypted).unwrap();
+        assert_eq!(compare(&encrypted, &pdf(&["Total"], "x")), Comparison::unreadable(PDF_ENCRYPTED));
+    }
+
+    /// The CRC-32 of a PNG chunk (ISO 3309), over its type and data.
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+
+        !crc
     }
 
     #[test]

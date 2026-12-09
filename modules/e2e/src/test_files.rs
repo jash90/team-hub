@@ -60,6 +60,7 @@ const HIDDEN_NAME: &str = "The name of a test file cannot start with a dot: the 
 const PLAIN_NAME: &str = "The name of a test file is a plain file name: no /, \\, .. or control characters";
 const TOO_LARGE: &str = "A test file can be at most 25 MB";
 const IN_USE_BY_RUN: &str = "A scenario's run that has not ended yet needs this test file: wait until it ends, or cancel it, before deleting the file";
+const BEING_COMPARED: &str = "A scenario run's result is still being compared with this test file: try again in a moment";
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -389,15 +390,21 @@ pub fn delete_file(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
             ));
         }
 
-        let needed: i64 = tx.query_row(
+        // Runs not ended, and checks of runs that ended whose result is not compared yet.
+        let (running, comparing): (i64, i64) = tx.query_row(
             "SELECT (SELECT count(*) FROM e2e_job_test_file f JOIN e2e_job j ON j.id = f.job_id WHERE f.file_id = ?1 AND j.state IN ('queued', 'claimed', 'running'))
-                  + (SELECT count(*) FROM e2e_scenario_run_check WHERE expected_file_id = ?1 AND outcome IS NULL)",
+                  + (SELECT count(*) FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id WHERE k.expected_file_id = ?1 AND k.outcome IS NULL AND j.state IN ('queued', 'claimed', 'running')),
+                    (SELECT count(*) FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id WHERE k.expected_file_id = ?1 AND k.outcome IS NULL AND j.state NOT IN ('queued', 'claimed', 'running'))",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
 
-        if needed > 0 {
+        if running > 0 {
             return Err(ApiError::new(StatusCode::CONFLICT, "test_file_in_use", IN_USE_BY_RUN));
+        }
+
+        if comparing > 0 {
+            return Err(ApiError::new(StatusCode::CONFLICT, "test_file_in_use", BEING_COMPARED));
         }
 
         tx.execute("DELETE FROM e2e_test_file WHERE id = ?1", [id])?;

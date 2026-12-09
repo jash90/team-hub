@@ -634,6 +634,12 @@ CREATE INDEX e2e_library_scenario_by_expected_file ON e2e_library_scenario (expe
 CREATE INDEX e2e_scenario_run_check_by_expected_file ON e2e_scenario_run_check (expected_file_id);
 CREATE INDEX e2e_scenario_run_check_by_artifact ON e2e_scenario_run_check (download_artifact_id);
 "#,
+    r#"
+-- When the comparison of a run's check with its expected file started (`result_check::compare_job`).
+-- A check started and never decided was being compared when the server stopped, perhaps because the
+-- comparison took it down: it is decided as unreadable when the server starts, never compared again.
+ALTER TABLE e2e_scenario_run_check ADD COLUMN compare_started_at TEXT;
+"#,
 ];
 
 #[cfg(test)]

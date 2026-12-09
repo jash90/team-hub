@@ -714,8 +714,8 @@ export const polish: Record<string, string> = {
   'Step that downloads the result': 'Krok, który pobiera wynik',
   'The last step': 'Ostatni krok',
   'Pick a test file to check what the app offers for download against it.': 'Wybierz plik testowy, aby porównywać z nim to, co aplikacja daje do pobrania.',
-  'That step waits for the file the app offers for download; once the run ends, it is compared with the expected file by content: PDF by its pages and their text, images pixel by pixel, ZIP files by the files inside, anything else byte for byte.':
-    'Ten krok czeka na plik, który aplikacja daje do pobrania; po zakończeniu przebiegu jest on porównywany z plikiem oczekiwanym po treści: PDF po stronach i ich tekście, obrazy piksel po pikselu, pliki ZIP po plikach w środku, wszystko inne bajt po bajcie.',
+  'That step waits for the file the app offers for download; once the run ends, it is compared with the expected file by content: PDF by its pages, their text and the images they draw, images pixel by pixel, ZIP files by the files inside, anything else byte for byte.':
+    'Ten krok czeka na plik, który aplikacja daje do pobrania; po zakończeniu przebiegu jest on porównywany z plikiem oczekiwanym po treści: PDF po stronach, ich tekście i rysowanych na nich obrazach, obrazy piksel po pikselu, pliki ZIP po plikach w środku, wszystko inne bajt po bajcie.',
   'The step that downloaded the result was removed: the last step downloads it now.': 'Usunięto krok, który pobierał wynik: teraz pobiera go ostatni krok.',
   'The expected file is no longer among the project’s test files: pick another, or none': 'Pliku oczekiwanego nie ma już wśród plików testowych projektu: wybierz inny albo żaden',
   'Step {n} downloads the result, but the scenario has no step {n}: pick another': 'Krok {n} pobiera wynik, ale scenariusz nie ma kroku {n}: wybierz inny',

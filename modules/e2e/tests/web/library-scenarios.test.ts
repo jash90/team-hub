@@ -42,7 +42,7 @@ const { polish } = await import('../../web/pl.ts');
 const { setLanguage, t, addTranslations } = await import('../../../../web/src/i18n/index.ts');
 // The expected result of a scenario (TEAM-89).
 const { VERDICT_TEXT, checkSummary, downloadAfterMove, downloadAfterRemoval, scenarioVerdict } = await import('../../web/library-scenarios.ts');
-const { ResultCheck } = await import('../../web/library-scenarios.tsx');
+const { ResultCheck, RunRow } = await import('../../web/library-scenarios.tsx');
 
 type Runner = Parameters<typeof scenarioRunners>[0][number];
 
@@ -412,6 +412,72 @@ test('the history shows that a run matches its expected file, or what differs, w
   }
 });
 
+test('a run in the history shows its verdict and the check of its result above its steps', () => {
+  const step = (position: number) => ({ position, stepId: position, stepVersion: 1, title: `Step ${position}`, account: null, testFile: null, status: 'passed' as const, startedAt: null, durationMs: 10, errorCode: null, error: null });
+  const base = { jobId: 7, state: 'succeeded' as const, error: null, requestedBy: 'Ola', onRunnerName: null, createdAt: '2026-12-09T10:00:00Z', finishedAt: '2026-12-09T10:01:00Z', runId: 3, resultId: 4, steps: [step(1), step(2)] };
+  const check = { expectedName: 'orders.csv', expectedFileId: 11, downloadArtifactId: 40, downloadPosition: 2 };
+  const row = (resultCheck: object | null) => render(h(RunRow, { project: { id: 1, key: 'WEB' } as never, run: { ...base, resultCheck } as never }));
+
+  // Its steps passed, and the file differs: the scenario failed, and says what differs, before the steps.
+  const differs = row({ ...check, outcome: 'differs', differences: ['page 1: the images or forms it draws differ'] });
+  assert.match(differs, />Scenario failed</);
+  assert.match(differs, /The result differs from the expected file orders\.csv:.*<li>page 1: the images or forms it draws differ<\/li>.*<ol class="e2e-scenario-run-steps">/s);
+
+  // Not compared yet: it says so.
+  const checking = row({ ...check, outcome: null, differences: [], downloadArtifactId: null });
+  assert.match(checking, />Checking the result…</);
+  assert.doesNotMatch(checking, /Scenario (passed|failed)/);
+
+  // No expected result: the steps say, and there is no check.
+  const plain = row(null);
+  assert.match(plain, />Scenario passed</);
+  assert.doesNotMatch(plain, /expected file/);
+});
+
+test('the editor of a scenario with an expected file offers the step that downloads it, the last by default', () => {
+  const boot = { user: { id: 1 }, users: [], formerUsers: [], modules: [], projects: [] } as never;
+  const scenario = {
+    id: 5,
+    name: 'Orders export',
+    description: '',
+    steps: [
+      { position: 1, stepId: 2, kind: 'act' as const, title: 'Pay', instruction: '', version: 1, account: null, testFileId: null },
+      { position: 2, stepId: 3, kind: 'act' as const, title: 'Receipt with {{RECEIPT_CODE}}', instruction: '', version: 1, account: null, testFileId: null },
+    ],
+    expectedFileId: 11,
+    expectedFile: 'orders.csv',
+    downloadPosition: null,
+    createdAt: '2026-12-01T10:00:00Z',
+    updatedAt: '2026-12-01T10:00:00Z',
+    updatedBy: null,
+    lastRun: null,
+  };
+  const steps = library.map((step) => ({ ...step, version: 1, sourceRunId: null, sourceStepIndex: null, createdAt: '', updatedAt: '', updatedBy: null, usedIn: 0 }));
+  const editor = (over: object) =>
+    render(
+      h(
+        SessionProvider,
+        { boot, refresh: async () => undefined },
+        h(ScenarioEditor, {
+          project: { id: 1, key: 'WEB' } as never,
+          scenario: { ...scenario, ...over } as never,
+          data: { scenarios: [scenario], accounts: ['admin'], secretNames: ['CARD', 'RECEIPT_CODE'], testFiles: [{ id: 11, name: 'orders.csv' }], hasAppUrl: true, canEdit: true } as never,
+          library: steps,
+          onDeleted: () => undefined,
+        }),
+      ),
+    );
+
+  const html = editor({});
+  assert.match(html.match(/<select[^>]*e2e-composer-file[^>]*>(.*?)<\/select>/)?.[1] ?? '', /<option value="11" selected="">orders\.csv<\/option>/);
+  const download = html.match(/<select[^>]*e2e-composer-download[^>]*>(.*?)<\/select>/)?.[1] ?? '';
+  assert.match(download, /<option value="" selected="">The last step<\/option><option value="1">1\. Pay<\/option><option value="2">2\. Receipt with/);
+  assert.match(editor({ downloadPosition: 1 }).match(/<select[^>]*e2e-composer-download[^>]*>(.*?)<\/select>/)?.[1] ?? '', /<option value="1" selected="">1\. Pay<\/option>/);
+
+  // Without an expected file there is no step to pick.
+  assert.doesNotMatch(editor({ expectedFileId: null, expectedFile: null }), /e2e-composer-download/);
+});
+
 test('what the server says of a run’s expected result reads in Polish, nested in ZIP files too', () => {
   const pl = serverTranslator(exact, patterns);
   const cases: [string, string][] = [
@@ -440,6 +506,13 @@ test('what the server says of a run’s expected result reads in Polish, nested 
     ['the image has more than 50 megapixels', 'obraz ma ponad 50 megapikseli'],
     ['the ZIP holds more than 2000 files', 'plik ZIP zawiera ponad 2000 plików'],
     ['ZIP files are nested more than 3 deep', 'pliki ZIP są zagnieżdżone głębiej niż na 3 poziomy'],
+    ['the pages of the PDF files decode to more than 500 MB', 'strony plików PDF po zdekodowaniu zajmują ponad 500 MB'],
+    ['file invoice.pdf: page 2: the images or forms it draws differ', 'plik invoice.pdf: strona 2: rysowane na niej obrazy lub formularze się różnią'],
+    ['The comparison of the files did not finish: the server stopped while it compared them', 'Porównanie plików nie dobiegło końca: serwer zatrzymał się w jego trakcie'],
+    [
+      "A scenario run's result is still being compared with this test file: try again in a moment",
+      'Wynik przebiegu scenariusza jest jeszcze porównywany z tym plikiem testowym: spróbuj ponownie za chwilę',
+    ],
   ];
 
   for (const [english, polishText] of cases) {

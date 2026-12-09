@@ -240,7 +240,9 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
 /// downloads the result the run's check compares with the expected file (TEAM-89): its agent action
 /// runs inside `browser.waitForDownload`, which registers the file the app offers while the action
 /// runs as a `download` artifact of the report (`docs/reference/web.mdx` of e2e: the trigger is any
-/// async function, and the wait covers its whole time). Its other steps are as `library_test` writes
+/// async function, and the wait covers its whole time). The wait has `timeout: 0`, so it lasts until
+/// the test's deadline as the action alone would: its default, `actionTimeout` (30 s), is shorter than
+/// what `agent.act` may take (`config.timeout`, 120 s). Its other steps are as `library_test` writes
 /// them, and they are numbered alike, so `step_results` reads them the same. Refused besides: a
 /// `download` outside the steps.
 pub fn library_test_downloading(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, accounts: &[E2eAccount], download: Option<i64>) -> Result<LibraryTest, String> {
@@ -279,7 +281,7 @@ pub fn library_test_downloading(name: &str, steps: &[ResolvedStep], secrets: &Se
         // downloads the result.
         let downloads = download == Some(number as i64);
         let action = |call: String| match downloads {
-            true => format!("    await browser.waitForDownload(() => {call});\n"),
+            true => format!("    await browser.waitForDownload(() => {call}, {{ timeout: 0 }});\n"),
             false => format!("    await {call};\n"),
         };
 
@@ -706,7 +708,7 @@ mod tests {
         let test = library_test_downloading("Receipt", &steps, &facts(), &accounts(), Some(1)).unwrap();
         assert!(test.code.contains("test(\"Receipt\", async ({ app, agent, browser }) => {"), "{}", test.code);
         assert!(
-            test.code.contains("    const account = credentials.user(\"admin\");\n    await browser.waitForDownload(() => agent.act(\"Sign out if someone is signed in, then sign in with the given user name and password\", { params: { username: account.username, password: account.password } }));\n"),
+            test.code.contains("    const account = credentials.user(\"admin\");\n    await browser.waitForDownload(() => agent.act(\"Sign out if someone is signed in, then sign in with the given user name and password\", { params: { username: account.username, password: account.password } }), { timeout: 0 });\n"),
             "{}",
             test.code
         );
@@ -714,7 +716,7 @@ mod tests {
 
         // A step with a secret: the params stay inside the action that waits.
         let test = library_test_downloading("Receipt", &steps, &facts(), &accounts(), Some(2)).unwrap();
-        assert!(test.code.contains("    await browser.waitForDownload(() => agent.act(\"Pay with the secret CARD\", { params: { \"CARD\": secrets.get(\"CARD\") } }));\n"), "{}", test.code);
+        assert!(test.code.contains("    await browser.waitForDownload(() => agent.act(\"Pay with the secret CARD\", { params: { \"CARD\": secrets.get(\"CARD\") } }), { timeout: 0 });\n"), "{}", test.code);
         assert_eq!(test.secrets, ["CARD"]);
 
         // Without a step that downloads, the test is the one `library_test` writes.
