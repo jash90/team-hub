@@ -105,6 +105,10 @@ if (mode === 'slow') {
     env: process.env, args, cwd: process.cwd(), uid: process.getuid(), config,
     // What a job's own code can do with the model's packages the runner linked in.
     packages: args[0] === 'explore' ? { read: probe('node_modules/ai/package.json'), linkOwner: owner('node_modules/ai'), planted: plant('node_modules/ai/planted.js') } : null,
+    // The config of the suite it runs in, and whether its packages are a link (team-hub's own suite).
+    suiteConfig: fs.existsSync('e2e.config.ts') ? fs.readFileSync('e2e.config.ts', 'utf8') : null,
+    linkedModules: fs.existsSync('node_modules') && fs.lstatSync('node_modules').isSymbolicLink(),
+    owners: { folder: owner('.'), modules: owner('node_modules') },
     probes: Object.fromEntries((process.env.SUITE_PROBE || '').split(',').filter(Boolean).map((file) => [file, probe(file)])),
   }));
   const artifacts = [
@@ -981,7 +985,10 @@ fn fake_npm() {
         "#!/bin/sh\nhere=\"$(dirname \"$PWD\")\"\n[ -f \"$here/npm-mode\" ] || { PATH=\"${PATH#*:}\" exec npm \"$@\"; }\n\
          echo \"$*\" >> \"$here/npm-calls.txt\"\n\
          case \"$(cat \"$here/npm-mode\")\" in\n\
-           fill) for name in ai @ai-sdk/anthropic @ai-sdk/openai-compatible; do mkdir -p \"node_modules/$name\"; echo '{}' > \"node_modules/$name/package.json\"; done ;;\n\
+           fill) for name in ai @ai-sdk/anthropic @ai-sdk/openai-compatible; do mkdir -p \"node_modules/$name\"; echo '{}' > \"node_modules/$name/package.json\"; done\n\
+                 # team-hub's own suite: e2e and its web engine are the fake ones in `tools` beside.\n\
+                 if grep -q '\"e2e\"' package.json; then mkdir -p node_modules/e2e node_modules/.bin; echo '{}' > node_modules/e2e/package.json; \
+                 ln -s \"$here/tools/e2e.js\" node_modules/.bin/e2e; ln -s \"$here/tools/e2e-web.js\" node_modules/.bin/e2e-web; fi ;;\n\
            fail) echo 'npm error code E404' >&2; echo 'npm error 404 Not Found - GET https://registry.npmjs.org/ai' >&2; exit 1 ;;\n\
            hang) echo $$ > \"$here/npm.pid\"; exec sleep 600 ;;\n\
          esac\n",
@@ -1136,7 +1143,7 @@ async fn a_claim_says_the_runner_can_list_explore_and_take_the_organizations_mod
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios"]));
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite"]));
 }
 
 /// A monorepo shaped like accounting-app: the framework declared in the root package.json and
@@ -1333,4 +1340,227 @@ async fn a_settings_folder_that_is_not_on_the_branch_is_looked_past() {
             hub.job_log(job)
         );
     }
+}
+
+// ---------- team-hub's own suite (TEAM-24) ----------
+
+const ADMIN_PASSWORD: &str = "correct horse battery";
+
+/// team-hub's own suite as the server hands it (`hub_mod_e2e::scaffold`), in `e2e/` of the
+/// repository: a config that reads the app's address and the account `admin` from the environment.
+fn scaffold() -> Value {
+    let config = "import type { E2EConfig } from 'e2e';\nimport { web } from '@e2e-dev/web';\n\nconst accounts: Record<string, [string | undefined, string | undefined]> = {\n  \"admin\": [process.env.ADMIN_USER, process.env.ADMIN_PASSWORD],\n};\n\nexport default { targets: [{ name: 'chromium', engine: web(), app: { url: process.env.APP_URL ?? \"http://localhost:3000\" } }], tests: [\"tests/**/*.e2e.ts\"] } satisfies E2EConfig;\n";
+
+    json!({ "folder": "e2e", "files": [
+        { "path": "package.json", "content": "{ \"name\": \"web-e2e\", \"private\": true, \"devDependencies\": { \"e2e\": \"0.26.1\" } }\n" },
+        { "path": "e2e.config.ts", "content": config },
+        { "path": "tests/setup/admin.setup.e2e.ts", "content": "import { credentials, test } from 'e2e';\n\ntest.setup(\"sign in as admin\", { sessions: [\"admin\"] }, async ({ session }) => { await session.save(\"admin\"); });\n" },
+        { "path": "README.md", "content": "# End-to-end tests\n" },
+        { "path": ".gitignore", "content": "node_modules/\n.e2e/\n" },
+    ] })
+}
+
+/// The runner's folder of packages with the fake npm told to install them, the fake e2e and its
+/// web engine among them for team-hub's own suite; and the server handing that suite with the
+/// project's account, `admin`.
+fn own_suite_ready(bench: &Bench, hub: &FakeHub) -> PathBuf {
+    let versions = npm_does(bench, "fill");
+    write(&versions, "tools/e2e.js", FAKE_E2E);
+    write(&versions, "tools/e2e-web.js", FAKE_E2E_WEB);
+
+    #[cfg(unix)]
+    for tool in ["e2e.js", "e2e-web.js"] {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(versions.join("tools").join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut settings = hub.state().e2e.settings.clone();
+    settings["secretNames"] = json!(["SUITE_PASSWORD", "ADMIN_USER", "ADMIN_PASSWORD"]);
+    settings["appUrl"] = json!("http://127.0.0.1:4173/shop");
+    hub.set_e2e(settings, &[("SUITE_PASSWORD", "hunter2hunter2"), ("ADMIN_USER", "ada@example.test"), ("ADMIN_PASSWORD", ADMIN_PASSWORD)]);
+    hub.state().e2e.scaffold = scaffold();
+
+    versions
+}
+
+/// A repository like a Laravel and Vue app: PHP and JavaScript of its own, an install script that
+/// would leave a mark, and no e2e suite.
+async fn laravel(label: &str) -> (Bench, FakeHub, GitHost) {
+    tokens_in_the_environment();
+
+    let hub = FakeHub::start().await;
+    let host = github(label).await;
+    let seed = host.seed();
+
+    write(&seed, "composer.json", "{ \"name\": \"acme/shop\", \"require\": { \"laravel/framework\": \"^12.0\" } }\n");
+    write(&seed, "package.json", "{ \"name\": \"shop\", \"private\": true, \"devDependencies\": { \"vue\": \"^3.5.0\", \"vite\": \"^7.0.0\" } }\n");
+    write(&seed, "resources/js/app.js", "import { createApp } from 'vue';\n");
+    write(&seed, "install.sh", "touch \"$HOME/../repository-installed\"\n");
+    git(&seed, &["add", "--all"]);
+    git(&seed, &["commit", "-m", "A Laravel app with Vue"]);
+    git(&seed, &["push", "origin", "HEAD:main"]);
+
+    let mut settings = settings("pass");
+    settings["directory"] = json!("");
+    hub.set_e2e(settings, &[("SUITE_PASSWORD", "hunter2hunter2")]);
+
+    let bench = open_headless(label, &hub, &host, &[], |_| {}).await;
+
+    (bench, hub, host)
+}
+
+fn seen_env(hub: &FakeHub, run_id: i64) -> Value {
+    serde_json::from_slice(&hub.artifacts_of(run_id)[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_of_a_project_with_only_an_app_runs_in_team_hubs_own_suite_with_nothing_checked_out() {
+    let (bench, hub, _host) = ready("own-app", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let versions = own_suite_ready(&bench, &hub);
+    handed_model(&hub, "messages");
+    let job = hub.queue_app_explore_job("Explore the cart", "http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!((&done["state"], &done["error"]), (&json!("succeeded"), &Value::Null), "{log:#?}");
+    // Nothing is cloned and no commit is said.
+    assert_eq!(steps(&hub, job), vec!["installing", "exploring", "uploading"]);
+    assert!(!hub.state().writes.iter().any(|(method, to, body)| method == "PATCH" && *to == format!("/jobs/{job}") && body["commit"].is_string()));
+    assert!(log.iter().any(|line| line == "[runner] The project has no repository: team-hub's own e2e suite opens the app"), "{log:#?}");
+    assert!(
+        log.iter().any(|line| line == "[runner] Installing e2e 0.26.1, @e2e-dev/web 0.17.2, ai 7.0.186, @ai-sdk/anthropic 4.0.112, @ai-sdk/openai-compatible 3.0.97 for team-hub's own e2e suite, once for this runner"),
+        "{log:#?}"
+    );
+    assert!(hub_desktop_core::jobs::packages_folder(&versions, &hub_desktop_core::jobs::SUITE_PACKAGES).join(".complete").is_file());
+
+    // It ran in team-hub's suite beside where a checkout would be, its packages a link to the runner's.
+    let seen = seen_env(&hub, done["runId"].as_i64().unwrap());
+    assert!(seen["cwd"].as_str().unwrap().ends_with(&format!("/jobs/{job}/suite")), "{seen:#}");
+    assert_eq!(seen["linkedModules"], true);
+    assert_eq!(seen["args"], json!(["explore", "Explore the cart", "--config", "e2e.team-hub-explore.config.ts", "--output", ".e2e", "--video=on", "--trace=on"]));
+    let config = seen["config"].as_str().unwrap();
+    assert!(config.contains("import config from \"./e2e.config.ts\";") && config.contains("const url = \"http://127.0.0.1:4173/shop\";"), "{config}");
+    assert!(config.contains("createAnthropic"), "the organization's model, with nothing to add: {config}");
+    // The app's address and the account's values are in the environment; never in its files or the log.
+    assert_eq!(seen["env"]["APP_URL"], "http://127.0.0.1:4173/shop");
+    assert_eq!(seen["env"]["ADMIN_PASSWORD"], ADMIN_PASSWORD);
+    let suite_config = seen["suiteConfig"].as_str().unwrap();
+    assert!(suite_config.contains("process.env.ADMIN_PASSWORD") && !suite_config.contains(ADMIN_PASSWORD), "{suite_config}");
+    assert!(!config.contains(ADMIN_PASSWORD) && !config.contains("sk-org"));
+    assert!(!log.iter().any(|line| line.contains(ADMIN_PASSWORD) || line.contains("hunter2hunter2")), "{log:#?}");
+    // The browser, in the browsers' folder.
+    let installs = std::fs::read_to_string(bench.data.path().join("browsers/installs.txt")).unwrap_or_default();
+    assert!(installs.contains("install chromium"), "{installs}");
+
+    // The next one takes the suite's packages as they are.
+    let again = hub.queue_app_explore_job("Explore the cart", "http://127.0.0.1:4173/shop");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(again)["state"], "succeeded", "{:#?}", hub.job_log(again));
+    assert!(!hub.job_log(again).iter().any(|line| line.starts_with("[runner] Installing e2e")));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_without_a_suite_is_explored_in_team_hubs_own_suite_and_nothing_of_it_is_installed() {
+    let (bench, hub, _host) = laravel("own-laravel").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+
+    // Handed no scaffold (a server from before), it fails as it always did.
+    npm_does(&bench, "fill");
+    let before = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173/shop", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert!(hub.job(before)["error"].as_str().unwrap().starts_with("No e2e suite at "), "{:#}", hub.job(before));
+
+    own_suite_ready(&bench, &hub);
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173/shop", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!(done["state"], "succeeded", "{log:#?}");
+    assert_eq!(steps(&hub, job), vec!["cloning", "installing", "exploring", "uploading"]);
+    assert!(log.iter().any(|line| line.starts_with("[runner] No e2e suite in the repository: team-hub's own suite is made beside the checkout")), "{log:#?}");
+    // Neither its install command nor anything of its dependencies.
+    assert!(!log.iter().any(|line| line.starts_with("[runner] Installing in")), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains("sh install.sh")), "{log:#?}");
+    let seen = seen_env(&hub, done["runId"].as_i64().unwrap());
+    assert!(seen["cwd"].as_str().unwrap().ends_with(&format!("/jobs/{job}/suite")), "{seen:#}");
+    // No model went with it: the log says the suite has none of its own either.
+    assert!(log.iter().any(|line| line.starts_with("[runner] Model: none")), "{log:#?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn tests_for_a_repository_without_a_suite_are_verified_in_team_hubs_suite_which_goes_there_with_them() {
+    let (bench, hub, host) = laravel("own-scenarios").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    own_suite_ready(&bench, &hub);
+    let job = hub.queue_scenarios_job(&[("tests/exploration-15.e2e.ts", REGRESSION), ("tests/exploration-15.bugbash.e2e.ts", REPRO)]);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!((&done["state"], &done["error"]), (&json!("succeeded"), &Value::Null), "{:#?}", hub.job_log(job));
+    assert_eq!(steps(&hub, job), vec!["cloning", "installing", "verifying", "uploading"]);
+    // Reported for the folder the suite goes into, as made from the scaffold.
+    let (suite, report) = hub.state().e2e.scenario_reports[&job].clone();
+    assert_eq!(suite, "e2e");
+    assert_eq!(hub.state().e2e.scaffolded, vec![job]);
+    assert!(report["seen"]["cwd"].as_str().unwrap().ends_with(&format!("/jobs/{job}/suite")), "{report:#}");
+    assert_eq!(report["seen"]["args"][1], "tests/exploration-15.e2e.ts");
+    assert!(report["seen"]["config"].as_str().unwrap().contains("import config from \"./e2e.config.ts\";"));
+
+    // A repository that has a file where the suite would go keeps it: the job says where to put the suite.
+    let seed = host.seed();
+    write(&seed, "e2e/README.md", "# Our manual test plan\n");
+    git(&seed, &["add", "e2e/README.md"]);
+    git(&seed, &["commit", "-m", "A manual test plan"]);
+    git(&seed, &["push", "origin", "HEAD:main"]);
+    let taken = hub.queue_scenarios_job(&[("tests/exploration-15.e2e.ts", REGRESSION)]);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let error = hub.job(taken)["error"].as_str().unwrap().to_string();
+    assert!(error.contains("it has e2e/README.md, where team-hub's own suite would go"), "{error}");
+    assert!(!hub.state().e2e.scenario_reports.contains_key(&taken));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn as_root_team_hubs_own_suite_is_the_jobs_users_and_its_packages_the_runners_which_it_reads_and_cannot_change() {
+    let _turn = AS_NOBODY.lock().await;
+    let user = JobUser::for_runner("nobody");
+    let JobUser::Other { uid, .. } = user.clone() else {
+        eprintln!("skipped: not root, or there is no user called nobody ({user:?})");
+
+        return;
+    };
+    let (bench, hub, _host) = ready("own-as-root", "pass").await;
+    let versions = own_suite_ready(&bench, &hub);
+    // The fake e2e beside the packages, which the job's user runs as it would the real one.
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(versions.join("tools"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    handed_model(&hub, "messages");
+    let (runner, _stop, mut stopped) = job_runner(&bench, user);
+    let job = hub.queue_app_explore_job("Explore the cart", "http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{:#?}", hub.job_log(job));
+    let seen = seen_env(&hub, done["runId"].as_i64().unwrap());
+
+    // It ran as the job's user, in a folder of that user's (where e2e wrote its report), through a link
+    // of that user's to the runner's packages, which it reads and cannot change.
+    assert_eq!(seen["uid"], uid);
+    assert_eq!(seen["owners"], json!({ "folder": uid, "modules": uid }));
+    assert_eq!((&seen["packages"]["read"], &seen["packages"]["planted"]), (&json!("read"), &json!("EACCES")));
+    let packages = hub_desktop_core::jobs::packages_folder(&versions, &hub_desktop_core::jobs::SUITE_PACKAGES);
+    assert!(!packages.join("node_modules/ai/planted.js").exists());
 }

@@ -57,13 +57,15 @@ const settings: Settings = {
   secretNames: [],
   timeoutMinutes: 30,
   appUrl: 'https://staging.example.com',
+  accounts: [],
+  mayNeedOwnSuite: false,
 };
 const project = (role: string) => ({ id: 1, key: 'WEB', name: 'Web', role }) as unknown as Project;
 
-test('an exploration needs a repository, whose config it runs with, and an app to explore', () => {
+test('an exploration needs an app to explore, and no repository: without one it runs in team-hub’s own suite (TEAM-24)', () => {
   assert.equal(exploreBlocker(settings), null);
   assert.equal(exploreBlocker({ ...settings, repo: null, projectRepo: 'acme/web' }), null);
-  assert.equal(exploreBlocker({ ...settings, repo: null }), 'No repository is set for this project’s tests.');
+  assert.equal(exploreBlocker({ ...settings, repo: null }), null);
   assert.equal(exploreBlocker({ ...settings, appUrl: null }), 'No app to explore is set for this project.');
 });
 
@@ -591,7 +593,7 @@ test('every phrase of explorations has its Polish', () => {
     ],
     'index.tsx': ['Explorations'],
     'settings.tsx': [
-      'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.',
+      'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it, or team-hub’s own suite when the repository has none or there is no repository. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.',
     ],
     'jobs.tsx': ['Signed in as', 'Model'],
   };

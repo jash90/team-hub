@@ -30,6 +30,22 @@ async fn scene() -> Scene {
     admin.setup(false).await;
     admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
     admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "appUrl": "http://127.0.0.1:4173/shop" })).await;
+    // A listing of the repository's tests by a list job of it: its explorations go to any runner that
+    // explores, not only to one that makes a suite of its own (TEAM-24).
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind)
+                 SELECT id, 'failed', 'acme/shop', 'main', 'on', 'on', 1, '2026-12-01T00:00:00.000Z', 'list' FROM project WHERE key = 'WEB'",
+                [],
+            )?;
+            Ok(tx.execute(
+                "INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, job_id, tests, listed_at)
+                 SELECT id, 'feedfacefeedfacefeedfacefeedfacefeedface', '', 'main', ?1, '[]', '2026-12-01T00:00:00.000Z' FROM project WHERE key = 'WEB'",
+                [tx.last_insert_rowid()],
+            )?)
+        })
+        .unwrap();
     // A member of the organization, so of its open project.
     let (mut dev, _) = admin.member("Daria Dev", "daria@example.com").await;
     let token = dev.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();

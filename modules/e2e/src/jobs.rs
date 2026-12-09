@@ -184,14 +184,29 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     }
 
     let settings = settings::load_with_project_repo(tx.app(), tx, access.id)?;
-    let repo = settings.repo_to_test().map(str::to_string).ok_or_else(|| {
-        ApiError::conflict("This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub")
-    })?;
-    let git_ref = match tidy(new.git_ref.as_deref(), 200) {
-        Some(git_ref) => settings::checked_ref(&git_ref)?,
-        None => settings.git_ref,
+    let repo = settings.repo_to_test().map(str::to_string);
+
+    // An exploration needs only the app: without a repository its runner explores in a suite of its
+    // own, and the job has no repository, ref or commit (`docs/e2e-jobs.md` → "Without a suite in
+    // the repository"). Everything else checks a repository out.
+    if repo.is_none() && new.kind != E2eJobKind::Explore {
+        return Err(ApiError::conflict(
+            "This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub",
+        ));
+    }
+
+    let (git_ref, branch) = match repo {
+        None => (String::new(), None),
+        Some(_) => (
+            match tidy(new.git_ref.as_deref(), 200) {
+                Some(git_ref) => settings::checked_ref(&git_ref)?,
+                None => settings.git_ref.clone(),
+            },
+            tidy(new.branch.as_deref(), 200).map(|branch| settings::checked_ref(&branch)).transpose()?,
+        ),
     };
-    let branch = tidy(new.branch.as_deref(), 200).map(|branch| settings::checked_ref(&branch)).transpose()?;
+    // Only a runner that makes a suite of its own takes an exploration that may need one.
+    let own_suite = new.kind == E2eJobKind::Explore && settings.may_need_own_suite;
     // A list job lists every test: what is picked from that list is the filter of the run after it.
     // An exploration runs no tests.
     let filter = match new.kind {
@@ -252,15 +267,19 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
                 "That runner is from an older desktop app or runner: it cannot start signed in or use the organization's model. Update it, or leave the job to any runner that fits",
             ));
         }
+
+        if own_suite {
+            refuse_without_own_suite(tx, user.org, runner_id)?;
+        }
     }
 
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite,
-                             goal, app_url, model, session)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                             goal, app_url, model, session, own_suite)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         rusqlite::params![
             access.id,
-            repo,
+            repo.unwrap_or_default(),
             git_ref,
             filter,
             video.as_str(),
@@ -276,13 +295,48 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             goal,
             app_url,
             model,
-            session
+            session,
+            own_suite
         ],
     )?;
     let id = tx.last_insert_rowid();
     announce(tx, access.id, id, E2eJobState::Queued)?;
 
     job_by_id(tx, id)
+}
+
+/// Whether anything shows that repository `repo` of the project has an e2e suite: a listing of its
+/// tests, a test reported from a job of it that is neither an exploration's (its virtual file
+/// `explore`) nor a setup (the name of its file, as `report::is_setup_file` tells it), or a job of it
+/// that succeeded without a suite of the runner's own (every one from before TEAM-24 did). Each
+/// sign counts only for the repository its job checked out: a project pointed at another
+/// repository knows nothing of that one's suite yet, and a report posted without a job (from CI)
+/// names no repository, so it does not count. Without a sign, an exploration or a `scenarios` job
+/// may need a suite the runner makes itself, and goes only to a runner that can
+/// (`e2e_job.own_suite`). A runner that finds the repository's suite after all runs that one; a
+/// repository whose suite was taken away after it was listed fails on a runner from before TEAM-24
+/// as it did before.
+pub(crate) fn known_suite(connection: &Connection, project_id: Id, repo: &str) -> ApiResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM e2e_catalog c JOIN e2e_job j ON j.id = c.job_id WHERE c.project_id = ?1 AND j.repo = ?2 COLLATE NOCASE)
+             OR EXISTS (SELECT 1 FROM e2e_job j JOIN e2e_result r ON r.run_id = j.run_id JOIN e2e_test t ON t.id = r.test_id
+                        WHERE j.project_id = ?1 AND j.repo = ?2 COLLATE NOCASE AND j.own_suite = 0 AND j.scenario_scaffold = 0 AND t.file <> 'explore'
+                        AND replace(t.file, rtrim(t.file, replace(t.file, '/', '')), '') NOT LIKE '%.setup.%')
+             OR EXISTS (SELECT 1 FROM e2e_job WHERE project_id = ?1 AND state = 'succeeded' AND repo = ?2 COLLATE NOCASE AND own_suite = 0 AND scenario_scaffold = 0)",
+        rusqlite::params![project_id, repo],
+        |row| row.get(0),
+    )?)
+}
+
+/// Refuses to send a job that may need a suite of the runner's own to the runner `runner_id` when it
+/// cannot make one: it would fail for want of a suite.
+pub(crate) fn refuse_without_own_suite(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<()> {
+    match runners::runner_makes_own_suite(connection, org_id, runner_id)? {
+        true => Ok(()),
+        false => Err(ApiError::bad_request(
+            "That runner is from an older desktop app or runner: it cannot test this project without an e2e suite in its repository. Update it, or leave the job to any runner that fits",
+        )),
+    }
 }
 
 /// The goal of an exploration as typed: some text, at most `MAX_GOAL_CHARS`, that `e2e explore`
@@ -614,6 +668,10 @@ struct Claimed {
     /// Only for a `scenarios` job: the files of tests it verifies (TEAM-30).
     #[serde(skip_serializing_if = "Option::is_none")]
     scenarios: Option<crate::scenarios::ClaimedScenarios>,
+    /// Only for an exploration and a `scenarios` job: team-hub's own suite, which the runner makes
+    /// when it finds no suite in the repository, or has no repository to check out (TEAM-24).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scaffold: Option<crate::scaffold::Scaffold>,
 }
 
 /// The model the runner of an exploration, or of the tests made from one, is handed with the job,
@@ -692,26 +750,29 @@ fn hand_model(app: &App, user: &AuthUser, runner: &Presence, project_id: Id, job
 /// when it names any): one sent to it by name before an older one anybody may take, and
 /// never one sent to another runner.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
-    let queued: Vec<(Id, Id, String, String, bool, bool)> = query_all(
+    let queued: Vec<(Id, Id, String, String, bool, bool, bool)> = query_all(
         tx,
-        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL, j.session IS NOT NULL OR j.model IS NOT NULL
+        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL, j.session IS NOT NULL OR j.model IS NOT NULL, j.own_suite
          FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
     )?;
 
     Ok(queued
         .into_iter()
-        .filter(|(_, _, _, kind, _, _)| runner.kinds.iter().any(|can| can == kind))
+        .filter(|(_, _, _, kind, _, _, _)| runner.kinds.iter().any(|can| can == kind))
         // A list job, and a run of one suite, only for a runner that finds suites itself: an
         // older one would list or run the folder of the settings.
-        .filter(|(_, _, _, kind, one_suite, _)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
+        .filter(|(_, _, _, kind, one_suite, _, _)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
         // An exploration that names a session or a model only for a runner that takes them: an
         // older one would explore signed out, with the suite's own model.
-        .filter(|(_, _, _, _, _, asks)| !asks || runners::takes_org_model(&runner.kinds))
-        .map(|(id, project_id, key, _, _, _)| (id, project_id, key))
+        .filter(|(_, _, _, _, _, asks, _)| !asks || runners::takes_org_model(&runner.kinds))
+        // A job that may need a suite of the runner's own only for a runner that makes one: an older
+        // one would fail it for want of a suite in the repository, or of a repository.
+        .filter(|(_, _, _, _, _, _, own_suite)| !own_suite || runners::makes_own_suite(&runner.kinds))
+        .map(|(id, project_id, key, _, _, _, _)| (id, project_id, key))
         .filter(|(_, _, key)| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(key))))
         .find(|(_, project_id, _)| project_access_by_id(tx, user, *project_id).is_ok_and(|access| access.can_edit()))
         .map(|(id, project_id, _)| (id, project_id)))
@@ -754,6 +815,11 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             }
 
             let model = if job.kind.takes_model() { Handed::Model(None) } else { Handed::NotTaken };
+            let scaffold = match job.kind {
+                E2eJobKind::Explore => Some(crate::scaffold::for_job(&job.project_key, &settings, "tests")),
+                E2eJobKind::Scenarios => Some(crate::scaffold::for_job(&job.project_key, &settings, &crate::scenarios::tests_folder(tx, job.id)?)),
+                E2eJobKind::Run | E2eJobKind::List => None,
+            };
             // Its files, or why there are none (the exploration it was made from is gone): kept
             // apart, so that the claim stands and the job can end with the reason below.
             let scenarios = match job.kind {
@@ -761,7 +827,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                 _ => None,
             };
 
-            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None }, scenarios)))
+            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold }, scenarios)))
         })?;
         let Some((project_id, mut claimed, scenarios)) = claimed else { return Ok(None) };
 
@@ -776,7 +842,8 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             }
         }
 
-        if !runner.interactive {
+        // An exploration of a project without a repository clones nothing.
+        if !runner.interactive && !claimed.job.repo.is_empty() {
             match credentials(app, project_id, &claimed.job, &runner, user.id) {
                 Ok(credentials) => claimed.credentials = Some(credentials),
                 // Left claimed it would come back to this runner on every claim.
@@ -1107,7 +1174,8 @@ pub fn tie_run(tx: &Tx, job_id: Id, run_id: Id, run: &ParsedRun) -> ApiResult<()
     tx.execute("UPDATE e2e_job SET run_id = ?1, heard_at = ?2 WHERE id = ?3", (run_id, &tx.now, job_id))?;
     tx.execute(
         "UPDATE e2e_run SET commit_sha = coalesce(commit_sha, ?1), branch = coalesce(branch, ?2) WHERE id = ?3",
-        (&held.job.commit, held.job.branch.as_ref().unwrap_or(&held.job.git_ref), run_id),
+        // An exploration without a repository has no ref: its run, no branch.
+        (&held.job.commit, held.job.branch.clone().or_else(|| Some(held.job.git_ref.clone()).filter(|git_ref| !git_ref.is_empty())), run_id),
     )?;
 
     announce(tx, held.project_id, job_id, held.job.state)

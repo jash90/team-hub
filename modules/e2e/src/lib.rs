@@ -12,6 +12,7 @@ pub mod model;
 pub mod report;
 pub mod routes;
 pub mod runners;
+pub mod scaffold;
 pub mod scenarios;
 pub mod scheduled;
 mod schema;

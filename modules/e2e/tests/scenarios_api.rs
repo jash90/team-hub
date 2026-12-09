@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{member, person, person_in, project, test_app_with, Client, CodeHost};
+use common::{member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
 use hub_app::App;
 use hub_core::{ProjectRole, Role};
 use serde_json::{json, Value};
@@ -36,6 +36,7 @@ async fn hub() -> Hub {
     project(&app, &admin, "WEB", false);
     member(&app, &admin, "WEB", &viewer, ProjectRole::Viewer);
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "appUrl": "http://127.0.0.1:4173/shop" })).await;
+    with_suite(&app, "WEB");
 
     Hub { app, host, admin, dev, runner, viewer }
 }

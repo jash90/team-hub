@@ -102,6 +102,18 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
+    // Explorations and scenarios without a suite in the repository (TEAM-24), the last columns: no
+    // test accounts, and no job that may need the runner's own suite or verified its tests in it.
+    for row in dump.get_mut("e2e_settings").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("'[]'"), "e2e_settings: no test accounts: {row:?}");
+    }
+
+    for row in dump.get_mut("e2e_job").into_iter().flatten() {
+        for column in ["scenario_scaffold", "own_suite"] {
+            assert_eq!(row.pop().as_deref(), Some("0"), "e2e_job: {column} is 0: {row:?}");
+        }
+    }
+
     // Explorations (TEAM-25): the app to explore, an exploration's goal and address, and the record
     // of one a report brings; and with the organization's model (TEAM-27), the job's model, whose
     // key went with it, what it cost and its session; and with scenarios from an exploration

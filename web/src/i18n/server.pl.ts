@@ -746,6 +746,13 @@ export const exact: Record<string, string> = {
   'No folder of the tests can start with -': 'Żaden folder testów nie może zaczynać się od -',
   'That runner is from an older desktop app or runner: it cannot verify tests made from an exploration. Update it, or leave the job to any runner that fits':
     'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie sprawdzi testów z eksploracji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  // An app with no e2e suite in its repository, or with no repository (TEAM-24).
+  'That runner is from an older desktop app or runner: it cannot test this project without an e2e suite in its repository. Update it, or leave the job to any runner that fits':
+    'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie przetestuje tego projektu bez zestawu e2e w repozytorium. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  "team-hub's own suite goes into the folder its job was handed, and the runner named another":
+    'Własny zestaw team-hub trafia do folderu wskazanego w zadaniu, a runner podał inny',
+  "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub":
+    'Testy z eksploracji trafiają do repozytorium projektu jako pull request, a ten projekt go nie ma: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → GitHub',
   'This job was made from an exploration that has since been deleted': 'To zadanie powstało z eksploracji, która została już usunięta',
   'Only a job that verifies tests made from an exploration sends their report here': 'Tutaj raport wysyła tylko zadanie, które sprawdza testy z eksploracji',
   'The suite of the tests is a folder of the repository that is not hidden': 'Zestaw testów to folder repozytorium, który nie jest ukryty',
@@ -771,7 +778,6 @@ export const exact: Record<string, string> = {
   'no reason given': 'nie podano powodu',
   'It did not pass, and no reason was given': 'Nie przeszedł, a powodu nie podano',
   'It failed, but not by an assertion, so not on the finding, and no reason was given': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
-  'No suite to run.': 'Brak zestawu do uruchomienia.',
   'a signal': 'przerwane sygnałem',
   // What the runner says when it cannot verify the tests (apps/desktop/core).
   'The job names no tests to verify.': 'Zadanie nie wskazuje żadnych testów do sprawdzenia.',
@@ -1227,6 +1233,16 @@ export const patterns: Record<string, string> = {
   'The secret {name} has no value; leave it out to keep the stored one': 'Sekret {name} nie ma wartości; pomiń go, aby zachować zapisaną',
   '{name} is both a variable and a secret; keep one of them': '{name} jest jednocześnie zmienną i sekretem; zostaw jedno z nich',
   'A project can have at most {max} variables and {same} secrets': 'Projekt może mieć najwyżej {max} zmiennych i {same} sekretów',
+  'A project can have at most {max} test accounts': 'Projekt może mieć najwyżej {max} kont testowych',
+  '"{name}" cannot name a test account: letters, digits, \'.\', \'_\' and \'-\', at most 64 characters, starting with a letter or a digit':
+    '„{name}” nie może być nazwą konta testowego: litery, cyfry, „.”, „_” i „-”, najwyżej 64 znaki, na początku litera albo cyfra',
+  'The test account {name} needs the secret that holds its user name and the one that holds its password':
+    'Konto testowe {name} potrzebuje sekretu z nazwą użytkownika i sekretu z hasłem',
+  'The test accounts {first} and {second} are one account to e2e: rename one of them': 'Konta testowe {first} i {second} to dla e2e jedno konto: zmień nazwę jednego z nich',
+  'The test account {name} uses the secret {secret}, which this project does not have: add it under Secrets, or pick another':
+    'Konto testowe {name} używa sekretu {secret}, którego ten projekt nie ma: dodaj go w Sekretach albo wybierz inny',
+  'The test account {name} needs a password of at least {min} characters in the secret {secret}: e2e refuses a shorter one':
+    'Konto testowe {name} potrzebuje w sekrecie {secret} hasła o długości co najmniej {min} znaków: e2e odrzuca krótsze',
 
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':

@@ -547,6 +547,28 @@ pub struct E2eSettings {
     /// The address of the app an exploration opens (`docs/e2e-jobs.md` → "Exploring the app");
     /// none: the project has no explorations.
     pub app_url: Option<String>,
+    /// The project's named test accounts (TEAM-24, `docs/e2e-jobs.md` → "Without a suite in the
+    /// repository"): what team-hub's own suite signs in with, and the sessions an exploration can
+    /// start signed in as there.
+    pub accounts: Vec<E2eAccount>,
+    /// Whether an exploration or a `scenarios` job may need team-hub's own suite (TEAM-24): the
+    /// project has no repository, or nothing shows that the repository tested has an e2e suite
+    /// (`jobs::known_suite`). Such a job goes only to a runner that makes a suite of its own.
+    #[serde(default)]
+    pub may_need_own_suite: bool,
+}
+
+/// A named test account of a project: the names of two of the project's secrets, one holding its
+/// user name and one its password. team-hub's own suite declares it as `credentials.<name>`, read
+/// from those secrets in the job's environment, and saves its session in a setup test of that name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eAccount {
+    /// Also the name of its session: letters, digits, '.', '_' and '-', starting with a letter or a digit.
+    pub name: String,
+    pub username_secret: String,
+    pub password_secret: String,
 }
 
 impl E2eSettings {
@@ -841,6 +863,8 @@ pub struct E2eRunScenarios {
     /// The folder of the suite holding most of the project's tests, where the files go unless
     /// another is picked.
     pub default_folder: String,
+    /// The project has a repository the tests can go to as a pull request; without one, none are made.
+    pub has_repository: bool,
     /// Newest first.
     pub jobs: Vec<E2eScenarioJob>,
 }

@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 
-use crate::types::{E2eSettings, E2eTraceMode, E2eVideoMode};
+use crate::types::{E2eAccount, E2eSettings, E2eTraceMode, E2eVideoMode};
 
 const DEFAULT_REF: &str = "main";
 /// What a runner that cannot pick the install command itself runs when none is set.
@@ -29,6 +29,14 @@ const MAX_NAME_CHARS: usize = 100;
 const MAX_VALUE_CHARS: usize = 8000;
 const MAX_COMMAND_CHARS: usize = 500;
 const MAX_APP_URL_CHARS: usize = 2000;
+/// Test accounts a project can name (`E2eSettings::accounts`).
+const MAX_ACCOUNTS: usize = 20;
+/// An account's name is also the name of its session (`e2e explore --session`), so it is one as
+/// the jobs take it (`jobs::checked_session`).
+const MAX_ACCOUNT_CHARS: usize = 64;
+/// The fewest characters (code points) e2e takes for a password: with a shorter one every command
+/// fails on its config (`MIN_SECRET_LENGTH` of `@e2e-dev/core`, `docs/authentication.mdx`).
+const MIN_PASSWORD_CHARS: usize = 6;
 
 pub fn routes() -> Router<App> {
     Router::new().route("/projects/{key}/settings", get(read_settings).put(write_settings))
@@ -59,6 +67,8 @@ pub struct SettingsInput {
     /// The address of the app explorations open; `null` or blank takes it away.
     #[serde(deserialize_with = "present")]
     pub app_url: Option<Option<String>>,
+    /// The project's test accounts, all of them: what is sent replaces what is stored.
+    pub accounts: Option<Vec<E2eAccount>>,
 }
 
 fn defaults() -> E2eSettings {
@@ -75,6 +85,8 @@ fn defaults() -> E2eSettings {
         secret_names: Vec::new(),
         timeout_minutes: DEFAULT_TIMEOUT_MINUTES,
         app_url: None,
+        accounts: Vec::new(),
+        may_need_own_suite: true,
     }
 }
 
@@ -110,7 +122,7 @@ fn secret_names(connection: &Connection, project_id: Id) -> ApiResult<Vec<String
 pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
     let stored = query_one(
         connection,
-        "SELECT repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, app_url FROM e2e_settings WHERE project_id = ?1",
+        "SELECT repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, app_url, accounts FROM e2e_settings WHERE project_id = ?1",
         [project_id],
         |row| {
             let (video, trace, env): (String, String, String) = (row.get(5)?, row.get(6)?, row.get(7)?);
@@ -128,6 +140,8 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
                 secret_names: Vec::new(),
                 timeout_minutes: row.get(8)?,
                 app_url: row.get(9)?,
+                accounts: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
+                may_need_own_suite: true,
             })
         },
     )?;
@@ -151,6 +165,11 @@ pub fn load_with_project_repo(app: &App, connection: &Connection, project_id: Id
 
         settings.project_repo = Some(repository.full_name);
     }
+
+    settings.may_need_own_suite = match settings.repo_to_test() {
+        Some(repo) => !crate::jobs::known_suite(connection, project_id, repo)?,
+        None => true,
+    };
 
     Ok(settings)
 }
@@ -271,6 +290,77 @@ pub fn checked_app_url(text: &str) -> ApiResult<Option<String>> {
     Ok(Some(text))
 }
 
+/// The name of a test account: also the name of its session, so one `e2e explore --session` takes
+/// (letters, digits, '.', '_' and '-', starting with a letter or a digit).
+fn checked_account_name(name: &str) -> ApiResult<String> {
+    let name = name.trim();
+    let fits = name.chars().count() <= MAX_ACCOUNT_CHARS
+        && name.chars().next().is_some_and(|first| first.is_ascii_alphanumeric())
+        && name.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-'));
+
+    if !fits {
+        return Err(ApiError::bad_request(format!(
+            "\"{name}\" cannot name a test account: letters, digits, '.', '_' and '-', at most 64 characters, starting with a letter or a digit"
+        )));
+    }
+
+    Ok(name.to_string())
+}
+
+/// The part of the variables e2e reads an account's values from (`E2E_USER_<NAME>_USERNAME`,
+/// `docs/reference/config.mdx` of the e2e package → `credentials`): its name in capitals, every other
+/// character `_`. Two accounts with the same one fail every e2e command.
+fn account_variable(name: &str) -> String {
+    name.chars().map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_uppercase() } else { '_' }).collect()
+}
+
+/// The test accounts as typed: at most `MAX_ACCOUNTS`, each with a name that can be a session's and
+/// the names of two secrets, no two that e2e would read from the same variables.
+fn checked_accounts(accounts: &[E2eAccount]) -> ApiResult<Vec<E2eAccount>> {
+    if accounts.len() > MAX_ACCOUNTS {
+        return Err(ApiError::bad_request(format!("A project can have at most {MAX_ACCOUNTS} test accounts")));
+    }
+
+    let mut checked: Vec<E2eAccount> = Vec::new();
+
+    for account in accounts {
+        let name = checked_account_name(&account.name)?;
+        let (username_secret, password_secret) = (account.username_secret.trim().to_string(), account.password_secret.trim().to_string());
+
+        if username_secret.is_empty() || password_secret.is_empty() {
+            return Err(ApiError::bad_request(format!("The test account {name} needs the secret that holds its user name and the one that holds its password")));
+        }
+
+        checked_name(&username_secret)?;
+        checked_name(&password_secret)?;
+
+        if let Some(other) = checked.iter().find(|other| account_variable(&other.name) == account_variable(&name)) {
+            return Err(ApiError::bad_request(format!("The test accounts {} and {name} are one account to e2e: rename one of them", other.name)));
+        }
+
+        checked.push(E2eAccount { name, username_secret, password_secret });
+    }
+
+    Ok(checked)
+}
+
+/// Every secret the accounts name is one the project has (`names`, as they are after the save): an
+/// account cannot point at nothing, and a secret an account uses cannot be removed.
+fn checked_account_secrets(accounts: &[E2eAccount], names: &[String]) -> ApiResult<()> {
+    for account in accounts {
+        for secret in [&account.username_secret, &account.password_secret] {
+            if !names.contains(secret) {
+                return Err(ApiError::bad_request(format!(
+                    "The test account {} uses the secret {secret}, which this project does not have: add it under Secrets, or pick another",
+                    account.name
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub fn checked_video(text: &str) -> ApiResult<E2eVideoMode> {
     E2eVideoMode::parse(text.trim()).ok_or_else(|| ApiError::bad_request("The video mode is one of: on, retain-on-failure, on-first-retry, off"))
 }
@@ -333,6 +423,10 @@ fn merged(current: E2eSettings, input: &SettingsInput, known: &[ProjectRepositor
         settings.app_url = checked_app_url(app_url.as_deref().unwrap_or(""))?;
     }
 
+    if let Some(accounts) = &input.accounts {
+        settings.accounts = checked_accounts(accounts)?;
+    }
+
     if let Some(minutes) = input.timeout_minutes {
         if !(1..=MAX_TIMEOUT_MINUTES).contains(&minutes) {
             return Err(ApiError::bad_request(format!("The timeout is between 1 and {MAX_TIMEOUT_MINUTES} minutes")));
@@ -360,6 +454,19 @@ fn save_secrets(app: &App, tx: &Tx, project_id: Id, settings: &E2eSettings, chan
     }
 
     let names = secret_names(tx, project_id)?;
+
+    checked_account_secrets(&settings.accounts, &names)?;
+
+    for account in &settings.accounts {
+        let password = get_secret(tx, &app.config.secret_key, &secret_key(project_id, &account.password_secret))?.unwrap_or_default();
+
+        if password.chars().count() < MIN_PASSWORD_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "The test account {} needs a password of at least {MIN_PASSWORD_CHARS} characters in the secret {}: e2e refuses a shorter one",
+                account.name, account.password_secret
+            )));
+        }
+    }
 
     if let Some(twice) = names.iter().find(|name| settings.env.contains_key(*name)) {
         return Err(ApiError::bad_request(format!("{twice} is both a variable and a secret; keep one of them")));
@@ -394,7 +501,7 @@ fn audit_saved(tx: &Tx, access: &ProjectAccess, before: &E2eSettings, after: &E2
         let mut fields = serde_json::to_value(settings)?;
 
         if let Some(fields) = fields.as_object_mut() {
-            for derived in ["projectRepo", "secretNames", "env"] {
+            for derived in ["projectRepo", "secretNames", "env", "mayNeedOwnSuite"] {
                 fields.remove(derived);
             }
         }
@@ -450,10 +557,10 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     let settings = merged(current.clone(), input, &known)?;
 
     tx.execute(
-        "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at, app_url)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at, app_url, accounts)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (project_id) DO UPDATE SET repo = ?2, git_ref = ?3, directory = ?4, install_command = ?5, run_args = ?6, video = ?7, trace = ?8,
-                                                env = ?9, timeout_minutes = ?10, updated_at = ?11, app_url = ?12",
+                                                env = ?9, timeout_minutes = ?10, updated_at = ?11, app_url = ?12, accounts = ?13",
         rusqlite::params![
             access.id,
             settings.repo,
@@ -467,6 +574,7 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
             settings.timeout_minutes,
             &tx.now,
             settings.app_url,
+            serde_json::to_string(&settings.accounts)?,
         ],
     )?;
     save_secrets(app, tx, access.id, &settings, input.secrets.as_ref().unwrap_or(&BTreeMap::new()))?;
@@ -510,6 +618,31 @@ mod tests {
         assert!(checked_directory("../other").is_err());
         assert!(checked_directory("/etc").is_err());
         assert!(checked_directory("a//b").is_err());
+    }
+
+    #[test]
+    fn test_accounts_are_named_as_sessions_and_never_two_that_e2e_reads_from_the_same_variables() {
+        let account = |name: &str, username: &str, password: &str| E2eAccount { name: name.into(), username_secret: username.into(), password_secret: password.into() };
+
+        let checked = checked_accounts(&[account(" admin ", " ADMIN_USER", "ADMIN_PASSWORD "), account("team.lead_2", "LEAD_USER", "LEAD_PASSWORD")]).unwrap();
+        assert_eq!(checked[0], account("admin", "ADMIN_USER", "ADMIN_PASSWORD"));
+        assert_eq!(checked.len(), 2);
+
+        for wrong in ["", "-admin", ".admin", "two words", "admin/x", &"a".repeat(65)] {
+            assert!(checked_accounts(&[account(wrong, "U", "P")]).is_err(), "{wrong}");
+        }
+
+        // `svc-a` and `svc_a` are both E2E_USER_SVC_A_*.
+        let twice = checked_accounts(&[account("svc-a", "U", "P"), account("svc_a", "U2", "P2")]).unwrap_err();
+        assert!(twice.message.contains("svc-a and svc_a"), "{}", twice.message);
+        assert!(checked_accounts(&[account("admin", "", "P")]).is_err());
+        assert!(checked_accounts(&[account("admin", "1USER", "P")]).is_err());
+        assert!(checked_accounts(&vec![account("a", "U", "P"); 21].iter().enumerate().map(|(at, one)| E2eAccount { name: format!("a{at}"), ..one.clone() }).collect::<Vec<_>>()).is_err());
+
+        // Each secret an account names is one the project has.
+        let names = vec!["ADMIN_PASSWORD".to_string(), "ADMIN_USER".to_string()];
+        assert!(checked_account_secrets(&checked[..1], &names).is_ok());
+        assert!(checked_account_secrets(&checked, &names).unwrap_err().message.contains("uses the secret LEAD_USER"));
     }
 
     #[test]

@@ -431,7 +431,13 @@ export function JobView({ id }: { id: number }) {
       <section className="panel e2e-job-facts">
         <dl>
           <Fact label={t('Repository')}>
-            <span className="mono">{job.repo}</span> <Origin branch={job.branch ?? job.ref} commit={job.commit} />
+            {job.repo === '' ? (
+              <span className="muted">{t('None: team-hub’s own suite opens the app')}</span>
+            ) : (
+              <>
+                <span className="mono">{job.repo}</span> <Origin branch={job.branch ?? job.ref} commit={job.commit} />
+              </>
+            )}
           </Fact>
           {job.filter && (
             <Fact label={t('Only these tests')}>
