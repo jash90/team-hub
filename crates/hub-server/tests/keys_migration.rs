@@ -104,8 +104,9 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
 
     // Explorations (TEAM-25): the app to explore, an exploration's goal and address, and the record
     // of one a report brings; and with the organization's model (TEAM-27), the job's model, whose
-    // key went with it, what it cost and its session: all empty for what was there.
-    for (table, added) in [("e2e_settings", 1), ("e2e_job", 6), ("e2e_run", 1)] {
+    // key went with it, what it cost and its session; and with scenarios from an exploration
+    // (TEAM-30), the job's exploration, folder, suite and pull request: all empty for what was there.
+    for (table, added) in [("e2e_settings", 1), ("e2e_job", 14), ("e2e_run", 1)] {
         for row in dump.get_mut(table).into_iter().flatten() {
             for _ in 0..added {
                 assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: the added column is empty: {row:?}");
@@ -521,6 +522,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // An exploration's job found by its run, and the issues findings were filed as (TEAM-28 follow-up).
     expected.insert("e2e_job_by_run".to_string(), "CREATE INDEX e2e_job_by_run ON e2e_job (run_id) WHERE run_id IS NOT NULL".to_string());
     expected.insert("e2e_finding_issue_by_issue".to_string(), "CREATE INDEX e2e_finding_issue_by_issue ON e2e_finding_issue (issue_id)".to_string());
+    // A scenarios job found by its exploration (TEAM-30).
+    expected.insert(
+        "e2e_job_by_source_run".to_string(),
+        "CREATE INDEX e2e_job_by_source_run ON e2e_job (source_run_id) WHERE source_run_id IS NOT NULL".to_string(),
+    );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

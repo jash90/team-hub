@@ -322,7 +322,10 @@ async fn a_job_that_sends_no_report_fails_and_a_code_host_that_refuses_leaves_th
     assert!(job["pullRequestError"].as_str().unwrap().contains("Resource not accessible"), "{job}");
     assert_eq!(job["tests"][0]["verdict"], "verified");
 
-    // A report for a job that has ended is refused.
+    // A report for a job that has ended is refused; so is a suite in a hidden folder.
+    let id_open = started(&dev, &runner, run, json!({ "steps": [1] })).await;
+    let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id_open}/scenarios-report?suite=.github"), Some("application/json"), report()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report()).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }

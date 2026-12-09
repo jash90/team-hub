@@ -656,6 +656,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
                  VALUES ({project}, 'main', '', '', '', 'on', 'on', 30, {at});
              INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at) VALUES ({project}, 'done', 'acme/r', 'main', 'on', 'on', {user}, {at});
              INSERT INTO e2e_job_log (job_id, seq, text) SELECT id, 1, 'log' FROM e2e_job WHERE project_id = {project};
+             INSERT INTO e2e_scenario (job_id, position, kind, step, file, title, code) SELECT id, 0, 'regression', 1, 'tests/x.e2e.ts', 't', 'test' FROM e2e_job WHERE project_id = {project};
              INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) SELECT id, 'shot.png', 'screenshot', 3, 'x', {at} FROM e2e_run WHERE project_id = {project};
              INSERT INTO e2e_artifact_removed (run_id, path, removed_at) SELECT id, 'old.webm', {at} FROM e2e_run WHERE project_id = {project};
              INSERT INTO e2e_finding_issue (run_id, finding_key, issue_id, created_by, created_at) SELECT id, 'finding-1', {issue}, {user}, {at} FROM e2e_run WHERE project_id = {project};

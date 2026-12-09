@@ -716,6 +716,11 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, run: &Pa
     jobs::heard(tx, job_id)?;
 
     let suite = settings::checked_directory(suite)?;
+
+    // The files go there in the pull request: never into a hidden folder, such as .github.
+    if suite.split('/').any(|part| part.starts_with('.')) {
+        return Err(ApiError::bad_request("The suite of the tests is a folder of the repository that is not hidden"));
+    }
     let stored = stored_tests(tx, job_id)?;
     let (mut verified, mut rejected) = (0, 0);
 

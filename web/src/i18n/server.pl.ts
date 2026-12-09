@@ -748,6 +748,7 @@ export const exact: Record<string, string> = {
     'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie sprawdzi testów z eksploracji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   'This job was made from an exploration that has since been deleted': 'To zadanie powstało z eksploracji, która została już usunięta',
   'Only a job that verifies tests made from an exploration sends their report here': 'Tutaj raport wysyła tylko zadanie, które sprawdza testy z eksploracji',
+  'The suite of the tests is a folder of the repository that is not hidden': 'Zestaw testów to folder repozytorium, który nie jest ukryty',
   'the runner finished without sending the report of the tests it verified': 'runner zakończył pracę, nie przysyłając raportu ze sprawdzonych testów',
   "The run did not include it: its folder may be outside the suite's test files, or a setup test it needs failed":
     'Przebieg go nie objął: jego folder może leżeć poza plikami testów zestawu albo nie przeszedł potrzebny mu test przygotowawczy',
