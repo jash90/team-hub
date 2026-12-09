@@ -73,11 +73,15 @@ const MAY_EXIST: &str = "The pull request may have been opened already: look for
 /// How the GitHub module (`modules/github/src/client.rs`, `UNCONFIRMED`) says that GitHub did not
 /// answer a call it may have carried out: the branch, or the pull request itself, may exist.
 const UNCONFIRMED_BY_GITHUB: &str = "GitHub did not confirm it took this, but it may have";
+/// How it says that GitHub took the pull request but did not say which (`files.rs`, `OPENED_UNSAID`):
+/// it is open.
+const OPENED_UNSAID: &str = "GitHub did not say which pull request it opened";
 /// How long after its job ended a pull request may still be `opening`: `deliver` asks GitHub a few
 /// times, each within the client's 20 seconds. One left `opening` longer was cut short.
 const OPENING_MINUTES: i64 = 15;
-/// How long after its job ended `recover_deliveries` takes a pull request nobody started to open as
-/// left behind: before that, the request that ended the job is still opening it.
+/// How long after its job ended `recover_deliveries` takes a pull request nobody claimed as left
+/// behind. Since TEAM-63 the write that ends a job claims it, so only a job that ended before then
+/// can have none.
 const UNDELIVERED_MINUTES: i64 = 1;
 
 pub fn routes() -> Router<App> {
@@ -1123,11 +1127,11 @@ pub fn deliver(app: &App, job_id: Id) {
 }
 
 /// Whether the pull request of a job, failed with `error`, can be opened again (`open_again`): not
-/// when the attempt may have opened it after all (the server stopped in the middle, or GitHub did
-/// not confirm a call it may have carried out), since a second attempt would take the other branch
-/// and open it twice.
+/// when the attempt may have opened it after all (the server stopped in the middle, GitHub did not
+/// confirm a call it may have carried out, or took the pull request without saying which), since a
+/// second attempt would take the other branch and open it twice.
 fn can_open_again(state: Option<&str>, error: Option<&str>) -> bool {
-    state == Some("failed") && !error.is_some_and(|error| error == CUT_SHORT || error.starts_with(UNCONFIRMED_BY_GITHUB))
+    state == Some("failed") && !error.is_some_and(|error| error == CUT_SHORT || error == OPENED_UNSAID || error.starts_with(UNCONFIRMED_BY_GITHUB))
 }
 
 /// The pull requests the server did not get to, for the module's background thread: one of a job
@@ -1446,6 +1450,7 @@ mod tests {
         assert!(can_open_again(Some("failed"), Some("GitHub answered 403 to POST /repos/acme/shop/pulls: nope")));
         assert!(!can_open_again(Some("failed"), Some(CUT_SHORT)));
         assert!(!can_open_again(Some("failed"), Some("GitHub did not confirm it took this, but it may have; look at the conversation before sending it again")));
+        assert!(!can_open_again(Some("failed"), Some("GitHub did not say which pull request it opened")));
         assert!(!can_open_again(Some("opened"), None));
         assert!(!can_open_again(None, None));
     }

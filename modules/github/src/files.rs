@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 use crate::client::{refused, GithubClient};
 use crate::model::project_repos;
 
+/// GitHub took the pull request but its answer did not say which: it is open. The e2e module
+/// (`scenarios::OPENED_UNSAID`) recognises this text, and does not open it again (TEAM-63).
+const OPENED_UNSAID: &str = "GitHub did not say which pull request it opened";
+
 /// None when `request.repo` is not one of the project's connected repositories.
 pub fn open(app: &App, project_id: Id, request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
     let wanted = request.repo.trim();
@@ -72,7 +76,7 @@ fn open_in(app: &App, repo: &crate::model::GithubRepo, request: &FilesPullReques
     }
 
     let opened = answer.body;
-    let number = opened["number"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not say which pull request it opened"))?;
+    let number = opened["number"].as_i64().ok_or_else(|| ApiError::upstream(OPENED_UNSAID))?;
     let url = opened["html_url"].as_str().map(String::from).unwrap_or_else(|| format!("https://github.com/{full_name}/pull/{number}"));
 
     Ok(OpenedFilesPullRequest { number, url, branch, as_user })
@@ -123,6 +127,11 @@ fn make_branch(client: &GithubClient, full_name: &str, sha: &str, names: &[&str]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pull_request_opened_without_its_number_says_so_in_the_words_the_e2e_module_recognises() {
+        assert_eq!(OPENED_UNSAID, "GitHub did not say which pull request it opened");
+    }
 
     #[test]
     fn a_422_is_a_taken_name_only_when_the_branch_is_there() {

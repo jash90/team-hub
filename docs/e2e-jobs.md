@@ -651,8 +651,9 @@ pull request in the requester's name.
   verified, so no pull request was opened"), or `failed` with the reason (no App connection reaches the
   repository, GitHub refused, the runner named no commit's full id or no suite). The report and the job's page show
   each test's verdict and the pull request. The module's background thread opens the pull request of
-  a job that succeeded a minute ago or more without one started (the server stopped in between), and
-  marks one still `opening` 15 minutes after its job ended as `failed` ("The server stopped while it
+  a job that succeeded a minute ago or more without one claimed (only a job that ended before the
+  write that ends it claimed it, TEAM-63), and marks one still `opening` 15 minutes after its job
+  ended as `failed` ("The server stopped while it
   was opening the pull request: …"), not opened again: it may exist already. One the server is still
   opening (one opened again long after its job ended) is left alone.
 - **Opening it again** ("Ponów pull request" beside why it failed, for those who edit the project).
@@ -661,8 +662,9 @@ pull request in the requester's name.
   own). 404 for a job of another organization or of another kind, 403 for a viewer, 409 unless it
   `failed` ("Only a pull request that failed to open can be opened again"; a second click finds it
   `opening`), and 409 when the attempt that failed may have opened it after all
-  (`pullRequestRetry` false): the server stopped in the middle, or GitHub did not confirm a call it
-  may have carried out. Opened again, it would take the job's own branch and open a second one.
+  (`pullRequestRetry` false): the server stopped in the middle (also right after the job ended, before
+  GitHub was asked), GitHub did not confirm a call it may have carried out, or it took the pull
+  request without saying which. Opened again, it would take the job's own branch and open a second one.
 - **The claim** of a scenarios job whose exploration has since been deleted ends the job as failed
   ("This job was made from an exploration that has since been deleted"), so that it does not stay
   first in the queue.
