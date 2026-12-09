@@ -193,6 +193,21 @@ pub fn project(app: &App, owner: &Client, key: &str, is_private: bool) -> Id {
     app.write(owner.user.actor(), |tx| create_project(tx, &owner.user, &new)).expect("a project").summary.id
 }
 
+/// Gives project `key` a listing of its repository's tests, as a list job would: its explorations
+/// and `scenarios` jobs then go to any runner that explores. Without such a sign of a suite they go
+/// only to a runner that makes a suite of its own (TEAM-24, `jobs::known_suite`).
+pub fn with_suite(app: &App, key: &str) {
+    app.db
+        .write(|tx| {
+            Ok(tx.execute(
+                "INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, tests, listed_at)
+                 SELECT id, 'feedfacefeedfacefeedfacefeedfacefeedface', '', 'main', '[]', '2026-12-01T00:00:00.000Z' FROM project WHERE key = ?1",
+                [key],
+            )?)
+        })
+        .unwrap();
+}
+
 pub fn member(app: &App, owner: &Client, key: &str, who: &Client, role: ProjectRole) {
     app.write(owner.user.actor(), |tx| set_member(tx, &access::project_access(tx, &owner.user, key)?, who.user.id, Some(role)))
         .expect("a membership");

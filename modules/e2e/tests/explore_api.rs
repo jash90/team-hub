@@ -7,7 +7,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{issue, member, person, person_in, project, test_app, Client};
+use common::{issue, member, person, person_in, project, test_app, with_suite, Client};
 use hub_app::services::issues::{issue_id_by_key, row_by_id};
 use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
@@ -38,6 +38,7 @@ async fn hub() -> Hub {
     project(&app, &admin, "WEB", false);
     member(&app, &admin, "WEB", &viewer, ProjectRole::Viewer);
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "appUrl": APP_URL })).await;
+    with_suite(&app, "WEB");
 
     Hub { app, admin, dev, runner, viewer }
 }
@@ -505,12 +506,13 @@ async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
     assert_eq!(message, "This project has no app to explore: a project administrator sets its address in Project settings → Tests (App to explore)");
     admin.put_json("/projects/WEB/settings", json!({ "appUrl": APP_URL })).await;
 
-    // No repository, no exploration either: it runs with the suite's config.
+    // No repository is no reason to refuse: the runner explores in team-hub's own suite (TEAM-24,
+    // `own_suite_api.rs`).
     project(&app, &admin, "BARE", false);
     admin.put_json("/projects/BARE/settings", json!({ "appUrl": APP_URL })).await;
-    let (status, message) = dev.refused(Method::POST, "/projects/BARE/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert!(message.contains("no repository"), "{message}");
+    let bare = dev.post("/projects/BARE/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!((bare["state"].as_str(), bare["repo"].as_str()), (Some("queued"), Some("")));
+    dev.post(&format!("/jobs/{}/cancel", bare["id"]), json!({})).await;
 
     // A goal, that e2e cannot take for an option, and not too long.
     for (goal, said) in [(json!(null), "Say what the exploration"), (json!(" \n "), "Say what the exploration"), (json!("--max-steps 100"), "cannot start with -")] {

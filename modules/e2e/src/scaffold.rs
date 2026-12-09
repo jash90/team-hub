@@ -1,0 +1,300 @@
+//! team-hub's own e2e suite (TEAM-24, `docs/e2e-jobs.md` → "Without a suite in the repository"):
+//! the files of a suite of its own that tests any app by its address, whatever the repository is
+//! written in, or with no repository at all. A runner explores in it when the repository has no
+//! suite (or the project has no repository), and verifies the tests made from an exploration in
+//! it; the pull request of those tests then brings the suite into the repository, where runners
+//! find it as a suite of the repository's own afterwards.
+//!
+//! Nothing secret is in its files: the app's address comes from `APP_URL` and each test account's
+//! user name and password from the project's secrets the account names, all in the job's
+//! environment. The versions are those team-hub's runners install for it, and those its own suite
+//! (`e2e/package.json`) is tested with.
+
+use serde::Serialize;
+
+use crate::scenarios::ts_string;
+use crate::types::{E2eAccount, E2eScenarioFile, E2eSettings};
+
+/// Where the suite goes in a repository unless the project's test settings name a folder.
+pub const DEFAULT_FOLDER: &str = "e2e";
+/// The packages of the suite, pinned: e2e and its web engine as team-hub's own suite has them, and
+/// the AI SDK packages the organization's model is built with (the runner's `MODEL_PACKAGES`).
+pub const PACKAGES: [(&str, &str); 5] =
+    [("e2e", "0.26.1"), ("@e2e-dev/web", "0.17.2"), ("ai", "7.0.186"), ("@ai-sdk/anthropic", "4.0.112"), ("@ai-sdk/openai-compatible", "3.0.97")];
+/// The variable the suite reads the address of the app from.
+pub const APP_URL_VARIABLE: &str = "APP_URL";
+/// The address the config falls back to without `APP_URL`, so that it still loads (`e2e list`).
+const LOCAL_APP: &str = "http://localhost:3000";
+/// Where the setup tests that sign in as the accounts go, inside the suite's folder.
+pub const SETUP_FOLDER: &str = "tests/setup";
+
+/// What the runner of an exploration or a `scenarios` job is handed with it: the suite's folder in
+/// the repository and its files, for when it finds no suite there, or has no repository to check out.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scaffold {
+    pub folder: String,
+    pub files: Vec<E2eScenarioFile>,
+}
+
+/// The scaffold for a job of project `project_key` with `settings`: the tests made from an
+/// exploration go into `tests_folder`, relative to the suite's folder.
+pub fn for_job(project_key: &str, settings: &E2eSettings, tests_folder: &str) -> Scaffold {
+    Scaffold { folder: folder_of(settings), files: files(project_key, &settings.accounts, tests_folder) }
+}
+
+/// The folder of the repository the suite goes into: the project's "Directory of the suite" when
+/// one is set (a folder on which the runners then find the suite), else `DEFAULT_FOLDER`.
+pub fn folder_of(settings: &E2eSettings) -> String {
+    match settings.directory.trim() {
+        "" => DEFAULT_FOLDER.to_string(),
+        directory => directory.to_string(),
+    }
+}
+
+/// The suite's files, each path relative to its folder: `package.json`, `e2e.config.ts`, a setup
+/// test for each of `accounts`, `README.md` and a `.gitignore` of what e2e and npm write there. Its
+/// config finds the tests in `tests/` and in `tests_folder` (the folder the tests made from an
+/// exploration go into, relative to the suite's).
+pub fn files(project_key: &str, accounts: &[E2eAccount], tests_folder: &str) -> Vec<E2eScenarioFile> {
+    let mut files = vec![
+        E2eScenarioFile { path: "package.json".to_string(), content: package_json(project_key) },
+        E2eScenarioFile { path: "e2e.config.ts".to_string(), content: config(accounts, tests_folder) },
+    ];
+
+    files.extend(accounts.iter().map(|account| E2eScenarioFile { path: setup_file(&account.name), content: setup(&account.name) }));
+    files.push(E2eScenarioFile { path: "README.md".to_string(), content: readme(project_key, accounts) });
+    files.push(E2eScenarioFile { path: ".gitignore".to_string(), content: "node_modules/\n.e2e/\n".to_string() });
+
+    files
+}
+
+/// The setup test that signs in as the account `name`, relative to the suite's folder.
+pub fn setup_file(name: &str) -> String {
+    format!("{SETUP_FOLDER}/{name}.setup.e2e.ts")
+}
+
+/// The test files the config finds: those in `tests/`, and in the folder the tests made from an
+/// exploration go into when that is another one.
+fn test_patterns(tests_folder: &str) -> Vec<String> {
+    let mut patterns = vec!["tests/**/*.e2e.ts".to_string()];
+
+    match tests_folder.trim_matches('/') {
+        "tests" => {}
+        inside if inside.starts_with("tests/") => {}
+        "" => patterns.push("*.e2e.ts".to_string()),
+        other => patterns.push(format!("{other}/**/*.e2e.ts")),
+    }
+
+    patterns
+}
+
+/// The suite's `package.json`, its fields in the order people write them.
+fn package_json(project_key: &str) -> String {
+    let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    let name: String = project_key.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let dependencies: Vec<String> = PACKAGES.iter().map(|(package, version)| format!("    {}: {}", text(package), text(version))).collect();
+
+    format!(
+        "{{\n  \"name\": {},\n  \"private\": true,\n  \"type\": \"module\",\n  \"description\": {},\n  \"scripts\": {{\n    \"e2e\": \"e2e run\",\n    \"explore\": \"e2e explore\"\n  }},\n  \"devDependencies\": {{\n{}\n  }},\n  \"engines\": {{\n    \"node\": \"^22.22.3 || >=24.8.0\"\n  }}\n}}\n",
+        text(&format!("{}-e2e", if name.is_empty() { "app" } else { &name })),
+        text("End-to-end tests of the app, run with the e2e framework; set up by team-hub (README.md)"),
+        dependencies.join(",\n")
+    )
+}
+
+fn config(accounts: &[E2eAccount], tests_folder: &str) -> String {
+    let entries: String = accounts
+        .iter()
+        .map(|account| format!("  {}: [process.env.{}, process.env.{}],\n", ts_string(&account.name), account.username_secret, account.password_secret))
+        .collect();
+    let patterns: Vec<String> = test_patterns(tests_folder).iter().map(|pattern| ts_string(pattern)).collect();
+
+    format!(
+        "// The e2e suite team-hub set up for this app (README.md beside this file says how to run it).\n\
+         // Nothing secret is written here: the address of the app comes from {APP_URL_VARIABLE}, and each test\n\
+         // account's user name and password from the variables named below, which team-hub's runners fill\n\
+         // from the project's secrets (Project settings → Tests).\n\
+         import type {{ E2EConfig }} from 'e2e';\n\
+         import {{ web }} from '@e2e-dev/web';\n\
+         \n\
+         /** Each test account, and the variables that hold its user name and password. */\n\
+         const accounts: Record<string, [string | undefined, string | undefined]> = {{\n\
+         {entries}\
+         }};\n\
+         \n\
+         // An account is declared only with both values: e2e refuses a config with a password missing.\n\
+         const credentials = Object.fromEntries(\n\
+         \x20 Object.entries(accounts).flatMap(([name, [username, password]]) => (username && password ? [[name, {{ username, password }}]] : [])),\n\
+         );\n\
+         \n\
+         export default {{\n\
+         \x20 targets: [{{ name: 'chromium', engine: web(), app: {{ url: process.env.{APP_URL_VARIABLE} ?? {} }} }}],\n\
+         \x20 tests: [{}],\n\
+         \x20 ...(Object.keys(credentials).length === 0 ? {{}} : {{ credentials }}),\n\
+         }} satisfies E2EConfig;\n",
+        ts_string(LOCAL_APP),
+        patterns.join(", "),
+    )
+}
+
+/// A setup test that signs in as the account `name` and saves its session under that name: a
+/// generic sign-in, as an agent step given the account's user name and password (the model sees
+/// the password only as a handle, and the runner types it), checked by an assertion before the
+/// session is saved (`docs/authentication.mdx` of the e2e package).
+fn setup(name: &str) -> String {
+    let quoted = ts_string(name);
+
+    format!(
+        "// Generated by team-hub: signs in as the test account {quoted} and saves its session, for the tests and\n\
+         // explorations that start signed in as it (`session: {quoted}`, `e2e explore --session {name}`).\n\
+         // Its user name and password come from e2e.config.ts; the agent types them and never sees the password.\n\
+         import {{ credentials, test }} from 'e2e';\n\
+         \n\
+         test.setup({}, {{ sessions: [{quoted}] }}, async ({{ app, agent, session }}) => {{\n\
+         \x20 const account = credentials.user({quoted});\n\
+         \n\
+         \x20 await app.open();\n\
+         \x20 await agent.act('Sign in with the given user name and password', {{ params: {{ username: account.username, password: account.password }} }});\n\
+         \x20 await agent.assert('A user is signed in');\n\
+         \x20 await session.save({quoted});\n\
+         }});\n",
+        ts_string(&format!("sign in as {name}"))
+    )
+}
+
+fn readme(project_key: &str, accounts: &[E2eAccount]) -> String {
+    let variables: String = accounts
+        .iter()
+        .map(|account| format!("- `{}` and `{}`: the user name and password of the test account `{}`\n", account.username_secret, account.password_secret, account.name))
+        .collect();
+    let example: String = accounts.iter().map(|account| format!("{}=… {}=… ", account.username_secret, account.password_secret)).collect();
+
+    format!(
+        "# End-to-end tests\n\
+         \n\
+         The e2e suite of project {project_key}, set up by team-hub: it tests the app by its address with the\n\
+         [e2e framework](https://e2e.com/docs), whatever the app is written in. It needs nothing of the app's own\n\
+         code or dependencies, only Node.js 22.22 or newer.\n\
+         \n\
+         ## Running it\n\
+         \n\
+         ```\n\
+         npm install\n\
+         npx e2e-web install chromium\n\
+         {APP_URL_VARIABLE}=https://staging.example.com {example}npx e2e run\n\
+         ```\n\
+         \n\
+         The variables it reads:\n\
+         \n\
+         - `{APP_URL_VARIABLE}`: the address of the app under test ({LOCAL_APP} without it)\n\
+         {variables}\
+         \n\
+         team-hub's runners fill the accounts' variables from the project's secrets (Project settings → Tests).\n\
+         Add `{APP_URL_VARIABLE}` there under Variables as well: they fill it with the app to explore only while the\n\
+         suite is team-hub's own, not once it is in the repository.\n\
+         \n\
+         Tests and explorations take agent steps, which need a model: team-hub's runners add the organization's\n\
+         model. To run them elsewhere, set `agents.default.model` in `e2e.config.ts` (https://e2e.com/docs/models).\n\
+         \n\
+         ## Repro tests\n\
+         \n\
+         The tests made from the findings of an exploration are tagged `bugbash`: each fails until its finding is\n\
+         fixed. Leave them out of the runs that gate merges:\n\
+         \n\
+         ```\n\
+         npx e2e run --exclude-tag bugbash\n\
+         ```\n\
+         \n\
+         ## Exploring\n\
+         \n\
+         ```\n\
+         npx e2e explore 'Explore the checkout like a first-time buyer; stop before paying'\n\
+         ```\n\
+         \n\
+         `--session <account>` starts signed in as a test account: its setup test in `{SETUP_FOLDER}/` signs in first.\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(name: &str, username: &str, password: &str) -> E2eAccount {
+        E2eAccount { name: name.into(), username_secret: username.into(), password_secret: password.into() }
+    }
+
+    #[test]
+    fn the_suite_is_a_package_with_pinned_versions_a_config_a_setup_test_per_account_and_a_readme() {
+        let accounts = [account("admin", "ADMIN_USER", "ADMIN_PASSWORD"), account("team.lead", "LEAD_USER", "LEAD_PASSWORD")];
+        let files = files("WEB", &accounts, "tests");
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+
+        assert_eq!(paths, ["package.json", "e2e.config.ts", "tests/setup/admin.setup.e2e.ts", "tests/setup/team.lead.setup.e2e.ts", "README.md", ".gitignore"]);
+
+        let manifest: serde_json::Value = serde_json::from_str(&files[0].content).unwrap();
+        assert!(files[0].content.starts_with("{\n  \"name\": \"web-e2e\",\n  \"private\": true,"), "{}", files[0].content);
+        assert_eq!(manifest["name"], "web-e2e");
+        assert_eq!(manifest["scripts"], serde_json::json!({ "e2e": "e2e run", "explore": "e2e explore" }));
+        assert_eq!(manifest["devDependencies"]["e2e"], "0.26.1");
+        assert_eq!(manifest["devDependencies"]["@e2e-dev/web"], "0.17.2");
+        assert_eq!(manifest["devDependencies"].as_object().unwrap().len(), PACKAGES.len());
+
+        // The config imports the framework (so runners find it as a suite), reads the address and each
+        // account from the environment by name, and declares only the accounts whose values are there.
+        let config = &files[1].content;
+        assert!(config.contains("import type { E2EConfig } from 'e2e';"), "{config}");
+        assert!(config.contains("app: { url: process.env.APP_URL ?? \"http://localhost:3000\" }"), "{config}");
+        assert!(config.contains("  \"admin\": [process.env.ADMIN_USER, process.env.ADMIN_PASSWORD],\n"), "{config}");
+        assert!(config.contains("  \"team.lead\": [process.env.LEAD_USER, process.env.LEAD_PASSWORD],\n"), "{config}");
+        assert!(config.contains("(username && password ? [[name, { username, password }]] : [])"), "{config}");
+        assert!(config.contains("tests: [\"tests/**/*.e2e.ts\"],"), "{config}");
+
+        // A setup test per account saves the session of its name.
+        let setup = &files[2].content;
+        assert!(setup.contains("test.setup(\"sign in as admin\", { sessions: [\"admin\"] }, async ({ app, agent, session }) => {"), "{setup}");
+        assert!(setup.contains("const account = credentials.user(\"admin\");"), "{setup}");
+        assert!(setup.contains("params: { username: account.username, password: account.password }"), "{setup}");
+        assert!(setup.contains("await session.save(\"admin\");"), "{setup}");
+
+        let readme = &files[4].content;
+        assert!(readme.contains("npx e2e run --exclude-tag bugbash"), "{readme}");
+        assert!(readme.contains("APP_URL=https://staging.example.com ADMIN_USER=… ADMIN_PASSWORD=… LEAD_USER=… LEAD_PASSWORD=… npx e2e run"), "{readme}");
+        assert!(readme.contains("`ADMIN_USER` and `ADMIN_PASSWORD`: the user name and password of the test account `admin`"), "{readme}");
+    }
+
+    #[test]
+    fn without_accounts_the_config_declares_none_and_finds_the_tests_in_the_folder_they_go_into() {
+        let files = files("WEB", &[], "regression/cart");
+        let config = &files[1].content;
+
+        assert_eq!(files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["package.json", "e2e.config.ts", "README.md", ".gitignore"]);
+        assert!(config.contains("const accounts: Record<string, [string | undefined, string | undefined]> = {\n};"), "{config}");
+        assert!(config.contains("tests: [\"tests/**/*.e2e.ts\", \"regression/cart/**/*.e2e.ts\"],"), "{config}");
+        assert!(super::config(&[], "").contains("tests: [\"tests/**/*.e2e.ts\", \"*.e2e.ts\"],"));
+        assert!(super::config(&[], "tests/cart").contains("tests: [\"tests/**/*.e2e.ts\"],"));
+    }
+
+    #[test]
+    fn the_suite_goes_into_the_folder_the_settings_name_else_e2e() {
+        let mut settings = E2eSettings {
+            repo: None,
+            project_repo: None,
+            git_ref: "main".into(),
+            directory: String::new(),
+            install_command: String::new(),
+            run_args: String::new(),
+            video: crate::types::E2eVideoMode::On,
+            trace: crate::types::E2eTraceMode::On,
+            env: Default::default(),
+            secret_names: Vec::new(),
+            timeout_minutes: 30,
+            app_url: None,
+            accounts: Vec::new(),
+        };
+
+        assert_eq!(folder_of(&settings), "e2e");
+        settings.directory = "tests/browser".into();
+        assert_eq!(folder_of(&settings), "tests/browser");
+    }
+}

@@ -269,8 +269,8 @@ export const polish: Record<string, string> = {
 
   // ---- the settings of a project's tests ----
   'Running the tests': 'Uruchamianie testów',
-  'A runner checks the repository out, installs the suite and runs it with recording on. Set the repository to let members start test jobs from the Tests page.':
-    'Runner pobiera repozytorium, instaluje zależności testów i uruchamia je z włączonym nagrywaniem. Ustaw repozytorium, aby członkowie projektu mogli uruchamiać testy ze strony Testy.',
+  'A runner checks the repository out, installs the suite and runs it with recording on. Set the repository to let members start test jobs from the Tests page. An app to explore needs no repository and no suite: team-hub’s own suite explores it.':
+    'Runner pobiera repozytorium, instaluje zależności testów i uruchamia je z włączonym nagrywaniem. Ustaw repozytorium, aby członkowie projektu mogli uruchamiać testy ze strony Testy. Aplikacja do eksplorowania nie potrzebuje repozytorium ani zestawu testów: eksploruje ją własny zestaw team-hub.',
   'owner/name on GitHub. Empty: {repo}, the repository connected in the project’s GitHub settings, and it follows them.':
     'właściciel/nazwa na GitHubie. Puste: {repo}, repozytorium podłączone w ustawieniach GitHub projektu; zmiana tam zmienia też to.',
   'owner/name on GitHub. Empty: the repository connected in the project’s GitHub settings; with none, no test jobs.':
@@ -411,8 +411,22 @@ export const polish: Record<string, string> = {
   Goal: 'Cel',
   App: 'Aplikacja',
   'App to explore': 'Aplikacja do eksplorowania',
-  'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.':
-    'Adres, który otwiera eksploracja (Testy → Eksploruj aplikację): konfiguracja zestawu testów jest na niego kierowana. Agent klika swobodnie i może zmieniać dane, więc podaj kopię testową albo stagingową, nie produkcję. Puste: bez eksploracji.',
+  'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it, or team-hub’s own suite when the repository has none or there is no repository. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.':
+    'Adres, który otwiera eksploracja (Testy → Eksploruj aplikację): konfiguracja zestawu testów jest na niego kierowana, a gdy repozytorium go nie ma albo nie ma repozytorium, własny zestaw team-hub. Agent klika swobodnie i może zmieniać dane, więc podaj kopię testową albo stagingową, nie produkcję. Puste: bez eksploracji.',
+  'The project has no repository: the runner explores in team-hub’s own suite.': 'Projekt nie ma repozytorium: runner eksploruje we własnym zestawie team-hub.',
+  'None: team-hub’s own suite opens the app': 'Brak: aplikację otwiera własny zestaw team-hub',
+  'Test accounts': 'Konta testowe',
+  'What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first.':
+    'Tymi kontami loguje się własny zestaw team-hub, gdy repozytorium nie ma zestawu e2e albo nie ma repozytorium: każde wskazuje sekrety z nazwą użytkownika i hasłem. Eksploracja może zacząć zalogowana jako jedno z nich; najpierw loguje się test przygotowawczy.',
+  'Pick a secret': 'Wybierz sekret',
+  'Account name': 'Nazwa konta',
+  'Secret with the user name of {name}': 'Sekret z nazwą użytkownika konta {name}',
+  'Secret with the password of {name}': 'Sekret z hasłem konta {name}',
+  'Remove account': 'Usuń konto',
+  'Add account': 'Dodaj konto',
+  'Add the secrets with its user name and password first.': 'Najpierw dodaj sekrety z nazwą użytkownika i hasłem.',
+  'Scenarios go to the project’s repository as a pull request, and it has none: a project administrator sets it in the project’s test settings.':
+    'Scenariusze trafiają do repozytorium projektu jako pull request, a projekt go nie ma: ustawia je administrator projektu w ustawieniach testów.',
   'No app to explore is set for this project.': 'Ten projekt nie ma ustawionej aplikacji do eksplorowania.',
   'Set the app to explore': 'Ustaw aplikację do eksplorowania',
   'A project administrator sets the app to explore in the project’s settings.': 'Aplikację do eksplorowania ustawia administrator projektu w jego ustawieniach.',
@@ -507,8 +521,10 @@ export const polish: Record<string, string> = {
   'The organization has spent this month’s budget for the model: an exploration starts again once an owner raises the cap in Settings → AI agents.':
     'Organizacja wydała już tegomiesięczny budżet na model: eksploracje ruszą znowu, gdy właściciel podniesie limit w Ustawienia → Agenci AI.',
   'Start signed in as session': 'Zacznij zalogowany jako sesja',
-  'Optional: the name of a session your suite’s setup tests save, such as owner. Never type a password into the goal: the model reads it and the job list shows it.':
-    'Opcjonalne: nazwa sesji, którą zapisują testy przygotowawcze zestawu, na przykład owner. Nigdy nie wpisuj hasła w cel: czyta go model i widać go na liście zadań.',
+  'Optional: the name of a session your suite’s setup tests save, such as owner.': 'Opcjonalne: nazwa sesji, którą zapisują testy przygotowawcze zestawu, na przykład owner.',
+  'Optional: one of the project’s test accounts ({names}), or a session your suite’s setup tests save.':
+    'Opcjonalne: jedno z kont testowych projektu ({names}) albo sesja, którą zapisują testy przygotowawcze zestawu.',
+  'Never type a password into the goal: the model reads it and the job list shows it.': 'Nigdy nie wpisuj hasła w cel: czyta go model i widać go na liście zadań.',
   Model: 'Model',
   '{provider}, with the organization’s key. A model your suite sets itself is used instead.':
     '{provider}, z kluczem organizacji. Jeśli zestaw sam ustawia model, używany jest ten model.',

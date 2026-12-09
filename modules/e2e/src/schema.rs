@@ -400,6 +400,22 @@ CREATE TABLE e2e_scenario (
     PRIMARY KEY (job_id, position)
 );
 "#,
+    // Explorations and scenarios for any repository, and for a project with only an app (TEAM-24,
+    // `docs/e2e-jobs.md` → "Without a suite in the repository"): a runner explores in a suite of its
+    // own made from team-hub's scaffold, and the tests made from an exploration bring that suite
+    // into a repository that has none.
+    r#"
+-- The project's named test accounts, as JSON: [{"name", "usernameSecret", "passwordSecret"}], each
+-- naming two of the project's secrets.
+ALTER TABLE e2e_settings ADD COLUMN accounts TEXT NOT NULL DEFAULT '[]';
+-- The job may need a suite the runner makes itself: the project has no repository (the job then
+-- has an empty repo and ref), or nothing shows yet that its repository has a suite. Only a runner
+-- that says it makes one ('own-suite') is handed such a job.
+ALTER TABLE e2e_job ADD COLUMN own_suite INTEGER NOT NULL DEFAULT 0;
+-- A 'scenarios' job whose runner found no suite in the repository and verified the tests in one
+-- it made from team-hub's scaffold: the pull request adds that suite with them.
+ALTER TABLE e2e_job ADD COLUMN scenario_scaffold INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 #[cfg(test)]

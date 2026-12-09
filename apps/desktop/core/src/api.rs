@@ -108,8 +108,11 @@ impl RunnerIdentity {
             // organization's model it is handed for an exploration and starts signed in as the job's
             // session ("org-model", TEAM-27), which an older runner drops. And it verifies the tests
             // made from an exploration ("scenarios", TEAM-30, docs/e2e-jobs.md → "Scenarios from an
-            // exploration"), which an older runner would take for a run of the suite.
-            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios"],
+            // exploration"), which an older runner would take for a run of the suite. And where the
+            // repository has no e2e suite, or there is no repository, it explores and verifies in a
+            // suite of its own made from team-hub's scaffold ("own-suite", TEAM-24, docs/e2e-jobs.md →
+            // "Without a suite in the repository"), which an older runner fails for want of a suite.
+            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite"],
         });
 
         if let Some(projects) = &self.projects {
@@ -565,8 +568,9 @@ impl HubClient {
 
     /// The report of `e2e run` over the tests a `scenarios` job verified, with the folder of the
     /// suite (from the repository's root) they ran in: how many verified, and how many did not.
-    pub fn send_scenarios_report(&self, job_id: i64, suite: &str, report: Vec<u8>) -> CoreResult<(i64, i64)> {
-        let url = format!("{}{E2E}/jobs/{job_id}/scenarios-report?suite={}", self.base, encode(suite));
+    /// With `scaffold`, the tests were verified in team-hub's own suite, which goes into `suite` with them.
+    pub fn send_scenarios_report(&self, job_id: i64, suite: &str, scaffold: bool, report: Vec<u8>) -> CoreResult<(i64, i64)> {
+        let url = format!("{}{E2E}/jobs/{job_id}/scenarios-report?suite={}{}", self.base, encode(suite), if scaffold { "&scaffold=1" } else { "" });
         let request = self.upload_agent.post(url).header("Authorization", self.authorization()).header("Content-Type", "application/json");
         let answer: Value = Self::finish(request.send(&report[..]))?;
 

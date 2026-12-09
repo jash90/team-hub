@@ -3,7 +3,9 @@
 // "Exploring the app"). The address is the project's setting; the goal is what a member types, and
 // where it is carried out what a member picks, as for a run. The model is the organization's, as
 // an owner set it in Settings → AI agents (TEAM-27): its runner is handed the provider, the model
-// and the key, unless the suite's own config sets a model of its own.
+// and the key, unless the suite's own config sets a model of its own. A project needs no repository
+// to explore (TEAM-24): without one, or without an e2e suite in it, the runner explores in
+// team-hub's own suite, which signs in as the project's test accounts.
 
 import { useState, type FormEvent } from 'react';
 
@@ -26,12 +28,13 @@ import { BASE, jobPath } from './shared.tsx';
 /** As much as `e2e explore` takes for a goal. */
 export const GOAL_MAX = 2000;
 
-/** Why nothing can be explored yet, or null when an exploration can start. */
-export function exploreBlocker(settings: E2eSettings): string | null {
-  if (settings.repo === null && settings.projectRepo === null) {
-    return t('No repository is set for this project’s tests.');
-  }
+/** Whether the project's tests have a repository: without one, an exploration runs in team-hub's own suite. */
+export function hasRepository(settings: E2eSettings): boolean {
+  return settings.repo !== null || settings.projectRepo !== null;
+}
 
+/** Why nothing can be explored yet, or null when an exploration can start: only the app is needed. */
+export function exploreBlocker(settings: E2eSettings): string | null {
   if (settings.appUrl === null) {
     return t('No app to explore is set for this project.');
   }
@@ -56,6 +59,20 @@ export function goalProblem(goal: string): string | null {
   }
 
   return null;
+}
+
+/**
+ * What the session field says: the project's test accounts, which team-hub's own suite signs in as,
+ * offered by name when there are any.
+ */
+export function sessionHint(settings: E2eSettings): string {
+  const never = t('Never type a password into the goal: the model reads it and the job list shows it.');
+
+  if (settings.accounts.length > 0) {
+    return `${t('Optional: one of the project’s test accounts ({names}), or a session your suite’s setup tests save.', { names: settings.accounts.map((account) => account.name).join(', ') })} ${never}`;
+  }
+
+  return `${t('Optional: the name of a session your suite’s setup tests save, such as owner.')} ${never}`;
 }
 
 /** As long as a session's name may be (`e2e explore --session`). */
@@ -111,9 +128,12 @@ export function modelWarning(settings: AgentSettings | null): string | null {
   return null;
 }
 
-/** Whether a runner said it explores an app: a desktop app or runner from explorations on. */
-function explores(runner: Runner): boolean {
-  return runner.work.some((work) => work.module === 'e2e' && work.what.includes('explorations'));
+/**
+ * Whether a runner said it explores an app (a desktop app or runner from explorations on), and, with
+ * `ownSuite`, that it makes a suite of its own for a project without a repository (from TEAM-24 on).
+ */
+function explores(runner: Runner, ownSuite: boolean): boolean {
+  return runner.work.some((work) => work.module === 'e2e' && work.what.includes('explorations') && (!ownSuite || work.what.includes('own suites')));
 }
 
 /**
@@ -122,8 +142,8 @@ function explores(runner: Runner): boolean {
  * whether a connected runner that takes jobs from the queue explores. A runner that does not
  * explore never takes one, so it is neither offered nor counted.
  */
-export function explorers(runners: Runner[], userId: number): { nameable: Runner[]; queueExplores: boolean } {
-  const able = runners.filter(explores);
+export function explorers(runners: Runner[], userId: number, ownSuite = false): { nameable: Runner[]; queueExplores: boolean } {
+  const able = runners.filter((runner) => explores(runner, ownSuite));
 
   return {
     nameable: able.filter((runner) => runner.userId === userId || (!runner.interactive && runner.online)),
@@ -152,7 +172,9 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const goalIssue = goalProblem(goal);
   const sessionIssue = sessionProblem(session);
   const problem = goalIssue ?? sessionIssue;
-  const { nameable, queueExplores } = explorers(runners.data ?? [], user.id);
+  // Without a repository, only a runner that makes a suite of its own can take it.
+  const ownSuite = !hasRepository(settings);
+  const { nameable, queueExplores } = explorers(runners.data ?? [], user.id, ownSuite);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
   // Sent once the runners are known, so the job goes where the dialog says it goes.
   const runnersKnown = runners.data !== undefined || runners.error !== null;
@@ -197,6 +219,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
       <form id="e2e-explore-form" className="form" onSubmit={submit}>
         <p className="muted">
           {t('A runner opens {url} and an AI agent explores it toward your goal, then reports what it found, with the steps to reproduce each finding.', { url: settings.appUrl ?? '' })}
+          {ownSuite && ` ${t('The project has no repository: the runner explores in team-hub’s own suite.')}`}
         </p>
         <Field label={t('Goal')} hint={touched && goalIssue ? goalIssue : t('What to explore and how, in a sentence or a few: a page, a flow, or the whole app. Add limits right here, such as “stop before paying”.')}>
           <textarea
@@ -212,13 +235,22 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
         </Field>
         <Field
           label={t('Start signed in as session')}
-          hint={
-            touched && sessionIssue
-              ? sessionIssue
-              : t('Optional: the name of a session your suite’s setup tests save, such as owner. Never type a password into the goal: the model reads it and the job list shows it.')
-          }
+          hint={touched && sessionIssue ? sessionIssue : sessionHint(settings)}
         >
-          <input className="input mono" maxLength={SESSION_MAX} value={session} placeholder="owner" aria-label={t('Start signed in as session')} onChange={(event) => setSession(event.target.value)} />
+          <input
+            className="input mono"
+            maxLength={SESSION_MAX}
+            value={session}
+            placeholder={settings.accounts[0]?.name ?? 'owner'}
+            aria-label={t('Start signed in as session')}
+            list="e2e-explore-accounts"
+            onChange={(event) => setSession(event.target.value)}
+          />
+          <datalist id="e2e-explore-accounts">
+            {settings.accounts.map((account) => (
+              <option key={account.name} value={account.name} />
+            ))}
+          </datalist>
         </Field>
         {orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>
@@ -287,7 +319,7 @@ export function ExploreButton({ project, settings }: { project: Project; setting
 
   return (
     <span className="e2e-run-tests">
-      {blocker && settings.appUrl === null && (settings.repo !== null || settings.projectRepo !== null) && (
+      {blocker && settings.appUrl === null && (
         <span className="muted e2e-run-tests-why">
           {project.role === 'admin' ? <Link href={`/p/${project.key}/settings/e2e`}>{t('Set the app to explore')}</Link> : t('A project administrator sets the app to explore in the project’s settings.')}
         </span>

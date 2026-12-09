@@ -78,6 +78,7 @@ const UNCONFIRMED_BY_GITHUB: &str = "GitHub did not confirm it took this, but it
 /// How it says that GitHub took the pull request but did not say which (`files.rs`, `OPENED_UNSAID`):
 /// it is open.
 const OPENED_UNSAID: &str = "GitHub did not say which pull request it opened";
+const NO_REPOSITORY: &str = "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub";
 /// How long after its job ended a pull request may still be `opening`: `deliver` asks GitHub a few
 /// times, each within the client's 20 seconds. One left `opening` longer was cut short.
 const OPENING_MINUTES: i64 = 15;
@@ -604,19 +605,19 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
     let folder = folder_of(tx, exploration.project_id, request)?;
     let tests = generated(tx, &exploration, &folder, request)?;
     let settings = settings::load_with_project_repo(tx.app(), tx, access.id)?;
-    let repo = settings.repo_to_test().map(str::to_string).ok_or_else(|| {
-        ApiError::conflict("This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub")
-    })?;
+    let repo = settings.repo_to_test().map(str::to_string).ok_or_else(|| ApiError::conflict(NO_REPOSITORY))?;
     let explored = exploration.job.as_ref();
     let commit = explored.and_then(|job| job.commit.clone()).or_else(|| exploration.commit.clone());
-    let git_ref = match commit.or_else(|| explored.map(|job| job.git_ref.clone())) {
+    // An exploration of a project that had no repository then has no ref: the settings' one now.
+    let explored_ref = explored.map(|job| job.git_ref.clone()).filter(|git_ref| !git_ref.trim().is_empty());
+    let git_ref = match commit.or_else(|| explored_ref.clone()) {
         Some(git_ref) => settings::checked_ref(&git_ref)?,
         None => settings.git_ref.clone(),
     };
     // The branch the pull request goes to: the one the exploration was asked for, else the ref of
     // the project's test settings (the repository's default branch when that is a commit too).
     let branch = explored
-        .and_then(|job| job.branch.clone().or_else(|| Some(job.git_ref.clone()).filter(|git_ref| !looks_like_commit(git_ref))))
+        .and_then(|job| job.branch.clone().or_else(|| explored_ref.clone().filter(|git_ref| !looks_like_commit(git_ref))))
         .or_else(|| exploration.branch.clone().filter(|branch| !looks_like_commit(branch)))
         .or_else(|| Some(settings.git_ref.clone()).filter(|git_ref| !git_ref.trim().is_empty() && !looks_like_commit(git_ref)))
         .map(|branch| settings::checked_ref(&branch))
@@ -627,18 +628,28 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
     let on_runner = jobs::tidy(request.on_runner.as_deref(), 200);
     let on_runner_name = on_runner.as_deref().map(|runner_id| runners::pinnable(tx, user, &access, runner_id)).transpose()?;
 
+    // Without a suite in the repository the runner verifies the tests in team-hub's own, which opens
+    // the app at the address the exploration explored (TEAM-24).
+    let own_suite = !jobs::known_suite(tx, access.id)?;
+    let app_url = explored.and_then(|job| job.app_url.clone()).or_else(|| settings.app_url.clone());
+
     if let Some(runner_id) = on_runner.as_deref() {
         if !runners::runner_verifies_scenarios(tx, user.org, runner_id)? {
             return Err(ApiError::bad_request(
                 "That runner is from an older desktop app or runner: it cannot verify tests made from an exploration. Update it, or leave the job to any runner that fits",
             ));
         }
+
+        if own_suite {
+            jobs::refuse_without_own_suite(tx, user.org, runner_id)?;
+        }
     }
 
     // Nothing of the verification is uploaded, so nothing is recorded.
     tx.execute(
-        "INSERT INTO e2e_job (project_id, state, repo, git_ref, branch, video, trace, requested_by, on_runner, on_runner_name, created_at, kind, goal, source_run_id, scenario_folder)
-         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, branch, video, trace, requested_by, on_runner, on_runner_name, created_at, kind, goal, source_run_id, scenario_folder,
+                             app_url, own_suite)
+         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         rusqlite::params![
             access.id,
             repo,
@@ -651,7 +662,9 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
             E2eJobKind::Scenarios.as_str(),
             Some(exploration.goal()).filter(|goal| !goal.trim().is_empty()),
             run_id,
-            folder
+            folder,
+            app_url,
+            own_suite
         ],
     )?;
     let job_id = tx.last_insert_rowid();
@@ -752,9 +765,15 @@ pub struct ClaimedScenarios {
 pub fn claimed(connection: &Connection, job: &E2eJob) -> ApiResult<ClaimedScenarios> {
     let stored = stored_tests(connection, job.id)?;
     let tests: Vec<&GeneratedTest> = stored.iter().map(|stored| &stored.test).collect();
-    let folder: Option<String> = connection.query_row("SELECT scenario_folder FROM e2e_job WHERE id = ?1", [job.id], |row| row.get(0))?;
 
-    Ok(ClaimedScenarios { folder: folder.unwrap_or_default(), files: files_of(connection, job, &tests)? })
+    Ok(ClaimedScenarios { folder: tests_folder(connection, job.id)?, files: files_of(connection, job, &tests)? })
+}
+
+/// The folder the tests of `scenarios` job `job_id` go into, relative to the suite's.
+pub fn tests_folder(connection: &Connection, job_id: Id) -> ApiResult<String> {
+    let folder: Option<String> = connection.query_row("SELECT scenario_folder FROM e2e_job WHERE id = ?1", [job_id], |row| row.get(0))?;
+
+    Ok(folder.unwrap_or_default())
 }
 
 /// Whether the runner of job `job_id` sent the report of the tests it verified.
@@ -768,6 +787,9 @@ pub fn reported(connection: &Connection, job_id: Id) -> ApiResult<bool> {
 struct ReportOf {
     /// The folder of the suite the runner verified the tests in, relative to the repository's root.
     suite: Option<String>,
+    /// "1": the repository had no suite, and the runner verified the tests in team-hub's own, made
+    /// in that folder from the scaffold it was handed (TEAM-24).
+    scaffold: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -779,8 +801,9 @@ struct Verified {
 
 /// Records the verdict of each test of the job from the report of `e2e run`: by its file and title
 /// (the generated tests are in no describe block, so a result's title is the test's own). The model's
-/// cost is charged as for an exploration (`jobs::charge_model`).
-pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, run: &ParsedRun) -> ApiResult<(usize, usize)> {
+/// cost is charged as for an exploration (`jobs::charge_model`). With `scaffold`, the suite was made
+/// from team-hub's scaffold, and the pull request adds it.
+pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold: bool, run: &ParsedRun) -> ApiResult<(usize, usize)> {
     let held = jobs::for_its_runner(tx, user, job_id)?;
     jobs::still_open(&held)?;
 
@@ -812,7 +835,7 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, run: &Pa
     }
 
     jobs::charge_model(tx, &held, run)?;
-    tx.execute("UPDATE e2e_job SET scenario_suite = ?1 WHERE id = ?2", (suite, job_id))?;
+    tx.execute("UPDATE e2e_job SET scenario_suite = ?1, scenario_scaffold = ?2 WHERE id = ?3", (suite, scaffold, job_id))?;
     announce(tx, held.project_id, job_id, held.job.state)?;
 
     Ok((verified, rejected))
@@ -822,7 +845,8 @@ async fn post_report(State(app): State<App>, user: AuthUser, Path(id): Path<Id>,
     app.run(move |app| {
         let run = report::parse_json(&body)?;
         let suite = of.suite.unwrap_or_default();
-        let (verified, rejected) = app.write(user.actor(), |tx| record_report(tx, &user, id, &suite, &run))?;
+        let scaffold = matches!(of.scaffold.as_deref(), Some("1" | "true"));
+        let (verified, rejected) = app.write(user.actor(), |tx| record_report(tx, &user, id, &suite, scaffold, &run))?;
 
         Ok(Verified { verified, rejected })
     })
@@ -874,7 +898,8 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         return Ok(None);
     }
 
-    let suite: Option<String> = connection.query_row("SELECT scenario_suite FROM e2e_job WHERE id = ?1", [job.id], |row| row.get(0))?;
+    let (suite, scaffolded): (Option<String>, bool) =
+        connection.query_row("SELECT scenario_suite, scenario_scaffold FROM e2e_job WHERE id = ?1", [job.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let suite = suite.ok_or_else(|| ApiError::conflict(NO_SUITE))?;
     let parent = job.commit.clone().ok_or_else(|| ApiError::conflict(NO_COMMIT))?;
 
@@ -884,7 +909,17 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
     }
 
     let (run_id, goal) = header_of(connection, job)?;
-    let files: Vec<(String, String)> = files_of(connection, job, &verified)?.into_iter().map(|file| (in_suite(&suite, &file.path), file.content)).collect();
+    let mut files: Vec<(String, String)> = files_of(connection, job, &verified)?.into_iter().map(|file| (in_suite(&suite, &file.path), file.content)).collect();
+
+    // The repository had no suite: the one the tests were verified in comes with them, made as the
+    // runner was handed it (`scaffold::for_job`), beside them in its folder.
+    if scaffolded {
+        let settings = settings::load(connection, project_id)?;
+        let scaffold = crate::scaffold::files(&job.project_key, &settings.accounts, &tests_folder(connection, job.id)?);
+
+        files.splice(0..0, scaffold.into_iter().map(|file| (in_suite(&suite, &file.path), file.content)));
+    }
+
     let org_id = hub_app::services::orgs::project_org(connection, project_id)?;
     let issues: HashMap<String, String> = query_all(
         connection,
@@ -909,6 +944,13 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
 
     if !goal.trim().is_empty() {
         body.push_str(&format!("**Goal:** {}\n\n", quiet(&goal)));
+    }
+
+    if scaffolded {
+        body.push_str(&format!(
+            "### A new e2e suite (`{}`)\n\nThe repository had no e2e suite, so these tests come with the one team-hub verified them in: it tests the app by its address and needs nothing of the app's own code. Its `README.md` says how to run it; team-hub's runners find it as the repository's suite from now on. Add `APP_URL`, the address of the app under test, under Variables in the project's test settings in team-hub.\n\n",
+            if suite.is_empty() { "." } else { &suite }
+        ));
     }
 
     let section = |kind: E2eScenarioKind| -> Vec<&StoredTest> { stored.iter().filter(|stored| stored.test.kind == kind && stored.verdict == E2eScenarioVerdict::Verified).collect() };
@@ -959,8 +1001,9 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
     let mut shown: Vec<String> = verified.iter().map(|test| test.file.clone()).collect::<HashSet<_>>().into_iter().collect();
     shown.sort();
     body.push_str(&format!(
-        "### Running them\n\nIn the suite's folder (`{}`):\n\n```\nnpx e2e run {}\nnpx e2e run --exclude-tag {REPRO_TAG}\n```\n\nThe second is a run that gates merges: it leaves the repro tests out.\n",
+        "### Running them\n\nIn the suite's folder (`{}`):\n\n```\n{}npx e2e run {}\nnpx e2e run --exclude-tag {REPRO_TAG}\n```\n\nThe second is a run that gates merges: it leaves the repro tests out.\n",
         if suite.is_empty() { "." } else { &suite },
+        if scaffolded { "npm install\nnpx e2e-web install chromium\n" } else { "" },
         shown.join(" ")
     ));
 
@@ -1221,19 +1264,21 @@ fn claim_again(tx: &Tx, user: &AuthUser, job_id: Id) -> ApiResult<(E2eScenarioJo
 // ---------- routes ----------
 
 /// The scenarios jobs of an exploration, newest first, and the folder their files go into by default.
-pub fn of_run(connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResult<E2eRunScenarios> {
+pub fn of_run(app: &App, connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResult<E2eRunScenarios> {
     let (exploration, _) = exploration(connection, user, run_id, false)?;
     let ids: Vec<Id> = query_all(connection, "SELECT id FROM e2e_job WHERE source_run_id = ?1 AND kind = 'scenarios' ORDER BY id DESC", [run_id], |row| row.get(0))?;
     let jobs = ids.into_iter().map(|id| scenario_job(connection, id)).collect::<ApiResult<Vec<_>>>()?;
 
-    Ok(E2eRunScenarios { default_folder: default_folder(connection, exploration.project_id)?, jobs })
+    let has_repository = settings::load_with_project_repo(app, connection, exploration.project_id)?.repo_to_test().is_some();
+
+    Ok(E2eRunScenarios { default_folder: default_folder(connection, exploration.project_id)?, has_repository, jobs })
 }
 
 async fn run_scenarios(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<E2eRunScenarios> {
     app.run(move |app| {
         jobs::fail_stale(app)?;
 
-        app.read(|connection| of_run(connection, &user, id))
+        app.read(|connection| of_run(app, connection, &user, id))
     })
     .await
     .map(Json)

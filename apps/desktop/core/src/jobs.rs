@@ -64,6 +64,22 @@ pub const MODEL_KEY_VARIABLE: &str = "TEAM_HUB_MODEL_KEY";
 pub const MODEL_PACKAGES: [(&str, &str); 3] = [("ai", "7.0.186"), ("@ai-sdk/anthropic", "4.0.112"), ("@ai-sdk/openai-compatible", "3.0.97")];
 /// How long installing them may take.
 const MODEL_PACKAGES_TIMEOUT: Duration = Duration::from_secs(600);
+/// What team-hub's own e2e suite is made of (TEAM-24, docs/e2e-jobs.md → "Without a suite in the
+/// repository"): e2e and its web engine, pinned as the server's scaffold pins them in its
+/// package.json (`hub_mod_e2e::scaffold::PACKAGES`), and the model's packages above.
+pub const SUITE_PACKAGES: [(&str, &str); 5] =
+    [("e2e", "0.26.1"), ("@e2e-dev/web", "0.17.2"), MODEL_PACKAGES[0], MODEL_PACKAGES[1], MODEL_PACKAGES[2]];
+/// Where team-hub's own suite is made in a job's folder: beside the checkout (`src`), not in it.
+pub const OWN_SUITE: &str = "suite";
+/// The config file of team-hub's own suite.
+const OWN_SUITE_CONFIG: &str = "e2e.config.ts";
+/// The variable team-hub's own suite reads the address of the app from: a job in it gets the address
+/// it was asked for there, unless the project's variables set it. A suite of the repository's own
+/// gets nothing of the kind, whatever it reads that variable for.
+pub const APP_URL_VARIABLE: &str = "APP_URL";
+/// The files of team-hub's own suite one job is handed, at most, and what they hold together.
+const MAX_SCAFFOLD_FILES: usize = 32;
+const MAX_SCAFFOLD_BYTES: usize = 512 * 1024;
 /// What an exploration's config prints when the suite's own model wins over the organization's.
 const SUITE_MODEL_SAID: &str = "[runner] Model: the suite's own model";
 /// Set by a suite that brings its own browser: nothing is downloaded then.
@@ -80,8 +96,10 @@ pub struct TestJob {
     pub project_key: String,
     #[serde(default)]
     pub state: String,
+    /// Empty for an exploration of a project that has only an app: nothing is checked out.
+    #[serde(default)]
     pub repo: String,
-    #[serde(rename = "ref")]
+    #[serde(rename = "ref", default)]
     pub reference: String,
     /// "run" runs the suite; "list" only lists its tests; "explore" explores the app toward a
     /// goal (`e2e explore`). A server from before kinds sends none.
@@ -131,6 +149,11 @@ impl TestJob {
     /// Its tests or exploration take agent steps: the organization's model goes with it.
     fn takes_model(&self) -> bool {
         self.explores() || self.verifies_scenarios()
+    }
+
+    /// It checks a repository out: every job but an exploration of a project with only an app.
+    pub fn has_repository(&self) -> bool {
+        !self.repo.trim().is_empty()
     }
 }
 
@@ -206,6 +229,57 @@ pub struct ClaimedJob {
     /// For a `scenarios` job: the files of tests to verify.
     #[serde(default)]
     pub scenarios: Option<JobScenarios>,
+    /// For an exploration and a `scenarios` job: team-hub's own suite, made when the repository has
+    /// no suite or there is no repository (a server from before TEAM-24 sends none).
+    #[serde(default)]
+    pub scaffold: Option<JobScaffold>,
+}
+
+/// team-hub's own e2e suite (TEAM-24, docs/e2e-jobs.md → "Without a suite in the repository"): the
+/// folder of the repository it goes into with the tests made from an exploration, and its files,
+/// each path relative to that folder.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct JobScaffold {
+    pub folder: String,
+    pub files: Vec<ScenarioFile>,
+}
+
+/// What `scaffold` is, checked: a folder of the repository that is neither hidden nor out of it, and
+/// the files team-hub writes there (`package.json`, `e2e.config.ts`, `README.md`, `.gitignore` and
+/// setup tests in `tests/setup`), none twice, not too many nor too large.
+pub fn checked_scaffold(scaffold: &JobScaffold) -> Result<(&str, Vec<&ScenarioFile>), String> {
+    let normal = |path: &str| {
+        is_inside_path(path)
+            && !path.contains('\\')
+            && Path::new(path).components().all(|part| matches!(part, std::path::Component::Normal(name) if !name.to_string_lossy().starts_with(['.', '-'])))
+    };
+    let folder = scaffold.folder.trim_end_matches('/');
+    let size: usize = scaffold.files.iter().map(|file| file.content.len()).sum();
+
+    if folder.is_empty() || !normal(folder) {
+        return Err(format!("\"{}\" is not a folder of the repository team-hub's own suite can go into.", scaffold.folder));
+    }
+
+    if scaffold.files.is_empty() || scaffold.files.len() > MAX_SCAFFOLD_FILES || size > MAX_SCAFFOLD_BYTES {
+        return Err("The files of team-hub's own suite are not what team-hub writes: none, or too many.".to_string());
+    }
+
+    let mut seen = std::collections::HashSet::new();
+
+    for file in &scaffold.files {
+        let setup = file.path.strip_prefix("tests/setup/").is_some_and(|name| !name.contains('/') && name.ends_with(".setup.e2e.ts") && normal(name));
+        let known = matches!(file.path.as_str(), "package.json" | "e2e.config.ts" | "README.md" | ".gitignore") || setup;
+
+        if !known || !seen.insert(file.path.as_str()) {
+            return Err(format!("\"{}\" is not a file of team-hub's own suite.", file.path));
+        }
+    }
+
+    if !seen.contains(OWN_SUITE_CONFIG) {
+        return Err("team-hub's own suite came without its e2e.config.ts.".to_string());
+    }
+
+    Ok((folder, scaffold.files.iter().collect()))
 }
 
 /// The tests made from an exploration that a `scenarios` job verifies: files to write into the
@@ -708,6 +782,45 @@ fn reap_leftovers(groups: &[u32], user: &JobUser) {
 #[cfg(not(target_os = "linux"))]
 fn reap_leftovers(_groups: &[u32], _user: &JobUser) {}
 
+/// What a claim hands with a job beside its settings: the organization's model, the tests a
+/// `scenarios` job verifies, and team-hub's own suite.
+#[derive(Clone, Copy)]
+struct Handed<'a> {
+    model: Option<&'a JobModel>,
+    scenarios: Option<&'a JobScenarios>,
+    scaffold: Option<&'a JobScaffold>,
+}
+
+/// The suite a job works in, below the job's folder: the repository's own (`src/<dir>`), or
+/// team-hub's (`OWN_SUITE`) where the repository has none or there is no repository.
+struct Place {
+    below: PathBuf,
+    /// Its config file, in its folder.
+    config: String,
+    /// Its folder from the repository's root: the repository's suite's, or the one team-hub's own
+    /// suite goes into with the tests made from an exploration.
+    dir: String,
+    own: bool,
+}
+
+impl Place {
+    /// How the log names it.
+    fn named(&self) -> String {
+        match self.own {
+            true => "team-hub's own suite".to_string(),
+            false => shown(&self.dir).to_string(),
+        }
+    }
+
+    /// What the log puts before a path inside it.
+    fn shown(&self) -> String {
+        match self.own {
+            true => "team-hub's own suite".to_string(),
+            false => self.dir.clone(),
+        }
+    }
+}
+
 pub struct JobRunner {
     core: Arc<Core>,
     options: JobOptions,
@@ -773,7 +886,7 @@ impl JobRunner {
     pub async fn run_next(&self, stop: &mut watch::Receiver<bool>) -> CoreResult<bool> {
         let identity = self.core.job_identity()?;
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
-        let Some(ClaimedJob { job, settings, credentials, model, scenarios }) = claimed else { return Ok(false) };
+        let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold }) = claimed else { return Ok(false) };
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
@@ -792,9 +905,13 @@ impl JobRunner {
             suite_model: false,
         };
 
-        say(&format!("Test job {} for {}: {} at {}", job.id, job.project_key, job.repo, job.reference));
+        say(&match job.has_repository() {
+            true => format!("Test job {} for {}: {} at {}", job.id, job.project_key, job.repo, job.reference),
+            false => format!("Test job {} for {}: the app alone, no repository", job.id, job.project_key),
+        });
 
-        let outcome = self.carry_out(&job, &settings, work, model.as_ref(), scenarios.as_ref(), &folder, &mut session, stop).await;
+        let handed = Handed { model: model.as_ref(), scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref() };
+        let outcome = self.carry_out(&job, &settings, work, handed, &folder, &mut session, stop).await;
         let error = outcome.as_ref().err().map(Failure::text);
 
         if let Some(error) = &error {
@@ -862,25 +979,10 @@ impl JobRunner {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn carry_out(
-        &self,
-        job: &TestJob,
-        settings: &JobSettings,
-        work: Option<WorkGit>,
-        model: Option<&JobModel>,
-        scenarios: Option<&JobScenarios>,
-        folder: &Path,
-        session: &mut Session,
-        stop: &mut watch::Receiver<bool>,
-    ) -> Result<(), Failure> {
-        if let JobUser::Missing { name } = &self.options.user {
-            return Err(Failure::because(format!(
-                "This runner runs as root and has no user \"{name}\" to run a repository's code as. Create that user in its image, or name another with RUNNER_JOB_USER."
-            )));
-        }
-
-        // 1. The repository at the commit, in a folder of the job's own.
+    /// The repository at the job's ref, checked out under `folder/src`, and the suites found on it
+    /// (docs/e2e-jobs.md → "Finding the suites"). None where it has none and the job can do without
+    /// (`may_own`: an exploration or a `scenarios` job handed team-hub's own suite).
+    async fn checked_out(&self, job: &TestJob, settings: &JobSettings, work: Option<WorkGit>, may_own: bool, folder: &Path, session: &mut Session) -> Result<Vec<Suite>, Failure> {
         self.step(session, "cloning", true).await?;
 
         let (core, wanted, place) = (Arc::clone(&self.core), job.clone(), folder.to_path_buf());
@@ -899,97 +1001,249 @@ impl JobRunner {
         let (id, patch) = (job.id, JobPatch { commit: Some(commit.clone()), ..Default::default() });
         let _ = self.api(move |client| client.patch_job(id, &patch)).await;
 
-        // The suites: the one the job names, or those found on the commit (docs/e2e-jobs.md →
-        // "Finding the suites").
-        let (root, named, within, lists) = (source.clone(), job.suite.clone(), settings.directory.clone(), job.lists_tests());
-        let picked = tokio::task::spawn_blocking(move || pick_suites(&root, named.as_deref(), &within, lists, &commit))
+        // The suites: the one the job names, or those found on the commit.
+        let (root, named, within, lists, may_own) = (source.clone(), job.suite.clone(), settings.directory.clone(), job.lists_tests(), may_own && job.takes_model());
+        let picked = tokio::task::spawn_blocking(move || pick_suites(&root, named.as_deref(), &within, lists, &commit, may_own))
             .await
             .map_err(|error| Failure::because(format!("Looking for the suites failed: {error}")))?;
         let (suites, notes) = picked.map_err(Failure::Because)?;
 
         notes.iter().for_each(|note| session.push(note));
-        session.push(&format!(
-            "[runner] e2e {}: {}",
-            if suites.len() == 1 { "suite" } else { "suites" },
-            suites.iter().map(|suite| format!("{} ({})", shown(&suite.dir), suite.config)).collect::<Vec<_>>().join(", ")
-        ));
+
+        if !suites.is_empty() {
+            session.push(&format!(
+                "[runner] e2e {}: {}",
+                if suites.len() == 1 { "suite" } else { "suites" },
+                suites.iter().map(|suite| format!("{} ({})", shown(&suite.dir), suite.config)).collect::<Vec<_>>().join(", ")
+            ));
+        }
+
+        Ok(suites)
+    }
+
+    /// The suites' dependencies, each folder once: with the project's install command, or one
+    /// picked from the lockfile where they go.
+    async fn install(&self, settings: &JobSettings, source: &Path, suites: &[Suite], session: &mut Session, stop: &mut watch::Receiver<bool>) -> Result<(), Failure> {
+        if settings.install_command.trim().is_empty() {
+            return Ok(());
+        }
+
+        let mut installed_in: Vec<String> = Vec::new();
+
+        for suite in suites {
+            let (place, why) = suites::install_folder(source, &suite.dir);
+
+            if installed_in.contains(&place) {
+                continue;
+            }
+
+            let command = match settings.install_auto {
+                true => {
+                    let (command, lockfile) = suites::install_command(source, &place);
+                    let from = lockfile.map_or_else(|| "no lockfile".to_string(), |name| format!("from {name}"));
+
+                    session.push(&format!("[runner] Installing in {} ({why}) with {command} ({from})", shown(&place)));
+                    command
+                }
+                false => {
+                    session.push(&format!("[runner] Installing in {} ({why})", shown(&place)));
+                    settings.install_command.clone()
+                }
+            };
+
+            let installed = self.exec(session, stop, "sh", &["-c".to_string(), command.clone()], &source.join(&place)).await?;
+
+            if installed != Some(0) {
+                return Err(Failure::because(format!("The install command ended with {}: {command}", exit_text(installed))));
+            }
+
+            installed_in.push(place);
+        }
+
+        Ok(())
+    }
+
+    /// The browser the web engine wants, in the browsers' folder kept between jobs.
+    async fn install_browser(&self, session: &mut Session, stop: &mut watch::Receiver<bool>, suite: &Path) -> Result<(), Failure> {
+        let installed = self.exec(session, stop, "npx", &owned(&["--no", "--", "e2e-web", "install", "chromium"]), suite).await?;
+
+        if installed != Some(0) {
+            return Err(Failure::because(format!("The browser could not be installed (npx e2e-web install chromium ended with {}).", exit_text(installed))));
+        }
+
+        Ok(())
+    }
+
+    /// team-hub's own e2e suite (docs/e2e-jobs.md → "Without a suite in the repository"), where the
+    /// repository has none or there is no repository: made in the job's folder beside the checkout
+    /// from the `scaffold` the server handed, with the runner's own packages of `SUITE_PACKAGES`
+    /// (installed once for the runner and linked as its `node_modules`) and the browser. Nothing of
+    /// the repository is installed or run. It brings no model of its own: the organization's is
+    /// taken as it is.
+    #[allow(clippy::too_many_arguments)]
+    async fn own_suite<'a>(
+        &self,
+        job: &TestJob,
+        scaffold: &JobScaffold,
+        model: Option<&'a JobModel>,
+        folder: &Path,
+        owner: Option<(u32, u32)>,
+        session: &mut Session,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(Place, Option<&'a JobModel>), Failure> {
+        let (dir, files) = checked_scaffold(scaffold).map_err(Failure::Because)?;
+
+        // The tests made from an exploration bring the suite into the repository with them: nothing
+        // the repository has may be replaced by it.
+        if job.verifies_scenarios() {
+            let checkout = folder.join("src").join(dir);
+
+            if let Some(there) = files.iter().find(|file| std::fs::symlink_metadata(checkout.join(&file.path)).is_ok()) {
+                return Err(Failure::because(format!(
+                    "The repository has no e2e suite, but it has {dir}/{}, where team-hub's own suite would go with the tests: name another folder for it in Project settings → Tests (Directory of the suite).",
+                    there.path
+                )));
+            }
+        }
+
+        session.push(match job.has_repository() {
+            true => "[runner] No e2e suite in the repository: team-hub's own suite is made beside the checkout, and nothing of the repository is installed",
+            false => "[runner] The project has no repository: team-hub's own e2e suite opens the app",
+        });
+
+        // The app it opens, unless the project's variables name another.
+        if let Some(app_url) = job.app_url.as_ref().filter(|url| !url.trim().is_empty()) {
+            session.env.entry(APP_URL_VARIABLE.to_string()).or_insert_with(|| app_url.clone());
+        }
+
+        let modules = match self.model_packages(session, stop, &SUITE_PACKAGES, "team-hub's own e2e suite").await? {
+            Ok(modules) => modules,
+            Err(reason) => return Err(Failure::because(format!("team-hub's own e2e suite could not be installed: {reason}"))),
+        };
+        let below = PathBuf::from(OWN_SUITE);
+
+        make_folders_below(folder, Path::new(""), &below, owner).map_err(|error| Failure::because(format!("The folder of team-hub's own suite could not be made: {error}")))?;
+
+        for file in &files {
+            let path = Path::new(&file.path);
+            let (parent, name) = (path.parent().unwrap_or(Path::new("")), path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+
+            make_folders_below(folder, &below, parent, owner)
+                .and_then(|()| write_below(folder, &below.join(parent), &name, file.content.as_bytes(), owner))
+                .map_err(|error| Failure::because(format!("{} of team-hub's own suite could not be written: {error}", file.path)))?;
+        }
+
+        link_below(folder, &below, "node_modules", &modules, owner).map_err(|error| Failure::because(format!("team-hub's own suite could not be given its packages: {error}")))?;
+
+        // It brings no browser: the one the web engine downloads, whatever the project's variables say.
+        self.install_browser(session, stop, &folder.join(&below)).await?;
+
+        let model = match model {
+            Some(model) if model.is_known() => Some(model),
+            Some(model) => {
+                session.push(&format!("[runner] The organization's model speaks \"{}\", which this runner does not know; update it. team-hub's own suite has no model of its own.", model.wire));
+                // The key went with the job, but no model of it runs: it costs the key nothing.
+                session.suite_model = true;
+                None
+            }
+            None => {
+                session.push("[runner] Model: none (team-hub handed no model key of the organization), and team-hub's own suite has none of its own");
+                None
+            }
+        };
+
+        Ok((Place { below, config: OWN_SUITE_CONFIG.to_string(), dir: dir.to_string(), own: true }, model))
+    }
+
+    async fn carry_out(
+        &self,
+        job: &TestJob,
+        settings: &JobSettings,
+        work: Option<WorkGit>,
+        handed: Handed<'_>,
+        folder: &Path,
+        session: &mut Session,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(), Failure> {
+        let Handed { model, scenarios, scaffold } = handed;
+
+        if let JobUser::Missing { name } = &self.options.user {
+            return Err(Failure::because(format!(
+                "This runner runs as root and has no user \"{name}\" to run a repository's code as. Create that user in its image, or name another with RUNNER_JOB_USER."
+            )));
+        }
+
+        let source = folder.join("src");
+        let home = folder.join("home");
+
+        // 1. The repository at the commit, in a folder of the job's own; nothing for an exploration
+        // of a project that has only an app.
+        let suites = match job.has_repository() {
+            true => self.checked_out(job, settings, work, scaffold.is_some(), folder, session).await?,
+            false => {
+                self.step(session, "installing", true).await?;
+                std::fs::create_dir_all(&home).map_err(|error| Failure::because(format!("The job's folder could not be made: {error}")))?;
+                self.hand_over(folder).map_err(|error| Failure::because(format!("The job's folder could not be given to the job's user: {error}")))?;
+                Vec::new()
+            }
+        };
 
         // What the suite's processes get: this, and nothing else of the runner's.
         session.env = self.environment(&home, settings);
 
-        // 2. The suites' dependencies, then the browser its engine wants.
-        self.step(session, "installing", false).await?;
+        let owner = match &self.options.user {
+            JobUser::Other { uid, gid, .. } => Some((*uid, *gid)),
+            JobUser::Same | JobUser::Missing { .. } => None,
+        };
 
-        if !settings.install_command.trim().is_empty() {
-            let mut installed_in: Vec<String> = Vec::new();
+        // 2. The suite and the browser its engine wants: the repository's own suite with its
+        // dependencies, or, without one, team-hub's own (docs/e2e-jobs.md → "Without a suite in the
+        // repository"), which installs nothing of the repository's.
+        let (place, model) = match suites.first() {
+            None => {
+                let scaffold = scaffold.ok_or_else(|| Failure::because("The job has no repository, and team-hub handed no suite to explore in. Update team-hub."))?;
 
-            for suite in &suites {
-                let (place, why) = suites::install_folder(&source, &suite.dir);
-
-                if installed_in.contains(&place) {
-                    continue;
+                if job.has_repository() {
+                    self.step(session, "installing", false).await?;
                 }
 
-                let command = match settings.install_auto {
-                    true => {
-                        let (command, lockfile) = suites::install_command(&source, &place);
-                        let from = lockfile.map_or_else(|| "no lockfile".to_string(), |name| format!("from {name}"));
+                self.own_suite(job, scaffold, model, folder, owner, session, stop).await?
+            }
+            Some(picked) => {
+                self.step(session, "installing", false).await?;
+                self.install(settings, &source, &suites, session, stop).await?;
 
-                        session.push(&format!("[runner] Installing in {} ({why}) with {command} ({from})", shown(&place)));
-                        command
-                    }
-                    false => {
-                        session.push(&format!("[runner] Installing in {} ({why})", shown(&place)));
-                        settings.install_command.clone()
-                    }
+                if job.lists_tests() {
+                    return self.list_tests(job, &source, &suites, session, stop).await;
+                }
+
+                let suite = source.join(&picked.dir);
+
+                if !session.env.contains_key(OWN_BROWSER_VARIABLE) {
+                    self.install_browser(session, stop, &suite).await?;
+                }
+
+                // An exploration's model is made ready before the job is said to be exploring:
+                // adding its packages is part of installing, and the server hears with that step
+                // when the suite's own model is used instead.
+                let model = match job.takes_model() {
+                    true => self.organization_model(session, stop, folder, &picked.dir, model, owner).await?,
+                    false => None,
                 };
+                let place = Place { below: Path::new("src").join(&picked.dir), config: picked.config.clone(), dir: picked.dir.clone(), own: false };
 
-                let installed = self.exec(session, stop, "sh", &["-c".to_string(), command.clone()], &source.join(&place)).await?;
-
-                if installed != Some(0) {
-                    return Err(Failure::because(format!("The install command ended with {}: {command}", exit_text(installed))));
-                }
-
-                installed_in.push(place);
+                (place, model)
             }
-        }
-
-        if job.lists_tests() {
-            return self.list_tests(job, &source, &suites, session, stop).await;
-        }
-
-        let Some(picked) = suites.first() else { return Err(Failure::because("No suite to run.")) };
-        let suite = source.join(&picked.dir);
-
-        if !session.env.contains_key(OWN_BROWSER_VARIABLE) {
-            let installed = self.exec(session, stop, "npx", &owned(&["--no", "--", "e2e-web", "install", "chromium"]), &suite).await?;
-
-            if installed != Some(0) {
-                return Err(Failure::because(format!(
-                    "The browser could not be installed (npx e2e-web install chromium ended with {}).",
-                    exit_text(installed)
-                )));
-            }
-        }
+        };
+        let suite = folder.join(&place.below);
 
         // 3. The suite, recording as the job asks; or the exploration, with a config of its own
         // that opens the address it was asked for.
         // What only the command of the job gets in its environment: an exploration's model key.
         let mut only_for_it: BTreeMap<String, String> = BTreeMap::new();
-        let owner = match &self.options.user {
-            JobUser::Other { uid, gid, .. } => Some((*uid, *gid)),
-            JobUser::Same | JobUser::Missing { .. } => None,
-        };
-        // An exploration's model is made ready before the job is said to be exploring: adding its
-        // packages is part of installing, and the server hears with that step when the suite's own
-        // model is used instead.
-        let model = match job.takes_model() {
-            true => self.organization_model(session, stop, folder, &picked.dir, model, owner).await?,
-            false => None,
-        };
 
         if job.verifies_scenarios() {
-            return self.verify_scenarios(job, scenarios, folder, picked, model, owner, session, stop).await;
+            return self.verify_scenarios(job, scenarios, folder, &place, model, owner, session, stop).await;
         }
 
         let (command, output, arguments) = if job.explores() {
@@ -1002,10 +1256,13 @@ impl JobRunner {
                 only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
             }
 
-            // Into `suite`, by way of the job's folder: `source` is its "src".
-            write_below(folder, &Path::new("src").join(&picked.dir), EXPLORE_CONFIG, explore_config(&picked.config, app_url, job.id, model).as_bytes(), owner)
+            // Into `suite`, by way of the job's folder.
+            write_below(folder, &place.below, EXPLORE_CONFIG, explore_config(&place.config, app_url, job.id, model).as_bytes(), owner)
                 .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
-            session.push(&format!("[runner] Exploring {app_url} with {} (the suite's {} pointed at it)", EXPLORE_CONFIG, picked.config));
+            session.push(&match place.own {
+                true => format!("[runner] Exploring {app_url} with {EXPLORE_CONFIG} (team-hub's own suite pointed at it)"),
+                false => format!("[runner] Exploring {app_url} with {} (the suite's {} pointed at it)", EXPLORE_CONFIG, place.config),
+            });
 
             ("e2e explore", DEFAULT_OUTPUT.to_string(), arguments)
         } else {
@@ -1046,7 +1303,7 @@ impl JobRunner {
         self.step(session, "uploading", false).await?;
 
         let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
-        let shown = Path::new(&picked.dir).join(&output).join(REPORT_FILE).display().to_string();
+        let shown = Path::new(&place.shown()).join(&output).join(REPORT_FILE).display().to_string();
         let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command };
         let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended, &said)).await;
 
@@ -1070,14 +1327,14 @@ impl JobRunner {
         job: &TestJob,
         scenarios: Option<&JobScenarios>,
         folder: &Path,
-        picked: &Suite,
+        place: &Place,
         model: Option<&JobModel>,
         owner: Option<(u32, u32)>,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Failure> {
         let files = checked_scenarios(scenarios).map_err(Failure::Because)?;
-        let suite_below = Path::new("src").join(&picked.dir);
+        let suite_below = place.below.clone();
         let suite = folder.join(&suite_below);
         let mut written: Vec<PathBuf> = vec![PathBuf::from(SCENARIOS_CONFIG)];
         let mut only_for_it: BTreeMap<String, String> = BTreeMap::new();
@@ -1086,7 +1343,7 @@ impl JobRunner {
             only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
         }
 
-        write_below(folder, &suite_below, SCENARIOS_CONFIG, scenarios_config(&picked.config, job.id, model).as_bytes(), owner)
+        write_below(folder, &suite_below, SCENARIOS_CONFIG, scenarios_config(&place.config, job.id, model).as_bytes(), owner)
             .map_err(|error| Failure::because(format!("The config of the verification could not be written: {error}")))?;
 
         for file in &files {
@@ -1100,7 +1357,7 @@ impl JobRunner {
             written.push(path.to_path_buf());
         }
 
-        session.push(&format!("[runner] Verifying {} in {}: {}", if files.len() == 1 { "1 file of tests" } else { "the files of tests" }, shown(&picked.dir), files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>().join(", ")));
+        session.push(&format!("[runner] Verifying {} in {}: {}", if files.len() == 1 { "1 file of tests" } else { "the files of tests" }, place.named(), files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>().join(", ")));
 
         // The suite's own config must find them, as it will once they are merged.
         let mut listing = Vec::new();
@@ -1138,7 +1395,7 @@ impl JobRunner {
         // The report, then the files go: they are in no commit, and the folder goes with the job.
         self.step(session, "uploading", false).await?;
 
-        let shown_report = Path::new(&picked.dir).join(DEFAULT_OUTPUT).join(REPORT_FILE).display().to_string();
+        let shown_report = Path::new(&place.shown()).join(DEFAULT_OUTPUT).join(REPORT_FILE).display().to_string();
         let bytes = match std::fs::symlink_metadata(&report) {
             Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT_BYTES => std::fs::read(&report).ok(),
             _ => None,
@@ -1150,9 +1407,10 @@ impl JobRunner {
                 None => format!("The verification left no report at {shown_report} (e2e run ended with {}). Its output is in the log.", exit_text(ended)),
             }));
         };
-        let (id, dir) = (job.id, picked.dir.clone());
+        // With team-hub's own suite, the folder it goes into in the repository, and that it goes there.
+        let (id, dir, own) = (job.id, place.dir.clone(), place.own);
 
-        match self.api(move |client| client.send_scenarios_report(id, &dir, bytes)).await {
+        match self.api(move |client| client.send_scenarios_report(id, &dir, own, bytes)).await {
             Ok((verified, rejected)) => session.push(&format!("[runner] The report is sent (e2e run ended with {}): {verified} verified, {rejected} left out.", exit_text(ended))),
             Err(error) => return Err(Failure::because(format!("The server did not take the report: {error}"))),
         }
@@ -1349,7 +1607,7 @@ impl JobRunner {
         model: &JobModel,
         owner: Option<(u32, u32)>,
     ) -> Result<Result<(), String>, Failure> {
-        let packages = match self.model_packages(session, stop).await? {
+        let packages = match self.model_packages(session, stop, &MODEL_PACKAGES, "the organization's model").await? {
             Ok(packages) => packages,
             Err(reason) => return Ok(Err(reason)),
         };
@@ -1373,8 +1631,11 @@ impl JobRunner {
     /// them: a repository's code must not leave something there for the next job, which has a
     /// key. Where they run as the runner's own user (the desktop app, a runner that is not root),
     /// any job can change them, as it can everything else of the runner's.
-    async fn model_packages(&self, session: &mut Session, stop: &mut watch::Receiver<bool>) -> Result<Result<PathBuf, String>, Failure> {
-        let folder = model_packages_folder(&self.options.folders.model_packages);
+    ///
+    /// `packages` is `MODEL_PACKAGES`, or `SUITE_PACKAGES` for team-hub's own suite; `what` says
+    /// what they are for. Each set has a folder of its own (`packages_folder`).
+    async fn model_packages(&self, session: &mut Session, stop: &mut watch::Receiver<bool>, packages: &[(&str, &str)], what: &str) -> Result<Result<PathBuf, String>, Failure> {
+        let folder = packages_folder(&self.options.folders.model_packages, packages);
         let modules = folder.join("node_modules");
         let (versions, placed) = (self.options.folders.model_packages.clone(), folder.clone());
 
@@ -1385,8 +1646,8 @@ impl JobRunner {
             Err(error) => return Ok(Err(format!("the model's packages could not be looked for: {error}."))),
         }
 
-        let names = MODEL_PACKAGES.iter().map(|(name, version)| format!("{name} {version}")).collect::<Vec<_>>().join(", ");
-        session.push(&format!("[runner] Installing {names} for the organization's model, once for this runner"));
+        let names = packages.iter().map(|(name, version)| format!("{name} {version}")).collect::<Vec<_>>().join(", ");
+        session.push(&format!("[runner] Installing {names} for {what}, once for this runner"));
         self.send_log(session).await;
 
         let installing = self.options.folders.model_packages.join(format!(".installing-{}", std::process::id()));
@@ -1397,7 +1658,7 @@ impl JobRunner {
         }
 
         let dependencies: serde_json::Map<String, Value> =
-            MODEL_PACKAGES.iter().map(|(name, version)| ((*name).to_string(), Value::String((*version).to_string()))).collect();
+            packages.iter().map(|(name, version)| ((*name).to_string(), Value::String((*version).to_string()))).collect();
         let manifest = serde_json::json!({ "name": "team-hub-model-packages", "private": true, "dependencies": dependencies });
 
         if let Err(error) = std::fs::write(installing.join("package.json"), manifest.to_string()) {
@@ -1828,7 +2089,13 @@ fn team_hub_config(suite_config: &str, app_url: Option<&str>, job_id: i64, model
 /// The folder of `MODEL_PACKAGES` in the runner's folder for them, named after their versions, so
 /// that other pins install beside the old ones instead of over them.
 pub fn model_packages_folder(cache: &Path) -> PathBuf {
-    cache.join(MODEL_PACKAGES.iter().map(|(name, version)| format!("{}-{version}", name.trim_start_matches("@ai-sdk/"))).collect::<Vec<_>>().join("_"))
+    packages_folder(cache, &MODEL_PACKAGES)
+}
+
+/// The folder of a set of `packages` in the runner's folder for them, named after their versions
+/// (`model_packages_folder` for `MODEL_PACKAGES`), one folder whatever their scopes.
+pub fn packages_folder(cache: &Path, packages: &[(&str, &str)]) -> PathBuf {
+    cache.join(packages.iter().map(|(name, version)| format!("{}-{version}", name.trim_start_matches("@ai-sdk/").trim_start_matches('@').replace('/', "-"))).collect::<Vec<_>>().join("_"))
 }
 
 /// The model's packages, installed in `installing`, put in place as `folder` for the jobs after
@@ -2345,8 +2612,9 @@ fn check_out(core: &Core, job: &TestJob, work: Option<&WorkGit>, folder: &Path) 
 }
 
 /// The suites a job works on, and the log's notes on how they were found: the suite the job
-/// names, or the ones found on the commit (`directory` narrowing the search). A run needs one.
-fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, commit: &str) -> Result<(Vec<Suite>, Vec<String>), String> {
+/// names, or the ones found on the commit (`directory` narrowing the search). A run needs one; a
+/// job that can do without one (`may_own`) gets none where the commit has none.
+fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, commit: &str, may_own: bool) -> Result<(Vec<Suite>, Vec<String>), String> {
     if let (Some(named), false) = (named, lists) {
         return suites::checked_suite(root, named).map(|suite| (vec![suite], Vec::new()));
     }
@@ -2355,6 +2623,7 @@ fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, comm
     let short = &commit[..commit.len().min(12)];
 
     match found.suites.len() {
+        0 if may_own => Ok((Vec::new(), found.notes)),
         0 => Err(format!(
             "No e2e suite at {short}: no e2e.config.ts, .mts, .js or .mjs imports e2e or @e2e-dev/* (node_modules, .git and output folders are not searched)."
         )),
@@ -2987,6 +3256,48 @@ mod tests {
         assert!(checked_scenarios(Some(&scenarios(&["tests/a.e2e.ts", "tests/a.e2e.ts"]))).is_err());
         assert!(checked_scenarios(Some(&scenarios(&[]))).is_err());
         assert!(checked_scenarios(None).is_err());
+    }
+
+    fn scaffold(folder: &str, paths: &[&str]) -> JobScaffold {
+        JobScaffold { folder: folder.to_string(), files: paths.iter().map(|path| ScenarioFile { path: path.to_string(), content: "x".to_string() }).collect() }
+    }
+
+    #[test]
+    fn team_hubs_own_suite_is_only_the_files_team_hub_writes_in_a_folder_of_the_repository() {
+        let paths = ["package.json", "e2e.config.ts", "tests/setup/admin.setup.e2e.ts", "tests/setup/team.lead.setup.e2e.ts", "README.md", ".gitignore"];
+        let fine = scaffold("e2e", &paths);
+        let (folder, files) = checked_scaffold(&fine).unwrap();
+        assert_eq!((folder, files.len()), ("e2e", 6));
+        assert_eq!(checked_scaffold(&scaffold("tests/browser/", &paths)).unwrap().0, "tests/browser");
+
+        for wrong in ["", "../e2e", "/e2e", ".github", "e2e/.hidden", "-e2e", "a\\b"] {
+            assert!(checked_scaffold(&scaffold(wrong, &paths)).is_err(), "folder {wrong}");
+        }
+
+        for wrong in ["src/app.ts", "../package.json", "tests/cart.e2e.ts", "tests/setup/../x.setup.e2e.ts", "tests/setup/.x.setup.e2e.ts", "tests/setup/a/b.setup.e2e.ts", ".env"] {
+            assert!(checked_scaffold(&scaffold("e2e", &[OWN_SUITE_CONFIG, wrong])).is_err(), "file {wrong}");
+        }
+
+        assert!(checked_scaffold(&scaffold("e2e", &["package.json"])).unwrap_err().contains("without its e2e.config.ts"));
+        assert!(checked_scaffold(&scaffold("e2e", &[OWN_SUITE_CONFIG, OWN_SUITE_CONFIG])).is_err());
+        assert!(checked_scaffold(&scaffold("e2e", &[])).is_err());
+    }
+
+    #[test]
+    fn team_hubs_own_suite_has_e2e_its_web_engine_and_the_models_packages_in_a_folder_of_their_own() {
+        assert_eq!(&SUITE_PACKAGES[2..], &MODEL_PACKAGES[..]);
+        assert_eq!(SUITE_PACKAGES[..2], [("e2e", "0.26.1"), ("@e2e-dev/web", "0.17.2")]);
+
+        let cache = Path::new("/cache");
+        assert_eq!(model_packages_folder(cache), cache.join("ai-7.0.186_anthropic-4.0.112_openai-compatible-3.0.97"));
+        assert_eq!(
+            packages_folder(cache, &SUITE_PACKAGES),
+            cache.join("e2e-0.26.1_e2e-dev-web-0.17.2_ai-7.0.186_anthropic-4.0.112_openai-compatible-3.0.97")
+        );
+
+        // A job of a project with only an app has no repository; a server sends it with empty ones.
+        let job: TestJob = serde_json::from_value(serde_json::json!({ "id": 3, "projectKey": "WEB", "repo": "", "ref": "", "kind": "explore" })).unwrap();
+        assert!(!job.has_repository() && job.explores());
     }
 
     #[test]

@@ -147,6 +147,11 @@ pub struct E2eState {
     pub scenarios: BTreeMap<i64, Value>,
     /// Job id → (the suite's folder, the report) a `scenarios` job's runner sent.
     pub scenario_reports: BTreeMap<i64, (String, Value)>,
+    /// The jobs whose runner said it verified the tests in team-hub's own suite (`scaffold=1`).
+    pub scaffolded: Vec<i64>,
+    /// team-hub's own suite, handed with an exploration's or a `scenarios` job's claim (TEAM-24);
+    /// null: none, as a server from before sends.
+    pub scaffold: Value,
 }
 
 fn job_index(state: &HubState, id: i64) -> Option<usize> {
@@ -196,6 +201,10 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
     if state.e2e.jobs[index]["kind"] == "explore" || state.e2e.jobs[index]["kind"] == "scenarios" {
         answer["model"] = state.e2e.model.clone();
+
+        if !state.e2e.scaffold.is_null() {
+            answer["scaffold"] = state.e2e.scaffold.clone();
+        }
     }
 
     if let Some(scenarios) = state.e2e.jobs[index]["id"].as_i64().and_then(|id| state.e2e.scenarios.get(&id)) {
@@ -377,6 +386,10 @@ async fn take_scenarios_report(
 
     state.writes.push(("POST".into(), format!("/jobs/{id}/scenarios-report"), Value::Null));
     state.e2e.scenario_reports.insert(id, (query.get("suite").cloned().unwrap_or_default(), report));
+
+    if query.get("scaffold").is_some_and(|flag| flag == "1") {
+        state.e2e.scaffolded.push(id);
+    }
 
     Json(json!({ "verified": verified, "rejected": results.len() - verified })).into_response()
 }
@@ -576,6 +589,18 @@ impl FakeHub {
         state.e2e.jobs[index]["kind"] = json!("explore");
         state.e2e.jobs[index]["goal"] = json!(goal);
         state.e2e.jobs[index]["appUrl"] = json!(app_url);
+
+        id
+    }
+
+    /// An exploration of a project that has only an app (TEAM-24): no repository, ref or commit.
+    pub fn queue_app_explore_job(&self, goal: &str, app_url: &str) -> i64 {
+        let id = self.queue_explore_job(goal, app_url, "on");
+        let mut state = self.state();
+        let index = job_index(&state, id).unwrap();
+
+        state.e2e.jobs[index]["repo"] = json!("");
+        state.e2e.jobs[index]["ref"] = json!("");
 
         id
     }

@@ -204,6 +204,11 @@ export function ScenariosDialog({ run, report, defaultFolder, onClose }: { run: 
   );
 }
 
+/** Why no scenarios can be made: they go to the project's repository as a pull request, and it has none. */
+export function noRepositoryHint(): string {
+  return t('Scenarios go to the project’s repository as a pull request, and it has none: a project administrator sets it in the project’s test settings.');
+}
+
 /** The scenarios of an exploration on its report: "Create scenarios" for editors, and each job made. */
 export function ScenariosPanel({ run, report, project, canEdit }: { run: E2eRun; report: ExplorationReport; project: Project; canEdit: boolean }) {
   const scenarios = useRemote(
@@ -226,11 +231,12 @@ export function ScenariosPanel({ run, report, project, canEdit }: { run: E2eRun;
         <h2>{t('Scenarios')}</h2>
         <span className="tab-count">{jobs.length}</span>
         {canEdit && sources.steps.length + sources.findings.length > 0 && scenarios.data && (
-          <Button size="sm" icon="plus" onClick={() => setOpen(true)}>
+          <Button size="sm" icon="plus" disabled={!scenarios.data.hasRepository} title={scenarios.data.hasRepository ? undefined : noRepositoryHint()} onClick={() => setOpen(true)}>
             {t('Create scenarios ({count})', { count: offered })}
           </Button>
         )}
       </header>
+      {canEdit && scenarios.data && !scenarios.data.hasRepository && <p className="muted panel-empty">{noRepositoryHint()}</p>}
       {scenarios.error && <ErrorNote message={scenarios.error} />}
       {jobs.length === 0 ? (
         <p className="muted panel-empty">{t('The steps that worked and the findings can become e2e tests, verified on a runner and proposed as a pull request.')}</p>

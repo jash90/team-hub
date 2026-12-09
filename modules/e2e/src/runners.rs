@@ -29,7 +29,8 @@ pub struct Presence {
     pub version: String,
     /// The kinds of job it can do: "run", "list" since runners list a branch's tests,
     /// "explore" since they explore an app (TEAM-25), and "scenarios" since they verify the tests
-    /// made from an exploration (TEAM-30); and what it does with them ("suites", "org-model").
+    /// made from an exploration (TEAM-30); and what it does with them ("suites", "org-model",
+    /// "own-suite").
     pub kinds: Vec<String>,
 }
 
@@ -37,10 +38,16 @@ pub struct Presence {
 /// "suites" is not a kind of job but what a runner does with one: it finds the suites on the
 /// commit itself, and runs the suite a job names (`docs/e2e-jobs.md` → "Finding the suites").
 /// Nor is "org-model": an exploration's runner builds the organization's model it is handed, and
-/// starts signed in as the job's session (TEAM-27, `docs/e2e-jobs.md` → "Exploring the app").
+/// starts signed in as the job's session (TEAM-27, `docs/e2e-jobs.md` → "Exploring the app"). Nor
+/// is "own-suite": a runner that finds no suite in the repository, or has no repository to check
+/// out, explores and verifies in a suite of its own made from team-hub's scaffold (TEAM-24,
+/// `docs/e2e-jobs.md` → "Without a suite in the repository").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
-    let kinds: Vec<String> =
-        kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios"].contains(&kind.as_str())).collect();
+    let kinds: Vec<String> = kinds
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite"].contains(&kind.as_str()))
+        .collect();
 
     match kinds.is_empty() {
         true => vec!["run".to_string()],
@@ -165,6 +172,17 @@ pub fn runner_verifies_scenarios(connection: &Connection, org_id: Id, runner_id:
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| verifies_scenarios(&runner.kinds)))
 }
 
+/// Whether a runner makes a suite of its own where the repository has none, or where there is no
+/// repository (TEAM-24). A runner from before would fail such a job for want of a suite.
+pub fn makes_own_suite(kinds: &[String]) -> bool {
+    kinds.iter().any(|kind| kind == "own-suite")
+}
+
+/// Whether the runner of `org_id` with this id makes a suite of its own.
+pub fn runner_makes_own_suite(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| makes_own_suite(&runner.kinds)))
+}
+
 /// Whether the runner of `org_id` with this id explores.
 pub fn runner_explores(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| explores(&runner.kinds)))
@@ -254,6 +272,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
                         .into_iter()
                         .chain(lists_tests(&runner.kinds).then_some("test lists"))
                         .chain(explores(&runner.kinds).then_some("explorations"))
+                        .chain(makes_own_suite(&runner.kinds).then_some("own suites"))
                         .map(str::to_string)
                         .collect(),
                     projects: runner.projects,

@@ -63,6 +63,9 @@ type RunnerWork = {
                                 // runners deployed before it do not say so, and explorations wait until a runner is updated);
                                 // a runner that also names "scenarios" verifies the tests made from an exploration
                                 // (TEAM-30, `docs/e2e-jobs.md` → "Scenarios from an exploration"), and such jobs wait for one
+                                // "own suites" for one that names "own-suite": it explores and verifies in team-hub's own suite
+                                // where the repository has none or there is none (TEAM-24, `docs/e2e-jobs.md` → "Without a
+                                // suite in the repository"); such jobs wait for one
   projects: string[] | null;    // project keys it works for; null: any it may edit
   pinnedOnly: boolean;
   online: boolean; lastSeenAt: string;

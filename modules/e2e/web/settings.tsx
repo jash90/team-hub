@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
+import type { E2eAccount } from '@/bindings/E2eAccount.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { RepositoryInput } from '@/components/repository-input.tsx';
@@ -52,6 +53,64 @@ function Variables({ rows, disabled, onChange }: { rows: Variable[]; disabled: b
         <div>
           <Button size="sm" icon="plus" onClick={() => onChange([...rows, { name: '', value: '' }])}>
             {t('Add variable')}
+          </Button>
+        </div>
+      )}
+      {disabled && rows.length === 0 && <span className="muted">{t('None.')}</span>}
+    </div>
+  );
+}
+
+/**
+ * The names of the secrets the project will have once the form is saved: the stored ones that are
+ * not being removed, and the ones being added.
+ */
+export function secretsAfterSave(stored: string[], changes: Record<string, string | null>): string[] {
+  const kept = stored.filter((name) => changes[name] !== null);
+  const added = Object.keys(changes).filter((name) => !stored.includes(name) && changes[name] !== null);
+
+  return [...kept, ...added].sort();
+}
+
+/** The accounts as they are saved: the rows with a name, each trimmed. */
+export function accountsToSave(rows: E2eAccount[]): E2eAccount[] {
+  return rows
+    .filter((row) => row.name.trim() !== '')
+    .map((row) => ({ name: row.name.trim(), usernameSecret: row.usernameSecret.trim(), passwordSecret: row.passwordSecret.trim() }));
+}
+
+/**
+ * The project's test accounts (TEAM-24): a name, also the session an exploration can start signed
+ * in as, and which two of the project's secrets hold its user name and its password. team-hub's own
+ * suite signs in with them when the repository has no e2e suite, or the project has no repository.
+ */
+function Accounts({ rows, secrets, disabled, onChange }: { rows: E2eAccount[]; secrets: string[]; disabled: boolean; onChange: (rows: E2eAccount[]) => void }) {
+  const set = (index: number, change: Partial<E2eAccount>) => onChange(rows.map((row, at) => (at === index ? { ...row, ...change } : row)));
+  const pick = (index: number, field: 'usernameSecret' | 'passwordSecret', label: string, value: string) => (
+    <select className="input input-mono" value={value} aria-label={label} disabled={disabled} onChange={(event) => set(index, { [field]: event.target.value })}>
+      <option value="">{t('Pick a secret')}</option>
+      {[...new Set([...secrets, ...(value === '' ? [] : [value])])].map((name) => (
+        <option key={name} value={name}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
+
+  return (
+    <div className="e2e-vars">
+      {rows.map((row, index) => (
+        <div key={index} className="e2e-var">
+          <input className="input input-mono" value={row.name} placeholder="admin" aria-label={t('Account name')} disabled={disabled} onChange={(event) => set(index, { name: event.target.value })} />
+          {pick(index, 'usernameSecret', t('Secret with the user name of {name}', { name: row.name }), row.usernameSecret)}
+          {pick(index, 'passwordSecret', t('Secret with the password of {name}', { name: row.name }), row.passwordSecret)}
+          {!disabled && <Button variant="ghost" icon="trash" aria-label={t('Remove account')} title={t('Remove account')} onClick={() => onChange(rows.filter((_, at) => at !== index))} />}
+        </div>
+      ))}
+      {!disabled && (
+        <div>
+          <Button size="sm" icon="plus" disabled={secrets.length === 0} title={secrets.length === 0 ? t('Add the secrets with its user name and password first.') : undefined} onClick={() => onChange([...rows, { name: '', usernameSecret: '', passwordSecret: '' }])}>
+            {t('Add account')}
           </Button>
         </div>
       )}
@@ -146,6 +205,7 @@ export function TestSettings({ project }: { project: Project }) {
   const [plain, setPlain] = useState<Plain | null>(null);
   const [env, setEnv] = useState<Variable[]>([]);
   const [secrets, setSecrets] = useState<Record<string, string | null>>({});
+  const [accounts, setAccounts] = useState<E2eAccount[]>([]);
   const [busy, run] = useBusy();
   const loaded = settings.data;
 
@@ -155,6 +215,7 @@ export function TestSettings({ project }: { project: Project }) {
       setPlain(plainOf(loaded));
       setEnv(Object.entries(loaded.env).map(([name, value]) => ({ name, value })));
       setSecrets({});
+      setAccounts(loaded.accounts);
     }
   }, [loaded]);
 
@@ -179,6 +240,7 @@ export function TestSettings({ project }: { project: Project }) {
         timeoutMinutes: Number(plain.timeoutMinutes) || 0,
         env: Object.fromEntries(env.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value])),
         secrets,
+        accounts: accountsToSave(accounts),
       });
       settings.set(saved);
     }, t('Test settings saved'));
@@ -187,7 +249,7 @@ export function TestSettings({ project }: { project: Project }) {
   return (
     <SettingsCard
       title={t('Running the tests')}
-      lead={t('A runner checks the repository out, installs the suite and runs it with recording on. Set the repository to let members start test jobs from the Tests page.')}
+      lead={t('A runner checks the repository out, installs the suite and runs it with recording on. Set the repository to let members start test jobs from the Tests page. An app to explore needs no repository and no suite: team-hub’s own suite explores it.')}
     >
       <form className="form e2e-settings" onSubmit={save}>
         <div className="form-row e2e-settings-row">
@@ -250,7 +312,7 @@ export function TestSettings({ project }: { project: Project }) {
         <div className="form-row e2e-settings-row">
           <Field
             label={t('App to explore')}
-            hint={t('The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.')}
+            hint={t('The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it, or team-hub’s own suite when the repository has none or there is no repository. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.')}
           >
             <input className="input input-mono" type="url" value={plain.appUrl} placeholder="https://staging.example.com" disabled={!admin} onChange={(event) => set({ appUrl: event.target.value })} />
           </Field>
@@ -264,6 +326,13 @@ export function TestSettings({ project }: { project: Project }) {
           <span className="field-label">{t('Secrets')}</span>
           <span className="field-hint">{t('Stored encrypted and never shown again. A runner receives them only when it takes a job of this project.')}</span>
           <Secrets stored={loaded.secretNames} changes={secrets} disabled={!admin} onChange={setSecrets} />
+        </div>
+        <div className="e2e-settings-group">
+          <span className="field-label">{t('Test accounts')}</span>
+          <span className="field-hint">
+            {t('What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first.')}
+          </span>
+          <Accounts rows={accounts} secrets={secretsAfterSave(loaded.secretNames, secrets)} disabled={!admin} onChange={setAccounts} />
         </div>
         {admin ? (
           <div>

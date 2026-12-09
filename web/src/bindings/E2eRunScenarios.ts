@@ -11,6 +11,10 @@ export type E2eRunScenarios = {
  */
 defaultFolder: string, 
 /**
+ * The project has a repository the tests can go to as a pull request; without one, none are made.
+ */
+hasRepository: boolean, 
+/**
  * Newest first.
  */
 jobs: Array<E2eScenarioJob>, };
