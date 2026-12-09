@@ -133,6 +133,7 @@ impl Module for E2eModule {
             OrgTable::rows("e2e_result", format!("SELECT * FROM e2e_result WHERE run_id IN ({runs})")),
             OrgTable::rows("e2e_unlinked", format!("SELECT * FROM e2e_unlinked WHERE test_id IN (SELECT id FROM e2e_test WHERE project_id IN ({ORG_PROJECTS}))")),
             OrgTable::of_projects("e2e_settings"),
+            OrgTable::of_projects("e2e_former_account_secret"),
             OrgTable::of_projects("e2e_job"),
             OrgTable::rows("e2e_job_log", format!("SELECT * FROM e2e_job_log WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             OrgTable::rows("e2e_scenario", format!("SELECT * FROM e2e_scenario WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
@@ -172,6 +173,8 @@ impl Module for E2eModule {
         Ok(())
     }
 
+    /// Its secrets and the passwords of its test accounts go with it (deleting an organization
+    /// deletes each of its projects this way too, `projects::remove_project`).
     fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
         settings::forget_secrets(tx, project_id)
     }
@@ -385,6 +388,12 @@ impl Module for E2eModule {
             // Once: tests whose last result an exploration gave before the suite's runs had the say.
             if let Err(error) = ingest::refresh_explored_tests(&app) {
                 tracing::warn!("could not refresh the tests explorations last ran: {}", error.message);
+            }
+
+            // Once: test accounts that still name two of the project's secrets get a login and a
+            // password of their own (TEAM-89). A project missed here is done at its next save or claim.
+            if let Err(error) = settings::migrate_all_accounts(&app) {
+                tracing::warn!("could not give the test accounts a login and password of their own: {}", error.message);
             }
 
             loop {

@@ -52,6 +52,12 @@ appUrl: string | null,
  */
 accounts: Array<E2eAccount>, 
 /**
+ * The project's secrets that held a test account's user name or password before accounts had
+ * their own (TEAM-89) and are still there: no account uses them now, and a person removes them
+ * once nothing else reads them (a suite in the repository may, as `process.env.<NAME>`).
+ */
+formerAccountSecrets: Array<string>, 
+/**
  * Whether an exploration or a `scenarios` job may need team-hub's own suite (TEAM-24): the
  * project has no repository, or nothing shows that the repository tested has an e2e suite
  * (`jobs::known_suite`). Such a job goes only to a runner that makes a suite of its own.

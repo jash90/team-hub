@@ -23,11 +23,13 @@ type E2eSettings = {
   secretNames: string[];        // names of stored secrets; values are write-only
   timeoutMinutes: number;       // a job is stopped after this long; default 30, at most 240
   appUrl: string | null;        // the app an exploration opens (see "Exploring the app"); null: no explorations
-  accounts: { name: string; usernameSecret: string; passwordSecret: string }[];   // test accounts (see "Without a suite in the repository")
+  accounts: { name: string; login: string; hasPassword: boolean }[];   // test accounts (see "Without a suite in the repository")
+  formerAccountSecrets: string[]; // read-only: secrets an account named before TEAM-89, still there
   mayNeedOwnSuite: boolean;     // read-only: an exploration may need team-hub's own suite (see "Who gets the job")
 };
 // PUT takes the same, with `secrets?: Record<string, string | null>` (null removes one) instead of secretNames;
-// `accounts`, when sent, replaces them all.
+// `accounts?: { name: string; login: string; password?: string | null; previousName?: string | null }[]`,
+// when sent, replaces them all (a password left out or empty keeps the stored one).
 ```
 
 A field `PUT` leaves out keeps what is stored (`repo: null` takes the repository away), and a
@@ -35,7 +37,8 @@ secret it does not name is left alone. Names of variables and secrets are what a
 export (letters, digits, `_`), and one name is not both.
 
 Secret values are encrypted at rest with the instance key and leave the server in one place
-only: the answer to the runner that claims a job.
+only: the answer to the runner that claims a job. A secret whose name starts with `E2E_USER_` (in
+any case) is refused (400): a runner gets the test accounts' logins and passwords in such variables.
 
 `GET /projects/{key}/suites` (anyone who sees the project) gives what `directory` can be picked
 from: the folders the project's runners found suites in, in its latest 50 lists (see "Listing a
@@ -706,8 +709,8 @@ Tests page, and the save dialog of an exploration's report).
   library is read or written (`library::ensure_sign_in`, a partial unique index keeps it one; not
   while the organization is to be deleted and may only be read):
   the title "Zaloguj jako {konto}" for people, the instruction "Sign out if someone is signed in,
-  then sign in with the given user name and password" for the model, with a test account's user
-  name and password as parameters. Its text can change (as a version) and it keeps its kind; it is
+  then sign in with the given user name and password" for the model, with a test account's login
+  and password as parameters. Its text can change (as a version) and it keeps its kind; it is
   never deleted.
 - **Routes.** Who sees the project reads; who edits it writes; another organization gets 404.
   `GET /projects/{key}/library/steps?q=` lists the steps (login step first, `q` finds those with
@@ -751,11 +754,14 @@ Tests page, and the save dialog of an exploration's report).
   every place of every value found first, so two values that overlap are both named) into its name,
   also where it is written as `{{VALUE}}` or inside `<secret:…>`: only `{{NAME}}` of a secret of the
   project is left as it is;
-  the value of a secret that is some test account's user name stays plain, as user names are
-  visible to the model and in reports. An account's password, `<secret:NAME.password>`, is kept as
-  it is, with a notice to use the login step. Notices name a secret or an account, never a value:
-  `secret_marker`, `secret_value`, `unknown_secret` (`{{NAME}}` names no secret of the project; it
-  is allowed, but a scenario with it will not run), `username_secret` and `sign_in`. The editor
+  a value that is some test account's login stays plain (also when a secret still holds it, as the
+  user name secret of an account from before TEAM-89 does), as logins are visible to the model and
+  in reports. An account's password, `<secret:NAME.password>`, is kept as it is, with a notice to use
+  the login step; so is an account's password typed in (TEAM-89: it is the account's own, none of the
+  project's secrets), which becomes `<secret:NAME.password>`, and wins over a secret holding the same
+  value. Notices name a secret or an account, never a value: `secret_marker`, `secret_value`,
+  `unknown_secret` (`{{NAME}}` names no secret of the project; it is allowed, but a scenario with it
+  will not run) and `sign_in`. The editor
   shows `{{NAME}}` as a chip and warns that a secret typed into a plain text field shows in
   screenshots and the recording.
 
@@ -775,24 +781,66 @@ of the app's code or dependencies.
   `explore`), `e2e.config.ts`, a setup test per test account in `tests/setup/<name>.setup.e2e.ts`,
   `README.md` (how to run it, the variables it reads, the `bugbash` tag) and `.gitignore`. Nothing
   secret is in them: the config reads the app's address from `APP_URL` (`http://localhost:3000`
-  without it, so that it still loads) and each account's user name and password from the variables
-  its secrets are named by, and declares only the accounts whose two values are both there and whose
-  password has at least 6 characters (e2e refuses a config with a password missing or shorter). It
+  without it, so that it still loads) and each account's login and password from
+  `E2E_USER_<NAME>_USERNAME` and `E2E_USER_<NAME>_PASSWORD` (`<NAME>` the account's name in capitals,
+  every other character `_`: the variables e2e itself reads a credential from), and declares only the
+  accounts whose two values are both there and whose password has at least 6 characters (e2e refuses
+  a config with a password missing or shorter). No login is written in the files either. It
   finds tests in `tests/**/*.e2e.ts`, and in the folder the tests of a `scenarios` job go into when
   that is another.
-- **Test accounts.** `accounts` in the settings name two of the project's secrets each, its user
-  name and its password; a name is also a session's name (letters, digits, `.`, `_`, `-`, at most 64,
-  starting with a letter or a digit), and no two map to the same `E2E_USER_<NAME>_*` variables of
-  e2e. An account naming a secret the project does not have is refused (400), so is removing a secret
-  an account uses, and so is a password shorter than 6 characters (code points; e2e's
-  `MIN_SECRET_LENGTH`, with which every command of the suite would fail on its config); the whole
-  save then keeps nothing. Since `e2e explore --session <name>` starts
-  signed in from a setup test that saves that session (`docs/explore.mdx` of the e2e package → "Start
-  signed in"), the scaffold has one per account: it opens the app, signs in with one agent step given
-  the user name and password (`agent.act` with `params`: the model sees the password only as a handle
-  and the runner types it), asserts that a user is signed in and saves the session. That costs a few
-  model steps before the exploration. "Explore the app" offers the accounts in its session field. A
-  repository's own suite keeps its own credentials and sessions: accounts are for team-hub's suite.
+- **Test accounts** (TEAM-89). Each has a name, a login and a password. The name is also a
+  session's name (letters, digits, `.`, `_`, `-`, at most 64, starting with a letter or a digit), and
+  no two map to the same `E2E_USER_<NAME>_*` variables of e2e; at most 20. The login is plain text,
+  one line of at most 256 characters, which people, the model and the reports see. The password is
+  write-only: sealed in the core's `secret` table as `e2e-account:<project id>:<name>`, outside the
+  project's secrets (`e2e:<project id>:…`), so it is neither listed with them nor picked from them;
+  `GET` says only `hasPassword`. `e2e_settings.accounts` and `e2e_job.scaffold_accounts` hold
+  `[{ name, login }]`, never a password. A save refuses a new account without a login or a password
+  (400 "Type the login…", "Type the password of the test account NAME") and a password shorter than
+  6 characters (code points; e2e's `MIN_SECRET_LENGTH`), and an emptied login; the whole save then
+  keeps nothing. `previousName` is the name an account was stored under, renamed or not (the form
+  sends it for every saved row); an account sent without it is new and takes nothing stored before,
+  even under the name of an account removed in the same save. A password left out keeps the stored
+  one of the account `previousName` names, and moves with it when it is renamed (all are read before
+  any is written, so two accounts may swap names); an account no longer sent takes its password
+  with it, and so does the project's deletion (and so the organization's). The audit log shows the
+  accounts by name and login in `SettingsChanged`, and a password set, replaced or removed as
+  `SecretSet`/`SecretRotated`/`SecretRemoved` of `account <name>`, never a value. Since
+  `e2e explore --session <name>` starts signed in from a setup test that saves that session
+  (`docs/explore.mdx` of the e2e package → "Start signed in"), the scaffold has one per account: it
+  opens the app, signs in with one agent step given the login and password (`agent.act` with
+  `params`: the model sees the password only as a handle and the runner types it), asserts that a
+  user is signed in and saves the session. That costs a few model steps before the exploration.
+  "Explore the app" offers "bez logowania" and the project's accounts, nothing typed by hand (the
+  server still takes any `session` a setup test may save, `jobs::checked_session`); for a project
+  with a repository it says that its suite must save the session under the account's name. A
+  repository's own suite keeps its own credentials and sessions, but the variables below reach every
+  job: for a credential of the same name they win over the suite's config value, and e2e ignores
+  them for a name its config does not declare (`docs/reference/environment.mdx` of the e2e package).
+  A scenario that signs in as an account cannot name a secret whose value its login holds (400 "The
+  secret NAME holds the login of the test account…"): the run would register the secret, and e2e
+  would hide the login in the sign-in's own params.
+- **Accounts from before TEAM-89.** They named two of the project's secrets
+  (`{ name, usernameSecret, passwordSecret }`). Reading takes either shape, entry by entry (one that
+  is neither is left out and logged, and never empties the list), and writes nothing.
+  `settings::migrate_accounts` turns them, once: the login is the user name secret's value, the
+  password a copy of the password secret's value (not when it is shorter than 6 characters), one
+  `SettingsChanged` entry by the system says "accounts migrated". An account whose secret is gone
+  keeps an empty login or no password: a save may keep it so, and a scenario that signs in as it is
+  refused ("The test account NAME has no login…"). A save in which it turns them takes an empty
+  login sent for one of them as its new login (the form read it before, without one). A secret that
+  is there but cannot be opened with the instance key fails it, and nothing is written: the project
+  keeps the old shape (start-up logs it; a save or a claim of the project fails) until the key is
+  the right one again. It runs when the module starts, for every project
+  with such an account, and in a save, a claim and the start of a scenario's run before they read
+  the accounts. The old secrets are never deleted: a suite in the repository may read them (the
+  `e2e.config.ts` the scenario pull requests of TEAM-30 committed reads `process.env.<NAME>`).
+  `e2e_former_account_secret` (project, name) records them, and the settings list such a secret that
+  is still there in `formerAccountSecrets`, which "Sekrety" marks "nieużywany przez konta"; removing
+  the secret removes its row. A run signs in with the account's own login and password: for a
+  credential of the account's name the `E2E_USER_*` variables win, so such a secret matters only in
+  that an old committed config declares the credential while it is there, never by its value (the
+  badge's tooltip says so). The table goes with the project and into the organization's export.
 - **When the runner uses it.** A job without a repository (an exploration of a project that has only
   an app: `repo` and `ref` are `""`, and there is no commit, branch or `--changed-since`), or an
   exploration or `scenarios` job whose commit has no suite while the claim carries a scaffold. A run
@@ -802,9 +850,11 @@ of the app's code or dependencies.
   The browser is installed into the browsers' folder. `APP_URL` is the address the job was asked
   for (the exploration's, or, for a `scenarios` job, the one its exploration opened) unless the
   project's variables set it; a suite of the repository's own never gets it from the runner, so the
-  suite once merged reads it from the project's variables. The accounts' secrets are in the
-  environment as every secret is, masked in the log. To e2e only the password is a secret: the user
-  name is a plain string, so it is in the report and trace the runner uploads, and the explorer and
+  suite once merged reads it from the project's variables. The claim hands each account with a login
+  and a password as `E2E_USER_<NAME>_USERNAME` and `E2E_USER_<NAME>_PASSWORD` among `settings.secrets`
+  (over a secret of that name stored before such names were refused), so they are in the environment
+  as every secret is, masked in the log (the login too, in the runner's own log). To e2e only the
+  password is a secret: the login is a plain string, so it is in the report and trace the runner uploads, and the explorer and
   the agent steps read it (`docs/reference/security.mdx` of the e2e package). An exploration runs `e2e explore` there with
   `e2e.team-hub-explore.config.ts` over its config, with the organization's model as for any
   exploration (the suite has no model of its own: without the organization's key it stops with e2e's
@@ -898,19 +948,20 @@ suite against the project's app, and its run is reported like any run.
   its instruction "Sign out if someone is signed in, then sign in with the given user name and
   password" unless the step says otherwise; a scenario may sign in several times, as different
   accounts. Every text is a string literal. Refused, with a message the scenarios page shows: no
-  steps, an agent step without an instruction, a sign-in that names no account or one the project
-  does not have, or one whose password secret is missing or shorter than 6 characters.
+  steps, an agent step without an instruction, a sign-in that names no account, one the project does
+  not have, or one without a login or a password ("The test account NAME has no login…", "…has no
+  password…"; an account from before TEAM-89 whose secret was gone).
 - **Secrets.** A step names one of the project's secrets as `{{NAME}}`. In the test that is the text
   `the secret NAME` and the param `NAME: secrets.get("NAME")`, once per step: a handle e2e resolves
   only when it types into a field, so the model reads the name alone, and report.json, trace.md, the
   AI trace and the console show `<secret:NAME>` (`docs/reference/security.mdx` of the e2e package).
   The generator never sees a value, only what `SecretFacts` knows of each secret: whether it is at
-  least 6 characters (code points; e2e's `MIN_SECRET_LENGTH`) and whether it is a test account's user
-  name. Refused: a secret the project does not have, a shorter one (e2e could not hide it and refuses
-  the config), and an account's user name secret (the sign-in step is for that; to e2e a user name is
-  a plain string, and registering it would redact it inside the sign-in's own params). Not hidden: a
-  secret typed into a plain input shows in screenshots (also the model's) and in the video, as a user
-  name does.
+  least 6 characters (code points; e2e's `MIN_SECRET_LENGTH`). Refused: a secret the project does not
+  have, and a shorter one (e2e could not hide it and refuses the config). A test account's login is
+  no secret of the run (registering it would redact it inside the sign-in's own params), nor its
+  password, which the suite declares as a credential. A secret an account named before TEAM-89 is a
+  secret like any other. Not hidden: a secret typed into a plain input shows in screenshots (also the
+  model's) and in the video, as a login does.
 - **The job** (`kind: "scenario-run"`). `start_scenario_run` refuses a project without an app's
   address (409), an organization without a model key for its runners or with its month's budget
   spent (409: every step is an agent step), and whatever the generator refuses (400), and queues

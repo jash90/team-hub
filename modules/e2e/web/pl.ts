@@ -416,15 +416,18 @@ export const polish: Record<string, string> = {
   'The project has no repository: the runner explores in team-hub’s own suite.': 'Projekt nie ma repozytorium: runner eksploruje we własnym zestawie team-hub.',
   'None: team-hub’s own suite opens the app': 'Brak: aplikację otwiera własny zestaw team-hub',
   'Test accounts': 'Konta testowe',
-  'What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first. Only the password stays hidden: the user name shows in reports and traces, and the model reads it.':
-    'Tymi kontami loguje się własny zestaw team-hub, gdy repozytorium nie ma zestawu e2e albo nie ma repozytorium: każde wskazuje sekrety z nazwą użytkownika i hasłem. Eksploracja może zacząć zalogowana jako jedno z nich; najpierw loguje się test przygotowawczy. Ukryte pozostaje tylko hasło: nazwa użytkownika jest widoczna w raportach i śladach, a model ją czyta.',
-  'Pick a secret': 'Wybierz sekret',
+  'What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none. An exploration can start signed in as one; a setup test signs in first. The login is plain text: people, the model, the reports and traces see it. The password is stored encrypted for the account alone and never shown again; it is none of the secrets above.':
+    'Tymi kontami loguje się własny zestaw team-hub, gdy repozytorium nie ma zestawu e2e albo nie ma repozytorium. Eksploracja może zacząć zalogowana jako jedno z nich; najpierw loguje się test przygotowawczy. Login jest zwykłym tekstem: widzą go ludzie, model, raporty i ślady. Hasło jest przechowywane w postaci zaszyfrowanej tylko dla tego konta i nigdy więcej niepokazywane; nie jest żadnym z sekretów powyżej.',
   'Account name': 'Nazwa konta',
-  'Secret with the user name of {name}': 'Sekret z nazwą użytkownika konta {name}',
-  'Secret with the password of {name}': 'Sekret z hasłem konta {name}',
+  'Login of {name}': 'Login konta {name}',
+  'Password of {name}': 'Hasło konta {name}',
+  'password set': 'ustawione',
+  'Empty keeps the stored password.': 'Puste pole zachowuje zapisane hasło.',
   'Remove account': 'Usuń konto',
   'Add account': 'Dodaj konto',
-  'Add the secrets with the account’s user name and password first.': 'Najpierw dodaj sekrety z nazwą użytkownika i hasłem.',
+  'no longer used by accounts': 'nieużywany przez konta',
+  'It held a test account’s user name or password before accounts had their own. A run signs in with the account’s own login and password, whatever this secret holds; a suite in the repository may still read it to declare the account. Remove it once nothing does.':
+    'Przechowywał nazwę użytkownika albo hasło konta testowego, zanim konta miały własne. Przebieg loguje się własnym loginem i hasłem konta, bez względu na wartość tego sekretu; zestaw testów w repozytorium może go jeszcze czytać, żeby zadeklarować konto. Usuń go, gdy nic go już nie czyta.',
   'Scenarios go to the project’s repository as a pull request, and it has none: a project administrator sets it in the project’s test settings.':
     'Scenariusze trafiają do repozytorium projektu jako pull request, a projekt go nie ma: ustawia je administrator projektu w ustawieniach testów.',
   'No app to explore is set for this project.': 'Ten projekt nie ma ustawionej aplikacji do eksplorowania.',
@@ -512,18 +515,18 @@ export const polish: Record<string, string> = {
   'Create issues for the chosen ({count})': 'Utwórz zadania dla wybranych ({count})',
   'Create issues for all ({count})': 'Utwórz zadania dla wszystkich ({count})',
   // ---- the organization's model for explorations (TEAM-27) ----
-  'A session’s name has letters, digits, “.”, “_” and “-”, at most {count}, and starts with a letter or a digit.':
-    'Nazwa sesji składa się z liter, cyfr, „.”, „_” i „-”, ma najwyżej {count} znaków i zaczyna się od litery albo cyfry.',
   'The organization has no model key: an owner sets it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.':
     'Organizacja nie ma klucza do modelu: ustawia go właściciel w Ustawienia → Agenci AI. Jeśli zestaw nie ustawia własnego modelu, eksploracja zatrzyma się przed pierwszym krokiem.',
   'The organization’s model key is not handed to runners: an owner allows it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.':
     'Klucz do modelu organizacji nie jest przekazywany runnerom: zezwala na to właściciel w Ustawienia → Agenci AI. Jeśli zestaw nie ustawia własnego modelu, eksploracja zatrzyma się przed pierwszym krokiem.',
   'The organization has spent this month’s budget for the model: an exploration starts again once an owner raises the cap in Settings → AI agents.':
     'Organizacja wydała już tegomiesięczny budżet na model: eksploracje ruszą znowu, gdy właściciel podniesie limit w Ustawienia → Agenci AI.',
-  'Start signed in as session': 'Zacznij zalogowany jako sesja',
-  'Optional: the name of a session your suite’s setup tests save, such as owner.': 'Opcjonalne: nazwa sesji, którą zapisują testy przygotowawcze zestawu, na przykład owner.',
-  'Optional: one of the project’s test accounts ({names}), or a session your suite’s setup tests save.':
-    'Opcjonalne: jedno z kont testowych projektu ({names}) albo sesja, którą zapisują testy przygotowawcze zestawu.',
+  'Start signed in as': 'Zacznij zalogowany jako',
+  'no sign-in': 'bez logowania',
+  'A test account’s setup test signs in first.': 'Najpierw loguje się test przygotowawczy konta testowego.',
+  'The session must be saved in the repository’s suite under the account’s name.': 'Sesja musi być zapisana w zestawie testów repozytorium pod nazwą konta.',
+  'The project has no test accounts: a project administrator adds them in Project settings → Tests.':
+    'Projekt nie ma kont testowych: administrator projektu dodaje je w Ustawienia projektu → Testy.',
   'Never type a password into the goal: the model reads it and the job list shows it.': 'Nigdy nie wpisuj hasła w cel: czyta go model i widać go na liście zadań.',
   Model: 'Model',
   '{provider}, with the organization’s key. A model your suite sets itself is used instead.':
@@ -619,7 +622,6 @@ export const polish: Record<string, string> = {
   'The value of the secret {name} was replaced with {{{name}}}': 'Wartość sekretu {name} zastąpiono {{{name}}}',
   'The project has no secret {name}: a scenario with {{{name}}} will not run until it does':
     'Projekt nie ma sekretu {name}: scenariusz z {{{name}}} się nie uruchomi, dopóki go nie będzie',
-  '{name} is the user name of a test account: sign in with the login step instead': '{name} to nazwa użytkownika konta testowego: zaloguj się krokiem logowania',
   'This step signs in as {name}: use the login step for that': 'Ten krok loguje jako {name}: użyj do tego kroku logowania',
   // ---- Runs of scenarios composed in team-hub (TEAM-84) ----
   'Scenario run #{id}': 'Uruchomienie scenariusza #{id}',

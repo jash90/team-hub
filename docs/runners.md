@@ -151,7 +151,8 @@ and the test-job claim) and is not `interactive`. Who may run one depends on wha
 hands it:
 
 - **Test jobs:** a token of an owner of the runner's organization, or of the instance's
-  administrator. A test job hands the runner the project's secrets and an installation token
+  administrator. A test job hands the runner the project's secrets, the logins and passwords of
+  its test accounts (as `E2E_USER_<NAME>_USERNAME`/`_PASSWORD`, TEAM-89) and an installation token
   of the organization's GitHub App, which its owners hold anyway, and nobody's own key. It is
   checked on every claim, so a runner stops being shared once its person stops owning.
 - **Agent runs:** only the instance's administrator's token (`user.role`), not an owner's. An

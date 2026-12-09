@@ -88,8 +88,8 @@ async fn hub() -> Hub {
             "/projects/WEB/settings",
             json!({
                 "appUrl": APP_URL,
-                "secrets": { "ADMIN_USER": ADMIN_EMAIL, "ADMIN_PASSWORD": ADMIN_PASSWORD, "CARD": CARD, "PIN": "1234" },
-                "accounts": [{ "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" }],
+                "secrets": { "CARD": CARD, "PIN": "1234" },
+                "accounts": [{ "name": "admin", "login": ADMIN_EMAIL, "password": ADMIN_PASSWORD }],
             }),
         )
         .await;
@@ -168,7 +168,7 @@ async fn a_scenario_is_composed_of_library_steps_read_by_anyone_who_sees_the_pro
 
     let list = hub.viewer.get("/projects/WEB/library/scenarios").await;
     assert_eq!((list["canEdit"].clone(), list["accounts"].clone(), list["hasAppUrl"].clone()), (json!(false), json!(["admin"]), json!(true)));
-    assert_eq!(list["secretNames"], json!(["ADMIN_PASSWORD", "ADMIN_USER", "CARD", "PIN"]));
+    assert_eq!(list["secretNames"], json!(["CARD", "PIN"]));
     let scenario = &list["scenarios"][0];
     assert_eq!((scenario["id"].as_i64(), scenario["name"].as_str(), scenario["description"].as_str()), (Some(id), Some("WEB-1 Checkout by card"), Some("From the cart to the receipt")));
     let steps = scenario["steps"].as_array().unwrap();
@@ -319,11 +319,6 @@ async fn a_run_that_cannot_start_is_refused_and_leaves_no_job() {
     assert_eq!(
         refused(&hub, json!([{ "stepId": short }])).await,
         (StatusCode::BAD_REQUEST, "The secret PIN is shorter than 6 characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests".to_string())
-    );
-    let user_name = new_step(&hub.dev, "WEB", "User", "Type {{ADMIN_USER}} as the user name").await;
-    assert_eq!(
-        refused(&hub, json!([{ "stepId": user_name }])).await,
-        (StatusCode::BAD_REQUEST, "The secret ADMIN_USER holds the user name of the test account admin: use the sign-in step for that account instead".to_string())
     );
 
     // A runner from before TEAM-84 is never handed such a job: one cannot be sent to it by name.

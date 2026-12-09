@@ -7,8 +7,11 @@
 //! secrets: in the test it is the text `the secret NAME` and the param `NAME: secrets.get("NAME")`,
 //! a handle e2e resolves only when it fills a field, so the model reads the name alone and the
 //! reports show `<secret:NAME>`. The run's config registers exactly the secrets the steps name
-//! (`scaffold::for_scenario_run`). A test account's user name stays a plain param: it is no secret
-//! of the run, and registering it would redact it inside the sign-in's own params.
+//! (`scaffold::for_scenario_run`). A test account's login stays a plain param: it is no secret of
+//! the run, and registering it would redact it inside the sign-in's own params, so a scenario that
+//! signs in as an account cannot name a secret its login holds (such as the one that held it before
+//! TEAM-89). Its password is the account's own (TEAM-89), which the suite declares as a credential:
+//! no secret of the run either.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,11 +78,12 @@ pub struct ResolvedStep {
 }
 
 /// What the generator knows of one of the project's secrets: whether its value is long enough to be
-/// hidden, and which test account's user name it holds, if any. Never the value.
+/// hidden, and the test accounts whose login holds it (e2e would hide it there, inside a sign-in's
+/// params). Never the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretFact {
     pub long_enough: bool,
-    pub username_of: Option<String>,
+    pub in_login_of: Vec<String>,
 }
 
 /// The project's secrets by name, as far as the generator may know them (`SecretFact`).
@@ -89,23 +93,15 @@ pub struct SecretFacts {
 }
 
 impl SecretFacts {
-    /// From the length of each secret's value (in characters) and the project's test accounts.
-    pub fn new(lengths: impl IntoIterator<Item = (String, usize)>, accounts: &[E2eAccount]) -> Self {
-        let by_name = lengths
-            .into_iter()
-            .map(|(name, length)| {
-                let username_of = accounts.iter().find(|account| account.username_secret == name).map(|account| account.name.clone());
-
-                (name, SecretFact { long_enough: length >= MIN_SECRET_CHARS, username_of })
-            })
-            .collect();
-
-        Self { by_name }
-    }
-
-    /// From the values themselves, which are dropped: only their lengths are kept.
+    /// From the values themselves and the project's test accounts; the values are dropped: only their
+    /// lengths, in characters, and the accounts whose login holds one are kept.
     pub fn of_values(values: &BTreeMap<String, String>, accounts: &[E2eAccount]) -> Self {
-        Self::new(values.iter().map(|(name, value)| (name.clone(), value.chars().count())), accounts)
+        let fact = |value: &String| SecretFact {
+            long_enough: value.chars().count() >= MIN_SECRET_CHARS,
+            in_login_of: accounts.iter().filter(|account| !value.is_empty() && account.login.contains(value.as_str())).map(|account| account.name.clone()).collect(),
+        };
+
+        Self { by_name: values.iter().map(|(name, value)| (name.clone(), fact(value))).collect() }
     }
 
     pub fn get(&self, name: &str) -> Option<&SecretFact> {
@@ -180,10 +176,6 @@ fn checked_secrets(position: usize, names: &[String], secrets: &SecretFacts) -> 
             return Err(format!("The secret {name} has the name a runner gives the organization's model key ({MODEL_KEY_SECRET}): rename it in Project settings → Tests"));
         }
 
-        if let Some(account) = &fact.username_of {
-            return Err(format!("The secret {name} holds the user name of the test account {account}: use the sign-in step for that account instead"));
-        }
-
         if !fact.long_enough {
             return Err(format!(
                 "The secret {name} is shorter than {MIN_SECRET_CHARS} characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests"
@@ -209,15 +201,16 @@ fn params(names: &[String], extra: &[(&str, &str)]) -> Option<String> {
 ///
 /// - an agent step: `agent.act(<its instruction>)`, each `{{NAME}}` in it as `the secret NAME`
 ///   with the param `NAME: secrets.get("NAME")`;
-/// - a sign-in: `credentials.user(<account>)`, and `agent.act` given its user name and password
-///   (the password a handle, the user name a plain string the model and the reports may show).
+/// - a sign-in: `credentials.user(<account>)`, and `agent.act` given its login and password (the
+///   password a handle, the login a plain string the model and the reports may show).
 ///
 /// Every text is a string literal (`ts_string`). Refused: no steps, a step with no instruction, a
-/// sign-in that names no account or one the project does not have or cannot sign in as, or whose text
-/// names a secret called `username` or `password` (its params' own keys), a secret the project does
-/// not have, that is shorter than e2e can hide, that holds an account's user name (the sign-in step is
-/// for that) or that has the model key's name (`MODEL_KEY_SECRET`), and two secrets e2e reads from one
-/// variable (`E2E_SECRET_<NAME>`, the name in capitals), which its config load refuses.
+/// sign-in that names no account, one the project does not have, or one without a login or a password
+/// (an account from before TEAM-89 whose secret was gone), or whose text names a secret called
+/// `username` or `password` (its params' own keys), a secret the project does not have, that is
+/// shorter than e2e can hide or that has the model key's name (`MODEL_KEY_SECRET`), a secret the
+/// login of an account the scenario signs in as holds, and two secrets e2e reads from one variable
+/// (`E2E_SECRET_<NAME>`, the name in capitals), which its config load refuses.
 pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, accounts: &[E2eAccount]) -> Result<LibraryTest, String> {
     if steps.is_empty() {
         return Err(NO_STEPS.to_string());
@@ -227,6 +220,7 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
     ordered.sort_by_key(|step| step.position);
 
     let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut signed_in: BTreeSet<&str> = BTreeSet::new();
     let mut body = String::new();
 
     for (index, step) in ordered.iter().enumerate() {
@@ -254,17 +248,19 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
                     .iter()
                     .find(|known| known.name == account)
                     .ok_or_else(|| format!("Step {number} signs in as {account}, which is not one of the project's test accounts"))?;
-                let usable = secrets.get(&known.username_secret).is_some() && secrets.get(&known.password_secret).is_some_and(|fact| fact.long_enough);
+                if known.login.trim().is_empty() {
+                    return Err(format!("The test account {account} has no login: a project administrator types it in Project settings → Tests"));
+                }
 
-                if !usable {
-                    return Err(format!(
-                        "The test account {account} needs its user name and its password among the project's secrets, the password at least {MIN_SECRET_CHARS} characters: a project administrator sets them in Project settings → Tests"
-                    ));
+                if !known.has_password {
+                    return Err(format!("The test account {account} has no password: a project administrator types it in Project settings → Tests"));
                 }
 
                 if names.iter().any(|name| name == "username" || name == "password") {
                     return Err(format!("Step {number} signs in: its text cannot name a secret called username or password"));
                 }
+
+                signed_in.insert(known.name.as_str());
 
                 let params = params(&names, &[("username", "account.username"), ("password", "account.password")]).unwrap_or_default();
 
@@ -273,6 +269,14 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
         };
 
         body.push_str(&format!("\n  await test.step({}, async () => {{\n{inner}  }});\n", ts_string(&label)));
+    }
+
+    for name in &referenced {
+        if let Some(account) = secrets.get(name).and_then(|fact| fact.in_login_of.iter().find(|account| signed_in.contains(account.as_str()))) {
+            return Err(format!(
+                "The secret {name} holds the login of the test account {account}, which the scenario signs in as: e2e would hide that login in the sign-in, so leave the secret out of the steps"
+            ));
+        }
     }
 
     let mut variables: BTreeMap<String, &String> = BTreeMap::new();
@@ -335,6 +339,7 @@ impl PinnedRunner {
 /// no other. Refused: no app's address, no model key or a month's budget spent, and whatever
 /// `library_test` refuses.
 pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[ResolvedStep], requested_by: Id, on_runner: Option<&PinnedRunner>) -> ApiResult<Id> {
+    crate::settings::migrate_accounts(tx.app(), tx, project_id)?;
     let settings = crate::settings::load(tx, project_id)?;
     let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
@@ -520,9 +525,10 @@ mod tests {
     const ADMIN_PASSWORD: &str = "correct horse battery";
 
     fn accounts() -> Vec<E2eAccount> {
-        vec![E2eAccount { name: "admin".into(), username_secret: "ADMIN_USER".into(), password_secret: "ADMIN_PASSWORD".into() }]
+        vec![E2eAccount { name: "admin".into(), login: ADMIN_EMAIL.into(), has_password: true }]
     }
 
+    /// The project's secrets, among them the two the account `admin` named before TEAM-89, which stay.
     fn facts() -> SecretFacts {
         let values: BTreeMap<String, String> = [("CARD", CARD), ("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", ADMIN_PASSWORD), ("PIN", "1234")]
             .into_iter()
@@ -611,10 +617,24 @@ mod tests {
             refused(&[act(1, "Pin", "Type {{PIN}}")]),
             "The secret PIN is shorter than 6 characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests"
         );
+        // A secret that held an account's user name before TEAM-89 is a secret like any other now,
+        // unless the scenario signs in as that account: e2e would hide its login in the sign-in.
+        assert_eq!(library_test("x", &[act(1, "Type", "Type {{ADMIN_USER}}")], &facts(), &accounts()).unwrap().secrets, ["ADMIN_USER"]);
+        let both = [act(1, "Type", "Type {{ADMIN_USER}}"), sign_in(2, Some("admin"))];
         assert_eq!(
-            refused(&[act(1, "Sign in", "Type {{ADMIN_USER}} as the user name")]),
-            "The secret ADMIN_USER holds the user name of the test account admin: use the sign-in step for that account instead"
+            refused(&both),
+            "The secret ADMIN_USER holds the login of the test account admin, which the scenario signs in as: e2e would hide that login in the sign-in, so leave the secret out of the steps"
         );
+        let mut inside = sign_in(1, Some("admin"));
+        inside.instruction = "Sign in as {{ADMIN_USER}}".into();
+        assert!(refused(&[inside]).starts_with("The secret ADMIN_USER holds the login of the test account admin"));
+        // So is one a part of the login holds; another account's sign-in leaves it alone.
+        let values: BTreeMap<String, String> = [("DOMAIN", "example.test")].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
+        let lead = E2eAccount { name: "lead".into(), login: "lea@other.test".into(), has_password: true };
+        let two = [accounts()[0].clone(), lead];
+        let domain = |account: &str| library_test("x", &[act(1, "Type", "Type {{DOMAIN}}"), sign_in(2, Some(account))], &SecretFacts::of_values(&values, &two), &two);
+        assert!(domain("admin").unwrap_err().starts_with("The secret DOMAIN holds the login of the test account admin"));
+        assert_eq!(domain("lead").unwrap().secrets, ["DOMAIN"]);
         assert_eq!(refused(&[sign_in(1, None)]), "Step 1 signs in, but names no test account");
         assert_eq!(refused(&[sign_in(1, Some("owner"))]), "Step 1 signs in as owner, which is not one of the project's test accounts");
 
@@ -623,12 +643,19 @@ mod tests {
         assert_eq!(refused(&long), "The test of the scenario would take more than 256 KB: split it into shorter scenarios");
         assert!(library_test("x", &long[..100], &facts(), &accounts()).is_ok());
 
-        // An account whose password is not set, or too short to be a password e2e takes.
-        let short: BTreeMap<String, String> = [("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", "abc")].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
+        // An account kept from before TEAM-89 without its login or its password (its secret was gone).
+        let without_login = [E2eAccount { login: " ".into(), ..accounts()[0].clone() }];
         assert_eq!(
-            library_test("x", &[sign_in(1, Some("admin"))], &SecretFacts::of_values(&short, &accounts()), &accounts()).unwrap_err(),
-            "The test account admin needs its user name and its password among the project's secrets, the password at least 6 characters: a project administrator sets them in Project settings → Tests"
+            library_test("x", &[sign_in(1, Some("admin"))], &facts(), &without_login).unwrap_err(),
+            "The test account admin has no login: a project administrator types it in Project settings → Tests"
         );
+        let without_password = [E2eAccount { has_password: false, ..accounts()[0].clone() }];
+        assert_eq!(
+            library_test("x", &[sign_in(1, Some("admin"))], &facts(), &without_password).unwrap_err(),
+            "The test account admin has no password: a project administrator types it in Project settings → Tests"
+        );
+        // Its secrets are no business of the sign-in: an account signs in with neither among them.
+        assert!(library_test("x", &[sign_in(1, Some("admin"))], &SecretFacts::default(), &accounts()).is_ok());
     }
 
     #[test]

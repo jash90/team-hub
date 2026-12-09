@@ -83,8 +83,8 @@ async fn hub() -> Hub {
             "/projects/WEB/settings",
             json!({
                 "appUrl": APP_URL,
-                "secrets": { "ADMIN_USER": ADMIN_EMAIL, "ADMIN_PASSWORD": ADMIN_PASSWORD, "CARD": CARD, "PIN": "1234" },
-                "accounts": [{ "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" }],
+                "secrets": { "CARD": CARD, "PIN": "1234" },
+                "accounts": [{ "name": "admin", "login": ADMIN_EMAIL, "password": ADMIN_PASSWORD }],
             }),
         )
         .await;
@@ -155,6 +155,29 @@ async fn a_scenario_is_queued_for_a_runner_with_its_test_and_no_secret_in_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn accounts_still_in_the_shape_from_before_team_89_are_turned_when_a_run_starts() {
+    let hub = hub().await;
+    hub.admin.put_json("/projects/WEB/settings", json!({ "secrets": { "ADMIN_USER": ADMIN_EMAIL, "ADMIN_PASSWORD": ADMIN_PASSWORD } })).await;
+    // As the database held them: the account names two secrets, and has no password of its own.
+    hub.app
+        .db
+        .write(|tx| {
+            tx.execute_batch(
+                r#"DELETE FROM secret WHERE substr(name, 1, 12) = 'e2e-account:';
+                   UPDATE e2e_settings SET accounts = '[{"name":"admin","usernameSecret":"ADMIN_USER","passwordSecret":"ADMIN_PASSWORD"}]';"#,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let id = start(&hub, "Sign in", &[sign_in(1), act(2, "Receipt", "Open the receipt")]).unwrap();
+    assert_eq!(hub.dev.get(&format!("/jobs/{id}")).await["job"]["state"], "queued");
+    let stored: String = hub.app.read(|connection| Ok(connection.query_row("SELECT accounts FROM e2e_settings", [], |row| row.get(0))?)).unwrap();
+    assert_eq!(stored, format!(r#"[{{"name":"admin","login":"{ADMIN_EMAIL}"}}]"#));
+    assert_eq!(hub.dev.get("/projects/WEB/settings").await["accounts"], json!([{ "name": "admin", "login": ADMIN_EMAIL, "hasPassword": true }]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_cannot_run_or_would_show_a_secret_is_refused_and_queues_nothing() {
     let hub = hub().await;
 
@@ -167,10 +190,16 @@ async fn what_cannot_run_or_would_show_a_secret_is_refused_and_queues_nothing() 
         refusal(&hub, &[act(1, "Pin", "Type {{PIN}}")]),
         (StatusCode::BAD_REQUEST, "The secret PIN is shorter than 6 characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests".to_string())
     );
+    // An account kept from before TEAM-89 without a login (its user name secret was gone) cannot sign in.
+    hub.app
+        .db
+        .write(|tx| Ok(tx.execute(r#"UPDATE e2e_settings SET accounts = '[{"name":"admin","login":""}]'"#, [])?))
+        .unwrap();
     assert_eq!(
-        refusal(&hub, &[act(1, "User", "Type {{ADMIN_USER}}")]),
-        (StatusCode::BAD_REQUEST, "The secret ADMIN_USER holds the user name of the test account admin: use the sign-in step for that account instead".to_string())
+        refusal(&hub, &[sign_in(1)]),
+        (StatusCode::BAD_REQUEST, "The test account admin has no login: a project administrator types it in Project settings → Tests".to_string())
     );
+    hub.admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "admin", "login": ADMIN_EMAIL, "previousName": "admin" }] })).await;
     let mut stranger = sign_in(1);
     stranger.account = Some("owner".into());
     assert_eq!(refusal(&hub, &[stranger]), (StatusCode::BAD_REQUEST, "Step 1 signs in as owner, which is not one of the project's test accounts".to_string()));
@@ -221,11 +250,15 @@ async fn only_a_runner_that_runs_scenarios_claims_one_and_gets_the_suite_with_it
     assert_eq!(paths, ["package.json", "e2e.config.ts", "tests/setup/admin.setup.e2e.ts", "README.md", ".gitignore", TEST_FILE]);
     assert!(!paths.contains(&SECRET_NAMES), "the list of names is the server's own");
 
-    // The config registers the secret the steps name, and only it: not the account's user name, which
-    // would be redacted inside the sign-in's params, nor the other secrets.
+    // The config registers the secret the steps name, and only it: not the account's login, which
+    // would be redacted inside the sign-in's params, nor the other secrets. The account is read from
+    // the variables the claim hands with the secrets (TEAM-89).
     let config = scaffold["files"][1]["content"].as_str().unwrap();
     assert!(config.contains("  secrets: { \"CARD\": process.env.CARD },\n"), "{config}");
-    assert!(!config.contains("\"ADMIN_USER\":") && !config.contains("PIN") && !config.contains(CARD), "{config}");
+    assert!(config.contains("\"admin\": [process.env.E2E_USER_ADMIN_USERNAME, process.env.E2E_USER_ADMIN_PASSWORD]"), "{config}");
+    assert!(!config.contains("E2E_USER_ADMIN_USERNAME\":") && !config.contains("PIN") && !config.contains(CARD) && !config.contains(ADMIN_EMAIL), "{config}");
+    let handed = &claimed["settings"]["secrets"];
+    assert_eq!((handed["E2E_USER_ADMIN_USERNAME"].as_str(), handed["E2E_USER_ADMIN_PASSWORD"].as_str()), (Some(ADMIN_EMAIL), Some(ADMIN_PASSWORD)));
     assert!(scaffold["files"][5]["content"].as_str().unwrap().contains(r#"secrets.get("CARD")"#));
 }
 

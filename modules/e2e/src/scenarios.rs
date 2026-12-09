@@ -817,7 +817,15 @@ pub(crate) fn handed_scaffold(connection: &Connection, job_id: Id, project_id: I
         connection.query_row("SELECT scaffold_folder, scaffold_accounts FROM e2e_job WHERE id = ?1", [job_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
 
     match (folder, accounts) {
-        (Some(folder), Some(accounts)) => Ok((folder, serde_json::from_str(&accounts)?)),
+        // In either shape: a job claimed before TEAM-89 kept the names of the accounts' secrets.
+        // Only the names matter here; the suite reads each account's values from the environment.
+        (Some(folder), Some(accounts)) => Ok((
+            folder,
+            settings::stored_accounts(&accounts, project_id)
+                .into_iter()
+                .map(|account| E2eAccount { name: account.name, login: account.login, has_password: false })
+                .collect(),
+        )),
         _ => {
             let settings = settings::load(connection, project_id)?;
 

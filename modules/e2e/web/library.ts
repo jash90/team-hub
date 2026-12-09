@@ -149,7 +149,6 @@ export const NOTICE_TEXT: Record<E2eLibraryNoticeKind, string> = {
   secret_marker: 'The hidden secret {name} is now written {{{name}}}',
   secret_value: 'The value of the secret {name} was replaced with {{{name}}}',
   unknown_secret: 'The project has no secret {name}: a scenario with {{{name}}} will not run until it does',
-  username_secret: '{name} is the user name of a test account: sign in with the login step instead',
   sign_in: 'This step signs in as {name}: use the login step for that',
 };
 
@@ -160,7 +159,7 @@ export function noticeText(notice: E2eLibraryNotice): [string, Record<string, st
 
 /** The notices a person should act on, not only take in: a run of the step would be refused, or the login step does it. */
 export function isWarning(notice: E2eLibraryNotice): boolean {
-  return notice.kind === 'unknown_secret' || notice.kind === 'username_secret' || notice.kind === 'sign_in';
+  return notice.kind === 'unknown_secret' || notice.kind === 'sign_in';
 }
 
 /** A text as it is searched: lowercase, without diacritics (`ł` too), punctuation a space. */

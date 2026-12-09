@@ -555,6 +555,11 @@ pub struct E2eSettings {
     /// repository"): what team-hub's own suite signs in with, and the sessions an exploration can
     /// start signed in as there.
     pub accounts: Vec<E2eAccount>,
+    /// The project's secrets that held a test account's user name or password before accounts had
+    /// their own (TEAM-89) and are still there: no account uses them now, and a person removes them
+    /// once nothing else reads them (a suite in the repository may, as `process.env.<NAME>`).
+    #[serde(default)]
+    pub former_account_secrets: Vec<String>,
     /// Whether an exploration or a `scenarios` job may need team-hub's own suite (TEAM-24): the
     /// project has no repository, or nothing shows that the repository tested has an e2e suite
     /// (`jobs::known_suite`). Such a job goes only to a runner that makes a suite of its own.
@@ -562,17 +567,36 @@ pub struct E2eSettings {
     pub may_need_own_suite: bool,
 }
 
-/// A named test account of a project: the names of two of the project's secrets, one holding its
-/// user name and one its password. team-hub's own suite declares it as `credentials.<name>`, read
-/// from those secrets in the job's environment, and saves its session in a setup test of that name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// A named test account of a project (TEAM-89): its login, plain text that people, the model and
+/// the reports may read, and whether a password is set. The password is sealed for this account
+/// alone (`settings::account_key`), never shown back and never one of the project's secrets.
+/// team-hub's own suite declares it as `credentials.<name>`, read from `E2E_USER_<NAME>_USERNAME`
+/// and `E2E_USER_<NAME>_PASSWORD`, which the claim of a job hands its runner, and saves its session
+/// in a setup test of that name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct E2eAccount {
     /// Also the name of its session: letters, digits, '.', '_' and '-', starting with a letter or a digit.
     pub name: String,
-    pub username_secret: String,
-    pub password_secret: String,
+    /// Empty only for an account kept from before TEAM-89 whose user name secret was gone: it
+    /// cannot sign in until a project administrator types one.
+    pub login: String,
+    pub has_password: bool,
+}
+
+/// A test account as a project administrator saves it (`PUT /projects/{key}/settings`, `accounts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct E2eAccountInput {
+    pub name: String,
+    pub login: String,
+    /// A new password; none or empty keeps the stored one.
+    pub password: Option<String>,
+    /// The name it was stored under before this save, renamed or not: its stored password goes with
+    /// it. None for a new account, which takes nothing stored before, even under a name an account had.
+    pub previous_name: Option<String>,
 }
 
 impl E2eSettings {
@@ -1237,9 +1261,8 @@ pub enum E2eLibraryNoticeKind {
     SecretValue,
     /// `{{NAME}}` names no secret of the project: a run of a scenario with it is refused.
     UnknownSecret,
-    /// `{{NAME}}` names the user name of a test account: a run refuses it, the login step signs in.
-    UsernameSecret,
-    /// The text signs in (the password of account NAME, or the words of a login): the login step does that.
+    /// The text signs in (the password of account NAME, as e2e redacts it or as it was typed, or
+    /// the words of a login): the login step does that.
     SignIn,
 }
 

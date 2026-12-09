@@ -1347,9 +1347,10 @@ async fn a_settings_folder_that_is_not_on_the_branch_is_looked_past() {
 const ADMIN_PASSWORD: &str = "correct horse battery";
 
 /// team-hub's own suite as the server hands it (`hub_mod_e2e::scaffold`), in `e2e/` of the
-/// repository: a config that reads the app's address and the account `admin` from the environment.
+/// repository: a config that reads the app's address and the account `admin` from the environment,
+/// from the variables the claim hands with the secrets (TEAM-89).
 fn scaffold() -> Value {
-    let config = "import type { E2EConfig } from 'e2e';\nimport { web } from '@e2e-dev/web';\n\nconst accounts: Record<string, [string | undefined, string | undefined]> = {\n  \"admin\": [process.env.ADMIN_USER, process.env.ADMIN_PASSWORD],\n};\n\nexport default { targets: [{ name: 'chromium', engine: web(), app: { url: process.env.APP_URL ?? \"http://localhost:3000\" } }], tests: [\"tests/**/*.e2e.ts\"] } satisfies E2EConfig;\n";
+    let config = "import type { E2EConfig } from 'e2e';\nimport { web } from '@e2e-dev/web';\n\nconst accounts: Record<string, [string | undefined, string | undefined]> = {\n  \"admin\": [process.env.E2E_USER_ADMIN_USERNAME, process.env.E2E_USER_ADMIN_PASSWORD],\n};\n\nexport default { targets: [{ name: 'chromium', engine: web(), app: { url: process.env.APP_URL ?? \"http://localhost:3000\" } }], tests: [\"tests/**/*.e2e.ts\"] } satisfies E2EConfig;\n";
 
     json!({ "folder": "e2e", "files": [
         { "path": "package.json", "content": "{ \"name\": \"web-e2e\", \"private\": true, \"devDependencies\": { \"e2e\": \"0.26.1\" } }\n" },
@@ -1376,9 +1377,9 @@ fn own_suite_ready(bench: &Bench, hub: &FakeHub) -> PathBuf {
     }
 
     let mut settings = hub.state().e2e.settings.clone();
-    settings["secretNames"] = json!(["SUITE_PASSWORD", "ADMIN_USER", "ADMIN_PASSWORD"]);
+    settings["secretNames"] = json!(["SUITE_PASSWORD"]);
     settings["appUrl"] = json!("http://127.0.0.1:4173/shop");
-    hub.set_e2e(settings, &[("SUITE_PASSWORD", "hunter2hunter2"), ("ADMIN_USER", "ada@example.test"), ("ADMIN_PASSWORD", ADMIN_PASSWORD)]);
+    hub.set_e2e(settings, &[("SUITE_PASSWORD", "hunter2hunter2"), ("E2E_USER_ADMIN_USERNAME", "ada@example.test"), ("E2E_USER_ADMIN_PASSWORD", ADMIN_PASSWORD)]);
     hub.state().e2e.scaffold = scaffold();
 
     versions
@@ -1448,9 +1449,9 @@ async fn an_exploration_of_a_project_with_only_an_app_runs_in_team_hubs_own_suit
     assert!(config.contains("createAnthropic"), "the organization's model, with nothing to add: {config}");
     // The app's address and the account's values are in the environment; never in its files or the log.
     assert_eq!(seen["env"]["APP_URL"], "http://127.0.0.1:4173/shop");
-    assert_eq!(seen["env"]["ADMIN_PASSWORD"], ADMIN_PASSWORD);
+    assert_eq!(seen["env"]["E2E_USER_ADMIN_PASSWORD"], ADMIN_PASSWORD);
     let suite_config = seen["suiteConfig"].as_str().unwrap();
-    assert!(suite_config.contains("process.env.ADMIN_PASSWORD") && !suite_config.contains(ADMIN_PASSWORD), "{suite_config}");
+    assert!(suite_config.contains("process.env.E2E_USER_ADMIN_PASSWORD") && !suite_config.contains(ADMIN_PASSWORD), "{suite_config}");
     assert!(!config.contains(ADMIN_PASSWORD) && !config.contains("sk-org"));
     assert!(!log.iter().any(|line| line.contains(ADMIN_PASSWORD) || line.contains("hunter2hunter2")), "{log:#?}");
     // The browser, in the browsers' folder.

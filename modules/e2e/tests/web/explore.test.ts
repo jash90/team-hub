@@ -12,7 +12,7 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel, sessionProblem, SESSION_MAX } = await import(
+const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel } = await import(
   '../../web/explore-dialog.tsx'
 );
 const {
@@ -60,6 +60,7 @@ const settings: Settings = {
   timeoutMinutes: 30,
   appUrl: 'https://staging.example.com',
   accounts: [],
+  formerAccountSecrets: [],
   mayNeedOwnSuite: false,
 };
 const project = (role: string) => ({ id: 1, key: 'WEB', name: 'Web', role }) as unknown as Project;
@@ -123,16 +124,6 @@ test('an exploration takes the organization’s model when an owner set a key, a
   const kept = { ...agents, exploreKeyToRunners: false };
   assert.equal(organizationModel(kept), null);
   assert.match(modelWarning(kept) ?? '', /not handed to runners: an owner allows it in Settings → AI agents/);
-});
-
-test('a session is left out, or is a short name that e2e cannot take for an option', () => {
-  for (const fine of ['', '  ', 'owner', 'team.lead_2', 'a'.repeat(SESSION_MAX)]) {
-    assert.equal(sessionProblem(fine), null, fine);
-  }
-
-  for (const wrong of ['-owner', '--config=evil.ts', 'two words', '.hidden', 'a'.repeat(SESSION_MAX + 1)]) {
-    assert.match(sessionProblem(wrong) ?? '', /letters, digits/, wrong);
-  }
 });
 
 test('a member starts an exploration once the app is set; until then an administrator is sent to set it', () => {

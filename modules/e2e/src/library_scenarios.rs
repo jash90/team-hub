@@ -318,8 +318,9 @@ pub fn delete_scenario(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
 }
 
 /// The test the scenario becomes now, from the latest version of each of its steps, or why it
-/// cannot run. The generator knows of each secret only whether it is long enough and whose user
-/// name it is (`SecretFacts`), never its value.
+/// cannot run. The generator knows of each secret only whether it is long enough and which logins
+/// hold it (`SecretFacts`), and of each test account its login and whether it has a password, never
+/// a secret's value or a password.
 pub fn scenario_code(app: &App, user: &AuthUser, id: Id) -> ApiResult<E2eLibraryScenarioCode> {
     app.read(|connection| {
         let (scenario, _) = scenario_for(connection, user, id, false)?;

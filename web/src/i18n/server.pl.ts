@@ -1272,8 +1272,6 @@ export const patterns: Record<string, string> = {
   'Step {number} has no instruction for the model': 'Krok {number} nie ma polecenia dla modelu',
   'Step {number} uses the secret {name}, which the project does not have: a project administrator adds it in Project settings → Tests':
     'Krok {number} używa sekretu {name}, którego projekt nie ma: administrator projektu dodaje go w Ustawienia projektu → Testy',
-  'The secret {name} holds the user name of the test account {account}: use the sign-in step for that account instead':
-    'Sekret {name} przechowuje nazwę użytkownika konta testowego {account}: zamiast tego użyj kroku logowania na to konto',
   'The secret {name} is shorter than {min} characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests':
     'Sekret {name} ma mniej niż {min} znaków, więc nie da się go ukryć przed modelem i w raportach: wydłuż go w Ustawienia projektu → Testy',
   "The secret {name} has the name a runner gives the organization's model key ({key}): rename it in Project settings → Tests":
@@ -1283,8 +1281,12 @@ export const patterns: Record<string, string> = {
     'Krok {number} to logowanie: jego tekst nie może wskazywać sekretu o nazwie username ani password',
   'Step {number} signs in, but names no test account': 'Krok {number} to logowanie, ale nie wskazuje konta testowego',
   "Step {number} signs in as {account}, which is not one of the project's test accounts": 'Krok {number} loguje się na konto {account}, którego nie ma wśród kont testowych projektu',
-  "The test account {account} needs its user name and its password among the project's secrets, the password at least {min} characters: a project administrator sets them in Project settings → Tests":
-    'Konto testowe {account} potrzebuje nazwy użytkownika i hasła wśród sekretów projektu, hasła o długości co najmniej {min} znaków: administrator projektu ustawia je w Ustawienia projektu → Testy',
+  'The test account {account} has no login: a project administrator types it in Project settings → Tests':
+    'Konto testowe {account} nie ma loginu: administrator projektu wpisuje go w Ustawienia projektu → Testy',
+  'The test account {account} has no password: a project administrator types it in Project settings → Tests':
+    'Konto testowe {account} nie ma hasła: administrator projektu wpisuje je w Ustawienia projektu → Testy',
+  'The secret {name} holds the login of the test account {account}, which the scenario signs in as: e2e would hide that login in the sign-in, so leave the secret out of the steps':
+    'Sekret {name} zawiera login konta testowego {account}, na które loguje się scenariusz: e2e ukryłby ten login przy logowaniu, więc nie używaj tego sekretu w krokach',
   "The scenario's run left no report at {report} ({command} ended with {how}): {line}":
     'Uruchomienie scenariusza nie zostawiło raportu w {report} ({command} zakończyło się: {t:how}): {line}',
   "The scenario's run left no report at {report} ({command} ended with {how}). Its output is in the log.":
@@ -1324,13 +1326,16 @@ export const patterns: Record<string, string> = {
   'A project can have at most {max} test accounts': 'Projekt może mieć najwyżej {max} kont testowych',
   '"{name}" cannot name a test account: letters, digits, \'.\', \'_\' and \'-\', at most 64 characters, starting with a letter or a digit':
     '„{name}” nie może być nazwą konta testowego: litery, cyfry, „.”, „_” i „-”, najwyżej 64 znaki, na początku litera albo cyfra',
-  'The test account {name} needs the secret that holds its user name and the one that holds its password':
-    'Konto testowe {name} potrzebuje sekretu z nazwą użytkownika i sekretu z hasłem',
+  // Test accounts with a login and a password of their own (TEAM-89).
+  'The login of the test account {name} is one line of at most {max} characters': 'Login konta testowego {name} to jedna linia o długości najwyżej {max} znaków',
+  'The password of the test account {name} needs at least {min} characters: e2e refuses a shorter one':
+    'Hasło konta testowego {name} musi mieć co najmniej {min} znaków: e2e odrzuca krótsze',
+  'The password of the test account {name} can be at most {max} characters': 'Hasło konta testowego {name} może mieć najwyżej {max} znaków',
+  'Type the login of the test account {name}': 'Wpisz login konta testowego {name}',
+  'Type the password of the test account {name}': 'Wpisz hasło konta testowego {name}',
+  '{name} cannot name a secret: a runner gets the login and password of each test account in variables that start with E2E_USER_':
+    '{name} nie może być nazwą sekretu: runner dostaje login i hasło każdego konta testowego w zmiennych zaczynających się od E2E_USER_',
   'The test accounts {first} and {second} are one account to e2e: rename one of them': 'Konta testowe {first} i {second} to dla e2e jedno konto: zmień nazwę jednego z nich',
-  'The test account {name} uses the secret {secret}, which this project does not have: add it under Secrets, or pick another':
-    'Konto testowe {name} używa sekretu {secret}, którego ten projekt nie ma: dodaj go w Sekretach albo wybierz inny',
-  'The test account {name} needs a password of at least {min} characters in the secret {secret}: e2e refuses a shorter one':
-    'Konto testowe {name} potrzebuje w sekrecie {secret} hasła o długości co najmniej {min} znaków: e2e odrzuca krótsze',
 
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':

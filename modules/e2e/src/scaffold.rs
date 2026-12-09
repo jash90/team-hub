@@ -6,14 +6,15 @@
 //! find it as a suite of the repository's own afterwards.
 //!
 //! Nothing secret is in its files: the app's address comes from `APP_URL` and each test account's
-//! user name and password from the project's secrets the account names, all in the job's
-//! environment. The versions are those team-hub's runners install for it, and those its own suite
+//! login and password from `E2E_USER_<NAME>_USERNAME` and `E2E_USER_<NAME>_PASSWORD`, which the
+//! claim of a job hands its runner from the account (TEAM-89), all in the job's environment. The versions are those team-hub's runners install for it, and those its own suite
 //! (`e2e/package.json`) is tested with.
 
 use serde::Serialize;
 
 use crate::library_test::LibraryTest;
 use crate::scenarios::ts_string;
+use crate::settings::account_variable;
 use crate::types::{E2eAccount, E2eScenarioFile, E2eSettings};
 
 /// Where the suite goes in a repository unless the project's test settings name a folder.
@@ -110,7 +111,7 @@ fn package_json(project_key: &str) -> String {
 /// `files` makes for project `project_key`, its config also registering the secrets the scenario's
 /// steps name (`test.secrets`, each read from the variable of its name, which the runner fills from
 /// the project's secret), and the scenario's test in it. No other secret is registered: a test
-/// account's user name among them would be redacted inside the sign-in's own params.
+/// account's login among them would be redacted inside the sign-in's own params.
 pub fn for_scenario_run(project_key: &str, settings: &E2eSettings, test: &LibraryTest) -> Scaffold {
     let mut files = files(project_key, &settings.accounts, "tests");
 
@@ -140,19 +141,23 @@ fn config_with(accounts: &[E2eAccount], tests_folder: &str, secrets: &[String]) 
     };
     let entries: String = accounts
         .iter()
-        .map(|account| format!("  {}: [process.env.{}, process.env.{}],\n", ts_string(&account.name), account.username_secret, account.password_secret))
+        .map(|account| {
+            let (username, password) = variables_of(&account.name);
+
+            format!("  {}: [process.env.{username}, process.env.{password}],\n", ts_string(&account.name))
+        })
         .collect();
     let patterns: Vec<String> = test_patterns(tests_folder).iter().map(|pattern| ts_string(pattern)).collect();
 
     format!(
         "// The e2e suite team-hub set up for this app (README.md beside this file says how to run it).\n\
          // Nothing secret is written here: the address of the app comes from {APP_URL_VARIABLE}, and each test\n\
-         // account's user name and password from the variables named below, which team-hub's runners fill\n\
-         // from the project's secrets (Project settings → Tests).\n\
+         // account's login and password from the variables named below, which team-hub's runners fill\n\
+         // from the project's test accounts (Project settings → Tests).\n\
          import type {{ E2EConfig }} from 'e2e';\n\
          import {{ web }} from '@e2e-dev/web';\n\
          \n\
-         /** Each test account, and the variables that hold its user name and password. */\n\
+         /** Each test account, and the variables that hold its login and password. */\n\
          const accounts: Record<string, [string | undefined, string | undefined]> = {{\n\
          {entries}\
          }};\n\
@@ -201,12 +206,31 @@ fn setup(name: &str) -> String {
     )
 }
 
+/// The variables the suite reads the login and the password of the account `name` from: those e2e
+/// itself reads a credential from (`settings::account_variable`), and team-hub's runners fill.
+fn variables_of(name: &str) -> (String, String) {
+    let name = account_variable(name);
+
+    (format!("E2E_USER_{name}_USERNAME"), format!("E2E_USER_{name}_PASSWORD"))
+}
+
 fn readme(project_key: &str, accounts: &[E2eAccount]) -> String {
     let variables: String = accounts
         .iter()
-        .map(|account| format!("- `{}` and `{}`: the user name and password of the test account `{}`\n", account.username_secret, account.password_secret, account.name))
+        .map(|account| {
+            let (username, password) = variables_of(&account.name);
+
+            format!("- `{username}` and `{password}`: the login and password of the test account `{}`\n", account.name)
+        })
         .collect();
-    let example: String = accounts.iter().map(|account| format!("{}=… {}=… ", account.username_secret, account.password_secret)).collect();
+    let example: String = accounts
+        .iter()
+        .map(|account| {
+            let (username, password) = variables_of(&account.name);
+
+            format!("{username}=… {password}=… ")
+        })
+        .collect();
 
     format!(
         "# End-to-end tests\n\
@@ -228,7 +252,7 @@ fn readme(project_key: &str, accounts: &[E2eAccount]) -> String {
          - `{APP_URL_VARIABLE}`: the address of the app under test ({LOCAL_APP} without it)\n\
          {variables}\
          \n\
-         team-hub's runners fill the accounts' variables from the project's secrets (Project settings → Tests).\n\
+         team-hub's runners fill the accounts' variables from the project's test accounts (Project settings → Tests).\n\
          Add `{APP_URL_VARIABLE}` there under Variables as well: they fill it with the app to explore only while the\n\
          suite is team-hub's own, not once it is in the repository.\n\
          \n\
@@ -258,13 +282,13 @@ fn readme(project_key: &str, accounts: &[E2eAccount]) -> String {
 mod tests {
     use super::*;
 
-    fn account(name: &str, username: &str, password: &str) -> E2eAccount {
-        E2eAccount { name: name.into(), username_secret: username.into(), password_secret: password.into() }
+    fn account(name: &str) -> E2eAccount {
+        E2eAccount { name: name.into(), login: format!("{name}@example.test"), has_password: true }
     }
 
     #[test]
     fn the_suite_is_a_package_with_pinned_versions_a_config_a_setup_test_per_account_and_a_readme() {
-        let accounts = [account("admin", "ADMIN_USER", "ADMIN_PASSWORD"), account("team.lead", "LEAD_USER", "LEAD_PASSWORD")];
+        let accounts = [account("admin"), account("team.lead")];
         let files = files("WEB", &accounts, "tests");
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
 
@@ -279,12 +303,14 @@ mod tests {
         assert_eq!(manifest["devDependencies"].as_object().unwrap().len(), PACKAGES.len());
 
         // The config imports the framework (so runners find it as a suite), reads the address and each
-        // account from the environment by name, and declares only the accounts whose values are there.
+        // account from the environment, from the variables e2e reads a credential from, and declares
+        // only the accounts whose values are there. No login is written in it.
         let config = &files[1].content;
         assert!(config.contains("import type { E2EConfig } from 'e2e';"), "{config}");
         assert!(config.contains("app: { url: process.env.APP_URL ?? \"http://localhost:3000\" }"), "{config}");
-        assert!(config.contains("  \"admin\": [process.env.ADMIN_USER, process.env.ADMIN_PASSWORD],\n"), "{config}");
-        assert!(config.contains("  \"team.lead\": [process.env.LEAD_USER, process.env.LEAD_PASSWORD],\n"), "{config}");
+        assert!(config.contains("  \"admin\": [process.env.E2E_USER_ADMIN_USERNAME, process.env.E2E_USER_ADMIN_PASSWORD],\n"), "{config}");
+        assert!(config.contains("  \"team.lead\": [process.env.E2E_USER_TEAM_LEAD_USERNAME, process.env.E2E_USER_TEAM_LEAD_PASSWORD],\n"), "{config}");
+        assert!(files.iter().all(|file| !file.content.contains("@example.test")), "no login in the suite's files");
         // e2e refuses a password shorter than 6 characters (code points) as it refuses a missing one.
         assert!(config.contains("username && password && [...password].length >= 6 ? [[name, { username, password }]] : [],"), "{config}");
         assert!(config.contains("tests: [\"tests/**/*.e2e.ts\"],"), "{config}");
@@ -298,22 +324,26 @@ mod tests {
 
         let readme = &files[4].content;
         assert!(readme.contains("npx e2e run --exclude-tag bugbash"), "{readme}");
-        assert!(readme.contains("APP_URL=https://staging.example.com ADMIN_USER=… ADMIN_PASSWORD=… LEAD_USER=… LEAD_PASSWORD=… npx e2e run"), "{readme}");
-        assert!(readme.contains("`ADMIN_USER` and `ADMIN_PASSWORD`: the user name and password of the test account `admin`"), "{readme}");
+        assert!(
+            readme.contains("APP_URL=https://staging.example.com E2E_USER_ADMIN_USERNAME=… E2E_USER_ADMIN_PASSWORD=… E2E_USER_TEAM_LEAD_USERNAME=… E2E_USER_TEAM_LEAD_PASSWORD=… npx e2e run"),
+            "{readme}"
+        );
+        assert!(readme.contains("`E2E_USER_ADMIN_USERNAME` and `E2E_USER_ADMIN_PASSWORD`: the login and password of the test account `admin`"), "{readme}");
     }
 
     /// The config of an exploration's and a `scenarios` job's suite, byte for byte as it was before
-    /// scenarios ran in it (TEAM-84): it registers no secret.
+    /// scenarios ran in it (TEAM-84), with each account read from the variables e2e reads a credential
+/// from (TEAM-89): it registers no secret.
     const EXPLORE_CONFIG: &str = r#"// The e2e suite team-hub set up for this app (README.md beside this file says how to run it).
 // Nothing secret is written here: the address of the app comes from APP_URL, and each test
-// account's user name and password from the variables named below, which team-hub's runners fill
-// from the project's secrets (Project settings → Tests).
+// account's login and password from the variables named below, which team-hub's runners fill
+// from the project's test accounts (Project settings → Tests).
 import type { E2EConfig } from 'e2e';
 import { web } from '@e2e-dev/web';
 
-/** Each test account, and the variables that hold its user name and password. */
+/** Each test account, and the variables that hold its login and password. */
 const accounts: Record<string, [string | undefined, string | undefined]> = {
-  "admin": [process.env.ADMIN_USER, process.env.ADMIN_PASSWORD],
+  "admin": [process.env.E2E_USER_ADMIN_USERNAME, process.env.E2E_USER_ADMIN_PASSWORD],
 };
 
 // An account is declared only with both values, its password at least 6 characters: e2e refuses a
@@ -346,13 +376,14 @@ export default {
             timeout_minutes: 30,
             app_url: None,
             accounts,
+            former_account_secrets: Vec::new(),
             may_need_own_suite: true,
         }
     }
 
     #[test]
     fn the_suite_of_an_exploration_stays_as_it_was_and_registers_no_secret() {
-        let settings = settings_with(vec![account("admin", "ADMIN_USER", "ADMIN_PASSWORD")]);
+        let settings = settings_with(vec![account("admin")]);
         let scaffold = for_job("WEB", &settings, "tests");
 
         assert_eq!(scaffold.files[1].path, "e2e.config.ts");
@@ -362,7 +393,7 @@ export default {
 
     #[test]
     fn the_suite_of_a_scenario_run_registers_the_secrets_its_steps_name_and_holds_its_test() {
-        let settings = settings_with(vec![account("admin", "ADMIN_USER", "ADMIN_PASSWORD")]);
+        let settings = settings_with(vec![account("admin")]);
         let test = LibraryTest { file: crate::library_test::TEST_FILE.into(), code: "test('x', async () => {});\n".into(), secrets: vec!["CARD".into(), "TOKEN".into()] };
         let scaffold = for_scenario_run("WEB", &settings, &test);
         let paths: Vec<&str> = scaffold.files.iter().map(|file| file.path.as_str()).collect();
@@ -377,8 +408,8 @@ export default {
             "  ...(Object.keys(credentials).length === 0 ? {} : { credentials }),\n  // The secrets the steps of the scenario name: the model sees only their names, the reports <secret:NAME>.\n  secrets: { \"CARD\": process.env.CARD, \"TOKEN\": process.env.TOKEN },\n",
         );
         assert_eq!(scaffold.files[1].content, expected);
-        // A test account's user name is never registered: it would be redacted inside the sign-in's params.
-        assert!(!scaffold.files[1].content.contains("ADMIN_USER\":"), "{}", scaffold.files[1].content);
+        // A test account's login is never registered: it would be redacted inside the sign-in's params.
+        assert!(!scaffold.files[1].content.contains("E2E_USER_ADMIN_USERNAME\":"), "{}", scaffold.files[1].content);
     }
 
     #[test]
@@ -409,6 +440,7 @@ export default {
             timeout_minutes: 30,
             app_url: None,
             accounts: Vec::new(),
+            former_account_secrets: Vec::new(),
             may_need_own_suite: true,
         };
 
