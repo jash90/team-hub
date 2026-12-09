@@ -481,6 +481,58 @@ CREATE TABLE e2e_job_file (
     PRIMARY KEY (job_id, path)
 );
 "#,
+    // Scenarios composed in team-hub of the steps of the project's library, their runs and the
+    // result of each step of a run (TEAM-84, `docs/e2e-jobs.md` → "Running a scenario").
+    r#"
+-- A scenario of the project's library: a name, a description, and its steps in order.
+CREATE TABLE e2e_library_scenario (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX e2e_library_scenario_by_project ON e2e_library_scenario (project_id, id);
+-- A step of a scenario: a step of the library, always in its latest version, at `position` (1..n,
+-- contiguous, rewritten on every save), and for the login step the test account it signs in as.
+-- `step_id` has no ON DELETE: a step a scenario uses is not deleted (`library::delete_step`
+-- refuses it), and the default NO ACTION, unlike RESTRICT, is checked at the end of a statement,
+-- so deleting the project deletes its scenarios and its library together.
+CREATE TABLE e2e_library_scenario_step (
+    scenario_id INTEGER NOT NULL REFERENCES e2e_library_scenario (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    step_id INTEGER NOT NULL REFERENCES e2e_library_step (id),
+    account TEXT,
+    PRIMARY KEY (scenario_id, position)
+);
+CREATE INDEX e2e_library_scenario_step_by_step ON e2e_library_scenario_step (step_id);
+-- The 'scenario-run' job that ran a scenario.
+CREATE TABLE e2e_library_scenario_run (
+    job_id INTEGER PRIMARY KEY REFERENCES e2e_job (id) ON DELETE CASCADE,
+    scenario_id INTEGER NOT NULL REFERENCES e2e_library_scenario (id) ON DELETE CASCADE
+);
+CREATE INDEX e2e_library_scenario_run_by_scenario ON e2e_library_scenario_run (scenario_id, job_id);
+-- Each step of a scenario's run, as it was when the run started (its library step and version,
+-- title and account), and how it went once the report arrived: `status` NULL until then.
+CREATE TABLE e2e_library_run_step (
+    job_id INTEGER NOT NULL REFERENCES e2e_job (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    step_id INTEGER REFERENCES e2e_library_step (id) ON DELETE SET NULL,
+    step_version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    account TEXT,
+    status TEXT,
+    started_at TEXT,
+    duration_ms INTEGER,
+    error_code TEXT,
+    error TEXT,
+    PRIMARY KEY (job_id, position)
+);
+CREATE INDEX e2e_library_run_step_by_step ON e2e_library_run_step (step_id) WHERE step_id IS NOT NULL;
+"#,
 ];
 
 #[cfg(test)]

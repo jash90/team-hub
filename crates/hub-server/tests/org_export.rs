@@ -672,6 +672,13 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, tests, listed_at) VALUES ({project}, 'sha', '', 'main', '[]', {at});
              INSERT INTO e2e_library_step (project_id, kind, title, instruction, created_at, updated_at) VALUES ({project}, 'act', 't', 'i', {at}, {at});
              INSERT INTO e2e_library_step_revision (step_id, version, kind, title, instruction, created_at) SELECT id, 1, 'act', 't', 'i', {at} FROM e2e_library_step WHERE project_id = {project};
+             INSERT INTO e2e_library_scenario (project_id, name, created_at, updated_at) VALUES ({project}, 's', {at}, {at});
+             INSERT INTO e2e_library_scenario_step (scenario_id, position, step_id)
+                 SELECT (SELECT min(id) FROM e2e_library_scenario WHERE project_id = {project}), 1, (SELECT min(id) FROM e2e_library_step WHERE project_id = {project});
+             INSERT INTO e2e_library_scenario_run (job_id, scenario_id)
+                 SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), (SELECT min(id) FROM e2e_library_scenario WHERE project_id = {project});
+             INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title)
+                 SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), 1, (SELECT min(id) FROM e2e_library_step WHERE project_id = {project}), 1, 't';
              INSERT INTO e2e_runner (org_id, id, user_id, name, last_seen_at) VALUES ({org}, 'runner-{tag}', {user}, 'r', {at});"
         ),
     );

@@ -19,7 +19,7 @@ use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorati
 use crate::types::{
     E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eFileFindings, E2eFindingIssues, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession,
 };
-use crate::{artifacts, branches, catalog, findings, jobs, library, report, scenarios, session, settings};
+use crate::{artifacts, branches, catalog, findings, jobs, library, library_scenarios, report, scenarios, session, settings};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -47,6 +47,7 @@ pub fn routes() -> Router<App> {
         .merge(artifacts::routes())
         .merge(scenarios::routes())
         .merge(library::routes())
+        .merge(library_scenarios::routes())
 }
 
 fn base_url(app: &App) -> &str {
@@ -164,6 +165,13 @@ async fn post_run(
             run.results.iter_mut().for_each(|result| result.issue_keys.clear());
         }
 
+        // Each step of a scenario's run takes its result from the report as it is: `ParsedRun` keeps
+        // no step of an attempt.
+        let document: Option<Value> = match (scenario_run, run.format) {
+            (true, "json") => serde_json::from_slice(&body).ok(),
+            _ => None,
+        };
+
         let in_body = match run.format {
             "json" => serde_json::from_slice::<WithMeta>(&body).ok().and_then(|document| document.meta),
             _ => None,
@@ -194,6 +202,10 @@ async fn post_run(
                 // So does a scenario's run: its results give way to the suite's.
                 if stored.created && scenario_run {
                     refresh_run_tests(tx, stored.run_id)?;
+                }
+
+                if scenario_run {
+                    library_scenarios::record_step_results(tx, job_id, document.as_ref().unwrap_or(&Value::Null))?;
                 }
             }
 

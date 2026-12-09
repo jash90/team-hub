@@ -13,7 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_app::db::query_all;
-use hub_app::{ApiError, ApiResult, Tx};
+use hub_app::access::ProjectAccess;
+use hub_app::{ApiError, ApiResult, AuthUser, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -51,6 +52,8 @@ const NO_APP_URL: &str = "This project has no app to run a scenario on: a projec
 const NO_MODEL: &str = "The organization has no model key for explorations in Settings → AI agents, so a scenario cannot run: its steps are agent steps, which need a model";
 const MODEL_CAP_REACHED: &str = "The organization has spent this month's budget for the model, so a scenario cannot run: an owner raises the monthly cap in Settings → AI agents";
 const FILES_GONE: &str = "The test of this scenario's run is gone, so there is nothing to run: start the scenario again";
+const RUNNER_TOO_OLD: &str =
+    "That runner is from an older desktop app or runner: it cannot run a scenario composed in team-hub. Update it, or leave the job to any runner that fits";
 
 /// What a step of a scenario does: an agent step, or a sign-in as one of the project's test accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -302,14 +305,36 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
 
 // ---------- the job ----------
 
+/// A runner a scenario's run may be sent to by name: one `user` may send work to in the project
+/// (`runners::pinnable`) that runs scenarios composed in team-hub (`runners::runs_scenarios`). A
+/// job sent to any other would wait for it forever: it is never handed such a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedRunner {
+    id: String,
+    name: String,
+}
+
+impl PinnedRunner {
+    pub fn checked(connection: &Connection, user: &AuthUser, project: &ProjectAccess, runner_id: &str) -> ApiResult<Self> {
+        let name = crate::runners::pinnable(connection, user, project, runner_id)?;
+
+        if !crate::runners::runner_runs_scenarios(connection, user.org, runner_id)? {
+            return Err(ApiError::bad_request(RUNNER_TOO_OLD));
+        }
+
+        Ok(Self { id: runner_id.to_string(), name })
+    }
+}
+
 /// Queues a run of the scenario `name` of the project with `steps`, on behalf of `requested_by`
 /// (the caller has checked they may edit the project): a `scenario-run` job for a runner that runs
 /// it in team-hub's own suite against the project's app, whatever repository the project has (the
 /// job checks nothing out), recording video and a trace, with the organization's model. The test is
 /// written now, from the project's secrets as far as `SecretFacts` knows them, and kept with the job
-/// (`e2e_job_file`) for its claim. Refused: no app's address, no model key or a month's budget
-/// spent, and whatever `library_test` refuses.
-pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[ResolvedStep], requested_by: Id) -> ApiResult<Id> {
+/// (`e2e_job_file`) for its claim. With `on_runner` the job waits for that runner and is offered to
+/// no other. Refused: no app's address, no model key or a month's budget spent, and whatever
+/// `library_test` refuses.
+pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[ResolvedStep], requested_by: Id, on_runner: Option<&PinnedRunner>) -> ApiResult<Id> {
     let settings = crate::settings::load(tx, project_id)?;
     let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
@@ -324,9 +349,17 @@ pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[Resolved
     let test = library_test(name, steps, &facts, &settings.accounts).map_err(ApiError::bad_request)?;
 
     tx.execute(
-        "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, app_url, own_suite)
-         VALUES (?1, 'queued', '', '', 'on', 'on', ?2, ?3, ?4, ?5, 1)",
-        rusqlite::params![project_id, requested_by, &tx.now, crate::types::E2eJobKind::ScenarioRun.as_str(), app_url],
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, app_url, own_suite, on_runner, on_runner_name)
+         VALUES (?1, 'queued', '', '', 'on', 'on', ?2, ?3, ?4, ?5, 1, ?6, ?7)",
+        rusqlite::params![
+            project_id,
+            requested_by,
+            &tx.now,
+            crate::types::E2eJobKind::ScenarioRun.as_str(),
+            app_url,
+            on_runner.map(|runner| runner.id.as_str()),
+            on_runner.map(|runner| runner.name.as_str())
+        ],
     )?;
     let job_id = tx.last_insert_rowid();
     let mut insert = tx.prepare("INSERT INTO e2e_job_file (job_id, path, code) VALUES (?1, ?2, ?3)")?;

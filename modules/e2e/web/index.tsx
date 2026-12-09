@@ -24,8 +24,9 @@ import { useProject, useStored } from '@/session.tsx';
 import { Actions, Message, failureOfTest, issueLinks, testMenu, type Acting } from './actions.tsx';
 import { JobView, JobsPanel, useJobs, useTestSettings } from './jobs.tsx';
 import { ExplorationList } from './exploration-report.tsx';
-import { explorationsOnly } from './exploration.ts';
+import { NO_RUN_TABS, noRunTab } from './exploration.ts';
 import { LibraryView } from './library.tsx';
+import { LibraryScenariosView } from './library-scenarios.tsx';
 import { ExploreButton } from './explore-dialog.tsx';
 import { RunTestsButton } from './run-dialog.tsx';
 import { FlowParts } from './flow.tsx';
@@ -343,19 +344,15 @@ function TestsView() {
               {t('Start a job with “Run tests”, add the TeamHub reporter to your e2e config, or post the report from CI.')}{' '}
               <Link href={`/p/${project.key}/settings/e2e`}>{t('How to send results')}</Link>
             </Empty>
-            {/* No run of the suite: the explorations that did arrive, and the library of their steps. */}
-            {explorationsOnly(data) && (
-              <>
-                <Tabs
-                  tabs={[
-                    { id: 'explorations', label: t('Explorations') },
-                    { id: 'library', label: t('Library') },
-                  ]}
-                  active={tab === 'library' ? 'library' : 'explorations'}
-                  onChange={setTab}
-                />
-                {tab === 'library' ? <LibraryView project={project} /> : <ExplorationList project={project} />}
-              </>
+            {/* No run of the suite: the explorations, the library of their steps and the scenarios
+                composed of them, reachable before anything has run. */}
+            <Tabs tabs={NO_RUN_TABS.map((item) => ({ ...item, label: t(item.label) }))} active={noRunTab(tab)} onChange={setTab} />
+            {noRunTab(tab) === 'library' ? (
+              <LibraryView project={project} />
+            ) : noRunTab(tab) === 'library-scenarios' ? (
+              <LibraryScenariosView project={project} />
+            ) : (
+              <ExplorationList project={project} />
             )}
           </>
         ) : (
@@ -375,6 +372,7 @@ function TestsView() {
                 { id: 'runs', label: t('Runs'), count: data.runs.length },
                 { id: 'explorations', label: t('Explorations') },
                 { id: 'library', label: t('Library') },
+                { id: 'library-scenarios', label: t('Scenarios from steps') },
               ]}
               active={tab}
               onChange={setTab}
@@ -385,6 +383,8 @@ function TestsView() {
               <ExplorationList project={project} />
             ) : tab === 'library' ? (
               <LibraryView project={project} />
+            ) : tab === 'library-scenarios' ? (
+              <LibraryScenariosView project={project} />
             ) : (
               <TestList data={data} project={project} act={setActing} reload={reload} />
             )}

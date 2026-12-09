@@ -183,6 +183,18 @@ pub fn runner_makes_own_suite(connection: &Connection, org_id: Id, runner_id: &s
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| makes_own_suite(&runner.kinds)))
 }
 
+/// Whether a runner runs a scenario composed in team-hub of the steps of the library (TEAM-84): it
+/// names `scenario-run`, and `own-suite`, since such a run is always in team-hub's own suite (a
+/// `scenario-run` job is handed only to a runner that names both, `jobs::next_for`).
+pub fn runs_scenarios(kinds: &[String]) -> bool {
+    kinds.iter().any(|kind| kind == "scenario-run") && makes_own_suite(kinds)
+}
+
+/// Whether the runner of `org_id` with this id runs scenarios composed in team-hub.
+pub fn runner_runs_scenarios(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| runs_scenarios(&runner.kinds)))
+}
+
 /// Whether the runner of `org_id` with this id explores.
 pub fn runner_explores(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| explores(&runner.kinds)))
@@ -273,6 +285,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
                         .chain(lists_tests(&runner.kinds).then_some("test lists"))
                         .chain(explores(&runner.kinds).then_some("explorations"))
                         .chain(makes_own_suite(&runner.kinds).then_some("own suites"))
+                        .chain(runs_scenarios(&runner.kinds).then_some("scenario runs"))
                         .map(str::to_string)
                         .collect(),
                     projects: runner.projects,

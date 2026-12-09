@@ -13,4 +13,9 @@ sourceRunId: number | null, sourceStepIndex: number | null, createdAt: string, u
 /**
  * Who saved the latest version; none for the built-in login step as it came.
  */
-updatedBy: string | null, };
+updatedBy: string | null, 
+/**
+ * How many scenarios of the library use it: a change to it changes each of them, and it is
+ * not deleted while any does.
+ */
+usedIn: number, };

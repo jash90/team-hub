@@ -9,6 +9,7 @@ pub mod findings;
 pub mod ingest;
 pub mod jobs;
 pub mod library;
+pub mod library_scenarios;
 pub mod library_test;
 pub mod model;
 pub mod report;
@@ -146,6 +147,13 @@ impl Module for E2eModule {
                 "e2e_library_step_revision",
                 format!("SELECT * FROM e2e_library_step_revision WHERE step_id IN (SELECT id FROM e2e_library_step WHERE project_id IN ({ORG_PROJECTS}))"),
             ),
+            OrgTable::of_projects("e2e_library_scenario"),
+            OrgTable::rows(
+                "e2e_library_scenario_step",
+                format!("SELECT * FROM e2e_library_scenario_step WHERE scenario_id IN (SELECT id FROM e2e_library_scenario WHERE project_id IN ({ORG_PROJECTS}))"),
+            ),
+            OrgTable::rows("e2e_library_scenario_run", format!("SELECT * FROM e2e_library_scenario_run WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
+            OrgTable::rows("e2e_library_run_step", format!("SELECT * FROM e2e_library_run_step WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             OrgTable::of_org("e2e_runner"),
             OrgTable::of_org("e2e_storage"),
         ]
@@ -172,7 +180,7 @@ impl Module for E2eModule {
     /// files and job logs first, a batch of rows at a time, then the runs a few at a time, each
     /// run's folder of artifacts going from disk once its batch has committed (a new run never gets
     /// the id of one of them: `ingest::LAST_DELETED`), then the jobs. Its runners go with the rest
-    /// of its rows.
+    /// of its rows, and the step library and its scenarios with their projects.
     fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
         let runs_of = "SELECT r.id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1";
         let jobs_of = "SELECT j.id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE p.org_id = ?1";
@@ -185,6 +193,8 @@ impl Module for E2eModule {
             ("test job log lines", "e2e_job_log", "(job_id, seq)", "job_id", jobs_of),
             ("tests made from explorations", "e2e_scenario", "(job_id, position)", "job_id", jobs_of),
             ("tests of scenario runs", "e2e_job_file", "(job_id, path)", "job_id", jobs_of),
+            ("steps of scenario runs", "e2e_library_run_step", "(job_id, position)", "job_id", jobs_of),
+            ("scenario runs", "e2e_library_scenario_run", "rowid", "job_id", jobs_of),
         ] {
             let columns = key.trim_matches(|c| c == '(' || c == ')');
             let rows = org_deletion::in_batches(app, |tx| {

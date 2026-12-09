@@ -538,6 +538,42 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new());
 }
 
+/// A scenario of the step library uses a step of it by a foreign key without ON DELETE (TEAM-84):
+/// SQLite checks such a key at the end of the statement, so the project's deletion takes the
+/// scenario and the step together, and the job-keyed copies of a run go with the jobs.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scenarios_of_the_step_library_and_their_runs_go_with_their_organization() {
+    let mut s = scene().await;
+    let at = "'2027-01-01T00:00:00.000Z'";
+    for sql in [
+        format!("INSERT INTO e2e_library_step (project_id, kind, title, instruction, created_at, updated_at) SELECT id, 'act', 'Pay', 'Pay', {at}, {at} FROM project WHERE key = 'OTH'"),
+        format!("INSERT INTO e2e_library_scenario (project_id, name, created_at, updated_at) SELECT id, 'Checkout', {at}, {at} FROM project WHERE key = 'OTH'"),
+        "INSERT INTO e2e_library_scenario_step (scenario_id, position, step_id) SELECT max(c.id), 1, max(s.id) FROM e2e_library_scenario c, e2e_library_step s".to_string(),
+        format!(
+            "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind) SELECT id, 'succeeded', '', '', 'on', 'on', {}, {at}, 'scenario-run' FROM project WHERE key = 'OTH'",
+            s.olga_id
+        ),
+        "INSERT INTO e2e_library_scenario_run (job_id, scenario_id) SELECT max(j.id), max(c.id) FROM e2e_job j, e2e_library_scenario c".to_string(),
+        "INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title, status) SELECT max(j.id), 1, max(s.id), 1, 'Pay', 'passed' FROM e2e_job j, e2e_library_step s".to_string(),
+    ] {
+        exec(&s.app, &sql, []);
+    }
+    let tables = ["e2e_library_step", "e2e_library_scenario", "e2e_library_scenario_step", "e2e_library_scenario_run", "e2e_library_run_step"];
+    for table in tables {
+        assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table}"), []), 1, "{table}");
+    }
+    let projects = ids(&s.app, "SELECT id FROM project WHERE org_id = 2", []);
+    let issues = ids(&s.app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
+
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+
+    assert_eq!(leftovers(&s.app, 2, &projects, &issues), Vec::<String>::new());
+    for table in tables {
+        assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table}"), []), 0, "{table}");
+    }
+}
+
 /// The stored name of attachment `id`.
 fn count_path(app: &App, id: Id) -> String {
     app.read(|connection| query_one(connection, "SELECT path FROM attachment WHERE id = ?1", [id], |row| row.get::<_, String>(0))).unwrap().unwrap()

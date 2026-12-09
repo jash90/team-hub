@@ -3115,3 +3115,130 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   background: var(--red-soft);
   color: var(--red);
 }
+
+/* ---------- scenarios composed of the library's steps (TEAM-84) ---------- */
+
+.e2e-scenarios-lib {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(0, 2.2fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .e2e-scenarios-lib {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.e2e-scenarios-lib-list,
+.e2e-composer-steps,
+.e2e-composer-found,
+.e2e-scenario-run-list,
+.e2e-scenario-run-steps {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.e2e-scenarios-lib-item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 16px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.e2e-scenarios-lib-item:hover,
+.e2e-scenarios-lib-item-on {
+  background: var(--accent-soft);
+}
+
+.e2e-composer {
+  display: grid;
+  gap: 16px;
+  padding: 16px;
+  min-width: 0;
+}
+
+.e2e-composer-step,
+.e2e-composer-found-step,
+.e2e-scenario-run {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.e2e-composer-step p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.e2e-composer-found-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.e2e-composer-found-step > button {
+  margin-left: auto;
+}
+
+.e2e-composer-found {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.e2e-composer-account {
+  width: auto;
+  min-width: 140px;
+}
+
+.e2e-composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.e2e-composer-picker,
+.e2e-composer-code,
+.e2e-scenario-runs {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.e2e-composer-code p {
+  margin: 0;
+}
+
+.e2e-scenario-run-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.e2e-scenario-run-step-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.e2e-scenario-run-step-error {
+  flex-basis: 100%;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
