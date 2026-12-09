@@ -339,8 +339,10 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   by a member who can edit the project (403 for a viewer). The goal is some text (400 when blank),
   at most 2000 characters as `e2e explore` takes it (400), and cannot start with `-`, which `e2e`
   would read as an option (400); lines are kept, other control characters dropped. 409 "This project
-  has no app to explore…" without `appUrl`, and 409 as for a run without a repository. The job keeps
-  the goal and the address as they were then (`goal`, `appUrl`); `filter` and `suite` are null. An
+  has no app to explore…" without `appUrl`. A project without a repository can still be explored:
+  the job is queued with `repo` and `ref` `""` and goes only to a runner that names `"own-suite"`
+  ("Without a suite in the repository"). The job keeps the goal and the address as they were then
+  (`goal`, `appUrl`); `filter` and `suite` are null. An
   exploration is one attempt, so a `video` of `on-first-retry` records it (`on`). Sent to a runner by
   name, that runner has to have said it explores (400 otherwise). "Explore the app" picks where it
   goes as "Run tests" does, from the runners that say they explore: inside the desktop app its own
