@@ -40,6 +40,8 @@ import {
   type ExploreFinding,
   type ExploreStep,
 } from './exploration.ts';
+import { librarySources, stepsToSave } from './library.ts';
+import { SaveToLibraryDialog } from './library.tsx';
 import { Player, offsetIn, recordingFor, recordingsOf, stepAt, type Recording } from './player.tsx';
 import { partsToWatch } from './recordings.ts';
 import { ScenariosPanel } from './scenarios.tsx';
@@ -71,7 +73,21 @@ function stepAnchor(index: number): string {
   return `e2e-explore-step-${index}`;
 }
 
-export function StepRow({ step, current, onSeek }: { step: ExploreStep; current: boolean; onSeek: (() => void) | null }) {
+export function StepRow({
+  step,
+  current,
+  onSeek,
+  chosen = false,
+  onChoose = null,
+}: {
+  step: ExploreStep;
+  current: boolean;
+  onSeek: (() => void) | null;
+  chosen?: boolean;
+  /** Ticks it for "Save steps to the library" (those who may edit, a step that can be saved). */
+  onChoose?: (() => void) | null;
+}) {
+  const label = step.title || t('Step {index}', { index: step.index });
   const head = (
     <>
       <span className="e2e-explore-step-number">{step.index}</span>
@@ -83,13 +99,16 @@ export function StepRow({ step, current, onSeek }: { step: ExploreStep; current:
 
   return (
     <li id={stepAnchor(step.index)} className={current ? 'e2e-explore-step e2e-explore-step-now' : 'e2e-explore-step'} aria-current={current ? 'step' : undefined}>
-      {onSeek ? (
-        <button type="button" className="e2e-explore-step-head" title={t('Show this step in the recording')} onClick={onSeek}>
-          {head}
-        </button>
-      ) : (
-        <div className="e2e-explore-step-head">{head}</div>
-      )}
+      <div className="e2e-explore-step-line">
+        {onChoose && <input type="checkbox" checked={chosen} aria-label={t('Choose “{title}” for the library', { title: label })} onChange={onChoose} />}
+        {onSeek ? (
+          <button type="button" className="e2e-explore-step-head" title={t('Show this step in the recording')} onClick={onSeek}>
+            {head}
+          </button>
+        ) : (
+          <div className="e2e-explore-step-head">{head}</div>
+        )}
+      </div>
       {step.instruction && <p className="muted">{step.instruction}</p>}
       {step.summary && <p>{step.summary}</p>}
       {step.errorCode && <code className="e2e-explore-code">{step.errorCode}</code>}
@@ -276,6 +295,10 @@ export function ExplorationReportView({
   const playerSteps = useMemo(() => report.steps.map(sessionStepOf), [report.steps]);
   const findings = useMemo(() => orderFindings(report.findings), [report.findings]);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
+  // The steps ticked for the library: a selection of its own, apart from the findings' and the scenarios'.
+  const [forLibrary, setForLibrary] = useState<ReadonlySet<string>>(() => new Set());
+  // The steps the save dialog was opened with: they stay as they were while it is open.
+  const [saving, setSaving] = useState<ExploreStep[] | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const playable = recordings.findIndex((recording) => recording.url !== null);
   const [recordingIndex, setRecordingIndex] = useState(Math.max(0, playable));
@@ -360,6 +383,10 @@ export function ExplorationReportView({
   };
   const open = unfiled(findings, findingIssues);
   const toFile = findingsToFile(findings, findingIssues, chosen);
+  // Steps of an exploration go to the library, as tests are made from them, from explorations alone.
+  const saveable = data?.canEdit && run.explored ? librarySources(report) : [];
+  const libraryChoice = new Set([...forLibrary].map(Number));
+  const toSave = stepsToSave(report, libraryChoice);
 
   const goToStep = (index: number): (() => void) | null => {
     const step = report.steps.find((candidate) => candidate.index === index);
@@ -400,6 +427,11 @@ export function ExplorationReportView({
         <header className="panel-head">
           <h2>{t('Steps of the exploration')}</h2>
           <span className="tab-count">{stepsRun(report)}</span>
+          {saveable.length > 0 && (
+            <Button size="sm" icon="book" className="e2e-library-save" onClick={() => setSaving(toSave)}>
+              {t('Save steps to the library ({count})', { count: toSave.length })}
+            </Button>
+          )}
         </header>
         {session.error && <ErrorNote message={session.error} />}
         {recording && recording.url !== null && (
@@ -413,7 +445,14 @@ export function ExplorationReportView({
         ) : (
           <ol className="e2e-explore-steps">
             {report.steps.map((step) => (
-              <StepRow key={step.index} step={step} current={current?.index === step.index} onSeek={seekerOf(step)} />
+              <StepRow
+                key={step.index}
+                step={step}
+                current={current?.index === step.index}
+                onSeek={seekerOf(step)}
+                chosen={libraryChoice.has(step.index)}
+                onChoose={saveable.includes(step) ? () => setForLibrary((earlier) => toggled(earlier, String(step.index))) : null}
+              />
             ))}
           </ol>
         )}
@@ -450,6 +489,8 @@ export function ExplorationReportView({
           </ol>
         )}
       </section>
+
+      {saving && <SaveToLibraryDialog run={run} projectKey={project.key} steps={saving} onClose={() => setSaving(null)} />}
 
       {/* A run of the suite can carry an exploration's record too: tests are made from explorations alone. */}
       {run.explored && <ScenariosPanel run={run} report={report} project={project} canEdit={data?.canEdit ?? false} />}

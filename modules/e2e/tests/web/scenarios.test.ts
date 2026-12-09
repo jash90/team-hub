@@ -172,7 +172,9 @@ test('the report keeps "Create issues" as it was and adds the scenarios beside t
   );
 
   assert.match(page, /Create issues for all \(6\)/);
-  assert.equal(page.match(/type="checkbox"/g)?.length, 6, 'the findings keep their ticks for issues, and no other');
+  // The steps that passed have boxes of their own, for the step library (TEAM-84, `library.test.ts`).
+  const boxes = page.match(/<input type="checkbox"[^>]*>/g) ?? [];
+  assert.equal(boxes.filter((box) => !box.includes('for the library')).length, 6, 'the findings keep their ticks for issues, and no other');
   assert.ok(page.indexOf('Findings') < page.indexOf('Scenarios'));
 });
 

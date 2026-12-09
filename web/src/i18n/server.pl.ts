@@ -735,6 +735,19 @@ export const exact: Record<string, string> = {
   'Pick at least one finding to file': 'Wybierz co najmniej jedno znalezisko do zgłoszenia',
   'Every finding needs a summary': 'Każde znalezisko potrzebuje podsumowania',
   'A finding is filed as an issue of a standard type, not an epic or a subtask': 'Znalezisko zgłasza się jako zadanie zwykłego typu, nie jako epik ani podzadanie',
+  // ---- The step library of a project (TEAM-84) ----
+  'This run is no exploration: the library takes the steps of an exploration': 'Ten przebieg nie jest eksploracją: do biblioteki trafiają kroki eksploracji',
+  'Pick at least one step to save to the library': 'Wybierz co najmniej jeden krok do zapisania w bibliotece',
+  'A step needs a title': 'Krok potrzebuje tytułu',
+  'A step needs an instruction': 'Krok potrzebuje polecenia',
+  'The title of a step is one line of plain text': 'Tytuł kroku to jeden wiersz zwykłego tekstu',
+  'The instruction of a step is plain text': 'Polecenie kroku to zwykły tekst',
+  'Pick the step of the library to use or to merge into': 'Wybierz krok z biblioteki, którego chcesz użyć albo z którym chcesz scalić',
+  'That step is not in the library of this project': 'Tego kroku nie ma w bibliotece tego projektu',
+  'Merging into a step needs the merged title and instruction': 'Scalenie z krokiem wymaga scalonego tytułu i polecenia',
+  'Only a step that passed is saved to the library': 'Do biblioteki można zapisać tylko krok, który się udał',
+  'The login step cannot be deleted; its text can be changed': 'Kroku logowania nie można usunąć; można zmienić jego tekst',
+  Step: 'krok',
   // ---- Scenarios from an exploration (TEAM-30) ----
   'Tests made from an exploration are started from its report, with the steps and findings they are made of':
     'Testy z eksploracji uruchamia się z jej raportu, wybierając kroki i znaleziska, z których powstają',
@@ -1198,6 +1211,13 @@ export const patterns: Record<string, string> = {
   'The timeout is between 1 and {max} minutes': 'Limit czasu to od 1 do {max} minut',
   'The goal of an exploration can be at most {max} characters': 'Cel eksploracji może mieć najwyżej {max} znaków',
   'At most {max} findings can be filed at once': 'Naraz można zgłosić najwyżej {max} znalezisk',
+  // The step library of a project (TEAM-84).
+  'The title of a step can be at most {max} characters': 'Tytuł kroku może mieć najwyżej {max} znaków',
+  'The instruction of a step can be at most {max} characters': 'Polecenie kroku może mieć najwyżej {max} znaków',
+  'The library of a project holds at most {max} steps': 'Biblioteka projektu mieści najwyżej {max} kroków',
+  'At most {max} steps can be looked for at once': 'Naraz można wyszukać najwyżej {max} kroków',
+  'At most {max} steps can be saved at once': 'Naraz można zapisać najwyżej {max} kroków',
+  'Step {index} is chosen twice': 'Krok {index} wybrano dwa razy',
   'At most {max} tests can be made at once': 'Naraz można utworzyć najwyżej {max} testów',
   'The exploration has no step {index}': 'Eksploracja nie ma kroku {index}',
   'Step {index} of the exploration did not pass, so it cannot become a regression test': 'Krok {index} eksploracji się nie udał, więc nie może stać się testem regresji',

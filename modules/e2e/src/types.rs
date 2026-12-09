@@ -1143,3 +1143,204 @@ pub struct E2eSession {
     pub base_url: String,
     pub org_id: Id,
 }
+
+// ---------- the step library (TEAM-84) ----------
+
+/// What a step of the library is: an instruction the agent carries out (`act`), or the project's
+/// one built-in login step (`sign_in`), which signs in as an account a scenario names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum E2eLibraryStepKind {
+    Act,
+    SignIn,
+}
+
+impl E2eLibraryStepKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Act => "act",
+            Self::SignIn => "sign_in",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "act" => Some(Self::Act),
+            "sign_in" => Some(Self::SignIn),
+            _ => None,
+        }
+    }
+}
+
+/// A step of a project's library, in its latest version. Its text never holds a secret's value:
+/// a secret is named as `{{NAME}}`.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryStep {
+    pub id: Id,
+    pub kind: E2eLibraryStepKind,
+    pub title: String,
+    pub instruction: String,
+    pub version: i64,
+    /// The exploration (its run) and the index of its step this one was first saved from.
+    pub source_run_id: Option<Id>,
+    pub source_step_index: Option<i64>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Who saved the latest version; none for the built-in login step as it came.
+    pub updated_by: Option<String>,
+}
+
+/// A project's library (`GET /projects/{key}/library/steps`): its steps, oldest first, the names
+/// of the project's secrets (a step names them as `{{NAME}}`), and whether the viewer may change it.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibrary {
+    pub steps: Vec<E2eLibraryStep>,
+    pub secret_names: Vec<String>,
+    pub can_edit: bool,
+}
+
+/// A step's text as a person writes it (`POST /projects/{key}/library/steps`, `PUT /library/steps/{id}`).
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryStepInput {
+    pub title: String,
+    pub instruction: String,
+}
+
+/// What saving a step's text changed in it, or what it should know of the secrets it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum E2eLibraryNoticeKind {
+    /// A secret the report showed as `<secret:NAME>` is now named `{{NAME}}`.
+    SecretMarker,
+    /// The value of the project's secret NAME was in the text, and is now `{{NAME}}`.
+    SecretValue,
+    /// `{{NAME}}` names no secret of the project: a run of a scenario with it is refused.
+    UnknownSecret,
+    /// `{{NAME}}` names the user name of a test account: a run refuses it, the login step signs in.
+    UsernameSecret,
+    /// The text signs in (the password of account NAME, or the words of a login): the login step does that.
+    SignIn,
+}
+
+/// One notice of a save, by name only: never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryNotice {
+    pub kind: E2eLibraryNoticeKind,
+    pub name: String,
+    /// The step of the exploration it is about, when steps of one were saved.
+    pub step_index: Option<i64>,
+}
+
+/// A step as it was saved, and the notices of that save.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibrarySaved {
+    pub step: E2eLibraryStep,
+    pub notices: Vec<E2eLibraryNotice>,
+}
+
+/// One version of a library step (`GET /library/steps/{id}/revisions`), newest first.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryRevision {
+    pub version: i64,
+    pub kind: E2eLibraryStepKind,
+    pub title: String,
+    pub instruction: String,
+    pub author: Option<String>,
+    pub created_at: String,
+}
+
+/// A text to look for in the library before it is saved (`POST /projects/{key}/library/steps/similar`).
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryCandidate {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub instruction: String,
+}
+
+/// A step of the library like a candidate, and how alike they are, from 0 to 1.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryMatch {
+    pub step_id: Id,
+    pub title: String,
+    pub instruction: String,
+    pub score: f64,
+}
+
+/// What the library holds like one candidate: up to three steps, most alike first, and the login
+/// step when the candidate signs in.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibrarySimilar {
+    pub matches: Vec<E2eLibraryMatch>,
+    pub sign_in: Option<E2eLibraryMatch>,
+}
+
+/// What becomes of a step of an exploration saved to the library: nothing new, for a step the
+/// library has already (`existing`); a new version of a step of the library with the text given
+/// (`merge`); or a step of its own (`new`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum E2eLibraryDecision {
+    Existing,
+    Merge,
+    New,
+}
+
+/// One step of an exploration to save (`POST /runs/{id}/library-steps`). `title` and `instruction`
+/// are the merged text of `merge` (both needed), and may change the step's own text for `new`.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryStepChoice {
+    pub step_index: i64,
+    pub decision: E2eLibraryDecision,
+    #[serde(default)]
+    #[ts(optional)]
+    pub target_step_id: Option<Id>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub instruction: Option<String>,
+}
+
+/// The step of the library a step of the exploration went to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryStepSaved {
+    pub step_index: i64,
+    pub decision: E2eLibraryDecision,
+    pub step_id: Id,
+}
+
+/// What saving steps of an exploration did, all of it or nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryFromRun {
+    pub saved: Vec<E2eLibraryStepSaved>,
+    pub notices: Vec<E2eLibraryNotice>,
+}

@@ -1,0 +1,227 @@
+// The step library of a project (`modules/e2e/web/library.ts`, `library.tsx`), TEAM-84: which steps of
+// an exploration can be saved, what the save dialog proposes for each and sends, how `{{NAME}}` is
+// shown, the report's own selection for the library, and the Polish of it all.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
+import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
+import { render } from '../../../../web/tests/render.ts';
+
+// `setLanguage` stores the choice and reloads the page: here it only switches the language.
+Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined, location: { reload: () => undefined } });
+
+const { createElement: h } = await import('react');
+const {
+  NOTICE_TEXT,
+  choiceOf,
+  decided,
+  defaultDecision,
+  isComplete,
+  isWarning,
+  librarySources,
+  matchesSearch,
+  noticeText,
+  passwordAccounts,
+  retargeted,
+  secretNamesIn,
+  secretSegments,
+  stepsToSave,
+  targetsOf,
+  unknownSecrets,
+} = await import('../../web/library.ts');
+const { SecretText } = await import('../../web/library.tsx');
+const { reportOf } = await import('../../web/exploration.ts');
+const { ExplorationReportView } = await import('../../web/exploration-report.tsx');
+const { polish } = await import('../../web/pl.ts');
+const { setLanguage, t, addTranslations } = await import('../../../../web/src/i18n/index.ts');
+
+const fixture = JSON.parse(readFileSync(new URL('../fixtures/report-explore-findings.json', import.meta.url), 'utf8')) as { run: { explore: unknown } };
+type Report = NonNullable<ReturnType<typeof reportOf>>;
+const report = reportOf(fixture.run.explore) as Report;
+const step = (index: number) => report.steps.find((one) => one.index === index)!;
+
+const cart = { stepId: 7, title: 'Cart quantities', instruction: 'Change the quantities and check the total', score: 0.8 };
+const other = { stepId: 8, title: 'Cart', instruction: 'Open the cart', score: 0.6 };
+const login = { stepId: 1, title: 'Zaloguj jako {konto}', instruction: 'Sign in with the given user name and password', score: 0.2 };
+
+test('the steps that passed with an instruction can be saved; the ticked ones are taken, else all of them', () => {
+  assert.deepEqual(
+    librarySources(report).map((one) => one.index),
+    [1, 4],
+  );
+  assert.deepEqual(
+    stepsToSave(report, new Set([4])).map((one) => one.index),
+    [4],
+  );
+  // A tick on a step that cannot be saved (2 failed) is no choice.
+  assert.deepEqual(
+    stepsToSave(report, new Set([2])).map((one) => one.index),
+    [1, 4],
+  );
+
+  const blank = { ...report, steps: report.steps.map((one) => (one.index === 4 ? { ...one, instruction: ' ' } : one)) };
+  assert.deepEqual(
+    librarySources(blank).map((one) => one.index),
+    [1],
+  );
+});
+
+test('the dialog proposes the most alike step, the login step for a password, and a new step when nothing is alike', () => {
+  assert.deepEqual(defaultDecision(step(1), { matches: [], signIn: null }), { decision: 'new', targetStepId: null, title: 'Cart quantities', instruction: 'Change the quantities in the cart and watch the total' });
+  assert.equal(defaultDecision(step(1), undefined).decision, 'new');
+  assert.deepEqual(defaultDecision(step(1), { matches: [cart, other], signIn: null }), {
+    decision: 'existing',
+    targetStepId: 7,
+    title: 'Cart quantities',
+    instruction: 'Change the quantities in the cart and watch the total',
+  });
+
+  // Words of a login only offer the login step; typing an account's password picks it.
+  const words = { ...step(4), title: 'Sign in', instruction: 'Sign in as the owner' };
+  assert.equal(defaultDecision(words, { matches: [], signIn: login }).decision, 'new');
+  const password = { ...step(4), title: 'Sign in', instruction: 'Type <secret:owner.password> and submit' };
+  assert.deepEqual(defaultDecision(password, { matches: [cart], signIn: login }).targetStepId, 1);
+  assert.deepEqual(passwordAccounts('<secret:owner.password> <secret:owner.password> <secret:API_KEY> <secret:admin.password>'), ['owner', 'admin']);
+
+  // The login step is offered after the alike ones, once.
+  assert.deepEqual(
+    targetsOf({ matches: [cart], signIn: login }).map((one) => one.stepId),
+    [7, 1],
+  );
+  assert.deepEqual(
+    targetsOf({ matches: [login], signIn: login }).map((one) => one.stepId),
+    [1],
+  );
+  assert.deepEqual(targetsOf(undefined), []);
+});
+
+test('merging starts from the text of the step merged into; saving as new goes back to the step’s own', () => {
+  const targets = [cart, other];
+  const start = defaultDecision(step(1), { matches: targets, signIn: null });
+
+  const merge = decided(step(1), start, 'merge', targets);
+  assert.deepEqual(merge, { decision: 'merge', targetStepId: 7, title: cart.title, instruction: cart.instruction });
+  assert.deepEqual(retargeted(step(1), merge, 8, targets), { decision: 'merge', targetStepId: 8, title: 'Cart', instruction: 'Open the cart' });
+  // Using another step keeps the step's own text: nothing of it is sent.
+  assert.deepEqual(retargeted(step(1), start, 8, targets), { ...start, targetStepId: 8 });
+
+  const fresh = decided(step(1), merge, 'new', targets);
+  assert.deepEqual(fresh, { decision: 'new', targetStepId: null, title: 'Cart quantities', instruction: 'Change the quantities in the cart and watch the total' });
+  // Back to using one: the first offered, as nothing was picked.
+  assert.equal(decided(step(1), fresh, 'existing', targets).targetStepId, 7);
+});
+
+test('a decision is sent once it is complete, with the merged text only for a merge', () => {
+  const merge = { decision: 'merge' as const, targetStepId: 7, title: 'Cart', instruction: 'Open the cart and check' };
+
+  assert.equal(isComplete({ decision: 'new', targetStepId: null, title: '', instruction: '' }), true);
+  assert.equal(isComplete({ decision: 'existing', targetStepId: null, title: 'x', instruction: 'y' }), false);
+  assert.equal(isComplete(merge), true);
+  assert.equal(isComplete({ ...merge, instruction: '  ' }), false);
+
+  assert.deepEqual(choiceOf(step(1), { decision: 'new', targetStepId: null, title: 'x', instruction: 'y' }), { stepIndex: 1, decision: 'new' });
+  assert.deepEqual(choiceOf(step(1), { decision: 'existing', targetStepId: 7, title: 'x', instruction: 'y' }), { stepIndex: 1, decision: 'existing', targetStepId: 7 });
+  assert.deepEqual(choiceOf(step(4), merge), { stepIndex: 4, decision: 'merge', targetStepId: 7, title: 'Cart', instruction: 'Open the cart and check' });
+});
+
+test('a step’s secrets are cut out of its text as chips, and the unknown ones are told', () => {
+  assert.deepEqual(secretSegments('Type {{SHOP_PASSWORD}} then {{ x }} and {{9X}}{{PIN}}'), [{ text: 'Type ' }, { secret: 'SHOP_PASSWORD' }, { text: ' then {{ x }} and {{9X}}' }, { secret: 'PIN' }]);
+  assert.deepEqual(secretSegments('No secret'), [{ text: 'No secret' }]);
+  assert.deepEqual(secretNamesIn('{{A}} {{B}} {{A}}'), ['A', 'B']);
+  assert.deepEqual(unknownSecrets('{{A}} and {{MISSING}}', ['A']), ['MISSING']);
+
+  const chips = render(h(SecretText, { text: 'Pay with {{SHOP_PASSWORD}} or {{GONE}}', known: ['SHOP_PASSWORD'] }));
+  assert.match(chips, /<span class="e2e-secret-chip"[^>]*>SHOP_PASSWORD<\/span>/);
+  assert.match(chips, /<span class="e2e-secret-chip e2e-secret-chip-unknown"[^>]*>GONE<\/span>/);
+  assert.doesNotMatch(chips, /\{\{/);
+});
+
+test('the search finds steps by all its words, whatever their case and diacritics', () => {
+  const found = { title: 'Zażółć pole', instruction: 'Zaznacz pole wyboru w koszyku' };
+
+  assert.equal(matchesSearch(found, 'ZAZOLC koszyk'), true);
+  assert.equal(matchesSearch(found, 'łódź'), false);
+  assert.equal(matchesSearch(found, '  '), true);
+});
+
+test('only those who edit an exploration tick its steps for the library, apart from the findings and the scenarios', () => {
+  type Props = Parameters<typeof ExplorationReportView>[0];
+  const props = (canEdit: boolean, explored = true): Props => ({
+    report,
+    run: { id: 15, durationMs: 240000, costUsd: null, explored } as unknown as Props['run'],
+    results: [],
+    project: { id: 1, key: 'WEB', name: 'Web', role: 'member' } as unknown as Props['project'],
+    data: { canEdit, bugTypeId: 3 } as Props['data'],
+    act: () => undefined,
+  });
+
+  const editor = render(h(ExplorationReportView, props(true)));
+  assert.match(editor, /Save steps to the library \(2\)/);
+  assert.equal((editor.match(/aria-label="Choose “[^"]*” for the library"/g) ?? []).length, 2, 'the two steps that passed');
+  assert.match(editor, /aria-label="Choose “Cart quantities” for the library"/);
+  assert.doesNotMatch(editor, /aria-label="Choose “Discount code” for the library"/);
+  // The findings keep their own boxes.
+  assert.match(editor, /Create issues for all \(6\)/);
+
+  const viewer = render(h(ExplorationReportView, props(false)));
+  assert.doesNotMatch(viewer, /Save steps to the library|for the library/);
+  // A run of the suite with an exploration's record saves nothing.
+  assert.doesNotMatch(render(h(ExplorationReportView, props(true, false))), /Save steps to the library/);
+});
+
+test('every notice names a secret or an account, never a value, and reads in Polish', () => {
+  const notice = { kind: 'secret_value' as const, name: 'SHOP_PASSWORD', stepIndex: 4 };
+
+  assert.deepEqual(noticeText(notice), ['The value of the secret {name} was replaced with {{{name}}}', { name: 'SHOP_PASSWORD' }]);
+  assert.equal(isWarning(notice), false);
+  assert.equal(isWarning({ ...notice, kind: 'unknown_secret' }), true);
+  assert.equal(isWarning({ ...notice, kind: 'sign_in' }), true);
+
+  addTranslations(polish);
+  setLanguage('pl');
+  try {
+    for (const phrase of Object.values(NOTICE_TEXT)) {
+      assert.ok(polish[phrase], `no Polish for “${phrase}”`);
+    }
+
+    assert.equal(t(...noticeText(notice)), 'Wartość sekretu SHOP_PASSWORD zastąpiono {{SHOP_PASSWORD}}');
+    assert.equal(t('Save steps to the library'), 'Zapisz kroki do biblioteki');
+    assert.equal(t('Library'), 'Biblioteka');
+    assert.equal(t('Use the existing step'), 'Użyj istniejącego');
+    assert.equal(t('Merge'), 'Scal');
+    assert.equal(t('Save as new'), 'Zapisz jako nowy');
+    assert.equal(t('A secret typed into a plain text field shows in screenshots and the recording.'), 'Sekret wpisany w zwykłe pole tekstowe widać na zrzutach ekranu i nagraniu.');
+  } finally {
+    setLanguage('en');
+  }
+
+  // What the server says of the library reads in Polish too.
+  const pl = serverTranslator(exact, patterns);
+  assert.equal(pl.translate('The login step cannot be deleted; its text can be changed'), 'Kroku logowania nie można usunąć; można zmienić jego tekst');
+  assert.equal(pl.translate('The library of a project holds at most 1000 steps'), 'Biblioteka projektu mieści najwyżej 1000 kroków');
+  assert.equal(pl.translate('Step 3 is chosen twice'), 'Krok 3 wybrano dwa razy');
+});
+
+test('every phrase and every class of the library has its Polish and its style', () => {
+  const read = (file: string) => readFileSync(new URL(`../../web/${file}`, import.meta.url), 'utf8');
+  const phrases = (file: string) => [...read(file).matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)].map((match) => match[1].replace(/\\'/g, "'"));
+  const ours = [...phrases('library.tsx'), ...Object.values(NOTICE_TEXT), 'Use the existing step', 'Merge', 'Save as new', 'Choose “{title}” for the library', 'Save steps to the library ({count})', 'Library'];
+  // What the core or the report already translate.
+  const elsewhere = ['Cancel', 'Save', 'Edit', 'Delete', 'History', 'Step {index}'];
+
+  assert.deepEqual(
+    [...new Set(ours)].filter((phrase) => !elsewhere.includes(phrase) && !(phrase in polish)),
+    [],
+  );
+
+  const styles = read('styles.css');
+  const used = [...new Set([...`${read('library.tsx')}${read('exploration-report.tsx')}`.matchAll(/\be2e-(?:library|secret)-[a-z-]+|\be2e-explore-step-line\b/g)].map((match) => match[0]))];
+  assert.ok(used.length > 10);
+  // Not classes: the ids of the forms and the names of the radio groups.
+  assert.deepEqual(
+    used.filter((name) => !name.endsWith('-form') && !name.endsWith('-') && !new RegExp(`\\.${name}\\b`).test(styles)),
+    [],
+  );
+});

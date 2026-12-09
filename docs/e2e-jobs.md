@@ -680,6 +680,64 @@ pull request in the requester's name.
   first in the queue.
 - Out of scope: tests that do not verify are not fixed, nor offered again; scenarios on a schedule.
 
+## The step library
+
+Each project keeps a library of steps (TEAM-84): steps of explorations saved once, without
+duplicates, each change kept as a version. Scenarios are later composed of them. The server is
+`modules/e2e/src/library.rs`, the screens `modules/e2e/web/library.tsx` (the "Library" tab of the
+Tests page, and the save dialog of an exploration's report).
+
+- **Tables.** `e2e_library_step` (`kind` `act` or `sign_in`, `title`, `instruction`, `version`
+  from 1, the exploration step it was first saved from as `source_run_id`/`source_step_index`, who
+  made and last changed it) and `e2e_library_step_revision` (every version, the first included,
+  `UNIQUE (step_id, version)`, with its author). Both go with the project (FK cascade) and are in
+  the organization's export. A library holds at most 1000 steps; a title at most 200 characters
+  and one line, an instruction at most 2000 (as `exploreStep` of e2e's `schema/report-v1.schema.json`).
+- **The login step.** Every project has one step of kind `sign_in`, made the first time its
+  library is read or written (`library::ensure_sign_in`, a partial unique index keeps it one):
+  the title "Zaloguj jako {konto}" for people, the instruction "Sign out if someone is signed in,
+  then sign in with the given user name and password" for the model, with a test account's user
+  name and password as parameters. Its text can change (as a version) and it keeps its kind; it is
+  never deleted.
+- **Routes.** Who sees the project reads; who edits it writes; another organization gets 404.
+  `GET /projects/{key}/library/steps?q=` lists the steps (login step first, `q` finds those with
+  every word in title or instruction, folded as below) with the project's secret names and
+  `canEdit`. `POST /projects/{key}/library/steps` `{ title, instruction }` adds one;
+  `GET/PUT/DELETE /library/steps/{id}` reads, changes (a new version, unless the text is the same)
+  and deletes one (with its versions; 409 for the login step); `GET /library/steps/{id}/revisions`
+  lists its versions, newest first. Restoring a version is a `PUT` of its text: it becomes the newest.
+  A change emits `e2e.library` to the project's open pages.
+- **Duplicates, without a model.** `POST /projects/{key}/library/steps/similar` `[{ title,
+  instruction }]` answers for each candidate up to three steps `{ stepId, title, instruction,
+  score }`, most alike first, and `signIn`, the login step, when the candidate signs in (the words
+  zaloguj, zalogować, log in, sign in, login, or an account's password `<secret:NAME.password>`).
+  Texts are folded (lowercase, no diacritics, `ł` as `l`, every run of punctuation and spaces one
+  space); the score is the higher of the Jaccard overlap of the titles' words and the Dice
+  coefficient of the instructions' character trigrams, and a step is offered from 0.55
+  (`library::SIMILAR_AT_LEAST`).
+- **Saving an exploration's steps.** On the report, those who edit the project tick steps that
+  passed and have an instruction (a selection of its own, apart from "Create issues" and "Create
+  scenarios") and press "Save steps to the library (N)" (all such steps when none is ticked). The
+  dialog asks `similar` and proposes, per step, "Use the existing step" (the most alike, or the
+  login step for a step that types an account's password), "Merge" (an editable text, prefilled
+  from the step merged into, becomes its new version) or "Save as new" (when nothing is alike).
+  `POST /runs/{id}/library-steps` `[{ stepIndex, decision: existing|merge|new, targetStepId?,
+  title?, instruction? }]` reads the steps from the run's `explore` record (the run must be an
+  exploration, `model::IS_EXPLORATION`, and each step must have passed) and saves them all in one
+  transaction: one that cannot be saved (a target of another project, a merge without its text, a
+  step chosen twice) saves none. It answers `{ saved: [{ stepIndex, decision, stepId }], notices }`.
+- **Secrets.** A step never holds a secret's value: a secret is named `{{NAME}}` (scenarios, a later
+  part of TEAM-84, type it with `secrets.get("NAME")`, so the model sees only the name). Every save (add, change,
+  merge, from an exploration) turns e2e's redacted `<secret:NAME>` into `{{NAME}}`, and the value of
+  a project secret (6 characters or more, ASCII letters in any case, longest first) into its name;
+  the value of a secret that is some test account's user name stays plain, as user names are
+  visible to the model and in reports. An account's password, `<secret:NAME.password>`, is kept as
+  it is, with a notice to use the login step. Notices name a secret or an account, never a value:
+  `secret_marker`, `secret_value`, `unknown_secret` (`{{NAME}}` names no secret of the project; it
+  is allowed, but a scenario with it will not run), `username_secret` and `sign_in`. The editor
+  shows `{{NAME}}` as a chip and warns that a secret typed into a plain text field shows in
+  screenshots and the recording.
+
 ## Without a suite in the repository
 
 An exploration, and the tests made from one, need no e2e suite in the repository, nor a repository

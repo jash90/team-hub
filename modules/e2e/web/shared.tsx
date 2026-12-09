@@ -126,8 +126,8 @@ export function IssueChips({ issues, failing, onRemove }: { issues: E2eIssueRef[
 
 // ---------- a run, summed up ----------
 
-/** What only a job's page or a session cares about: a line of output, a file that arrived. */
-const QUIET = ['e2e.job', 'e2e.job.log', 'e2e.artifact'];
+/** What only a job's page, a session or the step library cares about: a line of output, a file that arrived, a library step. */
+const QUIET = ['e2e.job', 'e2e.job.log', 'e2e.artifact', 'e2e.library'];
 
 /** A change to the project's runs, tests or their issues; jobs have their own list. */
 export function isOurs(project: Project) {

@@ -25,6 +25,7 @@ import { Actions, Message, failureOfTest, issueLinks, testMenu, type Acting } fr
 import { JobView, JobsPanel, useJobs, useTestSettings } from './jobs.tsx';
 import { ExplorationList } from './exploration-report.tsx';
 import { explorationsOnly } from './exploration.ts';
+import { LibraryView } from './library.tsx';
 import { ExploreButton } from './explore-dialog.tsx';
 import { RunTestsButton } from './run-dialog.tsx';
 import { FlowParts } from './flow.tsx';
@@ -342,8 +343,20 @@ function TestsView() {
               {t('Start a job with “Run tests”, add the TeamHub reporter to your e2e config, or post the report from CI.')}{' '}
               <Link href={`/p/${project.key}/settings/e2e`}>{t('How to send results')}</Link>
             </Empty>
-            {/* No run of the suite, so no tabs: the explorations that did arrive are listed here. */}
-            {explorationsOnly(data) && <ExplorationList project={project} />}
+            {/* No run of the suite: the explorations that did arrive, and the library of their steps. */}
+            {explorationsOnly(data) && (
+              <>
+                <Tabs
+                  tabs={[
+                    { id: 'explorations', label: t('Explorations') },
+                    { id: 'library', label: t('Library') },
+                  ]}
+                  active={tab === 'library' ? 'library' : 'explorations'}
+                  onChange={setTab}
+                />
+                {tab === 'library' ? <LibraryView project={project} /> : <ExplorationList project={project} />}
+              </>
+            )}
           </>
         ) : (
           <>
@@ -361,6 +374,7 @@ function TestsView() {
                 { id: 'tests', label: t('Tests'), count: testFlows(data.tests).length },
                 { id: 'runs', label: t('Runs'), count: data.runs.length },
                 { id: 'explorations', label: t('Explorations') },
+                { id: 'library', label: t('Library') },
               ]}
               active={tab}
               onChange={setTab}
@@ -369,6 +383,8 @@ function TestsView() {
               <RunList data={data} />
             ) : tab === 'explorations' ? (
               <ExplorationList project={project} />
+            ) : tab === 'library' ? (
+              <LibraryView project={project} />
             ) : (
               <TestList data={data} project={project} act={setActing} reload={reload} />
             )}

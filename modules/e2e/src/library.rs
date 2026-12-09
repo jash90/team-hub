@@ -1,0 +1,979 @@
+//! The step library of a project (TEAM-84, `docs/e2e-jobs.md` → "The step library"): steps of
+//! explorations saved once, without duplicates, each change kept as a version. Whether a step is
+//! like one the library has is told here, without a model: by the words of the titles and the
+//! letters of the instructions. A step never holds a secret's value: a secret is named `{{NAME}}`,
+//! and the value of one of the project's secrets is replaced with its name on every save.
+//!
+//! Each project has one built-in login step (`sign_in`), made when the library is first read or
+//! written: its text may change, it is never deleted, and a scenario names the account it signs in as.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use axum::extract::{Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use hub_app::access::{project_access, project_access_by_id};
+use hub_app::db::{query_all, query_one};
+use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
+use hub_core::Id;
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::model::run_by_id;
+use crate::settings;
+use crate::types::{
+    E2eLibrary, E2eLibraryCandidate, E2eLibraryDecision, E2eLibraryFromRun, E2eLibraryMatch, E2eLibraryNotice, E2eLibraryNoticeKind, E2eLibraryRevision, E2eLibrarySaved,
+    E2eLibrarySimilar, E2eLibraryStep, E2eLibraryStepChoice, E2eLibraryStepInput, E2eLibraryStepKind, E2eLibraryStepSaved,
+};
+
+type Reply<T> = ApiResult<Json<T>>;
+
+/// The most steps a project's library holds, the login step included.
+pub const MAX_STEPS: i64 = 1000;
+/// The longest title and instruction: those of a step of an exploration (`exploreStep` of e2e's
+/// `schema/report-v1.schema.json`).
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_INSTRUCTION_CHARS: usize = 2000;
+/// The most texts one request looks for, or steps of an exploration it saves.
+pub const MAX_CANDIDATES: usize = 200;
+/// How alike a step of the library and a text have to be (`similarity`) for the step to be offered.
+pub const SIMILAR_AT_LEAST: f64 = 0.55;
+/// The most steps of the library offered for one text.
+pub const MAX_MATCHES: usize = 3;
+/// The fewest characters of a secret whose value is looked for in a step's text: e2e takes no
+/// shorter static secret (`docs/reference/security.mdx` → "Minimum length"), and a shorter value
+/// would be found in ordinary words.
+pub const MIN_SECRET_CHARS: usize = 6;
+
+/// The built-in login step as it is made: its title is shown to people (Polish, the team's
+/// language), its instruction goes to the model, with the account's user name and password as
+/// parameters.
+pub const SIGN_IN_TITLE: &str = "Zaloguj jako {konto}";
+pub const SIGN_IN_INSTRUCTION: &str = "Sign out if someone is signed in, then sign in with the given user name and password";
+
+const NOT_AN_EXPLORATION: &str = "This run is no exploration: the library takes the steps of an exploration";
+const NOTHING_CHOSEN: &str = "Pick at least one step to save to the library";
+const NO_TITLE: &str = "A step needs a title";
+const NO_INSTRUCTION: &str = "A step needs an instruction";
+const TITLE_ONE_LINE: &str = "The title of a step is one line of plain text";
+const INSTRUCTION_PLAIN: &str = "The instruction of a step is plain text";
+const NO_TARGET: &str = "Pick the step of the library to use or to merge into";
+const NOT_IN_LIBRARY: &str = "That step is not in the library of this project";
+const MERGE_NEEDS_TEXT: &str = "Merging into a step needs the merged title and instruction";
+const ONLY_PASSED: &str = "Only a step that passed is saved to the library";
+const SIGN_IN_STAYS: &str = "The login step cannot be deleted; its text can be changed";
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/projects/{key}/library/steps", get(list).post(create))
+        .route("/projects/{key}/library/steps/similar", post(similar))
+        .route("/library/steps/{id}", get(read_step).put(update).delete(remove))
+        .route("/library/steps/{id}/revisions", get(revisions))
+        .route("/runs/{id}/library-steps", post(from_run))
+}
+
+// ---------- telling alike steps apart, without a model ----------
+
+/// The text as it is compared: lowercase, without diacritics (`ł` too, which has none to take
+/// off), every run of what is not a letter or a digit one space.
+pub fn fold(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    let mut space = true;
+
+    for character in text.to_lowercase().nfd().filter(|character| !is_combining_mark(*character)) {
+        let character = if character == 'ł' { 'l' } else { character };
+
+        if character.is_alphanumeric() {
+            folded.push(character);
+            space = false;
+        } else if !space {
+            folded.push(' ');
+            space = true;
+        }
+    }
+
+    folded.trim_end().to_string()
+}
+
+fn words(text: &str) -> Vec<String> {
+    fold(text).split(' ').filter(|word| !word.is_empty()).map(str::to_string).collect()
+}
+
+/// How many of the words of two titles they share, of all they have (Jaccard); 0 when one has none.
+pub fn word_overlap(a: &str, b: &str) -> f64 {
+    let (a, b): (HashSet<String>, HashSet<String>) = (words(a).into_iter().collect(), words(b).into_iter().collect());
+
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+
+    a.intersection(&b).count() as f64 / a.union(&b).count() as f64
+}
+
+/// The runs of three characters of a folded text, with a space before and after it.
+fn trigrams(text: &str) -> HashSet<String> {
+    let folded = fold(text);
+
+    if folded.is_empty() {
+        return HashSet::new();
+    }
+
+    let characters: Vec<char> = format!(" {folded} ").chars().collect();
+
+    characters.windows(3).map(|window| window.iter().collect()).collect()
+}
+
+fn dice(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+
+    2.0 * a.intersection(b).count() as f64 / (a.len() + b.len()) as f64
+}
+
+/// How alike two instructions read, letter by letter (the Dice coefficient of their trigrams); 0
+/// when one is blank.
+pub fn letter_overlap(a: &str, b: &str) -> f64 {
+    dice(&trigrams(a), &trigrams(b))
+}
+
+/// How alike two steps are, from 0 to 1: the more alike of their titles (by words) and their
+/// instructions (by letters).
+pub fn similarity(a_title: &str, a_instruction: &str, b_title: &str, b_instruction: &str) -> f64 {
+    word_overlap(a_title, b_title).max(letter_overlap(a_instruction, b_instruction))
+}
+
+/// The accounts whose password the text holds as e2e writes a redacted one: `<secret:NAME.password>`
+/// (`credentials.user(NAME).password`, `docs/authentication.mdx`).
+pub fn password_accounts(text: &str) -> Vec<String> {
+    markers(text)
+        .into_iter()
+        .filter_map(|(_, _, name)| name.strip_suffix(".password").filter(|account| !account.is_empty()).map(str::to_string))
+        .fold(Vec::new(), |mut accounts, account| {
+            if !accounts.contains(&account) {
+                accounts.push(account);
+            }
+
+            accounts
+        })
+}
+
+/// Whether a step signs in: its words say so (in Polish or English), or it types an account's password.
+pub fn looks_like_sign_in(title: &str, instruction: &str) -> bool {
+    let text = format!("{title}\n{instruction}");
+
+    if !password_accounts(&text).is_empty() {
+        return true;
+    }
+
+    let words = words(&text);
+
+    words.iter().any(|word| matches!(word.as_str(), "zaloguj" | "zalogowac" | "login" | "signin"))
+        || words.windows(2).any(|pair| matches!((pair[0].as_str(), pair[1].as_str()), ("log", "in") | ("sign", "in")))
+}
+
+// ---------- secrets in a step's text ----------
+
+/// A name a secret of the project can have (`settings::checked_name`): letters, digits and `_`,
+/// not starting with a digit.
+fn is_secret_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 100 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The secrets a text names, `{{NAME}}`, each once, in order.
+pub fn secret_refs(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+
+    for (_, _, name) in references(text) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+
+    names
+}
+
+/// The `{{NAME}}` of a text, as (start, end, NAME) by byte.
+fn references(text: &str) -> Vec<(usize, usize, String)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+
+    while let Some(open) = text[from..].find("{{").map(|at| at + from) {
+        match text[open + 2..].find("}}").map(|at| at + open + 2) {
+            Some(close) if is_secret_name(&text[open + 2..close]) => {
+                found.push((open, close + 2, text[open + 2..close].to_string()));
+                from = close + 2;
+            }
+            _ => from = open + 2,
+        }
+    }
+
+    found
+}
+
+/// The `<secret:NAME>` of a text, as (start, end, NAME) by byte: how e2e redacts a secret's value
+/// in its reports (`docs/reference/security.mdx` → "Redaction").
+fn markers(text: &str) -> Vec<(usize, usize, String)> {
+    const OPEN: &str = "<secret:";
+    let mut found = Vec::new();
+    let mut from = 0;
+
+    while let Some(open) = text[from..].find(OPEN).map(|at| at + from) {
+        let start = open + OPEN.len();
+
+        match text[start..].find('>').map(|at| at + start) {
+            Some(close) if close > start && !text[start..close].contains(char::is_whitespace) && !text[start..close].contains('<') => {
+                found.push((open, close + 1, text[start..close].to_string()));
+                from = close + 1;
+            }
+            _ => from = start,
+        }
+    }
+
+    found
+}
+
+/// What the project's secrets are, for a step's text: their names, those an account signs in with
+/// as its user name, and the values that are replaced with their names (`MIN_SECRET_CHARS` or more,
+/// longest first, not a user name: a user name stays plain, `docs/e2e-jobs.md`).
+#[derive(Debug, Clone, Default)]
+pub struct Secrets {
+    pub names: BTreeSet<String>,
+    pub usernames: BTreeSet<String>,
+    values: Vec<(String, String)>,
+}
+
+impl Secrets {
+    pub fn new(values: impl IntoIterator<Item = (String, String)>, usernames: impl IntoIterator<Item = String>) -> Self {
+        let usernames: BTreeSet<String> = usernames.into_iter().collect();
+        let mut names = BTreeSet::new();
+        let mut replaced = Vec::new();
+
+        for (name, value) in values {
+            if value.chars().count() >= MIN_SECRET_CHARS && !usernames.contains(&name) {
+                replaced.push((name.clone(), value));
+            }
+
+            names.insert(name);
+        }
+
+        replaced.sort_by(|(a_name, a), (b_name, b)| b.len().cmp(&a.len()).then_with(|| a_name.cmp(b_name)));
+
+        Self { names, usernames, values: replaced }
+    }
+
+    /// The project's secrets: their values decrypted here, and only to be looked for.
+    pub fn of_project(app: &App, connection: &Connection, project_id: Id) -> ApiResult<Self> {
+        let values = settings::secret_values(app, connection, project_id)?;
+        let usernames = settings::load(connection, project_id)?.accounts.into_iter().map(|account| account.username_secret);
+
+        Ok(Self::new(values, usernames))
+    }
+}
+
+/// Where `needle` is in `haystack`, ASCII letters in any case, from byte `from`.
+fn find_any_case(haystack: &str, needle: &str, from: usize) -> Option<usize> {
+    let (haystack, needle) = (haystack.to_ascii_lowercase(), needle.to_ascii_lowercase());
+
+    haystack[from..].find(&needle).map(|at| at + from)
+}
+
+enum Piece {
+    /// Text a secret's value may be in.
+    Open(String),
+    /// A name already: `{{NAME}}`, or a marker of e2e that is left as it is.
+    Kept(String),
+}
+
+/// A step's text as it is saved: what e2e redacted as `<secret:NAME>` becomes `{{NAME}}`; the
+/// value of a secret of the project becomes `{{NAME}}` too; and what it should know of the secrets
+/// it names. A notice names a secret, never its value.
+pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNoticeKind, String)>) {
+    let mut notices: Vec<(E2eLibraryNoticeKind, String)> = Vec::new();
+    let mut note = |kind: E2eLibraryNoticeKind, name: &str| {
+        if !notices.iter().any(|(had, named)| *had == kind && named == name) {
+            notices.push((kind, name.to_string()));
+        }
+    };
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut at = 0;
+
+    for (start, end, name) in markers(text) {
+        pieces.push(Piece::Open(text[at..start].to_string()));
+
+        if is_secret_name(&name) {
+            pieces.push(Piece::Kept(format!("{{{{{name}}}}}")));
+            note(E2eLibraryNoticeKind::SecretMarker, &name);
+        } else {
+            if let Some(account) = name.strip_suffix(".password").filter(|account| !account.is_empty()) {
+                note(E2eLibraryNoticeKind::SignIn, account);
+            }
+
+            pieces.push(Piece::Kept(text[start..end].to_string()));
+        }
+
+        at = end;
+    }
+
+    pieces.push(Piece::Open(text[at..].to_string()));
+
+    // `{{NAME}}` already written stays as it is.
+    let pieces: Vec<Piece> = pieces
+        .into_iter()
+        .flat_map(|piece| match piece {
+            Piece::Kept(kept) => vec![Piece::Kept(kept)],
+            Piece::Open(open) => {
+                let mut split = Vec::new();
+                let mut at = 0;
+
+                for (start, end, _) in references(&open) {
+                    split.push(Piece::Open(open[at..start].to_string()));
+                    split.push(Piece::Kept(open[start..end].to_string()));
+                    at = end;
+                }
+
+                split.push(Piece::Open(open[at..].to_string()));
+                split
+            }
+        })
+        .collect();
+
+    let mut pieces = pieces;
+
+    for (name, value) in &secrets.values {
+        let mut next = Vec::with_capacity(pieces.len());
+
+        for piece in pieces {
+            let open = match piece {
+                Piece::Open(open) => open,
+                kept => {
+                    next.push(kept);
+                    continue;
+                }
+            };
+            let mut at = 0;
+
+            while let Some(found) = find_any_case(&open, value, at) {
+                next.push(Piece::Open(open[at..found].to_string()));
+                next.push(Piece::Kept(format!("{{{{{name}}}}}")));
+                note(E2eLibraryNoticeKind::SecretValue, name);
+                at = found + value.len();
+            }
+
+            next.push(Piece::Open(open[at..].to_string()));
+        }
+
+        pieces = next;
+    }
+
+    let saved: String = pieces
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Open(text) | Piece::Kept(text) => text,
+        })
+        .collect();
+
+    for name in secret_refs(&saved) {
+        if !secrets.names.contains(&name) {
+            note(E2eLibraryNoticeKind::UnknownSecret, &name);
+        } else if secrets.usernames.contains(&name) {
+            note(E2eLibraryNoticeKind::UsernameSecret, &name);
+        }
+    }
+
+    (saved, notices)
+}
+
+// ---------- the text of a step ----------
+
+/// A title and an instruction as they are saved: normalised (`normalise`), trimmed and checked.
+fn checked(title: &str, instruction: &str, secrets: &Secrets, step_index: Option<i64>) -> ApiResult<(String, String, Vec<E2eLibraryNotice>)> {
+    let (title, mut notes) = normalise(title.trim(), secrets);
+    let (instruction, more) = normalise(instruction.trim(), secrets);
+
+    for note in more {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+
+    if title.is_empty() {
+        return Err(ApiError::bad_request(NO_TITLE));
+    }
+
+    if instruction.is_empty() {
+        return Err(ApiError::bad_request(NO_INSTRUCTION));
+    }
+
+    if title.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(TITLE_ONE_LINE));
+    }
+
+    if instruction.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+        return Err(ApiError::bad_request(INSTRUCTION_PLAIN));
+    }
+
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(ApiError::bad_request(format!("The title of a step can be at most {MAX_TITLE_CHARS} characters")));
+    }
+
+    if instruction.chars().count() > MAX_INSTRUCTION_CHARS {
+        return Err(ApiError::bad_request(format!("The instruction of a step can be at most {MAX_INSTRUCTION_CHARS} characters")));
+    }
+
+    let notices = notes.into_iter().map(|(kind, name)| E2eLibraryNotice { kind, name, step_index }).collect();
+
+    Ok((title, instruction, notices))
+}
+
+/// The title a step of an exploration without one is saved under: the first line of its instruction, cut short.
+fn title_from(instruction: &str) -> String {
+    let line = instruction.trim().lines().next().unwrap_or("").trim();
+
+    line.chars().take(MAX_TITLE_CHARS).collect()
+}
+
+// ---------- the rows ----------
+
+const STEP_COLUMNS: &str = "s.id, s.kind, s.title, s.instruction, s.version, s.source_run_id, s.source_step_index, s.created_at, s.updated_at, u.name, s.project_id";
+
+fn map_step(row: &rusqlite::Row) -> rusqlite::Result<(E2eLibraryStep, Id)> {
+    let kind: String = row.get(1)?;
+
+    Ok((
+        E2eLibraryStep {
+            id: row.get(0)?,
+            kind: E2eLibraryStepKind::parse(&kind).unwrap_or(E2eLibraryStepKind::Act),
+            title: row.get(2)?,
+            instruction: row.get(3)?,
+            version: row.get(4)?,
+            source_run_id: row.get(5)?,
+            source_step_index: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
+            updated_by: row.get(9)?,
+        },
+        row.get(10)?,
+    ))
+}
+
+/// A step of the library and its project.
+fn step_by_id(connection: &Connection, id: Id) -> ApiResult<Option<(E2eLibraryStep, Id)>> {
+    query_one(connection, &format!("SELECT {STEP_COLUMNS} FROM e2e_library_step s LEFT JOIN user u ON u.id = s.updated_by WHERE s.id = ?1"), [id], map_step)
+}
+
+/// The steps of a project's library, the login step first, then the oldest first.
+pub fn steps_of(connection: &Connection, project_id: Id) -> ApiResult<Vec<E2eLibraryStep>> {
+    let rows = query_all(
+        connection,
+        &format!("SELECT {STEP_COLUMNS} FROM e2e_library_step s LEFT JOIN user u ON u.id = s.updated_by WHERE s.project_id = ?1 ORDER BY s.kind = 'sign_in' DESC, s.id"),
+        [project_id],
+        map_step,
+    )?;
+
+    Ok(rows.into_iter().map(|(step, _)| step).collect())
+}
+
+fn add_revision(tx: &Tx, step_id: Id, version: i64, kind: E2eLibraryStepKind, title: &str, instruction: &str, author: Option<(Option<Id>, Option<String>)>) -> ApiResult<()> {
+    let (author_id, author_label) = author.unwrap_or_else(|| (tx.actor.user_id, tx.actor.label.clone()));
+
+    tx.execute(
+        "INSERT INTO e2e_library_step_revision (step_id, version, kind, title, instruction, author_id, author_label, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![step_id, version, kind.as_str(), title, instruction, author_id, author_label, &tx.now],
+    )?;
+
+    Ok(())
+}
+
+/// Makes the project's login step when it has none: no person made it, so none is named.
+pub fn ensure_sign_in(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    let made = tx.execute(
+        "INSERT OR IGNORE INTO e2e_library_step (project_id, kind, title, instruction, version, created_at, updated_at) VALUES (?1, 'sign_in', ?2, ?3, 1, ?4, ?4)",
+        (project_id, SIGN_IN_TITLE, SIGN_IN_INSTRUCTION, &tx.now),
+    )?;
+
+    if made == 1 {
+        let id = tx.last_insert_rowid();
+        add_revision(tx, id, 1, E2eLibraryStepKind::SignIn, SIGN_IN_TITLE, SIGN_IN_INSTRUCTION, Some((None, None)))?;
+    }
+
+    Ok(())
+}
+
+fn has_sign_in(connection: &Connection, project_id: Id) -> ApiResult<bool> {
+    Ok(query_one(connection, "SELECT 1 FROM e2e_library_step WHERE project_id = ?1 AND kind = 'sign_in'", [project_id], |_| Ok(()))?.is_some())
+}
+
+/// Makes the login step for a person who only reads the library, when it is missing. Nothing the
+/// person reads depends on it being written now: an organization that may only be read, say,
+/// lists its library without one.
+fn ensure_sign_in_on_read(app: &App, user: &AuthUser, project_id: Id) {
+    let missing = app.read(|connection| Ok(!has_sign_in(connection, project_id)?)).unwrap_or(false);
+
+    if missing {
+        if let Err(error) = app.write(user.actor(), |tx| ensure_sign_in(tx, project_id)) {
+            tracing::debug!("the login step of project {project_id} was not made: {}", error.message);
+        }
+    }
+}
+
+/// A new step of the project's library, in its first version.
+fn insert_step(tx: &Tx, project_id: Id, kind: E2eLibraryStepKind, title: &str, instruction: &str, source: Option<(Id, i64)>) -> ApiResult<Id> {
+    let count: i64 = tx.query_row("SELECT count(*) FROM e2e_library_step WHERE project_id = ?1", [project_id], |row| row.get(0))?;
+
+    if count >= MAX_STEPS {
+        return Err(ApiError::conflict(format!("The library of a project holds at most {MAX_STEPS} steps")));
+    }
+
+    tx.execute(
+        "INSERT INTO e2e_library_step (project_id, kind, title, instruction, version, source_run_id, source_step_index, created_by, created_at, updated_by, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?7, ?8)",
+        rusqlite::params![project_id, kind.as_str(), title, instruction, source.map(|(run, _)| run), source.map(|(_, index)| index), tx.actor.user_id, &tx.now],
+    )?;
+    let id = tx.last_insert_rowid();
+    add_revision(tx, id, 1, kind, title, instruction, None)?;
+
+    Ok(id)
+}
+
+/// The step's text, changed: a new version of it, unless the text is what it is already.
+fn change_text(tx: &Tx, step_id: Id, title: &str, instruction: &str) -> ApiResult<()> {
+    let (kind, old_title, old_instruction, version): (String, String, String, i64) =
+        tx.query_row("SELECT kind, title, instruction, version FROM e2e_library_step WHERE id = ?1", [step_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
+
+    if old_title == title && old_instruction == instruction {
+        return Ok(());
+    }
+
+    let version = version + 1;
+    tx.execute(
+        "UPDATE e2e_library_step SET title = ?2, instruction = ?3, version = ?4, updated_by = ?5, updated_at = ?6 WHERE id = ?1",
+        rusqlite::params![step_id, title, instruction, version, tx.actor.user_id, &tx.now],
+    )?;
+
+    add_revision(tx, step_id, version, E2eLibraryStepKind::parse(&kind).unwrap_or(E2eLibraryStepKind::Act), title, instruction, None)
+}
+
+/// Open pages of the project's library hear that it changed; what changed is read again.
+fn announce(tx: &Tx, project_id: Id, step_ids: &[Id]) -> ApiResult<()> {
+    tx.emit("e2e.library", Some(project_id), None, json!({ "stepIds": step_ids }))
+}
+
+/// A step of the library for `user`: one of a project they do not see is not found, and to change
+/// one (`edit`) they have to be able to edit its project.
+fn step_for(connection: &Connection, user: &AuthUser, id: Id, edit: bool) -> ApiResult<(E2eLibraryStep, Id)> {
+    let (step, project_id) = step_by_id(connection, id)?.ok_or_else(|| ApiError::not_found("Step"))?;
+    let access = project_access_by_id(connection, user, project_id).map_err(|_| ApiError::not_found("Step"))?;
+
+    if edit {
+        access.require_edit()?;
+    }
+
+    Ok((step, project_id))
+}
+
+/// A step of the project's library a step of an exploration is used as or merged into.
+fn target_in(connection: &Connection, project_id: Id, target: Option<Id>) -> ApiResult<Id> {
+    let target = target.ok_or_else(|| ApiError::bad_request(NO_TARGET))?;
+
+    query_one(connection, "SELECT id FROM e2e_library_step WHERE id = ?1 AND project_id = ?2", (target, project_id), |row| row.get(0))?
+        .ok_or_else(|| ApiError::bad_request(NOT_IN_LIBRARY))
+}
+
+// ---------- what the routes do ----------
+
+/// Whether every word of a search is in the step's title or instruction, folded alike.
+pub fn matches_search(step: &E2eLibraryStep, search: &str) -> bool {
+    let text = fold(&format!("{}\n{}", step.title, step.instruction));
+
+    words(search).iter().all(|word| text.contains(word.as_str()))
+}
+
+/// The library of project `key`, or the steps of it a search finds.
+pub fn library(app: &App, user: &AuthUser, key: &str, search: Option<&str>) -> ApiResult<E2eLibrary> {
+    let access = app.read(|connection| project_access(connection, user, key))?;
+    ensure_sign_in_on_read(app, user, access.id);
+
+    app.read(|connection| {
+        let mut steps = steps_of(connection, access.id)?;
+
+        if let Some(search) = search.filter(|search| !search.trim().is_empty()) {
+            steps.retain(|step| matches_search(step, search));
+        }
+
+        let secret_names = settings::load(connection, access.id)?.secret_names;
+
+        Ok(E2eLibrary { steps, secret_names, can_edit: access.can_edit() })
+    })
+}
+
+fn saved(connection: &Connection, step_id: Id, notices: Vec<E2eLibraryNotice>) -> ApiResult<E2eLibrarySaved> {
+    let (step, _) = step_by_id(connection, step_id)?.ok_or_else(|| ApiError::not_found("Step"))?;
+
+    Ok(E2eLibrarySaved { step, notices })
+}
+
+/// A step a person writes into project `key`'s library.
+pub fn create_step(app: &App, user: &AuthUser, key: &str, input: &E2eLibraryStepInput) -> ApiResult<E2eLibrarySaved> {
+    app.write(user.actor(), |tx| {
+        let access = project_access(tx, user, key)?;
+        access.require_edit()?;
+        ensure_sign_in(tx, access.id)?;
+
+        let secrets = Secrets::of_project(tx.app(), tx, access.id)?;
+        let (title, instruction, notices) = checked(&input.title, &input.instruction, &secrets, None)?;
+        let id = insert_step(tx, access.id, E2eLibraryStepKind::Act, &title, &instruction, None)?;
+        announce(tx, access.id, &[id])?;
+
+        saved(tx, id, notices)
+    })
+}
+
+/// A step's new text, as a new version; the login step stays the login step.
+pub fn update_step(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryStepInput) -> ApiResult<E2eLibrarySaved> {
+    app.write(user.actor(), |tx| {
+        let (_, project_id) = step_for(tx, user, id, true)?;
+        let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
+        let (title, instruction, notices) = checked(&input.title, &input.instruction, &secrets, None)?;
+        change_text(tx, id, &title, &instruction)?;
+        announce(tx, project_id, &[id])?;
+
+        saved(tx, id, notices)
+    })
+}
+
+/// Deletes a step with its versions; the login step is never deleted.
+pub fn delete_step(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
+    app.write(user.actor(), |tx| {
+        let (step, project_id) = step_for(tx, user, id, true)?;
+
+        if step.kind == E2eLibraryStepKind::SignIn {
+            return Err(ApiError::conflict(SIGN_IN_STAYS));
+        }
+
+        tx.execute("DELETE FROM e2e_library_step WHERE id = ?1", [id])?;
+
+        announce(tx, project_id, &[id])
+    })
+}
+
+/// Every version of a step, newest first.
+pub fn step_revisions(app: &App, user: &AuthUser, id: Id) -> ApiResult<Vec<E2eLibraryRevision>> {
+    app.read(|connection| {
+        step_for(connection, user, id, false)?;
+
+        query_all(
+            connection,
+            "SELECT r.version, r.kind, r.title, r.instruction, coalesce(u.name, r.author_label), r.created_at
+             FROM e2e_library_step_revision r LEFT JOIN user u ON u.id = r.author_id WHERE r.step_id = ?1 ORDER BY r.version DESC",
+            [id],
+            |row| {
+                let kind: String = row.get(1)?;
+
+                Ok(E2eLibraryRevision {
+                    version: row.get(0)?,
+                    kind: E2eLibraryStepKind::parse(&kind).unwrap_or(E2eLibraryStepKind::Act),
+                    title: row.get(2)?,
+                    instruction: row.get(3)?,
+                    author: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            },
+        )
+    })
+}
+
+/// A redacted secret of a report named as a step names it, so that a text from a report and one
+/// of the library compare alike.
+fn as_saved(text: &str) -> String {
+    normalise(text, &Secrets::default()).0
+}
+
+/// What the library of project `key` holds like each candidate (`similarity`): up to
+/// `MAX_MATCHES` of its steps, most alike first, and its login step when the candidate signs in.
+pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLibraryCandidate]) -> ApiResult<Vec<E2eLibrarySimilar>> {
+    if candidates.len() > MAX_CANDIDATES {
+        return Err(ApiError::bad_request(format!("At most {MAX_CANDIDATES} steps can be looked for at once")));
+    }
+
+    let access = app.read(|connection| project_access(connection, user, key))?;
+    ensure_sign_in_on_read(app, user, access.id);
+    let steps = app.read(|connection| steps_of(connection, access.id))?;
+    let (sign_in, steps): (Vec<E2eLibraryStep>, Vec<E2eLibraryStep>) = steps.into_iter().partition(|step| step.kind == E2eLibraryStepKind::SignIn);
+    let grams: Vec<HashSet<String>> = steps.iter().map(|step| trigrams(&step.instruction)).collect();
+    let rounded = |score: f64| (score * 1000.0).round() / 1000.0;
+    let as_match = |step: &E2eLibraryStep, score: f64| E2eLibraryMatch { step_id: step.id, title: step.title.clone(), instruction: step.instruction.clone(), score: rounded(score) };
+
+    Ok(candidates
+        .iter()
+        .map(|candidate| {
+            let (title, instruction) = (as_saved(&candidate.title), as_saved(&candidate.instruction));
+            let candidate_grams = trigrams(&instruction);
+            let mut scored: Vec<(f64, &E2eLibraryStep)> = steps
+                .iter()
+                .zip(&grams)
+                .map(|(step, step_grams)| (word_overlap(&title, &step.title).max(dice(&candidate_grams, step_grams)), step))
+                .filter(|(score, _)| *score >= SIMILAR_AT_LEAST)
+                .collect();
+            scored.sort_by(|(a, a_step), (b, b_step)| b.total_cmp(a).then(a_step.id.cmp(&b_step.id)));
+
+            E2eLibrarySimilar {
+                matches: scored.into_iter().take(MAX_MATCHES).map(|(score, step)| as_match(step, score)).collect(),
+                sign_in: sign_in
+                    .first()
+                    .filter(|_| looks_like_sign_in(&candidate.title, &candidate.instruction))
+                    .map(|step| as_match(step, similarity(&title, &instruction, &step.title, &step.instruction))),
+            }
+        })
+        .collect())
+}
+
+/// The steps of an exploration's record by their `index`.
+fn steps_by_index(explore: &Value) -> HashMap<i64, &Value> {
+    explore.get("steps").and_then(Value::as_array).into_iter().flatten().filter_map(|step| Some((step.get("index")?.as_i64()?, step))).collect()
+}
+
+fn text_of<'a>(step: &'a Value, field: &str) -> &'a str {
+    step.get(field).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Saves steps of the exploration of run `run_id` to its project's library, each as the person
+/// decided: all of them in one transaction, so one that cannot be saved saves none.
+pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibraryStepChoice]) -> ApiResult<E2eLibraryFromRun> {
+    if choices.is_empty() {
+        return Err(ApiError::bad_request(NOTHING_CHOSEN));
+    }
+
+    if choices.len() > MAX_CANDIDATES {
+        return Err(ApiError::bad_request(format!("At most {MAX_CANDIDATES} steps can be saved at once")));
+    }
+
+    let mut seen = HashSet::new();
+
+    if let Some(twice) = choices.iter().find(|choice| !seen.insert(choice.step_index)) {
+        return Err(ApiError::bad_request(format!("Step {} is chosen twice", twice.step_index)));
+    }
+
+    app.write(user.actor(), |tx| {
+        let (run, project_id) = run_by_id(tx, run_id)?.ok_or_else(|| ApiError::not_found("Run"))?;
+        project_access_by_id(tx, user, project_id).map_err(|_| ApiError::not_found("Run"))?.require_edit()?;
+
+        let explore: Option<String> = query_one(tx, "SELECT explore FROM e2e_run WHERE id = ?1", [run_id], |row| row.get(0))?.flatten();
+        let explore = explore.and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(|_| run.explored).ok_or_else(|| ApiError::bad_request(NOT_AN_EXPLORATION))?;
+        let by_index = steps_by_index(&explore);
+
+        ensure_sign_in(tx, project_id)?;
+
+        let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
+        let mut outcome = E2eLibraryFromRun { saved: Vec::new(), notices: Vec::new() };
+
+        for choice in choices {
+            let index = choice.step_index;
+            let step = by_index.get(&index).ok_or_else(|| ApiError::bad_request(format!("The exploration has no step {index}")))?;
+
+            if text_of(step, "status") != "passed" {
+                return Err(ApiError::bad_request(ONLY_PASSED));
+            }
+
+            let step_id = match choice.decision {
+                E2eLibraryDecision::Existing => target_in(tx, project_id, choice.target_step_id)?,
+                E2eLibraryDecision::Merge => {
+                    let target = target_in(tx, project_id, choice.target_step_id)?;
+                    let (Some(title), Some(instruction)) = (&choice.title, &choice.instruction) else {
+                        return Err(ApiError::bad_request(MERGE_NEEDS_TEXT));
+                    };
+                    let (title, instruction, notices) = checked(title, instruction, &secrets, Some(index))?;
+                    change_text(tx, target, &title, &instruction)?;
+                    outcome.notices.extend(notices);
+
+                    target
+                }
+                E2eLibraryDecision::New => {
+                    let instruction = choice.instruction.as_deref().unwrap_or_else(|| text_of(step, "instruction"));
+                    let title = match choice.title.as_deref().unwrap_or_else(|| text_of(step, "title")) {
+                        title if title.trim().is_empty() => title_from(instruction),
+                        title => title.to_string(),
+                    };
+                    let (title, instruction, notices) = checked(&title, instruction, &secrets, Some(index))?;
+                    outcome.notices.extend(notices);
+
+                    insert_step(tx, project_id, E2eLibraryStepKind::Act, &title, &instruction, Some((run_id, index)))?
+                }
+            };
+
+            outcome.saved.push(E2eLibraryStepSaved { step_index: index, decision: choice.decision, step_id });
+        }
+
+        let ids: Vec<Id> = outcome.saved.iter().map(|saved| saved.step_id).collect();
+        announce(tx, project_id, &ids)?;
+
+        Ok(outcome)
+    })
+}
+
+// ---------- the routes ----------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Search {
+    q: Option<String>,
+}
+
+/// The project's library, for anyone who sees the project: `?q=` finds the steps with all its words.
+async fn list(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Query(search): Query<Search>) -> Reply<E2eLibrary> {
+    app.run(move |app| library(app, &user, &key, search.q.as_deref())).await.map(Json)
+}
+
+async fn create(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(input): Json<E2eLibraryStepInput>) -> Reply<E2eLibrarySaved> {
+    app.run(move |app| create_step(app, &user, &key, &input)).await.map(Json)
+}
+
+async fn similar(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(candidates): Json<Vec<E2eLibraryCandidate>>) -> Reply<Vec<E2eLibrarySimilar>> {
+    app.run(move |app| similar_steps(app, &user, &key, &candidates)).await.map(Json)
+}
+
+async fn read_step(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<E2eLibraryStep> {
+    app.run(move |app| app.read(|connection| step_for(connection, &user, id, false).map(|(step, _)| step))).await.map(Json)
+}
+
+/// A step's new text; to restore an older version, its text is sent, and becomes the newest.
+async fn update(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(input): Json<E2eLibraryStepInput>) -> Reply<E2eLibrarySaved> {
+    app.run(move |app| update_step(app, &user, id, &input)).await.map(Json)
+}
+
+async fn remove(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+    app.run(move |app| delete_step(app, &user, id)).await?;
+
+    Ok(Json(Value::Null))
+}
+
+async fn revisions(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Vec<E2eLibraryRevision>> {
+    app.run(move |app| step_revisions(app, &user, id)).await.map(Json)
+}
+
+async fn from_run(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(choices): Json<Vec<E2eLibraryStepChoice>>) -> Reply<E2eLibraryFromRun> {
+    app.run(move |app| save_from_run(app, &user, id, &choices)).await.map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn secrets() -> Secrets {
+        Secrets::new(
+            [
+                ("ADMIN_PASSWORD".to_string(), "Tajne-Haslo-42".to_string()),
+                ("ADMIN_USER".to_string(), "admin@example.com".to_string()),
+                ("PIN".to_string(), "1234".to_string()),
+                ("API_KEY".to_string(), "Tajne-Haslo-42-extra".to_string()),
+            ],
+            ["ADMIN_USER".to_string()],
+        )
+    }
+
+    #[test]
+    fn text_is_folded_without_case_diacritics_and_punctuation() {
+        assert_eq!(fold("  Zażółć gęślą JAŹŃ! "), "zazolc gesla jazn");
+        assert_eq!(fold("Łódź — „Otwórz” koszyk…"), "lodz otworz koszyk");
+        assert_eq!(fold("Add  item #3, then\tcheck"), "add item 3 then check");
+        assert_eq!(fold("?!…"), "");
+    }
+
+    #[test]
+    fn steps_that_say_the_same_are_alike_and_others_are_not() {
+        // Polish, with and without diacritics and in other words around the same instruction.
+        let polish = similarity("Dodaj produkt do koszyka", "Dodaj pierwszy produkt z listy do koszyka", "Dodaj produkt do koszyka", "Dodaj pierwszy produkt z listy do koszyka.");
+        assert!(polish > 0.99, "{polish}");
+        let without_marks = similarity("Zmień ilość w koszyku", "Zmień ilość produktu w koszyku na 3", "Zmien ilosc", "zmien ilosc produktu w koszyku na 3");
+        assert!(without_marks >= SIMILAR_AT_LEAST, "{without_marks}");
+        // `ł` has no diacritic to take off: it is folded by hand.
+        assert!(similarity("Wyłącz", "Wyłącz powiadomienia w ustawieniach", "Wylacz", "Wylacz powiadomienia w ustawieniach") > 0.99);
+        // English: the same instruction worded a little differently.
+        let english = similarity("Change cart quantities", "Change the quantities in the cart and watch the total", "Cart quantities", "Change the quantities in the cart and check the total");
+        assert!(english >= SIMILAR_AT_LEAST, "{english}");
+
+        // Unrelated steps are not.
+        let unrelated = similarity("Discount code", "Apply the code WELCOME10 at the cart", "Order history", "Open the order history from the account menu");
+        assert!(unrelated < SIMILAR_AT_LEAST, "{unrelated}");
+        let unrelated_polish = similarity("Wyloguj", "Wyloguj się z menu konta", "Dodaj produkt", "Dodaj produkt do koszyka");
+        assert!(unrelated_polish < SIMILAR_AT_LEAST, "{unrelated_polish}");
+    }
+
+    #[test]
+    fn a_blank_title_or_instruction_is_like_nothing() {
+        assert_eq!(word_overlap("", "Checkout"), 0.0);
+        assert_eq!(word_overlap("…", "…"), 0.0);
+        assert_eq!(letter_overlap("", ""), 0.0);
+        assert_eq!(similarity("", "", "", ""), 0.0);
+        assert!(similarity("", "Walk the checkout to the payment page", "", "Walk the checkout to the payment page") > 0.99);
+    }
+
+    #[test]
+    fn a_login_is_told_by_its_words_or_by_a_password() {
+        assert!(looks_like_sign_in("Zaloguj się", "Zaloguj się jako administrator"));
+        assert!(looks_like_sign_in("Logowanie", "Zalogować się na konto testowe"));
+        assert!(looks_like_sign_in("Sign in", "Sign in with the saved test account"));
+        assert!(looks_like_sign_in("Log in", "Log in as the owner"));
+        assert!(looks_like_sign_in("Start", "Type <secret:owner.password> into the password field"));
+        // Words that only hold the letters of one are no login.
+        assert!(!looks_like_sign_in("Design in dark mode", "Open the design in the editor"));
+        assert!(!looks_like_sign_in("Wyloguj", "Wyloguj się z menu konta"));
+        assert!(!looks_like_sign_in("Cart", "Type <secret:API_KEY> into the field"));
+        assert_eq!(password_accounts("<secret:owner.password> and <secret:owner.password>, <secret:.password>"), vec!["owner"]);
+    }
+
+    #[test]
+    fn a_redacted_secret_becomes_its_name_and_a_password_of_an_account_stays_for_the_login_step() {
+        let (text, notices) = normalise("Type <secret:ADMIN_PASSWORD> and <secret:owner.password> and <secret:codex.api-key>", &secrets());
+
+        assert_eq!(text, "Type {{ADMIN_PASSWORD}} and <secret:owner.password> and <secret:codex.api-key>");
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretMarker, "ADMIN_PASSWORD".to_string()), (E2eLibraryNoticeKind::SignIn, "owner".to_string())]);
+    }
+
+    #[test]
+    fn a_secret_value_becomes_its_name_but_not_a_user_name_or_a_short_value() {
+        let (text, notices) = normalise("Sign in as admin@example.com with Tajne-Haslo-42, then tajne-haslo-42-EXTRA, PIN 1234", &secrets());
+
+        // The longer value first; letters in any case; a user name stays plain; a short value is ordinary text.
+        assert_eq!(text, "Sign in as admin@example.com with {{ADMIN_PASSWORD}}, then {{API_KEY}}, PIN 1234");
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretValue, "API_KEY".to_string()), (E2eLibraryNoticeKind::SecretValue, "ADMIN_PASSWORD".to_string())]);
+        assert!(!text.contains("Tajne"));
+    }
+
+    #[test]
+    fn names_already_written_stay_and_unknown_or_user_name_secrets_are_noticed() {
+        let (text, notices) = normalise("Type {{ADMIN_PASSWORD}} then {{NOPE}} then {{ADMIN_USER}} then {{ not a name }} {{9X}}", &secrets());
+
+        assert_eq!(text, "Type {{ADMIN_PASSWORD}} then {{NOPE}} then {{ADMIN_USER}} then {{ not a name }} {{9X}}");
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::UnknownSecret, "NOPE".to_string()), (E2eLibraryNoticeKind::UsernameSecret, "ADMIN_USER".to_string())]);
+        assert_eq!(secret_refs("{{A}} {{B_2}} {{A}} {{}} {{x y}}"), vec!["A", "B_2"]);
+    }
+
+    #[test]
+    fn a_value_inside_a_name_already_written_is_left_alone() {
+        let secrets = Secrets::new([("SECRET".to_string(), "SECRET".to_string())], []);
+        let (text, notices) = normalise("{{SECRET}} and SECRET and <secret:SECRET>", &secrets);
+
+        assert_eq!(text, "{{SECRET}} and {{SECRET}} and {{SECRET}}");
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretMarker, "SECRET".to_string()), (E2eLibraryNoticeKind::SecretValue, "SECRET".to_string())]);
+    }
+
+    #[test]
+    fn a_text_is_checked_after_its_secrets_are_named() {
+        let (title, instruction, notices) = checked("  Pay  ", " Pay with Tajne-Haslo-42 \n then confirm ", &secrets(), Some(4)).unwrap();
+        assert_eq!((title.as_str(), instruction.as_str()), ("Pay", "Pay with {{ADMIN_PASSWORD}} \n then confirm"));
+        assert_eq!(notices, vec![E2eLibraryNotice { kind: E2eLibraryNoticeKind::SecretValue, name: "ADMIN_PASSWORD".to_string(), step_index: Some(4) }]);
+
+        assert_eq!(checked(" ", "x", &secrets(), None).unwrap_err().message, NO_TITLE);
+        assert_eq!(checked("x", " ", &secrets(), None).unwrap_err().message, NO_INSTRUCTION);
+        assert_eq!(checked("a\nb", "x", &secrets(), None).unwrap_err().message, TITLE_ONE_LINE);
+        assert_eq!(checked("x", "a\u{7}b", &secrets(), None).unwrap_err().message, INSTRUCTION_PLAIN);
+        assert!(checked(&"t".repeat(MAX_TITLE_CHARS), &"i".repeat(MAX_INSTRUCTION_CHARS), &secrets(), None).is_ok());
+        assert!(checked(&"t".repeat(MAX_TITLE_CHARS + 1), "x", &secrets(), None).is_err());
+        assert!(checked("x", &"i".repeat(MAX_INSTRUCTION_CHARS + 1), &secrets(), None).is_err());
+        assert_eq!(title_from("  First line of it\nsecond"), "First line of it");
+    }
+}
