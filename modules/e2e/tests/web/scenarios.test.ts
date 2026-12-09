@@ -89,6 +89,22 @@ test('a scenarios job says it verifies, then how many verified and the pull requ
   assert.doesNotMatch(refused, /Open the pull request/);
 });
 
+test('a scenarios job says each thing once: "none verified" alone, and on its own page neither its error nor a link to it', () => {
+  const none = render(h(ScenarioJobCard, { scenarios: job('succeeded', { pullRequestState: 'none', pullRequestError: 'No test was verified, so no pull request was opened' }), projectKey: 'WEB' }));
+  assert.match(none, /None of 2 verified: no pull request/);
+  assert.doesNotMatch(none, /No test was verified/);
+
+  const failed = job('failed', { job: { id: 12, state: 'failed', error: 'The suite broke', sourceRunId: 15 } } as unknown as Partial<Card>);
+  const onReport = render(h(ScenarioJobCard, { scenarios: failed, projectKey: 'WEB' }));
+  assert.match(onReport, /The suite broke/);
+  assert.match(onReport, /href="\/p\/WEB\/tests\/jobs\/12"/);
+
+  const onJobPage = render(h(ScenarioJobCard, { scenarios: failed, projectKey: 'WEB', onJobPage: true }));
+  assert.doesNotMatch(onJobPage, /The suite broke/);
+  assert.doesNotMatch(onJobPage, /href="\/p\/WEB\/tests\/jobs\/12"/);
+  assert.match(onJobPage, /The verification failed/);
+});
+
 test('the report keeps "Create issues" as it was and adds the scenarios beside the findings', () => {
   type Props = Parameters<typeof ExplorationReportView>[0];
   const run = { id: 15, durationMs: 240000, costUsd: null, explored: true } as unknown as Props['run'];
@@ -99,6 +115,17 @@ test('the report keeps "Create issues" as it was and adds the scenarios beside t
   assert.match(page, /Create issues for all \(6\)/);
   assert.equal(page.match(/type="checkbox"/g)?.length, 6, 'the findings keep their ticks for issues, and no other');
   assert.ok(page.indexOf('Findings') < page.indexOf('Scenarios'));
+});
+
+test('a run of the suite that carries an exploration record shows no scenarios: they are made from explorations alone', () => {
+  type Props = Parameters<typeof ExplorationReportView>[0];
+  const run = { id: 16, durationMs: 240000, costUsd: null, explored: false } as unknown as Props['run'];
+  const page = render(
+    h(ExplorationReportView, { report, run, results: [], project: { id: 1, key: 'WEB', name: 'Web', role: 'member' } as unknown as Props['project'], data: { canEdit: true, bugTypeId: 3 } as Props['data'], act: () => undefined }),
+  );
+
+  assert.match(page, /Findings/);
+  assert.doesNotMatch(page, /aria-label="Scenarios"/);
 });
 
 test('every phrase of scenarios has its Polish', () => {
@@ -113,6 +140,18 @@ test('every phrase of scenarios has its Polish', () => {
 
   assert.deepEqual(
     [...new Set(ours)].filter((phrase) => !elsewhere.includes(phrase) && !(phrase in polish)),
+    [],
+  );
+});
+
+test('every class of scenarios has its style: lists, rows and code are laid out, not left to the browser', () => {
+  const source = readFileSync(new URL('../../web/scenarios.tsx', import.meta.url), 'utf8');
+  const styles = readFileSync(new URL('../../web/styles.css', import.meta.url), 'utf8');
+  const used = [...new Set([...source.matchAll(/\be2e-scenario-[a-z-]+/g)].map((match) => match[0]))];
+
+  assert.ok(used.length > 5);
+  assert.deepEqual(
+    used.filter((name) => !new RegExp(`\\.${name}\\b`).test(styles)),
     [],
   );
 });

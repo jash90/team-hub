@@ -377,7 +377,7 @@ pub fn project_jobs(connection: &Connection, project_id: Id, limit: i64) -> ApiR
     )
 }
 
-fn minutes_ago(minutes: i64) -> String {
+pub(crate) fn minutes_ago(minutes: i64) -> String {
     (Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -754,14 +754,27 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             }
 
             let model = if job.kind.takes_model() { Handed::Model(None) } else { Handed::NotTaken };
+            // Its files, or why there are none (the exploration it was made from is gone): kept
+            // apart, so that the claim stands and the job can end with the reason below.
             let scenarios = match job.kind {
-                E2eJobKind::Scenarios => Some(crate::scenarios::claimed(tx, &job)?),
+                E2eJobKind::Scenarios => Some(crate::scenarios::claimed(tx, &job)),
                 _ => None,
             };
 
-            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios })))
+            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None }, scenarios)))
         })?;
-        let Some((project_id, mut claimed)) = claimed else { return Ok(None) };
+        let Some((project_id, mut claimed, scenarios)) = claimed else { return Ok(None) };
+
+        match scenarios.transpose() {
+            Ok(scenarios) => claimed.scenarios = scenarios,
+            // Left queued it would come first for every runner on every claim, and keep the jobs
+            // after it waiting.
+            Err(error) => {
+                app.write(user.actor(), |tx| end(tx, &held(tx, claimed.job.id)?, E2eJobState::Failed, Some(&error.message)))?;
+
+                return Err(error);
+            }
+        }
 
         if !runner.interactive {
             match credentials(app, project_id, &claimed.job, &runner, user.id) {

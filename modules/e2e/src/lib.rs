@@ -373,6 +373,10 @@ impl Module for E2eModule {
                         tracing::warn!("could not check for jobs without a runner: {}", error.message);
                     }
 
+                    if let Err(error) = scenarios::recover_deliveries(&app) {
+                        tracing::warn!("could not open the pull requests of verified tests left behind: {}", error.message);
+                    }
+
                     if swept.is_none_or(|at| at.elapsed() > SWEEP_EVERY) {
                         swept = Some(Instant::now());
 

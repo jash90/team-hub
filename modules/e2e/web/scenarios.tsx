@@ -33,14 +33,17 @@ export function ScenarioTestRow({ test }: { test: E2eScenarioTest }) {
   );
 }
 
-/** A scenarios job: where it is, its tests, and its pull request or why there is none. */
-export function ScenarioJobCard({ scenarios, projectKey }: { scenarios: E2eScenarioJob; projectKey: string }) {
+/**
+ * A scenarios job: where it is, its tests, and its pull request or why there is none. On the job's
+ * own page (`onJobPage`), which shows its error already, neither the error nor a link to the page.
+ */
+export function ScenarioJobCard({ scenarios, projectKey, onJobPage = false }: { scenarios: E2eScenarioJob; projectKey: string; onJobPage?: boolean }) {
   const [text, vars] = scenarioState(scenarios);
 
   return (
     <li className="e2e-scenario-job">
       <header className="e2e-scenario-head">
-        <Link href={jobPath(projectKey, scenarios.job.id)}>{t('Scenarios #{id}', { id: scenarios.job.id })}</Link>
+        {!onJobPage && <Link href={jobPath(projectKey, scenarios.job.id)}>{t('Scenarios #{id}', { id: scenarios.job.id })}</Link>}
         <span>{t(text, vars)}</span>
         {scenarios.pullRequestUrl && (
           <a href={scenarios.pullRequestUrl} target="_blank" rel="noreferrer">
@@ -48,8 +51,11 @@ export function ScenarioJobCard({ scenarios, projectKey }: { scenarios: E2eScena
           </a>
         )}
       </header>
-      {scenarios.job.state === 'failed' && scenarios.job.error && <ErrorNote message={translateServer(scenarios.job.error)} />}
-      {scenarios.pullRequestError && scenarios.pullRequestState !== 'opened' && <p className="muted">{translateServer(scenarios.pullRequestError)}</p>}
+      {!onJobPage && scenarios.job.state === 'failed' && scenarios.job.error && <ErrorNote message={translateServer(scenarios.job.error)} />}
+      {/* "None verified" says it already. */}
+      {scenarios.pullRequestError && scenarios.pullRequestState !== 'opened' && scenarios.pullRequestState !== 'none' && (
+        <p className="muted">{translateServer(scenarios.pullRequestError)}</p>
+      )}
       <ul className="e2e-scenario-tests">
         {scenarios.tests.map((test) => (
           <ScenarioTestRow key={`${test.file}\n${test.title}`} test={test} />
@@ -240,7 +246,7 @@ export function ScenarioFacts({ jobId, projectId, projectKey }: { jobId: number;
         {sourceRunId !== null && <Link href={runPath(projectKey, sourceRunId)}>{t('Open the exploration')}</Link>}
       </header>
       <ol className="e2e-scenario-jobs">
-        <ScenarioJobCard scenarios={scenarios.data} projectKey={projectKey} />
+        <ScenarioJobCard scenarios={scenarios.data} projectKey={projectKey} onJobPage />
       </ol>
     </section>
   );

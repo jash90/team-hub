@@ -929,7 +929,11 @@ for (const message of checked) {
 
 // The other way round: an entry nobody in the Rust sources writes is a typo or a leftover.
 // (A whole text may also sit inside a longer literal: the SQL that marks interrupted imports.)
-const written = new Set(files.flatMap((file) => file.strings.map((literal) => literal.value)));
+// The runner of the desktop app writes some of them too: the reason a job failed, which the
+// interface shows as the server keeps it. Their texts are not collected, only counted as written.
+const RUNNER_SOURCES = ['apps/desktop/core/src'];
+const runnerLiterals = RUNNER_SOURCES.flatMap((folder) => rustFiles(join(root, folder))).flatMap((path) => lex(readFileSync(path, 'utf8')).strings.map((literal) => literal.value));
+const written = new Set([...files.flatMap((file) => file.strings.map((literal) => literal.value)), ...runnerLiterals]);
 const shapes = new Set([...written].map(normalise));
 const strays = [
   ...Object.keys(exact).filter((key) => !written.has(key) && ![...written].some((literal) => literal.includes(key))),

@@ -762,6 +762,10 @@ export const exact: Record<string, string> = {
     'Runner nie podał pełnego identyfikatora commita, na którym sprawdził testy, więc nie otwarto pull requesta',
   'The runner did not say which suite it verified the tests in, so no pull request was opened':
     'Runner nie podał, w którym zestawie sprawdził testy, więc nie otwarto pull requesta',
+  'The server stopped while it was opening the pull request: look for its branch in the repository before you start again':
+    'Serwer zatrzymał się w trakcie otwierania pull requesta: zanim zaczniesz od nowa, poszukaj jego gałęzi w repozytorium',
+  // What the runner says when it cannot verify the tests (apps/desktop/core).
+  'The job names no tests to verify.': 'Zadanie nie wskazuje żadnych testów do sprawdzenia.',
   'A pull request of files needs at least one file': 'Pull request z plikami potrzebuje co najmniej jednego pliku',
   'GitHub did not say which tree the commit has': 'GitHub nie podał, jakie drzewo ma commit',
   'GitHub did not say which tree it made': 'GitHub nie podał, jakie drzewo utworzył',
@@ -1195,6 +1199,12 @@ export const patterns: Record<string, string> = {
   'No GitHub App connection reaches {repo} in this project, so the verified tests could not be proposed as a pull request':
     'Żadne połączenie aplikacji GitHub nie sięga {repo} w tym projekcie, więc sprawdzonych testów nie dało się zaproponować jako pull requesta',
   'The branches {names} exist already in {repo}': 'Gałęzie {names} już istnieją w {repo}',
+  // What the runner says when it cannot verify the tests (apps/desktop/core).
+  "The suite's test files do not include {files}: pick a folder its config finds tests in.":
+    'Pliki testów zestawu nie obejmują {files}: wybierz folder, w którym jego konfiguracja znajduje testy.',
+  'e2e list ended with {how}, so the tests could not be found in the suite.': 'e2e list zakończyło się ({how}), więc nie udało się znaleźć testów w zestawie.',
+  'The config of the verification could not be written: {error}': 'Nie udało się zapisać konfiguracji weryfikacji: {error}',
+  'The server did not take the report: {error}': 'Serwer nie przyjął raportu: {error}',
   'This run has no finding {key}': 'Ten przebieg nie ma znaleziska {key}',
   "{model} is not one of the models of {provider}, the organization's provider: pick one of them, or leave the model out for its default":
     '{model} nie jest jednym z modeli dostawcy {provider}, którego wybrała organizacja: wybierz jeden z nich albo pomiń model, żeby użyć domyślnego',

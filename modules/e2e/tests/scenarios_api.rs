@@ -307,9 +307,9 @@ async fn a_job_that_sends_no_report_fails_and_a_code_host_that_refuses_leaves_th
     assert_eq!((done["state"].as_str(), done["error"].as_str()), (Some("failed"), Some("the runner finished without sending the report of the tests it verified")));
     assert_eq!(viewer.get(&format!("/jobs/{id}/scenarios")).await["pullRequestState"], Value::Null);
 
-    // Only the runner that claimed the job sends its report.
+    // Only the runner that claimed the job sends its report. The run's second job names its files apart.
     let id = started(&dev, &runner, run, json!({ "steps": [1] })).await;
-    let report = || run_report(vec![result(&format!("tests/exploration-{run}.e2e.ts"), "Cart quantities", "passed", None)]);
+    let report = || run_report(vec![result(&format!("tests/exploration-{run}-2.e2e.ts"), "Cart quantities", "passed", None)]);
     let (status, _) = dev.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
@@ -383,4 +383,59 @@ async fn another_organization_neither_sees_starts_nor_verifies_the_scenarios_of_
     assert_eq!(runner.post("/jobs/claim", claim("cloud")).await["job"]["id"], json!(id));
     let (status, _) = olga.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), run_report(vec![])).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_job_whose_exploration_was_deleted_fails_at_its_claim_and_the_queue_moves_on() {
+    let Hub { admin, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let id = dev.post(&format!("/runs/{run}/scenarios"), json!({ "steps": [1] })).await["job"]["id"].as_i64().unwrap();
+    let next = dev.post("/projects/WEB/jobs", json!({})).await["id"].as_i64().unwrap();
+    admin.delete(&format!("/runs/{run}")).await;
+
+    let gone = "This job was made from an exploration that has since been deleted";
+    let (status, said) = runner.refused(Method::POST, "/jobs/claim", Some(claim("cloud"))).await;
+    assert_eq!((status, said.as_str()), (StatusCode::CONFLICT, gone));
+    let job = viewer.get(&format!("/jobs/{id}/scenarios")).await["job"].clone();
+    assert_eq!((job["state"].as_str(), job["error"].as_str()), (Some("failed"), Some(gone)), "{job}");
+    // The next claim takes the job after it, rather than the same one again.
+    assert_eq!(runner.post("/jobs/claim", claim("cloud")).await["job"]["id"], json!(next));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_the_server_did_not_get_to_is_opened_later_and_one_it_was_cut_short_in_is_marked_failed() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let mut ids = Vec::new();
+
+    // Two jobs whose test verified, ended as the server stopped: before it started on the pull
+    // request, and in the middle of it.
+    for file in [format!("tests/exploration-{run}.e2e.ts"), format!("tests/exploration-{run}-2.e2e.ts")] {
+        let id = started(&dev, &runner, run, json!({ "steps": [1] })).await;
+        let (status, _) =
+            runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), run_report(vec![result(&file, "Cart quantities", "passed", None)])).await;
+        assert_eq!(status, StatusCode::OK);
+        ids.push(id);
+    }
+
+    app.db
+        .write(|tx| {
+            tx.execute("UPDATE e2e_job SET state = 'succeeded', step = NULL, finished_at = '2026-01-01T00:00:00.000Z' WHERE id IN (?1, ?2)", (ids[0], ids[1]))?;
+            Ok(tx.execute("UPDATE e2e_job SET pull_request_state = 'opening' WHERE id = ?1", [ids[1]])?)
+        })
+        .unwrap();
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+
+    let first = viewer.get(&format!("/jobs/{}/scenarios", ids[0])).await;
+    assert_eq!((first["pullRequestState"].as_str(), first["pullRequestNumber"].clone()), (Some("opened"), json!(101)));
+    let second = viewer.get(&format!("/jobs/{}/scenarios", ids[1])).await;
+    assert_eq!(second["tests"][0]["verdict"], "verified", "{second}");
+    assert_eq!(second["pullRequestState"], "failed");
+    assert!(second["pullRequestError"].as_str().unwrap().starts_with("The server stopped while it was opening the pull request"), "{second}");
+
+    // Only the one nobody had started on is opened, and only once.
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+    let requests = opened(&host);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [format!("tests/exploration-{run}.e2e.ts")]);
 }

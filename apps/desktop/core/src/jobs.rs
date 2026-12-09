@@ -1076,8 +1076,6 @@ impl JobRunner {
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Failure> {
-        self.step(session, "verifying", false).await?;
-
         let files = checked_scenarios(scenarios).map_err(Failure::Because)?;
         let suite_below = Path::new("src").join(&picked.dir);
         let suite = folder.join(&suite_below);
@@ -1120,6 +1118,10 @@ impl JobRunner {
                 missing.join(", ")
             )));
         }
+
+        // Only now does the model take a step: the server charges a job that ends from here on
+        // without a report as if it had run (`charge_unreported`), and none before.
+        self.step(session, "verifying", false).await?;
 
         let report = suite.join(DEFAULT_OUTPUT).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);

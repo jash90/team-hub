@@ -444,7 +444,8 @@ export function ExplorationReportView({
         )}
       </section>
 
-      <ScenariosPanel run={run} report={report} project={project} canEdit={data?.canEdit ?? false} />
+      {/* A run of the suite can carry an exploration's record too: tests are made from explorations alone. */}
+      {run.explored && <ScenariosPanel run={run} report={report} project={project} canEdit={data?.canEdit ?? false} />}
     </>
   );
 }

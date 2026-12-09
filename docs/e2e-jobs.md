@@ -537,10 +537,14 @@ pull request in the requester's name.
   Regression tests go to `<folder>/exploration-<run>.e2e.ts`, repro tests to
   `<folder>/exploration-<run>.bugbash.e2e.ts` (two files: the repro tests can go once their defects
   are fixed, and `--exclude-tag bugbash` keeps them out of gating runs, the e2e package's
-  `docs/explore.mdx` → "Repro tests"). Each file starts with a comment that names the run, the
+  `docs/explore.mdx` → "Repro tests"). A later scenarios job of the same exploration names its files
+  apart, `exploration-<run>-<n>.e2e.ts` for the run's n-th, so that its pull request adds tests next
+  to those an earlier one may have merged instead of replacing them. Each file starts with a comment that names the run, the
   project, the day and the goal, then `import { test } from 'e2e';` (the framework's own `test`,
   whatever engine the suite runs). Each test is at the top level (no `describe`), so its result's
-  title is its own; titles are unique in their file (`Title (2)`):
+  title is its own; titles are in NFC, as e2e registers them, at most 200 characters and 480 UTF-8
+  bytes (e2e takes 512), and unique in their file (`Title (2)`). A step's summary is the closing
+  `agent.assert` whole, or there is none when it is over the 8192 bytes e2e takes:
 
   ```ts
   test("Cart quantities", { session: "owner", tags: ["exploration"] }, async ({ app, agent }) => {
@@ -587,8 +591,9 @@ pull request in the requester's name.
 - **The model.** The tests take agent steps, so their runner is handed the organization's model as an
   exploration's is ("Exploring the app" → "The model and its key"): the same owner switch, the same
   `secret.handed` audit entry, and what its steps cost on that model counts toward the monthly cap,
-  from the report the runner sends; one that ends without a report after it got to `verifying` is
-  charged the same estimate as an exploration. Starting one once the cap is reached is refused (409).
+  from the report the runner sends; one that ends without a report after it got to `verifying` (which
+  the runner reports right before `e2e run`, once the files are written and listed) is charged the
+  same estimate as an exploration. Starting one once the cap is reached is refused (409).
 - **The runner** (steps `cloning`, `installing`, `verifying`, `uploading`) checks out and installs as
   for a run and finds the suite on the commit. The claim carries
   `scenarios: { folder, files: [{ path, content }] }`, each `path` relative to the suite's folder; the
@@ -622,7 +627,9 @@ pull request in the requester's name.
   alone (a file none of them is in is not there), at their repository paths (the suite's folder the
   runner named, then the file). Through the GitHub App's Git database (`Module::open_files_pull_request`
   of the GitHub module): a tree on top of the checked-out commit's, a commit of it with that commit as
-  parent, a branch `team-hub/exploration-<run>-scenarios` (`…-scenarios-<job>` when that exists), and
+  parent, a branch `team-hub/exploration-<run>-scenarios` (`…-scenarios-<job>` when that exists: a
+  422 from GitHub counts as "exists" only when the branch is there; the branch is removed again when
+  GitHub then refuses the pull request), and
   the pull request into the base, titled "e2e scenarios from exploration #<run> (<goal, 60
   characters>)". It is opened in the requester's name when their GitHub account is linked, else by the
   App; GitHub refusing the requester is the answer, not tried again as the App. The description names
@@ -632,7 +639,13 @@ pull request in the requester's name.
   mention. `pullRequestState` is then `opened` (with its URL, number and branch), `none` ("No test was
   verified, so no pull request was opened"), or `failed` with the reason (no App connection reaches the
   repository, GitHub refused, the runner named no commit's full id or no suite). The report and the job's page show
-  each test's verdict and the pull request.
+  each test's verdict and the pull request. The module's background thread opens the pull request of
+  a job that succeeded a minute ago or more without one started (the server stopped in between), and
+  marks one still `opening` 15 minutes after its job ended as `failed` ("The server stopped while it
+  was opening the pull request: …"), not opened again: it may exist already.
+- **The claim** of a scenarios job whose exploration has since been deleted ends the job as failed
+  ("This job was made from an exploration that has since been deleted"), so that it does not stay
+  first in the queue.
 - Out of scope: tests that do not verify are not fixed, nor offered again; scenarios on a schedule.
 
 ## What the runner does with a job

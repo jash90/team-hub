@@ -18,6 +18,7 @@ use hub_core::Id;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::jobs::{self, announce, job_by_id};
 use crate::model::run_by_id;
@@ -40,11 +41,19 @@ pub const MAX_FILES_BYTES: usize = 1024 * 1024;
 /// Where the files go when the project has no tests yet: the folder `e2e init` writes its example to.
 const DEFAULT_FOLDER: &str = "tests";
 const MAX_FOLDER_CHARS: usize = 200;
-/// The longest text an agent step of a generated test takes (an exploration's instruction, a step of
-/// a reproduction, an expectation: the record holds at most 2000 characters of each, `e2e`'s
-/// `schema/report-v1.schema.json`), and the longest title.
+/// The longest text an `agent.act` of a generated test takes (an exploration's instruction, a step
+/// of a reproduction, an expectation: the record holds at most 2000 characters of each, `e2e`'s
+/// `schema/report-v1.schema.json`).
 const MAX_STEP_CHARS: usize = 2000;
+/// The longest instruction `agent.act` and `agent.assert` take: 8192 UTF-8 bytes after NFC
+/// (`validateInstruction` of the e2e package). A step's summary, which the record holds up to 4000
+/// characters of, becomes the closing assertion whole or not at all: cut, it would assert something
+/// else.
+const MAX_INSTRUCTION_BYTES: usize = 8192;
+/// The longest title: the record's 200 characters, and at most 480 UTF-8 bytes, so that the " (N)"
+/// `unique_title` may add keeps it within the 512 bytes after NFC e2e takes (`docs/reference/test.mdx`).
 const MAX_TITLE_CHARS: usize = 200;
+const MAX_TITLE_BYTES: usize = 480;
 /// The steps of a reproduction a repro test replays, at most.
 const MAX_REPRODUCTION_STEPS: usize = 20;
 /// A report of the verification is a report of a few tests.
@@ -63,6 +72,13 @@ const NONE_VERIFIED: &str = "No test was verified, so no pull request was opened
 const NO_COMMIT: &str = "The runner did not say which commit it verified the tests on, so no pull request was opened";
 const NOT_A_COMMIT: &str = "The runner named no commit's full id as the one it verified the tests on, so no pull request was opened";
 const NO_SUITE: &str = "The runner did not say which suite it verified the tests in, so no pull request was opened";
+const CUT_SHORT: &str = "The server stopped while it was opening the pull request: look for its branch in the repository before you start again";
+/// How long after its job ended a pull request may still be `opening`: `deliver` asks GitHub a few
+/// times, each within the client's 20 seconds. One left `opening` longer was cut short.
+const OPENING_MINUTES: i64 = 15;
+/// How long after its job ended `recover_deliveries` takes a pull request nobody started to open as
+/// left behind: before that, the request that ended the job is still opening it.
+const UNDELIVERED_MINUTES: i64 = 1;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -98,11 +114,18 @@ pub struct Header<'a> {
 
 /// The file the tests of one kind made from run `run_id` go into, in `folder` (relative to the
 /// suite's, "" for the suite's own): regression tests and repro tests apart, so that the repro tests
-/// can go once their defects are fixed, and the regression tests stay.
-pub fn file_of(folder: &str, run_id: Id, kind: E2eScenarioKind) -> String {
+/// can go once their defects are fixed, and the regression tests stay. `series` counts the scenarios
+/// jobs of the run, this one included: the files of a later one are named apart (`exploration-15-2`),
+/// so that its pull request adds tests next to those an earlier one may have merged, rather than
+/// replacing them.
+pub fn file_of(folder: &str, run_id: Id, series: i64, kind: E2eScenarioKind) -> String {
+    let stem = match series {
+        ..=1 => format!("exploration-{run_id}"),
+        series => format!("exploration-{run_id}-{series}"),
+    };
     let name = match kind {
-        E2eScenarioKind::Regression => format!("exploration-{run_id}.e2e.ts"),
-        E2eScenarioKind::Repro => format!("exploration-{run_id}.bugbash.e2e.ts"),
+        E2eScenarioKind::Regression => format!("{stem}.e2e.ts"),
+        E2eScenarioKind::Repro => format!("{stem}.bugbash.e2e.ts"),
     };
 
     match folder {
@@ -132,24 +155,52 @@ pub fn comment_text(text: &str, max: usize) -> String {
     }
 }
 
-/// Text an agent step takes, from the record: trimmed, without control characters but line breaks,
-/// at most `MAX_STEP_CHARS`. None when nothing is left.
-fn step_text(value: Option<&Value>) -> Option<String> {
+/// Text from the record for an agent step: trimmed, without control characters but line breaks.
+/// None when nothing is left.
+fn record_text(value: Option<&Value>) -> Option<String> {
     let text = value.and_then(Value::as_str)?;
     let kept: String = text.chars().filter(|character| !character.is_control() || *character == '\n').collect();
     let kept = kept.trim();
 
-    (!kept.is_empty()).then(|| kept.chars().take(MAX_STEP_CHARS).collect())
+    (!kept.is_empty()).then(|| kept.to_string())
 }
 
-/// A test's title, from the record: one line, at most `MAX_TITLE_CHARS`; `fallback` when blank.
+/// Text an `agent.act` takes, from the record: `record_text`, at most `MAX_STEP_CHARS`.
+fn step_text(value: Option<&Value>) -> Option<String> {
+    record_text(value).map(|text| text.chars().take(MAX_STEP_CHARS).collect())
+}
+
+/// The closing assertion of a regression test, from a step's summary: the whole summary, or none
+/// when it is longer than e2e takes.
+fn assertion_text(value: Option<&Value>) -> Option<String> {
+    record_text(value).filter(|text| text.nfc().collect::<String>().len() <= MAX_INSTRUCTION_BYTES)
+}
+
+/// A test's title, from the record: one line in NFC, the form e2e registers and reports it in (so
+/// that the verdicts match it, and two titles that differ only in it are told apart here), at most
+/// `MAX_TITLE_CHARS` and `MAX_TITLE_BYTES`; `fallback` when blank.
 fn title_text(value: Option<&Value>, fallback: String) -> String {
-    let title = comment_text(value.and_then(Value::as_str).unwrap_or(""), MAX_TITLE_CHARS);
+    let title: String = comment_text(value.and_then(Value::as_str).unwrap_or(""), MAX_TITLE_CHARS).nfc().collect();
 
     match title.is_empty() {
         true => fallback,
-        false => title,
+        false => cut_bytes(title, MAX_TITLE_BYTES),
     }
+}
+
+/// `text`, cut to at most `max` UTF-8 bytes on a character's boundary and ended with "…" when cut.
+fn cut_bytes(text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+
+    let mut end = max - '…'.len_utf8();
+
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+
+    format!("{}…", &text[..end])
 }
 
 /// `title`, or `title (2)`, `(3)`, … when the file has a test of that title already: e2e tells a
@@ -178,9 +229,12 @@ fn options(session: Option<&str>, tags: &[&str]) -> String {
 }
 
 /// The page a repro test opens: the finding's `path` when it is a path of the app (`/…`, one line),
-/// else the app's own address.
+/// else the app's own address. No backslash: a URL parser reads `/\host` as `//host`, another origin.
 fn open_call(path: Option<&str>) -> String {
-    match path.map(str::trim).filter(|path| path.starts_with('/') && !path.starts_with("//") && path.chars().count() <= 2048 && !path.chars().any(char::is_control)) {
+    match path
+        .map(str::trim)
+        .filter(|path| path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') && path.chars().count() <= 2048 && !path.chars().any(char::is_control))
+    {
         Some(path) => format!("await app.open({});", ts_string(path)),
         None => "await app.open();".to_string(),
     }
@@ -209,7 +263,7 @@ fn findings_by_key(explore: &Value) -> HashMap<String, &Value> {
 /// signed in as `session` when the exploration was:
 ///
 /// - a step that passed: `agent.act(<its instruction>)`, then `agent.assert(<its summary>)` when it
-///   has one. A step is replayed on its own, not after the steps before it: the agent works toward
+///   has one that e2e takes whole (`assertion_text`). A step is replayed on its own, not after the steps before it: the agent works toward
 ///   its instruction from the start page, and a step that cannot stand alone does not verify.
 /// - a finding: `app.open(<its path>)`, its steps to reproduce as `agent.act` calls, and its
 ///   expected behaviour as the closing `agent.assert`, tagged `bugbash`.
@@ -217,7 +271,7 @@ fn findings_by_key(explore: &Value) -> HashMap<String, &Value> {
 /// Every text from the record is a string literal (`ts_string`) or a comment of one line
 /// (`comment_text`). Refused: nothing chosen, more than `MAX_TESTS`, a step the record does not
 /// have or that did not pass, a finding it does not have.
-pub fn generate(explore: &Value, run_id: Id, folder: &str, session: Option<&str>, steps: &[i64], findings: &[String]) -> Result<Vec<GeneratedTest>, String> {
+pub fn generate(explore: &Value, run_id: Id, series: i64, folder: &str, session: Option<&str>, steps: &[i64], findings: &[String]) -> Result<Vec<GeneratedTest>, String> {
     let chosen_steps: Vec<i64> = {
         let mut seen = HashSet::new();
         steps.iter().copied().filter(|index| seen.insert(*index)).collect()
@@ -236,8 +290,8 @@ pub fn generate(explore: &Value, run_id: Id, folder: &str, session: Option<&str>
     let by_key = findings_by_key(explore);
     let mut taken = HashSet::new();
     let mut tests = Vec::new();
-    let regression_file = file_of(folder, run_id, E2eScenarioKind::Regression);
-    let repro_file = file_of(folder, run_id, E2eScenarioKind::Repro);
+    let regression_file = file_of(folder, run_id, series, E2eScenarioKind::Regression);
+    let repro_file = file_of(folder, run_id, series, E2eScenarioKind::Repro);
     let mut ordered_steps = chosen_steps.clone();
     ordered_steps.sort_unstable();
 
@@ -250,7 +304,7 @@ pub fn generate(explore: &Value, run_id: Id, folder: &str, session: Option<&str>
 
         let instruction = step_text(step.get("instruction")).ok_or_else(|| format!("Step {index} of the exploration has no instruction to replay"))?;
         let title = unique_title(&mut taken, &regression_file, title_text(step.get("title"), format!("Step {index} of exploration {run_id}")));
-        let assertion = step_text(step.get("summary")).map(|summary| format!("\n  await agent.assert({});", ts_string(&summary))).unwrap_or_default();
+        let assertion = assertion_text(step.get("summary")).map(|summary| format!("\n  await agent.assert({});", ts_string(&summary))).unwrap_or_default();
         let code = format!(
             "test({}, {}, async ({{ app, agent }}) => {{\n  // Step {index} of the exploration.\n  await app.open();\n  await agent.act({});{assertion}\n}});\n",
             ts_string(&title),
@@ -495,8 +549,14 @@ fn folder_of(connection: &Connection, project_id: Id, request: &E2eScenarioReque
     }
 }
 
-fn generated(exploration: &Exploration, folder: &str, request: &E2eScenarioRequest) -> ApiResult<Vec<GeneratedTest>> {
-    let tests = generate(&exploration.explore, exploration.run_id, folder, exploration.session(), &request.steps, &request.findings).map_err(ApiError::bad_request)?;
+/// Which scenarios job of run `run_id` the next one is, counting from 1 (`file_of`).
+fn series_of(connection: &Connection, run_id: Id) -> ApiResult<i64> {
+    Ok(1 + connection.query_row("SELECT count(*) FROM e2e_job WHERE source_run_id = ?1 AND kind = 'scenarios'", [run_id], |row| row.get::<_, i64>(0))?)
+}
+
+fn generated(connection: &Connection, exploration: &Exploration, folder: &str, request: &E2eScenarioRequest) -> ApiResult<Vec<GeneratedTest>> {
+    let series = series_of(connection, exploration.run_id)?;
+    let tests = generate(&exploration.explore, exploration.run_id, series, folder, exploration.session(), &request.steps, &request.findings).map_err(ApiError::bad_request)?;
     let header = Header { run_id: exploration.run_id, project_key: &exploration.project_key, date: "0000-00-00", goal: &exploration.goal() };
     let size: usize = assemble(&header, &tests.iter().collect::<Vec<_>>()).iter().map(|file| file.content.len()).sum();
 
@@ -516,7 +576,7 @@ pub fn preview_of(app: &App, user: &AuthUser, run_id: Id, request: &E2eScenarioR
     app.read(|connection| {
         let (exploration, _) = exploration(connection, user, run_id, true)?;
         let folder = folder_of(connection, exploration.project_id, request)?;
-        let tests = generated(&exploration, &folder, request)?;
+        let tests = generated(connection, &exploration, &folder, request)?;
         let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
         let header = Header { run_id, project_key: &exploration.project_key, date: &today, goal: &exploration.goal() };
         let files = assemble(&header, &tests.iter().collect::<Vec<_>>());
@@ -532,7 +592,7 @@ pub fn preview_of(app: &App, user: &AuthUser, run_id: Id, request: &E2eScenarioR
 pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequest) -> ApiResult<E2eScenarioJob> {
     let (exploration, access) = exploration(tx, user, run_id, true)?;
     let folder = folder_of(tx, exploration.project_id, request)?;
-    let tests = generated(&exploration, &folder, request)?;
+    let tests = generated(tx, &exploration, &folder, request)?;
     let settings = settings::load_with_project_repo(tx.app(), tx, access.id)?;
     let repo = settings.repo_to_test().map(str::to_string).ok_or_else(|| {
         ApiError::conflict("This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub")
@@ -810,7 +870,7 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         false => format!("e2e scenarios from exploration #{run_id} ({})", short_goal.replace('@', "@\u{200b}")),
     };
     let mut body = format!(
-        "Tests team-hub made from [exploration #{run_id}]({}) of project {}, verified on a runner (test job #{}) before this pull request was opened.\n\n",
+        "Tests team-hub made from [exploration {run_id}]({}) of project {}, verified on a runner (test job {}) before this pull request was opened.\n\n",
         crate::routes::run_url(app, &job.project_key, run_id, org_id),
         job.project_key,
         job.id
@@ -879,7 +939,7 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         base: job.branch.clone(),
         branch: format!("team-hub/exploration-{run_id}-scenarios"),
         fallback_branch: format!("team-hub/exploration-{run_id}-scenarios-{}", job.id),
-        message: format!("Add the e2e tests made from exploration #{run_id} of {}", job.project_key),
+        message: format!("Add the e2e tests made from exploration {run_id} of {}", job.project_key),
         title: title.chars().take(250).collect(),
         body: body.chars().take(60_000).collect(),
         files,
@@ -951,6 +1011,40 @@ pub fn deliver(app: &App, job_id: Id) {
     if let Err(error) = recorded {
         tracing::warn!("what came of the pull request of test job {job_id} could not be kept: {}", error.message);
     }
+}
+
+/// The pull requests the server did not get to, for the module's background thread: one of a job
+/// that succeeded without `deliver` starting (the server stopped between the two) is opened now;
+/// one the server stopped in the middle of opening is marked failed rather than opened again, since
+/// it may exist already.
+pub fn recover_deliveries(app: &App) -> ApiResult<()> {
+    let (opening_since, undelivered_since) = (jobs::minutes_ago(OPENING_MINUTES), jobs::minutes_ago(UNDELIVERED_MINUTES));
+    let ended = "kind = 'scenarios' AND state = 'succeeded' AND coalesce(finished_at, created_at) < ?1";
+    let (cut_short, undelivered) = app.read(|connection| {
+        let cut_short: Vec<(Id, Id)> =
+            query_all(connection, &format!("SELECT id, project_id FROM e2e_job WHERE {ended} AND pull_request_state = 'opening'"), [&opening_since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let undelivered: Vec<Id> = query_all(connection, &format!("SELECT id FROM e2e_job WHERE {ended} AND pull_request_state IS NULL"), [&undelivered_since], |row| row.get(0))?;
+
+        Ok((cut_short, undelivered))
+    })?;
+
+    if !cut_short.is_empty() {
+        app.write(Actor::system("Tests"), |tx| {
+            for (job_id, project_id) in &cut_short {
+                if tx.execute("UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2 AND pull_request_state = 'opening'", (CUT_SHORT, job_id))? > 0 {
+                    announce(tx, *project_id, *job_id, E2eJobState::Succeeded)?;
+                }
+            }
+
+            Ok(())
+        })?;
+    }
+
+    for job_id in undelivered {
+        deliver(app, job_id);
+    }
+
+    Ok(())
 }
 
 // ---------- routes ----------
@@ -1026,7 +1120,7 @@ mod tests {
 
     #[test]
     fn a_step_that_worked_becomes_a_regression_test_that_opens_the_app_acts_and_asserts() {
-        let tests = generate(&record(), 15, "tests", None, &[1], &[]).unwrap();
+        let tests = generate(&record(), 15, 1, "tests", None, &[1], &[]).unwrap();
 
         assert_eq!(tests.len(), 1);
         assert_eq!(tests[0].file, "tests/exploration-15.e2e.ts");
@@ -1039,7 +1133,7 @@ mod tests {
 
     #[test]
     fn a_finding_becomes_a_repro_test_tagged_bugbash_that_replays_its_steps_and_asserts_what_was_expected() {
-        let tests = generate(&record(), 15, "", Some("owner"), &[], &["finding-1".to_string(), "#1".to_string()]).unwrap();
+        let tests = generate(&record(), 15, 1, "", Some("owner"), &[], &["finding-1".to_string(), "#1".to_string()]).unwrap();
 
         assert_eq!(tests[0].file, "exploration-15.bugbash.e2e.ts");
         assert_eq!(
@@ -1059,7 +1153,7 @@ mod tests {
             "steps": [{ "index": 1, "title": "x\"); process.exit(1); (\"", "instruction": "a`${process.env.KEY}`\\\u{2028}b", "status": "passed", "summary": "end\u{2029}require('fs')" }],
             "findings": [{ "id": "f\u{2028}process.exit(1)\n//", "index": 0, "kind": "issue", "title": "t", "expected": "e", "actual": "a", "reproduction": [] }],
         });
-        let tests = generate(&hostile, 1, "", None, &[1], &["f\u{2028}process.exit(1)\n//".to_string()]).unwrap();
+        let tests = generate(&hostile, 1, 1, "", None, &[1], &["f\u{2028}process.exit(1)\n//".to_string()]).unwrap();
         let code: String = tests.iter().map(|test| test.code.as_str()).collect();
 
         assert!(code.contains(r#"test("x\"); process.exit(1); (\"","#), "{code}");
@@ -1081,18 +1175,18 @@ mod tests {
     fn a_choice_is_refused_when_empty_too_large_or_naming_what_the_record_lacks() {
         let record = record();
 
-        assert_eq!(generate(&record, 1, "", None, &[], &[]).unwrap_err(), NOTHING_CHOSEN);
-        assert!(generate(&record, 1, "", None, &[9], &[]).unwrap_err().contains("no step 9"));
-        assert!(generate(&record, 1, "", None, &[2], &[]).unwrap_err().contains("did not pass"));
-        assert!(generate(&record, 1, "", None, &[4], &[]).unwrap_err().contains("no instruction"));
-        assert!(generate(&record, 1, "", None, &[], &["note".to_string()]).unwrap_err().contains("no finding note"));
+        assert_eq!(generate(&record, 1, 1, "", None, &[], &[]).unwrap_err(), NOTHING_CHOSEN);
+        assert!(generate(&record, 1, 1, "", None, &[9], &[]).unwrap_err().contains("no step 9"));
+        assert!(generate(&record, 1, 1, "", None, &[2], &[]).unwrap_err().contains("did not pass"));
+        assert!(generate(&record, 1, 1, "", None, &[4], &[]).unwrap_err().contains("no instruction"));
+        assert!(generate(&record, 1, 1, "", None, &[], &["note".to_string()]).unwrap_err().contains("no finding note"));
         let many: Vec<i64> = (0..=MAX_TESTS as i64).collect();
-        assert!(generate(&record, 1, "", None, &many, &[]).unwrap_err().contains("At most"));
+        assert!(generate(&record, 1, 1, "", None, &many, &[]).unwrap_err().contains("At most"));
     }
 
     #[test]
     fn titles_are_unique_in_their_file_and_tests_keep_the_record_order() {
-        let tests = generate(&record(), 7, "e2e", None, &[3, 1, 1], &[]).unwrap();
+        let tests = generate(&record(), 7, 1, "e2e", None, &[3, 1, 1], &[]).unwrap();
         let titles: Vec<&str> = tests.iter().map(|test| test.title.as_str()).collect();
 
         assert_eq!(titles, ["Cart quantities", "Cart quantities (2)"]);
@@ -1101,7 +1195,7 @@ mod tests {
 
     #[test]
     fn the_files_hold_only_the_tests_given_each_under_a_header_that_says_where_they_come_from() {
-        let tests = generate(&record(), 15, "tests", None, &[1, 3], &["finding-1".to_string()]).unwrap();
+        let tests = generate(&record(), 15, 1, "tests", None, &[1, 3], &["finding-1".to_string()]).unwrap();
         let header = Header { run_id: 15, project_key: "AT", date: "2026-12-09", goal: "Explore the cart\nlike a\u{2028}first-time buyer" };
         let all = assemble(&header, &tests.iter().collect::<Vec<_>>());
 
@@ -1175,6 +1269,62 @@ mod tests {
 
         for wrong in ["../x", "/abs", "a\\b", ".e2e", "tests/.hidden", "a//b", "--config=x", "tests/-x"] {
             assert!(checked_folder(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_step_without_a_summary_only_acts_and_a_summary_is_asserted_whole_or_not_at_all() {
+        let tests = generate(&record(), 15, 1, "", None, &[3], &[]).unwrap();
+        assert_eq!(
+            tests[0].code,
+            "test(\"Cart quantities\", { tags: [\"exploration\"] }, async ({ app, agent }) => {\n  // Step 3 of the exploration.\n  await app.open();\n  await agent.act(\"Empty the cart\");\n});\n"
+        );
+
+        // The record holds up to 4000 characters of a summary: past 2000 it is still asserted whole.
+        let long = "The total follows. ".repeat(200);
+        let step = |summary: &str| json!({ "steps": [{ "index": 1, "title": "t", "instruction": "i", "status": "passed", "summary": summary }] });
+        let code = generate(&step(&long), 1, 1, "", None, &[1], &[]).unwrap().remove(0).code;
+        assert!(code.contains(&format!("await agent.assert({});", ts_string(long.trim()))), "{code}");
+        // Over the 8192 bytes e2e takes, nothing is asserted rather than half of it.
+        let code = generate(&step(&"界".repeat(3000)), 1, 1, "", None, &[1], &[]).unwrap().remove(0).code;
+        assert!(!code.contains("agent.assert"), "{code}");
+    }
+
+    #[test]
+    fn titles_are_in_nfc_and_fit_the_bytes_e2e_takes_even_with_a_number_added() {
+        let finding = |id: &str, title: &str| json!({ "id": id, "kind": "issue", "title": title, "expected": "e", "reproduction": [] });
+        let record = json!({ "steps": [
+            { "index": 1, "title": "界".repeat(200), "instruction": "i", "status": "passed" },
+            { "index": 2, "title": "界".repeat(200), "instruction": "i", "status": "passed" },
+            { "index": 3, "title": "😀".repeat(200), "instruction": "i", "status": "passed" },
+        ], "findings": [finding("nfd", "Cafe\u{301} menu"), finding("nfc", "Caf\u{e9} menu ")] });
+        let keys: Vec<String> = ["nfd", "nfc"].map(String::from).to_vec();
+        let tests = generate(&record, 1, 1, "", None, &[1, 2, 3], &keys).unwrap();
+
+        for test in &tests {
+            assert!(test.title.len() <= 512, "{} bytes: {}", test.title.len(), test.title);
+        }
+        assert!(tests[0].title.ends_with('…') && tests[0].title.len() <= MAX_TITLE_BYTES, "{}", tests[0].title);
+        assert_eq!(tests[1].title, format!("{} (2)", tests[0].title));
+        assert!(tests[2].title.len() <= MAX_TITLE_BYTES && tests[2].title.ends_with('…'));
+        // Decomposed, the title is registered and reported composed; two that differ only so are one title.
+        assert_eq!(tests[3].title, "Caf\u{e9} menu");
+        assert_eq!(tests[4].title, "Caf\u{e9} menu (2)");
+    }
+
+    #[test]
+    fn a_later_job_of_the_same_exploration_names_its_files_apart() {
+        assert_eq!(file_of("tests", 15, 1, E2eScenarioKind::Regression), "tests/exploration-15.e2e.ts");
+        assert_eq!(file_of("tests", 15, 2, E2eScenarioKind::Regression), "tests/exploration-15-2.e2e.ts");
+        assert_eq!(file_of("", 15, 3, E2eScenarioKind::Repro), "exploration-15-3.bugbash.e2e.ts");
+    }
+
+    #[test]
+    fn a_finding_opens_only_a_page_of_the_app() {
+        assert_eq!(open_call(Some(" /cart?x=1 ")), "await app.open(\"/cart?x=1\");");
+
+        for elsewhere in ["//elsewhere.example/x", "/\\elsewhere.example/x", "/a\\b", "https://elsewhere.example/x", "cart", "/a\nb"] {
+            assert_eq!(open_call(Some(elsewhere)), "await app.open();", "{elsewhere:?}");
         }
     }
 

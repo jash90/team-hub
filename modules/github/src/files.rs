@@ -59,24 +59,54 @@ fn open_in(app: &App, repo: &crate::model::GithubRepo, request: &FilesPullReques
         "POST",
         &format!("/repos/{full_name}/pulls"),
         Some(&json!({ "title": request.title, "body": request.body, "head": branch, "base": base, "draft": false })),
-    )?;
+    );
+    // No pull request, no branch left behind: a later attempt can take its name again.
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => {
+            if let Err(left) = client.send_once("DELETE", &format!("/repos/{full_name}/git/refs/heads/{branch}"), None) {
+                tracing::warn!("the branch {branch} of {full_name} could not be removed: {}", left.message);
+            }
+
+            return Err(error);
+        }
+    };
     let number = opened["number"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not say which pull request it opened"))?;
     let url = opened["html_url"].as_str().map(String::from).unwrap_or_else(|| format!("https://github.com/{full_name}/pull/{number}"));
 
     Ok(OpenedFilesPullRequest { number, url, branch, as_user })
 }
 
-/// The first of `names` that is free, made at `sha`. GitHub answers 422 for a branch that exists.
+/// What an answer to making a branch means: GitHub answers 422 for a branch that exists, but also
+/// for any other validation it fails, so a 422 is a taken name only when the branch is there.
+#[derive(Debug, PartialEq)]
+enum Made {
+    Made,
+    Taken,
+    Refused,
+}
+
+fn made(status: u16, exists: impl FnOnce() -> bool) -> Made {
+    match status {
+        200..=299 => Made::Made,
+        422 if exists() => Made::Taken,
+        _ => Made::Refused,
+    }
+}
+
+/// The first of `names` that is free, made at `sha`.
 fn make_branch(client: &GithubClient, full_name: &str, sha: &str, names: &[&str]) -> ApiResult<String> {
     let path = format!("/repos/{full_name}/git/refs");
 
     for name in names {
         let answer = client.send_once("POST", &path, Some(&json!({ "ref": format!("refs/heads/{name}"), "sha": sha })))?;
+        let exists = || client.send_once("GET", &format!("/repos/{full_name}/git/ref/heads/{name}"), None).is_ok_and(|found| found.status == 200);
 
-        match answer.status {
-            200..=299 => return Ok(name.to_string()),
-            422 => continue,
-            status => {
+        match made(answer.status, exists) {
+            Made::Made => return Ok(name.to_string()),
+            Made::Taken => continue,
+            Made::Refused => {
+                let status = answer.status;
                 let message = answer.body.get("message").and_then(Value::as_str).unwrap_or("no details");
 
                 let method = "POST";
@@ -87,4 +117,18 @@ fn make_branch(client: &GithubClient, full_name: &str, sha: &str, names: &[&str]
     }
 
     Err(ApiError::conflict(format!("The branches {} exist already in {full_name}", names.join(" and "))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_422_is_a_taken_name_only_when_the_branch_is_there() {
+        assert_eq!(made(201, || unreachable!("a branch that was made is not looked for")), Made::Made);
+        assert_eq!(made(422, || true), Made::Taken);
+        // Validation failed, or the endpoint was spammed: GitHub's own answer is the error.
+        assert_eq!(made(422, || false), Made::Refused);
+        assert_eq!(made(403, || true), Made::Refused);
+    }
 }
