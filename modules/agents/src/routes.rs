@@ -130,7 +130,7 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
 }
 
 /// The models of one provider, for anyone in the organization, as the settings are: the list of
-/// Anthropic or OpenAI, OpenRouter's catalog (502 when OpenRouter cannot be reached and none is kept).
+/// Anthropic, OpenAI or Z.AI, OpenRouter's catalog (502 when OpenRouter cannot be reached and none is kept).
 async fn provider_models(State(app): State<App>, user: AuthUser, Path(id): Path<String>) -> Reply<Vec<AgentModel>> {
     let provider = AgentProvider::parse(&id).ok_or_else(|| hub_app::ApiError::not_found("Provider"))?;
 

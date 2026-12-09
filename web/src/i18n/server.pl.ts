@@ -1027,6 +1027,7 @@ export const patterns: Record<string, string> = {
   'The model provider answered {status}: {message}': 'Dostawca modelu odpowiedział kodem {status}: {t:message}',
   'The model provider kept failing ({failure})': 'Dostawca modelu wciąż zwracał błędy ({t:failure})',
   'The model provider says the account has no credit left ({message})': 'Dostawca modelu informuje, że na koncie nie ma już środków ({t:message})',
+  'The model provider says the account has reached a limit of its plan ({message})': 'Dostawca modelu informuje, że konto osiągnęło limit swojego planu ({t:message})',
   '{provider} could not be reached, so the model cannot be checked; try again later': 'Nie udało się połączyć z {provider}, więc nie można sprawdzić modelu; spróbuj ponownie później',
   'The model {model} is not available on {provider}': 'Model {model} nie jest dostępny w {provider}',
   'status {status}': 'kod {status}',

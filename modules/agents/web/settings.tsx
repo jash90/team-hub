@@ -190,11 +190,16 @@ function dollars(amount: number): string {
   return `$${amount.toFixed(amount < 1 ? 4 : 2)}`;
 }
 
-/** What a key of each provider looks like, and where one is made. */
-const KEY_PLACES: Record<AgentProvider, { placeholder: string; where: () => string }> = {
+/** What a key of each provider looks like, where one is made, and what else its address may be set to. */
+const KEY_PLACES: Record<AgentProvider, { placeholder: string; where: () => string; address?: () => string }> = {
   anthropic: { placeholder: 'sk-ant-…', where: () => t('No key is stored. Create one in the Claude Console.') },
   openai: { placeholder: 'sk-…', where: () => t('No key is stored. Create one in the OpenAI dashboard.') },
   openrouter: { placeholder: 'sk-or-…', where: () => t('No key is stored. Create one in the OpenRouter settings.') },
+  zai: {
+    placeholder: '…',
+    where: () => t('No key is stored. Create one among the API keys of your Z.AI account.'),
+    address: () => t('For a GLM Coding Plan, set https://api.z.ai/api/coding/paas/v4; otherwise only change this to go through a gateway of your own. It must be https.'),
+  },
 };
 
 /** The server as an agent: which provider and model it asks, with whose key, for what, up to how much. */
@@ -308,7 +313,7 @@ function ServerSettings() {
           <Field label={t('Monthly spending cap (US dollars)')} hint={t('Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.')}>
             <input className="input input-number" inputMode="decimal" value={cap ?? (data.monthlyCapUsd === null ? '' : String(data.monthlyCapUsd))} onChange={(event) => setCap(event.target.value)} />
           </Field>
-          <Field label={t('API address')} hint={t('Only change this to go through a gateway of your own. It must be https.')}>
+          <Field label={t('API address')} hint={KEY_PLACES[active.id].address?.() ?? t('Only change this to go through a gateway of your own. It must be https.')}>
             <input className="input input-mono" value={apiUrl ?? active.apiUrl} onChange={(event) => setApiUrl(event.target.value)} />
           </Field>
           <div className="inline-form">

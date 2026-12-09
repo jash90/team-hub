@@ -75,6 +75,7 @@ text_enum!(
         Anthropic => "anthropic",
         OpenAi => "openai",
         OpenRouter => "openrouter",
+        Zai => "zai",
     }
 );
 

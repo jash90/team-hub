@@ -1,4 +1,4 @@
-//! The model providers the server's own runs can use (TEAM-9, OpenRouter TEAM-8). Anthropic stays
+//! The model providers the server's own runs can use (TEAM-9, OpenRouter TEAM-8, Z.AI TEAM-10). Anthropic stays
 //! the default and its requests stay exactly what they were: the golden files under
 //! `tests/golden/` were written by the code from before the provider layer existed.
 
@@ -335,6 +335,31 @@ async fn catalog(State(fake): State<Arc<Fake>>, headers: HeaderMap, RawQuery(que
     .into_response()
 }
 
+/// What a GLM model reasoned before it answered, as Z.AI returns it (`message.reasoning_content`).
+const ZAI_REASONING: &str = "The requester wants it short; propose the description first.";
+
+/// Z.AI's Chat Completions (https://docs.z.ai/api-reference/llm/chat-completion): OpenAI's answer
+/// with the model's reasoning beside its text, and of the prompt cache only the tokens read from it.
+async fn zai_completions(State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    fake.record("/api/paas/v4/chat/completions", &headers, &body);
+    let answer = chat_answer(&fake, &body).await;
+
+    if answer.status() != StatusCode::OK {
+        return answer;
+    }
+
+    let bytes = answer.into_body().collect().await.expect("the answer").to_bytes();
+    let mut value: Value = serde_json::from_slice(&bytes).expect("JSON");
+    let message = &mut value["choices"][0]["message"];
+    message["reasoning_content"] = json!(ZAI_REASONING);
+    message.as_object_mut().unwrap().retain(|field, _| ["role", "content", "reasoning_content", "tool_calls"].contains(&field.as_str()));
+    let cached = value["usage"]["prompt_tokens_details"]["cached_tokens"].clone();
+    value["usage"]["prompt_tokens_details"] = json!({ "cached_tokens": cached });
+    value["usage"].as_object_mut().unwrap().remove("completion_tokens_details");
+
+    Json(value).into_response()
+}
+
 async fn chat_answer(fake: &Fake, body: &Value) -> Response {
     if let Some(failure) = fake.failure() {
         return failure;
@@ -397,7 +422,8 @@ async fn chat_answer(fake: &Fake, body: &Value) -> Response {
 }
 
 /// The fake and its address. Anthropic's base address is the address itself, OpenAI's is
-/// `{address}/v1`, OpenRouter's `{address}/api/v1`, as with the real ones.
+/// `{address}/v1`, OpenRouter's `{address}/api/v1`, Z.AI's `{address}/api/paas/v4`, as with the
+/// real ones.
 async fn fake_model() -> (Arc<Fake>, String) {
     let fake = Arc::new(Fake::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a free port");
@@ -407,6 +433,7 @@ async fn fake_model() -> (Arc<Fake>, String) {
         .route("/v1/chat/completions", post(completions))
         .route("/api/v1/chat/completions", post(openrouter_completions))
         .route("/api/v1/models", get(catalog))
+        .route("/api/paas/v4/chat/completions", post(zai_completions))
         .with_state(fake.clone());
 
     tokio::spawn(async move { axum::serve(listener, router).await.expect("the fake model serves") });
@@ -735,7 +762,7 @@ async fn anthropic_stays_the_default_and_an_openai_key_alone_does_not_make_the_s
     let fresh = world.ok(Method::GET, "/settings", None).await;
 
     assert_eq!((&fresh["provider"], &fresh["serverStatus"], &fresh["defaultModel"]), (&json!("anthropic"), &json!("no_key"), &json!("claude-sonnet-5-5")));
-    assert_eq!(fresh["providers"].as_array().unwrap().iter().map(|provider| provider["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic", "openai", "openrouter"]);
+    assert_eq!(fresh["providers"].as_array().unwrap().iter().map(|provider| provider["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic", "openai", "openrouter", "zai"]);
     assert_eq!(fresh["providers"][1]["apiUrl"], "https://api.openai.com/v1");
     assert_eq!(fresh["providers"][1]["models"].as_array().unwrap().len(), 3);
 
@@ -762,7 +789,9 @@ async fn anthropic_stays_the_default_and_an_openai_key_alone_does_not_make_the_s
         assert_eq!(world.send(&world.token, Method::PUT, "/settings", Some(wrong.clone())).await.0, StatusCode::BAD_REQUEST, "{wrong}");
     }
 
-    assert!(!world.send(&world.token, Method::PUT, "/settings", Some(json!({ "provider": "zai" }))).await.0.is_success(), "no such provider yet");
+    let zai = world.ok(Method::PUT, "/settings", Some(json!({ "provider": "zai" }))).await;
+    assert_eq!((&zai["provider"], &zai["serverStatus"], &zai["defaultModel"]), (&json!("zai"), &json!("no_key"), &json!("glm-5.4")), "Z.AI may be chosen, and has no key yet");
+    assert!(!world.send(&world.token, Method::PUT, "/settings", Some(json!({ "provider": "mistral" }))).await.0.is_success(), "no such provider");
 }
 
 /// A run the server had started goes back to the queue when the server restarts; a run kind that
@@ -1115,7 +1144,7 @@ async fn openrouters_catalog_leaves_out_models_without_tools_or_a_price_and_sett
 
     let openai = world.ok(Method::GET, "/providers/openai/models", None).await;
     assert_eq!(openai.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]);
-    assert_eq!(world.send(&world.token, Method::GET, "/providers/zai/models", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(world.send(&world.token, Method::GET, "/providers/mistral/models", None).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1419,4 +1448,209 @@ async fn each_organizations_openrouter_key_goes_only_with_its_own_runs_and_only_
     // The instance is reached at http://localhost here, which is nobody's public address.
     assert_eq!(sent(&fake), [(json!(format!("Bearer {OPENROUTER_KEY}")), Value::Null, json!("TeamHub"))]);
     assert_eq!(sent(&their_fake), [(json!("Bearer sk-or-olga-own-9999"), Value::Null, json!("TeamHub"))]);
+}
+
+// ---------- Z.AI (TEAM-10) ----------
+
+const ZAI_KEY: &str = "zai-test-key.9876";
+
+impl World {
+    /// Z.AI's key stored, its address the fake's, and Z.AI chosen.
+    async fn on_zai(&self, token: &str, address: &str, key: &str) {
+        let (status, settings) = self
+            .send(token, Method::PUT, "/settings", Some(json!({ "provider": "zai", "providers": [{ "id": "zai", "apiKey": key, "apiUrl": format!("{address}/api/paas/v4") }] })))
+            .await;
+        assert_eq!((status, &settings["serverStatus"]), (StatusCode::OK, &json!("ready")), "{settings}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_on_zai_round_trips_its_tool_calls_and_reasoning_with_zais_key_alone_at_its_prices() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": ANTHROPIC_KEY, "apiUrl": address, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "apiUrl": format!("{address}/v1") }] }))).await;
+    world.on_zai(&world.token, &address, ZAI_KEY).await;
+
+    let refine = world.start(&world.token, "WEB-1", "refine", "Keep it short").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, refine).await;
+    let requests = fake.requests();
+
+    assert_eq!((&detail["run"]["state"], &detail["run"]["model"], &detail["run"]["provider"]), (&json!("waiting"), &json!("glm-5.4"), &json!("zai")), "{:?}", texts(&detail));
+    assert_eq!(
+        (&detail["run"]["inputTokens"], &detail["run"]["outputTokens"], &detail["run"]["costUsd"]),
+        (&json!(2000), &json!(400), &json!(0.003876)),
+        "at GLM-5.4's prices: 1000 prompt tokens at $1.40, then 400 at $1.40 and 600 read from the cache at $0.26, 200 out at $4.40 each time"
+    );
+    assert_eq!(texts(&detail)[..3], ["Taken by Server", "Reading the issue", "Asking GLM-5.4"]);
+    assert_eq!((&detail["proposals"][0]["kind"], &detail["proposals"][0]["payload"]), (&json!("update_fields"), &json!({ "description": NEW_DESCRIPTION })));
+    assert!(!detail.to_string().contains(ZAI_REASONING), "the model's reasoning is never shown on the run");
+    assert_eq!(requests.len(), 2);
+
+    for request in &requests {
+        assert_eq!((&request["path"], &request["authorization"]), (&json!("/api/paas/v4/chat/completions"), &json!(format!("Bearer {ZAI_KEY}"))), "Z.AI's key alone");
+        assert_eq!((&request["key"], &request["version"], &request["beta"]), (&Value::Null, &Value::Null, &Value::Null), "nothing of Anthropic's");
+    }
+
+    let first = &requests[0]["body"];
+    assert_eq!((&first["model"], &first["max_tokens"], &first["reasoning_effort"]), (&json!("glm-5.4"), &json!(16_000), &json!("high")));
+    assert_eq!(first["messages"][0]["role"], "system");
+    assert!(first.get("max_completion_tokens").is_none());
+    assert_eq!((&first["tools"][0]["type"], &first["tools"][0]["function"]["name"]), (&json!("function"), &json!("propose_update_fields")));
+    let second = requests[1]["body"]["messages"].as_array().unwrap();
+    assert_eq!(second[2]["tool_calls"][0]["function"]["name"], "propose_update_fields");
+    assert_eq!(second[2]["reasoning_content"], ZAI_REASONING, "the reasoning goes back unchanged with the call it led to");
+    assert_eq!((&second[3]["role"], &second[3]["tool_call_id"]), (&json!("tool"), &json!("toolu_1")));
+    assert!(second[3]["content"].as_str().unwrap().starts_with("Recorded as proposal"));
+
+    // Another of its models, by name, at that model's prices; a model of another provider gets the default.
+    fake.requests.lock().unwrap().clear();
+    let (_, flash) = world.send(&world.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "glm-5.3-flash" }))).await;
+    assert!(world.work().await);
+    let (_, sol) = world.send(&world.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "gpt-6.2-sol" }))).await;
+    assert!(world.work().await);
+    let requests = fake.requests();
+    let flash = world.run(&world.token, flash["id"].as_i64().unwrap()).await;
+    let sol = world.run(&world.token, sol["id"].as_i64().unwrap()).await;
+
+    assert_eq!((&requests[0]["body"]["model"], &requests[1]["body"]["model"]), (&json!("glm-5.3-flash"), &json!("glm-5.4")));
+    // 1000 prompt tokens at $0.15 and 200 out at $0.50.
+    assert_eq!((&flash["run"]["model"], &flash["run"]["costUsd"]), (&json!("glm-5.3-flash"), &json!(0.00025)));
+    assert_eq!((&sol["run"]["model"], &sol["run"]["provider"]), (&json!("glm-5.4"), &json!("zai")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zai_offers_its_glm_models_without_asking_it_and_takes_the_coding_plan_address() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let member = user(&world.app, FIRST_ORG, "Maria Member", "maria@example.com", OrgRole::Member);
+    let fresh = world.ok(Method::GET, "/settings", None).await;
+    let zai = &fresh["providers"][3];
+
+    assert_eq!((&zai["id"], &zai["name"], &zai["apiUrl"], &zai["defaultModel"]), (&json!("zai"), &json!("Z.AI"), &json!("https://api.z.ai/api/paas/v4"), &json!("glm-5.4")));
+    assert_eq!((&zai["keyConfigured"], &zai["keyHint"]), (&json!(false), &Value::Null));
+
+    let (status, models) = world.send(&member, Method::GET, "/providers/zai/models", None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models, zai["models"], "the same list as the settings");
+    assert_eq!(models.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["glm-5.4", "glm-5.3", "glm-5.3-flash"]);
+    assert_eq!(models[0], json!({ "id": "glm-5.4", "name": "GLM-5.4", "inputPrice": 1.4, "outputPrice": 4.4, "contextLength": null, "supportsTools": true }));
+    assert_eq!((&models[2]["inputPrice"], &models[2]["outputPrice"]), (&json!(0.15), &json!(0.5)));
+    assert!(fake.requests().is_empty() && fake.catalog_requests().is_empty(), "nothing is fetched: Z.AI has no list of models to ask for");
+
+    let saved = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "zai", "defaultModel": "glm-5.3", "apiUrl": "https://api.z.ai/api/coding/paas/v4/" }] }))).await;
+    assert_eq!((&saved["providers"][3]["defaultModel"], &saved["providers"][3]["apiUrl"]), (&json!("glm-5.3"), &json!("https://api.z.ai/api/coding/paas/v4")));
+    assert_eq!(saved["provider"], "anthropic", "saving Z.AI's settings chooses nothing");
+
+    for wrong in [
+        json!({ "providers": [{ "id": "zai", "defaultModel": "gpt-6.2-sol" }] }),
+        json!({ "providers": [{ "id": "zai", "defaultModel": "glm-5.3-flashx" }] }),
+        json!({ "providers": [{ "id": "zai", "apiUrl": "http://api.z.ai/api/paas/v4" }] }),
+    ] {
+        assert_eq!(world.send(&world.token, Method::PUT, "/settings", Some(wrong.clone())).await.0, StatusCode::BAD_REQUEST, "{wrong}");
+    }
+
+    let blank = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "zai", "apiUrl": "" }] }))).await;
+    assert_eq!(blank["providers"][3]["apiUrl"], "https://api.z.ai/api/paas/v4", "a blank address is the standard one again");
+
+    // Chosen with a key, the server's own list is Z.AI's.
+    world.on_zai(&world.token, &address, ZAI_KEY).await;
+    let chosen = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!((&chosen["defaultModel"], &chosen["models"]), (&json!("glm-5.3"), &models));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zais_key_is_never_given_back_and_only_owners_see_its_hint() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    let member = user(&world.app, FIRST_ORG, "Maria Member", "maria@example.com", OrgRole::Member);
+    world.on_zai(&world.token, &address, ZAI_KEY).await;
+    let id = world.start(&world.token, "WEB-1", "refine", "").await;
+    assert!(world.work().await);
+
+    let as_owner = world.ok(Method::GET, "/settings", None).await;
+    let (_, as_member) = world.send(&member, Method::GET, "/settings", None).await;
+    let (_, models) = world.send(&member, Method::GET, "/providers/zai/models", None).await;
+    let run = world.run(&world.token, id).await;
+
+    assert_eq!((&as_owner["keyHint"], &as_owner["providers"][3]["keyHint"]), (&json!("…9876"), &json!("…9876")));
+    assert_eq!((&as_member["keyConfigured"], &as_member["keyHint"], &as_member["providers"][3]["keyConfigured"], &as_member["providers"][3]["keyHint"]), (&json!(true), &Value::Null, &json!(true), &Value::Null));
+
+    for answer in [&as_owner, &as_member, &models, &run] {
+        assert!(!answer.to_string().contains("zai-test-key"), "{answer}");
+    }
+    assert!(!as_member.to_string().contains("…9876"), "no hint for a member");
+
+    let (status, _) = world.send(&member, Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "zai", "apiKey": "mine.0000" }] }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let entries = audit(&world, FIRST_ORG);
+    assert!(entries.contains(&("secret.set".to_string(), "agents.api_key.zai".to_string())), "{entries:?}");
+    let everything: String = world
+        .app
+        .read(|connection| Ok(connection.query_row("SELECT group_concat(coalesce(detail, '') || target_label, ' ') FROM org_audit", [], |row| row.get(0))?))
+        .unwrap();
+    assert!(everything.contains("agents:zai:api_url") && !everything.contains("zai-test-key"), "{everything}");
+
+    let cleared = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "zai", "clearApiKey": true }] }))).await;
+    assert_eq!((&cleared["serverStatus"], &cleared["providers"][3]["keyConfigured"]), (&json!("no_key"), &json!(false)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn zais_rejected_key_empty_balance_and_plan_limits_are_told_at_once_and_its_rate_limit_is_waited_out() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_zai(&world.token, &address, ZAI_KEY).await;
+    let outcome = |detail: &Value| (detail["run"]["state"].as_str().unwrap().to_string(), texts(detail).last().cloned().unwrap_or_default());
+    // Z.AI's error body (https://docs.z.ai/api-reference/api-code): its own code, as a string.
+    let error = |code: &str, message: &str| json!({ "error": { "code": code, "message": message } });
+
+    let errors = [
+        (vec![(401, error("1000", "Authentication Failed"))], "The model provider rejected the API key (Authentication Failed)", 1),
+        (
+            vec![(429, error("1113", "Insufficient balance or no resource package. Please recharge."))],
+            "The model provider says the account has no credit left (Insufficient balance or no resource package. Please recharge.)",
+            1,
+        ),
+        (
+            vec![(429, error("1310", "Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-14 00:00:00"))],
+            "The model provider says the account has reached a limit of its plan (Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-14 00:00:00)",
+            1,
+        ),
+        (vec![(429, error("1305", "The service may be temporarily overloaded, please try again later")); 4], "The model provider kept failing (status 429)", 4),
+    ];
+
+    for (failures, expected, attempts) in errors {
+        fake.requests.lock().unwrap().clear();
+        *fake.failures.lock().unwrap() = failures;
+        let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+        assert!(world.work().await);
+
+        assert_eq!(outcome(&world.run(&world.token, id).await), ("failed".to_string(), expected.to_string()));
+        assert_eq!(fake.requests().len(), attempts, "{expected}");
+    }
+
+    // A rate limit is waited out.
+    fake.requests.lock().unwrap().clear();
+    *fake.failures.lock().unwrap() = vec![(429, error("1302", "Rate limit reached for requests")); 2];
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    assert_eq!((world.run(&world.token, id).await["run"]["state"].clone(), fake.requests().len()), (json!("succeeded"), 3));
+}
+
+/// A runner's engine is Claude's: a run that names a GLM model is taken without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_taking_a_run_that_names_a_glm_model_gets_no_model() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    world.on_zai(&world.token, &address, ZAI_KEY).await;
+    world.ok(Method::POST, "/runners/heartbeat", Some(json!({ "runnerId": "desk-1", "name": "Desktop", "kinds": ["custom"], "version": "1" }))).await;
+
+    let (_, run) = world.send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "custom", "model": "glm-5.4" }))).await;
+    assert_eq!(run["model"], "glm-5.4", "{run}");
+    let claimed = world.ok(Method::POST, "/runs/claim", Some(json!({ "runnerId": "desk-1", "kinds": ["custom"] }))).await;
+    let detail = world.run(&world.token, run["id"].as_i64().unwrap()).await;
+
+    assert_eq!(claimed["run"]["id"], run["id"]);
+    assert_eq!((&claimed["run"]["model"], &detail["run"]["model"], &detail["run"]["provider"]), (&Value::Null, &Value::Null, &Value::Null));
 }

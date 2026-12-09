@@ -4,10 +4,10 @@
 //! A provider is data ([`ProviderInfo`]): its id, its default address, where the organization
 //! keeps its key and settings, its models with their prices, and the wire format it speaks
 //! ([`Wire`]). The worker speaks provider-neutral [`Message`]s and gets a neutral [`Reply`]
-//! back; [`anthropic`] and [`chat`] turn those into the provider's requests and answers. A
-//! further provider that speaks Chat Completions (Z.AI) is one more entry in [`PROVIDERS`] with
-//! its own [`ChatDialect`]; a provider with a wire format of its own is one more [`Wire`] and a
-//! module next to these two.
+//! back; [`anthropic`] and [`chat`] turn those into the provider's requests and answers. OpenAI,
+//! OpenRouter and Z.AI all speak Chat Completions, each with its own [`ChatDialect`]; a further
+//! such provider is one more entry in [`PROVIDERS`], and a provider with a wire format of its own
+//! is one more [`Wire`] and a module next to these two.
 //!
 //! OpenRouter lists no models here: it offers hundreds, and which ones changes from week to week,
 //! so [`openrouter`] fetches its catalog and the run is carried out with a [`Model`] from it.
@@ -116,6 +116,10 @@ pub struct ChatDialect {
     pub reasoning_effort: bool,
     /// Whether requests say which application sends them (OpenRouter's `HTTP-Referer` and `X-Title`).
     pub attribution: bool,
+    /// Whether the model's reasoning (`message.reasoning_content`) goes back with its answer when
+    /// the conversation goes on, unchanged: Z.AI's models keep their earlier reasoning in mind
+    /// only then ("Preserved Thinking").
+    pub reasoning_content: bool,
 }
 
 /// A provider, and where an organization keeps what it needs for it.
@@ -222,9 +226,46 @@ pub static OPENAI_MODELS: [ModelInfo; 3] = [
     },
 ];
 
+/// Z.AI's GLM models for this work, as of December 2026: the three its GLM Coding Plan may call too
+/// (https://docs.z.ai/devpack/faq), each with function calling and a 1M-token context
+/// (https://docs.z.ai/guides/llm/glm-5.4, …/llm/glm-5.3, …/vlm/glm-5.3-flash) and at most 128K
+/// tokens out (https://docs.z.ai/guides/overview/concept-param). Prices, input, cached input
+/// and output, from https://docs.z.ai/guides/overview/pricing; Z.AI caches prompts on its own and
+/// reports only the tokens read from the cache (`usage.prompt_tokens_details.cached_tokens`), its
+/// "cached input storage" is free for now, so a write to the cache is priced as input. These
+/// models always reason; `reasoning_effort` takes only `low`, `high` or `max` (the default) on
+/// them (https://docs.z.ai/guides/capabilities/thinking): `high`, the middle one, as the other
+/// providers' models take their middle effort.
+pub static ZAI_MODELS: [ModelInfo; 3] = [
+    ModelInfo {
+        id: "glm-5.4",
+        name: "GLM-5.4",
+        prices: Prices { input: 1.4, cached_input: 0.26, cache_write: 1.4, output: 4.4 },
+        long_prompt: None,
+        fallbacks: false,
+        effort: "high",
+    },
+    ModelInfo {
+        id: "glm-5.3",
+        name: "GLM-5.3",
+        prices: Prices { input: 1.4, cached_input: 0.26, cache_write: 1.4, output: 4.4 },
+        long_prompt: None,
+        fallbacks: false,
+        effort: "high",
+    },
+    ModelInfo {
+        id: "glm-5.3-flash",
+        name: "GLM-5.3-Flash",
+        prices: Prices { input: 0.15, cached_input: 0.03, cache_write: 0.15, output: 0.5 },
+        long_prompt: None,
+        fallbacks: false,
+        effort: "high",
+    },
+];
+
 /// Every provider, Anthropic first: it is the one an organization uses until an owner chooses
 /// another. Anthropic keeps the secret and settings it had before there were providers.
-pub static PROVIDERS: [ProviderInfo; 3] = [
+pub static PROVIDERS: [ProviderInfo; 4] = [
     ProviderInfo {
         id: AgentProvider::Anthropic,
         name: "Anthropic",
@@ -241,7 +282,7 @@ pub static PROVIDERS: [ProviderInfo; 3] = [
         id: AgentProvider::OpenAi,
         name: "OpenAI",
         // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-        wire: Wire::ChatCompletions(ChatDialect { system_role: "developer", max_tokens_field: "max_completion_tokens", reasoning_effort: true, attribution: false }),
+        wire: Wire::ChatCompletions(ChatDialect { system_role: "developer", max_tokens_field: "max_completion_tokens", reasoning_effort: true, attribution: false, reasoning_content: false }),
         default_api_url: "https://api.openai.com/v1",
         key_secret: "agents.api_key.openai",
         url_setting: "agents:openai:api_url",
@@ -258,7 +299,7 @@ pub static PROVIDERS: [ProviderInfo; 3] = [
     ProviderInfo {
         id: AgentProvider::OpenRouter,
         name: "OpenRouter",
-        wire: Wire::ChatCompletions(ChatDialect { system_role: "system", max_tokens_field: "max_tokens", reasoning_effort: false, attribution: true }),
+        wire: Wire::ChatCompletions(ChatDialect { system_role: "system", max_tokens_field: "max_tokens", reasoning_effort: false, attribution: true, reasoning_content: false }),
         default_api_url: "https://openrouter.ai/api/v1",
         key_secret: "agents.api_key.openrouter",
         url_setting: "agents:openrouter:api_url",
@@ -266,6 +307,24 @@ pub static PROVIDERS: [ProviderInfo; 3] = [
         default_model: "anthropic/claude-sonnet-5.5",
         models: &[],
         catalog: true,
+    },
+    // https://docs.z.ai/api-reference/introduction: `https://api.z.ai/api/paas/v4` with a Bearer
+    // key; https://docs.z.ai/api-reference/llm/chat-completion: Chat Completions with `system`
+    // instructions, `max_tokens`, `reasoning_effort` and function tools. Z.AI documents no list of
+    // models to fetch (https://docs.z.ai/llms.txt), so they are listed here. An organization on
+    // the GLM Coding Plan sets the address to `https://api.z.ai/api/coding/paas/v4`
+    // (https://docs.z.ai/devpack/quick-start).
+    ProviderInfo {
+        id: AgentProvider::Zai,
+        name: "Z.AI",
+        wire: Wire::ChatCompletions(ChatDialect { system_role: "system", max_tokens_field: "max_tokens", reasoning_effort: true, attribution: false, reasoning_content: true }),
+        default_api_url: "https://api.z.ai/api/paas/v4",
+        key_secret: "agents.api_key.zai",
+        url_setting: "agents:zai:api_url",
+        model_setting: "agents:zai:default_model",
+        default_model: "glm-5.4",
+        models: &ZAI_MODELS,
+        catalog: false,
     },
 ];
 
@@ -337,7 +396,7 @@ pub enum ReplyPart {
 pub enum Stop {
     EndTurn,
     ToolUse,
-    /// The answer hit its cap and may be cut off in the middle.
+    /// The answer hit its cap (or the provider broke it off) and may be cut off in the middle.
     MaxTokens,
     Refusal,
     Other,
@@ -553,6 +612,22 @@ mod tests {
     }
 
     #[test]
+    fn zais_glm_models_are_billed_at_its_prices_and_a_cache_read_costs_less() {
+        let zai = provider(AgentProvider::Zai);
+        let glm = &Model::from(zai.model("glm-5.4").expect("Z.AI's default model"));
+        let flash = &Model::from(zai.model("glm-5.3-flash").expect("the small model"));
+
+        assert_eq!(cost(glm, &used(1_000_000, 0, 0, 100_000)), Some(1.84), "$1.40 in, $4.40 out");
+        // 100K prompt tokens: 80K read from the cache at $0.26, 20K at $1.40.
+        assert_eq!(cost(glm, &used(100_000, 80_000, 0, 0)), Some(0.0488));
+        assert_eq!(cost(flash, &used(1_000_000, 0, 0, 1_000_000)), Some(0.65));
+        assert_eq!(zai.models.iter().map(|model| model.id).collect::<Vec<_>>(), ["glm-5.4", "glm-5.3", "glm-5.3-flash"]);
+        assert!(zai.models.iter().all(|model| ["low", "high", "max"].contains(&model.effort)), "the only efforts these models take");
+        assert_eq!((zai.fallback_model().id.as_str(), zai.default_api_url, zai.catalog), ("glm-5.4", "https://api.z.ai/api/paas/v4", false));
+        assert!(zai.model("gpt-6.2-sol").is_none() && provider(AgentProvider::OpenAi).model("glm-5.4").is_none(), "each provider has its own models");
+    }
+
+    #[test]
     fn each_provider_keeps_its_key_and_settings_apart_and_anthropic_keeps_the_old_names() {
         let anthropic = provider(AgentProvider::Anthropic);
 
@@ -571,6 +646,7 @@ mod tests {
 
         assert_eq!(PROVIDERS[0].id, AgentProvider::Anthropic, "the default comes first");
         assert_eq!(provider(AgentProvider::OpenRouter).key_secret, "agents.api_key.openrouter");
+        assert_eq!(provider(AgentProvider::Zai).key_secret, "agents.api_key.zai");
     }
 
     #[test]
