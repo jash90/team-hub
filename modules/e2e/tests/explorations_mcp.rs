@@ -207,6 +207,17 @@ async fn agents_read_one_exploration_with_its_steps_findings_filed_issues_and_sa
     // The library step saved from its first step.
     assert_eq!(read["librarySteps"], json!([{ "id": library_id, "kind": "act", "title": "Cart quantities", "version": 1, "stepIndex": 1 }]));
 
+    // Only the steps saved from the run read: another exploration of WEB has its own, and one with none has none
+    // (both started earlier, so the run read stays the newest below).
+    let other = post_run(&dev, "/projects/WEB/runs", &exploration_at("explore-other", "2026-12-08T07:00:00.000Z", "Explore the checkout")).await;
+    let none = post_run(&dev, "/projects/WEB/runs", &exploration_at("explore-none", "2026-12-08T06:00:00.000Z", "Explore the menu")).await;
+    let saved = dev.post(&format!("/runs/{other}/library-steps"), json!([{ "stepIndex": 4, "decision": "new" }])).await;
+    let other_library_id = saved["saved"][0]["stepId"].as_i64().expect("a library step");
+    let library_steps = |run: i64| call(&app, &viewer, "get_exploration", json!({ "projectKey": "WEB", "runId": run })).unwrap()["librarySteps"].clone();
+    assert_eq!(library_steps(other), json!([{ "id": other_library_id, "kind": "act", "title": "Checkout", "version": 1, "stepIndex": 4 }]));
+    assert_eq!(library_steps(run_id), read["librarySteps"]);
+    assert_eq!(library_steps(none), json!([]));
+
     // A run id given as text is read as the number it is.
     let as_text = call(&app, &viewer, "get_exploration", json!({ "projectKey": "WEB", "runId": run_id.to_string() })).unwrap();
     assert_eq!(as_text["runId"].as_i64(), Some(run_id));
