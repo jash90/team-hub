@@ -74,6 +74,16 @@ pub trait KeySource: Send + Sync {
     /// Whether the keys of this project come from the other system.
     fn gives_keys(&self, connection: &Connection, project_id: Id) -> ApiResult<bool>;
 
+    /// Whether the other system goes on giving out keys of this project's issues while those
+    /// made here are not made there (the project only reads it, TEAM-85). An issue made here
+    /// then takes its number from a range the other system's numbers do not reach
+    /// (`SEPARATE_RANGE`), never the next of the other system's, which that system would give
+    /// one of its own. Asked whether the module is switched on or not: a project that has it
+    /// switched off is read again once it is switched back on.
+    fn numbers_elsewhere(&self, _connection: &Connection, _project_id: Id) -> ApiResult<bool> {
+        Ok(false)
+    }
+
     /// What the other system is to be told of an issue, read inside the transaction that made
     /// it. The same issue must give the same draft each time, whatever its number and id.
     fn draft(&self, connection: &Connection, issue_id: Id) -> ApiResult<serde_json::Value>;

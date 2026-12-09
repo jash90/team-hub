@@ -174,7 +174,8 @@ async fn an_issue_that_did_not_come_from_jira_is_never_overwritten() {
 
     again(&admin, json!({})).await;
 
-    // Made here after the import: it takes the next number, which Jira gives its own, unrelated issue.
+    // Made here after the import, before TEAM-85: it took the next number, which Jira gives its
+    // own, unrelated issue.
     let user = admin.user.clone();
     let made = app
         .write(user.actor(), |tx| {
@@ -188,7 +189,7 @@ async fn an_issue_that_did_not_come_from_jira_is_never_overwritten() {
 
     app.write(user.actor(), |tx| add_comment(tx, made, "LOCAL comment")).unwrap();
 
-    let key = text(&app, &format!("SELECT key FROM issue WHERE id = {made}")).unwrap();
+    let key = common::numbered_the_old_way(&app, made, 10);
 
     assert_eq!(key, "WEB-10");
     fake.with(|upstream| {
@@ -214,6 +215,86 @@ async fn an_issue_that_did_not_come_from_jira_is_never_overwritten() {
         assert_eq!(count(&app, &format!("SELECT count(*) FROM change WHERE issue_id = {made}")), 0, "{options}");
         assert_eq!(remote_updated(&app, &key), None, "{options}: nothing of it comes from Jira");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_made_here_in_a_project_that_only_reads_jira_takes_a_key_jira_never_gives() {
+    let Setup { app, admin, fake, .. } = connected(small(true)).await;
+
+    // Jira's issues go up to WEB-9, and the project only reads Jira.
+    again(&admin, json!({})).await;
+    assert_eq!(count(&app, "SELECT write_back FROM jira_project"), 0);
+
+    let user = admin.user.clone();
+    let make = |summary: &str| {
+        let new = NewIssue { project_key: "WEB".into(), fields: plain(summary) };
+
+        app.write(user.actor(), |tx| create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new)).unwrap()
+    };
+    let made = make("LOCAL issue");
+
+    assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-100000"));
+
+    // Jira makes its next issue: WEB-10, which is free here.
+    fake.with(|upstream| upstream.issues.push(remote_issue("WEB-10", "JIRA next issue", "03-29T10:00")));
+
+    let job = again(&admin, json!({})).await;
+
+    assert_eq!((counts(&job).0, counts(&job).3, counts(&job).4), (1, 0, 0), "{job}");
+    assert_eq!(summary(&app, "WEB-10").as_deref(), Some("JIRA next issue"));
+    assert!(remote_updated(&app, "WEB-10").is_some(), "{job}");
+    assert_eq!(summary(&app, "WEB-100000").as_deref(), Some("LOCAL issue"));
+    assert_eq!(remote_updated(&app, "WEB-100000"), None);
+    assert!(waiting(&app).is_empty(), "{job}");
+    assert_eq!(admin.get("/jira/write-back").await[0]["clashes"], json!([]));
+
+    // The next one made here follows in its own range, past Jira's numbers and its own.
+    let next = make("LOCAL second");
+
+    assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {next}")).as_deref(), Some("WEB-100001"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_taken_here_shows_in_the_sync_status_of_a_project_that_only_reads_jira_until_the_issue_here_is_gone() {
+    let Setup { app, admin, fake, .. } = connected(small(true)).await;
+
+    again(&admin, json!({})).await;
+
+    // Made here before TEAM-85, with the key Jira gives its next issue.
+    let user = admin.user.clone();
+    let made = app
+        .write(user.actor(), |tx| {
+            create_issue(tx, hub_app::services::orgs::FIRST_ORG, &NewIssue { project_key: "WEB".into(), fields: plain("LOCAL issue") })
+        })
+        .unwrap();
+    let key = common::numbered_the_old_way(&app, made, 10);
+
+    fake.with(|upstream| upstream.issues.push(remote_issue(&key, "JIRA unrelated issue", "03-29T10:00")));
+    assert_eq!(admin.get("/jira/write-back").await[0]["clashes"], json!([]));
+
+    let job = again(&admin, json!({})).await;
+    let listed = admin.get("/jira/write-back").await;
+    let project = &listed[0];
+
+    assert_eq!(notes(&job, "skipped"), vec![(key.clone(), NOT_FROM_JIRA.to_string())], "{job}");
+    assert_eq!(project["on"], false, "{listed}");
+    assert_eq!(project["clashes"].as_array().map(Vec::len), Some(1), "{listed}");
+    assert_eq!(
+        (project["clashes"][0]["remoteKey"].as_str(), project["clashes"][0]["issueKey"].as_str(), project["clashes"][0]["summary"].as_str()),
+        (Some("WEB-10"), Some("WEB-10"), Some("LOCAL issue")),
+        "{listed}"
+    );
+    assert!(project["clashes"][0]["since"].as_str().is_some_and(|since| !since.is_empty()), "{listed}");
+    // Nor is what only two-way sync shows filled in for it.
+    assert_eq!((project["problems"].clone(), project["localIssues"].clone()), (json!([]), json!([])), "{listed}");
+
+    // Gone here: Jira's issue comes with the next read, and the clash is over.
+    app.write(user.actor(), |tx| delete_issue(tx, made)).unwrap();
+
+    let arrived = again(&admin, json!({})).await;
+
+    assert_eq!(counts(&arrived).0, 1, "{arrived}");
+    assert_eq!(admin.get("/jira/write-back").await[0]["clashes"], json!([]));
 }
 
 // ---------- 2. nothing is lost behind the mark ----------
@@ -418,7 +499,8 @@ async fn an_issue_of_jira_whose_key_is_taken_here_arrives_once_the_local_issue_i
 
     again(&admin, json!({})).await;
 
-    // Made here after the import: it takes the next number, which Jira gives its own, unrelated issue.
+    // Made here after the import, before TEAM-85: it took the next number, which Jira gives its
+    // own, unrelated issue.
     let user = admin.user.clone();
     let made = app
         .write(user.actor(), |tx| {
@@ -430,7 +512,7 @@ async fn an_issue_of_jira_whose_key_is_taken_here_arrives_once_the_local_issue_i
         })
         .unwrap();
 
-    let key = text(&app, &format!("SELECT key FROM issue WHERE id = {made}")).unwrap();
+    let key = common::numbered_the_old_way(&app, made, 10);
 
     assert_eq!(key, "WEB-10");
     fake.with(|upstream| {
@@ -807,7 +889,8 @@ async fn a_csv_import_never_moves_the_mark() {
         })
         .unwrap();
 
-    assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-10"));
+    // Numbered before TEAM-85, with the next of Jira's numbers.
+    assert_eq!(common::numbered_the_old_way(&app, made, 10), "WEB-10");
 
     // Jira changes an issue after the mark, before anybody imports again.
     fake.with(|upstream| {
@@ -847,7 +930,8 @@ async fn a_project_imported_from_a_file_gets_a_whole_first_import_from_jira() {
         })
         .unwrap();
 
-    assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-10"));
+    // Numbered before TEAM-85, with the next of Jira's numbers.
+    assert_eq!(common::numbered_the_old_way(&app, made, 10), "WEB-10");
 
     // A newer file has a row for that key too: it collides, as in the other test.
     let job = from_file(&admin, "second.csv", FILE).await;
@@ -2746,7 +2830,8 @@ async fn three_waiting() -> (Setup, Vec<(String, String)>) {
         })
         .unwrap();
 
-    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-10"));
+    // Numbered before TEAM-85, with the next of Jira's numbers.
+    assert_eq!(common::numbered_the_old_way(app, made, 10), "WEB-10");
     // Dated inside the coming window, and another issue later still, so that the next one does not bring them.
     fake.with(|upstream| {
         upstream.issues.push(remote_issue("WEB-10", "JIRA unrelated issue", "03-28T11:00"));

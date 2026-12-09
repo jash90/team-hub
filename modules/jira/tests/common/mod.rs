@@ -515,3 +515,19 @@ pub fn small(cloud: bool) -> fake::Upstream {
 
     upstream
 }
+
+/// Gives an issue made here the number `number` of its project, as an issue made in a project that
+/// only reads Jira got before TEAM-85: the next of Jira's numbers, which Jira gives one of its own
+/// issues as well. Made today it has a number of the separate range.
+pub fn numbered_the_old_way(app: &App, issue_id: i64, number: i64) -> String {
+    app.db
+        .write(|tx| {
+            let project: String = tx.query_row("SELECT p.key FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?1", [issue_id], |row| row.get(0))?;
+            let key = format!("{project}-{number}");
+
+            tx.execute("UPDATE issue SET number = ?1, key = ?2 WHERE id = ?3", (number, &key, issue_id))?;
+
+            Ok(key)
+        })
+        .unwrap()
+}

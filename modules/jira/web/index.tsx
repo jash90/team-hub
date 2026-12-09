@@ -30,7 +30,7 @@ import type { WebModule } from '@/modules.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useLive, useRemote, useSession } from '@/session.tsx';
 
-import { atlassianNote, freshnessPhrase, reconnectNote, webhookNote } from './connection.ts';
+import { atlassianNote, clashNote, freshnessPhrase, keysNote, reconnectNote, webhookNote } from './connection.ts';
 import { polish } from './pl.ts';
 import { canKeepInSync, importRequest, leftOut, needsConsent, NO_OPTIONS, type ImportOptions } from './request.ts';
 import './styles.css';
@@ -1341,6 +1341,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
   const [asking, setAsking] = useState(false);
   const [releasing, setReleasing] = useState(false);
   const toSwitch = (on: boolean) => api.put<JiraWriteBack[]>(`${BASE}/write-back/${encodeURIComponent(project.projectKey)}`, { on });
+  const clash = clashNote(project);
 
   return (
     <div className="jira-write-back">
@@ -1375,7 +1376,24 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
         />
       )}
       {project.freshness && <p className="muted">{t(freshnessPhrase(project.freshness))}</p>}
+      <p className="muted">{t(keysNote(project).phrase, keysNote(project).values)}</p>
       {project.error && <ErrorNote message={translateServer(project.error)} />}
+      {clash && (
+        <MapTable title={t(clash.title)} lead={t(clash.lead)} head={[t('Key in Jira'), t('Issue here'), t('Waiting since')]}>
+          {project.clashes.map((taken) => (
+            <tr key={taken.remoteKey}>
+              <td className="mono">{taken.remoteKey}</td>
+              <td>
+                <Link href={`/issue/${taken.issueKey}`} className="mono">
+                  {taken.issueKey}
+                </Link>{' '}
+                {taken.summary}
+              </td>
+              <td title={formatDateTime(taken.since)}>{timeAgo(taken.since)}</td>
+            </tr>
+          ))}
+        </MapTable>
+      )}
       {project.conflicts.length > 0 && (
         <MapTable
           title={t('Changed here and in Jira')}

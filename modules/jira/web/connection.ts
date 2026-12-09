@@ -2,6 +2,7 @@
 // are put in the interface's language where they are shown (`t`), so that this stays plain.
 import type { JiraFreshness } from '@/bindings/JiraFreshness.ts';
 import type { JiraSettings } from '@/bindings/JiraSettings.ts';
+import type { JiraWriteBack } from '@/bindings/JiraWriteBack.ts';
 
 export type AtlassianNote = { ok: boolean; phrase: string; values: Record<string, string> };
 
@@ -126,4 +127,36 @@ export function freshnessPhrase(freshness: JiraFreshness): string {
     default:
       return 'Not read from Jira by itself: it came from a file or from another site than the Jira set up here.';
   }
+}
+
+/** The first number of an issue made here in a project that only reads Jira (`SEPARATE_RANGE` on the server, TEAM-85). */
+export const SEPARATE_RANGE = 100000;
+
+/**
+ * How issues made here in a tied project get their keys (TEAM-85): from Jira while changes go
+ * there, otherwise from a range Jira's own numbers do not reach.
+ */
+export function keysNote(project: Pick<JiraWriteBack, 'on' | 'projectKey'>): AtlassianNote {
+  return project.on
+    ? { ok: true, phrase: 'Issues made here get their keys from Jira.', values: {} }
+    : {
+        ok: true,
+        phrase: 'Issues made here get keys from {first} up, which Jira does not give, so they never take the key of an issue made in Jira.',
+        values: { first: `${project.projectKey}-${SEPARATE_RANGE}` },
+      };
+}
+
+/**
+ * What the settings say of Jira's issues a read left out because an issue made here has their key
+ * (TEAM-85): nothing when there are none.
+ */
+export function clashNote(project: Pick<JiraWriteBack, 'clashes'>): { title: string; lead: string } | null {
+  if (project.clashes.length === 0) {
+    return null;
+  }
+
+  return {
+    title: 'Not read from Jira: the key is taken here',
+    lead: 'Jira gave these keys to issues of its own, but an issue made here already has each of them, so they are not read. Each read of Jira tries again; once the issue here is deleted, Jira\'s comes with the next read.',
+  };
 }

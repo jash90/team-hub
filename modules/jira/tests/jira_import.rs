@@ -337,12 +337,14 @@ async fn brings_the_project_over(cloud: bool) {
     // The imported text is searchable.
     assert_eq!(count(&app, "SELECT count(*) FROM issue_fts WHERE issue_fts MATCH 'staging'"), 1);
 
-    // New work continues after Jira's numbers.
+    // New work made here does not continue after Jira's numbers, which Jira goes on giving its own
+    // issues while the project only reads Jira (TEAM-85): it is numbered in a range of its own.
     let new =
         NewIssue { project_key: "WEB".to_string(), fields: IssuePatch { summary: Some("First issue made here".to_string()), ..Default::default() } };
     let id = app.write(admin.user.actor(), |tx| create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new)).unwrap();
 
-    assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {id}")).as_deref(), Some("WEB-10"));
+    assert_eq!(count(&app, "SELECT write_back FROM jira_project"), 0);
+    assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {id}")).as_deref(), Some("WEB-100000"));
 }
 
 fn people_id(app: &App, name: &str) -> i64 {
