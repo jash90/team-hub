@@ -369,12 +369,23 @@ above and hold for every provider; each pair lists what differs and its evidence
   Plan keys use the corresponding plan. Changing the endpoint does not change the key's billing
   type." and, right after: "For example, using a Standard API Key in a coding tool does not
   consume your Coding Plan quota, even if you have a subscription. It may incur pay-as-you-go
-  charges against your account balance." The same page lists `https://api.z.ai/api/anthropic`
-  as the "Anthropic Messages — general endpoint" — [z.ai: API key management](https://docs.z.ai/devpack/notice/api-key-management).
-  So the docs indicate that a standard (pay-as-you-go) key works at this address, billed to the
-  account balance; the Claude Code page itself only tells plan subscribers where to create a
-  key. Standard keys carry no usage restriction like the plan's. What stays undocumented is tool
-  calls on this endpoint (below).
+  charges against your account balance." That rule is stated "For Standard and Coding Plan keys
+  created from October 16 onward"; Standard keys are created "under Standard API Key" on the API
+  Keys page — [z.ai: API key management](https://docs.z.ai/devpack/notice/api-key-management).
+  So the docs indicate that a Standard key works at this address, billed to the account balance;
+  the Claude Code page itself only tells plan subscribers where to create a key. Standard keys
+  carry no usage restriction like the plan's. What stays undocumented is tool calls on this
+  endpoint (below).
+- Older keys are not covered by that rule. Keys created before October 16 on "An account that
+  has ever purchased or had an active Coding Plan" are "Compatible" keys, which keep "existing
+  usage and billing rules", and "Billing for an existing Compatible key depends on both the
+  endpoint and whether the account has ever had a Coding Plan, regardless of which list the key
+  appears in." The same page's table for Compatible keys lists `https://api.z.ai/api/anthropic`
+  as the "Anthropic Messages — general endpoint", billed: "If the account has ever had a Coding
+  Plan, calls use plan quota." (same page). So a Compatible key on this endpoint draws Coding
+  Plan quota, which the plan terms below rule out for team-hub. A "standard API key" is not
+  enough as the hint: it has to be a key the z.ai console labels Standard, created under
+  Standard API Key, not one labelled Compatible.
 - Coding Plan keys: the plan's terms say "If the system detects usage through unauthorized or
   unsupported tools (such as SDK-based access or other third-party integrations), some
   subscription benefits may be restricted" and "You shall not use the GLM Coding Plan quota for
@@ -384,7 +395,8 @@ above and hold for every provider; each pair lists what differs and its evidence
   sharing or multi-user access is prohibited" — [usage policy](https://docs.z.ai/devpack/usage-policy).
   A team-hub run goes through the Agent SDK, possibly on a team's shared runner. Whether a
   person may use a plan key here is the owner's call (see [open points](#open-points-for-the-owner)); until then the
-  settings hint says "a standard API key".
+  settings hint asks for a key created under Standard API Key in the z.ai console, not one
+  labelled Compatible (above).
 - Tools: z.ai sets this endpoint up for Claude Code, which does nothing without tools, but no
   fetched page states that tool calls (or MCP tools) work on it. **Smoke test of TEAM-36**: a
   thread on z.ai, with a standard key, calls `propose_comment` and a `Read`. Run with
@@ -423,7 +435,8 @@ above and hold for every provider; each pair lists what differs and its evidence
   the preset through the `ANTHROPIC_DEFAULT_*_MODEL` values it already sets. This pair offers
   OpenRouter's `anthropic/…` model ids only (the provider layer's default is
   `anthropic/claude-sonnet-5.5`, `providers/mod.rs:266`), and TEAM-36 takes an optional preset
-  slug with the person's OpenRouter key and sets every alias to `<model>@preset/<slug>`. Without
+  slug with the person's OpenRouter key and sets every alias, and the thread's own model
+  (`StartThread.model`, see TEAM-36 in the build order), to `<model>@preset/<slug>`. Without
   a preset or the account restriction the run still works on paper, but it is outside
   OpenRouter's guarantee, and the settings hint says so. Other OpenRouter models are *later*,
   after a smoke test each.
@@ -483,8 +496,11 @@ above and hold for every provider; each pair lists what differs and its evidence
 
 ### Codex × OpenAI: supported
 
-- Two ways, as the owner decided: the person's **OpenAI key** (desktop and shared runner) and
-  the person's **own Codex sign-in** (desktop only).
+- Two ways, as the owner decided: the person's **OpenAI key** (shared runner only) and the
+  person's **own Codex sign-in** (desktop only). The desktop gets no key from the server
+  (`credentials` returns none for an interactive holder, `runs.rs:908-916`, and `model_key_of`
+  only on a shared headless runner, `apps/desktop/core/src/app.rs:2438-2439`), so a desktop
+  Codex thread uses the sign-in alone.
 - Shared runner (key): `CODEX_API_KEY` in the helper's environment only, read before anything
   else (quote in the engine section); a fresh `CODEX_HOME` per thread under the helper's home
   (`threads.rs:323`), holding a `config.toml` without secrets and the sessions for resume.
@@ -569,6 +585,22 @@ Cheapest first, and so that each step is usable on its own:
    So the runner's provider is a field of its own, set only from `NewRun`, which `hold` keeps;
    `hold` also keeps the model when it belongs to that provider, and clears only what the
    server chose. Absent fields mean Claude Code × Anthropic.
+   Two more paths take a queued run without `claim` or `pinnable`, and need the same rule: an
+   MCP client's `mine` (`modules/agents/src/runner_tools.rs:109-118`, which holds the run for
+   `mcp-<user>`) with the queued-run filter of `list_my_runs` (`runner_tools.rs:151-159`), and
+   the `runnerId` branch of run creation (`runs.rs:304-309`), which holds the run for the
+   caller's own runner with no check. The latter checks the engines that runner stored. An MCP
+   client announces no engine, so `mine` should take only a run with no engine and provider
+   requested (and `list_my_runs` show the others as not takeable), unless the owner decides an
+   MCP client may take any run.
+   Runner side, so that a claimed run starts the engine and provider it asked for: `engine` and
+   `provider` on the runner's copy of a run (`apps/desktop/core/src/runs.rs:143`), on
+   `ThreadSeed` and the stored thread (`store.rs:185`, built at `app.rs:1988-1995`), so that a
+   resumed turn keeps them; `StartThread.engine` (from TEAM-35) filled from the thread
+   (`threads.rs:281-297`); and engines in `RunnerIdentity` (`api.rs:57-70`, built at
+   `app.rs:1770-1796`) for both the desktop and the headless runner. Without them a Codex run
+   starts the Claude Code helper (absent engine), and a runner that announces nothing matches
+   only Claude Code.
 3. **TEAM-34**: one personal key per provider next to `anthropic_api_key`
    (`modules/agents/src/lib.rs:212-219`) instead of the one key name (`MODEL_KEY`,
    `runs.rs:695`); the "requester has a key" checks per provider (`runs.rs:773`, `:861`, and on
@@ -585,7 +617,14 @@ Cheapest first, and so that each step is usable on its own:
    `ANTHROPIC_BASE_URL` (`policy.rs:89`) must not win. For OpenRouter, an optional preset slug
    of the person's, added to every alias as `<model>@preset/<slug>` (see the pair). Models per
    provider instead of the fixed
-   Claude list (`core/src/config.rs:11-12`, `commands.rs:271`). Cost: `modelPricing` or server
+   Claude list (`core/src/config.rs:11-12`, `commands.rs:271`). The thread's main model is
+   passed to Claude Code as written (`model: start.model`, `main.ts:68`), and the
+   `ANTHROPIC_DEFAULT_*_MODEL` variables only change what the aliases resolve to, so a full id
+   such as `claude-opus-5-5` would reach z.ai or OpenRouter unmapped, and on OpenRouter skip the
+   preset. For a non-Anthropic provider `StartThread.model` must therefore be that provider's
+   model id (on OpenRouter with the `@preset/<slug>` suffix) or an alias such as `sonnet`. That
+   includes the runner's fallback when a run names no model, today the Claude default
+   (`app.rs:1995`, `DEFAULT_MODEL` at `config.rs:11`): it picks a model per provider. Cost: `modelPricing` or server
    prices (`main.ts:123-135`). Smoke tests first: tools on z.ai, `propose_*` on both.
 5. **TEAM-41**: the shared security tests, written against the contract and run first on
    today's helper, so that TEAM-37 has a target. They include a container without user
@@ -620,8 +659,11 @@ stay *later* either way.
 These were not settled by the brief or the tickets; this research recommends, the owner decides.
 
 1. **z.ai Coding Plan keys.** The plan's terms rule out "SDK-based access" and "your own
-   applications … or other systems", and multi-user access. Recommendation: offer z.ai with a
-   standard API key only, and say so in the key's hint.
+   applications … or other systems", and multi-user access. A key labelled Compatible (created
+   before October 16 on an account that ever had a Coding Plan) also draws plan quota at
+   `/api/anthropic` (see the pair). Recommendation: offer z.ai only with a key the z.ai console
+   labels Standard, created under Standard API Key (not Compatible, not Coding Plan), and say so
+   in the key's hint.
 2. **Keys for z.ai and OpenRouter on the desktop.** The desktop app gets no key from the server
    (`runs.rs:908-916`) and runs Claude Code on the person's Claude sign-in. Either the server
    hands the person's own provider key to their own interactive runner for that run (a change of
@@ -633,8 +675,8 @@ These were not settled by the brief or the tickets; this research recommends, th
    the desktop app uses today. A keyring entry is found under `--ignore-user-config` only if the
    helper passes the person's `cli_auth_credentials_store` again (see the pair). Recommendation:
    accept it, deny the thread's shell `~/.codex`, and
-   have the runner announce "Codex (sign-in)" separately from "Codex (key)" only on the desktop,
-   which never takes shared runs.
+   have the desktop announce "Codex (sign-in)" and a shared runner "Codex (key)", as separate
+   engines; the desktop never takes shared runs.
 
 ## Sources (fetched 2026-12-09)
 
