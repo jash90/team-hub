@@ -3008,3 +3008,110 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- the step library of a project (TEAM-84) ---------- */
+
+.e2e-explore-step-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.e2e-library-save {
+  margin-left: auto;
+}
+
+.e2e-library-search {
+  flex: 1 1 200px;
+  max-width: 320px;
+  margin-left: auto;
+}
+
+.e2e-library-steps,
+.e2e-library-history,
+.e2e-library-choices {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.e2e-library-step,
+.e2e-library-revision,
+.e2e-library-choice {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+}
+
+.e2e-library-choice,
+.e2e-library-revision {
+  padding: 10px 0;
+}
+
+.e2e-library-step p,
+.e2e-library-revision p,
+.e2e-library-choice p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.e2e-library-step-head,
+.e2e-library-revision-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.e2e-library-step-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.e2e-library-step-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.e2e-library-decisions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.e2e-library-warnings {
+  display: grid;
+  gap: 4px;
+}
+
+.e2e-library-warnings p {
+  margin: 0;
+}
+
+.e2e-library-warning {
+  color: var(--red);
+}
+
+.e2e-secret-chip {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.e2e-secret-chip-unknown {
+  background: var(--red-soft);
+  color: var(--red);
+}

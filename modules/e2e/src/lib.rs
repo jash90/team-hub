@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod findings;
 pub mod ingest;
 pub mod jobs;
+pub mod library;
 pub mod model;
 pub mod report;
 pub mod routes;
@@ -138,6 +139,11 @@ impl Module for E2eModule {
             OrgTable::rows("e2e_artifact_removed", format!("SELECT * FROM e2e_artifact_removed WHERE run_id IN ({runs})")),
             OrgTable::rows("e2e_finding_issue", format!("SELECT * FROM e2e_finding_issue WHERE run_id IN ({runs})")),
             OrgTable::of_projects("e2e_catalog"),
+            OrgTable::of_projects("e2e_library_step"),
+            OrgTable::rows(
+                "e2e_library_step_revision",
+                format!("SELECT * FROM e2e_library_step_revision WHERE step_id IN (SELECT id FROM e2e_library_step WHERE project_id IN ({ORG_PROJECTS}))"),
+            ),
             OrgTable::of_org("e2e_runner"),
             OrgTable::of_org("e2e_storage"),
         ]

@@ -428,6 +428,45 @@ ALTER TABLE e2e_job ADD COLUMN scaffold_accounts TEXT;
 -- ran in it (TEAM-63): the job shows that the repository has a suite (`jobs::known_suite`).
 ALTER TABLE e2e_job ADD COLUMN repo_suite INTEGER NOT NULL DEFAULT 0;
 "#,
+    // The project's step library (TEAM-84, `docs/e2e-jobs.md` → "The step library"): steps of
+    // explorations saved once, without duplicates, each change kept as a version.
+    r#"
+-- A step of the project's library: 'act', an instruction the agent carries out, or 'sign_in', the
+-- one built-in login step of the project (`library::ensure_sign_in`), whose text may change but
+-- which is never deleted. `version` counts its changes from 1; the exploration step it was first
+-- saved from, when it was one, is (`source_run_id`, `source_step_index`).
+CREATE TABLE e2e_library_step (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    source_run_id INTEGER REFERENCES e2e_run (id) ON DELETE SET NULL,
+    source_step_index INTEGER,
+    created_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX e2e_library_step_by_project ON e2e_library_step (project_id, id);
+CREATE UNIQUE INDEX e2e_library_step_sign_in ON e2e_library_step (project_id) WHERE kind = 'sign_in';
+-- A run deleted sets `source_run_id` of the steps saved from it to NULL: found by this index.
+CREATE INDEX e2e_library_step_by_source_run ON e2e_library_step (source_run_id) WHERE source_run_id IS NOT NULL;
+-- Every version of a library step, the first included, as it was saved and by whom.
+CREATE TABLE e2e_library_step_revision (
+    id INTEGER PRIMARY KEY,
+    step_id INTEGER NOT NULL REFERENCES e2e_library_step (id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    author_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    author_label TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (step_id, version)
+);
+"#,
 ];
 
 #[cfg(test)]

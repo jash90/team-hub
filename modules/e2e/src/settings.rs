@@ -174,7 +174,9 @@ pub fn load_with_project_repo(app: &App, connection: &Connection, project_id: Id
     Ok(settings)
 }
 
-/// The values of the project's secrets, by name: for the runner that claims a job, nobody else.
+/// The values of the project's secrets, by name: for the runner that claims a job, and for the step
+/// library (`library::Secrets`), which looks for them in a step's text to put their names there
+/// instead. Never sent to a person.
 pub fn secret_values(app: &App, connection: &Connection, project_id: Id) -> ApiResult<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
 

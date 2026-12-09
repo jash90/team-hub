@@ -457,6 +457,14 @@ async fn a_new_archive_replaces_the_older_one() {
 
     assert_ne!(first["id"], second["id"]);
     assert_eq!(strings(&app, "SELECT CAST(id AS TEXT) FROM org_export"), [second["id"].to_string()]);
+    // The older file is removed right after the transaction that marks the new archive ready
+    // (`services::exports`), which the poll in `export` can see first.
+    for _ in 0..80 {
+        if export_files(&app) == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     assert_eq!(export_files(&app), 1);
     assert_eq!(raw(&admin, Method::GET, first["downloadUrl"].as_str().unwrap(), Vec::new()).await.0, StatusCode::NOT_FOUND);
     download(&admin, &second).await;
@@ -661,6 +669,8 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO e2e_artifact_removed (run_id, path, removed_at) SELECT id, 'old.webm', {at} FROM e2e_run WHERE project_id = {project};
              INSERT INTO e2e_finding_issue (run_id, finding_key, issue_id, created_by, created_at) SELECT id, 'finding-1', {issue}, {user}, {at} FROM e2e_run WHERE project_id = {project};
              INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, tests, listed_at) VALUES ({project}, 'sha', '', 'main', '[]', {at});
+             INSERT INTO e2e_library_step (project_id, kind, title, instruction, created_at, updated_at) VALUES ({project}, 'act', 't', 'i', {at}, {at});
+             INSERT INTO e2e_library_step_revision (step_id, version, kind, title, instruction, created_at) SELECT id, 1, 'act', 't', 'i', {at} FROM e2e_library_step WHERE project_id = {project};
              INSERT INTO e2e_runner (org_id, id, user_id, name, last_seen_at) VALUES ({org}, 'runner-{tag}', {user}, 'r', {at});"
         ),
     );

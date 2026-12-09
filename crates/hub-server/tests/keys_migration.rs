@@ -549,6 +549,16 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "e2e_job_by_source_run".to_string(),
         "CREATE INDEX e2e_job_by_source_run ON e2e_job (source_run_id) WHERE source_run_id IS NOT NULL".to_string(),
     );
+    // The step library of a project (TEAM-84): its steps listed by project, one login step each, and those saved from a run.
+    expected.insert("e2e_library_step_by_project".to_string(), "CREATE INDEX e2e_library_step_by_project ON e2e_library_step (project_id, id)".to_string());
+    expected.insert(
+        "e2e_library_step_sign_in".to_string(),
+        "CREATE UNIQUE INDEX e2e_library_step_sign_in ON e2e_library_step (project_id) WHERE kind = 'sign_in'".to_string(),
+    );
+    expected.insert(
+        "e2e_library_step_by_source_run".to_string(),
+        "CREATE INDEX e2e_library_step_by_source_run ON e2e_library_step (source_run_id) WHERE source_run_id IS NOT NULL".to_string(),
+    );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));
