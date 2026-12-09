@@ -227,9 +227,9 @@ pub static OPENAI_MODELS: [ModelInfo; 3] = [
 ];
 
 /// Z.AI's GLM models for this work, as of December 2026: the three its GLM Coding Plan may call too
-/// (https://docs.z.ai/devpack/faq), each with function calling
-/// (https://docs.z.ai/guides/capabilities/function-calling), a 1M-token context and at most 128K
-/// tokens out (https://docs.z.ai/guides/overview/migrate-to-glm-new). Prices, input, cached input
+/// (https://docs.z.ai/devpack/faq), each with function calling and a 1M-token context
+/// (https://docs.z.ai/guides/llm/glm-5.4, …/llm/glm-5.3, …/vlm/glm-5.3-flash) and at most 128K
+/// tokens out (https://docs.z.ai/guides/overview/concept-param). Prices, input, cached input
 /// and output, from https://docs.z.ai/guides/overview/pricing; Z.AI caches prompts on its own and
 /// reports only the tokens read from the cache (`usage.prompt_tokens_details.cached_tokens`), its
 /// "cached input storage" is free for now, so a write to the cache is priced as input. These
