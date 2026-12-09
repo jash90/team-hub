@@ -1,12 +1,12 @@
 //! Explorations for AI agents (TEAM-29, `docs/e2e-jobs.md` → "Exploring the app"): the MCP tools
 //! `list_explorations` and `get_exploration` let the next agent read what earlier explorations of a
 //! project found: their goals, steps, findings, the issues filed from them and the library steps
-//! saved from them. Never a secret's value or a test account's password.
+//! saved from them. Never a secret's value or a test account's password of 6 characters or more.
 
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{member, person, person_in, project, test_app, with_suite, Client};
+use common::{member, person, person_in, project, switch_module, test_app, with_suite, Client};
 use hub_app::{ApiResult, App, Module};
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
@@ -63,8 +63,9 @@ async fn post_run(who: &Client, path: &str, report: &str) -> i64 {
     posted["run"]["id"].as_i64().expect("a run")
 }
 
+/// The tool as the agents' MCP endpoint calls it: through the e2e module (`catalog.rs`).
 fn call(app: &App, who: &Client, tool: &str, arguments: Value) -> ApiResult<Value> {
-    E2eModule.call_tool(app, &who.user, tool, &arguments).expect("the e2e module answers the tool")
+    E2eModule.call_tool(app, &who.user.through("e2e"), tool, &arguments).expect("the e2e module answers the tool")
 }
 
 fn refused(app: &App, who: &Client, tool: &str, arguments: Value) -> (StatusCode, String) {
@@ -115,11 +116,17 @@ async fn agents_list_a_project_s_explorations_newest_first_with_their_counts_and
     let done = runner.post(&format!("/jobs/{job_id}/finish"), json!({})).await;
     assert_eq!(done["state"], json!("succeeded"));
 
+    // Posted last but started first, with a record that says what it did not keep (as the server
+    // writes one cut to 2 MB, and keeps one posted so): listed last, by when it started.
+    let mut late: Value = serde_json::from_str(&exploration_at("explore-late", "2026-12-08T08:00:00.000Z", "Explore the home page")).unwrap();
+    late["run"]["explore"]["trimmed"] = json!({ "steps": 2, "findings": 1 });
+    let late = post_run(&dev, "/projects/WEB/runs", &late.to_string()).await;
+
     file(&dev, plain, &["finding-1", "finding-3"]).await;
 
     let list = call(&app, &viewer, "list_explorations", json!({ "projectKey": "web" })).unwrap();
     assert_eq!(list["projectKey"], json!("WEB"));
-    assert_eq!(ids(&list), vec![signed_in, plain, older]);
+    assert_eq!(ids(&list), vec![signed_in, plain, older, late]);
     assert!(!ids(&list).contains(&suite));
 
     let newest = &list["explorations"][0];
@@ -141,7 +148,14 @@ async fn agents_list_a_project_s_explorations_newest_first_with_their_counts_and
         (Value::Null, Value::Null, Some("failed"), Some("Explore the cart"))
     );
     assert_eq!((posted["steps"].clone(), posted["findings"].clone(), posted["findingsWithIssue"].clone()), (json!(5), json!(6), json!(2)));
+    assert_eq!(posted["findingsNotKept"], json!(0));
     assert_eq!((list["explorations"][2]["findingsWithIssue"].clone(), list["explorations"][0]["findingsWithIssue"].clone()), (json!(0), json!(0)));
+
+    // A trimmed record counts the steps it lost among its steps, and says how many findings it did not keep.
+    let trimmed = &list["explorations"][3];
+    assert_eq!((trimmed["steps"].clone(), trimmed["findings"].clone(), trimmed["findingsNotKept"].clone()), (json!(7), json!(6), json!(1)));
+    let read = call(&app, &viewer, "get_exploration", json!({ "projectKey": "WEB", "runId": late })).unwrap();
+    assert_eq!(read["trimmed"], json!({ "steps": 2, "findings": 1 }));
 
     // `limit` takes the newest; 1 to 50 of them.
     assert_eq!(ids(&call(&app, &viewer, "list_explorations", json!({ "projectKey": "WEB", "limit": 2 })).unwrap()), vec![signed_in, plain]);
@@ -214,6 +228,17 @@ async fn agents_read_one_exploration_with_its_steps_findings_filed_issues_and_sa
         assert_eq!(refused(&app, &viewer, "get_exploration", arguments.clone()), (StatusCode::BAD_REQUEST, "\"runId\" is required".to_string()), "{arguments}");
     }
     assert_eq!(refused(&app, &viewer, "get_exploration", json!({ "runId": run_id })), (StatusCode::BAD_REQUEST, "\"projectKey\" is required".to_string()));
+
+    // An issue the caller cannot see (here put into a private project by hand) is neither named nor counted.
+    project(&app, &admin, "SEC", true);
+    app.db.write(|tx| Ok(tx.execute("UPDATE issue SET project_id = (SELECT id FROM project WHERE key = 'SEC') WHERE key = ?1", [&keys[0]])?)).unwrap();
+    let filed_as = |who: &Client| {
+        let read = call(&app, who, "get_exploration", json!({ "projectKey": "WEB", "runId": run_id })).unwrap();
+        let listed = call(&app, who, "list_explorations", json!({ "projectKey": "WEB" })).unwrap();
+        (read["findings"][0]["issueKey"].clone(), listed["explorations"][0]["findingsWithIssue"].clone())
+    };
+    assert_eq!(filed_as(&viewer), (Value::Null, json!(0)));
+    assert_eq!(filed_as(&admin), (json!(keys[0]), json!(1)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -236,6 +261,14 @@ async fn explorations_of_a_project_nobody_may_see_are_not_there_for_them() {
     assert_eq!(refused(&app, &viewer, "list_explorations", json!({ "projectKey": "SEC" })).0, StatusCode::NOT_FOUND);
     assert_eq!(refused(&app, &viewer, "get_exploration", json!({ "projectKey": "SEC", "runId": hidden })).0, StatusCode::NOT_FOUND);
     assert_eq!(ids(&call(&app, &admin, "list_explorations", json!({ "projectKey": "SEC" })).unwrap()), vec![hidden]);
+
+    // A project that switched the e2e module off has no explorations, until it switches it back on.
+    switch_module(&app, &admin, "WEB", false);
+    assert_eq!(refused(&app, &viewer, "list_explorations", json!({ "projectKey": "WEB" })).0, StatusCode::NOT_FOUND);
+    assert_eq!(refused(&app, &viewer, "get_exploration", json!({ "projectKey": "WEB", "runId": run_id })).0, StatusCode::NOT_FOUND);
+    switch_module(&app, &admin, "WEB", true);
+    assert_eq!(ids(&call(&app, &viewer, "list_explorations", json!({ "projectKey": "WEB" })).unwrap()), vec![run_id]);
+    assert_eq!(call(&app, &viewer, "get_exploration", json!({ "projectKey": "WEB", "runId": run_id })).unwrap()["runId"], json!(run_id));
 }
 
 /// `EXPLORATION` with the project's password, an account's password and a redacted secret in every
@@ -264,6 +297,9 @@ fn exploration_with_secrets() -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn no_secret_value_or_account_password_reaches_an_agent() {
     let Hub { app, admin, dev, viewer, .. } = hub().await;
+    // Its first step is saved to the library before the project has the secret: the title keeps the value.
+    let run_id = post_run(&dev, "/projects/WEB/runs", &exploration_with_secrets()).await;
+    dev.post(&format!("/runs/{run_id}/library-steps"), json!([{ "stepIndex": 1, "decision": "new" }])).await;
     admin
         .put_json("/projects/WEB/settings", json!({ "secrets": { "SHOP_PASSWORD": PASSWORD, "OWNER_USER": USERNAME, "OWNER_PASSWORD": OWNER_PASSWORD } }))
         .await;
@@ -271,7 +307,8 @@ async fn no_secret_value_or_account_password_reaches_an_agent() {
         .write(|tx| Ok(tx.execute(r#"UPDATE e2e_settings SET accounts = '[{"name":"owner","usernameSecret":"OWNER_USER","passwordSecret":"OWNER_PASSWORD"}]'"#, [])?))
         .unwrap();
     assert_eq!(hub_mod_e2e::settings::migrate_all_accounts(&app).unwrap(), 1);
-    let run_id = post_run(&dev, "/projects/WEB/runs", &exploration_with_secrets()).await;
+    let saved_title: String = app.read(|connection| Ok(connection.query_row("SELECT title FROM e2e_library_step WHERE source_run_id = ?1", [run_id], |row| row.get(0))?)).unwrap();
+    assert_eq!(saved_title, format!("Pay with {PASSWORD}"));
 
     let list = call(&app, &viewer, "list_explorations", json!({ "projectKey": "WEB" })).unwrap();
     let read = call(&app, &viewer, "get_exploration", json!({ "projectKey": "WEB", "runId": run_id })).unwrap();
@@ -294,4 +331,6 @@ async fn no_secret_value_or_account_password_reaches_an_agent() {
         (Some("The password {{SHOP_PASSWORD}} is shown"), Some("<secret:owner.password> stays hidden"), Some("The page prints {{SHOP_PASSWORD}}"), Some("/pay?code={{SHOP_PASSWORD}}"))
     );
     assert_eq!(finding["reproduction"], json!(["Type {{SHOP_PASSWORD}}", "Press Pay"]));
+    // A library step saved before the secret was set names it too.
+    assert_eq!(read["librarySteps"][0]["title"], json!("Pay with {{SHOP_PASSWORD}}"));
 }

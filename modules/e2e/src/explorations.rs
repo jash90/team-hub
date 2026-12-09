@@ -4,7 +4,7 @@
 //! its findings (`e2e_finding_issue`) and the library steps saved from it (`e2e_library_step`).
 //! Whoever may see the project in their own organization reads them, as the run's page; every text
 //! of a report goes out with each value of a secret and each test account's password written as
-//! its name (`library::redact`).
+//! its name (`library::redact`, which looks only for values of `MIN_SECRET_CHARS` or more).
 
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::access::project_access;

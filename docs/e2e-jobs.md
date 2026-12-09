@@ -567,12 +567,14 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   organization's project, also one of the same key, and a private project the caller is not in,
   are not found, 404), and nothing in a project that has the e2e module switched off. A run that is
   not an exploration of that project (one of the suite, one of another project, an unknown id) is
-  "Exploration not found" (404). No secret's value reaches the agent: every text of the record
-  (goal, summary, a step's title, instruction and summary, a finding's texts and path, a library
-  step's title) goes out with each value of the project's secrets written as `{{NAME}}` and each test
-  account's password as `<secret:ACCOUNT.password>`, as a saved library step writes them
-  (`library::redact`); what e2e redacted itself (`<secret:NAME>`) stays a name, and a login stays
-  plain, as it does in a library step.
+  "Exploration not found" (404). Secret values are named, by the rule of a saved library step
+  (`library::redact`): every text of the record (goal, summary, a step's title, instruction and
+  summary, a finding's texts and path, a library step's title) goes out with each value of the
+  project's secrets written as `{{NAME}}` and each test account's password as
+  `<secret:ACCOUNT.password>`, a value found when it has 6 characters or more (ASCII letters in any
+  case, other letters only as written); what e2e redacted itself (`<secret:NAME>`) stays a name. A
+  shorter value, which e2e does not redact either, and a value that is a test account's login are not
+  looked for and reach the agent as the record has them.
 - **Organizations**: an exploration is a job of its project; another organization neither sees nor
   claims it, and posts no report to it (404). While an organization is to be deleted, starting one,
   claiming one, changing the app and posting a report are refused (423), as every write is.
