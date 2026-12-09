@@ -21,7 +21,7 @@ import { formatDateTime, t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
-import type { Acting, FindingBug } from './actions.tsx';
+import { issueLinks, type Acting, type FindingBug } from './actions.tsx';
 import {
   ENDED_TEXT,
   KIND_TEXT,
@@ -345,11 +345,18 @@ export function ExplorationReportView({
   };
 
   const stepOf = (finding: ExploreFinding): ExploreStep | null => (finding.step === null ? null : (report.steps.find((candidate) => candidate.index === finding.step) ?? null));
-  /** What filing a finding needs: its step's title and its screenshot, when it has them. */
+  /** What filing a finding needs: its step's title and its screenshot, when it has them, and where its links lead. */
   const bugOf = (finding: ExploreFinding): FindingBug => {
     const evidence = evidenceOf(finding, artifacts, artifactUrl);
 
-    return { finding, runId: run.id, stepTitle: stepOf(finding)?.title || null, screenshotUrl: evidence.state === 'shown' ? evidence.url : null };
+    return {
+      finding,
+      runId: run.id,
+      stepTitle: stepOf(finding)?.title || null,
+      screenshotUrl: evidence.state === 'shown' ? evidence.url : null,
+      // Filing needs the project's data (`canEdit`), so it is there: its links are whole.
+      links: issueLinks(data),
+    };
   };
   const open = unfiled(findings, findingIssues);
   const toFile = findingsToFile(findings, findingIssues, chosen);

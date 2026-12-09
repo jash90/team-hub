@@ -35,7 +35,7 @@ const {
   toggled,
   unfiled,
 } = await import('../../web/exploration.ts');
-const { fileBug, filedText, findingDescription, findingDraft, keepsDialog } = await import('../../web/actions.tsx');
+const { fileBug, filedText, findingDescription, findingDraft, issueLinks, keepsDialog, onInstance } = await import('../../web/actions.tsx');
 const { offsetIn, recordingFor } = await import('../../web/player.tsx');
 const { ExplorationReportView, ExplorationRow, StepRow, firstPageKey, olderPages, recordingNote } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -404,20 +404,23 @@ test('a finding shows its screenshot once the runner sent it, and says when it w
   assert.deepEqual(evidenceOf({ artifactId: null }, artifacts, url), { state: 'none' });
 });
 
+/** Where the links of an issue lead: this instance, and the project's organization. */
+const links = { baseUrl: 'https://hub.example.com/', orgId: 1 };
+
 test('a bug filed from a finding says what was expected and what happened, how to get there, where, and links the run and the screenshot', () => {
   const report = reportOf(explored) as Report;
   const finding = { ...report.findings[2], actual: 'Shows ```"invalid"```' };
 
   assert.equal(
-    findingDescription(project('member'), { finding, runId: 9, stepTitle: 'Discount code', screenshotUrl: '/api/m/e2e/artifacts/41' }),
+    findingDescription(project('member'), { finding, runId: 9, stepTitle: 'Discount code', screenshotUrl: '/api/m/e2e/artifacts/41', links }),
     [
       'An exploration of the app found this defect.',
       '',
       '- critical severity',
       '- Page: `/cart`',
-      '- Run: [Run 9](/p/WEB/tests?run=9)',
+      '- Run: [Run 9](https://hub.example.com/p/WEB/tests?run=9&org=1)',
       '- Step: 2 (Discount code)',
-      '- Screenshot: [Open the screenshot](/api/m/e2e/artifacts/41)',
+      '- Screenshot: [Open the screenshot](https://hub.example.com/api/m/e2e/artifacts/41)',
       '',
       '**Expected**',
       '',
@@ -437,13 +440,13 @@ test('a bug filed from a finding says what was expected and what happened, how t
   // Without a page, a step, a screenshot or steps to reproduce, those lines are left out.
   const bare = { ...report.findings[5], severity: null };
   assert.equal(
-    findingDescription(project('member'), { finding: bare, runId: 9, stepTitle: null, screenshotUrl: null }),
-    ['An exploration of the app found this defect.', '', '- Run: [Run 9](/p/WEB/tests?run=9)', '', '**Expected**', '', 'Only digits can be typed', '', '**Actual**', '', '"abc" can be typed and is shown as 0'].join('\n'),
+    findingDescription(project('member'), { finding: bare, runId: 9, stepTitle: null, screenshotUrl: null, links }),
+    ['An exploration of the app found this defect.', '', '- Run: [Run 9](https://hub.example.com/p/WEB/tests?run=9&org=1)', '', '**Expected**', '', 'Only digits can be typed', '', '**Actual**', '', '"abc" can be typed and is shown as 0'].join('\n'),
   );
   // A warning says it is one.
   assert.equal(report.findings[1].kind, 'warning');
   assert.equal(
-    findingDescription(project('member'), { finding: report.findings[1], runId: 9, stepTitle: null, screenshotUrl: null }).split('\n')[0],
+    findingDescription(project('member'), { finding: report.findings[1], runId: 9, stepTitle: null, screenshotUrl: null, links }).split('\n')[0],
     'An exploration of the app found this cosmetic warning.',
   );
 });
@@ -735,9 +738,28 @@ test('findings are filed as the project’s Bug when it has one, else its first 
   assert.deepEqual(findingTypes([types[0]], null), { types: [], chosen: null });
 });
 
+test('an issue filed from a finding, alone or with others, links the run and the screenshot whole, naming the organization', () => {
+  const report = reportOf(explored) as Report;
+  const bug = { finding: report.findings[2], runId: 9, stepTitle: 'Discount code', screenshotUrl: '/api/m/e2e/artifacts/41', links: issueLinks({ baseUrl: 'https://hub.example.com', orgId: 7 }) };
+  const run = 'https://hub.example.com/p/WEB/tests?run=9&org=7';
+  const screenshot = 'https://hub.example.com/api/m/e2e/artifacts/41';
+
+  // The single dialog (`FindingBugDialog`) starts from this description; the bulk path
+  // (`FindingsBugDialog`) sends the draft as it is.
+  const shown = findingDescription(project('member'), bug);
+  assert.ok(shown.includes(`[Run 9](${run})`) && shown.includes(`[Open the screenshot](${screenshot})`), shown);
+  const sent = findingDraft(project('member'), bug).description;
+  assert.ok(sent.includes(`[Run 9](${run})`) && sent.includes(`[Open the screenshot](${screenshot})`), sent);
+  assert.doesNotMatch(sent, /\]\(\//, 'no link is a bare path');
+
+  assert.deepEqual(issueLinks(undefined), { baseUrl: '', orgId: null });
+  assert.equal(onInstance('https://hub.example.com//', '/p/WEB'), 'https://hub.example.com/p/WEB');
+  assert.equal(onInstance('https://hub.example.com', 'https://files.example.com/x.png'), 'https://files.example.com/x.png');
+});
+
 test('a finding filed at once says what the single dialog says, and the toast tells what came of it', () => {
   const report = reportOf(explored) as Report;
-  const bug = { finding: report.findings[2], runId: 9, stepTitle: 'Discount code', screenshotUrl: '/api/m/e2e/artifacts/41' };
+  const bug = { finding: report.findings[2], runId: 9, stepTitle: 'Discount code', screenshotUrl: '/api/m/e2e/artifacts/41', links };
 
   assert.deepEqual(findingDraft(project('member'), bug), {
     finding: 'finding-3',

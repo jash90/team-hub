@@ -862,6 +862,13 @@ mod tests {
         text.parse().unwrap()
     }
 
+    /// The e2e module (`scenarios::UNCONFIRMED_BY_GITHUB`) recognises this text on a pull request of
+    /// files that failed: it may have been opened, so it is not opened again (TEAM-63).
+    #[test]
+    fn an_unconfirmed_call_says_so_in_the_words_the_e2e_module_recognises() {
+        assert!(UNCONFIRMED.starts_with("GitHub did not confirm it took this, but it may have"));
+    }
+
     #[test]
     fn the_oldest_kept_answers_go_first_when_the_cache_is_full() {
         let mut cache = AnswerCache::default();

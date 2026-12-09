@@ -496,7 +496,10 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   `finding` is the finding's key: its `id` in the record, else `#` and its `index` (else its place
   in the list), of a finding of kind `issue` or `warning`. The web app writes each description as
   the dialog shows it (expected, actual, the steps to reproduce, the page, the run and the
-  screenshot). Each issue is made and linked to its finding (`e2e_finding_issue`, one issue per
+  screenshot). The run and the screenshot are whole links to this instance (`baseUrl` of the
+  project's Tests page, which also gives `orgId`), the run's naming the organization (`&org=`), so
+  that they open from wherever the issue is read; the screenshot needs a member signed in to that
+  organization (TEAM-63). Each issue is made and linked to its finding (`e2e_finding_issue`, one issue per
   finding of a run) in a transaction of its own, so one that fails leaves the others; a finding that
   has its issue already, or is asked for twice, gets none. It answers
   `{ created: E2eFindingIssue[], skipped: string[], failed: [{ finding, error }] }`. Refused: a
@@ -543,15 +546,20 @@ pull request in the requester's name.
   project, the day and the goal, then `import { test } from 'e2e';` (the framework's own `test`,
   whatever engine the suite runs). Each test is at the top level (no `describe`), so its result's
   title is its own; titles are in NFC, as e2e registers them, at most 200 characters and 480 UTF-8
-  bytes (e2e takes 512), and unique in their file (`Title (2)`). A step's summary is the closing
-  `agent.assert` whole, or there is none when it is over the 8192 bytes e2e takes:
+  bytes (e2e takes 512), and unique in their file (`Title (2)`). A regression test replays its
+  step's instruction and asserts nothing more: `agent.act` fails (`ACTION_FAILED`) when the agent
+  does not get it done, which is what the step's verdict judged. The step's summary is not
+  asserted (TEAM-63): the record of a step carries no expected outcome of its own (`exploreStep` in
+  e2e's `schema/report-v1.schema.json`: index, title, instruction, status, summary, `errorCode`), and
+  its summary is the agent's account of all it did and saw, with details the step never checked and
+  claims a finding of the same exploration contradicts. On AT's run 15 no regression test made that
+  way verified (0 of 7, most on `ASSERTION_FAILED`). What a finding says is its repro test's to assert:
 
   ```ts
   test("Cart quantities", { session: "owner", tags: ["exploration"] }, async ({ app, agent }) => {
-    // Step 1 of the exploration.
+    // Step 1 of the exploration: it fails when the agent does not get the step done.
     await app.open();
     await agent.act("Change the quantities in the cart");
-    await agent.assert("The total follows the quantities.");
   });
 
   test("Cart total does not update", { session: "owner", tags: ["bugbash", "exploration"] }, async ({ app, agent }) => {
@@ -580,7 +588,7 @@ pull request in the requester's name.
 - **Starting it.** `POST /runs/{id}/scenarios` `{ steps, findings, folder?, onRunner? }` queues a job of
   kind `scenarios` and answers `E2eScenarioJob` (`job`, `folder`, `tests` with their `verdict` and
   `reason`, and the pull request's `pullRequestState`, `pullRequestUrl`, `pullRequestNumber`,
-  `pullRequestBranch`, `pullRequestError`). The job checks out the commit the exploration ran on (its
+  `pullRequestBranch`, `pullRequestError`, `pullRequestRetry`). The job checks out the commit the exploration ran on (its
   job's `commit`, else the run's), in the repository the project tests, keeps the exploration's run as
   `sourceRunId` and its goal as `goal`, and the branch the exploration was asked for as `branch` (the
   pull request's base; else the ref of the project's test settings, and the repository's default
@@ -622,27 +630,39 @@ pull request in the requester's name.
   `ASSERTION_INCONCLUSIVE`, an environment that is down: not the finding). The job succeeds once the
   report arrived; without one it fails ("the runner finished without sending the report of the tests
   it verified").
-- **The pull request.** Once the job has succeeded the server opens it (never inside the write that
-  ends the job, and only once: the job is marked `opening` first). The files hold the verified tests
+- **The pull request.** Once the job has succeeded the server opens it, only once: the write that
+  ends the job marks it `opening` and plans it, so the runner's `finish` is answered at once
+  (`opening`, or `none`, or `failed` when what it needs is missing), and GitHub is asked in the
+  background, never inside a write nor before the runner is answered (a few calls of up to 20
+  seconds each, longer than the runner waits). The files hold the verified tests
   alone (a file none of them is in is not there), at their repository paths (the suite's folder the
   runner named, then the file). Through the GitHub App's Git database (`Module::open_files_pull_request`
   of the GitHub module): a tree on top of the checked-out commit's, a commit of it with that commit as
   parent, a branch `team-hub/exploration-<run>-scenarios` (`…-scenarios-<job>` when that exists: a
   422 from GitHub counts as "exists" only when the branch is there; the branch is removed again when
   GitHub then refuses the pull request), and
-  the pull request into the base, titled "e2e scenarios from exploration #<run> (<goal, 60
-  characters>)". It is opened in the requester's name when their GitHub account is linked, else by the
+  the pull request into the base, titled "e2e scenarios from exploration run <run> (<goal, 60
+  characters>)": no `#<run>`, which GitHub would link to an issue or pull request of the repository. It is opened in the requester's name when their GitHub account is linked, else by the
   App; GitHub refusing the requester is the answer, not tried again as the App. The description names
   the exploration and the job, lists the regression tests (with their steps) and the repro tests
   (with their findings and the issues filed from them), what was left out and why, and how to run them
   (`npx e2e run <files>`, `npx e2e run --exclude-tag bugbash`); an `@` from the record starts no
-  mention. `pullRequestState` is then `opened` (with its URL, number and branch), `none` ("No test was
+  mention and a `#<n>` links nothing (a zero-width space follows each). `pullRequestState` is then `opened` (with its URL, number and branch), `none` ("No test was
   verified, so no pull request was opened"), or `failed` with the reason (no App connection reaches the
   repository, GitHub refused, the runner named no commit's full id or no suite). The report and the job's page show
   each test's verdict and the pull request. The module's background thread opens the pull request of
   a job that succeeded a minute ago or more without one started (the server stopped in between), and
   marks one still `opening` 15 minutes after its job ended as `failed` ("The server stopped while it
-  was opening the pull request: …"), not opened again: it may exist already.
+  was opening the pull request: …"), not opened again: it may exist already. One the server is still
+  opening (one opened again long after its job ended) is left alone.
+- **Opening it again** ("Ponów pull request" beside why it failed, for those who edit the project).
+  `POST /jobs/{id}/scenarios/pull-request` answers `E2eScenarioJob` with the pull request `opening`
+  and asks GitHub in the background, as above, with the same branches (the run's, else the job's
+  own). 404 for a job of another organization or of another kind, 403 for a viewer, 409 unless it
+  `failed` ("Only a pull request that failed to open can be opened again"; a second click finds it
+  `opening`), and 409 when the attempt that failed may have opened it after all
+  (`pullRequestRetry` false): the server stopped in the middle, or GitHub did not confirm a call it
+  may have carried out. Opened again, it would take the job's own branch and open a second one.
 - **The claim** of a scenarios job whose exploration has since been deleted ends the job as failed
   ("This job was made from an exploration that has since been deleted"), so that it does not stay
   first in the queue.

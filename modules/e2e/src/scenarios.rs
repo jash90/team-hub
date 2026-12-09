@@ -45,11 +45,6 @@ const MAX_FOLDER_CHARS: usize = 200;
 /// of a reproduction, an expectation: the record holds at most 2000 characters of each, `e2e`'s
 /// `schema/report-v1.schema.json`).
 const MAX_STEP_CHARS: usize = 2000;
-/// The longest instruction `agent.act` and `agent.assert` take: 8192 UTF-8 bytes after NFC
-/// (`validateInstruction` of the e2e package). A step's summary, which the record holds up to 4000
-/// characters of, becomes the closing assertion whole or not at all: cut, it would assert something
-/// else.
-const MAX_INSTRUCTION_BYTES: usize = 8192;
 /// The longest title: the record's 200 characters, and at most 480 UTF-8 bytes, so that the " (N)"
 /// `unique_title` may add keeps it within the 512 bytes after NFC e2e takes (`docs/reference/test.mdx`).
 const MAX_TITLE_CHARS: usize = 200;
@@ -73,6 +68,11 @@ const NO_COMMIT: &str = "The runner did not say which commit it verified the tes
 const NOT_A_COMMIT: &str = "The runner named no commit's full id as the one it verified the tests on, so no pull request was opened";
 const NO_SUITE: &str = "The runner did not say which suite it verified the tests in, so no pull request was opened";
 const CUT_SHORT: &str = "The server stopped while it was opening the pull request: look for its branch in the repository before you start again";
+const NOT_FAILED: &str = "Only a pull request that failed to open can be opened again";
+const MAY_EXIST: &str = "The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there";
+/// How the GitHub module (`modules/github/src/client.rs`, `UNCONFIRMED`) says that GitHub did not
+/// answer a call it may have carried out: the branch, or the pull request itself, may exist.
+const UNCONFIRMED_BY_GITHUB: &str = "GitHub did not confirm it took this, but it may have";
 /// How long after its job ended a pull request may still be `opening`: `deliver` asks GitHub a few
 /// times, each within the client's 20 seconds. One left `opening` longer was cut short.
 const OPENING_MINUTES: i64 = 15;
@@ -85,6 +85,7 @@ pub fn routes() -> Router<App> {
         .route("/runs/{id}/scenarios", get(run_scenarios).post(start))
         .route("/runs/{id}/scenarios/preview", post(preview))
         .route("/jobs/{id}/scenarios", get(job_scenarios))
+        .route("/jobs/{id}/scenarios/pull-request", post(open_again))
         .route("/jobs/{id}/scenarios-report", post(post_report).layer(DefaultBodyLimit::max(MAX_REPORT_BYTES)))
 }
 
@@ -168,12 +169,6 @@ fn record_text(value: Option<&Value>) -> Option<String> {
 /// Text an `agent.act` takes, from the record: `record_text`, at most `MAX_STEP_CHARS`.
 fn step_text(value: Option<&Value>) -> Option<String> {
     record_text(value).map(|text| text.chars().take(MAX_STEP_CHARS).collect())
-}
-
-/// The closing assertion of a regression test, from a step's summary: the whole summary, or none
-/// when it is longer than e2e takes.
-fn assertion_text(value: Option<&Value>) -> Option<String> {
-    record_text(value).filter(|text| text.nfc().collect::<String>().len() <= MAX_INSTRUCTION_BYTES)
 }
 
 /// A test's title, from the record: one line in NFC, the form e2e registers and reports it in (so
@@ -262,9 +257,15 @@ fn findings_by_key(explore: &Value) -> HashMap<String, &Value> {
 /// findings. Each starts at the app's address (`app.open()`: a test opens no page by itself),
 /// signed in as `session` when the exploration was:
 ///
-/// - a step that passed: `agent.act(<its instruction>)`, then `agent.assert(<its summary>)` when it
-///   has one that e2e takes whole (`assertion_text`). A step is replayed on its own, not after the steps before it: the agent works toward
-///   its instruction from the start page, and a step that cannot stand alone does not verify.
+/// - a step that passed: `agent.act(<its instruction>)`, and nothing more. The instruction is what
+///   the step set out to do and what its verdict judged: `agent.act` fails (`ACTION_FAILED`) when
+///   the agent does not get it done. The step's summary is not asserted: it is the agent's account
+///   of everything it did and saw (the record of a step has no expected outcome of its own,
+///   `exploreStep` of e2e's `schema/report-v1.schema.json`), so it holds details the step never
+///   checked and claims a finding of the same exploration contradicts, which are the repro tests'
+///   job (TEAM-63, AT run 15: 0 of 7 regression tests verified, most on such an assertion). A step
+///   is replayed on its own, not after the steps before it: the agent works toward its instruction
+///   from the start page, and a step that cannot stand alone does not verify.
 /// - a finding: `app.open(<its path>)`, its steps to reproduce as `agent.act` calls, and its
 ///   expected behaviour as the closing `agent.assert`, tagged `bugbash`.
 ///
@@ -304,9 +305,8 @@ pub fn generate(explore: &Value, run_id: Id, series: i64, folder: &str, session:
 
         let instruction = step_text(step.get("instruction")).ok_or_else(|| format!("Step {index} of the exploration has no instruction to replay"))?;
         let title = unique_title(&mut taken, &regression_file, title_text(step.get("title"), format!("Step {index} of exploration {run_id}")));
-        let assertion = assertion_text(step.get("summary")).map(|summary| format!("\n  await agent.assert({});", ts_string(&summary))).unwrap_or_default();
         let code = format!(
-            "test({}, {}, async ({{ app, agent }}) => {{\n  // Step {index} of the exploration.\n  await app.open();\n  await agent.act({});{assertion}\n}});\n",
+            "test({}, {}, async ({{ app, agent }}) => {{\n  // Step {index} of the exploration: it fails when the agent does not get the step done.\n  await app.open();\n  await agent.act({});\n}});\n",
             ts_string(&title),
             options(session, &[EXPLORATION_TAG]),
             ts_string(&instruction),
@@ -714,6 +714,7 @@ pub fn scenario_job(connection: &Connection, job_id: Id) -> ApiResult<E2eScenari
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     )?;
     let tests = stored_tests(connection, job_id)?.into_iter().map(|stored| as_test(&stored.test, stored.verdict, stored.reason)).collect();
+    let retry = can_open_again(state.as_deref(), error.as_deref());
 
     Ok(E2eScenarioJob {
         job,
@@ -722,6 +723,7 @@ pub fn scenario_job(connection: &Connection, job_id: Id) -> ApiResult<E2eScenari
         pull_request_state: state,
         pull_request_url: url,
         pull_request_number: number,
+        pull_request_retry: retry,
         pull_request_error: error,
         pull_request_branch: branch,
     })
@@ -829,9 +831,27 @@ fn in_suite(suite: &str, file: &str) -> String {
 }
 
 /// Text from an exploration or a model, for a pull request's description: GitHub would notify
-/// whoever an `@name` in it names, so no `@` starts a mention.
+/// whoever an `@name` in it names, and link a `#<n>` to an issue or pull request of the repository
+/// that has nothing to do with it (`unlinked`).
 fn quiet(text: &str) -> String {
-    comment_text(text, 300).replace('@', "@\u{200b}")
+    unlinked(&comment_text(text, 300))
+}
+
+/// `text` with no `@` that starts a mention and no `#` that starts a reference to an issue or a
+/// pull request (`#12`, `acme/shop#12`): each is followed by a zero-width space.
+fn unlinked(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+
+    while let Some(character) = characters.next() {
+        out.push(character);
+
+        if character == '@' || (character == '#' && characters.peek().is_some_and(char::is_ascii_digit)) {
+            out.push('\u{200b}');
+        }
+    }
+
+    out
 }
 
 /// What the pull request of job `job` is: its files (the verified tests alone), branch, title and
@@ -865,9 +885,10 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
     .into_iter()
     .collect();
     let short_goal = comment_text(&goal, 60);
+    // No `#<n>` (GitHub links it to an issue or pull request of the repository) and no `@name`.
     let title = match short_goal.is_empty() {
-        true => format!("e2e scenarios from exploration #{run_id}"),
-        false => format!("e2e scenarios from exploration #{run_id} ({})", short_goal.replace('@', "@\u{200b}")),
+        true => format!("e2e scenarios from exploration run {run_id}"),
+        false => format!("e2e scenarios from exploration run {run_id} ({})", unlinked(&short_goal)),
     };
     let mut body = format!(
         "Tests team-hub made from [exploration {run_id}]({}) of project {}, verified on a runner (test job {}) before this pull request was opened.\n\n",
@@ -947,49 +968,125 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
     }))
 }
 
-/// Opens the pull request of the verified tests of `scenarios` job `job_id`, once it has succeeded:
-/// in the name of whoever asked for it when their GitHub account is linked, else as the GitHub App
-/// (`App::open_files_pull_request`). Only once: the job is marked `opening` before GitHub is asked,
-/// so a second call does nothing. What came of it (the pull request, or why there is none) is kept
-/// with the job, and its pages hear of it.
-pub fn deliver(app: &App, job_id: Id) {
-    let actor = || Actor::system("Tests");
-    let planned = app.write(actor(), |tx| {
-        let changed = tx.execute("UPDATE e2e_job SET pull_request_state = 'opening' WHERE id = ?1 AND state = 'succeeded' AND pull_request_state IS NULL", [job_id])?;
+/// The pull requests this server process is opening now: by its `App` (its address; tests run
+/// several at once) and job, with how many callers hold each. `recover_deliveries` takes one left
+/// `opening` for cut short only when it is not among them: a pull request opened again long after
+/// its job ended is still being opened.
+static OPENING: std::sync::LazyLock<std::sync::Mutex<HashMap<(usize, Id), usize>>> = std::sync::LazyLock::new(Default::default);
 
-        if changed == 0 {
-            return Ok(None);
+fn opening() -> std::sync::MutexGuard<'static, HashMap<(usize, Id), usize>> {
+    OPENING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn app_key(app: &App) -> usize {
+    std::ptr::from_ref(&**app).addr()
+}
+
+/// A pull request being opened (`OPENING`), until it is dropped.
+pub struct Opening {
+    key: (usize, Id),
+}
+
+impl Opening {
+    fn start(app: &App, job_id: Id) -> Self {
+        let key = (app_key(app), job_id);
+        *opening().entry(key).or_default() += 1;
+
+        Self { key }
+    }
+
+    fn is_open(app: &App, job_id: Id) -> bool {
+        opening().contains_key(&(app_key(app), job_id))
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let mut held = opening();
+
+        if let Some(count) = held.get_mut(&self.key) {
+            *count -= 1;
+
+            if *count == 0 {
+                held.remove(&self.key);
+            }
         }
+    }
+}
 
-        let held = jobs::held(tx, job_id)?;
-        let planned = match pull_request_of(tx, tx.app(), &held.job, held.project_id) {
-            Ok(Some(request)) => Some(request),
-            Ok(None) => {
-                tx.execute("UPDATE e2e_job SET pull_request_state = 'none', pull_request_error = ?1 WHERE id = ?2", (NONE_VERIFIED, job_id))?;
-                None
-            }
-            Err(error) => {
-                tx.execute("UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2", (&error.message, job_id))?;
-                None
-            }
-        };
+/// A pull request claimed (`claim`) and planned, for `open` to ask GitHub for.
+pub struct Delivery {
+    _opening: Opening,
+    job_id: Id,
+    project_id: Id,
+    state: E2eJobState,
+    request: FilesPullRequest,
+}
 
-        announce(tx, held.project_id, job_id, held.job.state)?;
+/// Which pull request `claim` takes: the first of a job that has just succeeded, or one that
+/// failed, opened again (`open_again`).
+#[derive(Clone, Copy, PartialEq)]
+enum Claim {
+    First,
+    Again,
+}
 
-        Ok(planned.map(|request| (held.project_id, held.job.state, request)))
-    });
+/// Claims the pull request of the verified tests of `scenarios` job `job_id` in `tx`, and plans it:
+/// marked `opening` in the same write that finds it unclaimed (`Claim::First`: none yet; or
+/// `Claim::Again`: failed), so two callers never both open it. Without anything to open, what
+/// came of it is kept at once: `none` when no test was verified, `failed` when what it needs is
+/// missing. Only the database: `open` asks GitHub, never inside a write.
+fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
+    // Marked before the claim is written: `recover_deliveries` never sees it `opening` and unmarked.
+    let marked = Opening::start(tx.app(), job_id);
+    let unclaimed = match which {
+        Claim::First => "pull_request_state IS NULL",
+        Claim::Again => "pull_request_state = 'failed'",
+    };
+    let changed = tx.execute(
+        &format!("UPDATE e2e_job SET pull_request_state = 'opening', pull_request_error = NULL WHERE id = ?1 AND state = 'succeeded' AND {unclaimed}"),
+        [job_id],
+    )?;
 
-    let (project_id, state, request) = match planned {
-        Ok(Some(planned)) => planned,
-        Ok(None) => return,
+    if changed == 0 {
+        return Ok(None);
+    }
+
+    let held = jobs::held(tx, job_id)?;
+    let planned = match pull_request_of(tx, tx.app(), &held.job, held.project_id) {
+        Ok(Some(request)) => Some(request),
+        Ok(None) => {
+            tx.execute("UPDATE e2e_job SET pull_request_state = 'none', pull_request_error = ?1 WHERE id = ?2", (NONE_VERIFIED, job_id))?;
+            None
+        }
         Err(error) => {
-            tracing::warn!("the pull request of test job {job_id} could not be planned: {}", error.message);
-            return;
+            tx.execute("UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2", (&error.message, job_id))?;
+            None
         }
     };
 
-    let outcome = app.open_files_pull_request(project_id, &request);
-    let recorded = app.write(actor(), |tx| {
+    announce(tx, held.project_id, job_id, held.job.state)?;
+
+    Ok(planned.map(|request| Delivery { _opening: marked, job_id, project_id: held.project_id, state: held.job.state, request }))
+}
+
+/// The pull request of `scenarios` job `job_id` claimed, in the write that ends the job, as it
+/// succeeds (`jobs::finish_job`): `open` is left to the caller, outside the write, and the job is
+/// answered `opening` without waiting for GitHub.
+pub fn claim_first(tx: &Tx, job_id: Id) -> ApiResult<Option<Delivery>> {
+    claim(tx, job_id, Claim::First)
+}
+
+/// Asks GitHub for the pull request `delivery` planned: in the name of whoever asked for it when
+/// their GitHub account is linked, else as the GitHub App (`App::open_files_pull_request`). What
+/// came of it (the pull request, or why there is none) is kept with the job, and its pages hear
+/// of it. Takes a while (a few calls to GitHub, each within its client's 20 seconds): run it
+/// in the background of a request.
+pub fn open(app: &App, delivery: Delivery) {
+    let Delivery { job_id, project_id, state, request, .. } = &delivery;
+    let job_id = *job_id;
+    let outcome = app.open_files_pull_request(*project_id, request);
+    let recorded = app.write(Actor::system("Tests"), |tx| {
         match &outcome {
             Ok(Some(opened)) => tx.execute(
                 "UPDATE e2e_job SET pull_request_state = 'opened', pull_request_url = ?1, pull_request_number = ?2, pull_request_branch = ?3, pull_request_error = NULL WHERE id = ?4",
@@ -1005,18 +1102,39 @@ pub fn deliver(app: &App, job_id: Id) {
             Err(error) => tx.execute("UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2", (&error.message, job_id))?,
         };
 
-        announce(tx, project_id, job_id, state)
+        announce(tx, *project_id, job_id, *state)
     });
 
     if let Err(error) = recorded {
         tracing::warn!("what came of the pull request of test job {job_id} could not be kept: {}", error.message);
     }
+    // Only now is it no longer being opened (`delivery` is dropped).
+}
+
+/// Opens the pull request of the verified tests of `scenarios` job `job_id`, once it has succeeded
+/// and nobody claimed it (`claim`, then `open`), for `recover_deliveries`: only once, since it is
+/// claimed first, so a second call does nothing.
+pub fn deliver(app: &App, job_id: Id) {
+    match app.write(Actor::system("Tests"), |tx| claim(tx, job_id, Claim::First)) {
+        Ok(Some(delivery)) => open(app, delivery),
+        Ok(None) => {}
+        Err(error) => tracing::warn!("the pull request of test job {job_id} could not be planned: {}", error.message),
+    }
+}
+
+/// Whether the pull request of a job, failed with `error`, can be opened again (`open_again`): not
+/// when the attempt may have opened it after all (the server stopped in the middle, or GitHub did
+/// not confirm a call it may have carried out), since a second attempt would take the other branch
+/// and open it twice.
+fn can_open_again(state: Option<&str>, error: Option<&str>) -> bool {
+    state == Some("failed") && !error.is_some_and(|error| error == CUT_SHORT || error.starts_with(UNCONFIRMED_BY_GITHUB))
 }
 
 /// The pull requests the server did not get to, for the module's background thread: one of a job
 /// that succeeded without `deliver` starting (the server stopped between the two) is opened now;
 /// one the server stopped in the middle of opening is marked failed rather than opened again, since
-/// it may exist already.
+/// it may exist already. One this process is still opening (`OPENING`), such as one opened again
+/// long after its job ended, is left alone.
 pub fn recover_deliveries(app: &App) -> ApiResult<()> {
     let (opening_since, undelivered_since) = (jobs::minutes_ago(OPENING_MINUTES), jobs::minutes_ago(UNDELIVERED_MINUTES));
     let ended = "kind = 'scenarios' AND state = 'succeeded' AND coalesce(finished_at, created_at) < ?1";
@@ -1031,6 +1149,11 @@ pub fn recover_deliveries(app: &App) -> ApiResult<()> {
     if !cut_short.is_empty() {
         app.write(Actor::system("Tests"), |tx| {
             for (job_id, project_id) in &cut_short {
+                // Looked at in the write: a pull request opened again is marked before it is claimed.
+                if Opening::is_open(tx.app(), *job_id) {
+                    continue;
+                }
+
                 if tx.execute("UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2 AND pull_request_state = 'opening'", (CUT_SHORT, job_id))? > 0 {
                     announce(tx, *project_id, *job_id, E2eJobState::Succeeded)?;
                 }
@@ -1045,6 +1168,34 @@ pub fn recover_deliveries(app: &App) -> ApiResult<()> {
     }
 
     Ok(())
+}
+
+/// Opens the pull request of a `scenarios` job again, after it failed (`Claim::Again`): for those
+/// who edit its project. Refused unless it failed, and when the failed attempt may have opened it
+/// (`can_open_again`). The job is answered `opening`; GitHub is asked in the background.
+fn claim_again(tx: &Tx, user: &AuthUser, job_id: Id) -> ApiResult<(E2eScenarioJob, Option<Delivery>)> {
+    let held = jobs::held(tx, job_id)?;
+    let access = project_access_by_id(tx, user, held.project_id).map_err(|_| ApiError::not_found("Job"))?;
+
+    if held.job.kind != E2eJobKind::Scenarios {
+        return Err(ApiError::not_found("Job"));
+    }
+
+    access.require_edit()?;
+    let (state, error): (Option<String>, Option<String>) =
+        tx.query_row("SELECT pull_request_state, pull_request_error FROM e2e_job WHERE id = ?1", [job_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+    if state.as_deref() != Some("failed") || held.job.state != E2eJobState::Succeeded {
+        return Err(ApiError::conflict(NOT_FAILED));
+    }
+
+    if !can_open_again(state.as_deref(), error.as_deref()) {
+        return Err(ApiError::conflict(MAY_EXIST));
+    }
+
+    let delivery = claim(tx, job_id, Claim::Again)?;
+
+    Ok((scenario_job(tx, job_id)?, delivery))
 }
 
 // ---------- routes ----------
@@ -1094,6 +1245,18 @@ async fn job_scenarios(State(app): State<App>, user: AuthUser, Path(id): Path<Id
     .map(Json)
 }
 
+/// `POST /jobs/{id}/scenarios/pull-request`: the pull request of a scenarios job opened again
+/// (`claim_again`), answered at once while GitHub is asked in the background.
+async fn open_again(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<E2eScenarioJob> {
+    let (scenarios, delivery) = app.run(move |app| app.write(user.actor(), |tx| claim_again(tx, &user, id))).await?;
+
+    if let Some(delivery) = delivery {
+        tokio::task::spawn_blocking(move || open(&app, delivery));
+    }
+
+    Ok(Json(scenarios))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1119,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_that_worked_becomes_a_regression_test_that_opens_the_app_acts_and_asserts() {
+    fn a_step_that_worked_becomes_a_regression_test_that_opens_the_app_and_acts() {
         let tests = generate(&record(), 15, 1, "tests", None, &[1], &[]).unwrap();
 
         assert_eq!(tests.len(), 1);
@@ -1127,7 +1290,7 @@ mod tests {
         assert_eq!(tests[0].kind, E2eScenarioKind::Regression);
         assert_eq!(
             tests[0].code,
-            "test(\"Cart quantities\", { tags: [\"exploration\"] }, async ({ app, agent }) => {\n  // Step 1 of the exploration.\n  await app.open();\n  await agent.act(\"Change the quantities in the cart\");\n  await agent.assert(\"The total follows the quantities.\");\n});\n"
+            "test(\"Cart quantities\", { tags: [\"exploration\"] }, async ({ app, agent }) => {\n  // Step 1 of the exploration: it fails when the agent does not get the step done.\n  await app.open();\n  await agent.act(\"Change the quantities in the cart\");\n});\n"
         );
     }
 
@@ -1158,7 +1321,7 @@ mod tests {
 
         assert!(code.contains(r#"test("x\"); process.exit(1); (\"","#), "{code}");
         assert!(code.contains(r#"agent.act("a`${process.env.KEY}`\\\u2028b")"#), "{code}");
-        assert!(code.contains(r#"agent.assert("end\u2029require('fs')")"#), "{code}");
+        assert!(!code.contains("require('fs')"), "a step's summary is not in its test: {code}");
         assert!(code.contains("// Finding f process.exit(1) // of the exploration"), "{code}");
         assert!(!code.contains('\u{2028}') && !code.contains('\u{2029}'));
         // Every line of code is a statement of the template or a comment: nothing the record wrote starts a line.
@@ -1272,22 +1435,64 @@ mod tests {
         }
     }
 
+    /// TEAM-63: GitHub links `#12` (and `acme/shop#12`) to an issue or pull request of the repository,
+    /// and notifies `@name`: neither reaches a pull request's title or description as it was written.
     #[test]
-    fn a_step_without_a_summary_only_acts_and_a_summary_is_asserted_whole_or_not_at_all() {
+    fn text_for_a_pull_request_links_no_issue_and_mentions_nobody() {
+        assert_eq!(unlinked("Check #12, acme/shop#7 and @everyone"), "Check #\u{200b}12, acme/shop#\u{200b}7 and @\u{200b}everyone");
+        // A `#` before anything but a digit links nothing.
+        assert_eq!(unlinked("C# and #heading"), "C# and #heading");
+        assert_eq!(quiet("Fix #3"), "Fix #\u{200b}3");
+        assert!(can_open_again(Some("failed"), Some("GitHub answered 403 to POST /repos/acme/shop/pulls: nope")));
+        assert!(!can_open_again(Some("failed"), Some(CUT_SHORT)));
+        assert!(!can_open_again(Some("failed"), Some("GitHub did not confirm it took this, but it may have; look at the conversation before sending it again")));
+        assert!(!can_open_again(Some("opened"), None));
+        assert!(!can_open_again(None, None));
+    }
+
+    #[test]
+    fn a_step_without_a_summary_acts_as_one_with_a_summary_does() {
         let tests = generate(&record(), 15, 1, "", None, &[3], &[]).unwrap();
         assert_eq!(
             tests[0].code,
-            "test(\"Cart quantities\", { tags: [\"exploration\"] }, async ({ app, agent }) => {\n  // Step 3 of the exploration.\n  await app.open();\n  await agent.act(\"Empty the cart\");\n});\n"
+            "test(\"Cart quantities\", { tags: [\"exploration\"] }, async ({ app, agent }) => {\n  // Step 3 of the exploration: it fails when the agent does not get the step done.\n  await app.open();\n  await agent.act(\"Empty the cart\");\n});\n"
         );
+    }
 
-        // The record holds up to 4000 characters of a summary: past 2000 it is still asserted whole.
-        let long = "The total follows. ".repeat(200);
-        let step = |summary: &str| json!({ "steps": [{ "index": 1, "title": "t", "instruction": "i", "status": "passed", "summary": summary }] });
-        let code = generate(&step(&long), 1, 1, "", None, &[1], &[]).unwrap().remove(0).code;
-        assert!(code.contains(&format!("await agent.assert({});", ts_string(long.trim()))), "{code}");
-        // Over the 8192 bytes e2e takes, nothing is asserted rather than half of it.
-        let code = generate(&step(&"界".repeat(3000)), 1, 1, "", None, &[1], &[]).unwrap().remove(0).code;
-        assert!(!code.contains("agent.assert"), "{code}");
+    /// TEAM-63, from AT run 15 (job #23): 0 of 7 regression tests verified, most on ASSERTION_FAILED,
+    /// because each asserted its step's whole summary. That summary claimed what a finding of the same
+    /// exploration contradicts (the note is saved; a finding of that step: the note is garbled) and
+    /// details the step never checked (REGON, the contact person, the bank account). A regression
+    /// test asserts none of it: it replays the instruction, which `agent.act` fails on by itself.
+    #[test]
+    fn a_regression_test_asserts_no_part_of_its_steps_summary_neither_what_a_finding_contradicts_nor_what_the_step_never_checked() {
+        let record = json!({
+            "goal": "Przetestuj zarządzanie klientami",
+            "steps": [
+                { "index": 1, "title": "Dodawanie klienta", "instruction": "Dodaj nowego klienta z NIP 5250001009 i zapisz go", "status": "passed",
+                  "summary": "Klient został dodany. Wypełniono NIP, REGON 012345678, osobę kontaktową Jan Kowalski i rachunek bankowy; klient jest na liście." },
+                { "index": 2, "title": "Edycja klienta i trwałość", "instruction": "Edytuj klienta, dodaj notatkę i sprawdź, czy zmiany zostają po odświeżeniu", "status": "passed",
+                  "summary": "Notatka „Stały klient” została zapisana i jest widoczna po odświeżeniu strony." },
+            ],
+            "findings": [
+                { "id": "garbled-note", "index": 0, "step": 2, "kind": "issue", "severity": 3, "title": "Notatka klienta jest zniekształcona po zapisie",
+                  "expected": "Notatka „Stały klient” po zapisie", "actual": "Notatka „St?y klient”", "reproduction": ["Edytuj klienta", "Dodaj notatkę „Stały klient”", "Zapisz"] },
+            ],
+        });
+        let tests = generate(&record, 15, 1, "tests", Some("owner"), &[1, 2], &["garbled-note".to_string()]).unwrap();
+        let (regression, repro): (Vec<&GeneratedTest>, Vec<&GeneratedTest>) = tests.iter().partition(|test| test.kind == E2eScenarioKind::Regression);
+
+        assert_eq!(regression.len(), 2);
+        for test in &regression {
+            assert!(!test.code.contains("agent.assert"), "a regression test asserts nothing of the summary: {}", test.code);
+            assert_eq!(test.code.matches("await agent.act(").count(), 1, "{}", test.code);
+        }
+        assert!(regression[0].code.contains(&format!("await agent.act({});", ts_string("Dodaj nowego klienta z NIP 5250001009 i zapisz go"))), "{}", regression[0].code);
+        assert!(!regression[0].code.contains("REGON") && !regression[0].code.contains("Kowalski") && !regression[0].code.contains("rachunek"), "{}", regression[0].code);
+        assert!(!regression[1].code.contains("została zapisana"), "the note the finding says is garbled is not asserted saved: {}", regression[1].code);
+        // The finding is its repro test's to assert.
+        assert_eq!(repro.len(), 1);
+        assert!(repro[0].code.contains(&format!("await agent.assert({});", ts_string("Notatka „Stały klient” po zapisie"))), "{}", repro[0].code);
     }
 
     #[test]

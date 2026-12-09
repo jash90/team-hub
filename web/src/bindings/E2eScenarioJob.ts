@@ -15,6 +15,11 @@ pullRequestState: string | null, pullRequestUrl: string | null, pullRequestNumbe
  */
 pullRequestError: string | null, 
 /**
+ * Whether it failed and can be opened again (`POST /jobs/{id}/scenarios/pull-request`): not
+ * when the attempt that failed may have opened it after all.
+ */
+pullRequestRetry: boolean, 
+/**
  * The branch it was opened from.
  */
 pullRequestBranch: string | null, };

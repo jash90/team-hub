@@ -82,6 +82,7 @@ fn load_project(app: &App, user: &AuthUser, key: &str) -> ApiResult<E2eProjectTe
         can_admin: access.require_admin().is_ok(),
         ingest_url: ingest_url(app, &access.key),
         base_url: base_url(app).to_string(),
+        org_id: user.org,
         bug_type_id,
         project_key: access.key,
     })

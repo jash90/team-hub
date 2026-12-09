@@ -764,6 +764,14 @@ export const exact: Record<string, string> = {
     'Runner nie podał, w którym zestawie sprawdził testy, więc nie otwarto pull requesta',
   'The server stopped while it was opening the pull request: look for its branch in the repository before you start again':
     'Serwer zatrzymał się w trakcie otwierania pull requesta: zanim zaczniesz od nowa, poszukaj jego gałęzi w repozytorium',
+  // TEAM-63: a pull request opened again; why a test or a job of the runner failed (apps/desktop/core).
+  'Only a pull request that failed to open can be opened again': 'Ponownie można otworzyć tylko pull request, którego nie udało się otworzyć',
+  'The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there':
+    'Pull request mógł już zostać otwarty: poszukaj jego gałęzi w repozytorium, a jeśli jej nie ma, utwórz scenariusze ponownie',
+  'no reason given': 'nie podano powodu',
+  'No suite to run.': 'Brak zestawu do uruchomienia.',
+  '. Its output is in the log.': '. Jego wynik jest w logu.',
+  'a signal': 'przerwane sygnałem',
   // What the runner says when it cannot verify the tests (apps/desktop/core).
   'The job names no tests to verify.': 'Zadanie nie wskazuje żadnych testów do sprawdzenia.',
   'A pull request of files needs at least one file': 'Pull request z plikami potrzebuje co najmniej jednego pliku',
@@ -1194,8 +1202,8 @@ export const patterns: Record<string, string> = {
   'The tests would take more than {size} KB: pick fewer steps and findings': 'Testy zajęłyby więcej niż {size} KB: wybierz mniej kroków i znalezisk',
   'The folder of the tests can be at most {max} characters': 'Folder testów może mieć najwyżej {max} znaków',
   'The run did not include it: {error}': 'Przebieg go nie objął: {error}',
-  'It did not pass: {why}': 'Nie przeszedł: {why}',
-  'It failed, but not by an assertion, so not on the finding: {why}': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: {why}',
+  'It did not pass: {why}': 'Nie przeszedł: {t:why}',
+  'It failed, but not by an assertion, so not on the finding: {why}': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: {t:why}',
   'No GitHub App connection reaches {repo} in this project, so the verified tests could not be proposed as a pull request':
     'Żadne połączenie aplikacji GitHub nie sięga {repo} w tym projekcie, więc sprawdzonych testów nie dało się zaproponować jako pull requesta',
   'The branches {names} exist already in {repo}': 'Gałęzie {names} już istnieją w {repo}',
@@ -1205,6 +1213,11 @@ export const patterns: Record<string, string> = {
   'e2e list ended with {how}, so the tests could not be found in the suite.': 'e2e list zakończyło się ({how}), więc nie udało się znaleźć testów w zestawie.',
   'The config of the verification could not be written: {error}': 'Nie udało się zapisać konfiguracji weryfikacji: {error}',
   'The server did not take the report: {error}': 'Serwer nie przyjął raportu: {error}',
+  // TEAM-63: why a job of the runner failed (apps/desktop/core).
+  'The checkout failed: {error}': 'Pobranie kodu (checkout) nie powiodło się: {error}',
+  "Stopped after {minutes} minutes, the project's limit for a job.": 'Zatrzymano po {minutes} min: tyle wynosi limit projektu na jedno zadanie.',
+  'The verification left no report at {report} (e2e run ended with {how}){said}': 'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}){t:said}',
+  'exit code {code}': 'kod wyjścia {code}',
   'This run has no finding {key}': 'Ten przebieg nie ma znaleziska {key}',
   "{model} is not one of the models of {provider}, the organization's provider: pick one of them, or leave the model out for its default":
     '{model} nie jest jednym z modeli dostawcy {provider}, którego wybrała organizacja: wybierz jeden z nich albo pomiń model, żeby użyć domyślnego',
