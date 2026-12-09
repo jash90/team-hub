@@ -187,9 +187,11 @@ test('every phrase and every class of the scenarios has its Polish and its style
   const problems = [...read('library-scenarios.ts').matchAll(/problems\.push\(\['((?:[^'\\]|\\.)*)'/g)].map((match) => match[1]);
   const ours = [...phrases('library-scenarios.tsx'), ...phrases('library.tsx'), ...Object.values(STEP_STATUS_TEXT), ...Object.values(RUN_STATE_TEXT), ...problems, ...NO_RUN_TABS.map((tab) => tab.label)];
   // What the core translates.
-  const elsewhere = ['Cancel', 'Save', 'Edit', 'Delete', 'History', 'Add', 'Create', 'Name', 'Description', 'Run', 'Steps', 'Title', 'Restore'];
+  const elsewhere = ['Cancel', 'Save', 'Edit', 'Delete', 'History', 'Add', 'Create', 'Name', 'Description', 'Steps', 'Title', 'Restore'];
   const core = readFileSync(new URL('../../../../web/src/i18n/pl.ts', import.meta.url), 'utf8');
 
+  // "Run" is a noun in Polish ("Przebieg"): a button that runs something says so with a verb.
+  assert.ok(!ours.includes('Run'), 'a button that runs a scenario reads "Run the scenario", not the noun "Run"');
   assert.deepEqual(
     [...new Set(ours)].filter((phrase) => !elsewhere.includes(phrase) && !(phrase in polish) && !core.includes(`'${phrase.replace(/'/g, "\\'")}':`)),
     [],

@@ -365,7 +365,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
               {t('Save')}
             </Button>
             <Button icon="play" disabled={busy || changed || !data.hasAppUrl || scenario.steps.length === 0} onClick={() => setRunning(true)}>
-              {t('Run')}
+              {t('Run the scenario')}
             </Button>
             <Button variant="ghost" icon="trash" onClick={() => setDeleting(true)}>
               {t('Delete')}
