@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::model::{TEST_KIND, VERIFIES, VERIFIES_MANUAL};
+use crate::model::{IS_EXPLORATION, TEST_KIND, VERIFIES, VERIFIES_MANUAL};
 use crate::report::{normalize_time, ParsedRun};
 use crate::types::E2eStatus;
 
@@ -111,16 +111,22 @@ fn linked_issues(connection: &Connection, test_id: Id) -> ApiResult<Vec<(Id, boo
 /// A result as `refresh_tests` reads it: run, when, status, duration, attempts, message, error code.
 type LastResult = (Id, String, String, i64, i64, Option<String>, Option<String>);
 
-/// The newest run that has a result for the test decides what the test's `last_*` columns say.
-/// A test on several targets takes its worst result there.
+/// The newest run that has a result for the test decides what the test's `last_*` columns say:
+/// the newest run of the suite, when one has; an exploration only for a test no run of the suite
+/// has (the sign-in an exploration started signed in shares with the suite says what the suite
+/// did). A test on several targets takes its worst result there.
 pub fn refresh_tests(connection: &Connection, test_ids: &[Id]) -> ApiResult<()> {
+    let newest = format!(
+        "SELECT e.run_id, r.started_at, e.status, e.duration_ms, e.attempts, e.message, e.error_code
+         FROM e2e_result e JOIN e2e_run r ON r.id = e.run_id
+         WHERE e.test_id = ?1 AND e.run_id = (SELECT e2.run_id FROM e2e_result e2 JOIN e2e_run r ON r.id = e2.run_id WHERE e2.test_id = ?1
+                                              ORDER BY {IS_EXPLORATION}, r.started_at DESC, r.id DESC LIMIT 1)"
+    );
+
     for test_id in test_ids {
         let results: Vec<LastResult> = query_all(
             connection,
-            "SELECT e.run_id, r.started_at, e.status, e.duration_ms, e.attempts, e.message, e.error_code
-             FROM e2e_result e JOIN e2e_run r ON r.id = e.run_id
-             WHERE e.test_id = ?1 AND e.run_id = (SELECT e2.run_id FROM e2e_result e2 JOIN e2e_run r2 ON r2.id = e2.run_id WHERE e2.test_id = ?1
-                                                  ORDER BY r2.started_at DESC, r2.id DESC LIMIT 1)",
+            &newest,
             [test_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         )?;
@@ -141,6 +147,43 @@ pub fn refresh_tests(connection: &Connection, test_ids: &[Id]) -> ApiResult<()> 
     }
 
     Ok(())
+}
+
+/// Refreshes the tests of a run (`refresh_tests`): once a job ties it, it may turn out to be an
+/// exploration, whose results then give way to the suite's.
+pub fn refresh_run_tests(connection: &Connection, run_id: Id) -> ApiResult<()> {
+    let tests: Vec<Id> = query_all(connection, "SELECT DISTINCT test_id FROM e2e_result WHERE run_id = ?1", [run_id], |row| row.get(0))?;
+
+    refresh_tests(connection, &tests)
+}
+
+/// The tests whose `last_*` columns came from an exploration while a run of the suite has them
+/// too, refreshed: a sign-in an exploration ran before `refresh_tests` gave the suite's runs the
+/// say (TEAM-28). Once refreshed a test is none of these any more, so this finds nothing again.
+pub fn refresh_explored_tests(app: &hub_app::App) -> ApiResult<usize> {
+    let find = |connection: &Connection| {
+        query_all(
+            connection,
+            &format!(
+                "SELECT t.id FROM e2e_test t JOIN e2e_run r ON r.id = t.last_run_id
+                 WHERE r.explore IS NOT NULL AND {IS_EXPLORATION}
+                   AND EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND NOT {IS_EXPLORATION})"
+            ),
+            [],
+            |row| row.get::<_, Id>(0),
+        )
+    };
+
+    if app.read(find)?.is_empty() {
+        return Ok(0);
+    }
+
+    app.write(hub_app::Actor::system("Tests"), |tx| {
+        let tests = find(tx)?;
+        refresh_tests(tx, &tests)?;
+
+        Ok(tests.len())
+    })
 }
 
 /// Tells open pages that the tests of these issues changed.
@@ -215,8 +258,11 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
     )?;
     let run_id = new_id;
 
-    // A test on several targets is one test: it verifies what any of its results names.
-    let mut tests: BTreeMap<Id, BTreeSet<String>> = BTreeMap::new();
+    // A test on several targets is one test: it verifies what any of its results names. The
+    // sign-in an exploration was started after names nothing there (`ParsedRun::find_issue_keys`),
+    // and keeps the links the suite's runs gave it: `None`.
+    let mut tests: BTreeMap<Id, Option<BTreeSet<String>>> = BTreeMap::new();
+    let explores_only = run.explores_only();
 
     for result in &run.results {
         tx.execute(
@@ -234,8 +280,8 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
 
         tx.execute(
             "INSERT INTO e2e_result (run_id, test_id, variant, status, duration_ms, attempts, line, message, error_code, agent_steps, model_calls,
-                                     model_tokens, cost_usd, session, videos, screenshots)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                     model_tokens, cost_usd, session, videos, screenshots, setup)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             rusqlite::params![
                 run_id,
                 test_id,
@@ -253,10 +299,13 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
                 session.map(|session| session.to_stored()).transpose()?,
                 session.map(|session| session.videos()).unwrap_or(0),
                 session.map(|session| session.screenshots()).unwrap_or(0),
+                result.setup,
             ],
         )?;
 
-        tests.entry(test_id).or_default().extend(result.issue_keys.iter().cloned());
+        if let Some(keys) = tests.entry(test_id).or_insert_with(|| (!(explores_only && result.setup)).then(BTreeSet::new)) {
+            keys.extend(result.issue_keys.iter().cloned());
+        }
     }
 
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
@@ -264,6 +313,7 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
     let mut affected: BTreeSet<Id> = BTreeSet::new();
 
     for (test_id, keys) in &tests {
+        let Some(keys) = keys else { continue };
         let before = linked_issues(tx, *test_id)?;
         let mut named: Vec<Id> = Vec::new();
 

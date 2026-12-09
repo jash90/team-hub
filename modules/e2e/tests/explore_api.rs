@@ -318,6 +318,167 @@ async fn a_test_in_a_file_named_explore_from_a_run_of_the_suite_is_still_a_test(
     assert_eq!((page["tests"][0]["file"].as_str(), page["counts"]["failing"].clone()), (Some("explore"), json!(1)));
 }
 
+// ---------- an exploration started signed in (TEAM-28 follow-up) ----------
+
+/// The report of `e2e explore --session owner` (TEAM-27), as run 15 of project AT had it: the setup
+/// test that signs in as the office owner, then the exploration. `kind` is what the report says of
+/// the setup (`None`: nothing, as a report before `kind` did).
+fn signed_in_report(id: &str, started_at: &str, setup_file: &str, kind: Option<&str>, setup_status: &str) -> String {
+    let mut report: Value = serde_json::from_str(&exploration_at(id, started_at, GOAL)).unwrap();
+    let mut setup = json!({ "id": "5e7095e7095e7095e7095e7095e7095e", "titlePath": ["sign in as the office owner"], "file": setup_file, "targetId": "web",
+                            "status": setup_status, "attempts": [] });
+
+    if let Some(kind) = kind {
+        setup["kind"] = json!(kind);
+    }
+
+    report["run"]["results"].as_array_mut().unwrap().insert(0, setup);
+
+    report.to_string()
+}
+
+/// What the Tests page, the list of explorations and agents say of the project WEB.
+async fn suite_view(app: &App, viewer: &Client) -> (Value, Value, Value) {
+    let page = viewer.get("/projects/WEB").await;
+    let explorations = viewer.get("/projects/WEB/explorations").await;
+    let failing = E2eModule.call_tool(app, &viewer.user, "list_failing_tests", &json!({ "projectKey": "WEB" })).unwrap().unwrap();
+
+    (page, explorations, failing)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_started_signed_in_is_listed_with_the_explorations_and_its_sign_in_is_no_test_of_the_suite() {
+    let Hub { app, dev, runner, viewer, .. } = hub().await;
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "session": "owner" })).await;
+    let id = job["id"].as_i64().unwrap();
+    // Started signed in, it goes only to a runner that starts one so (TEAM-27).
+    assert_eq!(runner.post("/jobs/claim", claim("explorer", &["run", "explore", "org-model"])).await["job"]["id"], json!(id));
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+
+    // The sign-in failed: were the run taken for one of the suite, its failure would be the project's.
+    let report = signed_in_report("explore-run-15", "2026-12-08T10:00:00.000Z", "setup/owner.setup.e2e.ts", Some("setup"), "failed");
+    let (status, posted) = post_report(&runner, &format!("/projects/WEB/runs?job={id}"), &report).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    let run_id = posted["run"]["id"].clone();
+    assert_eq!(posted["run"]["explored"], json!(true));
+
+    let shows_it_as_an_exploration = |(page, explorations, failing): (Value, Value, Value)| {
+        assert_eq!(explorations["explorations"].as_array().unwrap().iter().map(|item| item["id"].clone()).collect::<Vec<_>>(), vec![run_id.clone()]);
+        assert_eq!((page["latestRun"].clone(), page["runs"][0]["explored"].clone()), (Value::Null, json!(true)));
+        assert_eq!((page["tests"].clone(), page["counts"]["total"].clone(), page["counts"]["failing"].clone()), (json!([]), json!(0), json!(0)));
+        assert_eq!((failing["latestRun"].clone(), failing["tests"].clone(), failing["failing"].clone()), (Value::Null, json!(0), json!([])));
+    };
+    shows_it_as_an_exploration(suite_view(&app, &viewer).await);
+
+    // Its run keeps both results, the sign-in first among the failures, for the session view.
+    let detail = viewer.get(&format!("/runs/{run_id}")).await;
+    assert_eq!(detail["run"]["explored"], json!(true));
+    let files: Vec<&str> = detail["results"].as_array().unwrap().iter().map(|result| result["file"].as_str().unwrap()).collect();
+    assert_eq!(files, vec!["explore", "setup/owner.setup.e2e.ts"]);
+
+    // Run 15 as production stored it, before a result said it was a setup: the job that produced
+    // it still makes it an exploration, with no change to its rows.
+    app.db.write(|tx| Ok(tx.execute("UPDATE e2e_result SET setup = 0", [])?)).unwrap();
+    shows_it_as_an_exploration(suite_view(&app, &viewer).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_job_a_run_is_an_exploration_when_nothing_but_setups_ran_beside_it() {
+    let Hub { runner, viewer, .. } = hub().await;
+
+    // Posted by CI: the report says the sign-in is a setup.
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &signed_in_report("ci-signed-in", "2026-12-08T10:00:00.000Z", "setup/owner.setup.e2e.ts", Some("setup"), "passed")).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    assert_eq!(posted["run"]["explored"], json!(true));
+
+    // A test of the suite beside the exploration, which no job explains, keeps it a run of the suite (TEAM-25).
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &signed_in_report("ci-suite", "2026-12-08T11:00:00.000Z", "tests/owner.e2e.ts", None, "passed")).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    assert_eq!(posted["run"]["explored"], json!(false));
+    assert_eq!(viewer.get("/projects/WEB").await["latestRun"]["id"], posted["run"]["id"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_the_suite_shares_with_an_exploration_keeps_what_the_runs_of_the_suite_said() {
+    let Hub { app, runner, viewer, .. } = hub().await;
+    let setup_file = "setup/owner.setup.e2e.ts";
+    // The suite signs in too, and passes; an hour later the exploration's sign-in fails.
+    let mut suite: Value = serde_json::from_str(&suite_report()).unwrap();
+    suite["run"]["results"].as_array_mut().unwrap().insert(
+        0,
+        json!({ "id": "5e7095e7095e7095e7095e7095e7095f", "kind": "setup", "titlePath": ["sign in as the office owner"], "file": setup_file, "targetId": "web", "status": "passed", "attempts": [] }),
+    );
+    let (_, posted) = post_report(&runner, "/projects/WEB/runs", &suite.to_string()).await;
+    let suite_id = posted["run"]["id"].clone();
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &signed_in_report("explore-later", "2026-12-08T10:00:00.000Z", setup_file, Some("setup"), "failed")).await;
+    assert_eq!((status, posted["run"]["explored"].clone()), (StatusCode::OK, json!(true)), "{posted}");
+
+    let sign_in = |page: &Value| page["tests"].as_array().unwrap().iter().find(|test| test["file"] == setup_file).cloned().expect("the sign-in is a test of the suite");
+    let (page, _, failing) = suite_view(&app, &viewer).await;
+    assert_eq!((sign_in(&page)["status"].as_str(), sign_in(&page)["lastRunId"].clone()), (Some("passed"), suite_id.clone()));
+    assert_eq!((page["counts"]["total"].clone(), page["counts"]["failing"].clone(), page["latestRun"]["id"].clone()), (json!(2), json!(0), suite_id.clone()));
+    assert_eq!(failing["failing"], json!([]));
+
+    // Production's sign-in still says what the exploration did (stored before the suite had the
+    // say); the server sets it right once, when it starts.
+    let explored_id = posted["run"]["id"].as_i64().unwrap();
+    app.db
+        .write(|tx| Ok(tx.execute("UPDATE e2e_test SET last_run_id = ?1, last_status = 'failed' WHERE file = ?2", (explored_id, setup_file))?))
+        .unwrap();
+    assert_eq!(sign_in(&viewer.get("/projects/WEB").await)["status"], "failed");
+    assert_eq!(hub_mod_e2e::ingest::refresh_explored_tests(&app).unwrap(), 1);
+    assert_eq!((sign_in(&viewer.get("/projects/WEB").await)["status"].as_str(), sign_in(&viewer.get("/projects/WEB").await)["lastRunId"].clone()), (Some("passed"), suite_id));
+    assert_eq!(hub_mod_e2e::ingest::refresh_explored_tests(&app).unwrap(), 0, "nothing is left to set right");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_the_suite_shares_with_an_exploration_keeps_the_issue_it_verifies() {
+    let Hub { app, admin, runner, viewer, .. } = hub().await;
+    let key = issue(&app, &admin, "WEB", "Office owners sign in");
+    let setup_file = "setup/owner.setup.e2e.ts";
+    let title = format!("sign in as {key}'s office owner");
+    // The suite's sign-in names the issue, so the suite links it.
+    let mut suite: Value = serde_json::from_str(&suite_report()).unwrap();
+    suite["run"]["results"].as_array_mut().unwrap().insert(
+        0,
+        json!({ "id": "5e7095e7095e7095e7095e7095e7095f", "kind": "setup", "titlePath": [title], "file": setup_file, "targetId": "web", "status": "passed", "attempts": [] }),
+    );
+    post_report(&runner, "/projects/WEB/runs", &suite.to_string()).await;
+    let linked = || {
+        let tests = E2eModule.call_tool(&app, &viewer.user, "get_issue_tests", &json!({ "key": key })).unwrap().unwrap();
+        tests["tests"].as_array().unwrap().iter().map(|test| test["file"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(linked(), vec![setup_file]);
+
+    // An exploration started after the same sign-in has no say in what the sign-in verifies.
+    let mut explored: Value = serde_json::from_str(&signed_in_report("explore-later", "2026-12-08T10:00:00.000Z", setup_file, Some("setup"), "passed")).unwrap();
+    explored["run"]["results"][0]["titlePath"] = json!([title]);
+    let (status, posted) = post_report(&runner, "/projects/WEB/runs", &explored.to_string()).await;
+    assert_eq!((status, posted["run"]["explored"].clone()), (StatusCode::OK, json!(true)), "{posted}");
+    assert_eq!(linked(), vec![setup_file], "the exploration kept the link the suite made");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_only_explorations_ran_has_not_ended_in_the_catalog_of_a_branch() {
+    let Hub { dev, runner, .. } = hub().await;
+    let setup_file = "setup/owner.setup.e2e.ts";
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let (status, _) = post_report(&runner, "/projects/WEB/runs", &signed_in_report("explore-only", "2026-12-08T10:00:00.000Z", setup_file, Some("setup"), "failed")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The branch lists the sign-in, which no run of the suite has run yet.
+    let job = dev.post("/projects/WEB/catalog", json!({ "ref": "main", "sha": sha })).await["job"]["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/jobs/claim", claim("lister", &["run", "list", "suites"])).await["job"]["id"], json!(job));
+    runner.patch(&format!("/jobs/{job}"), json!({ "state": "running", "step": "listing", "commit": sha })).await;
+    let sign_in = json!({ "id": "sign-in", "file": setup_file, "title": "sign in as the office owner", "titlePath": ["sign in as the office owner"], "kind": "setup",
+                          "tags": [], "source": { "file": setup_file, "line": 3, "column": 1 }, "sessions": [], "target": "web", "agent": "default", "disposition": "run" });
+    assert_eq!(runner.post(&format!("/jobs/{job}/catalog"), json!({ "pairs": [sign_in] })).await["tests"], 1);
+    assert_eq!(runner.post(&format!("/jobs/{job}/finish"), json!({})).await["state"], "succeeded");
+
+    let tests = dev.get(&format!("/projects/WEB/catalog?sha={sha}")).await["catalog"]["tests"].clone();
+    assert_eq!((tests[0]["file"].as_str(), tests[0]["status"].clone()), (Some(setup_file), Value::Null), "{tests}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_without_a_report_fails_and_says_so() {
     let Hub { dev, runner, .. } = hub().await;

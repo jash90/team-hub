@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use hub_core::Id;
+use hub_core::{Id, StatusCategory};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -282,6 +282,65 @@ pub struct E2eRunDetail {
     /// "Exploring the app"): the goal, budgets, why it ended, the summary, steps and findings.
     #[ts(type = "Record<string, unknown> | null")]
     pub explore: Option<serde_json::Value>,
+    /// The issues findings of `explore` were filed as, those the viewer may see.
+    pub finding_issues: Vec<E2eFindingIssue>,
+}
+
+/// The issue a finding of an exploration was filed as (`POST /runs/{id}/finding-issues`).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eFindingIssue {
+    /// The finding's key: its `id` in the record, else `#` and its index (`findings::finding_key`).
+    pub finding: String,
+    pub key: String,
+    pub summary: String,
+    /// The name of the issue's status, and its category.
+    pub status: String,
+    pub category: StatusCategory,
+}
+
+/// A finding to file as an issue: what the issue says, as the person read it in the dialog.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eFindingDraft {
+    /// The finding's key (`E2eFindingIssue.finding`).
+    pub finding: String,
+    pub summary: String,
+    pub description: String,
+}
+
+/// Findings of one exploration to file as issues of its project, each of the type given (the
+/// project's default type when none is).
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eFileFindings {
+    #[serde(default)]
+    #[ts(optional)]
+    pub type_id: Option<Id>,
+    pub findings: Vec<E2eFindingDraft>,
+}
+
+/// A finding that could not be filed, and why.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eFindingFailure {
+    pub finding: String,
+    pub error: String,
+}
+
+/// What filing findings came to: the issues made, each linked to its finding; the findings that
+/// already had an issue (or were asked for twice), which got none; and those that failed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eFindingIssues {
+    pub created: Vec<E2eFindingIssue>,
+    pub skipped: Vec<String>,
+    pub failed: Vec<E2eFindingFailure>,
 }
 
 /// One past exploration of a project (`GET /projects/{key}/explorations`), read from the record

@@ -14,10 +14,12 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::ingest::{delete_run, delete_test, project_keys, set_manual_link, store_run, RunMeta};
+use crate::ingest::{delete_run, delete_test, project_keys, refresh_run_tests, set_manual_link, store_run, RunMeta};
 use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorations, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION, IS_EXPLORATION_TEST};
-use crate::types::{E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession};
-use crate::{artifacts, branches, catalog, jobs, report, session, settings};
+use crate::types::{
+    E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eFileFindings, E2eFindingIssues, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession,
+};
+use crate::{artifacts, branches, catalog, findings, jobs, report, session, settings};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -34,6 +36,7 @@ pub fn routes() -> Router<App> {
         .route("/projects/{key}/runs", post(post_run).layer(DefaultBodyLimit::max(MAX_REPORT_BYTES)))
         .route("/projects/{key}/explorations", get(explorations))
         .route("/runs/{id}", get(run_detail).delete(remove_run))
+        .route("/runs/{id}/finding-issues", post(file_findings))
         .route("/results/{id}", get(result_session))
         .route("/tests/{id}", delete(remove_test))
         .route("/tests/{id}/issues/{issue_key}", put(link_issue).delete(unlink_issue))
@@ -166,6 +169,12 @@ async fn post_run(
 
             if let Some(job_id) = of_job.job {
                 jobs::tie_run(tx, job_id, stored.run_id, &run)?;
+
+                // Tied to an `explore` job, the run is an exploration, which `store_run` may not have
+                // known: its sign-in gives way to what the suite's runs said of it.
+                if stored.created && run.explore.is_some() && is_exploration_run(tx, stored.run_id)? {
+                    refresh_run_tests(tx, stored.run_id)?;
+                }
             }
 
             Ok(stored)
@@ -198,11 +207,23 @@ async fn run_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
             let explore: Option<String> = connection.query_row("SELECT explore FROM e2e_run WHERE id = ?1", [id], |row| row.get(0))?;
             let explore = explore.and_then(|text| serde_json::from_str(&text).ok());
 
-            Ok(E2eRunDetail { results: run_results(connection, &user, id)?, job_id: jobs::job_of_run(connection, id)?, run, explore })
+            Ok(E2eRunDetail {
+                results: run_results(connection, &user, id)?,
+                job_id: jobs::job_of_run(connection, id)?,
+                finding_issues: findings::finding_issues(connection, &user, id)?,
+                run,
+                explore,
+            })
         })
     })
     .await
     .map(Json)
+}
+
+/// Files findings of the run's exploration as issues, each linked to its finding; for those who
+/// may edit the project. One finding or all of them at once.
+async fn file_findings(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<E2eFileFindings>) -> Reply<E2eFindingIssues> {
+    app.run_blocking(move |app| findings::file_findings(app, &user, id, &request)).await.map(Json)
 }
 
 /// One result of a run with what its report said happened: the session view's data.
@@ -249,6 +270,11 @@ async fn remove_test(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
     .await?;
 
     Ok(Json(Value::Null))
+}
+
+/// Whether the run was an exploration of the app (`IS_EXPLORATION`).
+fn is_exploration_run(connection: &Connection, run_id: Id) -> ApiResult<bool> {
+    Ok(query_one(connection, &format!("SELECT {IS_EXPLORATION} FROM e2e_run r WHERE r.id = ?1"), [run_id], |row| row.get::<_, bool>(0))?.unwrap_or(false))
 }
 
 /// Whether the test is the result of an exploration (`project_tests` leaves it out): it verifies

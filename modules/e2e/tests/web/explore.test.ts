@@ -15,12 +15,29 @@ const { createElement: h } = await import('react');
 const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel, sessionProblem, SESSION_MAX } = await import(
   '../../web/explore-dialog.tsx'
 );
-const { ENDED_TEXT, KIND_TEXT, SEVERITY_TEXT, STEP_STATUS_TEXT, canFileBug, evidenceOf, explorationOf, explorationsOnly, modelFact, orderFindings, reportOf, sessionStepOf, stepsRun } = await import(
-  '../../web/exploration.ts'
-);
-const { fileBug, findingDescription } = await import('../../web/actions.tsx');
+const {
+  ENDED_TEXT,
+  KIND_TEXT,
+  SEVERITY_TEXT,
+  STEP_STATUS_TEXT,
+  canFileBug,
+  evidenceOf,
+  explorationOf,
+  explorationsOnly,
+  findingTypes,
+  findingsToFile,
+  issueOf,
+  modelFact,
+  orderFindings,
+  reportOf,
+  sessionStepOf,
+  stepsRun,
+  toggled,
+  unfiled,
+} = await import('../../web/exploration.ts');
+const { fileBug, filedText, findingDescription, findingDraft, keepsDialog } = await import('../../web/actions.tsx');
 const { offsetIn, recordingFor } = await import('../../web/player.tsx');
-const { ExplorationReportView, ExplorationRow, StepRow, firstPageKey, recordingNote } = await import('../../web/exploration-report.tsx');
+const { ExplorationReportView, ExplorationRow, StepRow, firstPageKey, olderPages, recordingNote } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
 
 type Settings = Parameters<typeof exploreBlocker>[0];
@@ -279,6 +296,7 @@ test('the report reads every step and finding of the record as the framework wro
     durationMs: 25000,
   });
   assert.deepEqual(report.findings[2], {
+    key: 'finding-3',
     index: 2,
     kind: 'issue',
     severity: 5,
@@ -313,7 +331,7 @@ test('the report takes what is missing or of another shape as not said, and leav
       maxSteps: null,
       timeoutMs: null,
       steps: [{ index: 2, title: '', instruction: 'Go', status: null, summary: null, errorCode: null, startedAt: null, durationMs: null }],
-      findings: [{ index: 1, kind: 'issue', severity: null, title: '', expected: '', actual: '', reproduction: ['Open /'], path: null, step: null, artifactId: null }],
+      findings: [{ key: '#1', index: 1, kind: 'issue', severity: null, title: '', expected: '', actual: '', reproduction: ['Open /'], path: null, step: null, artifactId: null }],
       trimmed: { steps: 0, findings: 2 },
     },
   );
@@ -558,7 +576,15 @@ test('every phrase of explorations has its Polish', () => {
       'Finding of an exploration',
       'Open the screenshot',
       'Created {key}',
-      'An exploration is no test: the new issue is linked to none.',
+      'The finding shows the new issue from now on. An exploration is no test: the issue is linked to none.',
+      'Created {count} issues: {keys}',
+      '{count} findings already had an issue',
+      '{count} findings could not be filed: {reason}',
+      'Create issues for {count} findings',
+      'Create {count} issues',
+      'Issue type',
+      'Issues',
+      'Each issue says what was expected and what happened, how to get there, the page, the run and the screenshot, as “Create issue” on one finding does.',
     ],
     'index.tsx': ['Explorations'],
     'settings.tsx': [
@@ -597,8 +623,9 @@ test('every phrase of explorations has its Polish', () => {
       file,
     );
   }
-  // What the core already translates.
-  const core = ['Cancel', 'No repository is set for this project’s tests.'];
+  // What the core already translates. Not its "Created" (`Utworzone`, a column of the issue list):
+  // a filed finding says what the toast that filed it said (`Utworzono {key}`).
+  const core = ['Cancel', 'No repository is set for this project’s tests.', 'Issues'];
 
   assert.deepEqual(
     ours.filter((phrase) => !core.includes(phrase) && !(phrase in polish)),
@@ -622,4 +649,124 @@ test('a queued exploration says its model is decided when a runner takes it, not
       assert.ok(polish[text], text);
     }
   }
+});
+
+// ---------- findings filed as issues (TEAM-28 follow-up) ----------
+
+type FindingIssue = Parameters<typeof issueOf>[1][number];
+
+const filed = (finding: string, key: string, category: FindingIssue['category'] = 'todo'): FindingIssue => ({ finding, key, summary: `Summary of ${key}`, status: category === 'done' ? 'Done' : 'To Do', category });
+
+test('a finding is known by the key the server knows it by: its id, else its index', () => {
+  // The record of `findings::tests` on the server, read the same way.
+  const record = { findings: [{ id: 'f-1', index: 0, kind: 'issue' }, { index: 4, kind: 'warning' }, { id: '  ', kind: 'issue' }, { id: 'f-9', kind: 'note' }, 'not a finding', { id: 'f-5', index: 5, kind: 'warning' }] };
+
+  assert.deepEqual((reportOf(record) as Report).findings.map((finding) => finding.key), ['f-1', '#4', '#2', 'f-5']);
+});
+
+test('a finding filed as an issue shows the issue and its status in place of the button, to editors and viewers alike, also after a reload', () => {
+  const report = reportOf(explored) as Report;
+  const run = { id: 9, durationMs: 240000, costUsd: 0.4213 } as unknown as Parameters<typeof ExplorationReportView>[0]['run'];
+  const issues = [filed('finding-3', 'WEB-41'), filed('finding-1', 'WEB-42', 'done')];
+  const page = (canEdit: boolean, findingIssues: FindingIssue[]) =>
+    render(
+      h(ExplorationReportView, {
+        report,
+        run,
+        results: [],
+        findingIssues,
+        project: project(canEdit ? 'member' : 'viewer'),
+        data: { canEdit, bugTypeId: 3 } as Parameters<typeof ExplorationReportView>[0]['data'],
+        act: () => undefined,
+      }),
+    );
+  const editor = page(true, issues);
+
+  // Four findings still have the button; the two filed show their issue, which opens it.
+  assert.equal(editor.match(/>Create bug</g)?.length, 4);
+  assert.match(editor, /Created <a[^>]*href="\/issue\/WEB-41"[^>]*>WEB-41<\/a>/);
+  assert.match(editor, /href="\/issue\/WEB-42" class="issue-key issue-key-done"/);
+  assert.match(editor, />To Do</);
+  assert.match(editor, />Done</);
+  // Only findings without an issue can be chosen, and "Create issues" files those.
+  assert.equal(editor.match(/type="checkbox"/g)?.length, 4);
+  assert.match(editor, />Create issues for all \(4\)</);
+  // A viewer sees the issues, but neither a button nor a box.
+  const viewer = page(false, issues);
+  assert.match(viewer, /Created <a[^>]*>WEB-41<\/a>/);
+  assert.doesNotMatch(viewer, />Create (bug|issue)|type="checkbox"|Create issues for/);
+  // Every finding filed: nothing is left to file at once.
+  const all = page(true, report.findings.map((finding, n) => filed(finding.key, `WEB-${n + 1}`)));
+  assert.doesNotMatch(all, />Create bug<|Create issues for|type="checkbox"/);
+});
+
+test('"Create issues" files the chosen findings, else all of them, never one that has its issue', () => {
+  const findings = ['a', 'b', 'c', 'd'].map((key) => ({ key }));
+  const issues = [filed('b', 'WEB-1')];
+  const keys = (list: { key: string }[]) => list.map((finding) => finding.key);
+
+  assert.deepEqual(keys(unfiled(findings, issues)), ['a', 'c', 'd']);
+  assert.equal(issueOf({ key: 'b' }, issues)?.key, 'WEB-1');
+  assert.equal(issueOf({ key: 'a' }, issues), null);
+  // None chosen: all that have no issue.
+  assert.deepEqual(keys(findingsToFile(findings, issues, new Set())), ['a', 'c', 'd']);
+  // Some chosen: those, in the report's order; one chosen that got its issue meanwhile is left out.
+  assert.deepEqual(keys(findingsToFile(findings, issues, new Set(['d', 'b', 'a']))), ['a', 'd']);
+  // Only filed ones chosen: as if none were.
+  assert.deepEqual(keys(findingsToFile(findings, issues, new Set(['b']))), ['a', 'c', 'd']);
+  assert.deepEqual(keys(findingsToFile(findings, [...issues, filed('a', 'WEB-2'), filed('c', 'WEB-3'), filed('d', 'WEB-4')], new Set())), []);
+  // A box ticks and unticks.
+  const chosen = toggled(new Set(['a']), 'c');
+  assert.deepEqual([...chosen].sort(), ['a', 'c']);
+  assert.deepEqual([...toggled(chosen, 'a')], ['c']);
+});
+
+test('findings are filed as the project’s Bug when it has one, else its first type of its own, never an epic or a subtask', () => {
+  const types = [
+    { id: 1, level: 'epic', name: 'Epic' },
+    { id: 2, level: 'standard', name: 'Task' },
+    { id: 3, level: 'standard', name: 'Bug' },
+    { id: 4, level: 'subtask', name: 'Subtask' },
+  ];
+
+  assert.deepEqual(findingTypes(types, 3), { types: [types[1], types[2]], chosen: 3 });
+  assert.deepEqual(findingTypes(types, null).chosen, 2);
+  assert.deepEqual(findingTypes(types, 4).chosen, 2);
+  assert.deepEqual(findingTypes([types[0]], null), { types: [], chosen: null });
+});
+
+test('a finding filed at once says what the single dialog says, and the toast tells what came of it', () => {
+  const report = reportOf(explored) as Report;
+  const bug = { finding: report.findings[2], runId: 9, stepTitle: 'Discount code', screenshotUrl: '/api/m/e2e/artifacts/41' };
+
+  assert.deepEqual(findingDraft(project('member'), bug), {
+    finding: 'finding-3',
+    summary: 'A valid discount code is refused',
+    description: findingDescription(project('member'), bug),
+  });
+  assert.equal(findingDraft(project('member'), { ...bug, finding: { ...bug.finding, title: '' } }).summary, 'Finding of an exploration');
+  assert.deepEqual(findingDraft(project('member'), bug, ' Edited ', 'Body').summary, ' Edited ');
+
+  assert.deepEqual(filedText({ created: [filed('finding-3', 'WEB-7')], skipped: [], failed: [] }), { text: 'Created WEB-7', tone: undefined });
+  assert.deepEqual(filedText({ created: [filed('a', 'WEB-7'), filed('b', 'WEB-8')], skipped: ['c'], failed: [] }), {
+    text: 'Created 2 issues: WEB-7, WEB-8. 1 findings already had an issue',
+    tone: undefined,
+  });
+  assert.deepEqual(filedText({ created: [], skipped: [], failed: [{ finding: 'a', error: 'Every finding needs a summary' }] }), {
+    text: '1 findings could not be filed: Every finding needs a summary',
+    tone: 'error',
+  });
+  // A dialog closes once anything came of it; with nothing but a failure it stays, with what was typed.
+  assert.equal(keepsDialog({ created: [], skipped: [], failed: [{ finding: 'a', error: 'x' }] }), true);
+  assert.equal(keepsDialog({ created: [filed('b', 'WEB-9')], skipped: [], failed: [{ finding: 'a', error: 'x' }] }), false);
+  assert.equal(keepsDialog({ created: [], skipped: ['a'], failed: [] }), false);
+});
+
+test('older explorations follow only the first page they were loaded after, so a new first page never shows them twice', () => {
+  type Older = Parameters<typeof olderPages>[0];
+  const older: Older = { key: '12,11,10', items: [{ id: 9 }, { id: 8 }] as Older['items'], more: false };
+
+  assert.equal(olderPages(older, '12,11,10'), older);
+  // A new exploration arrived: the same render already leaves the older rows out (run 10 would be listed twice).
+  assert.deepEqual(olderPages(older, '13,12,11'), { key: '13,12,11', items: [], more: null });
 });

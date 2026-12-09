@@ -70,6 +70,11 @@ pub fn test_app_with(host: Arc<CodeHost>) -> App {
     application(vec![Arc::new(E2eModule) as Arc<dyn Module>, host])
 }
 
+/// The same with another module beside them.
+pub fn test_app_also(module: Arc<dyn Module>) -> App {
+    application(vec![Arc::new(E2eModule) as Arc<dyn Module>, Arc::new(CodeHost::default()), module])
+}
+
 /// This module alone: no module connects repositories or gives git access.
 pub fn bare_app() -> App {
     application(vec![Arc::new(E2eModule) as Arc<dyn Module>])

@@ -455,10 +455,18 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   result of `GET /runs/{id}` and of `GET /results/{id}` says so as `exploration: true` (the same
   test the link is refused by, in a run that explored only or in a run of the suite that also
   explored), and "Create bug", which links the issue it makes, is not offered for it.
-- **Among the runs**: a run is an exploration when its report carries `run.explore` and none of its
-  results is outside the virtual file `explore`; a run of the suite whose report also carries
-  `run.explore` (the framework explored what a change affects beside the tests) stays a run of the
-  suite. The project's runs list an exploration, with `explored: true` (an "exploration" tag), but
+- **Among the runs**: a run is an exploration when its report carries `run.explore` and either an
+  `explore` job produced it, or none of its results is outside the virtual file `explore` but a
+  setup test (`kind: "setup"` in the report, kept as `e2e_result.setup`; a result stored before
+  that by `.setup.` in the name of its file, as JUnit tells it too): an exploration started signed
+  in runs the suite's sign-in before it explores (TEAM-28 follow-up). This is asked when a run is
+  read, so a run stored earlier is placed by the same rule. A run of the suite whose report also
+  carries `run.explore` (the framework explored what a change affects beside the tests), and no job
+  of kind `explore` explains, stays a run of the suite. The sign-in of an exploration is no test of
+  the suite: a test only explorations ran is not among the project's tests (nor in its counts or
+  `list_failing_tests`), its issue keys link nothing, and a test the suite shares with an exploration
+  takes its `last_*` result from the newest run of the suite (a stale one from before this is set
+  right once when the server starts, `ingest::refresh_explored_tests`). The project's runs list an exploration, with `explored: true` (an "exploration" tag), but
   it is never the project's `latestRun` (the Tests page, `list_failing_tests`): that is the newest
   run of the suite, and a project with only explorations has none. A test's history is
   read from the runs of the suite alone, and an issue shows the tests panel only once its project
@@ -472,9 +480,25 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   step and its screenshot. A finding's `artifactId` is the report's id of an artifact of the
   exploration's result (what `e2e explore` registers its evidence as, `@e2e-dev/core`
   `agent/act.js` → `attachScreenshot`), which `GET /results/{id}` names `ref`, with the uploaded file
-  as `artifactId` once the runner has sent it. Whoever may edit the project can file a finding as an
-  issue ("Create bug": `POST /api/issues` with the finding as its description); the issue is linked
-  to no test, since an exploration verifies none.
+  as `artifactId` once the runner has sent it.
+- **Findings filed as issues** (TEAM-28 follow-up): whoever may edit the project files a finding
+  ("Create bug" on it), or several at once ("Create issues for all (N)" over the findings without
+  an issue, or for those ticked), with
+  `POST /runs/{id}/finding-issues` `{ typeId?, findings: [{ finding, summary, description }] }`.
+  `finding` is the finding's key: its `id` in the record, else `#` and its `index` (else its place
+  in the list), of a finding of kind `issue` or `warning`. The web app writes each description as
+  the dialog shows it (expected, actual, the steps to reproduce, the page, the run and the
+  screenshot). Each issue is made and linked to its finding (`e2e_finding_issue`, one issue per
+  finding of a run) in a transaction of its own, so one that fails leaves the others; a finding that
+  has its issue already, or is asked for twice, gets none. It answers
+  `{ created: E2eFindingIssue[], skipped: string[], failed: [{ finding, error }] }`. Refused: a
+  viewer (403); another organization (404); no findings in the run, none asked for, more than 200,
+  a key the run does not have, an empty summary, a type of another project or not of the standard
+  level (400). `GET /runs/{id}` returns `findingIssues` (`finding`, the issue's `key`, `summary`,
+  `status` and its `category`), of the issues the viewer may see, and the report shows "Created
+  WEB-12" with its status in place of the button, also after a reload. A deleted issue takes its
+  link with it, and the finding can be filed again. The issue is linked to no test, since an
+  exploration verifies none.
 - **Past explorations**: `GET /projects/{key}/explorations?before=&limit=` lists the project's
   explorations as the runs list orders them (newest `startedAt` first), `limit` of them (40 unless
   asked, 1 to 100), those after the run `before` names when it is given, with `more` when older ones
