@@ -56,6 +56,14 @@ pub const SCENARIO_RUN_CONFIG: &str = "e2e.team-hub-scenario-run.config.ts";
 /// The test of a scenario composed in team-hub, among the files of team-hub's own suite: the one name
 /// the server gives it (`hub_mod_e2e::library_test::TEST_FILE`).
 pub const SCENARIO_RUN_FILE: &str = "tests/scenario.e2e.ts";
+/// The folder of team-hub's own suite a scenario's test files go into (TEAM-89, docs/e2e-jobs.md →
+/// "Test files"): its upload steps name `fixtures/<name>` (`hub_mod_e2e::library_test::FIXTURES`). Not
+/// hidden: e2e's upload tool refuses hidden paths.
+pub const FIXTURES: &str = "fixtures";
+/// The test files one scenario's run is handed, at most (`hub_mod_e2e::library_test::MAX_TEST_FILES`), and
+/// the largest one (the server takes 25 MB).
+const MAX_TEST_FILES: usize = 64;
+const MAX_TEST_FILE_BYTES: u64 = 25 * 1024 * 1024;
 /// The files of tests one job verifies, at most, and what they hold together.
 const MAX_SCENARIO_FILES: usize = 16;
 const MAX_SCENARIO_BYTES: usize = 1024 * 1024;
@@ -245,6 +253,44 @@ pub struct ClaimedJob {
     /// no suite or there is no repository (a server from before TEAM-24 sends none).
     #[serde(default)]
     pub scaffold: Option<JobScaffold>,
+    /// For a scenario's run whose upload steps use test files (TEAM-89): each file to download to
+    /// `fixtures/<name>` of team-hub's own suite before the run.
+    #[serde(default, rename = "testFiles")]
+    pub test_files: Vec<JobTestFile>,
+}
+
+/// A test file a scenario's run is handed (docs/e2e-jobs.md → "Test files"): downloaded from
+/// `GET /jobs/{id}/test-files/{fileId}` and checked by its size and SHA-256 (hex).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct JobTestFile {
+    pub id: i64,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+/// The name of a test file as it is written into `fixtures/`: a plain, visible file name, as the
+/// server keeps it. Anything else is refused, whatever the server sent.
+pub fn checked_test_file_name(name: &str) -> Result<&str, String> {
+    let plain = !name.is_empty()
+        && name.chars().count() <= 128
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\'])
+        && !name.contains("..")
+        && !name.chars().any(char::is_control)
+        && Path::new(name).components().count() == 1;
+
+    match plain {
+        true => Ok(name),
+        false => Err(format!("\"{name}\" is not a name a test file can have in team-hub's own suite.")),
+    }
+}
+
+/// The SHA-256 of `bytes`, in lowercase hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// team-hub's own e2e suite (TEAM-24, docs/e2e-jobs.md → "Without a suite in the repository"): the
@@ -818,6 +864,7 @@ struct Handed<'a> {
     model: Option<&'a JobModel>,
     scenarios: Option<&'a JobScenarios>,
     scaffold: Option<&'a JobScaffold>,
+    test_files: &'a [JobTestFile],
 }
 
 /// The suite a job works in, below the job's folder: the repository's own (`src/<dir>`), or
@@ -915,7 +962,7 @@ impl JobRunner {
     pub async fn run_next(&self, stop: &mut watch::Receiver<bool>) -> CoreResult<bool> {
         let identity = self.core.job_identity()?;
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
-        let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold }) = claimed else { return Ok(false) };
+        let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold, test_files }) = claimed else { return Ok(false) };
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
@@ -940,7 +987,7 @@ impl JobRunner {
             false => format!("Test job {} for {}: the app alone, no repository", job.id, job.project_key),
         });
 
-        let handed = Handed { model: model.as_ref(), scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref() };
+        let handed = Handed { model: model.as_ref(), scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref(), test_files: &test_files };
         let outcome = self.carry_out(&job, &settings, work, handed, &folder, &mut session, stop).await;
         let error = outcome.as_ref().err().map(Failure::text);
 
@@ -1186,6 +1233,46 @@ impl JobRunner {
         Ok((Place { below, config: OWN_SUITE_CONFIG.to_string(), dir: dir.to_string(), own: true }, model))
     }
 
+    /// The test files a scenario's upload steps use (TEAM-89, docs/e2e-jobs.md → "Test files"): each
+    /// downloaded from team-hub and written to `fixtures/<name>` of team-hub's own suite, the job's
+    /// user's like the rest of it, never through a link. A file that does not come, or comes with
+    /// another size or SHA-256 than the claim said, fails the job with why.
+    async fn fetch_test_files(&self, job: &TestJob, files: &[JobTestFile], folder: &Path, place: &Place, owner: Option<(u32, u32)>, session: &mut Session) -> Result<(), Failure> {
+        if files.is_empty() {
+            return Ok(());
+        }
+
+        if files.len() > MAX_TEST_FILES {
+            return Err(Failure::because(format!("The scenario came with {} test files, more than the {MAX_TEST_FILES} a run takes.", files.len())));
+        }
+
+        make_folders_below(folder, &place.below, Path::new(FIXTURES), owner).map_err(|error| Failure::because(format!("The folder of the test files could not be made: {error}")))?;
+        let below = place.below.join(FIXTURES);
+
+        for file in files {
+            let name = checked_test_file_name(&file.name).map_err(Failure::Because)?;
+
+            if file.size > MAX_TEST_FILE_BYTES {
+                return Err(Failure::because(format!("The test file {name} takes more than 25 MB, more than a test file may.")));
+            }
+
+            let (job_id, file_id, size) = (job.id, file.id, file.size);
+            let bytes = self
+                .api(move |client| client.test_file(job_id, file_id, size))
+                .await
+                .map_err(|error| Failure::because(format!("The test file {name} could not be downloaded: {error}")))?;
+
+            if bytes.len() as u64 != file.size || !sha256_hex(&bytes).eq_ignore_ascii_case(&file.sha256) {
+                return Err(Failure::because(format!("The test file {name} that came is not the one team-hub keeps: its size or its SHA-256 differs.")));
+            }
+
+            write_below(folder, &below, name, &bytes, owner).map_err(|error| Failure::because(format!("The test file {name} could not be written: {error}")))?;
+            session.push(&format!("[runner] Test file {FIXTURES}/{name} ({} bytes) is in team-hub's own suite", bytes.len()));
+        }
+
+        Ok(())
+    }
+
     async fn carry_out(
         &self,
         job: &TestJob,
@@ -1196,7 +1283,7 @@ impl JobRunner {
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Failure> {
-        let Handed { model, scenarios, scaffold } = handed;
+        let Handed { model, scenarios, scaffold, test_files } = handed;
 
         if let JobUser::Missing { name } = &self.options.user {
             return Err(Failure::because(format!(
@@ -1292,6 +1379,9 @@ impl JobRunner {
                 return Err(Failure::because("A scenario composed in team-hub runs in team-hub's own suite, and the job came without it. Update team-hub."));
             }
 
+            // The files its upload steps upload, before it is said to be running: a file that does not
+            // come fails the job here, with nothing run.
+            self.fetch_test_files(job, test_files, folder, &place, owner, session).await?;
             self.step(session, "running", false).await?;
 
             if let Some(model) = model {
@@ -2826,6 +2916,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_test_file_is_written_under_a_plain_visible_name_and_checked_by_its_sha256() {
+        for name in ["faktura.pdf", "faktura 2026 łódź.pdf", "a-b_c.csv"] {
+            assert_eq!(checked_test_file_name(name), Ok(name));
+        }
+
+        for name in ["", ".env", "..", "../x.pdf", "a/b.pdf", "a\\b.pdf", "x..pdf", "tab\there", &"a".repeat(129)] {
+            assert!(checked_test_file_name(name).is_err(), "{name:?}");
+        }
+
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(serde_json::from_value::<ClaimedJob>(json!({ "job": { "id": 1, "projectKey": "WEB", "state": "claimed", "repo": "", "ref": "" }, "settings": {} })).map(|claimed| claimed.test_files.len()).ok(), Some(0), "a server from before sends none");
+    }
 
     fn exploration(goal: Option<&str>, video: &str) -> TestJob {
         serde_json::from_value(json!({

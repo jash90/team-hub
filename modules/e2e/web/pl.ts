@@ -677,4 +677,31 @@ export const polish: Record<string, string> = {
   'Used in {count} scenarios: a change applies to each of them from its next run.': 'Używany w scenariuszach: {count}. Zmiana obejmie każdy z nich od następnego uruchomienia.',
   'Used in {count} scenarios: take it out of each of them before deleting it.': 'Używany w scenariuszach: {count}. Usuń go z każdego z nich, zanim go skasujesz.',
   'used in {count} scenarios': 'używany w scenariuszach: {count}',
+  // Test files and the upload step (TEAM-89).
+  'Test files': 'Pliki testowe',
+  'Files a scenario uploads into the app, such as an invoice or a spreadsheet: the upload step of the library names one, and the runner puts it in fixtures/ of team-hub’s own suite before the run. They count toward the organization’s storage and are kept until someone deletes them.':
+    'Pliki, które scenariusz wczytuje do aplikacji, np. faktura albo arkusz: krok wczytania pliku z biblioteki wskazuje jeden z nich, a runner przed uruchomieniem kładzie go w fixtures/ własnego zestawu team-hub. Liczą się do miejsca organizacji i zostają, dopóki ktoś ich nie usunie.',
+  'Upload files': 'Wgraj pliki',
+  'No test file yet.': 'Nie ma jeszcze plików testowych.',
+  'used in {count} steps': 'używany w krokach: {count}',
+  'not used by any step': 'nieużywany w żadnym kroku',
+  'Used by {count} scenario steps: take it out of them before deleting it': 'Używany w krokach scenariuszy: {count}. Usuń go z nich, zanim go skasujesz',
+  'Delete “{name}”': 'Usuń „{name}”',
+  '{name} is larger than {size}, the most a test file may be': '{name} jest większy niż {size}, a tyle może mieć najwyżej plik testowy',
+  'Test files uploaded: {count}': 'Wgrane pliki testowe: {count}',
+  '{name} was not uploaded: {reason}': '{name} nie został wgrany: {reason}',
+  'At most {size} a file; a name is a plain file name that does not start with a dot.': 'Najwyżej {size} na plik; nazwa to zwykła nazwa pliku, która nie zaczyna się od kropki.',
+  'The file goes from team-hub. Runs that uploaded it keep its name.': 'Plik zniknie z team-hub. Uruchomienia, które go wczytały, zachowają jego nazwę.',
+  'Test file deleted': 'Usunięto plik testowy',
+  'upload step': 'krok wczytania pliku',
+  'Test file of step {n}': 'Plik testowy kroku {n}',
+  'Pick a test file': 'Wybierz plik testowy',
+  'Test file': 'Plik testowy',
+  'The project has no test file to upload: add one in Project settings → Tests (Test files).':
+    'Projekt nie ma pliku testowego do wczytania: dodaj go w Ustawieniach projektu → Testy (Pliki testowe).',
+  'Step {n} uploads a file: pick the test file it uploads': 'Krok {n} wczytuje plik: wybierz plik testowy, który wczytuje',
+  'The upload step uploads the test file a scenario names; the runner puts it in fixtures/ of the suite, and the agent is told its path.':
+    'Krok wczytania pliku wczytuje plik testowy wskazany w scenariuszu; runner kładzie go w fixtures/ zestawu, a agent dostaje jego ścieżkę.',
+  'No connected runner that takes jobs from the queue hands a scenario its test files: an up-to-date desktop app or runner does. The job waits until one connects.':
+    'Żaden połączony runner, który bierze zadania z kolejki, nie przekazuje scenariuszowi jego plików testowych: robi to aktualna aplikacja desktopowa albo aktualny runner. Zadanie czeka, aż któryś się połączy.',
 };

@@ -1,6 +1,8 @@
 //! What a module is. Everything beyond the tracker's core (code hosting, the knowledge base,
 //! imports, reports, agents) plugs in through this trait and can be switched off.
 
+use std::path::PathBuf;
+
 use axum::Router;
 use chrono::{DateTime, Utc};
 use hub_core::query::{Clause, QueryFieldInfo};
@@ -357,6 +359,15 @@ pub trait Module: Send + Sync + 'static {
     /// make must be here, once; a test checks it. Called for switched-off modules too.
     fn org_tables(&self) -> Vec<OrgTable> {
         Vec::new()
+    }
+
+    /// The files of organization `org_id` this module keeps on disk that go into its archive with
+    /// their bytes (TEAM-89, `services::exports`): each as the path it gets in the archive (under
+    /// `files/<module's folder>/`, as a column of the module's exported rows says) and where it is on
+    /// disk. Read in the same snapshot as the rows. A file missing from disk is listed in the
+    /// manifest as missing. Called for switched-off modules too.
+    fn org_files(&self, _app: &App, _connection: &Connection, _org_id: Id) -> ApiResult<Vec<(String, PathBuf)>> {
+        Ok(Vec::new())
     }
 
     /// The kinds of things this module puts at an end of a `link` besides issues (the wiki:

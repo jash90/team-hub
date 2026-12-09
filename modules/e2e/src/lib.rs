@@ -22,6 +22,7 @@ mod schema;
 mod seed;
 pub mod session;
 pub mod settings;
+pub mod test_files;
 pub mod types;
 
 use std::time::{Duration, Instant};
@@ -155,9 +156,24 @@ impl Module for E2eModule {
             ),
             OrgTable::rows("e2e_library_scenario_run", format!("SELECT * FROM e2e_library_scenario_run WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             OrgTable::rows("e2e_library_run_step", format!("SELECT * FROM e2e_library_run_step WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
+            // Test files go with their bytes (`org_files`), where `archive_path` says; where the
+            // server keeps them does not.
+            OrgTable::rows(
+                "e2e_test_file",
+                format!(
+                    "SELECT id, project_id, org_id, name, mime, size, sha256, uploaded_by, created_at, 'files/e2e-test-files/' || id || '/' || name AS archive_path
+                     FROM e2e_test_file WHERE project_id IN ({ORG_PROJECTS})"
+                ),
+            ),
+            OrgTable::rows("e2e_job_test_file", format!("SELECT * FROM e2e_job_test_file WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             OrgTable::of_org("e2e_runner"),
             OrgTable::of_org("e2e_storage"),
         ]
+    }
+
+    /// The bytes of the organization's test files (TEAM-89), which its archive holds.
+    fn org_files(&self, app: &App, connection: &Connection, org_id: Id) -> ApiResult<Vec<(String, std::path::PathBuf)>> {
+        test_files::archive_files(app, connection, org_id)
     }
 
     fn routes(&self) -> Option<Router<App>> {
@@ -182,11 +198,14 @@ impl Module for E2eModule {
     /// The test runs and jobs of an organization that is being deleted (TEAM-63): their results,
     /// files and job logs first, a batch of rows at a time, then the runs a few at a time, each
     /// run's folder of artifacts going from disk once its batch has committed (a new run never gets
-    /// the id of one of them: `ingest::LAST_DELETED`), then the jobs. Its runners go with the rest
-    /// of its rows, and the step library and its scenarios with their projects.
+    /// the id of one of them: `ingest::LAST_DELETED`), then the jobs. The steps of its scenarios go
+    /// before its test files, which they name, and each test file is noted to go from disk with its
+    /// batch. Its runners go with the rest of its rows, and the step library and its scenarios with
+    /// their projects.
     fn org_deleting(&self, app: &App, org_id: Id) -> ApiResult<Vec<Removed>> {
         let runs_of = "SELECT r.id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE p.org_id = ?1";
         let jobs_of = "SELECT j.id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE p.org_id = ?1";
+        let scenarios_of = "SELECT s.id FROM e2e_library_scenario s JOIN project p ON p.id = s.project_id WHERE p.org_id = ?1";
         let mut removed = Vec::new();
 
         // `e2e_job_log` has no row ids: its rows are known by job and line.
@@ -196,6 +215,8 @@ impl Module for E2eModule {
             ("test job log lines", "e2e_job_log", "(job_id, seq)", "job_id", jobs_of),
             ("tests made from explorations", "e2e_scenario", "(job_id, position)", "job_id", jobs_of),
             ("tests of scenario runs", "e2e_job_file", "(job_id, path)", "job_id", jobs_of),
+            ("test files of scenario runs", "e2e_job_test_file", "(job_id, file_id)", "job_id", jobs_of),
+            ("steps of scenarios", "e2e_library_scenario_step", "(scenario_id, position)", "scenario_id", scenarios_of),
             ("steps of scenario runs", "e2e_library_run_step", "(job_id, position)", "job_id", jobs_of),
             ("scenario runs", "e2e_library_scenario_run", "rowid", "job_id", jobs_of),
         ] {
@@ -208,6 +229,8 @@ impl Module for E2eModule {
             })?;
             removed.push(Removed::rows(what, rows));
         }
+
+        removed.push(test_files::delete_of_org(app, org_id)?);
 
         let runs = org_deletion::in_batches(app, |tx| {
             let runs: Vec<Id> = query_all(tx, &format!("{runs_of} ORDER BY r.id LIMIT ?2"), (org_id, org_deletion::SMALL_BATCH as i64), |row| row.get(0))?;
@@ -243,15 +266,15 @@ impl Module for E2eModule {
         Ok(vec![Removed { what: "test recordings", rows, files }])
     }
 
-    /// What the files of the organization's runs take (TEAM-63, `services::storage`): the running
-    /// total the triggers on `e2e_artifact` keep.
+    /// What the files of the organization's runs and its test files take (TEAM-63, TEAM-89,
+    /// `services::storage`): the running total the triggers on `e2e_artifact` and `e2e_test_file` keep.
     fn stored_bytes(&self, connection: &Connection, org_id: Id) -> ApiResult<i64> {
         Ok(query_one(connection, "SELECT used_bytes FROM e2e_storage WHERE org_id = ?1", [org_id], |row| row.get(0))?.unwrap_or(0))
     }
 
-    /// Counts that total again from the rows of `e2e_artifact`.
+    /// Counts that total again from the rows of `e2e_artifact` and `e2e_test_file`.
     fn recount_stored_bytes(&self, connection: &Connection) -> ApiResult<Vec<Id>> {
-        let total = "(SELECT coalesce(sum(size), 0) FROM e2e_artifact a WHERE a.org_id = o.id)";
+        let total = "((SELECT coalesce(sum(size), 0) FROM e2e_artifact a WHERE a.org_id = o.id) + (SELECT coalesce(sum(size), 0) FROM e2e_test_file f WHERE f.org_id = o.id))";
         let wrong = query_all(
             connection,
             &format!("SELECT o.id FROM organization o LEFT JOIN e2e_storage s ON s.org_id = o.id WHERE coalesce(s.used_bytes, 0) != {total} ORDER BY o.id"),
@@ -267,11 +290,16 @@ impl Module for E2eModule {
         Ok(wrong)
     }
 
-    /// A deleted issue takes its test links with it, and a deleted project the files of its runs.
+    /// A deleted issue takes its test links with it, and a deleted project the files of its runs
+    /// and its test files.
     fn on_event(&self, app: &App, event: &Event) {
         if event.kind == "project.deleted" {
             if let Err(error) = artifacts::sweep(app) {
                 tracing::warn!("could not remove the test artifacts of a deleted project: {}", error.message);
+            }
+
+            if let Err(error) = test_files::sweep(app) {
+                tracing::warn!("could not remove the test files of a deleted project: {}", error.message);
             }
         } else if event.kind != "issue.deleted" {
             return;
@@ -411,6 +439,10 @@ impl Module for E2eModule {
 
                         if let Err(error) = artifacts::sweep(&app) {
                             tracing::warn!("could not sweep test artifacts: {}", error.message);
+                        }
+
+                        if let Err(error) = test_files::sweep(&app) {
+                            tracing::warn!("could not sweep test files: {}", error.message);
                         }
                     }
                 }

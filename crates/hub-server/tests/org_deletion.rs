@@ -476,6 +476,22 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     let run_dir = s.app.config.data_dir.join("e2e-artifacts").join(run.to_string());
     std::fs::create_dir_all(&run_dir).unwrap();
     std::fs::write(run_dir.join("video.webm"), b"recording").unwrap();
+    // A test file of its project (TEAM-89), which an upload step of a scenario uploads: the step goes
+    // before the file it names, and the file from disk.
+    let oth = count(&s.app, "SELECT id FROM project WHERE key = 'OTH'", []);
+    let test_file = s.app.config.data_dir.join("e2e-test-files").join(oth.to_string()).join("othtestfile01");
+    std::fs::create_dir_all(test_file.parent().unwrap()).unwrap();
+    std::fs::write(&test_file, b"merger").unwrap();
+    exec(&s.app, "INSERT INTO e2e_test_file (project_id, name, mime, size, sha256, stored, created_at) VALUES (?1, 'merger.pdf', 'application/pdf', 6, 'x', 'othtestfile01', '2027-01-01')", [oth]);
+    exec(&s.app, "INSERT INTO e2e_library_step (project_id, kind, title, instruction, created_at, updated_at) VALUES (?1, 'upload', 'Wczytaj plik {plik}', 'Upload', '2027-01-01', '2027-01-01')", [oth]);
+    exec(&s.app, "INSERT INTO e2e_library_scenario (project_id, name, created_at, updated_at) VALUES (?1, 'Merger', '2027-01-01', '2027-01-01')", [oth]);
+    exec(
+        &s.app,
+        "INSERT INTO e2e_library_scenario_step (scenario_id, position, step_id, test_file_id)
+         SELECT c.id, 1, l.id, f.id FROM e2e_library_scenario c, e2e_library_step l, e2e_test_file f WHERE c.project_id = ?1 AND l.project_id = ?1 AND f.project_id = ?1",
+        [oth],
+    );
+    assert_eq!(count(&s.app, "SELECT used_bytes FROM e2e_storage WHERE org_id = 2", []), 6);
     let export = s.app.config.data_dir.join("exports").join("2");
     std::fs::create_dir_all(&export).unwrap();
     std::fs::write(export.join("archive.zip"), b"zip").unwrap();
@@ -506,7 +522,7 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
 
     assert_eq!(leftovers(&s.app, 2, &projects, &issues), Vec::<String>::new());
-    assert!(!oth_path.exists() && !run_dir.exists() && !export.exists(), "its files go from disk");
+    assert!(!oth_path.exists() && !run_dir.exists() && !export.exists() && !test_file.exists(), "its files go from disk");
     assert!(web_path.exists(), "another organization's files stay");
     assert_eq!(first_org_rows(&s.app), before, "organization 1 loses nothing");
     assert_eq!(s.admin.get("/api/issues/WEB-1").await["summary"], "Checkout fails");

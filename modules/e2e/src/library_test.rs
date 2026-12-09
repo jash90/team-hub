@@ -12,10 +12,14 @@
 //! signs in as an account cannot name a secret its login holds (such as the one that held it before
 //! TEAM-89). Its password is the account's own (TEAM-89), which the suite declares as a credential:
 //! no secret of the run either.
+//!
+//! An upload step (TEAM-89) names one of the project's test files: the runner downloads it to
+//! `fixtures/<name>` of the suite before the run, and the step asks the model to upload that path
+//! (e2e's `upload` tool takes paths relative to the suite, and refuses hidden ones).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hub_app::db::query_all;
+use hub_app::db::{query_all, query_one};
 use hub_app::access::ProjectAccess;
 use hub_app::{ApiError, ApiResult, AuthUser, Tx};
 use hub_core::Id;
@@ -33,6 +37,14 @@ use crate::types::{E2eAccount, E2eJob, E2eJobState, E2eSettings};
 pub const TEST_FILE: &str = "tests/scenario.e2e.ts";
 /// What the model is asked to do by a step that signs in, unless the library row says otherwise.
 pub const SIGN_IN_INSTRUCTION: &str = "Sign out if someone is signed in, then sign in with the given user name and password";
+/// What the model is asked to do by a step that uploads a test file, unless the library row says otherwise.
+pub const UPLOAD_INSTRUCTION: &str = "Upload the given file into the page's file input";
+/// The folder of the suite the runner puts a scenario's test files in (`apps/desktop/core`): not
+/// hidden, as e2e's upload tool refuses hidden paths.
+pub const FIXTURES: &str = "fixtures";
+/// The most test files one run hands its runner: what a runner takes (`MAX_TEST_FILES` of
+/// `apps/desktop/core/src/jobs.rs`).
+pub const MAX_TEST_FILES: usize = 64;
 /// e2e's shortest secret (`MIN_SECRET_LENGTH` of `@e2e-dev/core`, in code points): a shorter one
 /// cannot be redacted, and the config load refuses it.
 pub const MIN_SECRET_CHARS: usize = 6;
@@ -57,17 +69,21 @@ const MODEL_CAP_REACHED: &str = "The organization has spent this month's budget 
 const FILES_GONE: &str = "The test of this scenario's run is gone, so there is nothing to run: start the scenario again";
 const RUNNER_TOO_OLD: &str =
     "That runner is from an older desktop app or runner: it cannot run a scenario composed in team-hub. Update it, or leave the job to any runner that fits";
+const RUNNER_WITHOUT_FILES: &str =
+    "That runner is from an older desktop app or runner: it cannot hand a scenario the test files its upload steps use. Update it, or leave the job to any runner that fits";
 
-/// What a step of a scenario does: an agent step, or a sign-in as one of the project's test accounts.
+/// What a step of a scenario does: an agent step, a sign-in as one of the project's test accounts,
+/// or an upload of one of the project's test files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
     Act,
     SignIn,
+    Upload,
 }
 
 /// A step of a scenario as the library holds it when the scenario runs (the latest version of its
-/// library step): where it is in the scenario, its title, what the model is asked to do, and for
-/// a sign-in the test account it signs in as.
+/// library step): where it is in the scenario, its title, what the model is asked to do, for a
+/// sign-in the test account it signs in as, and for an upload the name of the test file it uploads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedStep {
     pub position: i64,
@@ -75,6 +91,7 @@ pub struct ResolvedStep {
     pub title: String,
     pub instruction: String,
     pub account: Option<String>,
+    pub file: Option<String>,
 }
 
 /// What the generator knows of one of the project's secrets: whether its value is long enough to be
@@ -109,13 +126,15 @@ impl SecretFacts {
     }
 }
 
-/// The test a scenario becomes: its file (relative to the suite), its code, and the secrets its
-/// steps name, sorted, which the run's config registers and no others.
+/// The test a scenario becomes: its file (relative to the suite), its code, the secrets its steps
+/// name, sorted, which the run's config registers and no others, and the test files its upload
+/// steps use, by name, each once in the order of the steps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryTest {
     pub file: String,
     pub code: String,
     pub secrets: Vec<String>,
+    pub files: Vec<String>,
 }
 
 /// `text` with each `{{NAME}}` (a name of letters, digits and `_`, not starting with a digit) as
@@ -202,10 +221,12 @@ fn params(names: &[String], extra: &[(&str, &str)]) -> Option<String> {
 /// - an agent step: `agent.act(<its instruction>)`, each `{{NAME}}` in it as `the secret NAME`
 ///   with the param `NAME: secrets.get("NAME")`;
 /// - a sign-in: `credentials.user(<account>)`, and `agent.act` given its login and password (the
-///   password a handle, the login a plain string the model and the reports may show).
+///   password a handle, the login a plain string the model and the reports may show);
+/// - an upload: `agent.act(<its instruction> The file is fixtures/<name>.)`, the path added after
+///   the secrets are named, so a file's name is never taken for one.
 ///
-/// Every text is a string literal (`ts_string`). Refused: no steps, a step with no instruction, a
-/// sign-in that names no account, one the project does not have, or one without a login or a password
+/// Every text is a string literal (`ts_string`). Refused: no steps, a step with no instruction, an
+/// upload that names no test file, a sign-in that names no account, one the project does not have, or one without a login or a password
 /// (an account from before TEAM-89 whose secret was gone), or whose text names a secret called
 /// `username` or `password` (its params' own keys), a secret the project does not have, that is
 /// shorter than e2e can hide or that has the model key's name (`MODEL_KEY_SECRET`), a secret the
@@ -221,6 +242,7 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
 
     let mut referenced: BTreeSet<String> = BTreeSet::new();
     let mut signed_in: BTreeSet<&str> = BTreeSet::new();
+    let mut files: Vec<String> = Vec::new();
     let mut body = String::new();
 
     for (index, step) in ordered.iter().enumerate() {
@@ -229,6 +251,7 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
         let label = format!("{number}. {}", if title.is_empty() { format!("Step {number}") } else { title });
         let instruction = match (step.kind, step.instruction.trim()) {
             (StepKind::SignIn, "") => SIGN_IN_INSTRUCTION,
+            (StepKind::Upload, "") => UPLOAD_INSTRUCTION,
             (StepKind::Act, "") => return Err(format!("Step {number} has no instruction for the model")),
             (_, instruction) => instruction,
         };
@@ -242,6 +265,19 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
                 Some(params) => format!("    await agent.act({}, {params});\n", ts_string(&text)),
                 None => format!("    await agent.act({});\n", ts_string(&text)),
             },
+            StepKind::Upload => {
+                let file = step.file.as_deref().map(str::trim).filter(|file| !file.is_empty()).ok_or_else(|| format!("Step {number} uploads a file, but names no test file"))?;
+                let text = format!("{} The file is {FIXTURES}/{file}.", text.trim_end());
+
+                if !files.iter().any(|known| known == file) {
+                    files.push(file.to_string());
+                }
+
+                match params(&names, &[]) {
+                    Some(params) => format!("    await agent.act({}, {params});\n", ts_string(&text)),
+                    None => format!("    await agent.act({});\n", ts_string(&text)),
+                }
+            }
             StepKind::SignIn => {
                 let account = step.account.as_deref().map(str::trim).filter(|account| !account.is_empty()).ok_or_else(|| format!("Step {number} signs in, but names no test account"))?;
                 let known = accounts
@@ -279,6 +315,10 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
         }
     }
 
+    if files.len() > MAX_TEST_FILES {
+        return Err(format!("A scenario can upload at most {MAX_TEST_FILES} different test files: split it into shorter scenarios"));
+    }
+
     let mut variables: BTreeMap<String, &String> = BTreeMap::new();
 
     for name in &referenced {
@@ -304,7 +344,7 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
         return Err(format!("The test of the scenario would take more than {} KB: split it into shorter scenarios", MAX_TEST_BYTES / 1024));
     }
 
-    Ok(LibraryTest { file: TEST_FILE.to_string(), code, secrets: referenced.into_iter().collect() })
+    Ok(LibraryTest { file: TEST_FILE.to_string(), code, secrets: referenced.into_iter().collect(), files })
 }
 
 // ---------- the job ----------
@@ -316,6 +356,8 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
 pub struct PinnedRunner {
     id: String,
     name: String,
+    /// It downloads the test files of a scenario's upload steps (`runners::takes_scenario_files`).
+    takes_files: bool,
 }
 
 impl PinnedRunner {
@@ -326,8 +368,32 @@ impl PinnedRunner {
             return Err(ApiError::bad_request(RUNNER_TOO_OLD));
         }
 
-        Ok(Self { id: runner_id.to_string(), name })
+        let takes_files = crate::runners::runner_takes_scenario_files(connection, user.org, runner_id)?;
+
+        Ok(Self { id: runner_id.to_string(), name, takes_files })
     }
+}
+
+/// A test file of project `project_id` a run hands its runner, as it is when the run is queued.
+struct HandedFile {
+    id: Id,
+    name: String,
+    size: i64,
+    sha256: String,
+}
+
+/// The project's test files by the names the steps use. Refused: a name the project has no file of
+/// (it was deleted, or the step's file belongs to another project).
+fn handed_files(connection: &Connection, project_id: Id, names: &[String]) -> ApiResult<Vec<HandedFile>> {
+    names
+        .iter()
+        .map(|name| {
+            query_one(connection, "SELECT id, name, size, sha256 FROM e2e_test_file WHERE project_id = ?1 AND name = ?2", (project_id, name), |row| {
+                Ok(HandedFile { id: row.get(0)?, name: row.get(1)?, size: row.get(2)?, sha256: row.get(3)? })
+            })?
+            .ok_or_else(|| ApiError::bad_request(format!("The test file {name} is not among the project's test files: upload it in Project settings → Tests, or pick another")))
+        })
+        .collect()
 }
 
 /// Queues a run of the scenario `name` of the project with `steps`, on behalf of `requested_by`
@@ -335,9 +401,10 @@ impl PinnedRunner {
 /// it in team-hub's own suite against the project's app, whatever repository the project has (the
 /// job checks nothing out), recording video and a trace, with the organization's model. The test is
 /// written now, from the project's secrets as far as `SecretFacts` knows them, and kept with the job
-/// (`e2e_job_file`) for its claim. With `on_runner` the job waits for that runner and is offered to
-/// no other. Refused: no app's address, no model key or a month's budget spent, and whatever
-/// `library_test` refuses.
+/// (`e2e_job_file`) for its claim, with the test files its upload steps use as they are now
+/// (`e2e_job_test_file`). With `on_runner` the job waits for that runner and is offered to no other.
+/// Refused: no app's address, no model key or a month's budget spent, whatever `library_test`
+/// refuses, a test file the project does not have, and a runner named that cannot hand over files.
 pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[ResolvedStep], requested_by: Id, on_runner: Option<&PinnedRunner>) -> ApiResult<Id> {
     crate::settings::migrate_accounts(tx.app(), tx, project_id)?;
     let settings = crate::settings::load(tx, project_id)?;
@@ -352,6 +419,11 @@ pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[Resolved
 
     let facts = SecretFacts::of_values(&crate::settings::secret_values(tx.app(), tx, project_id)?, &settings.accounts);
     let test = library_test(name, steps, &facts, &settings.accounts).map_err(ApiError::bad_request)?;
+    let files = handed_files(tx, project_id, &test.files)?;
+
+    if !files.is_empty() && on_runner.is_some_and(|runner| !runner.takes_files) {
+        return Err(ApiError::bad_request(RUNNER_WITHOUT_FILES));
+    }
 
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, app_url, own_suite, on_runner, on_runner_name)
@@ -371,6 +443,11 @@ pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[Resolved
 
     insert.execute((job_id, &test.file, &test.code))?;
     insert.execute((job_id, SECRET_NAMES, serde_json::to_string(&test.secrets)?))?;
+    let mut handed = tx.prepare("INSERT OR IGNORE INTO e2e_job_test_file (job_id, file_id, name, size, sha256) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+
+    for file in &files {
+        handed.execute(rusqlite::params![job_id, file.id, file.name, file.size, file.sha256])?;
+    }
     crate::jobs::announce(tx, project_id, job_id, E2eJobState::Queued)?;
 
     Ok(job_id)
@@ -389,7 +466,7 @@ pub fn claimed_scaffold(connection: &Connection, job: &E2eJob, settings: &E2eSet
     let code = files.remove(TEST_FILE).ok_or_else(|| ApiError::conflict(FILES_GONE))?;
     let secrets: Vec<String> = files.get(SECRET_NAMES).and_then(|names| serde_json::from_str(names).ok()).unwrap_or_default();
 
-    Ok(crate::scaffold::for_scenario_run(&job.project_key, settings, &LibraryTest { file: TEST_FILE.to_string(), code, secrets }))
+    Ok(crate::scaffold::for_scenario_run(&job.project_key, settings, &LibraryTest { file: TEST_FILE.to_string(), code, secrets, files: Vec::new() }))
 }
 
 // ---------- the results of the steps ----------
@@ -539,11 +616,44 @@ mod tests {
     }
 
     fn act(position: i64, title: &str, instruction: &str) -> ResolvedStep {
-        ResolvedStep { position, kind: StepKind::Act, title: title.into(), instruction: instruction.into(), account: None }
+        ResolvedStep { position, kind: StepKind::Act, title: title.into(), instruction: instruction.into(), account: None, file: None }
     }
 
     fn sign_in(position: i64, account: Option<&str>) -> ResolvedStep {
-        ResolvedStep { position, kind: StepKind::SignIn, title: "Zaloguj jako admin".into(), instruction: SIGN_IN_INSTRUCTION.into(), account: account.map(str::to_string) }
+        ResolvedStep { position, kind: StepKind::SignIn, title: "Zaloguj jako admin".into(), instruction: SIGN_IN_INSTRUCTION.into(), account: account.map(str::to_string), file: None }
+    }
+
+    fn upload(position: i64, file: Option<&str>) -> ResolvedStep {
+        ResolvedStep { position, kind: StepKind::Upload, title: "Wczytaj plik faktura.pdf".into(), instruction: UPLOAD_INSTRUCTION.into(), account: None, file: file.map(str::to_string) }
+    }
+
+    #[test]
+    fn an_upload_step_asks_the_model_to_upload_the_file_from_the_fixtures_folder() {
+        let mut named = upload(3, Some("{{CARD}} \"x\".pdf"));
+        named.instruction = "  ".into();
+        let steps = [upload(1, Some("faktura.pdf")), act(2, "Pay", "Pay with {{CARD}}"), named, upload(4, Some("faktura.pdf"))];
+        let test = library_test("Invoice", &steps, &facts(), &accounts()).unwrap();
+
+        assert!(
+            test.code.contains("  await test.step(\"1. Wczytaj plik faktura.pdf\", async () => {\n    await agent.act(\"Upload the given file into the page's file input The file is fixtures/faktura.pdf.\");\n  });\n"),
+            "{}",
+            test.code
+        );
+        // A name is written as it is, inside the string: never taken for a secret, never closing the literal.
+        assert!(test.code.contains("await agent.act(\"Upload the given file into the page's file input The file is fixtures/{{CARD}} \\\"x\\\".pdf.\");"), "{}", test.code);
+        assert_eq!(test.secrets, ["CARD"], "only the act step names the secret");
+        assert_eq!(test.files, ["faktura.pdf", "{{CARD}} \"x\".pdf"], "each file once, in the order of the steps");
+
+        // At most as many different files as a runner takes; the same file again counts once.
+        let many: Vec<ResolvedStep> = (1..=MAX_TEST_FILES as i64 + 1).map(|position| upload(position, Some(&format!("file-{position}.pdf")))).collect();
+        assert_eq!(library_test("x", &many, &facts(), &accounts()).unwrap_err(), "A scenario can upload at most 64 different test files: split it into shorter scenarios");
+        assert_eq!(library_test("x", &many[..MAX_TEST_FILES], &facts(), &accounts()).unwrap().files.len(), MAX_TEST_FILES);
+        let again: Vec<ResolvedStep> = (1..=MAX_TEST_FILES as i64 + 1).map(|position| upload(position, Some("same.pdf"))).collect();
+        assert_eq!(library_test("x", &again, &facts(), &accounts()).unwrap().files, ["same.pdf"]);
+
+        // An upload that names no file cannot run.
+        assert_eq!(library_test("x", &[upload(1, None)], &facts(), &accounts()).unwrap_err(), "Step 1 uploads a file, but names no test file");
+        assert_eq!(library_test("x", &[upload(1, Some("  "))], &facts(), &accounts()).unwrap_err(), "Step 1 uploads a file, but names no test file");
     }
 
     #[test]

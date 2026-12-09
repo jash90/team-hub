@@ -2,7 +2,8 @@
 import type { E2eLibraryStepKind } from "./E2eLibraryStepKind";
 
 /**
- * A step of a scenario: a step of the library in its latest version, at `position` (from 1), and
- * for the login step the test account it signs in as.
+ * A step of a scenario: a step of the library in its latest version, at `position` (from 1), for
+ * the login step the test account it signs in as, and for the upload step the project's test file
+ * it uploads (its id and name).
  */
-export type E2eLibraryScenarioStep = { position: number, stepId: number, kind: E2eLibraryStepKind, title: string, instruction: string, version: number, account: string | null, };
+export type E2eLibraryScenarioStep = { position: number, stepId: number, kind: E2eLibraryStepKind, title: string, instruction: string, version: number, account: string | null, testFileId: number | null, testFile: string | null, };

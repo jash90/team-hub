@@ -47,6 +47,8 @@ ureq = { workspace = true, features = ["platform-verifier"] }
 axum = { workspace = true, optional = true }
 chacha20poly1305 = "0.10"
 getrandom = "0.3"
+# The SHA-256 a scenario's test file is checked against (TEAM-89).
+sha2.workspace = true
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
 

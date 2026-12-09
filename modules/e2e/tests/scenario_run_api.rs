@@ -93,11 +93,11 @@ async fn hub() -> Hub {
 }
 
 fn act(position: i64, title: &str, instruction: &str) -> ResolvedStep {
-    ResolvedStep { position, kind: StepKind::Act, title: title.into(), instruction: instruction.into(), account: None }
+    ResolvedStep { position, kind: StepKind::Act, title: title.into(), instruction: instruction.into(), account: None, file: None }
 }
 
 fn sign_in(position: i64) -> ResolvedStep {
-    ResolvedStep { position, kind: StepKind::SignIn, title: "Zaloguj jako admin".into(), instruction: SIGN_IN_INSTRUCTION.into(), account: Some("admin".into()) }
+    ResolvedStep { position, kind: StepKind::SignIn, title: "Zaloguj jako admin".into(), instruction: SIGN_IN_INSTRUCTION.into(), account: Some("admin".into()), file: None }
 }
 
 /// The scenario of the fixture `report-scenario-run.json`: sign in, then pay with the card.

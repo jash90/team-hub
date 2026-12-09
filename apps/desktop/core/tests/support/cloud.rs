@@ -152,6 +152,12 @@ pub struct E2eState {
     /// team-hub's own suite, handed with an exploration's or a `scenarios` job's claim (TEAM-24);
     /// null: none, as a server from before sends.
     pub scaffold: Value,
+    /// The test files a scenario's run is handed with its claim (TEAM-89), `testFiles`; null: none.
+    pub test_files: Value,
+    /// File id → the bytes `GET /jobs/{id}/test-files/{fileId}` serves.
+    pub test_file_bytes: BTreeMap<i64, Vec<u8>>,
+    /// The test files the runner asked for, as (job id, file id).
+    pub test_file_downloads: Vec<(i64, i64)>,
 }
 
 fn job_index(state: &HubState, id: i64) -> Option<usize> {
@@ -205,6 +211,10 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
         if !state.e2e.scaffold.is_null() {
             answer["scaffold"] = state.e2e.scaffold.clone();
         }
+    }
+
+    if state.e2e.jobs[index]["kind"] == "scenario-run" && !state.e2e.test_files.is_null() {
+        answer["testFiles"] = state.e2e.test_files.clone();
     }
 
     if let Some(scenarios) = state.e2e.jobs[index]["id"].as_i64().and_then(|id| state.e2e.scenarios.get(&id)) {
@@ -334,6 +344,23 @@ async fn put_artifact(
     state.e2e.artifacts.push((run_id, path.clone(), content_type, body.to_vec()));
 
     Json(json!({ "id": id })).into_response()
+}
+
+/// A test file of a scenario's run (TEAM-89): only while the job is claimed or running.
+async fn get_test_file(State(state): Shared, headers: HeaderMap, UrlPath((id, file_id)): UrlPath<(i64, i64)>) -> Response {
+    let mut state = guard!(state, headers);
+    let Some(index) = job_index(&state, id) else { return error(StatusCode::NOT_FOUND, "No such job") };
+
+    if !matches!(state.e2e.jobs[index]["state"].as_str(), Some("claimed" | "running")) {
+        return error(StatusCode::CONFLICT, "This job has ended");
+    }
+
+    state.e2e.test_file_downloads.push((id, file_id));
+
+    match state.e2e.test_file_bytes.get(&file_id) {
+        Some(bytes) => (StatusCode::OK, [("content-type", "application/octet-stream")], bytes.clone()).into_response(),
+        None => error(StatusCode::NOT_FOUND, "Test file not found"),
+    }
 }
 
 async fn finish_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPath<i64>, Json(body): Json<Value>) -> Response {
@@ -535,6 +562,7 @@ pub fn e2e_routes() -> Router<Arc<Mutex<HubState>>> {
         .route("/jobs/{id}", patch(patch_job).get(get_job))
         .route("/jobs/{id}/log", post(job_log))
         .route("/jobs/{id}/finish", post(finish_job))
+        .route("/jobs/{id}/test-files/{file_id}", axum::routing::get(get_test_file))
         .route("/jobs/{id}/catalog", post(take_list))
         .route("/jobs/{id}/scenarios-report", post(take_scenarios_report))
         .route("/projects/{key}/runs", post(post_report))

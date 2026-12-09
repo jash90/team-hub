@@ -37,6 +37,7 @@ import { BranchInput } from './branch-input.tsx';
 import { polish } from './pl.ts';
 import { RunView } from './run.tsx';
 import { TestSettings } from './settings.tsx';
+import { TestFiles } from './test-files.tsx';
 import { BASE, Counts, History, IssueChips, Origin, RunLine, RunStatusTag, RunSummary, STATE_TEXT, StatusMark, duration, runPath, useTests } from './shared.tsx';
 import './styles.css';
 
@@ -452,6 +453,7 @@ describe('${project.key}-12 billing', { tags: ['@${project.key}-31'] }, () => { 
   return (
     <div className="settings-body">
       <TestSettings project={project} />
+      <TestFiles project={project} />
       <SettingsCard
         title={t('Send test results')}
         lead={t('Runs of the e2e testing framework arrive here as reports. Each needs an API token of somebody who may edit this project: make one in Settings → API tokens and keep it in your CI secrets as TEAM_HUB_TOKEN.')}

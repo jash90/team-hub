@@ -681,6 +681,11 @@ struct Claimed {
     /// scenario's run (TEAM-84), the suite it always runs in, with the scenario's test among its files.
     #[serde(skip_serializing_if = "Option::is_none")]
     scaffold: Option<crate::scaffold::Scaffold>,
+    /// Only for a scenario's run whose upload steps use test files (TEAM-89): each file, as it was
+    /// when the run was queued, which the runner downloads to `fixtures/<name>` of the suite
+    /// (`GET /jobs/{id}/test-files/{fileId}`) and checks by its size and SHA-256.
+    #[serde(rename = "testFiles", skip_serializing_if = "Vec::is_empty")]
+    test_files: Vec<crate::test_files::HandedTestFile>,
 }
 
 /// The model the runner of an exploration, or of the tests made from one, is handed with the job,
@@ -759,29 +764,33 @@ fn hand_model(app: &App, user: &AuthUser, runner: &Presence, project_id: Id, job
 /// when it names any): one sent to it by name before an older one anybody may take, and
 /// never one sent to another runner.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
-    let queued: Vec<(Id, Id, String, String, bool, bool, bool)> = query_all(
+    let queued: Vec<(Id, Id, String, String, bool, bool, bool, bool)> = query_all(
         tx,
-        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL, j.session IS NOT NULL OR j.model IS NOT NULL, j.own_suite
+        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL, j.session IS NOT NULL OR j.model IS NOT NULL, j.own_suite,
+                EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id)
          FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
     )?;
 
     Ok(queued
         .into_iter()
-        .filter(|(_, _, _, kind, _, _, _)| runner.kinds.iter().any(|can| can == kind))
+        .filter(|(_, _, _, kind, _, _, _, _)| runner.kinds.iter().any(|can| can == kind))
         // A list job, and a run of one suite, only for a runner that finds suites itself: an
         // older one would list or run the folder of the settings.
-        .filter(|(_, _, _, kind, one_suite, _, _)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
+        .filter(|(_, _, _, kind, one_suite, _, _, _)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
         // An exploration that names a session or a model only for a runner that takes them: an
         // older one would explore signed out, with the suite's own model.
-        .filter(|(_, _, _, _, _, asks, _)| !asks || runners::takes_org_model(&runner.kinds))
+        .filter(|(_, _, _, _, _, asks, _, _)| !asks || runners::takes_org_model(&runner.kinds))
         // A job that may need a suite of the runner's own only for a runner that makes one: an older
         // one would fail it for want of a suite in the repository, or of a repository.
-        .filter(|(_, _, _, _, _, _, own_suite)| !own_suite || runners::makes_own_suite(&runner.kinds))
-        .map(|(id, project_id, key, _, _, _, _)| (id, project_id, key))
+        .filter(|(_, _, _, _, _, _, own_suite, _)| !own_suite || runners::makes_own_suite(&runner.kinds))
+        // A scenario's run with test files only for a runner that downloads them (TEAM-89): an older
+        // one would run its upload steps with nothing to upload.
+        .filter(|(_, _, _, _, _, _, _, files)| !files || runners::takes_scenario_files(&runner.kinds))
+        .map(|(id, project_id, key, _, _, _, _, _)| (id, project_id, key))
         .filter(|(_, _, key)| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(key))))
         .find(|(_, project_id, _)| project_access_by_id(tx, user, *project_id).is_ok_and(|access| access.can_edit()))
         .map(|(id, project_id, _)| (id, project_id)))
@@ -857,8 +866,14 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                 E2eJobKind::Scenarios => Some(crate::scenarios::claimed(tx, &job)),
                 _ => None,
             };
+            let test_files = crate::test_files::handed_to(tx, job.id)?;
 
-            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold }, scenarios, scenario_run)))
+            Ok(Some((
+                project_id,
+                Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold, test_files },
+                scenarios,
+                scenario_run,
+            )))
         })?;
         let Some((project_id, mut claimed, scenarios, scenario_run)) = claimed else { return Ok(None) };
 

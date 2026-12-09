@@ -691,6 +691,9 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
                  SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), (SELECT min(id) FROM e2e_library_scenario WHERE project_id = {project});
              INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title)
                  SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), 1, (SELECT min(id) FROM e2e_library_step WHERE project_id = {project}), 1, 't';
+             INSERT INTO e2e_test_file (project_id, name, mime, size, sha256, stored, created_at) VALUES ({project}, 'invoice.pdf', 'application/pdf', 3, 'abc', 'stored-{tag}', {at});
+             INSERT INTO e2e_job_test_file (job_id, file_id, name, size, sha256)
+                 SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), id, name, size, sha256 FROM e2e_test_file WHERE project_id = {project};
              INSERT INTO e2e_runner (org_id, id, user_id, name, last_seen_at) VALUES ({org}, 'runner-{tag}', {user}, 'r', {at});"
         ),
     );
@@ -746,6 +749,65 @@ async fn every_query_selects_all_of_its_organizations_rows_and_none_of_another()
         // another's or nobody's, or left out its own, would not add up.
         assert_eq!(first + second, total, "{name}: organization 1 has {first}, organization 2 {second}, of {total} that are an organization's");
     }
+}
+
+#[tokio::test]
+async fn the_test_files_of_its_projects_are_in_the_archive_with_their_bytes() {
+    let Hub { app, mut admin, .. } = hub().await;
+    let web = id(&app, "SELECT id FROM project WHERE key = 'WEB'");
+    let oth = id(&app, "SELECT id FROM project WHERE key = 'OTH'");
+
+    for (project, name, stored, bytes) in [(web, "faktura łódź.pdf", "webstored0001", b"WEB-INVOICE-BYTES".as_slice()), (oth, "merger.pdf", "othstored0001", b"OTHER-COMPANY-FILE".as_slice())] {
+        let folder = app.config.data_dir.join("e2e-test-files").join(project.to_string());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(stored), bytes).unwrap();
+        app.db
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO e2e_test_file (project_id, name, mime, size, sha256, stored, created_at) VALUES (?1, ?2, 'application/pdf', ?3, 'x', ?4, '2026-01-01T00:00:00.000Z')",
+                    (project, name, bytes.len() as i64, stored),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    let export = export(&mut admin).await;
+    let entries = download(&admin, &export).await;
+
+    // The file's bytes are there, where its row says; where the server keeps them is not said.
+    let files = table(&entries, "e2e_test_file");
+    assert_eq!(files.len(), 1);
+    let path = files[0]["archive_path"].as_str().expect("where the file is in the archive");
+    assert_eq!(path, format!("files/e2e-test-files/{}/faktura łódź.pdf", files[0]["id"]));
+    assert_eq!(entries.get(path).map(Vec::as_slice), Some(b"WEB-INVOICE-BYTES".as_slice()));
+    assert!(files[0].get("stored").is_none(), "{}", files[0]);
+    let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
+    assert_eq!((manifest["files"]["attachments"].clone(), manifest["files"]["moduleFiles"].clone()), (json!(1), json!(1)), "{manifest}");
+    // Nothing of the other organization's.
+    assert_eq!(holding(&entries, b"OTHER-COMPANY-FILE"), Vec::<String>::new());
+    assert_eq!(holding(&entries, b"merger.pdf"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn no_archive_is_started_while_the_disk_has_no_room_for_its_test_files_too() {
+    let Hub { app, mut admin, free, .. } = hub().await;
+    let web = id(&app, "SELECT id FROM project WHERE key = 'WEB'");
+    let bytes = vec![b'x'; 5000];
+    let folder = app.config.data_dir.join("e2e-test-files").join(web.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("bigstored0001"), &bytes).unwrap();
+    exec(&app, &format!("INSERT INTO e2e_test_file (project_id, name, mime, size, sha256, stored, created_at) VALUES ({web}, 'fixtures.bin', 'application/octet-stream', {}, 'x', 'bigstored0001', '2026-01-01T00:00:00.000Z')", bytes.len()));
+    // Room for the attachment, but not for the test file the archive copies as well.
+    let needed = 1000 + (WEB_FILE.len() + bytes.len()) as u64;
+    free.store(needed - 1, Ordering::SeqCst);
+    let (status, answer) = admin.send(Method::POST, "/api/org/export", Some(json!({}))).await;
+
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{answer}");
+    assert_eq!(strings(&app, "SELECT state FROM org_export"), Vec::<String>::new());
+
+    free.store(needed, Ordering::SeqCst);
+    export(&mut admin).await;
 }
 
 #[tokio::test]

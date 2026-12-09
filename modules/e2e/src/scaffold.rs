@@ -394,7 +394,7 @@ export default {
     #[test]
     fn the_suite_of_a_scenario_run_registers_the_secrets_its_steps_name_and_holds_its_test() {
         let settings = settings_with(vec![account("admin")]);
-        let test = LibraryTest { file: crate::library_test::TEST_FILE.into(), code: "test('x', async () => {});\n".into(), secrets: vec!["CARD".into(), "TOKEN".into()] };
+        let test = LibraryTest { file: crate::library_test::TEST_FILE.into(), code: "test('x', async () => {});\n".into(), secrets: vec!["CARD".into(), "TOKEN".into()], files: Vec::new() };
         let scaffold = for_scenario_run("WEB", &settings, &test);
         let paths: Vec<&str> = scaffold.files.iter().map(|file| file.path.as_str()).collect();
 

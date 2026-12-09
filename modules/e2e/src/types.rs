@@ -1180,14 +1180,16 @@ pub struct E2eSession {
 
 // ---------- the step library (TEAM-84) ----------
 
-/// What a step of the library is: an instruction the agent carries out (`act`), or the project's
-/// one built-in login step (`sign_in`), which signs in as an account a scenario names.
+/// What a step of the library is: an instruction the agent carries out (`act`), the project's
+/// one built-in login step (`sign_in`), which signs in as an account a scenario names, or its one
+/// built-in upload step (`upload`, TEAM-89), which uploads the test file a scenario names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum E2eLibraryStepKind {
     Act,
     SignIn,
+    Upload,
 }
 
 impl E2eLibraryStepKind {
@@ -1195,6 +1197,7 @@ impl E2eLibraryStepKind {
         match self {
             Self::Act => "act",
             Self::SignIn => "sign_in",
+            Self::Upload => "upload",
         }
     }
 
@@ -1202,8 +1205,14 @@ impl E2eLibraryStepKind {
         match text {
             "act" => Some(Self::Act),
             "sign_in" => Some(Self::SignIn),
+            "upload" => Some(Self::Upload),
             _ => None,
         }
+    }
+
+    /// A step every project has, made by team-hub: its text may change, it is never deleted.
+    pub fn built_in(self) -> bool {
+        matches!(self, Self::SignIn | Self::Upload)
     }
 }
 
@@ -1383,8 +1392,9 @@ pub struct E2eLibraryFromRun {
 
 // ---------- scenarios composed of the library's steps (TEAM-84) ----------
 
-/// A step of a scenario: a step of the library in its latest version, at `position` (from 1), and
-/// for the login step the test account it signs in as.
+/// A step of a scenario: a step of the library in its latest version, at `position` (from 1), for
+/// the login step the test account it signs in as, and for the upload step the project's test file
+/// it uploads (its id and name).
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1396,6 +1406,8 @@ pub struct E2eLibraryScenarioStep {
     pub instruction: String,
     pub version: i64,
     pub account: Option<String>,
+    pub test_file_id: Option<Id>,
+    pub test_file: Option<String>,
 }
 
 /// How a scenario's latest run went, as its list shows it.
@@ -1424,8 +1436,8 @@ pub struct E2eLibraryScenario {
 }
 
 /// The scenarios of a project's library (`GET /projects/{key}/library/scenarios`), newest first,
-/// with what composing one needs: the names of the project's test accounts and secrets, whether
-/// it has an app to run them on, and whether the viewer may change them.
+/// with what composing one needs: the names of the project's test accounts, secrets and test files,
+/// whether it has an app to run them on, and whether the viewer may change them.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1433,11 +1445,14 @@ pub struct E2eLibraryScenarios {
     pub scenarios: Vec<E2eLibraryScenario>,
     pub accounts: Vec<String>,
     pub secret_names: Vec<String>,
+    /// The project's test files an upload step can upload (TEAM-89), by name.
+    pub test_files: Vec<E2eTestFileChoice>,
     pub has_app_url: bool,
     pub can_edit: bool,
 }
 
-/// A step of a scenario as it is saved: a step of the library, and the test account of a login step.
+/// A step of a scenario as it is saved: a step of the library, the test account of a login step,
+/// and the test file of an upload step.
 #[derive(Debug, Clone, PartialEq, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1446,6 +1461,9 @@ pub struct E2eLibraryScenarioStepInput {
     #[serde(default)]
     #[ts(optional)]
     pub account: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub test_file_id: Option<Id>,
 }
 
 /// A scenario as it is saved (`POST /projects/{key}/library/scenarios`, `PUT /library/scenarios/{id}`):
@@ -1521,8 +1539,8 @@ impl E2eLibraryRunStepStatus {
     }
 }
 
-/// A step of a scenario's run: the library step and version it ran as, its title and account then,
-/// and how it went; `status` none while the run has not reported.
+/// A step of a scenario's run: the library step and version it ran as, its title, account and test
+/// file then, and how it went; `status` none while the run has not reported.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1532,6 +1550,7 @@ pub struct E2eLibraryRunStep {
     pub step_version: i64,
     pub title: String,
     pub account: Option<String>,
+    pub test_file: Option<String>,
     pub status: Option<E2eLibraryRunStepStatus>,
     pub started_at: Option<String>,
     pub duration_ms: Option<i64>,
@@ -1556,4 +1575,43 @@ pub struct E2eLibraryScenarioRun {
     pub run_id: Option<Id>,
     pub result_id: Option<Id>,
     pub steps: Vec<E2eLibraryRunStep>,
+}
+
+// ---------- test files (TEAM-89) ----------
+
+/// A file of a project's tests (`GET /projects/{key}/test-files`): what an upload step of a scenario
+/// uploads on the runner, as `fixtures/<name>` of the suite. `used_by` counts the scenario steps that
+/// upload it: a file in use is not deleted.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eTestFile {
+    pub id: Id,
+    pub name: String,
+    pub mime: String,
+    pub size: i64,
+    pub sha256: String,
+    pub uploaded_by: Option<String>,
+    pub created_at: String,
+    pub used_by: i64,
+}
+
+/// The test files of a project, by name, with the largest file one may be and whether the viewer
+/// may upload and delete them.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eTestFiles {
+    pub files: Vec<E2eTestFile>,
+    pub max_bytes: i64,
+    pub can_edit: bool,
+}
+
+/// A test file as the composer of a scenario picks it for an upload step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eTestFileChoice {
+    pub id: Id,
+    pub name: String,
 }

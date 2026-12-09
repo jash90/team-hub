@@ -19,7 +19,7 @@ use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorati
 use crate::types::{
     E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eFileFindings, E2eFindingIssues, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession,
 };
-use crate::{artifacts, branches, catalog, findings, jobs, library, library_scenarios, report, scenarios, session, settings};
+use crate::{artifacts, branches, catalog, findings, jobs, library, library_scenarios, report, scenarios, session, settings, test_files};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -48,6 +48,7 @@ pub fn routes() -> Router<App> {
         .merge(scenarios::routes())
         .merge(library::routes())
         .merge(library_scenarios::routes())
+        .merge(test_files::routes())
 }
 
 fn base_url(app: &App) -> &str {

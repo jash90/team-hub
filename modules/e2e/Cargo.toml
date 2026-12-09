@@ -26,5 +26,8 @@ mime = "0.3"
 roxmltree = "0.21"
 # Titles of generated tests, in the form e2e registers them (NFC).
 unicode-normalization = "0.1"
+# Test files (TEAM-89): the SHA-256 a runner checks a downloaded file against.
+sha2.workspace = true
+hex.workspace = true
 
 [dev-dependencies]

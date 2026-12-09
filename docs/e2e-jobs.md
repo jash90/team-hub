@@ -102,13 +102,14 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files } }` (`model` only for an `explore` job: "Exploring the app"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; no `credentials` for a job without a `repo`); `null` when there is none |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[] }` (`model` only for an `explore` job: "Exploring the app"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; no `credentials` for a job without a `repo`); `null` when there is none |
 | `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
 | `POST /jobs/{id}/catalog` `{ suites, pairs }` (see "Finding the suites") | `{ tests }` — only for a `list` job, after its `commit` was sent; at most 16 MB |
 | `POST /jobs/{id}/scenarios-report?suite=<dir>` (the report of `e2e run`, raw JSON) | `{ verified, rejected }` — only for a `scenarios` job (see "Scenarios from an exploration"); at most 64 MB |
+| `GET /jobs/{id}/test-files/{fileId}` | The bytes of a test file the job hands over (`testFiles` of its claim), for the runner that holds it while it has not ended: 403 for another token, 404 for a file the job does not hand over, 409 once it has ended (see "Test files") |
 | `POST /jobs/{id}/finish` `{ error? }` | `E2eJob`: `succeeded` when a run is tied to it (a `list` job: when its tests arrived) and no error is given, else `failed` (`cancelled` when a cancel was asked for). A job that has already ended is answered as it ended, so a runner may always finish |
 
 Every claim also says "this runner is here" (`docs/runners.md`): `interactive` (default
@@ -144,6 +145,11 @@ test this project without an e2e suite in its repository…").
 team-hub's own suite ("Running a scenario"): a `scenario-run` job is handed only to a runner that
 names it, which an older one would take for a run of the suite, and sending one by name to a runner
 that does not name it and `"own-suite"` is refused (400).
+`"scenario-files"` says it downloads the test files a scenario's upload steps use before it runs the
+scenario ("Test files"): a `scenario-run` job with test files (`e2e_job_test_file`) is handed only to
+a runner that names it beside `"scenario-run"` and `"own-suite"`, which an older one would run without
+them, and sending one by name to a runner that does not is refused (400 "That runner is from an older
+desktop app or runner: it cannot hand a scenario the test files its upload steps use…").
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -705,13 +711,17 @@ Tests page, and the save dialog of an exploration's report).
   `UNIQUE (step_id, version)`, with its author). Both go with the project (FK cascade) and are in
   the organization's export. A library holds at most 1000 steps; a title at most 200 characters
   and one line, an instruction at most 2000 (as `exploreStep` of e2e's `schema/report-v1.schema.json`).
-- **The login step.** Every project has one step of kind `sign_in`, made the first time its
-  library is read or written (`library::ensure_sign_in`, a partial unique index keeps it one; not
-  while the organization is to be deleted and may only be read):
+- **The built-in steps.** Every project has one step of kind `sign_in` and one of kind `upload`
+  (TEAM-89, "Test files"), made the first time its library is read or written
+  (`library::ensure_built_in`, a partial unique index keeps each one; not while the organization is
+  to be deleted and may only be read). `e2e_library_step.kind` has no CHECK constraint, so `upload`
+  needed no rebuild of the table. The login step has
   the title "Zaloguj jako {konto}" for people, the instruction "Sign out if someone is signed in,
   then sign in with the given user name and password" for the model, with a test account's login
-  and password as parameters. Its text can change (as a version) and it keeps its kind; it is
-  never deleted.
+  and password as parameters. The upload step has the title "Wczytaj plik {plik}" and the
+  instruction "Upload the given file into the page's file input". The text of either can change (as
+  a version) and it keeps its kind; neither is ever deleted (409 "The login step cannot be deleted…",
+  "The upload step cannot be deleted…"). The list shows the login step first, the upload step second.
 - **Routes.** Who sees the project reads; who edits it writes; another organization gets 404.
   `GET /projects/{key}/library/steps?q=` lists the steps (login step first, `q` finds those with
   every word in title or instruction, folded as below) with the project's secret names and
@@ -764,6 +774,68 @@ Tests page, and the save dialog of an exploration's report).
   will not run) and `sign_in`. The editor
   shows `{{NAME}}` as a chip and warns that a secret typed into a plain text field shows in
   screenshots and the recording.
+
+## Test files
+
+A project keeps files its scenarios upload into the app, such as an invoice or a spreadsheet
+(TEAM-89): Project settings → Tests → "Test files" lists them (name, size, who uploaded it and when,
+how many scenario steps use it), uploads several at once and deletes one no step uses. The built-in
+upload step of the library ("The step library") names one in a scenario, and the runner of the
+scenario's run downloads it into team-hub's own suite. The server is `modules/e2e/src/test_files.rs`,
+the screen `modules/e2e/web/test-files.tsx`.
+
+- **Table.** `e2e_test_file` (`project_id`, `org_id`, `name`, `mime`, `size`, `sha256`, `stored`, who
+  uploaded it and when, `UNIQUE (project_id, name COLLATE NOCASE)`). The bytes are on disk under
+  `<data>/e2e-test-files/<project id>/<stored>`, a name made by the server; nothing of the uploaded
+  name reaches the file system. Triggers keep `e2e_storage.used_bytes` (the organization's running
+  total of the module's files, beside its artifacts) as rows come and go, and
+  `Module::recount_stored_bytes` counts both again. Test files never expire.
+- **Routes.** Who sees the project lists and downloads; who edits it uploads and deletes; a file of a
+  project the caller does not see is 404 "Test file not found". `GET /projects/{key}/test-files`
+  answers `{ files: [{ id, name, mime, size, sha256, uploadedBy, createdAt, usedBy }], maxBytes,
+  canEdit }`, by name. `POST /projects/{key}/test-files` takes the file as the raw body, its name
+  percent-encoded in `x-filename` and its type in `content-type` (as an attachment), and answers 201
+  with the file. `GET /test-files/{id}` serves it as a download (`application/octet-stream`,
+  `content-disposition: attachment` with `filename*`, `nosniff`, a sandbox CSP). `DELETE
+  /test-files/{id}` deletes it and its bytes; 409 `test_file_in_use` while a scenario step uploads it
+  ("This test file is uploaded by steps of scenarios (N)…") or a run that has not ended hands it over.
+  The runs that have ended keep its name on their steps. An upload or a deletion is written to the
+  organization's audit log as `settings.changed` of the project's `e2e` settings, `{ "changes": {
+  "testFiles": { "added" | "removed": [name] } } }`, and emits `e2e.test_file`.
+- **What a file may be.** At most 25 MB (an attachment's limit), said by `content-length` or found
+  while the body streams to disk; and no more than the room left in the organization's storage quota
+  (413 `storage_quota`), checked before a byte is taken and again when the row is written. No limit
+  per project. A name is the uploaded file name, trimmed, 1 to 128 characters, not starting with a
+  dot (e2e's upload tool refuses hidden paths), with no `/`, `\`, `..` or control character, and not
+  the name of another file of the project in any case of its letters (409). A refused upload leaves
+  nothing on disk.
+- **The upload step of a scenario.** `e2e_library_scenario_step.test_file_id` names the file (no ON
+  DELETE: a file in use is not deleted, and deleting the project takes both). Saving a scenario
+  refuses an upload step without a file ("Step N uploads a file: pick the test file it uploads"), with
+  a file of another project, and a file on any other step. `GET /projects/{key}/library/scenarios`
+  lists the project's `testFiles` (`{ id, name }`) for the composer's picker; each step says its
+  `testFileId` and `testFile`; the step's title names the file in place of `{plik}`.
+- **The test.** An upload step is `agent.act("<instruction> The file is fixtures/<name>.")`, its
+  instruction "Upload the given file into the page's file input" unless the step says otherwise. The
+  path is added after the step's secrets are named, so a file's name is never read as `{{NAME}}`.
+- **The run.** `start_scenario_run` records the files the steps use, as they are then, in
+  `e2e_job_test_file` (`job_id`, `file_id`, `name`, `size`, `sha256`; the rows of an ended job go
+  when its file is deleted), and the copy of each step keeps its file's name
+  (`e2e_library_run_step.test_file`). A file the project no longer has is refused (400 "The test file
+  NAME is not among the project's test files…"). The claim carries `testFiles: [{ id, name, size,
+  sha256 }]`, and the runner downloads each from `GET /jobs/{id}/test-files/{fileId}`. Both tables go
+  with the project and, when the organization is deleted, in batches (the steps of its scenarios
+  before its files, each file noted to go from disk with its batch); both are in the organization's
+  export, and the files with their bytes as `files/e2e-test-files/<id>/<name>` (`archive_path` of
+  `e2e_test_file.json`; `Module::org_files`).
+- **The runner** (`apps/desktop/core`, `"scenario-files"`) makes team-hub's own suite, then, before it
+  says `running`, downloads each file (at most one byte more than the claim's size is read), checks
+  its size and SHA-256, and writes it to `fixtures/<name>` of the suite, the job's user's like the
+  rest of it and never through a link. A name that is not a plain, visible file name is refused. A
+  file that does not come fails the job with "The test file NAME could not be downloaded: …", one with
+  other bytes with "The test file NAME that came is not the one team-hub keeps: its size or its SHA-256
+  differs.", and nothing runs. A runner from before announces no `"scenario-files"` and is never handed
+  such a job; it waits for one that does, which the run dialog says.
 
 ## Without a suite in the repository
 

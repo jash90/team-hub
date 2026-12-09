@@ -4,8 +4,10 @@
 //! letters of the instructions. A step never holds a secret's value: a secret is named `{{NAME}}`,
 //! and the value of one of the project's secrets is replaced with its name on every save.
 //!
-//! Each project has one built-in login step (`sign_in`), made when the library is first read or
-//! written: its text may change, it is never deleted, and a scenario names the account it signs in as.
+//! Each project has one built-in login step (`sign_in`) and one built-in upload step (`upload`,
+//! TEAM-89), made when the library is first read or written: their text may change, they are never
+//! deleted, and a scenario names the account the login step signs in as and the test file the
+//! upload step uploads.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -55,6 +57,10 @@ pub const MIN_SECRET_CHARS: usize = 6;
 /// parameters.
 pub const SIGN_IN_TITLE: &str = "Zaloguj jako {konto}";
 pub const SIGN_IN_INSTRUCTION: &str = "Sign out if someone is signed in, then sign in with the given user name and password";
+/// The built-in upload step as it is made (TEAM-89): its title names the file a scenario picks for
+/// it, its instruction goes to the model, followed by the file's path on the runner.
+pub const UPLOAD_TITLE: &str = "Wczytaj plik {plik}";
+pub const UPLOAD_INSTRUCTION: &str = "Upload the given file into the page's file input";
 
 const NOT_AN_EXPLORATION: &str = "This run is no exploration: the library takes the steps of an exploration";
 const NOTHING_CHOSEN: &str = "Pick at least one step to save to the library";
@@ -67,6 +73,7 @@ const NOT_IN_LIBRARY: &str = "That step is not in the library of this project";
 const MERGE_NEEDS_TEXT: &str = "Merging into a step needs the merged title and instruction";
 const ONLY_PASSED: &str = "Only a step that passed is saved to the library";
 const SIGN_IN_STAYS: &str = "The login step cannot be deleted; its text can be changed";
+const UPLOAD_STAYS: &str = "The upload step cannot be deleted; its text can be changed";
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -579,11 +586,14 @@ fn step_by_id(connection: &Connection, id: Id) -> ApiResult<Option<(E2eLibrarySt
     query_one(connection, &format!("SELECT {STEP_COLUMNS} FROM e2e_library_step s LEFT JOIN user u ON u.id = s.updated_by WHERE s.id = ?1"), [id], map_step)
 }
 
-/// The steps of a project's library, the login step first, then the oldest first.
+/// The steps of a project's library, the login step first and the upload step second, then the oldest first.
 pub fn steps_of(connection: &Connection, project_id: Id) -> ApiResult<Vec<E2eLibraryStep>> {
     let rows = query_all(
         connection,
-        &format!("SELECT {STEP_COLUMNS} FROM e2e_library_step s LEFT JOIN user u ON u.id = s.updated_by WHERE s.project_id = ?1 ORDER BY s.kind = 'sign_in' DESC, s.id"),
+        &format!(
+            "SELECT {STEP_COLUMNS} FROM e2e_library_step s LEFT JOIN user u ON u.id = s.updated_by WHERE s.project_id = ?1
+             ORDER BY s.kind = 'sign_in' DESC, s.kind = 'upload' DESC, s.id"
+        ),
         [project_id],
         map_step,
     )?;
@@ -602,34 +612,47 @@ fn add_revision(tx: &Tx, step_id: Id, version: i64, kind: E2eLibraryStepKind, ti
     Ok(())
 }
 
-/// Makes the project's login step when it has none: no person made it, so none is named.
-pub fn ensure_sign_in(tx: &Tx, project_id: Id) -> ApiResult<()> {
-    let made = tx.execute(
-        "INSERT OR IGNORE INTO e2e_library_step (project_id, kind, title, instruction, version, created_at, updated_at) VALUES (?1, 'sign_in', ?2, ?3, 1, ?4, ?4)",
-        (project_id, SIGN_IN_TITLE, SIGN_IN_INSTRUCTION, &tx.now),
-    )?;
+/// The project's built-in steps as they are made: the login step and the upload step.
+const BUILT_IN: [(E2eLibraryStepKind, &str, &str); 2] =
+    [(E2eLibraryStepKind::SignIn, SIGN_IN_TITLE, SIGN_IN_INSTRUCTION), (E2eLibraryStepKind::Upload, UPLOAD_TITLE, UPLOAD_INSTRUCTION)];
 
-    if made == 1 {
-        let id = tx.last_insert_rowid();
-        add_revision(tx, id, 1, E2eLibraryStepKind::SignIn, SIGN_IN_TITLE, SIGN_IN_INSTRUCTION, Some((None, None)))?;
+/// Makes the project's login step and upload step when it has not got them: no person made them,
+/// so none is named. Each has a partial unique index of its own, so a project never has two.
+pub fn ensure_built_in(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    for (kind, title, instruction) in BUILT_IN {
+        let made = tx.execute(
+            "INSERT OR IGNORE INTO e2e_library_step (project_id, kind, title, instruction, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
+            (project_id, kind.as_str(), title, instruction, &tx.now),
+        )?;
+
+        if made == 1 {
+            let id = tx.last_insert_rowid();
+            add_revision(tx, id, 1, kind, title, instruction, Some((None, None)))?;
+        }
     }
 
     Ok(())
 }
 
-fn has_sign_in(connection: &Connection, project_id: Id) -> ApiResult<bool> {
-    Ok(query_one(connection, "SELECT 1 FROM e2e_library_step WHERE project_id = ?1 AND kind = 'sign_in'", [project_id], |_| Ok(()))?.is_some())
+fn has_built_in(connection: &Connection, project_id: Id) -> ApiResult<bool> {
+    let had: i64 = connection.query_row(
+        "SELECT count(DISTINCT kind) FROM e2e_library_step WHERE project_id = ?1 AND kind IN ('sign_in', 'upload')",
+        [project_id],
+        |row| row.get(0),
+    )?;
+
+    Ok(had == BUILT_IN.len() as i64)
 }
 
-/// Makes the login step for a person who only reads the library, when it is missing. Nothing the
-/// person reads depends on it being written now: an organization that may only be read (it is to
-/// be deleted, `org_deletion::is_frozen`) lists its library without one.
-fn ensure_sign_in_on_read(app: &App, user: &AuthUser, project_id: Id) {
-    let missing = app.read(|connection| Ok(!has_sign_in(connection, project_id)? && !org_deletion::is_frozen(connection, user.org)?)).unwrap_or(false);
+/// Makes the built-in steps for a person who only reads the library, when one is missing. Nothing
+/// the person reads depends on them being written now: an organization that may only be read (it
+/// is to be deleted, `org_deletion::is_frozen`) lists its library without them.
+fn ensure_built_in_on_read(app: &App, user: &AuthUser, project_id: Id) {
+    let missing = app.read(|connection| Ok(!has_built_in(connection, project_id)? && !org_deletion::is_frozen(connection, user.org)?)).unwrap_or(false);
 
     if missing {
-        if let Err(error) = app.write(user.actor(), |tx| ensure_sign_in(tx, project_id)) {
-            tracing::debug!("the login step of project {project_id} was not made: {}", error.message);
+        if let Err(error) = app.write(user.actor(), |tx| ensure_built_in(tx, project_id)) {
+            tracing::debug!("the built-in steps of project {project_id} were not made: {}", error.message);
         }
     }
 }
@@ -709,7 +732,7 @@ pub fn matches_search(step: &E2eLibraryStep, search: &str) -> bool {
 /// The library of project `key`, or the steps of it a search finds.
 pub fn library(app: &App, user: &AuthUser, key: &str, search: Option<&str>) -> ApiResult<E2eLibrary> {
     let access = app.read(|connection| project_access(connection, user, key))?;
-    ensure_sign_in_on_read(app, user, access.id);
+    ensure_built_in_on_read(app, user, access.id);
 
     app.read(|connection| {
         let mut steps = steps_of(connection, access.id)?;
@@ -735,7 +758,7 @@ pub fn create_step(app: &App, user: &AuthUser, key: &str, input: &E2eLibraryStep
     app.write(user.actor(), |tx| {
         let access = project_access(tx, user, key)?;
         access.require_edit()?;
-        ensure_sign_in(tx, access.id)?;
+        ensure_built_in(tx, access.id)?;
 
         let secrets = Secrets::of_project(tx.app(), tx, access.id)?;
         let (title, instruction, notices) = checked(&input.title, &input.instruction, &secrets, None)?;
@@ -746,7 +769,7 @@ pub fn create_step(app: &App, user: &AuthUser, key: &str, input: &E2eLibraryStep
     })
 }
 
-/// A step's new text, as a new version; the login step stays the login step.
+/// A step's new text, as a new version; a built-in step stays what it is.
 pub fn update_step(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryStepInput) -> ApiResult<E2eLibrarySaved> {
     app.write(user.actor(), |tx| {
         let (_, project_id) = step_for(tx, user, id, true)?;
@@ -759,13 +782,15 @@ pub fn update_step(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryStepInp
     })
 }
 
-/// Deletes a step with its versions; the login step is never deleted, nor a step a scenario uses.
+/// Deletes a step with its versions; a built-in step is never deleted, nor a step a scenario uses.
 pub fn delete_step(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
     app.write(user.actor(), |tx| {
         let (step, project_id) = step_for(tx, user, id, true)?;
 
-        if step.kind == E2eLibraryStepKind::SignIn {
-            return Err(ApiError::conflict(SIGN_IN_STAYS));
+        match step.kind {
+            E2eLibraryStepKind::SignIn => return Err(ApiError::conflict(SIGN_IN_STAYS)),
+            E2eLibraryStepKind::Upload => return Err(ApiError::conflict(UPLOAD_STAYS)),
+            E2eLibraryStepKind::Act => {}
         }
 
         // A scenario keeps its steps by their library step: one it uses stays. The runs that
@@ -823,7 +848,7 @@ pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLib
     }
 
     let access = app.read(|connection| project_access(connection, user, key))?;
-    ensure_sign_in_on_read(app, user, access.id);
+    ensure_built_in_on_read(app, user, access.id);
     let steps = app.read(|connection| steps_of(connection, access.id))?;
     let (sign_in, steps): (Vec<E2eLibraryStep>, Vec<E2eLibraryStep>) = steps.into_iter().partition(|step| step.kind == E2eLibraryStepKind::SignIn);
     let titles: Vec<HashSet<String>> = steps.iter().map(|step| word_set(&step.title)).collect();
@@ -895,7 +920,7 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
         let explore = explore.and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(|_| run.explored).ok_or_else(|| ApiError::bad_request(NOT_AN_EXPLORATION))?;
         let by_index = steps_by_index(&explore);
 
-        ensure_sign_in(tx, project_id)?;
+        ensure_built_in(tx, project_id)?;
 
         let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
         let said = |title: &str, instruction: &str| (fold(title), fold(instruction));
