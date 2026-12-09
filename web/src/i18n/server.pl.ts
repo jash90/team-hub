@@ -778,7 +778,6 @@ export const exact: Record<string, string> = {
   'no reason given': 'nie podano powodu',
   'It did not pass, and no reason was given': 'Nie przeszedł, a powodu nie podano',
   'It failed, but not by an assertion, so not on the finding, and no reason was given': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
-  'No suite to run.': 'Brak zestawu do uruchomienia.',
   'a signal': 'przerwane sygnałem',
   // What the runner says when it cannot verify the tests (apps/desktop/core).
   'The job names no tests to verify.': 'Zadanie nie wskazuje żadnych testów do sprawdzenia.',

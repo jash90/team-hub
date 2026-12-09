@@ -375,8 +375,16 @@ async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_the
     assert_eq!(status, StatusCode::OK, "{verified}");
     assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
 
-    // The pull request adds the suite first, then the tests in it.
-    let opened = host.opened.lock().unwrap().clone();
+    // The pull request adds the suite first, then the tests in it. It is opened in the background
+    // of the request that ended the job (TEAM-63).
+    let mut opened = Vec::new();
+    for _ in 0..200 {
+        opened = host.opened.lock().unwrap().clone();
+        if !opened.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
     assert_eq!(opened.len(), 1);
     let request = &opened[0].1;
     let paths: Vec<&str> = request.files.iter().map(|(path, _)| path.as_str()).collect();

@@ -123,7 +123,6 @@ test('why a runner\'s job or a test failed comes out in Polish', () => {
   const pl = serverTranslator(exact, patterns);
 
   assert.equal(pl.translate('The checkout failed: fatal: reference is not a tree: 0123abc'), 'Pobranie kodu (checkout) nie powiodło się: fatal: reference is not a tree: 0123abc');
-  assert.equal(pl.translate('No suite to run.'), 'Brak zestawu do uruchomienia.');
   assert.equal(pl.translate("Stopped after 30 minutes, the project's limit for a job."), 'Zatrzymano po 30 min: tyle wynosi limit projektu na jedno zadanie.');
   assert.equal(
     pl.translate('The verification left no report at e2e/.e2e/report.json (e2e run ended with exit code 1). Its output is in the log.'),
