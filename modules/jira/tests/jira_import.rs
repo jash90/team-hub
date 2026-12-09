@@ -345,6 +345,8 @@ async fn brings_the_project_over(cloud: bool) {
 
     assert_eq!(count(&app, "SELECT write_back FROM jira_project"), 0);
     assert_eq!(text(&app, &format!("SELECT key FROM issue WHERE id = {id}")).as_deref(), Some("WEB-100000"));
+    // A key of the range is found by its key like any other.
+    assert_eq!(issue_detail(&app, &admin.user, "WEB-100000").unwrap().row.summary, "First issue made here");
 }
 
 fn people_id(app: &App, name: &str) -> i64 {
@@ -619,6 +621,14 @@ async fn an_existing_project_is_only_written_into_when_asked() {
     );
     assert_eq!(job["report"]["projectCreated"], false);
     assert_eq!(state(&app, "WEB-1").0, "Our own epic");
+    // The project's sync status names Jira's WEB-1, left out for the epic made here (TEAM-85).
+    let listed = admin.get("/jira/write-back").await;
+    assert_eq!(
+        (listed[0]["clashes"][0]["remoteKey"].clone(), listed[0]["clashes"][0]["issueKey"].clone(), listed[0]["clashes"][0]["summary"].clone()),
+        (json!("WEB-1"), json!("WEB-1"), json!("Our own epic")),
+        "{listed}"
+    );
+    assert_eq!(listed[0]["clashes"].as_array().map(Vec::len), Some(1), "{listed}");
     assert_eq!(state(&app, "WEB-2").3.as_deref(), Some("WEB-1"));
 
     // The project keeps its own statuses and gains the ones it lacked.
