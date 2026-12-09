@@ -603,6 +603,37 @@ CREATE TABLE e2e_job_test_file (
 );
 CREATE INDEX e2e_job_test_file_by_file ON e2e_job_test_file (file_id);
 "#,
+    r#"
+-- The expected result of a scenario (TEAM-89): one of the project's test files, compared by content
+-- with what the app offered for download in each run, and the step of the scenario that downloads it
+-- (NULL: the last step). A file a scenario expects is not deleted (`test_files::delete_file`); SET
+-- NULL lets an organization's deletion take its test files before its projects and their scenarios.
+ALTER TABLE e2e_library_scenario ADD COLUMN expected_file_id INTEGER REFERENCES e2e_test_file (id) ON DELETE SET NULL;
+ALTER TABLE e2e_library_scenario ADD COLUMN download_position INTEGER;
+-- The check of a scenario's run against its expected file, as the scenario was when the run started:
+-- the file (its name, SHA-256 and where its bytes are, a name made by `test_files`), the step that
+-- downloads; the download the report named (`library_scenarios::record_step_results`); and once the
+-- job has ended the outcome (`result_check`): matches, differs, missing (no file was downloaded, or
+-- no report came) or unreadable, with what differs as a JSON list of texts, and the artifact compared.
+CREATE TABLE e2e_scenario_run_check (
+    job_id INTEGER PRIMARY KEY REFERENCES e2e_job (id) ON DELETE CASCADE,
+    expected_file_id INTEGER REFERENCES e2e_test_file (id) ON DELETE SET NULL,
+    expected_name TEXT NOT NULL,
+    expected_sha256 TEXT NOT NULL,
+    expected_stored TEXT NOT NULL,
+    download_position INTEGER NOT NULL,
+    download_path TEXT,
+    download_redaction TEXT,
+    outcome TEXT,
+    differences TEXT NOT NULL DEFAULT '[]',
+    download_artifact_id INTEGER REFERENCES e2e_artifact (id) ON DELETE SET NULL,
+    checked_at TEXT
+);
+-- Found by the file and the artifact they name, for a file or an artifact deleted (SET NULL).
+CREATE INDEX e2e_library_scenario_by_expected_file ON e2e_library_scenario (expected_file_id);
+CREATE INDEX e2e_scenario_run_check_by_expected_file ON e2e_scenario_run_check (expected_file_id);
+CREATE INDEX e2e_scenario_run_check_by_artifact ON e2e_scenario_run_check (download_artifact_id);
+"#,
 ];
 
 #[cfg(test)]

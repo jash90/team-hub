@@ -580,6 +580,15 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "CREATE INDEX e2e_library_scenario_step_by_test_file ON e2e_library_scenario_step (test_file_id) WHERE test_file_id IS NOT NULL".to_string(),
     );
     expected.insert("e2e_job_test_file_by_file".to_string(), "CREATE INDEX e2e_job_test_file_by_file ON e2e_job_test_file (file_id)".to_string());
+    // The expected result of a scenario (TEAM-89): scenarios and checks of runs found by the expected
+    // file, and checks by the artifact they compared.
+    for (name, sql) in [
+        ("e2e_library_scenario_by_expected_file", "CREATE INDEX e2e_library_scenario_by_expected_file ON e2e_library_scenario (expected_file_id)"),
+        ("e2e_scenario_run_check_by_expected_file", "CREATE INDEX e2e_scenario_run_check_by_expected_file ON e2e_scenario_run_check (expected_file_id)"),
+        ("e2e_scenario_run_check_by_artifact", "CREATE INDEX e2e_scenario_run_check_by_artifact ON e2e_scenario_run_check (download_artifact_id)"),
+    ] {
+        expected.insert(name.to_string(), sql.to_string());
+    }
     for name in ["e2e_test_file_counted", "e2e_test_file_uncounted", "e2e_test_file_recounted"] {
         let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("e2e_storage"), "{sql}");

@@ -762,6 +762,21 @@ export const exact: Record<string, string> = {
   'Test file': 'plik testowy',
   'That runner is from an older desktop app or runner: it cannot hand a scenario the test files its upload steps use. Update it, or leave the job to any runner that fits':
     'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie przekaże scenariuszowi plików testowych, których używają jego kroki wczytania pliku. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  // The expected result of a scenario (TEAM-89): what is refused, and why a run's file was not compared.
+  "The expected file of a scenario is one of the project's test files: pick one of them, or none":
+    'Plik oczekiwany scenariusza musi być jednym z plików testowych projektu: wybierz któryś z nich albo żaden',
+  "The expected file of this scenario is not among the project's test files: pick another": 'Pliku oczekiwanego tego scenariusza nie ma wśród plików testowych projektu: wybierz inny',
+  'The run ended without a report, so there is no downloaded file to compare': 'Przebieg zakończył się bez raportu, więc nie ma pobranego pliku do porównania',
+  'The app downloaded no file in the run': 'Aplikacja nie pobrała w tym przebiegu żadnego pliku',
+  'The file the app downloaded did not reach team-hub, so it was not compared': 'Plik pobrany przez aplikację nie dotarł do team-hub, więc nie został porównany',
+  'The downloaded file is no longer kept, so it was not compared': 'Pobrany plik nie jest już przechowywany, więc nie został porównany',
+  'The expected file was deleted, so nothing was compared': 'Plik oczekiwany został usunięty, więc nic nie zostało porównane',
+  // What differs between the downloaded file and the expected one (compare.rs).
+  'another format': 'inny format',
+  'e2e may have masked secrets in the downloaded text file': 'e2e mógł zamaskować sekrety w pobranym pliku tekstowym',
+  'the PDF is encrypted': 'PDF jest zaszyfrowany',
+  'the ZIP files unpack to more than 500 MB': 'pliki ZIP po rozpakowaniu zajmują ponad 500 MB',
+  'ZIP files are nested more than 3 deep': 'pliki ZIP są zagnieżdżone głębiej niż na 3 poziomy',
   // Scenarios composed of the library's steps (TEAM-84).
   'A scenario needs a name': 'Scenariusz potrzebuje nazwy',
   'The name of a scenario is one line of plain text': 'Nazwa scenariusza to jeden wiersz zwykłego tekstu',
@@ -1313,6 +1328,31 @@ export const patterns: Record<string, string> = {
   'The test file {name} takes more than 25 MB, more than a test file may.': 'Plik testowy {name} zajmuje więcej niż 25 MB, a tyle plik testowy mieć nie może.',
   'The scenario came with {count} test files, more than the {most} a run takes.': 'Scenariusz przyszedł z plikami testowymi w liczbie {count}, a uruchomienie przyjmuje najwyżej {most}.',
   'The folder of the test files could not be made: {error}': 'Nie udało się utworzyć folderu plików testowych: {error}',
+  // The expected result of a scenario (TEAM-89).
+  'The step that downloads the result is step {position}, but the scenario has {count} steps: pick one of them, or leave it to the last step':
+    'Krok, który pobiera wynik, to krok {position}, a scenariusz ma kroków: {count}; wybierz jeden z nich albo zostaw to ostatniemu krokowi',
+  'The step that downloads the result is step {position}, but the scenario has {count} steps: pick another in the scenario':
+    'Krok, który pobiera wynik, to krok {position}, a scenariusz ma kroków: {count}; wybierz w scenariuszu inny',
+  'This test file is the expected result of scenarios ({count}): take it out of each of them before deleting it':
+    'Ten plik testowy jest plikiem oczekiwanym scenariuszy ({count}): usuń go z każdego z nich, zanim go skasujesz',
+  'The downloaded file is larger than {size} MB, too large to compare': 'Pobrany plik ma ponad {size} MB, jest za duży, by go porównać',
+  'file type: {actual} instead of {expected}': 'typ pliku: {t:actual} zamiast {t:expected}',
+  'the content differs ({actual} bytes instead of {expected})': 'zawartość się różni (bajtów: {actual} zamiast {expected})',
+  'pages: {actual} instead of {expected}': 'liczba stron: {actual} zamiast {expected}',
+  'page {n}: the text differs (expected “{was}”, got “{is}”)': 'strona {n}: tekst się różni (oczekiwano „{was}”, jest „{is}”)',
+  'size {aw}x{ah} instead of {ew}x{eh}': 'rozmiar {aw}x{ah} zamiast {ew}x{eh}',
+  '{count} pixels differ ({percent}%)': 'różniące się piksele: {count} ({percent}%)',
+  'missing from the ZIP: {name}': 'brak w pliku ZIP: {name}',
+  'not expected in the ZIP: {name}': 'nieoczekiwany w pliku ZIP: {name}',
+  'file {name}: {difference}': 'plik {name}: {t:difference}',
+  '…and {more} more': '…i jeszcze {more}',
+  'the PDF cannot be read: {error}': 'nie da się odczytać PDF-a: {error}',
+  'the PDF has more than {max} pages': 'PDF ma ponad {max} stron',
+  'page {n} of the PDF cannot be read: {error}': 'nie da się odczytać strony {n} PDF-a: {error}',
+  'the image cannot be read: {error}': 'nie da się odczytać obrazu: {error}',
+  'the image has more than {max} megapixels': 'obraz ma ponad {max} megapikseli',
+  'the ZIP cannot be read: {error}': 'nie da się odczytać pliku ZIP: {error}',
+  'the ZIP holds more than {max} files': 'plik ZIP zawiera ponad {max} plików',
   "Step {number} signs in as {account}, which is not one of the project's test accounts": 'Krok {number} loguje się na konto {account}, którego nie ma wśród kont testowych projektu',
   'The test account {account} has no login: a project administrator types it in Project settings → Tests':
     'Konto testowe {account} nie ma loginu: administrator projektu wpisuje go w Ustawienia projektu → Testy',

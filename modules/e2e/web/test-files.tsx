@@ -12,11 +12,12 @@ import { Button, ConfirmDialog, ErrorNote, SettingsCard, SkeletonRows, toast } f
 import { formatDateTime, formatSize, t, timeAgo } from '@/i18n/index.ts';
 import { useRemote } from '@/session.tsx';
 
-import { deleteBlocked, testFileEvent, testFilePath, testFilesPath, uploadAll, usage, type UploadProblem } from './test-files.ts';
+import { deleteBlocked, expectation, testFileEvent, testFilePath, testFilesPath, uploadAll, usage, type UploadProblem } from './test-files.ts';
 
-/** One file: its name a download link, what it is, and, for who edits, deleting it unless a step uses it. */
+/** One file: its name a download link, what it is, and, for who edits, deleting it unless a step uses it or a scenario expects it. */
 export function FileRow({ file, canEdit, onDelete }: { file: E2eTestFile; canEdit: boolean; onDelete: () => void }) {
   const [phrase, vars] = usage(file);
+  const expected = expectation(file);
   const blocked = deleteBlocked(file);
 
   return (
@@ -26,7 +27,7 @@ export function FileRow({ file, canEdit, onDelete }: { file: E2eTestFile; canEdi
         {file.name}
       </a>
       <span className="muted" title={formatDateTime(file.createdAt)}>
-        {[formatSize(file.size), file.uploadedBy ?? '', timeAgo(file.createdAt), t(phrase, vars)].filter(Boolean).join(' · ')}
+        {[formatSize(file.size), file.uploadedBy ?? '', timeAgo(file.createdAt), t(phrase, vars), expected ? t(expected[0], expected[1]) : ''].filter(Boolean).join(' · ')}
       </span>
       {canEdit && (
         <span className="e2e-test-file-actions" title={blocked ? t(blocked[0], blocked[1]) : undefined}>

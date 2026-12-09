@@ -29,5 +29,11 @@ unicode-normalization = "0.1"
 # Test files (TEAM-89): the SHA-256 a runner checks a downloaded file against.
 sha2.workspace = true
 hex.workspace = true
+# The expected result of a scenario (TEAM-89): a downloaded file compared by content with the
+# expected one, by type. PDF pages and their text; images by pixels (only the formats a browser
+# app commonly offers); ZIP entries read with limits.
+lopdf = { version = "0.48", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]

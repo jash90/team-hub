@@ -3,6 +3,8 @@ import type { E2eLibraryScenarioLastRun } from "./E2eLibraryScenarioLastRun";
 import type { E2eLibraryScenarioStep } from "./E2eLibraryScenarioStep";
 
 /**
- * A scenario of a project's library, with its steps in order.
+ * A scenario of a project's library, with its steps in order, and its expected result (TEAM-89):
+ * the project's test file the file its run downloads is compared with (its id and name), and the
+ * step that downloads it (`None`: the last step).
  */
-export type E2eLibraryScenario = { id: number, name: string, description: string, steps: Array<E2eLibraryScenarioStep>, createdAt: string, updatedAt: string, updatedBy: string | null, lastRun: E2eLibraryScenarioLastRun | null, };
+export type E2eLibraryScenario = { id: number, name: string, description: string, steps: Array<E2eLibraryScenarioStep>, expectedFileId: number | null, expectedFile: string | null, downloadPosition: number | null, createdAt: string, updatedAt: string, updatedBy: string | null, lastRun: E2eLibraryScenarioLastRun | null, };

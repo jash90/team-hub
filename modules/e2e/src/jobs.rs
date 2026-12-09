@@ -422,6 +422,9 @@ pub(crate) fn end(tx: &Tx, held: &Held, state: E2eJobState, error: Option<&str>)
         (state.as_str(), error, &tx.now, held.job.id),
     )?;
 
+    // A scenario's run with an expected result and no report has no downloaded file to compare.
+    crate::result_check::job_ended(tx, held.job.id)?;
+
     // A job that a scheduled task started is that task's attempt: the schedule hears how it ended.
     crate::scheduled::ended(tx, &job_by_id(tx, held.job.id)?, state, error)?;
 
@@ -1171,6 +1174,13 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
             // stopped in as failed.
             if let Some(delivery) = delivery {
                 crate::scenarios::open_in_background(app, delivery);
+            }
+
+            // The file a scenario's run downloaded is compared with its expected file once the job
+            // has ended: the runner finishes it after uploading every artifact. Read and compared
+            // outside the write, and never before the runner is answered.
+            if job.kind == E2eJobKind::ScenarioRun && job.state.ended() {
+                crate::result_check::compare_in_background(app, id);
             }
 
             Ok(job)

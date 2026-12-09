@@ -19,9 +19,18 @@ export function usage(file: Pick<E2eTestFile, 'usedBy'>): [string, Record<string
   return file.usedBy > 0 ? ['used in {count} steps', { count: file.usedBy }] : ['not used by any step', {}];
 }
 
-/** Why a file cannot be deleted now, in words with `{count}`, or null when it can. */
-export function deleteBlocked(file: Pick<E2eTestFile, 'usedBy'>): [string, Record<string, number>] | null {
-  return file.usedBy > 0 ? ['Used by {count} scenario steps: take it out of them before deleting it', { count: file.usedBy }] : null;
+/** The scenarios that expect a file as their result (TEAM-89), in words with `{count}`; null for none. */
+export function expectation(file: Partial<Pick<E2eTestFile, 'expectedBy'>>): [string, Record<string, number>] | null {
+  return (file.expectedBy ?? 0) > 0 ? ['expected result of {count} scenarios', { count: file.expectedBy ?? 0 }] : null;
+}
+
+/** Why a file cannot be deleted now, in words with `{count}`, or null when it can: a step uploads it, or a scenario expects it. */
+export function deleteBlocked(file: Pick<E2eTestFile, 'usedBy'> & Partial<Pick<E2eTestFile, 'expectedBy'>>): [string, Record<string, number>] | null {
+  if (file.usedBy > 0) {
+    return ['Used by {count} scenario steps: take it out of them before deleting it', { count: file.usedBy }];
+  }
+
+  return (file.expectedBy ?? 0) > 0 ? ['The expected result of {count} scenarios: take it out of them before deleting it', { count: file.expectedBy ?? 0 }] : null;
 }
 
 /** What went wrong with one file of an upload: its name and the reason. */

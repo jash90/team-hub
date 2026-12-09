@@ -85,7 +85,8 @@ fn artifacts_dir(app: &App) -> PathBuf {
     app.config.data_dir.join("e2e-artifacts")
 }
 
-fn run_dir(app: &App, run_id: Id) -> PathBuf {
+/// Where the bytes of run `run_id`'s artifacts are; one is the name in `stored` inside it.
+pub(crate) fn run_dir(app: &App, run_id: Id) -> PathBuf {
     app.config.data_dir.join(run_folder(run_id))
 }
 
