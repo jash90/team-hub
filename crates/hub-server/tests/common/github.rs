@@ -89,6 +89,9 @@ pub struct Repository {
     pub pull_commits: Value,
     pub files: Value,
     pub check_runs: Value,
+    /// The commits made through the Git database, as `GET .../git/commits/{sha}` describes them:
+    /// each gets a sha of its own, as GitHub dates every commit it makes.
+    pub made_commits: Vec<Value>,
 }
 
 impl Default for Repository {
@@ -134,6 +137,7 @@ impl Default for Repository {
                 { "name": "test", "status": "completed", "conclusion": "success", "html_url": "https://github.com/acme/web/runs/1" },
                 { "name": "lint", "status": "in_progress", "conclusion": null }
             ] }),
+            made_commits: Vec::new(),
         }
     }
 }
@@ -342,12 +346,9 @@ fn router(github: FakeGithub) -> Router {
         .route("/repos/{owner}/{repo}/git/refs", post(create_ref))
         // The Git database, as far as committing files team-hub wrote goes: the tree of a commit,
         // a new tree on top of it, and a commit of that tree.
-        .route(
-            "/repos/{owner}/{repo}/git/commits/{sha}",
-            get(|Path((_, _, sha)): Path<(String, String, String)>| async move { Json(json!({ "sha": sha, "tree": { "sha": format!("tree-of-{sha}") } })) }),
-        )
+        .route("/repos/{owner}/{repo}/git/commits/{sha}", get(read_commit))
         .route("/repos/{owner}/{repo}/git/trees", post(|| async { answer(StatusCode::CREATED, json!({ "sha": "new-tree" })) }))
-        .route("/repos/{owner}/{repo}/git/commits", post(|| async { answer(StatusCode::CREATED, json!({ "sha": "new-commit" })) }))
+        .route("/repos/{owner}/{repo}/git/commits", post(make_commit))
         .route("/repos/{owner}/{repo}/git/refs/heads/{*branch}", axum::routing::delete(delete_ref))
         .route_layer(middleware::from_fn_with_state(github.clone(), repository_call));
 
@@ -634,8 +635,16 @@ async fn repository_info(State(github): State<FakeGithub>) -> Response {
     answer(StatusCode::OK, github.state().repository.info.clone())
 }
 
-async fn list_pulls(State(github): State<FakeGithub>, Query(query): Query<HashMap<String, String>>) -> Response {
-    answer(StatusCode::OK, page(&github.state().repository.pulls, &query))
+/// Only those from the branch `head` names ("owner:branch") when it is given.
+async fn list_pulls(State(github): State<FakeGithub>, Path((owner, _)): Path<(String, String)>, Query(query): Query<HashMap<String, String>>) -> Response {
+    let pulls = github.state().repository.pulls.clone();
+    let from = |pull: &&Value| match query.get("head").and_then(|head| head.split_once(':')) {
+        Some((of, name)) => of == owner && pull["head"]["ref"] == name,
+        None => true,
+    };
+    let listed: Vec<Value> = pulls.iter().filter(from).cloned().collect();
+
+    answer(StatusCode::OK, page(&listed, &query))
 }
 
 async fn open_pull(State(github): State<FakeGithub>, Path((owner, repo)): Path<(String, String)>, Json(body): Json<Value>) -> Response {
@@ -770,6 +779,28 @@ async fn create_comment(
     comments.push(comment.clone());
 
     answer(StatusCode::CREATED, comment)
+}
+
+/// One made through the Git database as it was made; any other as a commit of its own tree.
+async fn read_commit(State(github): State<FakeGithub>, Path((_, _, sha)): Path<(String, String, String)>) -> Response {
+    match github.state().repository.made_commits.iter().find(|commit| commit["sha"] == sha) {
+        Some(commit) => answer(StatusCode::OK, commit.clone()),
+        None => answer(StatusCode::OK, json!({ "sha": sha, "tree": { "sha": format!("tree-of-{sha}") } })),
+    }
+}
+
+/// "new-commit" first, then "new-commit-2" and on.
+async fn make_commit(State(github): State<FakeGithub>, Json(body): Json<Value>) -> Response {
+    let mut state = github.state();
+    let made = &mut state.repository.made_commits;
+    let sha = match made.len() {
+        0 => "new-commit".to_string(),
+        count => format!("new-commit-{}", count + 1),
+    };
+    let parents: Vec<Value> = body["parents"].as_array().into_iter().flatten().map(|parent| json!({ "sha": parent })).collect();
+    made.push(json!({ "sha": sha, "message": body["message"], "tree": { "sha": body["tree"] }, "parents": parents }));
+
+    answer(StatusCode::CREATED, json!({ "sha": sha }))
 }
 
 async fn read_ref(State(github): State<FakeGithub>, Path((_, _, name)): Path<(String, String, String)>) -> Response {

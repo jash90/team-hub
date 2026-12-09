@@ -1143,10 +1143,12 @@ impl JobRunner {
             Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT_BYTES => std::fs::read(&report).ok(),
             _ => None,
         };
+        // Two texts, not one with a tail: e2e's own line is shown as it is, never translated.
         let Some(bytes) = bytes else {
-            let said = session.said.clone().map(|line| format!(": {line}")).unwrap_or_else(|| ". Its output is in the log.".to_string());
-
-            return Err(Failure::because(format!("The verification left no report at {shown_report} (e2e run ended with {}){said}", exit_text(ended))));
+            return Err(Failure::because(match session.said.clone() {
+                Some(line) => format!("The verification left no report at {shown_report} (e2e run ended with {}): {line}", exit_text(ended)),
+                None => format!("The verification left no report at {shown_report} (e2e run ended with {}). Its output is in the log.", exit_text(ended)),
+            }));
         };
         let (id, dir) = (job.id, picked.dir.clone());
 
@@ -1374,9 +1376,13 @@ impl JobRunner {
     async fn model_packages(&self, session: &mut Session, stop: &mut watch::Receiver<bool>) -> Result<Result<PathBuf, String>, Failure> {
         let folder = model_packages_folder(&self.options.folders.model_packages);
         let modules = folder.join("node_modules");
+        let (versions, placed) = (self.options.folders.model_packages.clone(), folder.clone());
 
-        if folder.join(".complete").is_file() {
-            return Ok(Ok(modules));
+        // Off the async workers: it may wait for the lock, and delete an aside.
+        match tokio::task::spawn_blocking(move || model_packages_in_place(&versions, &placed)).await {
+            Ok(Some(modules)) => return Ok(Ok(modules)),
+            Ok(None) => {}
+            Err(error) => return Ok(Err(format!("the model's packages could not be looked for: {error}."))),
         }
 
         let names = MODEL_PACKAGES.iter().map(|(name, version)| format!("{name} {version}")).collect::<Vec<_>>().join(", ");
@@ -1430,7 +1436,11 @@ impl JobRunner {
             return Ok(Err(format!("npm could not install the model's packages ({names}); its output is above.")));
         }
 
-        Ok(put_model_packages_in_place(&installing, &folder, &names).map(|()| modules))
+        // The lock is waited for, and asides are deleted, off the async workers.
+        match tokio::task::spawn_blocking(move || put_model_packages_in_place(&installing, &folder, &names)).await {
+            Ok(placed) => Ok(placed.map(|()| modules)),
+            Err(error) => Ok(Err(format!("the model's packages could not be put in place: {error}."))),
+        }
     }
 
     /// `work`, or `None` once `limit` has passed; given up on as a command of the job is
@@ -1831,7 +1841,7 @@ pub fn model_packages_folder(cache: &Path) -> PathBuf {
 /// place meanwhile, that one stays, as jobs may already be linked into it, and this install goes.
 /// An incomplete folder left before is moved aside (`move_aside`) and only then deleted, so
 /// `folder` is never deleted in place; asides that a process killed while deleting left are
-/// deleted here too.
+/// deleted here too, whichever folder stays.
 pub fn put_model_packages_in_place(installing: &Path, folder: &Path, names: &str) -> Result<(), String> {
     let versions = folder.parent().unwrap_or(Path::new("."));
     readable_by_all_folder(versions);
@@ -1843,16 +1853,15 @@ pub fn put_model_packages_in_place(installing: &Path, folder: &Path, names: &str
     let lock = runner_only_file(&versions.join(".lock")).and_then(|lock| lock.lock().map(|()| lock));
     let placed = match lock {
         Err(error) => Err(format!("the model's packages could not be put in place: {error}.")),
-        Ok(_lock) if folder.join(".complete").is_file() => Ok(()),
+        Ok(_lock) if folder.join(".complete").is_file() => {
+            remove_asides(versions);
+
+            Ok(())
+        }
         Ok(_lock) => {
             move_aside(folder, versions);
             let placed = std::fs::rename(installing, folder).map_err(|error| format!("the model's packages could not be put in place: {error}."));
-
-            for entry in std::fs::read_dir(versions).into_iter().flatten().flatten() {
-                if entry.file_name().to_string_lossy().starts_with(".removing-") {
-                    let _ = std::fs::remove_dir_all(entry.path());
-                }
-            }
+            remove_asides(versions);
 
             placed
         }
@@ -1861,6 +1870,46 @@ pub fn put_model_packages_in_place(installing: &Path, folder: &Path, names: &str
     let _ = std::fs::remove_dir_all(installing);
 
     placed
+}
+
+/// Whether `versions` holds an aside (`.removing-*`, `move_aside`).
+fn has_asides(versions: &Path) -> bool {
+    std::fs::read_dir(versions).into_iter().flatten().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with(".removing-"))
+}
+
+/// Deletes the asides in `versions`; only while holding its `.lock`, under which every process
+/// moves a folder aside and deletes it: one found then was left by a process killed meanwhile.
+fn remove_asides(versions: &Path) {
+    for entry in std::fs::read_dir(versions).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(".removing-") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The `node_modules` folder of the model's packages when `folder`, in `versions`, is complete
+/// (`model_packages` then installs nothing), after deleting what a process killed while deleting
+/// its aside left (`remove_left_asides`); none when they are to be installed.
+pub fn model_packages_in_place(versions: &Path, folder: &Path) -> Option<PathBuf> {
+    if !folder.join(".complete").is_file() {
+        return None;
+    }
+
+    if has_asides(versions) {
+        remove_left_asides(versions);
+    }
+
+    Some(folder.join("node_modules"))
+}
+
+/// `remove_asides` for a folder already in place (`model_packages` returns early on `.complete`):
+/// an aside a process left when it was killed after its rename would otherwise stay for good.
+fn remove_left_asides(versions: &Path) {
+    // Released when it is dropped, at the end.
+    match runner_only_file(&versions.join(".lock")).and_then(|lock| lock.lock().map(|()| lock)) {
+        Ok(_lock) => remove_asides(versions),
+        Err(error) => tracing::warn!("the asides of the model's packages could not be deleted: {error}"),
+    }
 }
 
 /// Moves `folder`, where it is, aside in `versions` (`.removing-<pid>`, emptied first), for it to
@@ -2673,6 +2722,40 @@ mod tests {
         let mut names = std::fs::read_dir(&versions).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
         names.sort();
         assert_eq!(names, [".lock".to_string(), folder.file_name().unwrap().to_string_lossy().into_owned()], "no install and no aside is left");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// TEAM-63 (review of #128): a process killed while deleting its aside, after its rename, left
+    /// a complete folder and the aside. `model_packages` returns early on the complete folder
+    /// (`model_packages_in_place`), and deletes the aside there under the lock; so does an install
+    /// that finds the complete folder another process put in place.
+    #[test]
+    fn an_aside_left_beside_a_complete_folder_is_deleted() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-model-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let versions = root.join("model-packages");
+        let folder = model_packages_folder(&versions);
+        put_model_packages_in_place(&an_install(&versions, ".installing-1", "placed"), &folder, "ai 7.0.186").unwrap();
+        let left = an_install(&versions, ".removing-999999", "left by a kill");
+        assert!(has_asides(&versions));
+
+        assert_eq!(model_packages_in_place(&versions, &folder), Some(folder.join("node_modules")));
+
+        assert!(!left.exists(), "the aside is deleted");
+        assert!(!has_asides(&versions));
+        assert_eq!(std::fs::read_to_string(folder.join("node_modules/ai/which")).unwrap(), "placed", "the complete folder stays");
+        // Without a complete folder there is nothing in place, and nothing is deleted.
+        let elsewhere = versions.join("other-1.0.0");
+        let kept = an_install(&versions, ".removing-999997", "kept");
+        assert_eq!(model_packages_in_place(&versions, &elsewhere), None);
+        assert!(kept.exists());
+        std::fs::remove_dir_all(&kept).unwrap();
+
+        // An install that finds the folder complete deletes what was left too.
+        let left = an_install(&versions, ".removing-999998", "left by a kill");
+        put_model_packages_in_place(&an_install(&versions, ".installing-2", "ours"), &folder, "ai 7.0.186").unwrap();
+        assert!(!left.exists(), "the aside is deleted");
+        assert_eq!(std::fs::read_to_string(folder.join("node_modules/ai/which")).unwrap(), "placed");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

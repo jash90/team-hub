@@ -5,6 +5,7 @@ import type { E2eFileFindings } from '@/bindings/E2eFileFindings.ts';
 import type { E2eFindingDraft } from '@/bindings/E2eFindingDraft.ts';
 import type { E2eFindingIssues } from '@/bindings/E2eFindingIssues.ts';
 import type { E2eIssueRef } from '@/bindings/E2eIssueRef.ts';
+import type { E2eProjectTests } from '@/bindings/E2eProjectTests.ts';
 import type { E2eRun } from '@/bindings/E2eRun.ts';
 import type { E2eRunResult } from '@/bindings/E2eRunResult.ts';
 import type { E2eStatus } from '@/bindings/E2eStatus.ts';
@@ -16,6 +17,7 @@ import { openIssue } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, Dialog, Field, type MenuItem, attempt, toast, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
+import { withOrg } from '@/links.ts';
 
 import { KIND_TEXT, SEVERITY_TEXT, findingTypes, type ExploreFinding } from './exploration.ts';
 import { BASE, runPath, shortCommit } from './shared.tsx';
@@ -134,14 +136,34 @@ export function BugDialog({ project, failure, bugTypeId, onClose, onDone }: { pr
   );
 }
 
+/**
+ * Where the links of an issue filed from a finding lead: the address of this instance
+ * (`E2eProjectTests.baseUrl`) and the organization of the project (`orgId`, `?org=` as the server's
+ * `run_url`). An issue is read away from this page (an e-mail, Jira, the desktop app), where a
+ * path alone leads nowhere.
+ */
+export type IssueLinks = { baseUrl: string; orgId: number | null };
+
+/** The links of an issue filed on the project whose Tests page is `data`; paths alone before it has loaded. */
+export function issueLinks(data: Pick<E2eProjectTests, 'baseUrl' | 'orgId'> | undefined): IssueLinks {
+  return { baseUrl: data?.baseUrl ?? '', orgId: data?.orgId ?? null };
+}
+
+/** `path` (`/…`) at the address `baseUrl`; an address that is absolute already, or a path without a base, as it is. */
+export function onInstance(baseUrl: string, path: string): string {
+  return path.startsWith('/') ? `${baseUrl.replace(/\/+$/, '')}${path}` : path;
+}
+
 /** What "Create bug" on a finding of an exploration needs: the finding, its run, and where its screenshot is. */
 export type FindingBug = {
   finding: ExploreFinding;
   runId: number;
   /** The title of the step it was reported in, when the record has it. */
   stepTitle: string | null;
-  /** The address of its uploaded screenshot; none when there is none to show. */
+  /** The address of its uploaded screenshot (a path of this instance); none when there is none to show. */
   screenshotUrl: string | null;
+  /** Where the issue's links lead. */
+  links: IssueLinks;
 };
 
 /** The model's text as Markdown can hold it: nothing in it opens a code block. */
@@ -150,6 +172,8 @@ const plain = (text: string) => text.replace(/```/g, "'''");
 /**
  * The description of a bug filed from a finding: what was expected and what happened, how to get
  * there, the page, the run and the screenshot. No test is linked: an exploration verifies no issue.
+ * The run and the screenshot are links to this instance, whole (`IssueLinks`); the screenshot opens
+ * for a member signed in to the project's organization.
  */
 export function findingDescription(project: Project, bug: FindingBug): string {
   const { finding } = bug;
@@ -163,14 +187,14 @@ export function findingDescription(project: Project, bug: FindingBug): string {
     lines.push(`- ${t('Page')}: \`${finding.path.replace(/`/g, "'")}\``);
   }
 
-  lines.push(`- ${t('Run')}: [${t('Run {id}', { id: bug.runId })}](${runPath(project.key, bug.runId)})`);
+  lines.push(`- ${t('Run')}: [${t('Run {id}', { id: bug.runId })}](${onInstance(bug.links.baseUrl, withOrg(runPath(project.key, bug.runId), bug.links.orgId))})`);
 
   if (finding.step !== null) {
     lines.push(`- ${t('Step')}: ${finding.step}${bug.stepTitle ? ` (${plain(bug.stepTitle)})` : ''}`);
   }
 
   if (bug.screenshotUrl) {
-    lines.push(`- ${t('Screenshot')}: [${t('Open the screenshot')}](${bug.screenshotUrl})`);
+    lines.push(`- ${t('Screenshot')}: [${t('Open the screenshot')}](${onInstance(bug.links.baseUrl, bug.screenshotUrl)})`);
   }
 
   lines.push('', `**${t('Expected')}**`, '', plain(finding.expected), '', `**${t('Actual')}**`, '', plain(finding.actual));

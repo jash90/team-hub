@@ -645,6 +645,7 @@
 
 .e2e-scenario-head,
 .e2e-scenario-test,
+.e2e-scenario-pr-error,
 .e2e-scenario-option {
   display: flex;
   flex-wrap: wrap;

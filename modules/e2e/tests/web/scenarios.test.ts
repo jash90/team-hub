@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
+import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
 import { render } from '../../../../web/tests/render.ts';
 
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
@@ -63,6 +65,7 @@ const job = (state: string, extra: Partial<Card> = {}): Card =>
     pullRequestUrl: null,
     pullRequestNumber: null,
     pullRequestError: null,
+    pullRequestRetry: false,
     pullRequestBranch: null,
     ...extra,
   }) as unknown as Card;
@@ -103,6 +106,63 @@ test('a scenarios job says each thing once: "none verified" alone, and on its ow
   assert.doesNotMatch(onJobPage, /The suite broke/);
   assert.doesNotMatch(onJobPage, /href="\/p\/WEB\/tests\/jobs\/12"/);
   assert.match(onJobPage, /The verification failed/);
+});
+
+test('a pull request that failed can be opened again beside why, by those who edit the project, unless it may exist already', () => {
+  const failed = (retry: boolean) => job('succeeded', { pullRequestState: 'failed', pullRequestError: 'GitHub answered 403 to POST /repos/acme/shop/pulls: nope', pullRequestRetry: retry });
+
+  const editor = render(h(ScenarioJobCard, { scenarios: failed(true), projectKey: 'WEB', canEdit: true }));
+  assert.match(editor, /GitHub answered 403[^<]*<button[^>]*>[\s\S]*Open the pull request again/);
+  assert.doesNotMatch(render(h(ScenarioJobCard, { scenarios: failed(true), projectKey: 'WEB' })), /Open the pull request again/, 'a viewer sees why, not the button');
+  assert.doesNotMatch(render(h(ScenarioJobCard, { scenarios: failed(false), projectKey: 'WEB', canEdit: true })), /Open the pull request again/, 'not when it may have been opened');
+  assert.match(render(h(ScenarioJobCard, { scenarios: failed(true), projectKey: 'WEB', canEdit: true, onJobPage: true })), /Open the pull request again/);
+  assert.equal(polish['Open the pull request again'], 'Ponów pull request');
+});
+
+test('why a runner\'s job or a test failed comes out in Polish', () => {
+  const pl = serverTranslator(exact, patterns);
+
+  assert.equal(pl.translate('The checkout failed: fatal: reference is not a tree: 0123abc'), 'Pobranie kodu (checkout) nie powiodło się: fatal: reference is not a tree: 0123abc');
+  assert.equal(pl.translate('No suite to run.'), 'Brak zestawu do uruchomienia.');
+  assert.equal(pl.translate("Stopped after 30 minutes, the project's limit for a job."), 'Zatrzymano po 30 min: tyle wynosi limit projektu na jedno zadanie.');
+  assert.equal(
+    pl.translate('The verification left no report at e2e/.e2e/report.json (e2e run ended with exit code 1). Its output is in the log.'),
+    'Weryfikacja nie zostawiła raportu w e2e/.e2e/report.json (e2e run zakończyło się: kod wyjścia 1). Jego wynik jest w logu.',
+  );
+  assert.equal(
+    pl.translate('The verification left no report at e2e/.e2e/report.json (e2e run ended with a signal): Error: no config'),
+    'Weryfikacja nie zostawiła raportu w e2e/.e2e/report.json (e2e run zakończyło się: przerwane sygnałem): Error: no config',
+  );
+  // e2e's own line, and the agent's reason, are shown as they came: never put through the dictionary.
+  assert.equal(
+    pl.translate('The verification left no report at e2e/.e2e/report.json (e2e run ended with exit code 1): error: e2e.config.ts not found'),
+    'Weryfikacja nie zostawiła raportu w e2e/.e2e/report.json (e2e run zakończyło się: kod wyjścia 1): error: e2e.config.ts not found',
+  );
+  assert.equal(pl.translate('It did not pass, and no reason was given'), 'Nie przeszedł, a powodu nie podano');
+  assert.equal(pl.translate('It did not pass: ACTION_FAILED: the turns ran out'), 'Nie przeszedł: ACTION_FAILED: the turns ran out');
+  assert.equal(pl.translate('It did not pass: ASSERTION_FAILED: The cart is empty'), 'Nie przeszedł: ASSERTION_FAILED: The cart is empty');
+  assert.equal(pl.translate('It did not pass: TIMEOUT: Project not found'), 'Nie przeszedł: TIMEOUT: Project not found');
+  assert.equal(
+    pl.translate('It failed, but not by an assertion, so not on the finding: ACTION_FAILED: Save button not found'),
+    'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: ACTION_FAILED: Save button not found',
+  );
+  assert.equal(
+    pl.translate('It failed, but not by an assertion, so not on the finding, and no reason was given'),
+    'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
+  );
+  assert.equal(
+    pl.translate('e2e list ended with exit code 2, so the tests could not be found in the suite.'),
+    'e2e list zakończyło się (kod wyjścia 2), więc nie udało się znaleźć testów w zestawie.',
+  );
+  assert.equal(
+    pl.translate('e2e list ended with a signal, so the tests could not be found in the suite.'),
+    'e2e list zakończyło się (przerwane sygnałem), więc nie udało się znaleźć testów w zestawie.',
+  );
+  assert.equal(pl.translate('Only a pull request that failed to open can be opened again'), 'Ponownie można otworzyć tylko pull request, którego nie udało się otworzyć');
+  assert.match(
+    pl.translate('The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there'),
+    /^Pull request mógł już zostać otwarty/,
+  );
 });
 
 test('the report keeps "Create issues" as it was and adds the scenarios beside the findings', () => {

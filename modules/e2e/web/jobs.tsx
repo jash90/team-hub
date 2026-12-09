@@ -479,7 +479,7 @@ export function JobView({ id }: { id: number }) {
         </dl>
       </section>
 
-      {job.kind === 'scenarios' && <ScenarioFacts jobId={job.id} projectId={project.id} projectKey={project.key} />}
+      {job.kind === 'scenarios' && <ScenarioFacts jobId={job.id} projectId={project.id} projectKey={project.key} canEdit={canEdit(project)} />}
 
       <Log detail={detail.data} live={active} />
     </div>

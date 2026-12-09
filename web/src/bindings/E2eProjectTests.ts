@@ -16,9 +16,15 @@ runs: Array<E2eRun>, tests: Array<E2eTest>, counts: E2eCounts, canEdit: boolean,
  */
 ingestUrl: string, 
 /**
- * The address of this instance, for the reporter's configuration.
+ * The address of this instance, for the reporter's configuration, and for links that leave
+ * the page (an issue filed from a finding).
  */
 baseUrl: string, 
+/**
+ * The organization of the project: links that leave the page name it (`?org=`), since project
+ * keys are unique only within an organization (TEAM-62).
+ */
+orgId: number, 
 /**
  * The issue type "Create bug" uses, when the project has one called Bug.
  */

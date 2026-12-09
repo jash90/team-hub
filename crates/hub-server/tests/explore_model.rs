@@ -461,8 +461,16 @@ async fn the_tests_made_from_an_exploration_are_verified_with_the_organizations_
     assert_eq!(done["state"], "succeeded");
     let spent = admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap();
     assert!((spent - 0.052).abs() < 1e-9, "{spent}");
-    // No GitHub App reaches the repository here: the job says why no pull request was opened.
-    let shown = dev.get(&format!("/api/m/e2e/jobs/{job}/scenarios")).await;
+    // No GitHub App reaches the repository here: the job says why no pull request was opened, once
+    // the background of `finish` has asked (TEAM-63).
+    let mut shown = dev.get(&format!("/api/m/e2e/jobs/{job}/scenarios")).await;
+    for _ in 0..200 {
+        if shown["pullRequestState"] != "opening" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        shown = dev.get(&format!("/api/m/e2e/jobs/{job}/scenarios")).await;
+    }
     assert_eq!(shown["pullRequestState"], "failed");
     assert!(shown["pullRequestError"].as_str().unwrap().contains("acme/shop"), "{shown}");
 

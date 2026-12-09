@@ -990,54 +990,66 @@ struct Finish {
 /// otherwise. A job that has already ended is answered as it ended, so a runner may always
 /// finish what it claimed.
 async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, body: Option<Json<Finish>>) -> Reply<E2eJob> {
-    app.run_blocking(move |app| {
-        let job = app.write(user.actor(), |tx| {
-            let held = for_its_runner(tx, &user, id)?;
+    let job = app
+        .run(move |app| {
+            let (job, delivery) = app.write(user.actor(), |tx| {
+                let held = for_its_runner(tx, &user, id)?;
 
-            if held.job.state.ended() {
-                return Ok(held.job);
+                if held.job.state.ended() {
+                    return Ok((held.job, None));
+                }
+
+                heard(tx, id)?;
+
+                let error = body.as_ref().and_then(|body| tidy(body.error.as_deref(), 4000));
+
+                // A run job, and an exploration, deliver a report; a list job the tests it found; a
+                // `scenarios` job the report of the tests it verified.
+                let delivered = match held.job.kind {
+                    E2eJobKind::Run | E2eJobKind::Explore => held.job.run_id.is_some(),
+                    E2eJobKind::List => crate::catalog::of_job(tx, id)?,
+                    E2eJobKind::Scenarios => crate::scenarios::reported(tx, id)?,
+                };
+                let missing = match held.job.kind {
+                    E2eJobKind::Run => NO_REPORT,
+                    E2eJobKind::List => NO_LIST,
+                    E2eJobKind::Explore => NO_EXPLORATION,
+                    E2eJobKind::Scenarios => NO_SCENARIOS_REPORT,
+                };
+
+                let (ended, why) = match (held.job.cancel_requested, error, delivered) {
+                    (true, _, _) => (E2eJobState::Cancelled, None),
+                    (false, Some(error), _) => (E2eJobState::Failed, Some(error)),
+                    (false, None, true) => (E2eJobState::Succeeded, None),
+                    (false, None, false) => (E2eJobState::Failed, Some(missing.to_string())),
+                };
+                end(tx, &held, ended, why.as_deref())?;
+
+                // The verified tests go to the repository once the job has succeeded: the pull
+                // request is claimed and planned in this write, so the job is answered `opening`
+                // (or `none`, or `failed` when what it needs is missing) at once.
+                let delivery = match (held.job.kind, ended) {
+                    (E2eJobKind::Scenarios, E2eJobState::Succeeded) => crate::scenarios::claim_first(tx, id)?,
+                    _ => None,
+                };
+
+                Ok((job_by_id(tx, id)?, delivery))
+            })?;
+
+            // GitHub is asked in the background, never inside the write nor before the runner is
+            // answered: opening the pull request takes a few calls of up to 20 seconds each, longer
+            // than the runner waits. Handed off here, not after the `.await`, so a runner that stops
+            // waiting cannot leave the claim unopened. `recover_deliveries` marks one the server
+            // stopped in as failed.
+            if let Some(delivery) = delivery {
+                crate::scenarios::open_in_background(app, delivery);
             }
 
-            heard(tx, id)?;
+            Ok(job)
+        })
+        .await?;
 
-            let error = body.as_ref().and_then(|body| tidy(body.error.as_deref(), 4000));
-
-            // A run job, and an exploration, deliver a report; a list job the tests it found; a
-            // `scenarios` job the report of the tests it verified.
-            let delivered = match held.job.kind {
-                E2eJobKind::Run | E2eJobKind::Explore => held.job.run_id.is_some(),
-                E2eJobKind::List => crate::catalog::of_job(tx, id)?,
-                E2eJobKind::Scenarios => crate::scenarios::reported(tx, id)?,
-            };
-            let missing = match held.job.kind {
-                E2eJobKind::Run => NO_REPORT,
-                E2eJobKind::List => NO_LIST,
-                E2eJobKind::Explore => NO_EXPLORATION,
-                E2eJobKind::Scenarios => NO_SCENARIOS_REPORT,
-            };
-
-            match (held.job.cancel_requested, error, delivered) {
-                (true, _, _) => end(tx, &held, E2eJobState::Cancelled, None)?,
-                (false, Some(error), _) => end(tx, &held, E2eJobState::Failed, Some(&error))?,
-                (false, None, true) => end(tx, &held, E2eJobState::Succeeded, None)?,
-                (false, None, false) => end(tx, &held, E2eJobState::Failed, Some(missing))?,
-            }
-
-            job_by_id(tx, id)
-        })?;
-
-        // The verified tests go to the repository once the job has ended, never inside the write:
-        // opening the pull request asks GitHub.
-        if job.kind == E2eJobKind::Scenarios && job.state == E2eJobState::Succeeded {
-            crate::scenarios::deliver(app, job.id);
-
-            return app.read(|connection| job_by_id(connection, id));
-        }
-
-        Ok(job)
-    })
-    .await
-    .map(Json)
+    Ok(Json(job))
 }
 
 /// A job of this project, when it is one.

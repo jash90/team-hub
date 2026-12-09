@@ -764,6 +764,15 @@ export const exact: Record<string, string> = {
     'Runner nie podał, w którym zestawie sprawdził testy, więc nie otwarto pull requesta',
   'The server stopped while it was opening the pull request: look for its branch in the repository before you start again':
     'Serwer zatrzymał się w trakcie otwierania pull requesta: zanim zaczniesz od nowa, poszukaj jego gałęzi w repozytorium',
+  // TEAM-63: a pull request opened again; why a test or a job of the runner failed (apps/desktop/core).
+  'Only a pull request that failed to open can be opened again': 'Ponownie można otworzyć tylko pull request, którego nie udało się otworzyć',
+  'The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there':
+    'Pull request mógł już zostać otwarty: poszukaj jego gałęzi w repozytorium, a jeśli jej nie ma, utwórz scenariusze ponownie',
+  'no reason given': 'nie podano powodu',
+  'It did not pass, and no reason was given': 'Nie przeszedł, a powodu nie podano',
+  'It failed, but not by an assertion, so not on the finding, and no reason was given': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
+  'No suite to run.': 'Brak zestawu do uruchomienia.',
+  'a signal': 'przerwane sygnałem',
   // What the runner says when it cannot verify the tests (apps/desktop/core).
   'The job names no tests to verify.': 'Zadanie nie wskazuje żadnych testów do sprawdzenia.',
   'A pull request of files needs at least one file': 'Pull request z plikami potrzebuje co najmniej jednego pliku',
@@ -1202,9 +1211,16 @@ export const patterns: Record<string, string> = {
   // What the runner says when it cannot verify the tests (apps/desktop/core).
   "The suite's test files do not include {files}: pick a folder its config finds tests in.":
     'Pliki testów zestawu nie obejmują {files}: wybierz folder, w którym jego konfiguracja znajduje testy.',
-  'e2e list ended with {how}, so the tests could not be found in the suite.': 'e2e list zakończyło się ({how}), więc nie udało się znaleźć testów w zestawie.',
+  'e2e list ended with {how}, so the tests could not be found in the suite.': 'e2e list zakończyło się ({t:how}), więc nie udało się znaleźć testów w zestawie.',
   'The config of the verification could not be written: {error}': 'Nie udało się zapisać konfiguracji weryfikacji: {error}',
   'The server did not take the report: {error}': 'Serwer nie przyjął raportu: {error}',
+  // TEAM-63: why a job of the runner failed (apps/desktop/core).
+  'The checkout failed: {error}': 'Pobranie kodu (checkout) nie powiodło się: {error}',
+  "Stopped after {minutes} minutes, the project's limit for a job.": 'Zatrzymano po {minutes} min: tyle wynosi limit projektu na jedno zadanie.',
+  'The verification left no report at {report} (e2e run ended with {how}): {line}': 'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}): {line}',
+  'The verification left no report at {report} (e2e run ended with {how}). Its output is in the log.':
+    'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}). Jego wynik jest w logu.',
+  'exit code {code}': 'kod wyjścia {code}',
   'This run has no finding {key}': 'Ten przebieg nie ma znaleziska {key}',
   "{model} is not one of the models of {provider}, the organization's provider: pick one of them, or leave the model out for its default":
     '{model} nie jest jednym z modeli dostawcy {provider}, którego wybrała organizacja: wybierz jeden z nich albo pomiń model, żeby użyć domyślnego',

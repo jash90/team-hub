@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
@@ -26,12 +26,29 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// Plays the part of the GitHub module: everybody has linked their GitHub account
 /// (`ghu_{user id}`) but the people in `unlinked`, the App reaches every repository of `acme`
 /// (`ghs_{repo}`), lists the branches of `acme/shop`, and opens pull requests of files in the
-/// repositories of `acme` (`opened` keeps each request), unless `refusal` says why not.
+/// repositories of `acme` (`opened` keeps each request), unless `refusal` says why not. While
+/// `hold` is set, opening one waits until it is released (`release`), as a slow GitHub would;
+/// `asked` counts the pull requests asked for.
 #[derive(Default)]
 pub struct CodeHost {
     pub unlinked: Mutex<Vec<Id>>,
     pub opened: Mutex<Vec<(Id, FilesPullRequest)>>,
     pub refusal: Mutex<Option<String>>,
+    pub held: Mutex<bool>,
+    pub released: Condvar,
+    pub asked: AtomicU32,
+}
+
+impl CodeHost {
+    /// Opening a pull request waits from now on, until `release`.
+    pub fn hold(&self) {
+        *self.held.lock().unwrap() = true;
+    }
+
+    pub fn release(&self) {
+        *self.held.lock().unwrap() = false;
+        self.released.notify_all();
+    }
 }
 
 impl Module for CodeHost {
@@ -57,6 +74,15 @@ impl Module for CodeHost {
         if !request.repo.starts_with("acme/") {
             return None;
         }
+
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        let mut held = self.held.lock().unwrap();
+
+        while *held {
+            held = self.released.wait(held).unwrap();
+        }
+
+        drop(held);
 
         if let Some(refusal) = self.refusal.lock().unwrap().clone() {
             return Some(Err(ApiError::upstream(refusal)));

@@ -229,8 +229,12 @@ pub struct E2eProjectTests {
     pub can_admin: bool,
     /// Where CI posts run reports for this project.
     pub ingest_url: String,
-    /// The address of this instance, for the reporter's configuration.
+    /// The address of this instance, for the reporter's configuration, and for links that leave
+    /// the page (an issue filed from a finding).
     pub base_url: String,
+    /// The organization of the project: links that leave the page name it (`?org=`), since project
+    /// keys are unique only within an organization (TEAM-62).
+    pub org_id: Id,
     /// The issue type "Create bug" uses, when the project has one called Bug.
     pub bug_type_id: Option<Id>,
 }
@@ -822,6 +826,9 @@ pub struct E2eScenarioJob {
     pub pull_request_number: Option<i64>,
     /// Why no pull request was opened.
     pub pull_request_error: Option<String>,
+    /// Whether it failed and can be opened again (`POST /jobs/{id}/scenarios/pull-request`): not
+    /// when the attempt that failed may have opened it after all.
+    pub pull_request_retry: bool,
     /// The branch it was opened from.
     pub pull_request_branch: Option<String>,
 }

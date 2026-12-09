@@ -115,6 +115,103 @@ fn opened(host: &CodeHost) -> Vec<hub_app::FilesPullRequest> {
     host.opened.lock().unwrap().iter().map(|(_, request)| request.clone()).collect()
 }
 
+/// The scenarios of job `id` once its pull request is no longer `opening`: GitHub is asked in the
+/// background of the request that ended the job (or opened it again).
+async fn delivered(client: &Client, id: i64) -> Value {
+    for _ in 0..200 {
+        let job = client.get(&format!("/jobs/{id}/scenarios")).await;
+
+        if job["pullRequestState"] != "opening" {
+            return job;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("the pull request of job {id} is still being opened");
+}
+
+/// Holds the code host's answers (`CodeHost::hold`) until it is dropped: a test that fails while
+/// they are held does not leave the background of a request waiting for good.
+struct Held<'a>(&'a CodeHost);
+
+impl<'a> Held<'a> {
+    fn new(host: &'a CodeHost) -> Self {
+        host.hold();
+
+        Self(host)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// Waits until the code host has been asked for `count` pull requests in all.
+async fn asked(host: &CodeHost, count: u32) {
+    for _ in 0..200 {
+        if host.asked.load(std::sync::atomic::Ordering::SeqCst) >= count {
+            return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("the code host was not asked for {count} pull requests");
+}
+
+/// Holds the writing connection on a thread of its own, from when this returns until the sender
+/// is dropped: a request's write waits for it, as one would behind a long write.
+fn writer_held(app: &App) -> std::sync::mpsc::Sender<()> {
+    let (holding, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        app.db
+            .write(|_| {
+                holding.send(()).unwrap();
+                let _ = released.recv();
+                Ok(())
+            })
+            .unwrap();
+    });
+    held.recv().unwrap();
+
+    release
+}
+
+/// Sends a request and drops it, unanswered, while its write waits for the writing connection: a
+/// runner past its timeout, or a tab closed. Then lets the write go, and waits until it is done.
+async fn dropped_while_writing(app: &App, client: &Client, path: &str, written: impl Fn(&Value) -> bool, viewer: &Client, id: i64) {
+    let release = writer_held(app);
+    let answered = tokio::time::timeout(std::time::Duration::from_millis(300), client.post(path, json!({}))).await;
+    assert!(answered.is_err(), "the request was answered while the writer was held");
+    drop(release);
+
+    for _ in 0..200 {
+        if written(&viewer.get(&format!("/jobs/{id}/scenarios")).await) {
+            return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("the write of the dropped request {path} never happened");
+}
+
+/// A scenarios job of `run` whose regression test verified, its report sent; the runner has not
+/// finished it yet.
+async fn verified(dev: &Client, runner: &Client, run: i64, file: &str) -> i64 {
+    let id = started(dev, runner, run, json!({ "steps": [1] })).await;
+    let report = run_report(vec![result(file, "Cart quantities", "passed", None)]);
+    let (status, said) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
+
+    id
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_open_a_pull_request_in_the_requesters_name() {
     let Hub { app, host, dev, runner, viewer, .. } = hub().await;
@@ -171,7 +268,7 @@ async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_op
 
     let done = runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
     assert_eq!(done["state"], "succeeded");
-    assert_eq!(done["pullRequestUrl"], "https://github.com/acme/shop/pull/101");
+    assert_eq!(delivered(&viewer, id).await["pullRequestUrl"], "https://github.com/acme/shop/pull/101");
 
     // One pull request, of the verified tests alone, on the exploration's commit, to its branch, as the requester.
     let requests = opened(&host);
@@ -181,7 +278,9 @@ async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_op
     assert_eq!((request.branch.clone(), request.fallback_branch.clone()), (format!("team-hub/exploration-{run}-scenarios"), format!("team-hub/exploration-{run}-scenarios-{id}")));
     assert_eq!(request.as_user, Some(dev.user.id));
     let short: String = GOAL.chars().take(59).collect();
-    assert_eq!(request.title, format!("e2e scenarios from exploration #{run} ({short}…)"));
+    // No bare `#<run>`: GitHub would link it to an issue or pull request of the repository.
+    assert_eq!(request.title, format!("e2e scenarios from exploration run {run} ({short}…)"));
+    assert!(!request.title.contains('#') && !request.body.contains(&format!("#{run}")), "{} / {}", request.title, request.body);
     let paths: Vec<&str> = request.files.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, [format!("e2e/{regression}"), format!("e2e/{repro}")]);
     let repro_text = &request.files[1].1;
@@ -317,7 +416,7 @@ async fn a_job_that_sends_no_report_fails_and_a_code_host_that_refuses_leaves_th
     let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
-    let job = viewer.get(&format!("/jobs/{id}/scenarios")).await;
+    let job = delivered(&viewer, id).await;
     assert_eq!(job["pullRequestState"], "failed");
     assert!(job["pullRequestError"].as_str().unwrap().contains("Resource not accessible"), "{job}");
     assert_eq!(job["tests"][0]["verdict"], "verified");
@@ -340,6 +439,7 @@ async fn a_requester_without_a_linked_account_gets_the_pull_request_from_the_git
     let report = run_report(vec![result(&format!("tests/exploration-{run}.e2e.ts"), "Cart quantities", "passed", None)]);
     runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report).await;
     runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    delivered(&dev, id).await;
 
     // The request names the requester; the code host opens it as the App when they linked no account.
     let requests = opened(&host);
@@ -438,4 +538,136 @@ async fn a_pull_request_the_server_did_not_get_to_is_opened_later_and_one_it_was
     let requests = opened(&host);
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [format!("tests/exploration-{run}.e2e.ts")]);
+}
+
+/// TEAM-63: the runner's `finish` does not wait for GitHub (5–7 calls of up to 20 seconds against
+/// its 30-second timeout): the job is answered `opening` and the pull request is opened in the
+/// background, once, also when `recover_deliveries` runs meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn finishing_a_scenarios_job_answers_at_once_while_the_pull_request_is_opened_in_the_background_once() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let id = verified(&dev, &runner, run, &format!("tests/exploration-{run}.e2e.ts")).await;
+    let held = Held::new(&host);
+
+    // GitHub does not answer; the runner is answered anyway.
+    let path = format!("/jobs/{id}/finish");
+    let done = tokio::time::timeout(std::time::Duration::from_secs(10), runner.post(&path, json!({}))).await.expect("finish waited for GitHub");
+    assert_eq!((done["state"].as_str(), done["pullRequestUrl"].clone()), (Some("succeeded"), Value::Null), "{done}");
+    assert_eq!(viewer.get(&format!("/jobs/{id}/scenarios")).await["pullRequestState"], "opening");
+    asked(&host, 1).await;
+    assert!(opened(&host).is_empty());
+
+    // The background thread of the module runs meanwhile, even long after the job ended: it
+    // neither opens the pull request a second time nor takes it for cut short.
+    app.db.write(|tx| Ok(tx.execute("UPDATE e2e_job SET finished_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1", [id])?)).unwrap();
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+    assert_eq!(viewer.get(&format!("/jobs/{id}/scenarios")).await["pullRequestState"], "opening");
+
+    drop(held);
+    let job = delivered(&viewer, id).await;
+    assert_eq!((job["pullRequestState"].as_str(), job["pullRequestNumber"].clone()), (Some("opened"), json!(101)), "{job}");
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+    assert_eq!(opened(&host).len(), 1, "exactly one pull request");
+    assert_eq!(host.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// TEAM-63 review: the request that claims the pull request may be dropped after its write began
+/// (the runner's 30-second timeout, a closed tab); the write still commits the claim, and the pull
+/// request is still opened rather than left `opening` until it is taken for cut short.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_claimed_by_a_request_that_was_dropped_is_still_opened() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+
+    let id = verified(&dev, &runner, run, &format!("tests/exploration-{run}.e2e.ts")).await;
+    dropped_while_writing(&app, &runner, &format!("/jobs/{id}/finish"), |job| job["job"]["state"] == "succeeded", &viewer, id).await;
+    let job = delivered(&viewer, id).await;
+    assert_eq!((job["pullRequestState"].as_str(), job["pullRequestNumber"].clone()), (Some("opened"), json!(101)), "{job}");
+
+    // Opened again by an editor whose tab closed meanwhile.
+    let again = verified(&dev, &runner, run, &format!("tests/exploration-{run}-2.e2e.ts")).await;
+    *host.refusal.lock().unwrap() = Some("GitHub answered 403 to POST /repos/acme/shop/git/trees: Resource not accessible by integration".to_string());
+    runner.post(&format!("/jobs/{again}/finish"), json!({})).await;
+    assert_eq!(delivered(&viewer, again).await["pullRequestState"], "failed");
+    *host.refusal.lock().unwrap() = None;
+    dropped_while_writing(&app, &dev, &format!("/jobs/{again}/scenarios/pull-request"), |job| job["pullRequestState"] != "failed", &viewer, again).await;
+    let job = delivered(&viewer, again).await;
+    assert_eq!(job["pullRequestState"], "opened", "{job}");
+    assert_eq!(opened(&host).len(), 2);
+}
+
+/// TEAM-63: "Ponów pull request". A pull request that failed to open is opened again by someone who
+/// edits the project, once, and never when the attempt that failed may have opened it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_that_failed_is_opened_again_by_an_editor_once_and_never_when_it_may_exist_already() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let id = verified(&dev, &runner, run, &format!("tests/exploration-{run}.e2e.ts")).await;
+    let again = format!("/jobs/{id}/scenarios/pull-request");
+
+    // It cannot be opened again before it failed.
+    let (status, said) = dev.refused(Method::POST, &again, None).await;
+    assert_eq!((status, said.as_str()), (StatusCode::CONFLICT, "Only a pull request that failed to open can be opened again"));
+
+    *host.refusal.lock().unwrap() = Some("GitHub answered 403 to POST /repos/acme/shop/git/trees: Resource not accessible by integration".to_string());
+    runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    let failed = delivered(&viewer, id).await;
+    assert_eq!((failed["pullRequestState"].as_str(), failed["pullRequestRetry"].as_bool()), (Some("failed"), Some(true)), "{failed}");
+
+    // A viewer may not; another organization does not see the job.
+    assert_eq!(viewer.refused(Method::POST, &again, None).await.0, StatusCode::FORBIDDEN);
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let olga = person_in(&app, 2, "Olga Other", Role::Admin);
+    assert_eq!(olga.refused(Method::POST, &again, None).await.0, StatusCode::NOT_FOUND);
+    assert!(opened(&host).is_empty());
+
+    // Opened again long after the job ended: answered `opening` at once, while GitHub is slow; a
+    // second click is refused, and the module's background thread leaves it alone.
+    *host.refusal.lock().unwrap() = None;
+    app.db.write(|tx| Ok(tx.execute("UPDATE e2e_job SET finished_at = '2026-01-01T00:00:00.000Z' WHERE id = ?1", [id])?)).unwrap();
+    let held = Held::new(&host);
+    let opening = tokio::time::timeout(std::time::Duration::from_secs(10), dev.post(&again, json!({}))).await.expect("it waited for GitHub");
+    assert_eq!((opening["pullRequestState"].as_str(), opening["pullRequestError"].clone(), opening["pullRequestRetry"].as_bool()), (Some("opening"), Value::Null, Some(false)));
+    asked(&host, 2).await;
+    assert_eq!(dev.refused(Method::POST, &again, None).await.0, StatusCode::CONFLICT);
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+    assert_eq!(viewer.get(&format!("/jobs/{id}/scenarios")).await["pullRequestState"], "opening");
+    drop(held);
+
+    let job = delivered(&viewer, id).await;
+    assert_eq!((job["pullRequestState"].as_str(), job["pullRequestNumber"].clone(), job["pullRequestRetry"].as_bool()), (Some("opened"), json!(101), Some(false)), "{job}");
+    let requests = opened(&host);
+    assert_eq!(requests.len(), 1, "one pull request");
+    // The same branches as the first attempt: the run's, else the job's own.
+    assert_eq!((requests[0].branch.clone(), requests[0].fallback_branch.clone()), (format!("team-hub/exploration-{run}-scenarios"), format!("team-hub/exploration-{run}-scenarios-{id}")));
+    let (status, said) = dev.refused(Method::POST, &again, None).await;
+    assert_eq!((status, said.as_str()), (StatusCode::CONFLICT, "Only a pull request that failed to open can be opened again"));
+    assert_eq!(opened(&host).len(), 1);
+
+    // When the failed attempt may have opened it (the server stopped in the middle; GitHub did not
+    // confirm a call it may have carried out), opening it again could open a second one: refused.
+    let maybe = verified(&dev, &runner, run, &format!("tests/exploration-{run}-2.e2e.ts")).await;
+    *host.refusal.lock().unwrap() = Some("GitHub did not confirm it took this, but it may have; look at the conversation before sending it again".to_string());
+    runner.post(&format!("/jobs/{maybe}/finish"), json!({})).await;
+    let unconfirmed = delivered(&viewer, maybe).await;
+    assert_eq!((unconfirmed["pullRequestState"].as_str(), unconfirmed["pullRequestRetry"].as_bool()), (Some("failed"), Some(false)), "{unconfirmed}");
+    let refused = dev.refused(Method::POST, &format!("/jobs/{maybe}/scenarios/pull-request"), None).await;
+    assert_eq!(refused.0, StatusCode::CONFLICT);
+    assert!(refused.1.starts_with("The pull request may have been opened already"), "{}", refused.1);
+
+    let cut = verified(&dev, &runner, run, &format!("tests/exploration-{run}-3.e2e.ts")).await;
+    app.db
+        .write(|tx| {
+            tx.execute("UPDATE e2e_job SET state = 'succeeded', step = NULL, finished_at = '2026-01-01T00:00:00.000Z', pull_request_state = 'opening' WHERE id = ?1", [cut])?;
+            Ok(())
+        })
+        .unwrap();
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+    let cut_short = viewer.get(&format!("/jobs/{cut}/scenarios")).await;
+    assert_eq!((cut_short["pullRequestState"].as_str(), cut_short["pullRequestRetry"].as_bool()), (Some("failed"), Some(false)), "{cut_short}");
+    assert_eq!(dev.refused(Method::POST, &format!("/jobs/{cut}/scenarios/pull-request"), None).await.0, StatusCode::CONFLICT);
+    assert_eq!(opened(&host).len(), 1);
 }

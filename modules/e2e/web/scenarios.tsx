@@ -33,12 +33,26 @@ export function ScenarioTestRow({ test }: { test: E2eScenarioTest }) {
   );
 }
 
+/** Opens the pull request of scenarios job `jobId` again, after it failed (`POST /jobs/{id}/scenarios/pull-request`). */
+export function openPullRequestAgain(jobId: number): Promise<E2eScenarioJob> {
+  return api.post<E2eScenarioJob>(`${BASE}/jobs/${jobId}/scenarios/pull-request`, {});
+}
+
 /**
  * A scenarios job: where it is, its tests, and its pull request or why there is none. On the job's
  * own page (`onJobPage`), which shows its error already, neither the error nor a link to the page.
+ * Those who edit the project (`canEdit`) can open a pull request that failed again, beside why it
+ * failed, unless the attempt may have opened it after all (`pullRequestRetry`). Its pages hear of
+ * what comes of it.
  */
-export function ScenarioJobCard({ scenarios, projectKey, onJobPage = false }: { scenarios: E2eScenarioJob; projectKey: string; onJobPage?: boolean }) {
+export function ScenarioJobCard({ scenarios, projectKey, onJobPage = false, canEdit = false }: { scenarios: E2eScenarioJob; projectKey: string; onJobPage?: boolean; canEdit?: boolean }) {
   const [text, vars] = scenarioState(scenarios);
+  const [busy, run] = useBusy();
+
+  function openAgain(): void {
+    // A refusal is toasted (`useBusy`); what comes of it reaches the page as the job changes.
+    void run(() => openPullRequestAgain(scenarios.job.id));
+  }
 
   return (
     <li className="e2e-scenario-job">
@@ -54,7 +68,14 @@ export function ScenarioJobCard({ scenarios, projectKey, onJobPage = false }: { 
       {!onJobPage && scenarios.job.state === 'failed' && scenarios.job.error && <ErrorNote message={translateServer(scenarios.job.error)} />}
       {/* "None verified" says it already. */}
       {scenarios.pullRequestError && scenarios.pullRequestState !== 'opened' && scenarios.pullRequestState !== 'none' && (
-        <p className="muted">{translateServer(scenarios.pullRequestError)}</p>
+        <p className="muted e2e-scenario-pr-error">
+          {translateServer(scenarios.pullRequestError)}
+          {canEdit && scenarios.pullRequestRetry && (
+            <Button size="sm" icon="refresh" disabled={busy} onClick={openAgain}>
+              {t('Open the pull request again')}
+            </Button>
+          )}
+        </p>
       )}
       <ul className="e2e-scenario-tests">
         {scenarios.tests.map((test) => (
@@ -216,7 +237,7 @@ export function ScenariosPanel({ run, report, project, canEdit }: { run: E2eRun;
       ) : (
         <ol className="e2e-scenario-jobs">
           {jobs.map((job) => (
-            <ScenarioJobCard key={job.job.id} scenarios={job} projectKey={project.key} />
+            <ScenarioJobCard key={job.job.id} scenarios={job} projectKey={project.key} canEdit={canEdit} />
           ))}
         </ol>
       )}
@@ -226,7 +247,7 @@ export function ScenariosPanel({ run, report, project, canEdit }: { run: E2eRun;
 }
 
 /** What a scenarios job's page adds: the exploration it came from, its tests and the pull request. */
-export function ScenarioFacts({ jobId, projectId, projectKey }: { jobId: number; projectId: number; projectKey: string }) {
+export function ScenarioFacts({ jobId, projectId, projectKey, canEdit = false }: { jobId: number; projectId: number; projectKey: string; canEdit?: boolean }) {
   const scenarios = useRemote(
     () => api.get<E2eScenarioJob>(`${BASE}/jobs/${jobId}/scenarios`),
     [jobId],
@@ -246,7 +267,7 @@ export function ScenarioFacts({ jobId, projectId, projectKey }: { jobId: number;
         {sourceRunId !== null && <Link href={runPath(projectKey, sourceRunId)}>{t('Open the exploration')}</Link>}
       </header>
       <ol className="e2e-scenario-jobs">
-        <ScenarioJobCard scenarios={scenarios.data} projectKey={projectKey} onJobPage />
+        <ScenarioJobCard scenarios={scenarios.data} projectKey={projectKey} onJobPage canEdit={canEdit} />
       </ol>
     </section>
   );

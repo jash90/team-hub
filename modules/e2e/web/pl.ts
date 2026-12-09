@@ -522,6 +522,7 @@ export const polish: Record<string, string> = {
   'regression test': 'test regresji',
   'Scenarios #{id}': 'Scenariusze #{id}',
   'Open the pull request': 'Otwórz pull request',
+  'Open the pull request again': 'Ponów pull request',
   'A runner verifies the {count} tests; the pull request opens with those that verify.':
     'Runner sprawdzi testy (liczba: {count}); pull request otworzy się z tymi, które przejdą weryfikację.',
   'Create scenarios': 'Utwórz scenariusze',
