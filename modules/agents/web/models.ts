@@ -50,18 +50,163 @@ export function contextText(tokens: number): string {
   return tokens >= 10_000 ? `${short(tokens / 1000)}K` : String(tokens);
 }
 
-function price(amount: number | null): string {
-  return amount === null ? '?' : `$${amount}`;
+// The model picker's logic (TEAM-11), apart from the picker so that it is tested without a page.
+// Its features are those of openrouter-model-picker (https://github.com/jash90/openrouter-model-picker):
+// "Text search across id, name and vendor, vendor filter, sorting (name / cheapest / newest /
+// context), keyboard navigation", "live prices per 1M tokens on each row" and "prices as of" with
+// a "Refresh prices" button; here for every provider, not only OpenRouter.
+
+/** How the picker orders the models. */
+export type ModelSort = 'name' | 'cheapest' | 'newest' | 'context';
+
+/** The vendor a provider's own models come from, where the id names none ("claude-sonnet-5-5"). */
+const PROVIDER_VENDORS: Record<AgentProvider, string> = { anthropic: 'anthropic', openai: 'openai', openrouter: 'openrouter', zai: 'z-ai' };
+
+/**
+ * Vendors' names: openrouter-model-picker's `DEFAULT_VENDOR_LABELS` (src/format.ts), with Z.AI
+ * written as team-hub writes the provider.
+ */
+const VENDOR_LABELS: Record<string, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  google: 'Google',
+  'meta-llama': 'Meta',
+  mistralai: 'Mistral',
+  perplexity: 'Perplexity',
+  'x-ai': 'xAI',
+  deepseek: 'DeepSeek',
+  qwen: 'Qwen',
+  cohere: 'Cohere',
+  amazon: 'Amazon',
+  microsoft: 'Microsoft',
+  nvidia: 'NVIDIA',
+  moonshotai: 'Moonshot',
+  'z-ai': 'Z.AI',
+  openrouter: 'OpenRouter',
+};
+
+/** Who makes a model: the prefix of an OpenRouter id ("openai/gpt-6-luna" is OpenAI's), else the provider's own vendor. */
+export function vendorOf(model: AgentModel, provider: AgentProvider): string {
+  const slash = model.id.indexOf('/');
+
+  return slash > 0 ? model.id.slice(0, slash) : PROVIDER_VENDORS[provider];
+}
+
+/** A vendor's name: a known one as it writes itself, another with its words capitalised ("arcee-ai" is "Arcee Ai"). */
+export function vendorLabel(vendor: string): string {
+  return VENDOR_LABELS[vendor] ?? vendor.replace(/-/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+/** The vendors of the models, each with how many models it has, the one with most first. */
+export function vendorsOf(models: AgentModel[], provider: AgentProvider): { vendor: string; label: string; count: number }[] {
+  const counts = new Map<string, number>();
+
+  for (const model of models) {
+    const vendor = vendorOf(model, provider);
+    counts.set(vendor, (counts.get(vendor) ?? 0) + 1);
+  }
+
+  return [...counts].map(([vendor, count]) => ({ vendor, label: vendorLabel(vendor), count })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
 
 /**
- * The models as a picker offers them, found by their id as well as their name. `detailed` adds the
- * prices per million tokens, input / output, and how much the model reads at once where known.
+ * What the "cheapest" order goes by: the price of a million tokens at three input tokens to one
+ * output token, as openrouter-model-picker's `blendedPricePerM` does; null when a price is not
+ * known, which that picker would count as free.
  */
-export function modelOptions(models: AgentModel[], detailed: boolean): { value: string; label: string; keywords: string }[] {
-  return models.map((model) => {
-    const parts = detailed ? [model.name, `${price(model.inputPrice)} / ${price(model.outputPrice)}`, ...(model.contextLength === null ? [] : [contextText(model.contextLength)])] : [model.name];
+export function blendedPrice(model: AgentModel): number | null {
+  return model.inputPrice === null || model.outputPrice === null ? null : model.inputPrice * 0.75 + model.outputPrice * 0.25;
+}
 
-    return { value: model.id, label: parts.join(' · '), keywords: model.id };
+/**
+ * The orders that mean something for these models: "cheapest" only where some model has its
+ * prices, "newest" only where some has a date, "context size" only where some has a context.
+ */
+export function sortsFor(models: AgentModel[]): ModelSort[] {
+  return [
+    'name',
+    ...(models.some((model) => blendedPrice(model) !== null) ? (['cheapest'] as const) : []),
+    ...(models.some((model) => model.created !== null) ? (['newest'] as const) : []),
+    ...(models.some((model) => model.contextLength !== null) ? (['context'] as const) : []),
+  ];
+}
+
+/** The text without accents and in lower case, as the other pickers' filter folds it. */
+function fold(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/ł/gi, 'l')
+    .toLowerCase();
+}
+
+/** Ascending, the models without a value last, and those of equal value by name. */
+function byValue(value: (model: AgentModel) => number | null, descending = false): (a: AgentModel, b: AgentModel) => number {
+  return (a, b) => {
+    const [first, second] = [value(a), value(b)];
+
+    if (first === null || second === null) {
+      return (first === null ? 1 : 0) - (second === null ? 1 : 0) || a.name.localeCompare(b.name);
+    }
+
+    return (descending ? second - first : first - second) || a.name.localeCompare(b.name);
+  };
+}
+
+const ORDERS: Record<ModelSort, (a: AgentModel, b: AgentModel) => number> = {
+  name: (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+  cheapest: byValue(blendedPrice),
+  newest: byValue((model) => model.created, true),
+  context: byValue((model) => model.contextLength, true),
+};
+
+/**
+ * The models the picker shows: of the vendor chosen (`all` for every one), holding every word
+ * typed in their id, name or vendor's name (accents and case aside), in the order chosen.
+ */
+export function shownModels(models: AgentModel[], provider: AgentProvider, view: { query: string; vendor: string; sort: ModelSort }): AgentModel[] {
+  const words = fold(view.query).split(/\s+/).filter(Boolean);
+  const kept = models.filter((model) => {
+    const vendor = vendorOf(model, provider);
+    const text = fold(`${model.id} ${model.name} ${vendorLabel(vendor)}`);
+
+    return (view.vendor === 'all' || vendor === view.vendor) && words.every((word) => text.includes(word));
   });
+
+  return kept.sort(ORDERS[view.sort]);
+}
+
+/**
+ * The values of the picker's rows, top to bottom: the organization's default first (null) when
+ * the picker offers it and nothing narrows the list, then the models shown. With a word typed
+ * the first model is the first row, so that Enter takes the best match, not the default.
+ */
+export function rowValues(shown: AgentModel[], offersDefault: boolean, narrowed: boolean): (string | null)[] {
+  return [...(offersDefault && !narrowed ? [null] : []), ...shown.map((model) => model.id)];
+}
+
+/** Where a key moves the picker's cursor among `count` rows; null for a key that does not move it. */
+export function movedCursor(cursor: number, count: number, key: string): number | null {
+  const last = Math.max(count - 1, 0);
+  const moves: Record<string, number> = { ArrowDown: cursor + 1, ArrowUp: cursor - 1, PageDown: cursor + 10, PageUp: cursor - 10, Home: 0, End: last };
+
+  return key in moves ? Math.min(Math.max(moves[key], 0), last) : null;
+}
+
+/** A price in US dollars per million tokens, as openrouter-model-picker writes it: "$2.00", "$0.0500", "$0"; "?" when not known. */
+export function perMillion(amount: number | null): string {
+  if (amount === null) {
+    return '?';
+  }
+
+  if (amount === 0) {
+    return '$0';
+  }
+
+  return amount < 0.01 ? `$${amount.toFixed(4)}` : `$${amount.toFixed(2)}`;
+}
+
+/** What the prices of the list are as of: a day (`2026-12-08`) or a moment (RFC 3339); null when no model says. */
+export function pricesAsOf(models: AgentModel[]): string | null {
+  return models.find((model) => model.pricesAsOf !== null)?.pricesAsOf ?? null;
 }

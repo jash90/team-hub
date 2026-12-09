@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 
 import { api } from '@/api.ts';
 import type { AgentModel } from '@/bindings/AgentModel.ts';
@@ -27,7 +27,8 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
-import { catalogSource, modelOptions, readCatalog } from './models.ts';
+import { ModelPicker } from './model-picker.tsx';
+import { catalogSource, readCatalog } from './models.ts';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -197,14 +198,35 @@ export function useAgentSettings(): Remote<AgentSettings> {
  * The models the pickers offer for a provider: those the settings list, or for a provider with a
  * catalog (OpenRouter) the catalog, read live, and read again when its address (`apiUrl`)
  * changes, or while the server still fetches it (`readCatalog`). `error` says why the catalog
- * could not be read.
+ * could not be read. `refresh`, only for a catalog, has the server fetch it again (TEAM-11; at
+ * most once a minute, else it answers with the one it keeps).
  */
-export function useProviderModels(provider: AgentProvider | undefined, apiUrl: string | undefined, listed: AgentModel[]): { models: AgentModel[]; error: string | null } {
+export function useProviderModels(
+  provider: AgentProvider | undefined,
+  apiUrl: string | undefined,
+  listed: AgentModel[],
+): { models: AgentModel[]; error: string | null; refresh: (() => void) | undefined; refreshing: boolean } {
   const source = catalogSource(provider, apiUrl);
   const live = source !== null;
   const catalog = useRemote(() => (live ? readCatalog(() => api.get<AgentModel[]>(`${BASE}/providers/${provider}/models`)) : Promise.resolve(null)), [source]);
+  const [refreshing, run] = useBusy();
+  const current = useRef(source);
+  current.current = source;
 
-  return { models: (live && catalog.data) || listed, error: live ? catalog.error : null };
+  function refresh(): void {
+    const asked = source;
+
+    void run(async () => {
+      const models = await readCatalog(() => api.get<AgentModel[]>(`${BASE}/providers/${provider}/models?refresh=true`));
+
+      // Another provider or address may have been picked meanwhile: its own list stands.
+      if (current.current === asked) {
+        catalog.set(models);
+      }
+    });
+  }
+
+  return { models: (live && catalog.data) || listed, error: live ? catalog.error : null, refresh: live ? refresh : undefined, refreshing };
 }
 
 function money(amount: number): string {
@@ -1272,7 +1294,16 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
           <>
             {settings.data && (
               <Field label={t('Model')}>
-                <Picker value={model ?? settings.data.defaultModel} options={modelOptions(offered.models, false)} onChange={(value) => setModel(value)} />
+                <ModelPicker
+                  provider={settings.data.provider}
+                  models={offered.models}
+                  value={model}
+                  orgDefault={settings.data.defaultModel}
+                  onChange={setModel}
+                  onRefresh={offered.refresh}
+                  refreshing={offered.refreshing}
+                  label={t('Model')}
+                />
                 {offered.error && <ErrorNote message={offered.error} />}
               </Field>
             )}

@@ -130,12 +130,20 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
     .map(Json)
 }
 
+#[derive(Deserialize)]
+struct ModelsQuery {
+    /// Fetch OpenRouter's catalog again now (the pickers' "refresh prices"), at most once a minute.
+    #[serde(default)]
+    refresh: bool,
+}
+
 /// The models of one provider, for anyone in the organization, as the settings are: the list of
 /// Anthropic, OpenAI or Z.AI, OpenRouter's catalog (502 when OpenRouter cannot be reached and none is kept).
-async fn provider_models(State(app): State<App>, user: AuthUser, Path(id): Path<String>) -> Reply<Vec<AgentModel>> {
+/// `?refresh=true` has the catalog fetched again, unless it was less than a minute ago.
+async fn provider_models(State(app): State<App>, user: AuthUser, Path(id): Path<String>, Query(query): Query<ModelsQuery>) -> Reply<Vec<AgentModel>> {
     let provider = AgentProvider::parse(&id).ok_or_else(|| hub_app::ApiError::not_found("Provider"))?;
 
-    app.run(move |app| settings::models(app, user.org, provider)).await.map(Json)
+    app.run(move |app| settings::models(app, user.org, provider, query.refresh)).await.map(Json)
 }
 
 async fn get_trust(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<AgentTrust> {

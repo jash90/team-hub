@@ -72,6 +72,9 @@ pub struct Model {
     pub context_length: Option<i64>,
     /// Whether the model can call tools, which every run does: a catalog keeps only such models.
     pub tools: bool,
+    /// When the provider added the model, in Unix seconds, where it says (OpenRouter's catalog):
+    /// for the pickers' "newest" order.
+    pub created: Option<i64>,
 }
 
 impl From<&'static ModelInfo> for Model {
@@ -85,6 +88,7 @@ impl From<&'static ModelInfo> for Model {
             effort: info.effort,
             context_length: None,
             tools: true,
+            created: None,
         }
     }
 }
@@ -94,7 +98,7 @@ impl Model {
     /// are unknown, so what a request to it costs is what the provider reports
     /// ([`Reply::reported_cost`]), and nothing else.
     pub fn unpriced(id: &str) -> Self {
-        Self { id: id.to_string(), name: id.to_string(), prices: None, long_prompt: None, fallbacks: false, effort: "", context_length: None, tools: true }
+        Self { id: id.to_string(), name: id.to_string(), prices: None, long_prompt: None, fallbacks: false, effort: "", context_length: None, tools: true, created: None }
     }
 }
 
@@ -139,6 +143,10 @@ pub struct ProviderInfo {
     pub models: &'static [ModelInfo],
     /// Whether the models are fetched from the provider ([`openrouter`]) rather than listed here.
     pub catalog: bool,
+    /// The day the prices of the models listed here were last written down (ISO 8601), which
+    /// the pickers show as the date of the prices; empty for a provider with a catalog, whose
+    /// prices are as of the moment it was fetched.
+    pub prices_as_of: &'static str,
 }
 
 impl ProviderInfo {
@@ -278,6 +286,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "claude-sonnet-5-5",
         models: &ANTHROPIC_MODELS,
         catalog: false,
+        prices_as_of: "2026-12-08",
     },
     ProviderInfo {
         id: AgentProvider::OpenAi,
@@ -291,6 +300,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "gpt-6.2-sol",
         models: &OPENAI_MODELS,
         catalog: false,
+        prices_as_of: "2026-12-08",
     },
     // https://openrouter.ai/docs/api_reference/overview: Chat Completions at
     // `https://openrouter.ai/api/v1/chat/completions` with a Bearer key, the instructions as a
@@ -308,6 +318,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "anthropic/claude-sonnet-5.5",
         models: &[],
         catalog: true,
+        prices_as_of: "",
     },
     // https://docs.z.ai/api-reference/introduction: `https://api.z.ai/api/paas/v4` with a Bearer
     // key; https://docs.z.ai/api-reference/llm/chat-completion: Chat Completions with `system`
@@ -326,6 +337,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "glm-5.4",
         models: &ZAI_MODELS,
         catalog: false,
+        prices_as_of: "2026-12-10",
     },
 ];
 

@@ -17,7 +17,8 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
-import { hasCatalog, modelOptions } from './models.ts';
+import { ModelPicker } from './model-picker.tsx';
+import { hasCatalog } from './models.ts';
 import { BASE, RunnerLine, kindLabel, proposalLabel, useAgentSettings, useProviderModels } from './runs.tsx';
 import { serverSave } from './server-save.ts';
 
@@ -280,11 +281,20 @@ function ServerSettings() {
             label={t('Default model')}
             hint={
               hasCatalog(active.id)
-                ? t('Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; type to find one by name or id. Prices are per million tokens, input / output, then how many tokens the model reads at once.')
-                : t('Each run can choose another. Prices are per million tokens, input / output.')
+                ? t('Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; search by name, id or vendor, filter by vendor and sort. Prices are per million tokens, input / output, then how many tokens the model reads at once; refresh them from OpenRouter in the list.')
+                : t('Each run can choose another. Prices are per million tokens, input / output, as of the date shown in the list.')
             }
           >
-            <Picker value={active.defaultModel} options={modelOptions(offered.models, true)} onChange={(defaultModel) => void saveProvider({ defaultModel })} />
+            <ModelPicker
+              provider={active.id}
+              models={offered.models}
+              value={active.defaultModel}
+              onChange={(defaultModel) => defaultModel !== null && void saveProvider({ defaultModel })}
+              onRefresh={offered.refresh}
+              refreshing={offered.refreshing}
+              disabled={busy}
+              label={t('Default model')}
+            />
             {offered.error && <ErrorNote message={offered.error} />}
           </Field>
           <div className="agents-kinds">
