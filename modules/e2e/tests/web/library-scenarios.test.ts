@@ -508,6 +508,7 @@ test('what the server says of a run’s expected result reads in Polish, nested 
     ['ZIP files are nested more than 3 deep', 'pliki ZIP są zagnieżdżone głębiej niż na 3 poziomy'],
     ['the pages of the PDF files decode to more than 500 MB', 'strony plików PDF po zdekodowaniu zajmują ponad 500 MB'],
     ['the images and forms of the PDF files decode to more than 500 MB', 'obrazy i formularze plików PDF po zdekodowaniu zajmują ponad 500 MB'],
+    ['the pages of the PDF files name more than a million fonts, images and forms', 'strony plików PDF wskazują ponad milion czcionek, obrazów i formularzy'],
     ['file invoice.pdf: page 2: the images or forms it draws differ', 'plik invoice.pdf: strona 2: rysowane na niej obrazy lub formularze się różnią'],
     ['The comparison of the files did not finish: the server stopped while it compared them', 'Porównanie plików nie dobiegło końca: serwer zatrzymał się w jego trakcie'],
     [

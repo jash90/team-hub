@@ -1152,10 +1152,13 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
     text (lines, shapes, inline images). Metadata is ignored. One that does not open with an empty
     password is "the PDF is encrypted". At most 2000 pages; each stream, and the content of each
     page, decoded to at most 16 MB; and the pages of all the PDFs of one comparison decode to at most
-    500 MB, a page's content charged for each page (a content stream many pages share too); their
-    images and forms, each decoded once, to at most another 500 MB. The
-    object streams a PDF holds are decoded as it loads, each to at most 16 MB, and their number is
-    bounded only by the file's size.
+    500 MB, a page's content and the `ToUnicode` CMaps of its fonts charged for each page (those
+    many pages share too); their images and forms, each decoded once, to at most another 500 MB; and
+    the pages of all the PDFs of one comparison name at most a million fonts, images and forms,
+    counted for each page and form that names them, with each entry of a font's `/Differences`.
+    Not bounded in total: as it loads, lopdf decodes a PDF's object streams and cross-reference
+    streams, each to at most 16 MB, and their number is bounded only by the file's size, so a PDF
+    built for it can still use up memory while it loads.
   - Image (PNG, JPEG, GIF, WebP; any two compared by pixels): the size ("size WxH instead of WxH"),
     then each pixel as RGBA: one differs when a channel is off by more than 8 ("N pixels differ
     (P%)"). At most 50 megapixels, checked from the header before decoding.

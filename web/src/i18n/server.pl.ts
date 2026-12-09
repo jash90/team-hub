@@ -783,6 +783,7 @@ export const exact: Record<string, string> = {
   'ZIP files are nested more than 3 deep': 'pliki ZIP są zagnieżdżone głębiej niż na 3 poziomy',
   'the pages of the PDF files decode to more than 500 MB': 'strony plików PDF po zdekodowaniu zajmują ponad 500 MB',
   'the images and forms of the PDF files decode to more than 500 MB': 'obrazy i formularze plików PDF po zdekodowaniu zajmują ponad 500 MB',
+  'the pages of the PDF files name more than a million fonts, images and forms': 'strony plików PDF wskazują ponad milion czcionek, obrazów i formularzy',
   // Scenarios composed of the library's steps (TEAM-84).
   'A scenario needs a name': 'Scenariusz potrzebuje nazwy',
   'The name of a scenario is one line of plain text': 'Nazwa scenariusza to jeden wiersz zwykłego tekstu',

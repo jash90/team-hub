@@ -20,10 +20,12 @@
 //! - anything else: byte for byte.
 //!
 //! Readings are bounded (`MAX_PDF_PAGES`, `MAX_PDF_STREAM_BYTES`, `MAX_DECODED_PDF_BYTES`,
-//! `MAX_DECODED_XOBJECT_BYTES`, `MAX_IMAGE_PIXELS`, `MAX_ZIP_ENTRIES`, `MAX_ZIP_DEPTH`, `MAX_UNPACKED_BYTES`), so a file built to
-//! use up memory is `Unreadable`. One bound is per stream only: the object streams a PDF holds are
-//! decoded as it loads, each up to `MAX_PDF_STREAM_BYTES`, and their number is bounded only by the
-//! file's size. At most `MAX_DIFFERENCES` differences are kept.
+//! `MAX_DECODED_XOBJECT_BYTES`, `MAX_PDF_NAMED`, `MAX_IMAGE_PIXELS`, `MAX_ZIP_ENTRIES`, `MAX_ZIP_DEPTH`,
+//! `MAX_UNPACKED_BYTES`), so what is read past them makes the comparison `Unreadable`. Not all of a
+//! PDF's reading is bounded in total: as it loads, lopdf decodes its object streams and
+//! cross-reference streams, each up to `MAX_PDF_STREAM_BYTES`, and their number is bounded only by
+//! the file's size, so a PDF built for it can still use up memory while it loads. At most
+//! `MAX_DIFFERENCES` differences are kept.
 //!
 //! The texts are English, as everything the server says; the interface puts them into Polish
 //! (`web/src/i18n/server.pl.ts`).
@@ -47,6 +49,10 @@ pub const MAX_DECODED_PDF_BYTES: u64 = 500 * 1024 * 1024;
 /// The most bytes decoded from the images and forms the pages of all the PDFs of one comparison
 /// name, each once.
 pub const MAX_DECODED_XOBJECT_BYTES: u64 = 500 * 1024 * 1024;
+/// The most fonts, images and forms the pages of all the PDFs of one comparison name together:
+/// counted again for each page and each form that names them, with each entry of a font's
+/// `/Differences`, so resources many pages share are counted for each.
+pub const MAX_PDF_NAMED: u64 = 1_000_000;
 /// The largest image compared, in pixels (width times height).
 pub const MAX_IMAGE_PIXELS: u64 = 50_000_000;
 /// How far a channel of a pixel (0 to 255) may be off before the pixel counts as different.
@@ -75,6 +81,7 @@ const ZIP_TOO_LARGE: &str = "the ZIP files unpack to more than 500 MB";
 const ZIP_TOO_DEEP: &str = "ZIP files are nested more than 3 deep";
 const PDF_TOO_LARGE: &str = "the pages of the PDF files decode to more than 500 MB";
 const XOBJECTS_TOO_LARGE: &str = "the images and forms of the PDF files decode to more than 500 MB";
+const PDF_NAMES_TOO_MANY: &str = "the pages of the PDF files name more than a million fonts, images and forms";
 /// The parts of an OOXML package (`[Content_Types].xml`) that hold its metadata.
 const OOXML_METADATA: [&str; 2] = ["docProps/core.xml", "docProps/app.xml"];
 /// The part of an ODF package (`mimetype`) that holds its metadata.
@@ -155,17 +162,24 @@ impl Kind {
     }
 }
 
-/// What a comparison may still unpack from ZIPs, decode from the pages of PDFs, and decode from
-/// the images and forms those pages name.
+/// What a comparison may still unpack from ZIPs, decode from the pages of PDFs, decode from the
+/// images and forms those pages name, and how many more fonts, images and forms they may name.
 struct Budget {
     unpacked_left: u64,
     decoded_left: u64,
     xobjects_left: u64,
+    named_left: u64,
 }
 
 impl Budget {
     fn new() -> Self {
-        Self { unpacked_left: MAX_UNPACKED_BYTES, decoded_left: MAX_DECODED_PDF_BYTES, xobjects_left: MAX_DECODED_XOBJECT_BYTES }
+        Self { unpacked_left: MAX_UNPACKED_BYTES, decoded_left: MAX_DECODED_PDF_BYTES, xobjects_left: MAX_DECODED_XOBJECT_BYTES, named_left: MAX_PDF_NAMED }
+    }
+
+    /// Takes `count` fonts, images or forms a page names off what is left.
+    fn named(&mut self, count: usize) -> Result<(), String> {
+        self.named_left = self.named_left.checked_sub(count as u64).ok_or_else(|| PDF_NAMES_TOO_MANY.to_string())?;
+        Ok(())
     }
 
     /// The most bytes the next PDF stream may decode to: what is left, at most `MAX_PDF_STREAM_BYTES`.
@@ -294,11 +308,13 @@ fn pdf_pages(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Page>, String> {
         budget.decoded(content.len());
         drop(content);
 
+        let resources = page_resources(&document, page_id);
+        charge_fonts(&document, page_id, &resources, budget)?;
         let text = document.extract_text_with_limit(&[number], MAX_PDF_STREAM_BYTES).map_err(unreadable)?;
         let mut drawn = Vec::new();
         let mut seen = BTreeSet::new();
 
-        for resources in page_resources(&document, page_id) {
+        for resources in resources {
             drawn_by(&document, resources, 1, &mut seen, &mut digests, &mut drawn, budget)?;
         }
 
@@ -316,8 +332,41 @@ fn page_resources(document: &Document, page_id: ObjectId) -> Vec<&Dictionary> {
     inline.into_iter().chain(ids.into_iter().filter_map(|id| document.get_dictionary(id).ok())).collect()
 }
 
+/// Charges what lopdf does to read the text of a page, before it does it: each font the page's
+/// resources name, and each entry of a font's `/Differences`, to what a comparison may name; and
+/// each font's `ToUnicode` CMap, decoded here to be measured, to what its pages may decode. lopdf
+/// reads the fonts again for each page, as it reads the page's text, so a font many pages share is
+/// charged for each.
+fn charge_fonts(document: &Document, page_id: ObjectId, resources: &[&Dictionary], budget: &mut Budget) -> Result<(), String> {
+    for resources in resources {
+        if let Ok(fonts) = resources.get(b"Font").and_then(|object| document.dereference(object)).and_then(|(_, object)| object.as_dict()) {
+            budget.named(fonts.len())?;
+        }
+    }
+
+    let Ok(fonts) = document.get_page_fonts(page_id) else { return Ok(()) };
+
+    for font in fonts.values() {
+        let differences = font.get_deref(b"Encoding", document).and_then(Object::as_dict).and_then(|encoding| encoding.get(b"Differences")).and_then(Object::as_array).map_or(0, Vec::len);
+        budget.named(differences)?;
+
+        let Ok(cmap) = font.get_deref(b"ToUnicode", document).and_then(Object::as_stream) else { continue };
+        let limit = budget.stream_limit();
+
+        match cmap.get_plain_content_with_limit(limit) {
+            Ok(content) => budget.decoded(content.len()),
+            Err(error) if past_limit(&error) && limit < MAX_PDF_STREAM_BYTES => return Err(PDF_TOO_LARGE.to_string()),
+            // lopdf then fails the page the same way, or reads the font by its `/Encoding`.
+            Err(_) => {}
+        }
+    }
+
+    Ok(())
+}
+
 /// Adds the digests of the XObjects `resources` names, and of those the forms among them name in
-/// turn, to `drawn`; `seen` keeps a form that names itself from being opened again. A stream is
+/// turn, to `drawn`; `seen` keeps a form that names itself from being opened again. Each name is
+/// charged to what a comparison may name, once for each page and form that names it. A stream is
 /// decoded once for the file (`digests`), up to `MAX_PDF_STREAM_BYTES`, its decoded bytes charged
 /// to the budget. One that does not decode here (a JPEG's `DCTDecode`, or past that size) is taken
 /// as it is stored: either way the digest depends on the stream alone, never on what is left.
@@ -327,6 +376,8 @@ fn drawn_by(document: &Document, resources: &Dictionary, depth: usize, seen: &mu
     };
 
     for (_, value) in xobjects.iter() {
+        budget.named(1)?;
+
         let Ok(id) = value.as_reference() else { continue };
 
         if !seen.insert(id) {
@@ -613,6 +664,34 @@ mod tests {
         bytes
     }
 
+    /// A PDF of `pages` pages that all inherit one `/Resources`: a font with three `/Differences`
+    /// entries and a `ToUnicode` CMap of `cmap` bytes, and two images.
+    fn pdf_sharing(pages: usize, cmap: usize) -> Vec<u8> {
+        let mut document = Document::with_version("1.5");
+        let pages_id = document.new_object_id();
+        let cmap_id = document.add_object(Stream::new(dictionary! {}, (0..cmap).map(|index| if index == 0 { b'%' } else { b'x' }).collect()));
+        let differences = vec![1.into(), Object::Name(b"a".to_vec()), Object::Name(b"b".to_vec())];
+        let font_id = document.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Courier", "ToUnicode" => cmap_id,
+            "Encoding" => dictionary! { "Type" => "Encoding", "Differences" => differences },
+        });
+        let (first, second) = (image(&mut document, 10), image(&mut document, 200));
+        let resources_id = document.add_object(dictionary! { "Font" => dictionary! { "F1" => font_id }, "XObject" => dictionary! { "Im1" => first, "Im2" => second } });
+        let content = Content { operations: vec![Operation::new("BT", vec![]), Operation::new("Tf", vec!["F1".into(), 12.into()]), Operation::new("Tj", vec![Object::string_literal("Total")]), Operation::new("ET", vec![])] };
+        let content_id = document.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+        let kids: Vec<Object> = (0..pages).map(|_| document.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "Contents" => content_id }).into()).collect();
+        document.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => pages as i64, "Resources" => resources_id, "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()] }),
+        );
+        let catalog_id = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        document.trailer.set("Root", catalog_id);
+
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
     /// An image XObject of one grey pixel.
     fn image(document: &mut Document, grey: u8) -> ObjectId {
         document.add_object(Stream::new(
@@ -773,6 +852,32 @@ mod tests {
         let mut budget = Budget { decoded_left: page, ..Budget::new() };
         let zipped = |text: &str| zip_of(&[("invoice.pdf", &pdf(&[text], "x"))]);
         assert_eq!(compare_at(&zipped("Total 120.00 PLN"), &zipped("Total 130.00 PLN"), 1, &mut budget), Err(PDF_TOO_LARGE.to_string()));
+    }
+
+    #[test]
+    fn what_the_pages_of_pdfs_name_is_counted_for_each_page_within_one_budget_for_the_comparison() {
+        // Each page names the font, its three `/Differences` entries and the two images: six, again
+        // for each of the three pages that share them.
+        let shared = pdf_sharing(3, 10);
+        let mut enough = Budget { named_left: 18, ..Budget::new() };
+        assert_eq!(pdf_pages(&shared, &mut enough).map(|pages| pages.len()), Ok(3));
+        assert_eq!(enough.named_left, 0);
+        let mut short = Budget { named_left: 17, ..Budget::new() };
+        assert_eq!(pdf_pages(&shared, &mut short), Err(PDF_NAMES_TOO_MANY.to_string()));
+        assert_eq!(compare_at(&shared, &pdf_sharing(4, 10), 1, &mut Budget { named_left: 41, ..Budget::new() }), Err(PDF_NAMES_TOO_MANY.to_string()));
+    }
+
+    #[test]
+    fn the_cmap_of_a_font_is_charged_to_the_pages_budget_for_each_page_that_names_it() {
+        let used = |cmap: usize| {
+            let mut budget = Budget::new();
+            pdf_pages(&pdf_sharing(3, cmap), &mut budget).unwrap();
+            MAX_DECODED_PDF_BYTES - budget.decoded_left
+        };
+        assert_eq!(used(1000) - used(0), 3 * 1000);
+
+        let mut short = Budget { decoded_left: used(1000) - 1, ..Budget::new() };
+        assert_eq!(pdf_pages(&pdf_sharing(3, 1000), &mut short), Err(PDF_TOO_LARGE.to_string()));
     }
 
     #[test]
