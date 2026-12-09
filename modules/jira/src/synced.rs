@@ -2,6 +2,7 @@
 //! that is no longer what it was then was changed since: here, in Jira or in both, and that
 //! decides which way it goes.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use hub_app::db::{query_all, query_one};
@@ -93,21 +94,57 @@ impl Synced {
     }
 }
 
-/// A description without the list of files the import puts under it, and that list.
-pub fn split_files(description: &str) -> (&str, &str) {
+/// A description without the list of files the import puts under it, and whether it had one.
+/// Only the lines the import writes go (`listed_file`): an item a person added to the list is
+/// theirs, and stays with the text above it. Text that is not a list item, below the list, keeps
+/// it all theirs.
+pub fn split_files(description: &str) -> (Cow<'_, str>, bool) {
     let heading = match description.rfind(FILES_HEADING) {
         Some(0) => 0,
         Some(index) if description[..index].ends_with("\n\n") => index,
-        _ => return (description, ""),
+        _ => return (Cow::Borrowed(description), false),
     };
     let list = description[heading + FILES_HEADING.len()..].trim();
 
     // Only what the import wrote: somebody may have gone on writing below it.
-    if list.is_empty() || !list.lines().all(|line| line.starts_with("- ")) {
-        return (description, "");
+    if !list.lines().all(|line| line.starts_with("- ")) || !list.lines().any(listed_file) {
+        return (Cow::Borrowed(description), false);
     }
 
-    (description[..heading].trim_end(), &description[heading..])
+    let text = description[..heading].trim_end();
+    let theirs: Vec<&str> = list.lines().filter(|line| !listed_file(line)).collect();
+
+    match (text.is_empty(), theirs.is_empty()) {
+        (_, true) => (Cow::Borrowed(text), true),
+        (true, false) => (Cow::Owned(theirs.join("\n")), true),
+        (false, false) => (Cow::Owned(format!("{text}\n\n{}", theirs.join("\n"))), true),
+    }
+}
+
+/// Whether a line is one the import writes for a file of Jira's: `- [name](link)` with a link to
+/// a file of Jira's (`…/attachment/…`, on the site or through Atlassian's gateway), or `- name`,
+/// either with the size after it, ` (12 B)`, ` (200 KB)`, ` (26.0 MB)`. The size is left out when
+/// Jira gave none; the link when there is none that opens. A line with neither is not told from
+/// one a person wrote, and is taken for theirs.
+fn listed_file(line: &str) -> bool {
+    let Some(item) = line.trim_end().strip_prefix("- ") else { return false };
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let size = |text: &str| match text.strip_suffix(" MB") {
+        Some(number) => number.split_once('.').is_some_and(|(whole, tenths)| digits(whole) && digits(tenths)),
+        None => text.strip_suffix(" KB").or_else(|| text.strip_suffix(" B")).is_some_and(digits),
+    };
+    let (item, sized) = match item.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) {
+        Some((rest, text)) if size(text) => (rest, true),
+        _ => (item, false),
+    };
+
+    match item.strip_prefix('[').and_then(|rest| rest.split_once("](")) {
+        Some((name, link)) => {
+            !name.contains(['[', ']'])
+                && link.strip_suffix(')').is_some_and(|link| link.contains("/attachment/") && !link.contains([' ', ')']) && link.contains("://"))
+        }
+        None => sized,
+    }
 }
 
 /// Whether two values of a field are the same to Jira: texts that make the same document are.
@@ -117,7 +154,7 @@ pub fn equal(field: &str, left: &Value, right: &Value) -> bool {
     }
 
     match (field, left.as_str(), right.as_str()) {
-        ("description", Some(left), Some(right)) => same_text(split_files(left).0, split_files(right).0),
+        ("description", Some(left), Some(right)) => same_text(&split_files(left).0, &split_files(right).0),
         _ => false,
     }
 }
@@ -324,13 +361,39 @@ mod tests {
 
     #[test]
     fn descriptions_are_compared_as_documents_and_without_the_list_of_files() {
-        let files = format!("Text\n\n{FILES_HEADING}\n\n- [a.png](https://x.example/a)");
+        let files = format!("Text\n\n{FILES_HEADING}\n\n- [a.png](https://x.example/rest/api/3/attachment/content/1) (12 B)");
 
-        assert_eq!(split_files(&files), ("Text", &files[6..]));
-        assert_eq!(split_files(&format!("{files}\n\nMore")).1, "");
+        assert_eq!(split_files(&files), (Cow::Borrowed("Text"), true));
+        assert!(!split_files(&format!("{files}\n\nMore")).1);
         assert!(equal("description", &json!("Text"), &json!(files)));
         assert!(equal("description", &json!("* one\n* two"), &json!("- one\n- two")));
         assert!(!equal("description", &json!("- one"), &json!("- two")));
         assert!(!equal("summary", &json!("* one"), &json!("- one")));
+    }
+
+    #[test]
+    fn only_the_lines_the_import_writes_are_the_list_of_files() {
+        let list = |lines: &str| format!("Text\n\n{FILES_HEADING}\n\n{lines}");
+
+        // As the import writes them, now and before (the link Jira gave, through the gateway too).
+        for line in [
+            "- [spec.pdf](https://acme.atlassian.net/rest/api/3/attachment/content/10020) (200 KB)",
+            "- [big.zip](https://api.atlassian.com/ex/jira/97223a88/rest/api/3/attachment/content/7) (26.0 MB)",
+            "- [huge.bin](https://jira.example.com/secure/attachment/100020/huge.bin)",
+            "- [a (1).txt](https://jira.example.com/secure/attachment/1/a%20(1%29.txt) (12 B)",
+            "- notes.txt (30 B)",
+        ] {
+            assert_eq!(split_files(&list(line)), (Cow::Borrowed("Text"), true), "{line}");
+        }
+
+        // What a person added to the list is theirs: it stays, with the text.
+        let mixed = list("- [spec.pdf](https://acme.atlassian.net/rest/api/3/attachment/content/1) (200 KB)\n- [design doc](https://drive.example.com/d/1)\n- see PR #12");
+
+        assert_eq!(split_files(&mixed), (Cow::Owned("Text\n\n- [design doc](https://drive.example.com/d/1)\n- see PR #12".to_string()), true));
+        assert!(equal("description", &json!(mixed), &json!("Text\n\n- [design doc](https://drive.example.com/d/1)\n- see PR #12")));
+        assert!(!equal("description", &json!(mixed), &json!("Text")));
+
+        // A list with nothing the import wrote in it is the person's own.
+        assert_eq!(split_files(&list("- my own note")), (Cow::Owned(list("- my own note")), false));
     }
 }

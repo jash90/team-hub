@@ -3,7 +3,7 @@
 //! plain thread or `spawn_blocking`, never from the worker pool.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use base64::Engine;
@@ -18,7 +18,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::remote::{
-    self, Fields, RemoteComment, RemoteComponent, RemoteHistory, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion, RemoteWorklog,
+    self, Fields, RemoteAttachment, RemoteComment, RemoteComponent, RemoteHistory, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion, RemoteWorklog,
 };
 
 pub const BASE_URL_SETTING: &str = "jira:base_url";
@@ -30,11 +30,18 @@ const TRIES: u32 = 4;
 const BACKOFF: Duration = Duration::from_millis(300);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a file of Jira's may take to come, its whole body included (ureq's `timeout_global`
+/// counts the reading of the body too): a file of 25 MB over a slow link takes longer than an answer.
+const FILE_TIMEOUT: Duration = Duration::from_secs(600);
+/// How many redirects a download of a file follows, each on the client's own address.
+const FILE_REDIRECTS: usize = 5;
 const MAX_ANSWER_BYTES: u64 = 128 * 1024 * 1024;
 /// More pages than any listing has; ends the loop should a server page in circles.
 const MAX_PAGES: usize = 2000;
 
 pub const REJECTED: &str = "Jira rejected the token";
+/// Why a file of Jira's did not come: the time a read may spend on Jira's files ran out.
+pub const OUT_OF_TIME: &str = "the time a read may spend on Jira's files ran out";
 
 pub const NOT_SET_UP: &str = "Connect the organization to Atlassian Cloud, or set the Jira address and token first";
 
@@ -46,6 +53,9 @@ const OTHER_SITE_NOW: &str = "The organization's Atlassian connection now reache
 /// kept refusing or failing, or could not be reached. Any other request at that moment would
 /// have ended the same way, so an import does not go on to the next issue.
 pub const NOT_ANSWERED: &str = "jira_not_answered";
+/// The code of an error for a file whose body broke off while it came, not for want of time: Jira
+/// answered, and the next file may come.
+pub const BROKE_OFF: &str = "jira_broke_off";
 
 fn not_answered(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, NOT_ANSWERED, message)
@@ -88,6 +98,39 @@ fn complaint(answer: &Value) -> Option<String> {
     let all: Vec<String> = general.chain(fields).filter(|message| !message.trim().is_empty()).collect();
 
     (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// Where a redirect from `from` to `location` leads: `location` itself when it is a whole address,
+/// else read against `from`.
+fn redirected(from: &str, location: &str) -> String {
+    let location = location.trim();
+    let absolute = location
+        .split_once("://")
+        .is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')));
+
+    if absolute {
+        return location.to_string();
+    }
+
+    let scheme = from.split_once("://").map_or("https", |(scheme, _)| scheme);
+
+    if let Some(rest) = location.strip_prefix("//") {
+        return format!("{scheme}://{rest}");
+    }
+
+    let after_scheme = from.split_once("://").map_or(from, |(_, rest)| rest);
+    let host_end = after_scheme.find('/').unwrap_or(after_scheme.len());
+    let host = &after_scheme[..host_end];
+
+    if location.starts_with('/') {
+        return format!("{scheme}://{host}{location}");
+    }
+
+    let path = after_scheme[host_end..].split(['?', '#']).next().unwrap_or("");
+    let directory = &path[..path.rfind('/').map_or(0, |index| index + 1)];
+    let directory = if directory.is_empty() { "/" } else { directory };
+
+    format!("{scheme}://{host}{directory}{location}")
 }
 
 /// A value of a query, percent-encoded whole.
@@ -1207,6 +1250,139 @@ impl Client {
         items(&answer).first().and_then(|file| text_of(&file["id"])).ok_or_else(|| ambiguous("Jira did not say which file it attached"))
     }
 
+    /// The bytes of a file attached in Jira; none when it holds more than `limit` bytes, whatever
+    /// Jira said of its size. On Cloud through `GET /rest/api/3/attachment/content/{id}` with
+    /// `redirect=false`, which answers with the content itself rather than a redirect to Atlassian's
+    /// media store (https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-attachments/
+    /// "Get attachment content"). Server and Data Center have no such call: their `content` address,
+    /// on the site, is the file. The request is signed only for this client's own address; an
+    /// address Jira names elsewhere is not asked at all. A redirect is followed only on that address
+    /// too: the server the organization named must not have this one fetch, and keep, what it can
+    /// reach elsewhere. A body that stops coming counts as Jira not answering: the next would wait
+    /// as long. So does one that would take longer than `within`, when given: the download, its
+    /// redirects and pauses included, ends then.
+    pub fn attachment_content(&self, file: &RemoteAttachment, limit: usize, within: Option<Duration>) -> ApiResult<Option<Vec<u8>>> {
+        let (path, query): (String, Vec<(&str, String)>) = if self.cloud {
+            (format!("{}/attachment/content/{}", self.api(), percent(&file.id)), vec![("redirect", "false".to_string())])
+        } else {
+            match file.url.strip_prefix(&self.base).filter(|rest| rest.starts_with('/')) {
+                Some(rest) => (rest.replace(' ', "%20"), Vec::new()),
+                None => (format!("/secure/attachment/{}/{}", percent(&file.id), percent(&file.filename)), Vec::new()),
+            }
+        };
+        let mut address = format!("{}{path}", self.base);
+
+        for (index, (name, value)) in query.iter().enumerate() {
+            address.push(if index == 0 { '?' } else { '&' });
+            address.push_str(name);
+            address.push('=');
+            address.push_str(&percent(value));
+        }
+
+        let mut pause = BACKOFF;
+        let mut last_status = 0;
+        let mut renewed = false;
+        let until = within.map(|within| Instant::now() + within);
+        // How long the next request may take: no longer than a file may, nor past `until`.
+        let left = || -> ApiResult<Duration> {
+            match until.map(|until| until.saturating_duration_since(Instant::now())) {
+                Some(Duration::ZERO) => Err(not_answered(OUT_OF_TIME)),
+                Some(left) => Ok(left.min(FILE_TIMEOUT)),
+                None => Ok(FILE_TIMEOUT),
+            }
+        };
+
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                std::thread::sleep(pause.min(left()?));
+                pause = BACKOFF * 2u32.pow(attempt);
+            }
+
+            let sent = |authorization: &str| -> ApiResult<ureq::http::Response<ureq::Body>> {
+                let mut target = address.clone();
+
+                for hop in 0..=FILE_REDIRECTS {
+                    let timeout = left()?;
+                    let request = ureq::http::Request::builder()
+                        .method("GET")
+                        .uri(&target)
+                        .header("Authorization", authorization)
+                        .header("Accept", "*/*")
+                        .body(())
+                        .map_err(|error| ApiError::internal(error.to_string()))?;
+                    let request = self
+                        .agent
+                        .configure_request(request)
+                        .timeout_global(Some(timeout))
+                        .timeout_connect(Some(TIMEOUT.min(timeout)))
+                        .timeout_recv_response(Some(TIMEOUT.min(timeout)))
+                        .max_redirects(0)
+                        .build();
+                    let response = self.agent.run(request).map_err(unreached)?;
+                    let redirect = matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308);
+                    let Some(location) = response.headers().get("location").and_then(|value| value.to_str().ok()).filter(|_| redirect) else {
+                        return Ok(response);
+                    };
+
+                    // Past the last hop, the redirect itself is the answer: `checked` refuses it.
+                    if hop == FILE_REDIRECTS {
+                        return Ok(response);
+                    }
+
+                    let next = redirected(&target, location);
+
+                    if origin(&next) != origin(&self.base) {
+                        return Err(ApiError::upstream(format!("Jira sent the file on to another address: {}", origin(&next))));
+                    }
+
+                    target = next;
+                }
+
+                unreachable!("the last hop answers")
+            };
+            let authorization = self.authorization()?;
+            let mut response = sent(&authorization)?;
+
+            if response.status().as_u16() == 401 && !renewed {
+                if let Some(fresh) = self.renewed(&authorization)? {
+                    renewed = true;
+                    response = sent(&fresh)?;
+                }
+            }
+
+            let status = response.status().as_u16();
+
+            match status {
+                200..=299 => {
+                    return match response.body_mut().with_config().limit(limit as u64 + 1).read_to_vec() {
+                        Ok(bytes) if bytes.len() > limit => Ok(None),
+                        Ok(bytes) => Ok(Some(bytes)),
+                        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
+                        Err(error @ ureq::Error::Timeout(_)) => Err(not_answered(format!("The file broke off while it came from Jira: {error}"))),
+                        // Jira answered: this file broke off, which says nothing of the next.
+                        Err(error) => Err(ApiError::new(StatusCode::BAD_GATEWAY, BROKE_OFF, format!("The file broke off while it came from Jira: {error}"))),
+                    };
+                }
+                429 | 500..=599 => {
+                    last_status = status;
+
+                    let asked = response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.trim().parse::<u64>().ok());
+
+                    if let Some(seconds) = asked {
+                        pause = Duration::from_secs(seconds).min(MAX_RETRY_AFTER);
+                    }
+                }
+                other => return self.checked(other, Value::Null).map(|_| None),
+            }
+        }
+
+        Err(not_answered(format!("Jira kept answering with status {last_status}; try again later")))
+    }
+
     // ---------- dynamic webhooks (TEAM-57) ----------
     //
     // Only Connect and OAuth 2.0 apps may use these, so only a client through the organization's
@@ -1300,6 +1476,17 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_redirect_of_a_download_is_read_against_where_it_came_from() {
+        let from = "https://jira.example.com/jira/secure/attachment/7/a.pdf?x=1";
+
+        assert_eq!(redirected(from, "https://media.example.net/f/7"), "https://media.example.net/f/7");
+        assert_eq!(redirected(from, "//other.example.com/f/7"), "https://other.example.com/f/7");
+        assert_eq!(redirected(from, "/files/7"), "https://jira.example.com/files/7");
+        assert_eq!(redirected(from, "b.pdf"), "https://jira.example.com/jira/secure/attachment/7/b.pdf");
+        assert_eq!(redirected(from, "/go?to=https://other.example.com"), "https://jira.example.com/go?to=https://other.example.com");
+    }
 
     #[test]
     fn a_webhooks_expiry_is_read_as_jira_writes_it() {

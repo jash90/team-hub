@@ -179,8 +179,12 @@ pub struct RemoteLink {
 pub struct RemoteAttachment {
     pub id: String,
     pub filename: String,
+    /// Where Jira says its content is (`content`): through the API, which a browser opens only
+    /// when the API is the site's own.
     pub url: String,
     pub size: Option<i64>,
+    /// As Jira names its kind (`mimeType`); empty when it does not.
+    pub mime: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -538,6 +542,7 @@ pub fn issue(value: &Value, fields: &Fields) -> Option<RemoteIssue> {
                 filename: text_of(&file["filename"])?,
                 url: text_of(&file["content"]).unwrap_or_default(),
                 size: file["size"].as_i64(),
+                mime: text_of(&file["mimeType"]).unwrap_or_default(),
             })
         })
         .collect();

@@ -69,8 +69,8 @@ export const polish: Record<string, string> = {
 
   // Choosing a project.
   'Import a project': 'Importuj projekt',
-  'Brings a project over with its issue keys, history, comments, work logs, links, sprints and versions. Attachments stay in Jira and are linked from the description.':
-    'Przenosi projekt razem z kluczami zadań, historią, komentarzami, rejestrem czasu, powiązaniami, sprintami i wersjami. Załączniki zostają w Jirze, a opis zawiera odnośniki do nich.',
+  "Brings a project over with its issue keys, history, comments, work logs, links, sprints, versions and attachments. Each file of up to 25 MB comes along and counts toward the organization's storage; a larger one stays in Jira and is linked from the description.":
+    'Przenosi projekt razem z kluczami zadań, historią, komentarzami, rejestrem czasu, powiązaniami, sprintami, wersjami i załącznikami. Każdy plik do 25 MB trafia tutaj i zajmuje miejsce organizacji; większy zostaje w Jirze, a opis zawiera odnośnik do niego.',
   Refresh: 'Odśwież',
   'Show projects': 'Pokaż projekty',
   'Asking Jira…': 'Pytam Jirę…',

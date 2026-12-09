@@ -115,7 +115,10 @@ for long. It logs what it removed. Mail in the outbox goes 30 days after it was 
 ### How much an organization may store
 
 The files people upload count against their organization's storage quota
-(`crates/hub-app/src/services/storage.rs`): attachments of issues and the files of test runs. The
+(`crates/hub-app/src/services/storage.rs`): attachments of issues and the files of test runs.
+Files a Jira import brings (TEAM-87, `modules/jira/src/import.rs`) are attachments like any
+other: at most 25 MB each and within the quota. One that is larger, or finds no room, stays in
+Jira, linked from the issue's description on the Jira site and named in the import's report. The
 quota is 5 GB unless the instance sets another default (`TEAM_HUB_ORG_QUOTA`); the instance's
 operator raises or lowers it per organization (Settings → Storage, `PUT /api/admin/orgs/{id}/quota`),
 and owners see their usage on the organization's page (`GET /api/org/storage`). An upload that would
