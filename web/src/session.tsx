@@ -229,6 +229,7 @@ export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?
 
   useEffect(() => {
     setData(undefined);
+    setError(null);
     void reload();
     // The dependency list belongs to the caller.
     // eslint-disable-next-line react-hooks/exhaustive-deps

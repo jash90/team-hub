@@ -1600,16 +1600,69 @@ pub fn model_packages_folder(cache: &Path) -> PathBuf {
 /// The model's packages, installed in `installing`, put in place as `folder` for the jobs after
 /// (`model_packages`): readable by everyone and writable by the runner alone, as is the folder of
 /// all versions above, marked complete (`names`), and moved there in one rename.
+///
+/// Two runner processes can share one data folder (the daemon and `hub tests run --here`) and
+/// install at once, so each puts its install in place holding `.lock` in the folder of all
+/// versions, which only the runner can open. When the other one has put a complete folder in
+/// place meanwhile, that one stays, as jobs may already be linked into it, and this install goes.
+/// An incomplete folder left before is moved aside (`move_aside`) and only then deleted, so
+/// `folder` is never deleted in place; asides that a process killed while deleting left are
+/// deleted here too.
 pub fn put_model_packages_in_place(installing: &Path, folder: &Path, names: &str) -> Result<(), String> {
-    if let Some(versions) = folder.parent() {
-        readable_by_all_folder(versions);
-    }
+    let versions = folder.parent().unwrap_or(Path::new("."));
+    readable_by_all_folder(versions);
 
     std::fs::write(installing.join(".complete"), names).map_err(|error| format!("the model's packages could not be marked as installed: {error}."))?;
     readable_by_all(installing);
-    let _ = std::fs::remove_dir_all(folder);
 
-    std::fs::rename(installing, folder).map_err(|error| format!("the model's packages could not be put in place: {error}."))
+    // Released when it is dropped, at the end.
+    let lock = runner_only_file(&versions.join(".lock")).and_then(|lock| lock.lock().map(|()| lock));
+    let placed = match lock {
+        Err(error) => Err(format!("the model's packages could not be put in place: {error}.")),
+        Ok(_lock) if folder.join(".complete").is_file() => Ok(()),
+        Ok(_lock) => {
+            move_aside(folder, versions);
+            let placed = std::fs::rename(installing, folder).map_err(|error| format!("the model's packages could not be put in place: {error}."));
+
+            for entry in std::fs::read_dir(versions).into_iter().flatten().flatten() {
+                if entry.file_name().to_string_lossy().starts_with(".removing-") {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
+            }
+
+            placed
+        }
+    };
+    // What of this install was not put in place goes.
+    let _ = std::fs::remove_dir_all(installing);
+
+    placed
+}
+
+/// Moves `folder`, where it is, aside in `versions` (`.removing-<pid>`, emptied first), for it to
+/// be deleted there.
+fn move_aside(folder: &Path, versions: &Path) -> PathBuf {
+    let aside = versions.join(format!(".removing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&aside);
+    let _ = std::fs::rename(folder, &aside);
+
+    aside
+}
+
+/// Opens `path`, made if it is not there, readable and writable by its owner alone: a job of
+/// another user must not be able to hold a lock on it.
+fn runner_only_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+
+    options.open(path)
 }
 
 /// Lets everyone list `folder` and pass through it, and nobody but its owner write to it.
@@ -2265,6 +2318,112 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// An install with a file of its own, in `versions`, as `model_packages` leaves it for
+    /// `put_model_packages_in_place`.
+    fn an_install(versions: &Path, name: &str, which: &str) -> PathBuf {
+        let installing = versions.join(name);
+        std::fs::create_dir_all(installing.join("node_modules/ai")).unwrap();
+        std::fs::write(installing.join("node_modules/ai/which"), which).unwrap();
+
+        installing
+    }
+
+    /// TEAM-63: another runner process sharing the data folder put a complete one in place while
+    /// this one installed: jobs may be linked into it, so it stays and this install goes.
+    #[test]
+    fn a_complete_folder_another_process_put_in_place_meanwhile_is_kept() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-model-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let versions = root.join("model-packages");
+        let folder = model_packages_folder(&versions);
+        let theirs = an_install(&versions, ".installing-1", "theirs");
+        put_model_packages_in_place(&theirs, &folder, "ai 7.0.186").unwrap();
+        let ours = an_install(&versions, ".installing-2", "ours");
+
+        put_model_packages_in_place(&ours, &folder, "ai 7.0.186").unwrap();
+
+        assert_eq!(std::fs::read_to_string(folder.join("node_modules/ai/which")).unwrap(), "theirs");
+        assert!(folder.join(".complete").is_file());
+        assert!(!ours.exists(), "this install is discarded");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// TEAM-63: a folder without `.complete` (an install cut short before it) is replaced; and what
+    /// a process killed while deleting its aside left is deleted.
+    #[test]
+    fn an_incomplete_folder_is_replaced_and_what_a_killed_delete_left_goes() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-model-aside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let versions = root.join("model-packages");
+        let folder = model_packages_folder(&versions);
+        std::fs::create_dir_all(folder.join("node_modules/ai")).unwrap();
+        std::fs::write(folder.join("node_modules/ai/which"), "old").unwrap();
+        // Half deleted by a process killed meanwhile.
+        let left = versions.join(".removing-999999");
+        std::fs::create_dir_all(left.join("node_modules/ai")).unwrap();
+        let ours = an_install(&versions, ".installing-2", "ours");
+
+        put_model_packages_in_place(&ours, &folder, "ai 7.0.186").unwrap();
+
+        assert_eq!(std::fs::read_to_string(folder.join("node_modules/ai/which")).unwrap(), "ours");
+        assert_eq!(std::fs::read_to_string(folder.join(".complete")).unwrap(), "ai 7.0.186");
+        let mut names = std::fs::read_dir(&versions).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, [".lock".to_string(), folder.file_name().unwrap().to_string_lossy().into_owned()], "no install and no aside is left");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// TEAM-63: the folder to replace is moved aside whole, never deleted where it is.
+    #[test]
+    fn a_folder_is_moved_aside_whole() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-model-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let versions = root.join("model-packages");
+        let folder = an_install(&versions, "folder", "old");
+        let left = an_install(&versions, &format!(".removing-{}", std::process::id()), "left before");
+
+        let aside = move_aside(&folder, &versions);
+
+        assert_eq!(aside, left);
+        assert!(!folder.exists());
+        assert_eq!(std::fs::read_to_string(aside.join("node_modules/ai/which")).unwrap(), "old");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// TEAM-63: while another runner process holds the lock (it is between its check and its
+    /// rename, or deleting asides), this one waits, and then keeps the complete folder that one
+    /// put in place.
+    #[test]
+    fn an_install_waits_for_the_other_process_holding_the_lock() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-model-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let versions = root.join("model-packages");
+        let folder = model_packages_folder(&versions);
+        // The other process holds the lock with its complete folder still aside.
+        let theirs = an_install(&versions, ".removing-1", "theirs");
+        std::fs::write(theirs.join(".complete"), "ai 7.0.186").unwrap();
+        let held = runner_only_file(&versions.join(".lock")).unwrap();
+        held.lock().unwrap();
+        let ours = an_install(&versions, ".installing-2", "ours");
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let putting = {
+            let (ours, folder) = (ours.clone(), folder.clone());
+            std::thread::spawn(move || done.send(put_model_packages_in_place(&ours, &folder, "ai 7.0.186")).unwrap())
+        };
+        assert!(finished.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "it waits for the lock");
+        assert!(theirs.join(".complete").is_file(), "their folder is not deleted meanwhile");
+        assert!(!folder.exists());
+        std::fs::rename(&theirs, &folder).unwrap();
+        drop(held);
+
+        finished.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+        putting.join().unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("node_modules/ai/which")).unwrap(), "theirs");
+        assert!(!ours.exists(), "this install is discarded");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// What an install leaves is made the runner's alone before any job sees it, whoever runs the
     /// tests: the job's user (another, where the runner is root) must not leave something there
     /// for the next job, which has a key.
@@ -2304,6 +2463,7 @@ mod tests {
             (folder.join("node_modules/ai/dist/index.js"), 0o644),
             (folder.join("node_modules/ai/private.json"), 0o644),
             (folder.join("node_modules/.bin/tool"), 0o755),
+            (versions.join(".lock"), 0o600),
         ] {
             assert_eq!(mode(&path), wanted, "{}", path.display());
         }

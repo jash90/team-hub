@@ -37,7 +37,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
   const [started, setStarted] = useState<AgentRun | null>(null);
   const [busy, run] = useBusy();
   const server = settings.data;
-  const offered = useProviderModels(server?.provider, server?.models ?? []);
+  const offered = useProviderModels(server?.provider, server?.apiUrl, server?.models ?? []);
   // Why the server would refuse the run now; the form says so instead of failing on "Start".
   const refusal = !server
     ? null

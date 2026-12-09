@@ -1190,7 +1190,8 @@ async fn with_no_catalog_kept_openrouter_is_asked_once_every_five_minutes_by_one
     assert_eq!(fake.catalog_requests().len(), 1, "asked once, not by every caller");
 
     // Five minutes later it is up but slow: of four callers at once, one fetches it, and the
-    // others do not send the same request.
+    // others do not send the same request. Those that come while it does are told that it is
+    // being fetched, not that OpenRouter cannot be reached.
     fake.catalog_down.store(false, Ordering::SeqCst);
     fake.catalog_delay_ms.store(300, Ordering::SeqCst);
     openrouter::expire(&world.app);
@@ -1201,12 +1202,60 @@ async fn with_no_catalog_kept_openrouter_is_asked_once_every_five_minutes_by_one
         world.send(token, Method::GET, models, None),
         world.send(token, Method::GET, models, None),
     );
-    let statuses = [a.0, b.0, c.0, d.0];
+    let answers = [a, b, c, d];
+    let statuses = answers.iter().map(|(status, _)| *status).collect::<Vec<_>>();
 
     assert_eq!(fake.catalog_requests().len(), 2, "one fetch for four callers: {statuses:?}");
-    assert!(statuses.contains(&StatusCode::OK) && statuses.iter().all(|status| [StatusCode::OK, StatusCode::BAD_GATEWAY].contains(status)), "{statuses:?}");
+    assert!(statuses.contains(&StatusCode::OK), "{answers:?}");
+    for (status, answer) in &answers {
+        assert!(
+            *status == StatusCode::OK || (*status, &answer["error"]["message"]) == (StatusCode::SERVICE_UNAVAILABLE, &json!(openrouter::FETCHING)),
+            "{answers:?}"
+        );
+    }
     assert_eq!(world.ok(Method::GET, models, None).await.as_array().unwrap().len(), 2, "and then everyone has it");
     assert_eq!(fake.catalog_requests().len(), 2);
+}
+
+/// TEAM-63: the first fetch of the catalog is no outage. A picker that asks meanwhile is told it
+/// is being fetched; a save that checks a model and the worker wait for it instead of refusing
+/// the model or going on without its prices.
+#[tokio::test(flavor = "multi_thread")]
+async fn while_the_first_catalog_is_fetched_pickers_are_told_so_and_a_save_and_a_run_wait_for_it() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let models = "/providers/openrouter/models";
+    world.on_openrouter(&world.token, &address, OPENROUTER_KEY).await;
+    // A BYOK answer without the provider's charge: the run can only be charged at the catalog's
+    // prices, and stops when it has none (as in the test after this one).
+    fake.byok.store(true, Ordering::SeqCst);
+    fake.catalog_delay_ms.store(1500, Ordering::SeqCst);
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(fake.catalog_requests().is_empty(), "nothing has asked for the catalog yet");
+
+    let (first, (picker, saved, worked)) = tokio::join!(world.send(&world.token, Method::GET, models, None), async {
+        // Once the first caller's request has reached OpenRouter, the others come.
+        while fake.catalog_requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let picker = world.send(&world.token, Method::GET, models, None).await;
+        let save = json!({ "providers": [{ "id": "openrouter", "defaultModel": "openai/gpt-6-luna" }] });
+        let (saved, worked) = tokio::join!(world.send(&world.token, Method::PUT, "/settings", Some(save)), world.work());
+
+        (picker, saved, worked)
+    });
+
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(first.1.as_array().unwrap().len(), 2);
+    assert_eq!((picker.0, &picker.1["error"]["message"]), (StatusCode::SERVICE_UNAVAILABLE, &json!(openrouter::FETCHING)), "{}", picker.1);
+    assert_eq!(saved.0, StatusCode::OK, "the save waited for the catalog: {}", saved.1);
+    assert_eq!(saved.1["providers"][2]["defaultModel"], "openai/gpt-6-luna");
+    assert!(worked);
+    let detail = world.run(&world.token, id).await;
+    assert_eq!(detail["run"]["state"], "succeeded", "the run waited for the catalog's prices: {:?}", texts(&detail));
+    assert!(detail["run"]["costUsd"].as_f64().is_some_and(|cost| cost > 0.0), "{}", detail["run"]["costUsd"]);
+    assert_eq!(fake.catalog_requests().len(), 1, "one fetch for all of them");
 }
 
 #[tokio::test(flavor = "multi_thread")]

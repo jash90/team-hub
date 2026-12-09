@@ -27,7 +27,7 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
-import { hasCatalog, modelOptions } from './models.ts';
+import { catalogSource, modelOptions, readCatalog } from './models.ts';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -195,11 +195,14 @@ export function useAgentSettings(): Remote<AgentSettings> {
 
 /**
  * The models the pickers offer for a provider: those the settings list, or for a provider with a
- * catalog (OpenRouter) the catalog, read live. `error` says why the catalog could not be read.
+ * catalog (OpenRouter) the catalog, read live, and read again when its address (`apiUrl`)
+ * changes, or while the server still fetches it (`readCatalog`). `error` says why the catalog
+ * could not be read.
  */
-export function useProviderModels(provider: AgentProvider | undefined, listed: AgentModel[]): { models: AgentModel[]; error: string | null } {
-  const live = provider !== undefined && hasCatalog(provider);
-  const catalog = useRemote(() => (live ? api.get<AgentModel[]>(`${BASE}/providers/${provider}/models`) : Promise.resolve(null)), [live, provider]);
+export function useProviderModels(provider: AgentProvider | undefined, apiUrl: string | undefined, listed: AgentModel[]): { models: AgentModel[]; error: string | null } {
+  const source = catalogSource(provider, apiUrl);
+  const live = source !== null;
+  const catalog = useRemote(() => (live ? readCatalog(() => api.get<AgentModel[]>(`${BASE}/providers/${provider}/models`)) : Promise.resolve(null)), [source]);
 
   return { models: (live && catalog.data) || listed, error: live ? catalog.error : null };
 }
@@ -1161,7 +1164,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const { user, userById } = useSession();
   const [instructions, setInstructions] = useState(preset.instructions ?? '');
   const [model, setModel] = useState<string | null>(null);
-  const offered = useProviderModels(inCode ? undefined : settings.data?.provider, settings.data?.models ?? []);
+  const offered = useProviderModels(inCode ? undefined : settings.data?.provider, settings.data?.apiUrl, settings.data?.models ?? []);
   const [repository, setRepository] = useState(repo);
   const [shared, setShared] = useState(false);
   // A runner's id when the run is sent to that one; null leaves it to the queue. Inside the

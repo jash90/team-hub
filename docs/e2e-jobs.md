@@ -423,7 +423,11 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   installs `ai`, `@ai-sdk/anthropic` and `@ai-sdk/openai-compatible`, pinned to the versions e2e
   0.26.1 is built with, once into a folder of its own (`<data>/model-packages`, with npm, without
   running their scripts; while that install runs the job is `installing`, and a cancel, the job's
-  time limit and the runner stopping end it). Where jobs run as another user (a runner that is root,
+  time limit and the runner stopping end it). Two runner processes that share one data folder (the
+  daemon and `hub tests run --here`) may install at once: each puts its install in place holding a
+  lock in that folder (`.lock`, which only the runner can open), so the first complete folder put
+  in place stays and the other install is dropped, and a folder an install cut short left is moved
+  aside before it is deleted, never deleted where it is. Where jobs run as another user (a runner that is root,
   with `RUNNER_JOB_USER`, as the cloud runner image does), that folder is readable by the job's user
   and not writable by it; where they run as the runner's own user (the desktop app, a runner that is
   not root), a job can change it, as it can everything else of the runner's. The runner links the

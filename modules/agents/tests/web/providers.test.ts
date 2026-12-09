@@ -9,7 +9,7 @@ import { matching } from '../../../../web/src/components/ui/picker-filter.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
 import { pl } from '../../../../web/src/i18n/pl.ts';
-import { contextText, hasCatalog, modelOptions } from '../../web/models.ts';
+import { CATALOG_RETRY_MS, catalogSource, contextText, hasCatalog, modelOptions, readCatalog } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 import { serverSave } from '../../web/server-save.ts';
 
@@ -67,6 +67,7 @@ test('what goes wrong with OpenRouter comes out in Polish', () => {
     server.translate('OpenRouter could not be reached, so the model cannot be checked; try again later'),
     'Nie udało się połączyć z OpenRouter, więc nie można sprawdzić modelu; spróbuj ponownie później',
   );
+  assert.equal(server.translate("OpenRouter's models are being fetched; try again shortly"), 'Trwa pobieranie modeli OpenRouter; spróbuj ponownie za chwilę');
   assert.equal(server.translate('Provider not found'), 'Nie znaleziono: dostawca modelu');
   assert.equal(polish['No key is stored. Create one in the OpenRouter settings.'], 'Nie zapisano klucza. Utwórz go w ustawieniach OpenRouter.');
 });
@@ -96,4 +97,56 @@ test('OpenRouter models are offered with their prices and context, and found by 
 
   assert.deepEqual([contextText(8192), contextText(200_000), contextText(1_000_000)], ['8192', '200K', '1M']);
   assert.deepEqual([hasCatalog('openrouter'), hasCatalog('openai'), hasCatalog('anthropic')], [true, false, false]);
+});
+
+test('the pickers read OpenRouter\'s catalog again when its address changes', () => {
+  const before = catalogSource('openrouter', 'https://openrouter.ai/api/v1');
+
+  assert.notEqual(catalogSource('openrouter', 'https://proxy.example.com/api/v1'), before, 'another address is another catalog');
+  assert.equal(catalogSource('openrouter', 'https://openrouter.ai/api/v1'), before, 'the same address is read once');
+  assert.deepEqual([catalogSource('openai', 'https://api.openai.com/v1'), catalogSource(undefined, undefined)], [null, null], 'no catalog to read');
+
+  // The hook reads the catalog again exactly when that source changes.
+  const source = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  const hook = source.slice(source.indexOf('export function useProviderModels'), source.indexOf('function money('));
+  assert.match(hook, /const source = catalogSource\(provider, apiUrl\);/);
+  assert.match(hook, /useRemote\([^\n]*, \[source\]\);/);
+});
+
+test('the pickers ask for OpenRouter\'s catalog again while the server fetches it for the first time', async () => {
+  const fetching = Object.assign(new Error('try again shortly'), { status: 503, code: 'fetching' });
+  const waits: number[] = [];
+  const wait = async (ms: number) => {
+    waits.push(ms);
+  };
+  let answers = 0;
+
+  // TEAM-63: the fetch is done after two "fetching" answers, and the catalog comes in.
+  const catalog = await readCatalog(async () => {
+    answers += 1;
+    if (answers <= 2) {
+      throw fetching;
+    }
+
+    return ['openai/gpt-5'];
+  }, wait);
+  assert.deepEqual(catalog, ['openai/gpt-5']);
+  assert.deepEqual(waits, [CATALOG_RETRY_MS, CATALOG_RETRY_MS]);
+
+  // Another failure (OpenRouter cannot be reached) is shown at once.
+  const unreachable = Object.assign(new Error('unreachable'), { status: 502, code: 'upstream' });
+  waits.length = 0;
+  await assert.rejects(readCatalog(async () => Promise.reject(unreachable), wait), unreachable);
+  assert.deepEqual(waits, []);
+
+  // A fetch that never ends is given up on, and its "try again shortly" shown.
+  let asked = 0;
+  await assert.rejects(
+    readCatalog(async () => {
+      asked += 1;
+      throw fetching;
+    }, wait),
+    fetching,
+  );
+  assert.ok(asked > 1 && waits.length === asked - 1 && waits.length * CATALOG_RETRY_MS >= 20_000, `asked ${asked} times`);
 });
