@@ -411,3 +411,68 @@ async fn an_exploration_that_ends_without_a_report_is_charged_an_estimate_and_on
     cancelled(&mut dev, &mut runner, id).await;
     assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
 }
+
+/// A runner of today: it also verifies the tests made from an exploration (TEAM-30).
+fn scenarios_claim(runner_id: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios"] })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tests_made_from_an_exploration_are_verified_with_the_organizations_model_and_count_toward_the_cap() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "monthlyCapUsd": 100.0, "exploreKeyToRunners": true })).await;
+
+    // An exploration whose one step worked, which cost the key nothing (no steps on its model).
+    let explored = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], explored);
+    let mut record: Value = serde_json::from_str(&report(&[])).unwrap();
+    record["run"]["explore"]["steps"] = json!([{ "index": 1, "title": "Cart quantities", "instruction": "Change the quantities in the cart", "status": "passed",
+                                                 "startedAt": "2026-12-08T10:00:10.000Z", "durationMs": 19000 }]);
+    let run = deliver(&mut runner, explored, &record.to_string()).await["run"]["id"].as_i64().unwrap();
+
+    // Its tests take agent steps: their runner is handed the organization's model as the exploration's was.
+    let job = dev.post(&format!("/api/m/e2e/runs/{run}/scenarios"), json!({ "steps": [1] })).await["job"]["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", scenarios_claim("darias-laptop")).await;
+    assert_eq!((claimed["job"]["id"].as_i64(), claimed["job"]["kind"].as_str()), (Some(job), Some("scenarios")));
+    assert_eq!((claimed["model"]["apiKey"].as_str(), claimed["model"]["wire"].as_str()), (Some(KEY), Some("messages")));
+    assert_eq!(claimed["scenarios"]["files"].as_array().map(Vec::len), Some(1));
+    let handed = audited(&app, "secret.handed");
+    assert_eq!(handed.len(), 2, "{handed:#?}");
+    assert_eq!(handed[1].2["jobId"], json!(job));
+    runner.patch(&format!("/api/m/e2e/jobs/{job}"), json!({ "state": "running", "step": "verifying", "commit": "0123456789abcdef0123456789abcdef01234567" })).await;
+
+    // What the verification's steps cost on that model counts toward the cap, as an exploration's
+    // does: 30,000 in, of them 10,000 read from the cache, and 1,000 out of Claude Sonnet 5.5 are $0.052.
+    let steps = json!([{ "index": 0, "kind": "agent", "label": "Change the quantities", "status": "passed",
+                         "model": { "provider": "anthropic.messages", "model": "claude-sonnet-5-5", "calls": 4, "inputTokens": 30000, "outputTokens": 1000,
+                                    "cacheReadTokens": 10000, "cacheWriteTokens": 0 } }]);
+    let verified = json!({ "schemaVersion": "report-1", "run": {
+        "id": "verify-1", "status": "passed", "startedAt": "2026-12-09T10:00:00.000Z", "finishedAt": "2026-12-09T10:01:00.000Z",
+        "runner": { "name": "e2e", "version": "0.26.1" }, "serialGroups": [], "errors": [],
+        "results": [{ "id": "0123456789abcdef0123456789abcdef", "titlePath": ["Cart quantities"], "file": format!("tests/exploration-{run}.e2e.ts"), "targetId": "web",
+                      "status": "passed", "attempts": [{ "index": 0, "status": "passed", "steps": steps }] }]
+    } });
+    let (status, answer) = runner
+        .send_raw(&format!("/api/m/e2e/jobs/{job}/scenarios-report?suite=e2e"), &[("content-type", "application/json".to_string())], verified.to_string().into_bytes())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({ "verified": 1, "rejected": 0 }));
+    let done = runner.post(&format!("/api/m/e2e/jobs/{job}/finish"), json!({})).await;
+    assert_eq!(done["state"], "succeeded");
+    let spent = admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap();
+    assert!((spent - 0.052).abs() < 1e-9, "{spent}");
+    // No GitHub App reaches the repository here: the job says why no pull request was opened.
+    let shown = dev.get(&format!("/api/m/e2e/jobs/{job}/scenarios")).await;
+    assert_eq!(shown["pullRequestState"], "failed");
+    assert!(shown["pullRequestError"].as_str().unwrap().contains("acme/shop"), "{shown}");
+
+    // Cancelled while verifying, with no report: charged the estimate, $1, so a cancel does not get around the cap.
+    let job = dev.post(&format!("/api/m/e2e/runs/{run}/scenarios"), json!({ "steps": [1] })).await["job"]["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", scenarios_claim("darias-laptop")).await["job"]["id"], job);
+    runner.patch(&format!("/api/m/e2e/jobs/{job}"), json!({ "state": "running", "step": "verifying" })).await;
+    dev.post(&format!("/api/m/e2e/jobs/{job}/cancel"), json!({})).await;
+    assert_eq!(runner.patch(&format!("/api/m/e2e/jobs/{job}"), json!({ "step": "verifying" })).await["state"], "cancelled");
+    let spent = admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap();
+    assert!((spent - 1.052).abs() < 1e-9, "{spent}");
+    assert!(every_text(&app).iter().all(|text| !text.contains(KEY)), "the key is stored nowhere");
+}

@@ -990,3 +990,76 @@ async fn an_api_token_connects_no_installation_with_the_github_account_its_owner
     let (_, location) = hub.admin.visit(&format!("/hooks/github/app/authorized?code=user-code&state={state}")).await;
     assert_eq!(location.as_deref(), Some("/settings/github?installed=acme"), "the browser, signed in, connects it");
 }
+
+/// Files team-hub wrote, for a pull request of their own (TEAM-30: the e2e tests made from an exploration).
+fn files_request(branch: &str, as_user: Option<i64>, repo: &str) -> hub_app::FilesPullRequest {
+    hub_app::FilesPullRequest {
+        repo: repo.to_string(),
+        parent: "explored-commit".to_string(),
+        base: None,
+        branch: branch.to_string(),
+        fallback_branch: format!("{branch}-7"),
+        message: "Add the e2e tests made from exploration #15 of WEB".to_string(),
+        title: "e2e scenarios from exploration #15".to_string(),
+        body: "Verified on a runner.".to_string(),
+        files: vec![("e2e/tests/exploration-15.e2e.ts".to_string(), "test('a', async () => {});\n".to_string())],
+        as_user,
+    }
+}
+
+async fn open_files(hub: &Hub, request: hub_app::FilesPullRequest) -> Result<Option<hub_app::OpenedFilesPullRequest>, String> {
+    let app = hub.app.clone();
+    let project: i64 = app.read(|connection| Ok(connection.query_row("SELECT id FROM project WHERE key = 'WEB'", [], |row| row.get(0))?)).unwrap();
+
+    tokio::task::spawn_blocking(move || app.open_files_pull_request(project, &request).map_err(|error| error.message)).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_team_hub_wrote_are_committed_on_a_new_branch_and_opened_as_a_pull_request_in_the_requesters_name() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.claim(5).await;
+    hub.event("installation", installation(5, "created")).await;
+    let (_, anna_id) = hub.admin.member("Anna Nowak", "anna@example.com").await;
+    assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
+    let admin_id: i64 =
+        hub.app.read(|connection| Ok(connection.query_row("SELECT id FROM user WHERE email = 'admin@example.com'", [], |row| row.get(0))?)).unwrap();
+
+    // As the requester, who linked an account: a tree on top of the parent's, a commit of it on
+    // that parent, a new branch at the commit, and the pull request into the default branch.
+    hub.github.forget_calls();
+    let opened = open_files(&hub, files_request("team-hub/exploration-15-scenarios", Some(admin_id), "acme/web")).await.unwrap().unwrap();
+    assert_eq!((opened.branch.as_str(), opened.as_user), ("team-hub/exploration-15-scenarios", true));
+    assert!(opened.url.ends_with(&format!("/acme/web/pull/{}", opened.number)), "{}", opened.url);
+    let calls: Vec<_> = hub.github.calls().into_iter().filter(|call| call.path.starts_with("/repos/acme/web/")).collect();
+    assert!(calls.iter().all(|call| call.authorization == "Bearer ghu_user"), "{calls:#?}");
+    let lines: Vec<String> = calls.iter().map(|call| format!("{} {}", call.method, call.path)).collect();
+    assert_eq!(
+        lines,
+        [
+            "GET /repos/acme/web/git/commits/explored-commit",
+            "POST /repos/acme/web/git/trees",
+            "POST /repos/acme/web/git/commits",
+            "POST /repos/acme/web/git/refs",
+            "POST /repos/acme/web/pulls"
+        ]
+    );
+    assert_eq!(
+        calls[1].body,
+        json!({ "base_tree": "tree-of-explored-commit", "tree": [{ "path": "e2e/tests/exploration-15.e2e.ts", "mode": "100644", "type": "blob", "content": "test('a', async () => {});\n" }] })
+    );
+    assert_eq!((&calls[2].body["parents"], &calls[2].body["tree"]), (&json!(["explored-commit"]), &json!("new-tree")));
+    assert_eq!(calls[3].body, json!({ "ref": "refs/heads/team-hub/exploration-15-scenarios", "sha": "new-commit" }));
+    assert_eq!((&calls[4].body["head"], &calls[4].body["base"]), (&json!("team-hub/exploration-15-scenarios"), &json!("main")));
+
+    // The branch is taken now: the next one goes on its fallback. Anna linked no account, so the App opens it.
+    hub.github.forget_calls();
+    let again = open_files(&hub, files_request("team-hub/exploration-15-scenarios", Some(anna_id), "acme/web")).await.unwrap().unwrap();
+    assert_eq!((again.branch.as_str(), again.as_user), ("team-hub/exploration-15-scenarios-7", false));
+    let refs: Vec<_> = hub.github.calls().into_iter().filter(|call| call.path == "/repos/acme/web/git/refs").collect();
+    assert_eq!(refs.iter().map(|call| call.status).collect::<Vec<_>>(), [422, 201]);
+    assert!(refs.iter().all(|call| call.authorization.starts_with("Bearer ghs_")), "{refs:#?}");
+
+    // A repository the project does not connect is not this module's to write to.
+    assert_eq!(open_files(&hub, files_request("team-hub/x", Some(admin_id), "acme/elsewhere")).await.unwrap(), None);
+}
