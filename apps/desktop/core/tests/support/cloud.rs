@@ -143,6 +143,10 @@ pub struct E2eState {
     pub lists: BTreeMap<i64, Value>,
     /// The organization's model, handed with an exploration's claim (TEAM-27); null: no key is set.
     pub model: Value,
+    /// Job id → the files of tests a `scenarios` job's claim hands over (TEAM-30).
+    pub scenarios: BTreeMap<i64, Value>,
+    /// Job id → (the suite's folder, the report) a `scenarios` job's runner sent.
+    pub scenario_reports: BTreeMap<i64, (String, Value)>,
 }
 
 fn job_index(state: &HubState, id: i64) -> Option<usize> {
@@ -190,8 +194,12 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
     let mut answer = json!({ "job": state.e2e.jobs[index], "settings": settings });
 
-    if state.e2e.jobs[index]["kind"] == "explore" {
+    if state.e2e.jobs[index]["kind"] == "explore" || state.e2e.jobs[index]["kind"] == "scenarios" {
         answer["model"] = state.e2e.model.clone();
+    }
+
+    if let Some(scenarios) = state.e2e.jobs[index]["id"].as_i64().and_then(|id| state.e2e.scenarios.get(&id)) {
+        answer["scenarios"] = scenarios.clone();
     }
 
     if body["shared"] == true {
@@ -329,9 +337,10 @@ async fn finish_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPa
         return Json(job.clone()).into_response();
     }
 
-    let delivered = match job["kind"] == "list" {
-        true => state.e2e.lists.contains_key(&id),
-        false => !job["runId"].is_null(),
+    let delivered = match job["kind"].as_str() {
+        Some("list") => state.e2e.lists.contains_key(&id),
+        Some("scenarios") => state.e2e.scenario_reports.contains_key(&id),
+        _ => !job["runId"].is_null(),
     };
     let ended = match (job["cancelRequested"] == true, body["error"].as_str(), delivered) {
         (true, _, _) => "cancelled",
@@ -346,6 +355,30 @@ async fn finish_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPa
     state.announce("e2e.job", json!({ "jobId": id, "state": ended }));
 
     Json(state.e2e.jobs[index].clone()).into_response()
+}
+
+/// `POST /jobs/{id}/scenarios-report?suite=`: the report of the tests a `scenarios` job verified.
+async fn take_scenarios_report(
+    State(state): Shared,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<i64>,
+    Query(query): Query<BTreeMap<String, String>>,
+    Json(report): Json<Value>,
+) -> Response {
+    let mut state = guard!(state, headers);
+    let Some(index) = job_index(&state, id) else { return error(StatusCode::NOT_FOUND, "No such job") };
+
+    if state.e2e.jobs[index]["kind"] != "scenarios" {
+        return error(StatusCode::BAD_REQUEST, "Only a job that verifies tests made from an exploration sends their report here");
+    }
+
+    let results = report["run"]["results"].as_array().cloned().unwrap_or_default();
+    let verified = results.iter().filter(|result| result["status"] == "passed" || result["file"].as_str().is_some_and(|file| file.contains(".bugbash."))).count();
+
+    state.writes.push(("POST".into(), format!("/jobs/{id}/scenarios-report"), Value::Null));
+    state.e2e.scenario_reports.insert(id, (query.get("suite").cloned().unwrap_or_default(), report));
+
+    Json(json!({ "verified": verified, "rejected": results.len() - verified })).into_response()
 }
 
 async fn take_list(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPath<i64>, Json(body): Json<Value>) -> Response {
@@ -490,6 +523,7 @@ pub fn e2e_routes() -> Router<Arc<Mutex<HubState>>> {
         .route("/jobs/{id}/log", post(job_log))
         .route("/jobs/{id}/finish", post(finish_job))
         .route("/jobs/{id}/catalog", post(take_list))
+        .route("/jobs/{id}/scenarios-report", post(take_scenarios_report))
         .route("/projects/{key}/runs", post(post_report))
         .route("/runs/{id}/artifacts", put(put_artifact))
 }
@@ -542,6 +576,21 @@ impl FakeHub {
         state.e2e.jobs[index]["kind"] = json!("explore");
         state.e2e.jobs[index]["goal"] = json!(goal);
         state.e2e.jobs[index]["appUrl"] = json!(app_url);
+
+        id
+    }
+
+    /// A `scenarios` job (TEAM-30): the tests made from an exploration, `files` as `(path, content)`
+    /// relative to the suite's folder, checked out at the exploration's commit.
+    pub fn queue_scenarios_job(&self, files: &[(&str, &str)]) -> i64 {
+        let id = self.queue_job(None, None, "off", None);
+        let mut state = self.state();
+        let index = job_index(&state, id).unwrap();
+
+        state.e2e.jobs[index]["kind"] = json!("scenarios");
+        state.e2e.jobs[index]["trace"] = json!("off");
+        let files: Vec<Value> = files.iter().map(|(path, content)| json!({ "path": path, "content": content })).collect();
+        state.e2e.scenarios.insert(id, json!({ "folder": "tests", "files": files }));
 
         id
     }

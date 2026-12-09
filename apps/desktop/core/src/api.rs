@@ -106,8 +106,10 @@ impl RunnerIdentity {
             // explores an app toward a goal too (`e2e explore`, docs/e2e-jobs.md → "Exploring the
             // app"), which an older runner would take for a run of the suite; and it builds the
             // organization's model it is handed for an exploration and starts signed in as the job's
-            // session ("org-model", TEAM-27), which an older runner drops.
-            "kinds": ["run", "list", "suites", "explore", "org-model"],
+            // session ("org-model", TEAM-27), which an older runner drops. And it verifies the tests
+            // made from an exploration ("scenarios", TEAM-30, docs/e2e-jobs.md → "Scenarios from an
+            // exploration"), which an older runner would take for a run of the suite.
+            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios"],
         });
 
         if let Some(projects) = &self.projects {
@@ -559,6 +561,16 @@ impl HubClient {
         let answer: Value = Self::finish(request.send(&listing[..]))?;
 
         Ok(answer["tests"].as_i64().unwrap_or_default())
+    }
+
+    /// The report of `e2e run` over the tests a `scenarios` job verified, with the folder of the
+    /// suite (from the repository's root) they ran in: how many verified, and how many did not.
+    pub fn send_scenarios_report(&self, job_id: i64, suite: &str, report: Vec<u8>) -> CoreResult<(i64, i64)> {
+        let url = format!("{}{E2E}/jobs/{job_id}/scenarios-report?suite={}", self.base, encode(suite));
+        let request = self.upload_agent.post(url).header("Authorization", self.authorization()).header("Content-Type", "application/json");
+        let answer: Value = Self::finish(request.send(&report[..]))?;
+
+        Ok((answer["verified"].as_i64().unwrap_or_default(), answer["rejected"].as_i64().unwrap_or_default()))
     }
 
     pub fn finish_job(&self, id: i64, error: Option<&str>) -> CoreResult<TestJob> {

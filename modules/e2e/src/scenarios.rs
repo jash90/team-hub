@@ -403,6 +403,11 @@ pub fn checked_folder(text: &str) -> ApiResult<String> {
         return Err(ApiError::bad_request("The folder of the tests cannot be a hidden one, such as .e2e"));
     }
 
+    // Its files are arguments of `e2e run`: none may pass for an option.
+    if folder.split('/').any(|part| part.starts_with('-')) {
+        return Err(ApiError::bad_request("No folder of the tests can start with -"));
+    }
+
     // A report names a file in at most 300 characters (`report::MAX_FILE_CHARS`): the file's name fits after it.
     if folder.chars().count() > MAX_FOLDER_CHARS {
         return Err(ApiError::bad_request(format!("The folder of the tests can be at most {MAX_FOLDER_CHARS} characters")));
@@ -1154,7 +1159,7 @@ mod tests {
         assert_eq!(checked_folder("").unwrap(), "");
         assert_eq!(checked_folder("modules/clients").unwrap(), "modules/clients");
 
-        for wrong in ["../x", "/abs", "a\\b", ".e2e", "tests/.hidden", "a//b"] {
+        for wrong in ["../x", "/abs", "a\\b", ".e2e", "tests/.hidden", "a//b", "--config=x", "tests/-x"] {
             assert!(checked_folder(wrong).is_err(), "{wrong}");
         }
     }

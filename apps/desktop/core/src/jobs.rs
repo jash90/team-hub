@@ -47,6 +47,12 @@ const TRACE_PAGE: &str = "trace.md";
 /// The config an exploration runs with, written beside the suite's own (docs/e2e-jobs.md →
 /// "Exploring the app").
 pub const EXPLORE_CONFIG: &str = "e2e.team-hub-explore.config.ts";
+/// The config the tests made from an exploration are verified with, written beside the suite's own
+/// (docs/e2e-jobs.md → "Scenarios from an exploration").
+pub const SCENARIOS_CONFIG: &str = "e2e.team-hub-scenarios.config.ts";
+/// The files of tests one job verifies, at most, and what they hold together.
+const MAX_SCENARIO_FILES: usize = 16;
+const MAX_SCENARIO_BYTES: usize = 1024 * 1024;
 /// The environment variable of `e2e explore` that holds the organization's model key, and only
 /// that process's (docs/e2e-jobs.md → "Exploring the app").
 pub const MODEL_KEY_VARIABLE: &str = "TEAM_HUB_MODEL_KEY";
@@ -116,6 +122,16 @@ impl TestJob {
     pub fn explores(&self) -> bool {
         self.kind == "explore"
     }
+
+    /// The job verifies the tests made from an exploration (`scenarios`, TEAM-30).
+    pub fn verifies_scenarios(&self) -> bool {
+        self.kind == "scenarios"
+    }
+
+    /// Its tests or exploration take agent steps: the organization's model goes with it.
+    fn takes_model(&self) -> bool {
+        self.explores() || self.verifies_scenarios()
+    }
 }
 
 fn default_install() -> String {
@@ -183,10 +199,81 @@ pub struct ClaimedJob {
     /// For a shared runner: the keys of the person the job runs for.
     #[serde(default)]
     pub credentials: Option<WorkKeys>,
-    /// For an exploration: the organization's model and key, when an owner set one in team-hub
-    /// (a server from before TEAM-27 sends none).
+    /// For an exploration, and for the tests made from one: the organization's model and key, when
+    /// an owner set one in team-hub (a server from before TEAM-27 sends none).
     #[serde(default)]
     pub model: Option<JobModel>,
+    /// For a `scenarios` job: the files of tests to verify.
+    #[serde(default)]
+    pub scenarios: Option<JobScenarios>,
+}
+
+/// The tests made from an exploration that a `scenarios` job verifies: files to write into the
+/// suite's folder, each path relative to it (docs/e2e-jobs.md → "Scenarios from an exploration").
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct JobScenarios {
+    #[serde(default)]
+    pub folder: String,
+    pub files: Vec<ScenarioFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ScenarioFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// The paths of `scenarios`, checked: a test file of e2e (`.e2e.ts`) in a folder inside the suite's,
+/// none hidden, none twice, and not too many or too large to be what team-hub writes.
+pub fn checked_scenarios(scenarios: Option<&JobScenarios>) -> Result<Vec<&ScenarioFile>, String> {
+    let scenarios = scenarios.ok_or("The job names no tests to verify.")?;
+    let size: usize = scenarios.files.iter().map(|file| file.content.len()).sum();
+
+    if scenarios.files.is_empty() || scenarios.files.len() > MAX_SCENARIO_FILES || size > MAX_SCENARIO_BYTES {
+        return Err("The job's tests are not what team-hub writes: none, or too many.".to_string());
+    }
+
+    let mut seen = std::collections::HashSet::new();
+
+    for file in &scenarios.files {
+        let inside = is_inside_path(&file.path)
+            && !file.path.contains('\\')
+            && file.path.ends_with(".e2e.ts")
+            // Neither hidden nor anything e2e could take for an option.
+            && Path::new(&file.path).components().all(|part| matches!(part, std::path::Component::Normal(name) if !name.to_string_lossy().starts_with(['.', '-'])));
+
+        if !inside || !seen.insert(file.path.as_str()) {
+            return Err(format!("\"{}\" is not a test file inside the suite's folder.", file.path));
+        }
+    }
+
+    Ok(scenarios.files.iter().collect())
+}
+
+/// What `npx` runs to verify the tests made from an exploration: `e2e run` of their files alone
+/// (the setups their sessions need come along: e2e imports every test file to find them), with the
+/// config that adds the organization's model, one attempt each (a test that needs a retry has not
+/// verified), and the job's recording modes.
+pub fn scenarios_arguments(job: &TestJob, files: &[&ScenarioFile]) -> Vec<String> {
+    let mut arguments = owned(&["--no", "--", "e2e", "run"]);
+
+    arguments.extend(files.iter().map(|file| file.path.clone()));
+    arguments.extend(owned(&["--config", SCENARIOS_CONFIG, "--output", DEFAULT_OUTPUT, "--retries", "0"]));
+    arguments.extend([format!("--video={}", mode(&job.video, "off")), format!("--trace={}", mode(&job.trace, "off"))]);
+
+    arguments
+}
+
+/// The files of `wanted` that a listing of the suite (`e2e list --reporter json`) does not name: the
+/// suite's config does not find tests there.
+pub fn not_listed<'a>(listing: &[u8], wanted: &[&'a ScenarioFile]) -> Result<Vec<&'a str>, String> {
+    let listed = serde_json::from_slice::<Value>(listing).ok().and_then(|listed| listed.get("pairs").cloned());
+    let Some(Value::Array(pairs)) = listed else {
+        return Err("e2e list did not print the JSON it prints with --reporter json.".to_string());
+    };
+    let files: std::collections::HashSet<&str> = pairs.iter().filter_map(|pair| pair.get("file").and_then(Value::as_str)).collect();
+
+    Ok(wanted.iter().map(|file| file.path.as_str()).filter(|path| !files.contains(path)).collect())
 }
 
 /// The model an organization's owner set in team-hub (Settings → AI agents: the provider chosen,
@@ -686,7 +773,7 @@ impl JobRunner {
     pub async fn run_next(&self, stop: &mut watch::Receiver<bool>) -> CoreResult<bool> {
         let identity = self.core.job_identity()?;
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
-        let Some(ClaimedJob { job, settings, credentials, model }) = claimed else { return Ok(false) };
+        let Some(ClaimedJob { job, settings, credentials, model, scenarios }) = claimed else { return Ok(false) };
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
@@ -707,7 +794,7 @@ impl JobRunner {
 
         say(&format!("Test job {} for {}: {} at {}", job.id, job.project_key, job.repo, job.reference));
 
-        let outcome = self.carry_out(&job, &settings, work, model.as_ref(), &folder, &mut session, stop).await;
+        let outcome = self.carry_out(&job, &settings, work, model.as_ref(), scenarios.as_ref(), &folder, &mut session, stop).await;
         let error = outcome.as_ref().err().map(Failure::text);
 
         if let Some(error) = &error {
@@ -782,6 +869,7 @@ impl JobRunner {
         settings: &JobSettings,
         work: Option<WorkGit>,
         model: Option<&JobModel>,
+        scenarios: Option<&JobScenarios>,
         folder: &Path,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
@@ -895,10 +983,15 @@ impl JobRunner {
         // An exploration's model is made ready before the job is said to be exploring: adding its
         // packages is part of installing, and the server hears with that step when the suite's own
         // model is used instead.
-        let model = match job.explores() {
+        let model = match job.takes_model() {
             true => self.organization_model(session, stop, folder, &picked.dir, model, owner).await?,
             false => None,
         };
+
+        if job.verifies_scenarios() {
+            return self.verify_scenarios(job, scenarios, folder, picked, model, owner, session, stop).await;
+        }
+
         let (command, output, arguments) = if job.explores() {
             self.step(session, "exploring", false).await?;
 
@@ -961,6 +1054,111 @@ impl JobRunner {
             Ok(Ok(lines)) => lines.iter().for_each(|line| session.push(line)),
             Ok(Err(reason)) => return Err(Failure::Because(reason)),
             Err(error) => return Err(Failure::because(format!("Sending the results failed: {error}"))),
+        }
+
+        Ok(())
+    }
+
+    /// A `scenarios` job, once the suite is installed (docs/e2e-jobs.md → "Scenarios from an
+    /// exploration"): the tests team-hub made from an exploration are written into the suite's
+    /// folder (through no link, as the exploration's config is), `e2e list` must find each of them,
+    /// `e2e run` runs them once with the organization's model, and the report goes to the server,
+    /// which decides which verified. The files are taken away afterwards.
+    #[allow(clippy::too_many_arguments)]
+    async fn verify_scenarios(
+        &self,
+        job: &TestJob,
+        scenarios: Option<&JobScenarios>,
+        folder: &Path,
+        picked: &Suite,
+        model: Option<&JobModel>,
+        owner: Option<(u32, u32)>,
+        session: &mut Session,
+        stop: &mut watch::Receiver<bool>,
+    ) -> Result<(), Failure> {
+        self.step(session, "verifying", false).await?;
+
+        let files = checked_scenarios(scenarios).map_err(Failure::Because)?;
+        let suite_below = Path::new("src").join(&picked.dir);
+        let suite = folder.join(&suite_below);
+        let mut written: Vec<PathBuf> = vec![PathBuf::from(SCENARIOS_CONFIG)];
+        let mut only_for_it: BTreeMap<String, String> = BTreeMap::new();
+
+        if let Some(model) = model {
+            only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
+        }
+
+        write_below(folder, &suite_below, SCENARIOS_CONFIG, scenarios_config(&picked.config, job.id, model).as_bytes(), owner)
+            .map_err(|error| Failure::because(format!("The config of the verification could not be written: {error}")))?;
+
+        for file in &files {
+            let path = Path::new(&file.path);
+            let (parent, name) = (path.parent().unwrap_or(Path::new("")), path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+            let below = suite_below.join(parent);
+
+            make_folders_below(folder, &suite_below, parent, owner)
+                .and_then(|()| write_below(folder, &below, &name, file.content.as_bytes(), owner))
+                .map_err(|error| Failure::because(format!("{} could not be written into the suite: {error}", file.path)))?;
+            written.push(path.to_path_buf());
+        }
+
+        session.push(&format!("[runner] Verifying {} in {}: {}", if files.len() == 1 { "1 file of tests" } else { "the files of tests" }, shown(&picked.dir), files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>().join(", ")));
+
+        // The suite's own config must find them, as it will once they are merged.
+        let mut listing = Vec::new();
+        let listed = self.exec_with(session, stop, "npx", &owned(&["--no", "--", "e2e", "list", "--reporter", "json"]), &suite, Some(&mut listing), &BTreeMap::new()).await?;
+
+        if listed != Some(0) {
+            return Err(Failure::because(format!("e2e list ended with {}, so the tests could not be found in the suite.", exit_text(listed))));
+        }
+
+        let missing = not_listed(&listing, &files).map_err(Failure::Because)?;
+
+        if !missing.is_empty() {
+            return Err(Failure::because(format!(
+                "The suite's test files do not include {}: pick a folder its config finds tests in.",
+                missing.join(", ")
+            )));
+        }
+
+        let report = suite.join(DEFAULT_OUTPUT).join(REPORT_FILE);
+        let _ = std::fs::remove_file(&report);
+        session.watching = true;
+        let ended = self.exec_with(session, stop, "npx", &scenarios_arguments(job, &files), &suite, None, &only_for_it).await;
+        session.watching = false;
+
+        if ended.is_err() && session.suite_model {
+            let _ = self.cancelled(session).await;
+        }
+
+        let ended = ended?;
+
+        // The report, then the files go: they are in no commit, and the folder goes with the job.
+        self.step(session, "uploading", false).await?;
+
+        let shown_report = Path::new(&picked.dir).join(DEFAULT_OUTPUT).join(REPORT_FILE).display().to_string();
+        let bytes = match std::fs::symlink_metadata(&report) {
+            Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT_BYTES => std::fs::read(&report).ok(),
+            _ => None,
+        };
+        let Some(bytes) = bytes else {
+            let said = session.said.clone().map(|line| format!(": {line}")).unwrap_or_else(|| ". Its output is in the log.".to_string());
+
+            return Err(Failure::because(format!("The verification left no report at {shown_report} (e2e run ended with {}){said}", exit_text(ended))));
+        };
+        let (id, dir) = (job.id, picked.dir.clone());
+
+        match self.api(move |client| client.send_scenarios_report(id, &dir, bytes)).await {
+            Ok((verified, rejected)) => session.push(&format!("[runner] The report is sent (e2e run ended with {}): {verified} verified, {rejected} left out.", exit_text(ended))),
+            Err(error) => return Err(Failure::because(format!("The server did not take the report: {error}"))),
+        }
+
+        for path in &written {
+            let (parent, name) = (path.parent().unwrap_or(Path::new("")), path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+
+            if let Err(error) = remove_below(folder, &suite_below.join(parent), &name) {
+                session.push(&format!("[runner] {} could not be taken away: {error}", path.display()));
+            }
         }
 
         Ok(())
@@ -1492,26 +1690,50 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
 /// from `MODEL_KEY_VARIABLE`: the key itself is never in the file. The config says in the log
 /// which model it took.
 pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64, model: Option<&JobModel>) -> String {
+    team_hub_config(suite_config, Some(app_url), job_id, model)
+}
+
+/// The config the tests made from an exploration are verified with (docs/e2e-jobs.md → "Scenarios
+/// from an exploration"): the suite's own, as it is, so they run as they will once merged, with the
+/// organization's `model` as for an exploration (`explore_config`) when one went with the job.
+pub fn scenarios_config(suite_config: &str, job_id: i64, model: Option<&JobModel>) -> String {
+    team_hub_config(suite_config, None, job_id, model)
+}
+
+/// `explore_config` with `app_url`, `scenarios_config` without.
+fn team_hub_config(suite_config: &str, app_url: Option<&str>, job_id: i64, model: Option<&JobModel>) -> String {
     let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
-    let url = text(app_url);
     let base = text(&format!("./{suite_config}"));
-    let mut config = format!(
-        "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
-         // target opening the address the exploration was asked for instead of starting the app itself.\n\
-         import config from {base};\n\
-         \n\
-         const url = {url};\n\
-         const [first, ...others] = config.targets;\n"
-    );
+    let mut config = match app_url {
+        Some(app_url) => format!(
+            "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
+             // target opening the address the exploration was asked for instead of starting the app itself.\n\
+             import config from {base};\n\
+             \n\
+             const url = {};\n\
+             const [first, ...others] = config.targets;\n",
+            text(app_url)
+        ),
+        None => format!(
+            "// Written by the team-hub runner for test job {job_id}, which verifies tests made from an exploration:\n\
+             // the suite's own config, with the organization's model where the suite brings none.\n\
+             import config from {base};\n"
+        ),
+    };
+    // The address the exploration opens, for its first target; nothing for the tests made from one.
+    let targets = match app_url {
+        Some(_) => "\x20 targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n",
+        None => "",
+    };
 
     let Some(model) = model.filter(|model| model.is_known()) else {
-        config.push_str(
+        config.push_str(&format!(
             "\n\
-             export default {\n\
+             export default {{\n\
              \x20 ...config,\n\
-             \x20 targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n\
-             };\n",
-        );
+             {targets}\
+             }};\n"
+        ));
 
         return config;
     };
@@ -1584,7 +1806,7 @@ pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64, model: Opt
          export default {{\n\
          \x20 ...config,\n\
          \x20 agents,\n\
-         \x20 targets: [{{ ...first, app: {{ ...first.app, url, command: undefined, readyUrl: undefined }} }}, ...others],\n\
+         {targets}\
          }};\n"
     ));
 
@@ -1860,6 +2082,71 @@ fn write_below(folder: &Path, below: &Path, name: &str, bytes: &[u8], owner: Opt
     std::fs::File::from(file).write_all(bytes)
 }
 
+/// Makes the folders of `path` (relative) below `below` in the job's `folder` that are not there,
+/// each as itself from the one before it, as `write_below` opens them: a link on the way is an
+/// error. What is made is given to `owner`.
+#[cfg(unix)]
+fn make_folders_below(folder: &Path, below: &Path, path: &Path, owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    use std::ffi::{CString, OsStr};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let mut dir = open_below(folder, below)?;
+
+    for part in path.components() {
+        let name = match part {
+            Component::Normal(name) => name,
+            Component::CurDir => continue,
+            _ => return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a folder inside the suite", path.display()))),
+        };
+        let made = CString::new(name.as_bytes())?;
+
+        // SAFETY: as for `openat`.
+        if unsafe { libc::mkdirat(dir.as_raw_fd(), made.as_ptr(), 0o755) } == 0 {
+            if let Some((uid, gid)) = owner {
+                // SAFETY: `dir` is open and `made` NUL-terminated; a link is changed itself, never what it points at.
+                if unsafe { libc::fchownat(dir.as_raw_fd(), made.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+        } else {
+            let error = std::io::Error::last_os_error();
+
+            if error.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+
+        dir = open_at(&dir, OsStr::new(name), libc::O_RDONLY | libc::O_DIRECTORY)?;
+    }
+
+    Ok(())
+}
+
+/// Takes the file `name` away from the folder `below` the job's `folder`, through no link on the
+/// way: a link at the name is taken away itself, never what it points at. One that is not there
+/// is no error.
+#[cfg(unix)]
+fn remove_below(folder: &Path, below: &Path, name: &str) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+
+    let dir = open_below(folder, below)?;
+    let file_name = CString::new(name)?;
+
+    // SAFETY: as for `openat`.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), file_name.as_ptr(), 0) } != 0 {
+        let error = std::io::Error::last_os_error();
+
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+
+    Ok(())
+}
+
 /// Puts a link to `target` at `name` (`ai`, or a scoped `@ai-sdk/anthropic`) in the folder `below`
 /// the job's `folder`, which the job's user owns: with the same care as `write_below`, so that a
 /// link the repository or its install put on the way cannot send the runner elsewhere. A scope's
@@ -1926,6 +2213,20 @@ fn link_below(folder: &Path, below: &Path, name: &str, target: &Path, owner: Opt
 #[cfg(not(unix))]
 fn link_below(_folder: &Path, _below: &Path, _name: &str, _target: &Path, _owner: Option<(u32, u32)>) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "a runner adds the model's packages on Linux and macOS only; add ai and the provider's package to the suite"))
+}
+
+/// Where a job runs as the runner's own user, which is all there is without unix.
+#[cfg(not(unix))]
+fn make_folders_below(folder: &Path, below: &Path, path: &Path, _owner: Option<(u32, u32)>) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder.join(below).join(path))
+}
+
+#[cfg(not(unix))]
+fn remove_below(folder: &Path, below: &Path, name: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(folder.join(below).join(name)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// Where a job runs as the runner's own user, which is all there is without unix.
@@ -2543,6 +2844,87 @@ mod tests {
         assert_eq!(std::fs::read_to_string(job.join("src/config.ts")).unwrap(), "at the root");
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_tests_of_a_scenarios_job_are_written_into_the_suite_through_no_link_and_taken_away_after() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-scenarios-{}", std::process::id()));
+        let (job, outside) = (root.join("job"), root.join("outside"));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(job.join("src/e2e")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // Folders the suite lacks are made, one by one.
+        make_folders_below(&job, Path::new("src/e2e"), Path::new("modules/clients"), None).unwrap();
+        write_below(&job, Path::new("src/e2e/modules/clients"), "exploration-15.e2e.ts", b"test", None).unwrap();
+        assert_eq!(std::fs::read_to_string(job.join("src/e2e/modules/clients/exploration-15.e2e.ts")).unwrap(), "test");
+
+        // A folder on the way that the repository made a link: nothing is made where it leads.
+        std::os::unix::fs::symlink(&outside, job.join("src/e2e/linked")).unwrap();
+        assert!(make_folders_below(&job, Path::new("src/e2e"), Path::new("linked/deeper"), None).is_err());
+        assert!(!outside.join("deeper").exists());
+        assert!(make_folders_below(&job, Path::new("src/e2e"), Path::new("../escape"), None).is_err());
+
+        // Taking a file away takes a link at its name, never what it points at.
+        std::fs::write(outside.join("kept.txt"), "keep me").unwrap();
+        std::os::unix::fs::symlink(outside.join("kept.txt"), job.join("src/e2e/kept.txt")).unwrap();
+        remove_below(&job, Path::new("src/e2e"), "kept.txt").unwrap();
+        assert_eq!(std::fs::read_to_string(outside.join("kept.txt")).unwrap(), "keep me");
+        remove_below(&job, Path::new("src/e2e/modules/clients"), "exploration-15.e2e.ts").unwrap();
+        assert!(!job.join("src/e2e/modules/clients/exploration-15.e2e.ts").exists());
+        remove_below(&job, Path::new("src/e2e"), "never-there.e2e.ts").unwrap();
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn scenarios(paths: &[&str]) -> JobScenarios {
+        JobScenarios { folder: "tests".to_string(), files: paths.iter().map(|path| ScenarioFile { path: path.to_string(), content: "test".to_string() }).collect() }
+    }
+
+    #[test]
+    fn a_scenarios_job_writes_only_test_files_inside_the_suite_and_runs_them_once_with_its_config() {
+        let fine = scenarios(&["tests/exploration-15.e2e.ts", "tests/exploration-15.bugbash.e2e.ts"]);
+        let files = checked_scenarios(Some(&fine)).unwrap();
+        let job: TestJob = serde_json::from_value(serde_json::json!({ "id": 9, "projectKey": "WEB", "repo": "acme/web", "ref": "abc", "kind": "scenarios", "video": "off", "trace": "off" })).unwrap();
+
+        assert!(job.verifies_scenarios() && job.takes_model());
+        assert_eq!(
+            scenarios_arguments(&job, &files),
+            owned(&[
+                "--no", "--", "e2e", "run", "tests/exploration-15.e2e.ts", "tests/exploration-15.bugbash.e2e.ts", "--config", SCENARIOS_CONFIG, "--output", ".e2e",
+                "--retries", "0", "--video=off", "--trace=off"
+            ])
+        );
+
+        for wrong in ["../x.e2e.ts", "/etc/x.e2e.ts", "tests/x.ts", ".e2e/x.e2e.ts", "tests/.hidden/x.e2e.ts", "a\\b.e2e.ts", "--grep.e2e.ts/../x.e2e.ts", "-x/a.e2e.ts", "tests/--reporter=x.e2e.ts"] {
+            assert!(checked_scenarios(Some(&scenarios(&[wrong]))).is_err(), "{wrong}");
+        }
+        assert!(checked_scenarios(Some(&scenarios(&["tests/a.e2e.ts", "tests/a.e2e.ts"]))).is_err());
+        assert!(checked_scenarios(Some(&scenarios(&[]))).is_err());
+        assert!(checked_scenarios(None).is_err());
+    }
+
+    #[test]
+    fn a_test_file_the_suites_listing_does_not_name_is_one_its_config_does_not_find() {
+        let wanted = scenarios(&["tests/exploration-1.e2e.ts", "elsewhere/exploration-1.bugbash.e2e.ts"]);
+        let files: Vec<&ScenarioFile> = wanted.files.iter().collect();
+        let listing = serde_json::json!({ "pairs": [{ "file": "tests/exploration-1.e2e.ts", "title": "t" }, { "file": "tests/cart.e2e.ts", "title": "c" }] });
+
+        assert_eq!(not_listed(listing.to_string().as_bytes(), &files).unwrap(), ["elsewhere/exploration-1.bugbash.e2e.ts"]);
+        assert!(not_listed(b"not json", &files).is_err());
+    }
+
+    #[test]
+    fn the_config_of_a_verification_is_the_suites_own_with_the_organizations_model_and_no_other_address() {
+        let plain = scenarios_config("e2e.config.ts", 9, None);
+        assert!(plain.starts_with("// Written by the team-hub runner for test job 9, which verifies tests made from an exploration"), "{plain}");
+        assert!(plain.ends_with("import config from \"./e2e.config.ts\";\n\nexport default {\n  ...config,\n};\n"), "{plain}");
+        assert!(!plain.contains("targets") && !plain.contains("url"), "{plain}");
+
+        let with_model = scenarios_config("e2e.config.ts", 9, Some(&model("messages")));
+        assert!(with_model.contains("createAnthropic") && with_model.contains(MODEL_KEY_VARIABLE), "{with_model}");
+        assert!(with_model.ends_with("export default {\n  ...config,\n  agents,\n};\n"), "{with_model}");
+        assert!(!with_model.contains("targets"), "{with_model}");
     }
 
     #[test]
