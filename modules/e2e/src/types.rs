@@ -1420,7 +1420,9 @@ pub struct E2eLibraryScenarioLastRun {
     pub created_at: String,
 }
 
-/// A scenario of a project's library, with its steps in order.
+/// A scenario of a project's library, with its steps in order, and its expected result (TEAM-89):
+/// the project's test file the file its run downloads is compared with (its id and name), and the
+/// step that downloads it (`None`: the last step).
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1429,6 +1431,9 @@ pub struct E2eLibraryScenario {
     pub name: String,
     pub description: String,
     pub steps: Vec<E2eLibraryScenarioStep>,
+    pub expected_file_id: Option<Id>,
+    pub expected_file: Option<String>,
+    pub download_position: Option<i64>,
     pub created_at: String,
     pub updated_at: String,
     pub updated_by: Option<String>,
@@ -1467,7 +1472,9 @@ pub struct E2eLibraryScenarioStepInput {
 }
 
 /// A scenario as it is saved (`POST /projects/{key}/library/scenarios`, `PUT /library/scenarios/{id}`):
-/// its name, description and every step, in order.
+/// its name, description and every step, in order, and its expected result (TEAM-89): one of the
+/// project's test files, and the step that downloads the result (from 1; none: the last step), which
+/// counts only with an expected file.
 #[derive(Debug, Clone, PartialEq, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1478,6 +1485,12 @@ pub struct E2eLibraryScenarioInput {
     pub description: Option<String>,
     #[serde(default)]
     pub steps: Vec<E2eLibraryScenarioStepInput>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub expected_file_id: Option<Id>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub download_position: Option<i64>,
 }
 
 /// The test a scenario becomes as it is saved (`GET /library/scenarios/{id}/code`): its code and
@@ -1558,9 +1571,59 @@ pub struct E2eLibraryRunStep {
     pub error: Option<String>,
 }
 
+/// How the file a scenario's run downloaded compares with the scenario's expected file (TEAM-89).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum E2eResultCheckOutcome {
+    Matches,
+    Differs,
+    /// No file was downloaded, or none reached team-hub, or the run ended without a report.
+    Missing,
+    /// A file cannot be read as its type says, is past a limit, or the expected file was deleted.
+    Unreadable,
+}
+
+impl E2eResultCheckOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Matches => "matches",
+            Self::Differs => "differs",
+            Self::Missing => "missing",
+            Self::Unreadable => "unreadable",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "matches" => Some(Self::Matches),
+            "differs" => Some(Self::Differs),
+            "missing" => Some(Self::Missing),
+            "unreadable" => Some(Self::Unreadable),
+            _ => None,
+        }
+    }
+}
+
+/// The check of a scenario's run against the expected file it started with (TEAM-89): `outcome`
+/// none until the job has ended and the files are compared; `differences` what differs, or why
+/// nothing was compared (texts of the server); the expected file by its name then and its id while
+/// the project has it; the artifact compared; and the step that downloads the result.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryResultCheck {
+    pub outcome: Option<E2eResultCheckOutcome>,
+    pub differences: Vec<String>,
+    pub expected_name: String,
+    pub expected_file_id: Option<Id>,
+    pub download_artifact_id: Option<Id>,
+    pub download_position: i64,
+}
+
 /// A run of a scenario (`GET /library/scenarios/{id}/runs`, newest first): its job, the run its
 /// report became and the result of the scenario's test in it (for the links to the report and the
-/// player), and each step.
+/// player), each step, and for a scenario with an expected result, its check (TEAM-89).
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1575,13 +1638,15 @@ pub struct E2eLibraryScenarioRun {
     pub run_id: Option<Id>,
     pub result_id: Option<Id>,
     pub steps: Vec<E2eLibraryRunStep>,
+    pub result_check: Option<E2eLibraryResultCheck>,
 }
 
 // ---------- test files (TEAM-89) ----------
 
 /// A file of a project's tests (`GET /projects/{key}/test-files`): what an upload step of a scenario
 /// uploads on the runner, as `fixtures/<name>` of the suite. `used_by` counts the scenario steps that
-/// upload it: a file in use is not deleted.
+/// upload it, `expected_by` the scenarios that expect it as their result (TEAM-89): a file in use is
+/// not deleted.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1594,6 +1659,7 @@ pub struct E2eTestFile {
     pub uploaded_by: Option<String>,
     pub created_at: String,
     pub used_by: i64,
+    pub expected_by: i64,
 }
 
 /// The test files of a project, by name, with the largest file one may be and whether the viewer

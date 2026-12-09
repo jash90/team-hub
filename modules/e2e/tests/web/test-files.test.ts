@@ -10,7 +10,7 @@ import { render } from '../../../../web/tests/render.ts';
 
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined, location: { reload: () => undefined } });
 
-const { deleteBlocked, testFileEvent, testFilePath, testFilesPath, uploadAll, usage } = await import('../../web/test-files.ts');
+const { deleteBlocked, expectation, testFileEvent, testFilePath, testFilesPath, uploadAll, usage } = await import('../../web/test-files.ts');
 const { FileRow, TestFiles } = await import('../../web/test-files.tsx');
 const { SessionProvider } = await import('../../../../web/src/session.tsx');
 const { createElement: h } = await import('react');
@@ -27,6 +27,11 @@ test('a file used by scenario steps says how many and cannot be deleted; an unus
   assert.deepEqual(usage({ usedBy: 0 }), ['not used by any step', {}]);
   assert.deepEqual(deleteBlocked({ usedBy: 1 }), ['Used by {count} scenario steps: take it out of them before deleting it', { count: 1 }]);
   assert.equal(deleteBlocked({ usedBy: 0 }), null);
+  // A file a scenario expects as its result (TEAM-89) is not deleted either, and says so.
+  assert.deepEqual(expectation({ expectedBy: 2 }), ['expected result of {count} scenarios', { count: 2 }]);
+  assert.equal(expectation({ expectedBy: 0 }), null);
+  assert.deepEqual(deleteBlocked({ usedBy: 0, expectedBy: 1 }), ['The expected result of {count} scenarios: take it out of them before deleting it', { count: 1 }]);
+  assert.deepEqual(deleteBlocked({ usedBy: 1, expectedBy: 1 })?.[0], 'Used by {count} scenario steps: take it out of them before deleting it');
 });
 
 test('the list reads again when a file of the project is uploaded or deleted, and only then', () => {
@@ -79,6 +84,11 @@ test('a file is listed with its download link and what it is; one a step uses ca
   assert.match(unused, /not used by any step/);
   assert.doesNotMatch(unused, /disabled=""/);
   assert.doesNotMatch(unused, /title="Used by/);
+
+  // One a scenario expects as its result says so, and cannot be deleted.
+  const expected = render(h(FileRow, { file: { ...file, usedBy: 0, expectedBy: 1 }, canEdit: true, onDelete: () => undefined }));
+  assert.match(expected, /not used by any step · expected result of 1 scenarios/);
+  assert.match(expected, /title="The expected result of 1 scenarios: take it out of them before deleting it"/);
 
   // Who only reads the project downloads it, and is offered nothing to delete.
   assert.doesNotMatch(render(h(FileRow, { file, canEdit: false, onDelete: () => undefined })), /<button/);

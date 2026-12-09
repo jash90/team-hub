@@ -8,7 +8,8 @@
 //! project, under a name made here; they count toward the organization's storage quota (the
 //! triggers on `e2e_test_file` keep `e2e_storage`), and never expire. Reading takes seeing the
 //! project, uploading and deleting take editing it; a file of a project the person does not see is
-//! not found. A file a scenario step uses, or a run that has not ended needs, is not deleted.
+//! not found. A file a scenario step uses, a scenario expects as its result, or a run that has not
+//! ended (or whose result is not compared yet) needs, is not deleted.
 
 use std::path::{Path as FilePath, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -59,6 +60,7 @@ const HIDDEN_NAME: &str = "The name of a test file cannot start with a dot: the 
 const PLAIN_NAME: &str = "The name of a test file is a plain file name: no /, \\, .. or control characters";
 const TOO_LARGE: &str = "A test file can be at most 25 MB";
 const IN_USE_BY_RUN: &str = "A scenario's run that has not ended yet needs this test file: wait until it ends, or cancel it, before deleting the file";
+const BEING_COMPARED: &str = "A scenario run's result is still being compared with this test file: try again in a moment";
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -76,7 +78,8 @@ fn files_dir(app: &App) -> PathBuf {
     app.config.data_dir.join("e2e-test-files")
 }
 
-fn project_dir(app: &App, project_id: Id) -> PathBuf {
+/// Where the bytes of project `project_id`'s test files are; one is the name in `stored` inside it.
+pub(crate) fn project_dir(app: &App, project_id: Id) -> PathBuf {
     app.config.data_dir.join(project_folder(project_id))
 }
 
@@ -143,7 +146,8 @@ fn percent_decode(text: &str) -> String {
 // ---------- the rows ----------
 
 const FILE_COLUMNS: &str = "f.id, f.name, f.mime, f.size, f.sha256, u.name, f.created_at,
-     (SELECT count(*) FROM e2e_library_scenario_step ss WHERE ss.test_file_id = f.id)";
+     (SELECT count(*) FROM e2e_library_scenario_step ss WHERE ss.test_file_id = f.id),
+     (SELECT count(*) FROM e2e_library_scenario c WHERE c.expected_file_id = f.id)";
 
 fn map_file(row: &rusqlite::Row) -> rusqlite::Result<E2eTestFile> {
     Ok(E2eTestFile {
@@ -155,6 +159,7 @@ fn map_file(row: &rusqlite::Row) -> rusqlite::Result<E2eTestFile> {
         uploaded_by: row.get(5)?,
         created_at: row.get(6)?,
         used_by: row.get(7)?,
+        expected_by: row.get(8)?,
     })
 }
 
@@ -357,9 +362,11 @@ async fn upload(State(app): State<App>, user: AuthUser, Path(key): Path<String>,
     }
 }
 
-/// Deletes a test file: refused while a scenario step uploads it, or a run that has not ended
-/// needs it. The runs that have ended keep the name of the file their steps uploaded
-/// (`e2e_library_run_step.test_file`). The bytes go from disk once the row is gone.
+/// Deletes a test file: refused while a scenario step uploads it, a scenario expects it as its
+/// result, or a run that has not ended needs it, to upload it or to compare its download with it
+/// (until its result is compared). The runs that have ended keep the name of the file their steps
+/// uploaded (`e2e_library_run_step.test_file`) or they were compared with
+/// (`e2e_scenario_run_check.expected_name`). The bytes go from disk once the row is gone.
 pub fn delete_file(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
     let (project_id, stored) = app.write(user.actor(), |tx| {
         let (project_id, name, stored, access) = file_for(tx, user, id, true)?;
@@ -373,14 +380,31 @@ pub fn delete_file(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
             ));
         }
 
-        let needed: i64 = tx.query_row(
-            "SELECT count(*) FROM e2e_job_test_file f JOIN e2e_job j ON j.id = f.job_id WHERE f.file_id = ?1 AND j.state IN ('queued', 'claimed', 'running')",
+        let expected: i64 = tx.query_row("SELECT count(*) FROM e2e_library_scenario WHERE expected_file_id = ?1", [id], |row| row.get(0))?;
+
+        if expected > 0 {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "test_file_in_use",
+                format!("This test file is the expected result of scenarios ({expected}): take it out of each of them before deleting it"),
+            ));
+        }
+
+        // Runs not ended, and checks of runs that ended whose result is not compared yet.
+        let (running, comparing): (i64, i64) = tx.query_row(
+            "SELECT (SELECT count(*) FROM e2e_job_test_file f JOIN e2e_job j ON j.id = f.job_id WHERE f.file_id = ?1 AND j.state IN ('queued', 'claimed', 'running'))
+                  + (SELECT count(*) FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id WHERE k.expected_file_id = ?1 AND k.outcome IS NULL AND j.state IN ('queued', 'claimed', 'running')),
+                    (SELECT count(*) FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id WHERE k.expected_file_id = ?1 AND k.outcome IS NULL AND j.state NOT IN ('queued', 'claimed', 'running'))",
             [id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
 
-        if needed > 0 {
+        if running > 0 {
             return Err(ApiError::new(StatusCode::CONFLICT, "test_file_in_use", IN_USE_BY_RUN));
+        }
+
+        if comparing > 0 {
+            return Err(ApiError::new(StatusCode::CONFLICT, "test_file_in_use", BEING_COMPARED));
         }
 
         tx.execute("DELETE FROM e2e_test_file WHERE id = ?1", [id])?;

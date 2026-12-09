@@ -1,7 +1,9 @@
 //! Scenarios composed of the steps of a project's library (TEAM-84, `docs/e2e-jobs.md` → "Running a
 //! scenario"): a name, a description and steps in order, each a step of the library in its latest
 //! version (the login step with the test account it signs in as, the upload step with the test file
-//! it uploads, TEAM-89). A scenario is run on a runner in
+//! it uploads, TEAM-89), and optionally an expected result: one of the project's test files, which
+//! the file the app offers for download in the step that downloads the result (the last step unless
+//! another is picked) is compared with (`result_check`, TEAM-89). A scenario is run on a runner in
 //! team-hub's own suite (`library_test::start_scenario_run`), never sent to the repository; each run
 //! keeps a copy of its steps as they were when it started, and the result of each once the report
 //! arrives.
@@ -22,7 +24,7 @@ use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::library_test::{library_test, start_scenario_run, step_results, PinnedRunner, ResolvedStep, SecretFacts, StepKind, TEST_FILE};
+use crate::library_test::{library_test_downloading, start_scenario_run_downloading, step_results, PinnedRunner, ResolvedStep, SecretFacts, StepKind, TEST_FILE};
 use crate::settings;
 use crate::types::{
     E2eJobState, E2eLibraryRunStep, E2eLibraryRunStepStatus, E2eLibraryScenario, E2eLibraryScenarioCode, E2eLibraryScenarioInput, E2eLibraryScenarioLastRun, E2eLibraryScenarioRun,
@@ -49,6 +51,7 @@ pub const FILE_PLACEHOLDER: &str = "{plik}";
 const NO_NAME: &str = "A scenario needs a name";
 const NAME_ONE_LINE: &str = "The name of a scenario is one line of plain text";
 const DESCRIPTION_PLAIN: &str = "The description of a scenario is plain text";
+const EXPECTED_NOT_A_TEST_FILE: &str = "The expected file of a scenario is one of the project's test files: pick one of them, or none";
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -141,7 +144,8 @@ fn last_run(connection: &Connection, scenario_id: Id) -> ApiResult<Option<E2eLib
 fn scenario_of(connection: &Connection, id: Id) -> ApiResult<E2eLibraryScenario> {
     let mut scenario = query_one(
         connection,
-        "SELECT c.id, c.name, c.description, c.created_at, c.updated_at, u.name FROM e2e_library_scenario c LEFT JOIN user u ON u.id = c.updated_by WHERE c.id = ?1",
+        "SELECT c.id, c.name, c.description, c.created_at, c.updated_at, u.name, c.expected_file_id, f.name, c.download_position
+         FROM e2e_library_scenario c LEFT JOIN user u ON u.id = c.updated_by LEFT JOIN e2e_test_file f ON f.id = c.expected_file_id WHERE c.id = ?1",
         [id],
         |row| {
             Ok(E2eLibraryScenario {
@@ -153,6 +157,9 @@ fn scenario_of(connection: &Connection, id: Id) -> ApiResult<E2eLibraryScenario>
                 updated_at: row.get(4)?,
                 updated_by: row.get(5)?,
                 last_run: None,
+                expected_file_id: row.get(6)?,
+                expected_file: row.get(7)?,
+                download_position: row.get(8)?,
             })
         },
     )?
@@ -164,7 +171,7 @@ fn scenario_of(connection: &Connection, id: Id) -> ApiResult<E2eLibraryScenario>
 }
 
 /// Open pages of the project's library and scenarios hear that a scenario changed.
-fn announce(tx: &Tx, project_id: Id, scenario_id: Id) -> ApiResult<()> {
+pub(crate) fn announce(tx: &Tx, project_id: Id, scenario_id: Id) -> ApiResult<()> {
     tx.emit("e2e.library", Some(project_id), None, json!({ "scenarioIds": [scenario_id] }))
 }
 
@@ -178,10 +185,22 @@ fn is_plain(text: &str, lines: bool) -> bool {
 /// A step of a scenario as it is saved: its library step, the account of a login step, the test file of an upload step.
 type SavedStep = (Id, Option<String>, Option<Id>);
 
+/// A scenario as it is saved: its name, description and steps, its expected file and the step that
+/// downloads the result.
+struct Saved {
+    name: String,
+    description: String,
+    steps: Vec<SavedStep>,
+    expected_file_id: Option<Id>,
+    download_position: Option<i64>,
+}
+
 /// The name, description and steps of a scenario of project `project_id` as they are saved: a name
 /// of one line, each step one of the project's library, a login step with one of the project's
-/// test accounts, an upload step with one of its test files, and any other step with neither.
-fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioInput) -> ApiResult<(String, String, Vec<SavedStep>)> {
+/// test accounts, an upload step with one of its test files, and any other step with neither; an
+/// expected file that is one of the project's test files, and the step that downloads the result one
+/// of the steps (it counts only with an expected file, and is dropped without one).
+fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioInput) -> ApiResult<Saved> {
     let name = input.name.trim().to_string();
     let description = input.description.as_deref().unwrap_or("").trim().to_string();
 
@@ -246,7 +265,20 @@ fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioIn
         steps.push((step.step_id, account, file));
     }
 
-    Ok((name, description, steps))
+    if input.expected_file_id.is_some_and(|expected| !files.contains(&expected)) {
+        return Err(ApiError::bad_request(EXPECTED_NOT_A_TEST_FILE));
+    }
+
+    let download_position = input.download_position.filter(|_| input.expected_file_id.is_some());
+
+    if let Some(position) = download_position.filter(|position| *position < 1 || *position > steps.len() as i64) {
+        return Err(ApiError::bad_request(format!(
+            "The step that downloads the result is step {position}, but the scenario has {} steps: pick one of them, or leave it to the last step",
+            steps.len()
+        )));
+    }
+
+    Ok(Saved { name, description, steps, expected_file_id: input.expected_file_id, download_position })
 }
 
 /// The steps of a scenario, written again: positions 1..n in the order given.
@@ -315,29 +347,30 @@ pub fn create_scenario(app: &App, user: &AuthUser, key: &str, input: &E2eLibrary
             return Err(ApiError::conflict(format!("The library of a project holds at most {MAX_SCENARIOS} scenarios")));
         }
 
-        let (name, description, steps) = checked(tx, access.id, input)?;
+        let saved = checked(tx, access.id, input)?;
         tx.execute(
-            "INSERT INTO e2e_library_scenario (project_id, name, description, created_by, created_at, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5)",
-            rusqlite::params![access.id, name, description, tx.actor.user_id, &tx.now],
+            "INSERT INTO e2e_library_scenario (project_id, name, description, created_by, created_at, updated_by, updated_at, expected_file_id, download_position)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5, ?6, ?7)",
+            rusqlite::params![access.id, saved.name, saved.description, tx.actor.user_id, &tx.now, saved.expected_file_id, saved.download_position],
         )?;
         let id = tx.last_insert_rowid();
-        write_steps(tx, id, &steps)?;
+        write_steps(tx, id, &saved.steps)?;
         announce(tx, access.id, id)?;
 
         scenario_of(tx, id)
     })
 }
 
-/// A scenario's new name, description and steps, all of them.
+/// A scenario's new name, description, steps (all of them) and expected result.
 pub fn update_scenario(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryScenarioInput) -> ApiResult<E2eLibraryScenario> {
     app.write(user.actor(), |tx| {
         let (scenario, _) = scenario_for(tx, user, id, true)?;
-        let (name, description, steps) = checked(tx, scenario.project_id, input)?;
+        let saved = checked(tx, scenario.project_id, input)?;
         tx.execute(
-            "UPDATE e2e_library_scenario SET name = ?2, description = ?3, updated_by = ?4, updated_at = ?5 WHERE id = ?1",
-            rusqlite::params![id, name, description, tx.actor.user_id, &tx.now],
+            "UPDATE e2e_library_scenario SET name = ?2, description = ?3, updated_by = ?4, updated_at = ?5, expected_file_id = ?6, download_position = ?7 WHERE id = ?1",
+            rusqlite::params![id, saved.name, saved.description, tx.actor.user_id, &tx.now, saved.expected_file_id, saved.download_position],
         )?;
-        write_steps(tx, id, &steps)?;
+        write_steps(tx, id, &saved.steps)?;
         announce(tx, scenario.project_id, id)?;
 
         scenario_of(tx, id)
@@ -354,6 +387,14 @@ pub fn delete_scenario(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
     })
 }
 
+/// The step of `scenario` that downloads the result its runs are checked against, counted from 1:
+/// the one picked, else the last; none without an expected file (or without steps).
+fn download_step(scenario: &E2eLibraryScenario) -> Option<i64> {
+    scenario.expected_file_id?;
+
+    scenario.download_position.or(Some(scenario.steps.len() as i64)).filter(|position| *position >= 1)
+}
+
 /// The test the scenario becomes now, from the latest version of each of its steps, or why it
 /// cannot run. The generator knows of each secret only whether it is long enough and which logins
 /// hold it (`SecretFacts`), and of each test account its login and whether it has a password, never
@@ -361,11 +402,12 @@ pub fn delete_scenario(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
 pub fn scenario_code(app: &App, user: &AuthUser, id: Id) -> ApiResult<E2eLibraryScenarioCode> {
     app.read(|connection| {
         let (scenario, _) = scenario_for(connection, user, id, false)?;
-        let steps = resolved(&steps_of(connection, id)?);
+        let saved = scenario_of(connection, id)?;
+        let steps = resolved(&saved.steps);
         let accounts = settings::load(connection, scenario.project_id)?.accounts;
         let facts = SecretFacts::of_values(&settings::secret_values(app, connection, scenario.project_id)?, &accounts);
 
-        Ok(match library_test(&scenario.name, &steps, &facts, &accounts) {
+        Ok(match library_test_downloading(&scenario.name, &steps, &facts, &accounts, download_step(&saved)) {
             Ok(test) => E2eLibraryScenarioCode { code: Some(test.code), secret_names: test.secrets, problem: None },
             Err(problem) => E2eLibraryScenarioCode { code: None, secret_names: Vec::new(), problem: Some(problem) },
         })
@@ -374,16 +416,24 @@ pub fn scenario_code(app: &App, user: &AuthUser, id: Id) -> ApiResult<E2eLibrary
 
 /// Starts a run of the scenario with the latest version of each of its steps, on the runner named
 /// or on any that runs scenarios, and keeps a copy of its steps as they are now, each to take its
-/// result when the report arrives. All of it or nothing: a run that is refused leaves no job.
+/// result when the report arrives, and, for a scenario with an expected result, the expected file as
+/// it is now, its run's step that downloads the result waiting for the download (`result_check`).
+/// All of it or nothing: a run that is refused leaves no job.
 pub fn start_run(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryScenarioRunInput) -> ApiResult<E2eLibraryScenarioStarted> {
     app.write(user.actor(), |tx| {
         let (scenario, access) = scenario_for(tx, user, id, true)?;
-        let steps = steps_of(tx, id)?;
+        let saved = scenario_of(tx, id)?;
+        let steps = saved.steps.clone();
+        let download = download_step(&saved);
         let on_runner = match input.runner.as_deref().map(str::trim).filter(|runner| !runner.is_empty()) {
             Some(runner_id) => Some(PinnedRunner::checked(tx, user, &access, runner_id)?),
             None => None,
         };
-        let job_id = start_scenario_run(tx, scenario.project_id, &scenario.name, &resolved(&steps), user.id, on_runner.as_ref())?;
+        let job_id = start_scenario_run_downloading(tx, scenario.project_id, &scenario.name, &resolved(&steps), user.id, on_runner.as_ref(), download)?;
+
+        if let (Some(expected_file_id), Some(download)) = (saved.expected_file_id, download) {
+            crate::result_check::snapshot(tx, job_id, expected_file_id, download)?;
+        }
 
         tx.execute("INSERT INTO e2e_library_scenario_run (job_id, scenario_id) VALUES (?1, ?2)", (job_id, scenario.id))?;
         let mut insert =
@@ -429,12 +479,14 @@ pub fn scenario_runs(app: &App, user: &AuthUser, id: Id) -> ApiResult<Vec<E2eLib
                     run_id: row.get(7)?,
                     result_id: row.get(8)?,
                     steps: Vec::new(),
+                    result_check: None,
                 })
             },
         )?;
 
         for run in &mut runs {
             let ended = run.state.ended();
+            run.result_check = crate::result_check::check_of(connection, run.job_id)?;
 
             run.steps = query_all(
                 connection,
@@ -474,8 +526,11 @@ pub fn scenario_result(document: &Value) -> Option<&Value> {
 }
 
 /// Puts the result of each step of the scenario's run `job_id` from its report (`step_results`) on
-/// the copy of the steps the run started with. A report without the scenario's test ran none of them.
+/// the copy of the steps the run started with, and notes the file it downloaded for the check
+/// against its expected file (`result_check`). A report without the scenario's test ran none of them.
 pub fn record_step_results(tx: &Tx, job_id: Id, document: &Value) -> ApiResult<()> {
+    crate::result_check::record_download(tx, job_id, scenario_result(document))?;
+
     let count: i64 = tx.query_row("SELECT count(*) FROM e2e_library_run_step WHERE job_id = ?1", [job_id], |row| row.get(0))?;
 
     if count == 0 {

@@ -792,13 +792,16 @@ the screen `modules/e2e/web/test-files.tsx`.
   `Module::recount_stored_bytes` counts both again. Test files never expire.
 - **Routes.** Who sees the project lists and downloads; who edits it uploads and deletes; a file of a
   project the caller does not see is 404 "Test file not found". `GET /projects/{key}/test-files`
-  answers `{ files: [{ id, name, mime, size, sha256, uploadedBy, createdAt, usedBy }], maxBytes,
-  canEdit }`, by name. `POST /projects/{key}/test-files` takes the file as the raw body, its name
+  answers `{ files: [{ id, name, mime, size, sha256, uploadedBy, createdAt, usedBy, expectedBy }],
+  maxBytes, canEdit }`, by name (`expectedBy`: the scenarios that expect it as their result, see
+  "Expected result"). `POST /projects/{key}/test-files` takes the file as the raw body, its name
   percent-encoded in `x-filename` and its type in `content-type` (as an attachment), and answers 201
   with the file. `GET /test-files/{id}` serves it as a download (`application/octet-stream`,
   `content-disposition: attachment` with `filename*`, `nosniff`, a sandbox CSP). `DELETE
   /test-files/{id}` deletes it and its bytes; 409 `test_file_in_use` while a scenario step uploads it
-  ("This test file is uploaded by steps of scenarios (N)…") or a run that has not ended hands it over.
+  ("This test file is uploaded by steps of scenarios (N)…"), while a scenario expects it as its result
+  ("This test file is the expected result of scenarios (N)…"), or while a run that has not ended
+  hands it over or a run's download has not been compared with it yet.
   The runs that have ended keep its name on their steps. An upload or a deletion is written to the
   organization's audit log as `settings.changed` of the project's `e2e` settings, `{ "changes": {
   "testFiles": { "added" | "removed": [name] } } }`, and emits `e2e.test_file`.
@@ -1074,6 +1077,110 @@ suite against the project's app, and its run is reported like any run.
   duration; a step the attempt never reached (an attempt stops at the step that fails) is `not-run`.
   A step that did not pass takes its own error, else that of the first call inside it that failed
   with one, else the attempt's. The scenarios page keeps them per run ("History" above).
+
+## Expected result
+
+A scenario may expect a result (TEAM-89): one of the project's test files, which the file the app
+offers for download in a run is compared with, by content. The scenario editor has "Plik oczekiwany"
+(a select of the project's test files, none by default) and, once one is picked, "Krok, który pobiera
+wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure comparison is
+`modules/e2e/src/compare.rs`, the check of a run `modules/e2e/src/result_check.rs`.
+
+- **Tables.** `e2e_library_scenario.expected_file_id` (a test file of the project, `ON DELETE SET NULL`
+  so that an organization's deletion can take its test files before its scenarios; a file a scenario
+  expects is not deleted, 409 `test_file_in_use`) and `download_position` (from 1; NULL: the last
+  step). `e2e_scenario_run_check` (`job_id` PK, `expected_file_id` `ON DELETE SET NULL`,
+  `expected_name`, `expected_sha256`, `expected_stored`, `download_position`, `download_path`,
+  `download_redaction`, `outcome`, `differences` as a JSON list of texts, `download_artifact_id`,
+  `checked_at`, `compare_started_at`). Both go with the project, with the organization (the checks in
+  batches before the jobs) and into its export (`expected_stored`, where the server keeps the bytes,
+  and `compare_started_at` left out). A test file a check without an outcome names is not deleted
+  either: 409 "A scenario's run that has not ended yet needs this test file…" while the run goes on,
+  "A scenario run's result is still being compared with this test file: try again in a moment" once
+  it has ended.
+- **Saving.** `expectedFileId` and `downloadPosition` in the scenario's input. Refused: an expected file
+  that is not one of the project's test files, and a step outside the steps ("The step that
+  downloads the result is step N, but the scenario has M steps…"). Without an expected file a step
+  sent is dropped. The scenario answers `expectedFileId`, `expectedFile` (its name) and
+  `downloadPosition`. In the editor, moving steps keeps the step that downloads; removing it puts the
+  last step back in its place and says so ("The step that downloaded the result was removed…").
+- **The test.** Only the step that downloads changes: its agent action runs inside
+  `browser.waitForDownload(() => agent.act(...), { timeout: 0 })` (`library_test_downloading`), and the test takes
+  `browser` beside `app` and `agent`. e2e registers the file the app offers while the action runs as
+  a `download` artifact of the attempt (the trigger is any async function, and the wait covers its
+  whole time; the listener is on the page before the trigger runs). The wait's own budget is
+  `actionTimeout` (30 s) unless the call names one, shorter than an `agent.act` may take
+  (`config.timeout`, 120 s): `timeout: 0` lets it last until the test's deadline, as the action alone
+  would. A step that ends without a download then waits for the rest of that deadline before it
+  fails. This was tried on e2e 0.26.1 with
+  `@e2e-dev/web` 0.17.2, the click made by the agent inside `agent.act`. The steps are numbered as
+  before, so their results read the same. The expected file is never handed to the runner: the model
+  does not see it.
+- **The run.** Starting it notes the expected file as it is then (`result_check::snapshot`): its name,
+  SHA-256 and stored name, and the step that downloads. When the report arrives
+  (`library_scenarios::record_step_results`), the last artifact of kind `download` in the last attempt
+  of the scenario's result is noted by its path (`download_path`) and its `redaction`. The runner
+  uploads every artifact under the report's path, after the report and before it finishes the job,
+  so the download is found as `e2e_artifact (run_id, path)`. `e2e_artifact.kind` comes from the
+  extension and cannot say which files were downloads.
+- **The comparison.** Once the job has ended (`jobs::end`). Without a report the outcome is `missing`
+  at once ("The run ended without a report…"). With one, the files are compared on a thread of
+  their own after the finish has committed (`compare_in_background`), and again by the module's
+  background thread for any check of an ended job still without an outcome (after a restart, or a job
+  ended for a runner gone quiet). A check is compared once: the comparison first notes when it starts
+  (`compare_started_at`), and one already started is not started again. A check started and still
+  without an outcome when the server starts was being compared when the server stopped, perhaps taken
+  down by the files: it is `unreadable` ("The comparison of the files did not finish…",
+  `abandon_unfinished`, before the module's thread starts), never compared again. A check is written
+  once (`WHERE outcome IS NULL`) and emits `e2e.library`. Outcomes:
+  - `missing`: no download in the report ("The app downloaded no file in the run"), a download that
+    never reached team-hub, or a stored file that is gone;
+  - `unreadable`: a file that is not what its first bytes say, past a limit, a reader that fails
+    (a panic in it is caught), or the expected file deleted before the comparison (it keeps its name
+    in the check);
+  - `matches` or `differs`, with what differs.
+- **By type** (told by the first bytes, never the name; files of two types differ by that alone,
+  "file type: ZIP instead of PDF"; the same bytes always match):
+  - PDF (lopdf): the number of pages ("pages: 2 instead of 3", the pages both have still compared),
+    the text of each page, whitespace collapsed ("page N: the text differs (expected "…", got
+    "…")", up to 80 characters of each from a little before the first difference), and the images
+    and form XObjects each page's resources name (what it can draw with `Do`; pages that share
+    resources share the set), by the SHA-256 of their decoded content (as stored when it does not
+    decode here, a JPEG, or past 16 MB), whatever their names, forms opened up to 32 deep ("page N: the
+    images or forms it draws differ"). lopdf reads text only from a page's own content, so a form's
+    text counts through its digest. Not compared: what a page draws with its own operators besides
+    text (lines, shapes, inline images). Metadata is ignored. One that does not open with an empty
+    password is "the PDF is encrypted". At most 2000 pages; each stream, and the content of each
+    page, decoded to at most 16 MB; and the pages of all the PDFs of one comparison decode to at most
+    500 MB, a page's content and the `ToUnicode` CMaps of its fonts charged for each page (those
+    many pages share too; a CMap that fails to decode charged what it may have decoded first,
+    up to 16 MB); their images and forms, each decoded once, to at most another 500 MB; the pages of all
+    the PDFs of one comparison name at most a million images and forms, counted for each page and
+    form that names them; and the fonts they name have at most 20 million entries, each font and
+    each entry of its `/Differences`, counted for each page that names it.
+    Not bounded in total: as it loads, lopdf decodes a PDF's object streams and cross-reference
+    streams, each to at most 16 MB, and their number is bounded only by the file's size, so a PDF
+    built for it can still use up memory while it loads.
+  - Image (PNG, JPEG, GIF, WebP; any two compared by pixels): the size ("size WxH instead of WxH"),
+    then each pixel as RGBA: one differs when a channel is off by more than 8 ("N pixels differ
+    (P%)"). At most 50 megapixels, checked from the header before decoding.
+  - ZIP: missing and extra files by name, and each file both have compared by its own type ("file
+    a/b.pdf: …"). At most 2000 files a ZIP, 3 levels of ZIP inside ZIP, and 500 MB unpacked in all
+    for one comparison, each file read through `take()` so a ZIP bomb stops at the limit. In an Office
+    document the part that holds its metadata, with the time it was saved, is left out: in an OOXML
+    package (`[Content_Types].xml`: XLSX, DOCX) `docProps/core.xml` and `docProps/app.xml`, in an ODF
+    one (`mimetype`: ODS, ODT) `meta.xml`. In any other ZIP those are files like the rest.
+  - Anything else byte for byte ("the content differs (A bytes instead of B)"). For a `.txt`, `.csv`,
+    `.json`, `.html` or `.htm` download that e2e scanned for secrets (`redaction: "complete"`) or
+    that holds its `<secret:` mark, "e2e may have masked secrets in the downloaded text file" is added.
+  - At most 20 differences, the last saying how many more. A downloaded file over 100 MB is not read.
+- **History.** `GET /library/scenarios/{id}/runs` gives each run of a scenario with an expected result
+  its `resultCheck`: `{ outcome, differences, expectedName, expectedFileId, downloadArtifactId,
+  downloadPosition }` (`outcome` null until compared). The job's state stays as the runner left it;
+  the history shows the scenario's verdict beside it: failed when a step did not pass or the outcome
+  is anything but `matches`, "Sprawdzanie wyniku…" while it is compared, and the check with what
+  differs (the server's texts, put into Polish by `web/src/i18n/server.pl.ts`) and links to the
+  downloaded artifact and the expected file.
 
 ## What the runner does with a job
 

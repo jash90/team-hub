@@ -2,11 +2,14 @@
 // scenario"): the draft the composer edits, the request it saves, what it warns of before a run,
 // the runners a run can be sent to, and how each step of a run went. Pure, so `node --test` checks
 // it (`modules/e2e/tests/web/library-scenarios.test.ts`); the screens are `library-scenarios.tsx`.
+// A scenario may expect a result (TEAM-89): a test file the file its run downloads is compared with.
 import type { E2eJobState } from '@/bindings/E2eJobState.ts';
+import type { E2eLibraryResultCheck } from '@/bindings/E2eLibraryResultCheck.ts';
 import type { E2eLibraryRunStep } from '@/bindings/E2eLibraryRunStep.ts';
 import type { E2eLibraryRunStepStatus } from '@/bindings/E2eLibraryRunStepStatus.ts';
 import type { E2eLibraryScenario } from '@/bindings/E2eLibraryScenario.ts';
 import type { E2eLibraryScenarioInput } from '@/bindings/E2eLibraryScenarioInput.ts';
+import type { E2eLibraryScenarioRun } from '@/bindings/E2eLibraryScenarioRun.ts';
 import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
 import type { E2eTestFileChoice } from '@/bindings/E2eTestFileChoice.ts';
 import type { Runner } from '@/bindings/Runner.ts';
@@ -24,20 +27,32 @@ export const FILE_PLACEHOLDER = '{plik}';
  */
 export type DraftStep = { stepId: number; account: string | null; testFileId?: number | null };
 
-/** The scenario as the composer edits it. */
-export type Draft = { name: string; description: string; steps: DraftStep[] };
+/**
+ * The scenario as the composer edits it: with its expected file (none: no expected result) and the
+ * step that downloads the result, counted from 1 (none: the last step).
+ */
+export type Draft = { name: string; description: string; steps: DraftStep[]; expectedFileId?: number | null; downloadPosition?: number | null };
 
 /** A scenario as it is saved, to start editing from. */
-export function draftOf(scenario: Pick<E2eLibraryScenario, 'name' | 'description' | 'steps'>): Draft {
+export function draftOf(scenario: Pick<E2eLibraryScenario, 'name' | 'description' | 'steps'> & Partial<Pick<E2eLibraryScenario, 'expectedFileId' | 'downloadPosition'>>): Draft {
   return {
     name: scenario.name,
     description: scenario.description,
     steps: scenario.steps.map((step) => (step.kind === 'upload' ? { stepId: step.stepId, account: step.account, testFileId: step.testFileId ?? null } : { stepId: step.stepId, account: step.account })),
+    expectedFileId: scenario.expectedFileId ?? null,
+    downloadPosition: scenario.downloadPosition ?? null,
   };
 }
 
-/** What the composer saves (`PUT /library/scenarios/{id}`): every step, in order, a login step with its account, an upload step with its test file. */
+/**
+ * What the composer saves (`PUT /library/scenarios/{id}`): every step, in order, a login step with its
+ * account, an upload step with its test file; and the expected file with the step that downloads the
+ * result, which counts only with one.
+ */
 export function inputOf(draft: Draft): E2eLibraryScenarioInput {
+  const expected = draft.expectedFileId ?? null;
+  const download = expected === null ? null : (draft.downloadPosition ?? null);
+
   return {
     name: draft.name.trim(),
     description: draft.description.trim(),
@@ -46,7 +61,36 @@ export function inputOf(draft: Draft): E2eLibraryScenarioInput {
       ...(step.account === null ? {} : { account: step.account }),
       ...(step.testFileId === undefined || step.testFileId === null ? {} : { testFileId: step.testFileId }),
     })),
+    ...(expected === null ? {} : { expectedFileId: expected }),
+    ...(download === null ? {} : { downloadPosition: download }),
   };
+}
+
+/** The step that downloads the result once the step at `index` has moved one place `by`: it follows its step. */
+export function downloadAfterMove(position: number | null | undefined, index: number, by: -1 | 1, count: number): number | null {
+  const to = index + by;
+
+  if (position === null || position === undefined || index < 0 || index >= count || to < 0 || to >= count) {
+    return position ?? null;
+  }
+
+  if (position === index + 1) {
+    return to + 1;
+  }
+
+  return position === to + 1 ? index + 1 : position;
+}
+
+/**
+ * The step that downloads the result once the step at `index` is removed: a step before it moves it
+ * up one; the step itself gone, the last step downloads it again, and `lost` says so.
+ */
+export function downloadAfterRemoval(position: number | null | undefined, index: number): { position: number | null; lost: boolean } {
+  if (position === null || position === undefined || position < index + 1) {
+    return { position: position ?? null, lost: false };
+  }
+
+  return position === index + 1 ? { position: null, lost: true } : { position: position - 1, lost: false };
 }
 
 /** Whether the draft says something the saved scenario does not. */
@@ -145,6 +189,17 @@ export function draftProblems(
     }
   });
 
+  const expected = draft.expectedFileId ?? null;
+  const download = draft.downloadPosition ?? null;
+
+  if (expected !== null && knownTestFile(expected, files) === null) {
+    problems.push(['The expected file is no longer among the project’s test files: pick another, or none', {}]);
+  }
+
+  if (expected !== null && download !== null && (download < 1 || download > draft.steps.length)) {
+    problems.push(['Step {n} downloads the result, but the scenario has no step {n}: pick another', { n: download }]);
+  }
+
   return problems;
 }
 
@@ -213,6 +268,58 @@ export const RUN_STATE_TEXT: Record<E2eJobState, string> = {
 };
 
 export const RUN_STATE_TONE: Record<E2eJobState, 'neutral' | 'blue' | 'green' | 'red'> = { queued: 'neutral', claimed: 'blue', running: 'blue', succeeded: 'green', failed: 'red', cancelled: 'neutral' };
+
+/**
+ * How a run of a scenario went, as a whole (TEAM-89): failed when its job failed or a step did not
+ * pass, and with an expected result also when the downloaded file does not match it; `checking`
+ * while the file is compared. None while the job has not ended, or when it was cancelled.
+ */
+export function scenarioVerdict(run: Pick<E2eLibraryScenarioRun, 'state' | 'steps' | 'resultCheck'>): 'passed' | 'failed' | 'checking' | null {
+  if (run.state === 'cancelled' || !['succeeded', 'failed'].includes(run.state)) {
+    return null;
+  }
+
+  if (run.state === 'failed' || run.steps.length === 0 || run.steps.some((step) => step.status !== 'passed')) {
+    return 'failed';
+  }
+
+  const check = run.resultCheck ?? null;
+
+  if (check === null) {
+    return 'passed';
+  }
+
+  if (check.outcome === null) {
+    return 'checking';
+  }
+
+  return check.outcome === 'matches' ? 'passed' : 'failed';
+}
+
+export const VERDICT_TEXT: Record<'passed' | 'failed' | 'checking', string> = { passed: 'Scenario passed', failed: 'Scenario failed', checking: 'Checking the result…' };
+
+export const VERDICT_TONE: Record<'passed' | 'failed' | 'checking', 'green' | 'red' | 'blue'> = { passed: 'green', failed: 'red', checking: 'blue' };
+
+/**
+ * What the check of a run against the expected file says (TEAM-89), in words with `{name}`, and its
+ * tone; what differs, or why nothing was compared, follows it (`check.differences`, the server's texts).
+ */
+export function checkSummary(check: Pick<E2eLibraryResultCheck, 'outcome' | 'expectedName'>): { phrase: string; vars: Record<string, string>; tone: 'green' | 'red' | 'amber' | 'blue' } {
+  const vars = { name: check.expectedName };
+
+  switch (check.outcome) {
+    case null:
+      return { phrase: 'Checking the result against the expected file {name}…', vars, tone: 'blue' };
+    case 'matches':
+      return { phrase: 'The result matches the expected file {name}', vars, tone: 'green' };
+    case 'differs':
+      return { phrase: 'The result differs from the expected file {name}:', vars, tone: 'red' };
+    case 'missing':
+      return { phrase: 'No result to compare with the expected file {name}:', vars, tone: 'red' };
+    case 'unreadable':
+      return { phrase: 'The result could not be compared with the expected file {name}:', vars, tone: 'amber' };
+  }
+}
 
 /** How many steps of a run passed, of all of them. */
 export function passedOf(steps: readonly Pick<E2eLibraryRunStep, 'status'>[]): { passed: number; total: number } {

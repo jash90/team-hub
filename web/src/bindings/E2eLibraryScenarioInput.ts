@@ -3,6 +3,8 @@ import type { E2eLibraryScenarioStepInput } from "./E2eLibraryScenarioStepInput"
 
 /**
  * A scenario as it is saved (`POST /projects/{key}/library/scenarios`, `PUT /library/scenarios/{id}`):
- * its name, description and every step, in order.
+ * its name, description and every step, in order, and its expected result (TEAM-89): one of the
+ * project's test files, and the step that downloads the result (from 1; none: the last step), which
+ * counts only with an expected file.
  */
-export type E2eLibraryScenarioInput = { name: string, description?: string, steps: Array<E2eLibraryScenarioStepInput>, };
+export type E2eLibraryScenarioInput = { name: string, description?: string, steps: Array<E2eLibraryScenarioStepInput>, expectedFileId?: number, downloadPosition?: number, };

@@ -694,6 +694,8 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO e2e_test_file (project_id, name, mime, size, sha256, stored, created_at) VALUES ({project}, 'invoice.pdf', 'application/pdf', 3, 'abc', 'stored-{tag}', {at});
              INSERT INTO e2e_job_test_file (job_id, file_id, name, size, sha256)
                  SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), id, name, size, sha256 FROM e2e_test_file WHERE project_id = {project};
+             INSERT INTO e2e_scenario_run_check (job_id, expected_file_id, expected_name, expected_sha256, expected_stored, download_position)
+                 SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), id, name, sha256, stored, 1 FROM e2e_test_file WHERE project_id = {project};
              INSERT INTO e2e_runner (org_id, id, user_id, name, last_seen_at) VALUES ({org}, 'runner-{tag}', {user}, 'r', {at});"
         ),
     );
@@ -772,8 +774,30 @@ async fn the_test_files_of_its_projects_are_in_the_archive_with_their_bytes() {
             .unwrap();
     }
 
+    // A scenario expects the file as its result, and a run of it was checked against it (TEAM-89).
+    exec(
+        &app,
+        &format!(
+            "INSERT INTO e2e_library_scenario (project_id, name, created_at, updated_at, expected_file_id) SELECT {web}, 'Invoice', '2026-01-01', '2026-01-01', id FROM e2e_test_file WHERE project_id = {web};
+             INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind) SELECT {web}, 'succeeded', '', '', 'on', 'on', min(id), '2026-01-01', 'scenario-run' FROM user;
+             INSERT INTO e2e_scenario_run_check (job_id, expected_file_id, expected_name, expected_sha256, expected_stored, download_position, outcome, differences)
+                 SELECT (SELECT max(id) FROM e2e_job), id, name, sha256, stored, 2, 'differs', '[\"pages: 2 instead of 3\"]' FROM e2e_test_file WHERE project_id = {web};"
+        ),
+    );
+
     let export = export(&mut admin).await;
     let entries = download(&admin, &export).await;
+
+    // The scenario names the file it expects, and the check of the run names it, by its row and its
+    // name then: where the server keeps its bytes is not said there either.
+    let expecting = table(&entries, "e2e_library_scenario");
+    let file_id = table(&entries, "e2e_test_file")[0]["id"].clone();
+    assert!(expecting.iter().any(|scenario| scenario["expected_file_id"] == file_id), "{expecting:?}");
+    let checks = table(&entries, "e2e_scenario_run_check");
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!((checks[0]["expected_name"].as_str(), checks[0]["outcome"].as_str(), checks[0]["download_position"].as_i64()), (Some("faktura łódź.pdf"), Some("differs"), Some(2)));
+    assert!(checks[0].get("expected_stored").is_none(), "{}", checks[0]);
+    assert_eq!(holding(&entries, b"webstored0001"), Vec::<String>::new(), "the name the bytes are stored under is in no entry");
 
     // The file's bytes are there, where its row says; where the server keeps them is not said.
     let files = table(&entries, "e2e_test_file");

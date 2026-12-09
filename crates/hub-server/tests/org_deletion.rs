@@ -574,10 +574,25 @@ async fn the_scenarios_of_the_step_library_and_their_runs_go_with_their_organiza
         "INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title, status) SELECT max(j.id), 1, max(s.id), 1, 'Pay', 'passed' FROM e2e_job j, e2e_library_step s".to_string(),
         "INSERT INTO e2e_former_account_secret (project_id, name) SELECT id, 'OLD_USER' FROM project WHERE key = 'OTH'".to_string(),
         "INSERT INTO secret (name, nonce, sealed, hint, updated_at) SELECT 'e2e-account:' || id || ':admin', x'00', x'00', '', '' FROM project WHERE key = 'OTH'".to_string(),
+        // The scenario expects a test file as its result, and its run was checked against it (TEAM-89):
+        // the file goes before the scenario that names it.
+        format!("INSERT INTO e2e_test_file (project_id, name, mime, size, sha256, stored, created_at) SELECT id, 'receipt.pdf', 'application/pdf', 3, 'x', 'othreceipt01', {at} FROM project WHERE key = 'OTH'"),
+        "UPDATE e2e_library_scenario SET expected_file_id = (SELECT max(id) FROM e2e_test_file), download_position = 1".to_string(),
+        "INSERT INTO e2e_scenario_run_check (job_id, expected_file_id, expected_name, expected_sha256, expected_stored, download_position, outcome)
+         SELECT max(j.id), max(f.id), 'receipt.pdf', 'x', 'othreceipt01', 1, 'matches' FROM e2e_job j, e2e_test_file f".to_string(),
     ] {
         exec(&s.app, &sql, []);
     }
-    let tables = ["e2e_library_step", "e2e_library_scenario", "e2e_library_scenario_step", "e2e_library_scenario_run", "e2e_library_run_step", "e2e_former_account_secret"];
+    let tables = [
+        "e2e_library_step",
+        "e2e_library_scenario",
+        "e2e_library_scenario_step",
+        "e2e_library_scenario_run",
+        "e2e_library_run_step",
+        "e2e_former_account_secret",
+        "e2e_test_file",
+        "e2e_scenario_run_check",
+    ];
     assert_eq!(count(&s.app, "SELECT count(*) FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'", []), 1);
     for table in tables {
         assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table}"), []), 1, "{table}");

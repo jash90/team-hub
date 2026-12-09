@@ -3,11 +3,13 @@
 // login step with the test account it signs in as, the upload step with the test file it uploads),
 // always in their latest version; its test is
 // shown as team-hub writes it, a run goes to a runner in team-hub's own suite, and each run keeps
-// the result of each step, linked to the run's report and player.
+// the result of each step, linked to the run's report and player. A scenario may expect a result
+// (TEAM-89): a test file the file the app offers for download is compared with, which each run shows.
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eLibrary } from '@/bindings/E2eLibrary.ts';
+import type { E2eLibraryResultCheck } from '@/bindings/E2eLibraryResultCheck.ts';
 import type { E2eLibraryRunStep } from '@/bindings/E2eLibraryRunStep.ts';
 import type { E2eLibraryScenario } from '@/bindings/E2eLibraryScenario.ts';
 import type { E2eLibraryScenarioCode } from '@/bindings/E2eLibraryScenarioCode.ts';
@@ -33,7 +35,12 @@ import {
   RUN_STATE_TONE,
   STEP_STATUS_TEXT,
   STEP_STATUS_TONE,
+  VERDICT_TEXT,
+  VERDICT_TONE,
   added,
+  checkSummary,
+  downloadAfterMove,
+  downloadAfterRemoval,
   draftOf,
   draftProblems,
   inputOf,
@@ -46,6 +53,7 @@ import {
   passedOf,
   removed,
   scenarioRunners,
+  scenarioVerdict,
   stepStatus,
   stepTitle,
   usesTestFiles,
@@ -53,7 +61,8 @@ import {
   withTestFile,
   type Draft,
 } from './library-scenarios.ts';
-import { BASE, duration, jobPath, runPath, sessionPath } from './shared.tsx';
+import { BASE, artifactUrl, duration, jobPath, runPath, sessionPath } from './shared.tsx';
+import { testFilePath } from './test-files.ts';
 
 const scenariosPath = (projectKey: string) => `${BASE}/projects/${encodeURIComponent(projectKey)}/library/scenarios`;
 const stepsPath = (projectKey: string) => `${BASE}/projects/${encodeURIComponent(projectKey)}/library/steps`;
@@ -191,6 +200,40 @@ function RunStepRow({ step, href }: { step: E2eLibraryRunStep; href: string | nu
   );
 }
 
+/**
+ * The check of a run against the scenario's expected file (TEAM-89): whether the file the app offered
+ * matches it, what differs or why nothing was compared, and links to both files.
+ */
+export function ResultCheck({ check }: { check: E2eLibraryResultCheck }) {
+  const { phrase, vars, tone } = checkSummary(check);
+
+  return (
+    <div className="e2e-scenario-run-check">
+      <p className="e2e-scenario-run-check-head">
+        <Tag tone={tone}>{t('Expected result')}</Tag>
+        <span>{t(phrase, vars)}</span>
+        {check.downloadArtifactId !== null && (
+          <a className="e2e-more" href={artifactUrl(check.downloadArtifactId)} download>
+            {t('Downloaded file')}
+          </a>
+        )}
+        {check.expectedFileId !== null && (
+          <a className="e2e-more" href={testFilePath(check.expectedFileId)} download={check.expectedName}>
+            {t('Expected file')}
+          </a>
+        )}
+      </p>
+      {check.outcome !== 'matches' && check.differences.length > 0 && (
+        <ul className="e2e-scenario-run-check-differences">
+          {check.differences.map((difference, index) => (
+            <li key={index}>{translateServer(difference)}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 /** The runs of the scenario, newest first, each step with how it went, linked to the run's report and player. */
 function RunHistory({ project, scenario }: { project: Project; scenario: E2eLibraryScenario }) {
   const runs = useRemote(() => api.get<E2eLibraryScenarioRun[]>(`${BASE}/library/scenarios/${scenario.id}/runs`), [scenario.id], libraryEvent(project.id));
@@ -206,50 +249,58 @@ function RunHistory({ project, scenario }: { project: Project; scenario: E2eLibr
         <p className="muted">{t('The scenario has not run yet.')}</p>
       ) : (
         <ol className="e2e-scenario-run-list">
-          {runs.data.map((run) => {
-            const { passed, total } = passedOf(run.steps);
-
-            return (
-              <li key={run.jobId} className="e2e-scenario-run">
-                <header className="e2e-library-step-head">
-                  <Tag tone={RUN_STATE_TONE[run.state]}>{t(RUN_STATE_TEXT[run.state])}</Tag>
-                  <span className="muted" title={formatDateTime(run.createdAt)}>
-                    {[run.requestedBy, run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </span>
-                  <span className="e2e-library-step-actions">
-                    <Link href={jobPath(project.key, run.jobId)} className="e2e-more">
-                      {t('Job')}
-                    </Link>
-                    {run.runId !== null && (
-                      <Link href={runPath(project.key, run.runId)} className="e2e-more">
-                        {t('Report')}
-                      </Link>
-                    )}
-                    {run.resultId !== null && (
-                      <Link href={sessionPath(project.key, run.resultId)} className="e2e-more">
-                        {t('Player')}
-                      </Link>
-                    )}
-                  </span>
-                </header>
-                {run.error && <p className="e2e-library-warning">{translateServer(run.error)}</p>}
-                <ol className="e2e-scenario-run-steps">
-                  {run.steps.map((step) => (
-                    <RunStepRow
-                      key={step.position}
-                      step={step}
-                      href={run.resultId !== null ? sessionPath(project.key, run.resultId) : run.runId !== null ? runPath(project.key, run.runId) : null}
-                    />
-                  ))}
-                </ol>
-              </li>
-            );
-          })}
+          {runs.data.map((run) => (
+            <RunRow key={run.jobId} project={project} run={run} />
+          ))}
         </ol>
       )}
     </section>
+  );
+}
+
+/** One run of the scenario: its state, its verdict, the check of its result, each step with how it went. */
+export function RunRow({ project, run }: { project: Project; run: E2eLibraryScenarioRun }) {
+  const { passed, total } = passedOf(run.steps);
+  const verdict = scenarioVerdict(run);
+
+  return (
+    <li className="e2e-scenario-run">
+      <header className="e2e-library-step-head">
+        <Tag tone={RUN_STATE_TONE[run.state]}>{t(RUN_STATE_TEXT[run.state])}</Tag>
+        {verdict !== null && <Tag tone={VERDICT_TONE[verdict]}>{t(VERDICT_TEXT[verdict])}</Tag>}
+        <span className="muted" title={formatDateTime(run.createdAt)}>
+          {[run.requestedBy, run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+        <span className="e2e-library-step-actions">
+          <Link href={jobPath(project.key, run.jobId)} className="e2e-more">
+            {t('Job')}
+          </Link>
+          {run.runId !== null && (
+            <Link href={runPath(project.key, run.runId)} className="e2e-more">
+              {t('Report')}
+            </Link>
+          )}
+          {run.resultId !== null && (
+            <Link href={sessionPath(project.key, run.resultId)} className="e2e-more">
+              {t('Player')}
+            </Link>
+          )}
+        </span>
+      </header>
+      {run.error && <p className="e2e-library-warning">{translateServer(run.error)}</p>}
+      {run.resultCheck && <ResultCheck check={run.resultCheck} />}
+      <ol className="e2e-scenario-run-steps">
+        {run.steps.map((step) => (
+          <RunStepRow
+            key={step.position}
+            step={step}
+            href={run.resultId !== null ? sessionPath(project.key, run.resultId) : run.runId !== null ? runPath(project.key, run.runId) : null}
+          />
+        ))}
+      </ol>
+    </li>
   );
 }
 
@@ -293,6 +344,8 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   const [running, setRunning] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useBusy();
+  // The step that downloaded the result was removed from the draft: the last step downloads it now.
+  const [downloadLost, setDownloadLost] = useState(false);
   const { canEdit, accounts, secretNames } = data;
   const testFiles = data.testFiles ?? [];
   const changed = isChanged(draft, saved);
@@ -302,9 +355,20 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   // This scenario saved, here or elsewhere: the draft starts again from it. A run or another
   // scenario's change reads the list again, and leaves the draft as it is.
   const savedAt = `${scenario.id}:${scenario.updatedAt}`;
-  useEffect(() => setDraft(draftOf(scenario)), [savedAt]);
+  useEffect(() => {
+    setDraft(draftOf(scenario));
+    setDownloadLost(false);
+  }, [savedAt]);
 
   const setSteps = (steps: Draft['steps']) => setDraft({ ...draft, steps });
+  const moveStep = (index: number, by: -1 | 1) => setDraft({ ...draft, steps: moved(draft.steps, index, by), downloadPosition: downloadAfterMove(draft.downloadPosition, index, by, draft.steps.length) });
+  const removeStep = (index: number) => {
+    const { position, lost } = downloadAfterRemoval(draft.expectedFileId == null ? null : draft.downloadPosition, index);
+
+    setDraft({ ...draft, steps: removed(draft.steps, index), downloadPosition: position });
+    setDownloadLost(downloadLost || lost);
+  };
+  const expected = draft.expectedFileId ?? null;
 
   function save(event: FormEvent): void {
     event.preventDefault();
@@ -369,9 +433,9 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
                     )}
                     {canEdit && (
                       <span className="e2e-library-step-actions">
-                        <Button size="sm" variant="ghost" icon="chevronUp" aria-label={t('Move step {n} up', { n: index + 1 })} disabled={index === 0} onClick={() => setSteps(moved(draft.steps, index, -1))} />
-                        <Button size="sm" variant="ghost" icon="chevronDown" aria-label={t('Move step {n} down', { n: index + 1 })} disabled={index === draft.steps.length - 1} onClick={() => setSteps(moved(draft.steps, index, 1))} />
-                        <Button size="sm" variant="ghost" icon="x" aria-label={t('Remove step {n}', { n: index + 1 })} onClick={() => setSteps(removed(draft.steps, index))} />
+                        <Button size="sm" variant="ghost" icon="chevronUp" aria-label={t('Move step {n} up', { n: index + 1 })} disabled={index === 0} onClick={() => moveStep(index, -1)} />
+                        <Button size="sm" variant="ghost" icon="chevronDown" aria-label={t('Move step {n} down', { n: index + 1 })} disabled={index === draft.steps.length - 1} onClick={() => moveStep(index, 1)} />
+                        <Button size="sm" variant="ghost" icon="x" aria-label={t('Remove step {n}', { n: index + 1 })} onClick={() => removeStep(index)} />
                       </span>
                     )}
                   </header>
@@ -385,6 +449,56 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
             })}
           </ol>
         )}
+        <section className="e2e-composer-expected" aria-label={t('Expected result')}>
+          <Field label={t('Expected file')}>
+            <select
+              className="input e2e-composer-file"
+              value={expected ?? ''}
+              disabled={!canEdit}
+              aria-label={t('Expected file')}
+              onChange={(event) => {
+                const picked = event.target.value === '' ? null : Number(event.target.value);
+
+                setDraft({ ...draft, expectedFileId: picked, downloadPosition: picked === null ? null : (draft.downloadPosition ?? null) });
+              }}
+            >
+              <option value="">{t('No expected file')}</option>
+              {testFiles.map((choice) => (
+                <option key={choice.id} value={choice.id}>
+                  {choice.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {expected !== null && (
+            <Field label={t('Step that downloads the result')}>
+              <select
+                className="input e2e-composer-download"
+                value={draft.downloadPosition ?? ''}
+                disabled={!canEdit}
+                aria-label={t('Step that downloads the result')}
+                onChange={(event) => setDraft({ ...draft, downloadPosition: event.target.value === '' ? null : Number(event.target.value) })}
+              >
+                <option value="">{t('The last step')}</option>
+                {draft.steps.map((step, index) => {
+                  const known = library.find((candidate) => candidate.id === step.stepId);
+
+                  return (
+                    <option key={`${index}:${step.stepId}`} value={index + 1}>
+                      {`${index + 1}. ${known ? stepTitle(known.title, step.account, knownTestFile(step.testFileId, testFiles)?.name ?? null) : t('A step no longer in the library')}`}
+                    </option>
+                  );
+                })}
+              </select>
+            </Field>
+          )}
+          <p className="muted">
+            {expected === null
+              ? t('Pick a test file to check what the app offers for download against it.')
+              : t('That step waits for the file the app offers for download; once the run ends, it is compared with the expected file by content: PDF by its pages, their text and the images they draw, images pixel by pixel, ZIP files by the files inside, anything else byte for byte.')}
+          </p>
+          {downloadLost && <p className="e2e-library-warning">{t('The step that downloaded the result was removed: the last step downloads it now.')}</p>}
+        </section>
         {missing.length > 0 && (
           <p className="e2e-library-warning">{t('The project has no secret {names}: a scenario with it will not run until a project administrator adds it.', { names: missing.join(', ') })}</p>
         )}

@@ -5,6 +5,7 @@
 pub mod artifacts;
 pub mod branches;
 pub mod catalog;
+pub mod compare;
 pub mod findings;
 pub mod ingest;
 pub mod jobs;
@@ -13,6 +14,7 @@ pub mod library_scenarios;
 pub mod library_test;
 pub mod model;
 pub mod report;
+pub mod result_check;
 pub mod routes;
 pub mod runners;
 pub mod scaffold;
@@ -166,6 +168,15 @@ impl Module for E2eModule {
                 ),
             ),
             OrgTable::rows("e2e_job_test_file", format!("SELECT * FROM e2e_job_test_file WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
+            // The checks of scenario runs against their expected files (TEAM-89); where the server
+            // keeps the expected file's bytes does not go.
+            OrgTable::rows(
+                "e2e_scenario_run_check",
+                format!(
+                    "SELECT job_id, expected_file_id, expected_name, expected_sha256, download_position, download_path, download_redaction, outcome, differences, download_artifact_id, checked_at
+                     FROM e2e_scenario_run_check WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))"
+                ),
+            ),
             OrgTable::of_org("e2e_runner"),
             OrgTable::of_org("e2e_storage"),
         ]
@@ -219,6 +230,7 @@ impl Module for E2eModule {
             ("steps of scenarios", "e2e_library_scenario_step", "(scenario_id, position)", "scenario_id", scenarios_of),
             ("steps of scenario runs", "e2e_library_run_step", "(job_id, position)", "job_id", jobs_of),
             ("scenario runs", "e2e_library_scenario_run", "rowid", "job_id", jobs_of),
+            ("checks of scenario runs", "e2e_scenario_run_check", "rowid", "job_id", jobs_of),
         ] {
             let columns = key.trim_matches(|c| c == '(' || c == ')');
             let rows = org_deletion::in_batches(app, |tx| {
@@ -410,6 +422,12 @@ impl Module for E2eModule {
     fn start(&self, app: &App) {
         let app = app.clone();
 
+        // Before any comparison of this server's: checks a comparison started and never decided
+        // were being compared when the server stopped (TEAM-89).
+        if let Err(error) = result_check::abandon_unfinished(&app) {
+            tracing::warn!("could not decide the comparisons the server stopped in: {}", error.message);
+        }
+
         let spawned = std::thread::Builder::new().name("e2e-jobs".to_string()).spawn(move || {
             let mut swept: Option<Instant> = None;
 
@@ -432,6 +450,12 @@ impl Module for E2eModule {
 
                     if let Err(error) = scenarios::recover_deliveries(&app) {
                         tracing::warn!("could not open the pull requests of verified tests left behind: {}", error.message);
+                    }
+
+                    // Scenario runs that ended and whose result was not compared with the expected
+                    // file yet (TEAM-89): after a restart, or a job ended for a runner gone quiet.
+                    if let Err(error) = result_check::compare_pending(&app) {
+                        tracing::warn!("could not compare the results of scenario runs: {}", error.message);
                     }
 
                     if swept.is_none_or(|at| at.elapsed() > SWEEP_EVERY) {

@@ -3,6 +3,7 @@
 /**
  * A file of a project's tests (`GET /projects/{key}/test-files`): what an upload step of a scenario
  * uploads on the runner, as `fixtures/<name>` of the suite. `used_by` counts the scenario steps that
- * upload it: a file in use is not deleted.
+ * upload it, `expected_by` the scenarios that expect it as their result (TEAM-89): a file in use is
+ * not deleted.
  */
-export type E2eTestFile = { id: number, name: string, mime: string, size: number, sha256: string, uploadedBy: string | null, createdAt: string, usedBy: number, };
+export type E2eTestFile = { id: number, name: string, mime: string, size: number, sha256: string, uploadedBy: string | null, createdAt: string, usedBy: number, expectedBy: number, };
