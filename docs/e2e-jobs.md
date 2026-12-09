@@ -100,7 +100,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 | Request | Answer |
 |---|---|
 | `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files } }` (`model` only for an `explore` job: "Exploring the app"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository"; no `credentials` for a job without a `repo`); `null` when there is none |
-| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app") |
+| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
@@ -738,7 +738,9 @@ of the app's code or dependencies.
   job checked out, so a project pointed at another repository starts again with none; a report
   posted without a job (from CI) names no repository and does not count. Only a runner that names
   `"own-suite"` claims those; the settings say so in `mayNeedOwnSuite`, and "Explore the app" offers
-  and counts only such runners then. One that finds a suite after all runs it; a repository whose
+  and counts only such runners then. One that finds a suite after all runs it and says so with each
+  step from installing on (`repoSuite`); such a job that succeeds, or a `scenarios` job whose tests
+  were verified in the repository's suite (no `scaffold=1`), is a sign too. A repository whose
   suite was removed after it was listed still goes to any runner, and fails on one from before.
 - **Scenarios.** They go to the repository as a pull request, so a project without a repository makes
   none (409 "Tests made from an exploration go to the project's repository as a pull request, and
@@ -747,7 +749,10 @@ of the app's code or dependencies.
   (`appUrl`). Where the commit has no suite, the runner refuses when the repository already has a file
   of the scaffold in its folder ("…name another folder for it in Project settings → Tests"), makes
   the suite as above, writes the tests into it, verifies them, and posts the report with
-  `?suite=<folder>&scaffold=1`. The pull request then adds the suite's files before the tests, says
+  `?suite=<folder>&scaffold=1`, which must be the folder its claim handed. The job keeps the folder
+  and the accounts of the scaffold its last claim handed (`e2e_job.scaffold_folder`,
+  `scaffold_accounts`), so settings changed while it runs, or before a failed pull request is opened
+  again, change nothing of what it adds. The pull request then adds the suite's files before the tests, says
   so ("A new e2e suite"), and tells how to run it. Once merged, runners find it as the repository's
   suite (its config imports e2e), install it with `npm install` (it has no lockfile), and later
   scenarios go into it like into any suite. An exploration made before the project had a repository

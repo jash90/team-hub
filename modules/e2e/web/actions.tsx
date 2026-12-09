@@ -35,6 +35,8 @@ export type Failure = {
   issues: E2eIssueRef[];
   /** The result of an exploration, which is never linked to an issue (`E2eRunResult.exploration`). */
   exploration: boolean;
+  /** Where the issue's links lead. */
+  links: IssueLinks;
 };
 
 export function bugDescription(project: Project, failure: Failure): string {
@@ -44,7 +46,7 @@ export function bugDescription(project: Project, failure: Failure): string {
   if (failure.runId) {
     const origin = [failure.branch ? `${t('branch')} \`${failure.branch}\`` : '', failure.commit ? `commit \`${shortCommit(failure.commit)}\`` : ''].filter(Boolean).join(', ');
 
-    lines.push(`- ${t('Run')}: [${t('Run {id}', { id: failure.runId })}](${runPath(project.key, failure.runId)})${origin ? ` (${origin})` : ''}`);
+    lines.push(`- ${t('Run')}: [${t('Run {id}', { id: failure.runId })}](${onInstance(failure.links.baseUrl, withOrg(runPath(project.key, failure.runId), failure.links.orgId))})${origin ? ` (${origin})` : ''}`);
   }
 
   if (failure.issues.length > 0) {
@@ -137,14 +139,14 @@ export function BugDialog({ project, failure, bugTypeId, onClose, onDone }: { pr
 }
 
 /**
- * Where the links of an issue filed from a finding lead: the address of this instance
+ * Where the links of an issue filed from a failing test or a finding lead: the address of this instance
  * (`E2eProjectTests.baseUrl`) and the organization of the project (`orgId`, `?org=` as the server's
  * `run_url`). An issue is read away from this page (an e-mail, Jira, the desktop app), where a
  * path alone leads nowhere.
  */
 export type IssueLinks = { baseUrl: string; orgId: number | null };
 
-/** The links of an issue filed on the project whose Tests page is `data`; paths alone before it has loaded. */
+/** The links of an issue filed on the project whose Tests page (or test session) is `data`; paths alone before it has loaded. */
 export function issueLinks(data: Pick<E2eProjectTests, 'baseUrl' | 'orgId'> | undefined): IssueLinks {
   return { baseUrl: data?.baseUrl ?? '', orgId: data?.orgId ?? null };
 }
@@ -409,12 +411,24 @@ export function LinkDialog({ project, failure, onClose, onDone }: { project: Pro
 
 export type Acting = { kind: 'bug' | 'link' | 'forget'; failure: Failure } | { kind: 'finding'; bug: FindingBug } | { kind: 'findings'; bugs: FindingBug[] };
 
-export function failureOfTest(test: E2eTest): Failure {
+export function failureOfTest(test: E2eTest, links: IssueLinks): Failure {
   // The project's tests leave the results of explorations out.
-  return { testId: test.id, title: test.title, file: test.file, line: test.line, message: test.message, runId: test.lastRunId, branch: test.branch, commit: test.commit, issues: test.issues, exploration: false };
+  return {
+    testId: test.id,
+    title: test.title,
+    file: test.file,
+    line: test.line,
+    message: test.message,
+    runId: test.lastRunId,
+    branch: test.branch,
+    commit: test.commit,
+    issues: test.issues,
+    exploration: false,
+    links,
+  };
 }
 
-export function failureOfResult(result: E2eRunResult, run: E2eRun): Failure {
+export function failureOfResult(result: E2eRunResult, run: E2eRun, links: IssueLinks): Failure {
   return {
     testId: result.testId,
     title: result.title,
@@ -426,6 +440,7 @@ export function failureOfResult(result: E2eRunResult, run: E2eRun): Failure {
     commit: run.commit,
     issues: result.issues,
     exploration: Boolean(result.exploration),
+    links,
   };
 }
 

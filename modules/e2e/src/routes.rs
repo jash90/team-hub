@@ -230,7 +230,7 @@ async fn file_findings(State(app): State<App>, user: AuthUser, Path(id): Path<Id
 
 /// One result of a run with what its report said happened: the session view's data.
 async fn result_session(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<E2eSession> {
-    app.run(move |app| app.read(|connection| session::load(connection, &user, id))).await.map(Json)
+    app.run(move |app| app.read(|connection| session::load(connection, &user, id, base_url(app)))).await.map(Json)
 }
 
 async fn remove_run(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {

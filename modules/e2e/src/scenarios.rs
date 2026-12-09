@@ -24,7 +24,7 @@ use crate::jobs::{self, announce, job_by_id};
 use crate::model::run_by_id;
 use crate::report::{self, ParsedResult, ParsedRun};
 use crate::types::{
-    E2eJob, E2eJobKind, E2eJobState, E2eRunScenarios, E2eScenarioFile, E2eScenarioJob, E2eScenarioKind, E2eScenarioPreview, E2eScenarioRequest,
+    E2eAccount, E2eJob, E2eJobKind, E2eJobState, E2eRunScenarios, E2eScenarioFile, E2eScenarioJob, E2eScenarioKind, E2eScenarioPreview, E2eScenarioRequest,
     E2eScenarioTest, E2eScenarioVerdict, E2eStatus,
 };
 use crate::{runners, settings};
@@ -799,6 +799,23 @@ struct Verified {
     rejected: usize,
 }
 
+/// The folder and the test accounts of team-hub's own suite as the last claim of job `job_id` handed
+/// them (`e2e_job.scaffold_folder`, `scaffold_accounts`); for a job claimed before the job kept them,
+/// as the settings of project `project_id` make them now (`scaffold::folder_of`).
+pub(crate) fn handed_scaffold(connection: &Connection, job_id: Id, project_id: Id) -> ApiResult<(String, Vec<E2eAccount>)> {
+    let (folder, accounts): (Option<String>, Option<String>) =
+        connection.query_row("SELECT scaffold_folder, scaffold_accounts FROM e2e_job WHERE id = ?1", [job_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+    match (folder, accounts) {
+        (Some(folder), Some(accounts)) => Ok((folder, serde_json::from_str(&accounts)?)),
+        _ => {
+            let settings = settings::load(connection, project_id)?;
+
+            Ok((crate::scaffold::folder_of(&settings), settings.accounts))
+        }
+    }
+}
+
 /// Records the verdict of each test of the job from the report of `e2e run`: by its file and title
 /// (the generated tests are in no describe block, so a result's title is the test's own). The model's
 /// cost is charged as for an exploration (`jobs::charge_model`). With `scaffold`, the suite was made
@@ -820,9 +837,9 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
         return Err(ApiError::bad_request("The suite of the tests is a folder of the repository that is not hidden"));
     }
 
-    // team-hub's own suite goes only into the folder its claim named (`scaffold::folder_of`): its
+    // team-hub's own suite goes only into the folder its claim named (`handed_scaffold`): its
     // package.json, README.md and .gitignore must replace nothing of the repository's elsewhere.
-    if scaffold && suite != crate::scaffold::folder_of(&settings::load(tx, held.project_id)?) {
+    if scaffold && suite != handed_scaffold(tx, job_id, held.project_id)?.0 {
         return Err(ApiError::bad_request("team-hub's own suite goes into the folder its job was handed, and the runner named another"));
     }
 
@@ -842,7 +859,11 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
     }
 
     jobs::charge_model(tx, &held, run)?;
-    tx.execute("UPDATE e2e_job SET scenario_suite = ?1, scenario_scaffold = ?2 WHERE id = ?3", (suite, scaffold, job_id))?;
+    // Verified in the repository's own suite: that suite is known now (`jobs::known_suite`).
+    tx.execute(
+        "UPDATE e2e_job SET scenario_suite = ?1, scenario_scaffold = ?2, repo_suite = (repo_suite OR ?2 = 0) WHERE id = ?3",
+        (suite, scaffold, job_id),
+    )?;
     announce(tx, held.project_id, job_id, held.job.state)?;
 
     Ok((verified, rejected))
@@ -919,10 +940,10 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
     let mut files: Vec<(String, String)> = files_of(connection, job, &verified)?.into_iter().map(|file| (in_suite(&suite, &file.path), file.content)).collect();
 
     // The repository had no suite: the one the tests were verified in comes with them, made as the
-    // runner was handed it (`scaffold::for_job`), beside them in its folder.
+    // runner was handed it (`handed_scaffold`), beside them in its folder.
     if scaffolded {
-        let settings = settings::load(connection, project_id)?;
-        let scaffold = crate::scaffold::files(&job.project_key, &settings.accounts, &tests_folder(connection, job.id)?);
+        let (_, accounts) = handed_scaffold(connection, job.id, project_id)?;
+        let scaffold = crate::scaffold::files(&job.project_key, &accounts, &tests_folder(connection, job.id)?);
 
         files.splice(0..0, scaffold.into_iter().map(|file| (in_suite(&suite, &file.path), file.content)));
     }

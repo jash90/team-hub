@@ -775,7 +775,6 @@ export const exact: Record<string, string> = {
   'Only a pull request that failed to open can be opened again': 'Ponownie można otworzyć tylko pull request, którego nie udało się otworzyć',
   'The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there':
     'Pull request mógł już zostać otwarty: poszukaj jego gałęzi w repozytorium, a jeśli jej nie ma, utwórz scenariusze ponownie',
-  'no reason given': 'nie podano powodu',
   'It did not pass, and no reason was given': 'Nie przeszedł, a powodu nie podano',
   'It failed, but not by an assertion, so not on the finding, and no reason was given': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
   'a signal': 'przerwane sygnałem',

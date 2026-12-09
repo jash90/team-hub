@@ -422,6 +422,10 @@ pub struct JobPatch {
     /// The organization's model went with an exploration, but the suite's own runs instead.
     #[serde(rename = "suiteModel", skip_serializing_if = "std::ops::Not::not")]
     pub suite_model: bool,
+    /// An exploration or a `scenarios` job was handed team-hub's own suite, but runs in the
+    /// repository's: the server learns that the repository has a suite.
+    #[serde(rename = "repoSuite", skip_serializing_if = "std::ops::Not::not")]
+    pub repo_suite: bool,
 }
 
 /// Who a job's processes run as.
@@ -561,6 +565,9 @@ struct Session {
     /// be added, or the config said the suite brings one. Every word to the server says so, so
     /// that the job costs the key nothing.
     suite_model: bool,
+    /// The job was handed team-hub's own suite but found the repository's and runs in it. Every
+    /// word to the server says so, so that it learns the repository has a suite.
+    repo_suite: bool,
 }
 
 /// A line of e2e's that names an error by its code: `MODEL_UNAVAILABLE: explore runs …`.
@@ -903,6 +910,7 @@ impl JobRunner {
             said: None,
             unknown_command: false,
             suite_model: false,
+            repo_suite: false,
         };
 
         say(&match job.has_repository() {
@@ -945,7 +953,7 @@ impl JobRunner {
     async fn step(&self, session: &mut Session, step: &'static str, starting: bool) -> Result<(), Failure> {
         session.step = step;
 
-        let (id, patch) = (session.id, JobPatch { state: starting.then_some("running"), step: Some(step), commit: None, suite_model: session.suite_model });
+        let (id, patch) = (session.id, JobPatch { state: starting.then_some("running"), step: Some(step), commit: None, suite_model: session.suite_model, repo_suite: session.repo_suite });
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) if job.is_called_off() => Err(Failure::Cancelled),
             Ok(_) => Ok(()),
@@ -971,7 +979,7 @@ impl JobRunner {
 
     /// Whether a person cancelled the job. A server that cannot be asked right now has not said so.
     async fn cancelled(&self, session: &Session) -> bool {
-        let (id, patch) = (session.id, JobPatch { step: Some(session.step), suite_model: session.suite_model, ..Default::default() });
+        let (id, patch) = (session.id, JobPatch { step: Some(session.step), suite_model: session.suite_model, repo_suite: session.repo_suite, ..Default::default() });
 
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) => job.is_called_off(),
@@ -1210,6 +1218,9 @@ impl JobRunner {
                 self.own_suite(job, scaffold, model, folder, owner, session, stop).await?
             }
             Some(picked) => {
+                // Handed team-hub's own suite, the job runs in the repository's: the server hears it
+                // with the step, and knows from then on that the repository has a suite.
+                session.repo_suite = scaffold.is_some();
                 self.step(session, "installing", false).await?;
                 self.install(settings, &source, &suites, session, stop).await?;
 
@@ -2870,6 +2881,7 @@ mod tests {
             said: None,
             unknown_command: false,
             suite_model: false,
+            repo_suite: false,
         };
 
         // Only the command of the exploration is listened to.
@@ -3375,6 +3387,7 @@ mod tests {
             said: None,
             unknown_command: false,
             suite_model: false,
+            repo_suite: false,
         };
 
         session.push("\u{1b}[32m✓\u{1b}[0m signed in with hunter2hunter2");

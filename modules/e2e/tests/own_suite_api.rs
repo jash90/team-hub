@@ -317,6 +317,30 @@ async fn an_exploration_that_succeeded_in_the_repositorys_own_suite_shows_it_has
     assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await["job"]["id"], job["id"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_whose_runner_found_the_repositorys_suite_after_all_shows_it_has_one() {
+    let Hub { dev, runner, .. } = hub(Some("acme/shop")).await;
+
+    // Nothing shows acme/shop has a suite: only a runner that makes one of its own explores it.
+    let id = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await, Value::Null);
+    assert_eq!(runner.post("/jobs/claim", claim("cloud", &TODAY)).await["job"]["id"], json!(id));
+
+    // It found the repository's suite and explores in it (TEAM-63), as it says with each step.
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "installing", "commit": COMMIT, "repoSuite": true })).await;
+    runner.patch(&format!("/jobs/{id}"), json!({ "step": "exploring", "repoSuite": true })).await;
+    // Not yet a sign: the job has not succeeded.
+    assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], true);
+    let (status, posted) = runner.send_raw(Method::POST, &format!("/projects/WEB/runs?job={id}"), Some("application/json"), explore_report()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
+
+    // Now it is: a runner from before takes the next exploration.
+    assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], false);
+    let next = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await["job"]["id"], next["id"]);
+}
+
 /// An exploration of WEB's repository in the database, in `state`, done in the runner's own suite
 /// (`own_suite` 1) or the repository's (0): its id.
 fn app_job(app: &App, state: &str, own_suite: i64) -> i64 {
@@ -335,7 +359,7 @@ fn app_job(app: &App, state: &str, own_suite: i64) -> i64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_them() {
-    let Hub { host, dev, runner, .. } = hub(Some("acme/shop")).await;
+    let Hub { host, admin, dev, runner, .. } = hub(Some("acme/shop")).await;
     let (_, run) = explored(&dev, &runner, Some(COMMIT)).await;
     assert_eq!(dev.get(&format!("/runs/{run}/scenarios")).await["hasRepository"], true);
 
@@ -352,6 +376,10 @@ async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_the
     let config = claimed["scaffold"]["files"][1]["content"].as_str().unwrap();
     assert!(config.contains("tests: [\"tests/**/*.e2e.ts\"],"), "the tests' folder is one the config finds: {config}");
 
+    // The project's settings change while the job runs: it keeps the suite its runner was handed,
+    // in its folder and with its accounts, and its pull request adds that one (TEAM-63).
+    admin.put_json("/projects/WEB/settings", json!({ "directory": "qa", "accounts": [] })).await;
+
     // The runner found no suite and verified the tests in team-hub's, in e2e/.
     runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": COMMIT })).await;
     let report = json!({ "schemaVersion": "report-1", "run": {
@@ -365,7 +393,7 @@ async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_the
         ]
     } });
     // Only into the folder the claim handed: the suite's files replace nothing of the repository's elsewhere.
-    for elsewhere in ["", "apps/web"] {
+    for elsewhere in ["", "apps/web", "qa"] {
         let path = format!("/jobs/{id}/scenarios-report?suite={elsewhere}&scaffold=1");
         let (status, refused) = runner.send_raw(Method::POST, &path, Some("application/json"), report.to_string().into_bytes()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{elsewhere}: {refused}");

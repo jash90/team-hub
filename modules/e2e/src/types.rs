@@ -1138,4 +1138,8 @@ pub struct E2eSession {
     pub can_edit: bool,
     /// The issue type "Create bug" uses, when the project has one called Bug.
     pub bug_type_id: Option<Id>,
+    /// The address of this instance and the organization of the project, for the links of an
+    /// issue filed from the result (`E2eProjectTests::base_url`, `org_id`).
+    pub base_url: String,
+    pub org_id: Id,
 }
