@@ -125,7 +125,8 @@ and owners see their usage on the organization's page (`GET /api/org/storage`). 
 go past the quota is refused with 413 before its bytes are kept, and nothing is ever deleted to make
 room. A lower quota deletes nothing either. What an organization uses is the sum of running
 totals kept by triggers on the rows that name files: `org_storage.attachment_bytes` for
-attachments, and one table per module that keeps files (`e2e_storage`). Each row keeps its
+attachments, and one table per module that keeps files (`e2e_storage`: the files of test runs and
+the test files of projects). Each row keeps its
 organization, so a total also goes down when the row goes with its issue, project or run, or with
 the cleanup above; a check reads a row per total, never walks the disk. The cleanup counts every
 total again from the rows at the end of each round.
@@ -164,7 +165,10 @@ request, and at most one of an organization is being made at a time (409 otherwi
 is written to the audit log (`org.exported`); an ask that is refused is not. It is a zip
 with `data/<table>.json` for every table that holds the organization's rows, the core's and every
 module's (`Module::org_tables`), read in one snapshot of the database; the files attached to its
-issues under `files/attachments/`; and `manifest.json`, which lists the tables left out and why.
+issues under `files/attachments/`, and the files a module keeps with their bytes (`Module::org_files`:
+the test files of its projects under `files/e2e-test-files/<id>/<name>`, TEAM-89); and
+`manifest.json`, which lists the tables left out and why, and counts the files (`attachments`,
+`moduleFiles`, and the ones `missing` from disk).
 Its audit log goes in. Sign-in sessions, API tokens, digests of links, password hashes and sealed
 secrets never go in, nor any other organization's rows; the files of test runs neither (their rows
 do). Nor does what is a person's own, which no page shows an owner either: filters nobody shared,

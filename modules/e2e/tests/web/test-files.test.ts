@@ -11,7 +11,7 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined, location: { reload: () => undefined } });
 
 const { deleteBlocked, testFileEvent, testFilePath, testFilesPath, uploadAll, usage } = await import('../../web/test-files.ts');
-const { TestFiles } = await import('../../web/test-files.tsx');
+const { FileRow, TestFiles } = await import('../../web/test-files.tsx');
 const { SessionProvider } = await import('../../../../web/src/session.tsx');
 const { createElement: h } = await import('react');
 const { polish } = await import('../../web/pl.ts');
@@ -64,6 +64,24 @@ test('files go up one after another; one too large is not sent, one refused does
     { name: 'huge.zip', message: 'huge.zip is too large' },
     { name: 'taken.csv', message: 'The project has a test file named taken.csv already' },
   ]);
+});
+
+test('a file is listed with its download link and what it is; one a step uses cannot be deleted, and says why', () => {
+  const file = { id: 7, name: 'faktura "1".pdf', mime: 'application/pdf', size: 2048, sha256: 'ab', uploadedBy: 'Daria Dev', createdAt: '2026-12-09T10:00:00Z', usedBy: 2 };
+  const used = render(h(FileRow, { file, canEdit: true, onDelete: () => undefined }));
+
+  assert.match(used, /<a class="e2e-test-file-name" href="\/api\/m\/e2e\/test-files\/7" download="faktura &quot;1&quot;.pdf">faktura &quot;1&quot;.pdf<\/a>/);
+  assert.match(used, /2 KB · Daria Dev · .* · used in 2 steps/);
+  assert.match(used, /title="Used by 2 scenario steps: take it out of them before deleting it"/);
+  assert.match(used, /<button[^>]*disabled=""[^>]*aria-label="Delete “faktura &quot;1&quot;.pdf”"|<button[^>]*aria-label="Delete “faktura &quot;1&quot;.pdf”"[^>]*disabled=""/);
+
+  const unused = render(h(FileRow, { file: { ...file, usedBy: 0 }, canEdit: true, onDelete: () => undefined }));
+  assert.match(unused, /not used by any step/);
+  assert.doesNotMatch(unused, /disabled=""/);
+  assert.doesNotMatch(unused, /title="Used by/);
+
+  // Who only reads the project downloads it, and is offered nothing to delete.
+  assert.doesNotMatch(render(h(FileRow, { file, canEdit: false, onDelete: () => undefined })), /<button/);
 });
 
 test('the section shows nothing it has not loaded, and every phrase of it has its Polish', () => {

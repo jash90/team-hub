@@ -42,6 +42,9 @@ pub const UPLOAD_INSTRUCTION: &str = "Upload the given file into the page's file
 /// The folder of the suite the runner puts a scenario's test files in (`apps/desktop/core`): not
 /// hidden, as e2e's upload tool refuses hidden paths.
 pub const FIXTURES: &str = "fixtures";
+/// The most test files one run hands its runner: what a runner takes (`MAX_TEST_FILES` of
+/// `apps/desktop/core/src/jobs.rs`).
+pub const MAX_TEST_FILES: usize = 64;
 /// e2e's shortest secret (`MIN_SECRET_LENGTH` of `@e2e-dev/core`, in code points): a shorter one
 /// cannot be redacted, and the config load refuses it.
 pub const MIN_SECRET_CHARS: usize = 6;
@@ -310,6 +313,10 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
                 "The secret {name} holds the login of the test account {account}, which the scenario signs in as: e2e would hide that login in the sign-in, so leave the secret out of the steps"
             ));
         }
+    }
+
+    if files.len() > MAX_TEST_FILES {
+        return Err(format!("A scenario can upload at most {MAX_TEST_FILES} different test files: split it into shorter scenarios"));
     }
 
     let mut variables: BTreeMap<String, &String> = BTreeMap::new();
@@ -636,6 +643,13 @@ mod tests {
         assert!(test.code.contains("await agent.act(\"Upload the given file into the page's file input The file is fixtures/{{CARD}} \\\"x\\\".pdf.\");"), "{}", test.code);
         assert_eq!(test.secrets, ["CARD"], "only the act step names the secret");
         assert_eq!(test.files, ["faktura.pdf", "{{CARD}} \"x\".pdf"], "each file once, in the order of the steps");
+
+        // At most as many different files as a runner takes; the same file again counts once.
+        let many: Vec<ResolvedStep> = (1..=MAX_TEST_FILES as i64 + 1).map(|position| upload(position, Some(&format!("file-{position}.pdf")))).collect();
+        assert_eq!(library_test("x", &many, &facts(), &accounts()).unwrap_err(), "A scenario can upload at most 64 different test files: split it into shorter scenarios");
+        assert_eq!(library_test("x", &many[..MAX_TEST_FILES], &facts(), &accounts()).unwrap().files.len(), MAX_TEST_FILES);
+        let again: Vec<ResolvedStep> = (1..=MAX_TEST_FILES as i64 + 1).map(|position| upload(position, Some("same.pdf"))).collect();
+        assert_eq!(library_test("x", &again, &facts(), &accounts()).unwrap().files, ["same.pdf"]);
 
         // An upload that names no file cannot run.
         assert_eq!(library_test("x", &[upload(1, None)], &facts(), &accounts()).unwrap_err(), "Step 1 uploads a file, but names no test file");

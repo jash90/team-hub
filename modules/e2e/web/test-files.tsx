@@ -14,7 +14,8 @@ import { useRemote } from '@/session.tsx';
 
 import { deleteBlocked, testFileEvent, testFilePath, testFilesPath, uploadAll, usage, type UploadProblem } from './test-files.ts';
 
-function FileRow({ file, canEdit, onDelete }: { file: E2eTestFile; canEdit: boolean; onDelete: () => void }) {
+/** One file: its name a download link, what it is, and, for who edits, deleting it unless a step uses it. */
+export function FileRow({ file, canEdit, onDelete }: { file: E2eTestFile; canEdit: boolean; onDelete: () => void }) {
   const [phrase, vars] = usage(file);
   const blocked = deleteBlocked(file);
 

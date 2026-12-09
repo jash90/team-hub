@@ -60,7 +60,8 @@ pub const SCENARIO_RUN_FILE: &str = "tests/scenario.e2e.ts";
 /// "Test files"): its upload steps name `fixtures/<name>` (`hub_mod_e2e::library_test::FIXTURES`). Not
 /// hidden: e2e's upload tool refuses hidden paths.
 pub const FIXTURES: &str = "fixtures";
-/// The test files one scenario's run is handed, at most, and the largest one (the server takes 25 MB).
+/// The test files one scenario's run is handed, at most (`hub_mod_e2e::library_test::MAX_TEST_FILES`), and
+/// the largest one (the server takes 25 MB).
 const MAX_TEST_FILES: usize = 64;
 const MAX_TEST_FILE_BYTES: u64 = 25 * 1024 * 1024;
 /// The files of tests one job verifies, at most, and what they hold together.

@@ -1300,6 +1300,8 @@ export const patterns: Record<string, string> = {
     'Krok {number} to logowanie: jego tekst nie może wskazywać sekretu o nazwie username ani password',
   'Step {number} signs in, but names no test account': 'Krok {number} to logowanie, ale nie wskazuje konta testowego',
   'Step {number} uploads a file, but names no test file': 'Krok {number} wczytuje plik, ale nie wskazuje pliku testowego',
+  'A scenario can upload at most {max} different test files: split it into shorter scenarios':
+    'Scenariusz może wczytać najwyżej {max} różnych plików testowych: podziel go na krótsze scenariusze',
   "The test file {name} is not among the project's test files: upload it in Project settings → Tests, or pick another":
     'Pliku testowego {name} nie ma wśród plików testowych projektu: wgraj go w Ustawienia projektu → Testy albo wybierz inny',
   // What the runner says when a scenario's test file does not come (apps/desktop/core, TEAM-89).
