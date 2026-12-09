@@ -214,6 +214,16 @@ async fn a_test_account_has_a_login_people_see_and_a_password_sealed_for_it_apar
     assert_eq!((handed["E2E_USER_LEAD_USERNAME"].as_str(), handed["E2E_USER_LEAD_PASSWORD"].as_str()), (Some(LOGIN), Some(PASSWORD)));
     assert_eq!((handed["E2E_USER_ADMIN_USERNAME"].as_str(), handed["E2E_USER_ADMIN_PASSWORD"].as_str()), (Some("lea@example.test"), Some("another long one")));
 
+    // An account renamed in a save leaves nothing to a new one sent under its old name.
+    let (status, message) = admin
+        .refused(
+            Method::PUT,
+            "/projects/WEB/settings",
+            Some(json!({ "accounts": [{ "name": "owner", "login": LOGIN, "previousName": "lead" }, { "name": "lead", "login": "x@example.test" }] })),
+        )
+        .await;
+    assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "Type the password of the test account lead"));
+
     // A rename moves the password; a new one replaces it.
     admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "owner", "login": LOGIN, "previousName": "lead" }] })).await;
     let id = web_id(&app);

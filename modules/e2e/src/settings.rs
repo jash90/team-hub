@@ -673,15 +673,27 @@ fn sealed_values(connection: &Connection, project_id: Id) -> ApiResult<BTreeMap<
 fn save_accounts(app: &App, tx: &Tx, project_id: Id, stored: &[E2eAccount], accounts: &[CheckedAccount]) -> ApiResult<Vec<E2eAccount>> {
     let before = account_passwords(app, tx, project_id)?;
     let mut after: BTreeMap<String, String> = BTreeMap::new();
+    // The names other accounts of the save had before they were renamed: an account sent under one
+    // of them, without a name of its own before, is a new one, and takes nothing of the old.
+    let renamed_from: std::collections::BTreeSet<&str> =
+        accounts.iter().filter_map(|account| account.previous_name.as_deref().filter(|previous| *previous != account.name)).collect();
 
     for account in accounts {
-        let had = stored.iter().find(|known| known.name == account.stored_as()).or_else(|| stored.iter().find(|known| known.name == account.name));
+        let new = account.previous_name.is_none() && renamed_from.contains(account.name.as_str());
+        let had = match new {
+            true => None,
+            false => stored.iter().find(|known| known.name == account.stored_as()).or_else(|| stored.iter().find(|known| known.name == account.name)),
+        };
 
         if account.login.is_empty() && had.is_none_or(|had| !had.login.is_empty()) {
             return Err(ApiError::bad_request(format!("Type the login of the test account {}", account.name)));
         }
 
-        let password = account.password.clone().or_else(|| before.get(account.stored_as()).or_else(|| before.get(&account.name)).cloned());
+        let kept = match new {
+            true => None,
+            false => before.get(account.stored_as()).or_else(|| before.get(&account.name)).cloned(),
+        };
+        let password = account.password.clone().or(kept);
 
         match password {
             Some(password) => {
