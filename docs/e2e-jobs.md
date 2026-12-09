@@ -579,7 +579,8 @@ pull request in the requester's name.
   `pullRequestBranch`, `pullRequestError`). The job checks out the commit the exploration ran on (its
   job's `commit`, else the run's), in the repository the project tests, keeps the exploration's run as
   `sourceRunId` and its goal as `goal`, and the branch the exploration was asked for as `branch` (the
-  pull request's base; the repository's default branch when that is not known). It records nothing
+  pull request's base; else the ref of the project's test settings, and the repository's default
+  branch when that is a commit too). It records nothing
   (`video` and `trace` are `off`): nothing of the verification is uploaded. `POST /projects/{key}/jobs`
   does not start one (400). `GET /runs/{id}/scenarios` answers `{ defaultFolder, jobs }` (newest first)
   to anyone who sees the project, `GET /jobs/{id}/scenarios` one job's.
@@ -630,7 +631,7 @@ pull request in the requester's name.
   (`npx e2e run <files>`, `npx e2e run --exclude-tag bugbash`); an `@` from the record starts no
   mention. `pullRequestState` is then `opened` (with its URL, number and branch), `none` ("No test was
   verified, so no pull request was opened"), or `failed` with the reason (no App connection reaches the
-  repository, GitHub refused, the runner named no commit or suite). The report and the job's page show
+  repository, GitHub refused, the runner named no commit's full id or no suite). The report and the job's page show
   each test's verdict and the pull request.
 - Out of scope: tests that do not verify are not fixed, nor offered again; scenarios on a schedule.
 

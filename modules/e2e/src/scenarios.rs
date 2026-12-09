@@ -61,6 +61,7 @@ const SKIPPED: &str = "It was skipped";
 const FLAKY: &str = "It passed only on a retry";
 const NONE_VERIFIED: &str = "No test was verified, so no pull request was opened";
 const NO_COMMIT: &str = "The runner did not say which commit it verified the tests on, so no pull request was opened";
+const NOT_A_COMMIT: &str = "The runner named no commit's full id as the one it verified the tests on, so no pull request was opened";
 const NO_SUITE: &str = "The runner did not say which suite it verified the tests in, so no pull request was opened";
 
 pub fn routes() -> Router<App> {
@@ -542,10 +543,12 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
         Some(git_ref) => settings::checked_ref(&git_ref)?,
         None => settings.git_ref.clone(),
     };
-    // The branch the pull request goes to: the one the exploration was asked for.
+    // The branch the pull request goes to: the one the exploration was asked for, else the ref of
+    // the project's test settings (the repository's default branch when that is a commit too).
     let branch = explored
         .and_then(|job| job.branch.clone().or_else(|| Some(job.git_ref.clone()).filter(|git_ref| !looks_like_commit(git_ref))))
         .or_else(|| exploration.branch.clone().filter(|branch| !looks_like_commit(branch)))
+        .or_else(|| Some(settings.git_ref.clone()).filter(|git_ref| !git_ref.trim().is_empty() && !looks_like_commit(git_ref)))
         .map(|branch| settings::checked_ref(&branch))
         .transpose()?;
     // The tests take agent steps: the organization's model, unless its budget for the month is spent.
@@ -784,6 +787,12 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
     let suite: Option<String> = connection.query_row("SELECT scenario_suite FROM e2e_job WHERE id = ?1", [job.id], |row| row.get(0))?;
     let suite = suite.ok_or_else(|| ApiError::conflict(NO_SUITE))?;
     let parent = job.commit.clone().ok_or_else(|| ApiError::conflict(NO_COMMIT))?;
+
+    // The runner said it: only a commit's full id goes to GitHub as the parent.
+    if parent.len() != 40 || !looks_like_commit(&parent) {
+        return Err(ApiError::conflict(NOT_A_COMMIT));
+    }
+
     let (run_id, goal) = header_of(connection, job)?;
     let files: Vec<(String, String)> = files_of(connection, job, &verified)?.into_iter().map(|file| (in_suite(&suite, &file.path), file.content)).collect();
     let org_id = hub_app::services::orgs::project_org(connection, project_id)?;

@@ -60,7 +60,9 @@ type RunnerWork = {
   what: string[];               // agents: the run kinds it takes; e2e: ["tests"], plus "test lists" for a runner that
                                 // lists a branch's tests and finds its suites itself (claim `kinds` with "list" and "suites"),
                                 // and "explorations" for one that explores an app (claim `kinds` with "explore", TEAM-25;
-                                // runners deployed before it do not say so, and explorations wait until a runner is updated)
+                                // runners deployed before it do not say so, and explorations wait until a runner is updated);
+                                // a runner that also names "scenarios" verifies the tests made from an exploration
+                                // (TEAM-30, `docs/e2e-jobs.md` → "Scenarios from an exploration"), and such jobs wait for one
   projects: string[] | null;    // project keys it works for; null: any it may edit
   pinnedOnly: boolean;
   online: boolean; lastSeenAt: string;
@@ -182,6 +184,8 @@ its cap: the setting says so, the owner who turns it on accepts that, the audit 
 handover (`secret.handed`: job, runner,
 provider, model), and what the model cost counts toward the organization's monthly cap. The runner
 puts the key in the environment of `e2e explore` alone, never in a file, and masks it in the log.
+The verification of the tests made from an exploration (a `scenarios` job, TEAM-30) is handed the
+key the same way, and the runner puts it in the environment of that job's `e2e run` alone.
 That process runs the repository's code (the suite's config, setup tests and fixtures), which can
 read the key and send it anywhere: an exploration with the organization's key belongs on a ref whose
 code the organization trusts.

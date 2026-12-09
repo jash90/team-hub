@@ -50,6 +50,7 @@ if (args[0] === 'list') {
 
 if (args[0] === 'run' && args.includes('--config') && args.some((arg) => arg.endsWith('.e2e.ts'))) {
   // Tests made from an exploration: each regression test passes, each repro test fails on its assertion.
+  console.log(`model key ${process.env.TEAM_HUB_MODEL_KEY}`);
   const files = args.slice(1).filter((arg) => arg.endsWith('.e2e.ts'));
   const config = fs.readFileSync(args[args.indexOf('--config') + 1], 'utf8');
   const results = files.flatMap((file) => [...fs.readFileSync(file, 'utf8').matchAll(/^test\(("(?:[^"\\]|\\.)*")/gm)].map((match, index) => {
@@ -752,6 +753,32 @@ async fn a_scenarios_job_writes_its_tests_into_the_suite_verifies_them_once_and_
     let log = hub.job_log(job);
     assert!(log.iter().any(|line| line == "$ npx --no -- e2e list --reporter json"), "{log:#?}");
     assert!(log.iter().any(|line| line.contains("2 verified, 0 left out")), "{log:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scenarios_job_takes_the_organizations_model_with_its_key_in_the_run_of_its_tests_alone() {
+    let (bench, hub, _host) = ready("scenarios-model", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    organization_model(&hub, &bench, "messages");
+    let job = hub.queue_scenarios_job(&[("tests/exploration-15.e2e.ts", REGRESSION)]);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    assert_eq!(hub.job(job)["state"], "succeeded", "{:#}", hub.job(job));
+    let (_, report) = hub.state().e2e.scenario_reports[&job].clone();
+    let seen = &report["seen"];
+    // The model is built in the config, from the key in the environment of that e2e run alone.
+    let config = seen["config"].as_str().unwrap();
+    assert!(config.contains("createAnthropic({ apiKey: process.env.TEAM_HUB_MODEL_KEY, baseURL: \"http://127.0.0.1:4010/v1\" })(\"claude-sonnet-5-5\")"), "{config}");
+    assert!(!config.contains("sk-org-model-key-0001"), "the key is in no file: {config}");
+    assert_eq!(seen["key"], "sk-org-model-key-0001");
+    let browsers = hub_desktop_core::headless::Folders::under(bench.data.path()).browsers;
+    assert_eq!(std::fs::read_to_string(browsers.join("model-key-seen.txt")).unwrap(), "install: none\nbrowser install: none\n");
+
+    // The log never shows the key.
+    let log = hub.job_log(job);
+    assert!(log.iter().any(|line| line == "model key ***"), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains("sk-org-model-key-0001")), "{log:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -758,6 +758,8 @@ export const exact: Record<string, string> = {
   'No test was verified, so no pull request was opened': 'Żaden test nie przeszedł weryfikacji, więc nie otwarto pull requesta',
   'The runner did not say which commit it verified the tests on, so no pull request was opened':
     'Runner nie podał, na którym commicie sprawdził testy, więc nie otwarto pull requesta',
+  "The runner named no commit's full id as the one it verified the tests on, so no pull request was opened":
+    'Runner nie podał pełnego identyfikatora commita, na którym sprawdził testy, więc nie otwarto pull requesta',
   'The runner did not say which suite it verified the tests in, so no pull request was opened':
     'Runner nie podał, w którym zestawie sprawdził testy, więc nie otwarto pull requesta',
   'A pull request of files needs at least one file': 'Pull request z plikami potrzebuje co najmniej jednego pliku',

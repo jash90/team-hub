@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{member, person, project, test_app_with, Client, CodeHost};
+use common::{member, person, person_in, project, test_app_with, Client, CodeHost};
 use hub_app::App;
 use hub_core::{ProjectRole, Role};
 use serde_json::{json, Value};
@@ -346,4 +346,41 @@ async fn a_requester_without_a_linked_account_gets_the_pull_request_from_the_git
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].as_user, Some(dev.user.id));
     assert_eq!(requests[0].files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [format!("tests/exploration-{run}.e2e.ts")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_commits_full_id_from_the_runner_goes_to_github_as_the_parent() {
+    let Hub { host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let id = started(&dev, &runner, run, json!({ "steps": [1] })).await;
+    runner.patch(&format!("/jobs/{id}"), json!({ "commit": "main" })).await;
+    let report = run_report(vec![result(&format!("tests/exploration-{run}.e2e.ts"), "Cart quantities", "passed", None)]);
+    runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report).await;
+    assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
+
+    let job = viewer.get(&format!("/jobs/{id}/scenarios")).await;
+    assert_eq!(job["pullRequestState"], "failed");
+    assert!(job["pullRequestError"].as_str().unwrap().contains("no commit's full id"), "{job}");
+    assert!(opened(&host).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_organization_neither_sees_starts_nor_verifies_the_scenarios_of_an_exploration() {
+    let Hub { app, dev, runner, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let id = dev.post(&format!("/runs/{run}/scenarios"), json!({ "steps": [1] })).await["job"]["id"].as_i64().unwrap();
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?))
+        .unwrap();
+    let olga = person_in(&app, 2, "Olga Other", Role::Admin);
+
+    assert_eq!(olga.refused(Method::GET, &format!("/runs/{run}/scenarios"), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(olga.refused(Method::POST, &format!("/runs/{run}/scenarios/preview"), Some(json!({ "steps": [1] }))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(olga.refused(Method::POST, &format!("/runs/{run}/scenarios"), Some(json!({ "steps": [1] }))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(olga.refused(Method::GET, &format!("/jobs/{id}/scenarios"), None).await.0, StatusCode::NOT_FOUND);
+    // Her runner, of the same name as this organization's, is offered nothing of it.
+    assert_eq!(olga.post("/jobs/claim", claim("cloud")).await, Value::Null);
+    assert_eq!(runner.post("/jobs/claim", claim("cloud")).await["job"]["id"], json!(id));
+    let (status, _) = olga.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), run_report(vec![])).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
