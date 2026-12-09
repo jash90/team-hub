@@ -533,6 +533,19 @@ CREATE TABLE e2e_library_run_step (
 );
 CREATE INDEX e2e_library_run_step_by_step ON e2e_library_run_step (step_id) WHERE step_id IS NOT NULL;
 "#,
+    // Test accounts with a login and a password of their own (TEAM-89, `docs/e2e-jobs.md` →
+    // "Without a suite in the repository"): `e2e_settings.accounts` holds [{"name", "login"}] and each
+    // password is sealed for its account (`settings::account_key`). The accounts of the old shape are
+    // turned into the new one by `settings::migrate_accounts`, which keeps the secrets they named.
+    r#"
+-- A secret of the project that held a test account's user name or password before accounts had
+-- their own: no account uses it any more, and it is shown as such until a person removes it.
+CREATE TABLE e2e_former_account_secret (
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    PRIMARY KEY (project_id, name)
+);
+"#,
 ];
 
 #[cfg(test)]

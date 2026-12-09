@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eAccount } from '@/bindings/E2eAccount.ts';
+import type { E2eAccountInput } from '@/bindings/E2eAccountInput.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { RepositoryInput } from '@/components/repository-input.tsx';
@@ -61,55 +62,69 @@ function Variables({ rows, disabled, onChange }: { rows: Variable[]; disabled: b
   );
 }
 
-/**
- * The names of the secrets the project will have once the form is saved: the stored ones that are
- * not being removed, and the ones being added.
- */
-export function secretsAfterSave(stored: string[], changes: Record<string, string | null>): string[] {
-  const kept = stored.filter((name) => changes[name] !== null);
-  const added = Object.keys(changes).filter((name) => !stored.includes(name) && changes[name] !== null);
+/** A test account as the form holds it: what is typed, whether a password is stored, and the name it was saved under (null for a new one). */
+export type AccountRow = { name: string; login: string; password: string; hasPassword: boolean; savedAs: string | null };
 
-  return [...kept, ...added].sort();
+/** The rows of the accounts as the server holds them: no password typed yet. */
+export function accountRows(accounts: E2eAccount[]): AccountRow[] {
+  return accounts.map((account) => ({ name: account.name, login: account.login, password: '', hasPassword: account.hasPassword, savedAs: account.name }));
 }
 
-/** The accounts as they are saved: the rows with a name, each trimmed. */
-export function accountsToSave(rows: E2eAccount[]): E2eAccount[] {
+/**
+ * The accounts as they are saved: the rows with a name, name and login trimmed, a password only
+ * when one was typed (none keeps the stored one), and the name it was saved under when it changed,
+ * so that its stored password goes with it.
+ */
+export function accountsToSave(rows: AccountRow[]): E2eAccountInput[] {
   return rows
     .filter((row) => row.name.trim() !== '')
-    .map((row) => ({ name: row.name.trim(), usernameSecret: row.usernameSecret.trim(), passwordSecret: row.passwordSecret.trim() }));
+    .map((row) => {
+      const name = row.name.trim();
+
+      return { name, login: row.login.trim(), password: row.password === '' ? null : row.password, previousName: row.savedAs !== null && row.savedAs !== name ? row.savedAs : null };
+    });
 }
 
 /**
- * The project's test accounts (TEAM-24): a name, also the session an exploration can start signed
- * in as, and which two of the project's secrets hold its user name and its password. team-hub's own
- * suite signs in with them when the repository has no e2e suite, or the project has no repository.
+ * The project's test accounts (TEAM-24, TEAM-89): a name, also the session an exploration can start
+ * signed in as, a login, and a password that is stored for the account alone and never shown back.
+ * team-hub's own suite signs in with them when the repository has no e2e suite, or the project has
+ * no repository.
  */
-function Accounts({ rows, secrets, disabled, onChange }: { rows: E2eAccount[]; secrets: string[]; disabled: boolean; onChange: (rows: E2eAccount[]) => void }) {
-  const set = (index: number, change: Partial<E2eAccount>) => onChange(rows.map((row, at) => (at === index ? { ...row, ...change } : row)));
-  const pick = (index: number, field: 'usernameSecret' | 'passwordSecret', label: string, value: string) => (
-    <select className="input input-mono" value={value} aria-label={label} disabled={disabled} onChange={(event) => set(index, { [field]: event.target.value })}>
-      <option value="">{t('Pick a secret')}</option>
-      {[...new Set([...secrets, ...(value === '' ? [] : [value])])].map((name) => (
-        <option key={name} value={name}>
-          {name}
-        </option>
-      ))}
-    </select>
-  );
+function Accounts({ rows, disabled, onChange }: { rows: AccountRow[]; disabled: boolean; onChange: (rows: AccountRow[]) => void }) {
+  const set = (index: number, change: Partial<AccountRow>) => onChange(rows.map((row, at) => (at === index ? { ...row, ...change } : row)));
 
   return (
     <div className="e2e-vars">
       {rows.map((row, index) => (
         <div key={index} className="e2e-var">
           <input className="input input-mono" value={row.name} placeholder="admin" aria-label={t('Account name')} disabled={disabled} onChange={(event) => set(index, { name: event.target.value })} />
-          {pick(index, 'usernameSecret', t('Secret with the user name of {name}', { name: row.name }), row.usernameSecret)}
-          {pick(index, 'passwordSecret', t('Secret with the password of {name}', { name: row.name }), row.passwordSecret)}
+          <input
+            className="input"
+            value={row.login}
+            placeholder="qa@example.com"
+            autoComplete="off"
+            aria-label={t('Login of {name}', { name: row.name })}
+            disabled={disabled}
+            onChange={(event) => set(index, { login: event.target.value })}
+          />
+          <input
+            className="input"
+            type="password"
+            autoComplete="new-password"
+            value={row.password}
+            placeholder={row.hasPassword ? t('password set') : t('Password')}
+            title={row.hasPassword ? t('Empty keeps the stored password.') : undefined}
+            aria-label={t('Password of {name}', { name: row.name })}
+            disabled={disabled}
+            onChange={(event) => set(index, { password: event.target.value })}
+          />
           {!disabled && <Button variant="ghost" icon="trash" aria-label={t('Remove account')} title={t('Remove account')} onClick={() => onChange(rows.filter((_, at) => at !== index))} />}
         </div>
       ))}
       {!disabled && (
         <div>
-          <Button size="sm" icon="plus" disabled={secrets.length === 0} title={secrets.length === 0 ? t('Add the secrets with the account’s user name and password first.') : undefined} onClick={() => onChange([...rows, { name: '', usernameSecret: '', passwordSecret: '' }])}>
+          <Button size="sm" icon="plus" onClick={() => onChange([...rows, { name: '', login: '', password: '', hasPassword: false, savedAs: null }])}>
             {t('Add account')}
           </Button>
         </div>
@@ -121,9 +136,23 @@ function Accounts({ rows, secrets, disabled, onChange }: { rows: E2eAccount[]; s
 
 /**
  * Secrets by name. A stored value is never shown: it can be replaced or removed. `changes`
- * holds what the next save does: a new value for a name, or null to remove it.
+ * holds what the next save does: a new value for a name, or null to remove it. `former` are the
+ * secrets that held a test account's user name or password before accounts had their own (TEAM-89):
+ * no account uses them now, and a person removes them once nothing else reads them.
  */
-function Secrets({ stored, changes, disabled, onChange }: { stored: string[]; changes: Record<string, string | null>; disabled: boolean; onChange: (changes: Record<string, string | null>) => void }) {
+export function Secrets({
+  stored,
+  former,
+  changes,
+  disabled,
+  onChange,
+}: {
+  stored: string[];
+  former: string[];
+  changes: Record<string, string | null>;
+  disabled: boolean;
+  onChange: (changes: Record<string, string | null>) => void;
+}) {
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
   const [replacing, setReplacing] = useState<string | null>(null);
@@ -146,6 +175,9 @@ function Secrets({ stored, changes, disabled, onChange }: { stored: string[]; ch
           <div key={key} className="e2e-secret">
             <span className="mono e2e-secret-name">{key}</span>
             {change === null ? <Tag tone="red">{t('will be removed')}</Tag> : change !== undefined ? <Tag tone="amber">{isStored ? t('will be replaced') : t('new, not saved yet')}</Tag> : <Tag tone="green">{t('set')}</Tag>}
+            {isStored && change !== null && former.includes(key) && (
+              <Tag title={t('It held a test account’s user name or password before accounts had their own. A suite in the repository may still read it: remove it once nothing does.')}>{t('no longer used by accounts')}</Tag>
+            )}
             {replacing === key && (
               <input
                 className="input input-mono e2e-secret-value"
@@ -205,7 +237,7 @@ export function TestSettings({ project }: { project: Project }) {
   const [plain, setPlain] = useState<Plain | null>(null);
   const [env, setEnv] = useState<Variable[]>([]);
   const [secrets, setSecrets] = useState<Record<string, string | null>>({});
-  const [accounts, setAccounts] = useState<E2eAccount[]>([]);
+  const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [busy, run] = useBusy();
   const loaded = settings.data;
 
@@ -215,7 +247,7 @@ export function TestSettings({ project }: { project: Project }) {
       setPlain(plainOf(loaded));
       setEnv(Object.entries(loaded.env).map(([name, value]) => ({ name, value })));
       setSecrets({});
-      setAccounts(loaded.accounts);
+      setAccounts(accountRows(loaded.accounts));
     }
   }, [loaded]);
 
@@ -325,14 +357,14 @@ export function TestSettings({ project }: { project: Project }) {
         <div className="e2e-settings-group">
           <span className="field-label">{t('Secrets')}</span>
           <span className="field-hint">{t('Stored encrypted and never shown again. A runner receives them only when it takes a job of this project.')}</span>
-          <Secrets stored={loaded.secretNames} changes={secrets} disabled={!admin} onChange={setSecrets} />
+          <Secrets stored={loaded.secretNames} former={loaded.formerAccountSecrets} changes={secrets} disabled={!admin} onChange={setSecrets} />
         </div>
         <div className="e2e-settings-group">
           <span className="field-label">{t('Test accounts')}</span>
           <span className="field-hint">
-            {t('What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first. Only the password stays hidden: the user name shows in reports and traces, and the model reads it.')}
+            {t('What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none. An exploration can start signed in as one; a setup test signs in first. The login is plain text: people, the model, the reports and traces see it. The password is stored encrypted for the account alone and never shown again; it is none of the secrets above.')}
           </span>
-          <Accounts rows={accounts} secrets={secretsAfterSave(loaded.secretNames, secrets)} disabled={!admin} onChange={setAccounts} />
+          <Accounts rows={accounts} disabled={!admin} onChange={setAccounts} />
         </div>
         {admin ? (
           <div>

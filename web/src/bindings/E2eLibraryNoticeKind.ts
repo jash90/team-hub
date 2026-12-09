@@ -3,4 +3,4 @@
 /**
  * What saving a step's text changed in it, or what it should know of the secrets it names.
  */
-export type E2eLibraryNoticeKind = "secret_marker" | "secret_value" | "unknown_secret" | "username_secret" | "sign_in";
+export type E2eLibraryNoticeKind = "secret_marker" | "secret_value" | "unknown_secret" | "sign_in";

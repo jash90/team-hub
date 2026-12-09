@@ -239,7 +239,17 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
     // token, a person's own key, and the digests of links and trips under way.
     // Those an owner sets on the pages are written to the audit log, which goes into the archive.
     let token = admin.post("/api/me/tokens", json!({ "name": "laptop" })).await["token"].as_str().expect("a token").to_string();
-    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "secrets": { "SHOP_PASSWORD": "e2e-secret-value-4711" } })).await;
+    admin
+        .put(
+            "/api/m/e2e/projects/WEB/settings",
+            json!({
+                "repo": "acme/shop",
+                "secrets": { "SHOP_PASSWORD": "e2e-secret-value-4711" },
+                // A test account's password is sealed for the account (TEAM-89); its login is plain text.
+                "accounts": [{ "name": "admin", "login": "ada@example.test", "password": "e2e-account-password-4711" }],
+            }),
+        )
+        .await;
     admin.put("/api/m/jira/settings", json!({ "baseUrl": "https://acme.atlassian.net", "email": "bot@acme.dev", "token": "jira-api-token-value-4711" })).await;
     admin.post("/api/org/join-code", json!({})).await;
     app.db
@@ -269,6 +279,7 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
     let mut secrets: Vec<Vec<u8>> = [
         token.as_str(),
         "e2e-secret-value-4711",
+        "e2e-account-password-4711",
         "org-jira-token-value-4711",
         "jira-api-token-value-4711",
         "signup-join-code-4711",
@@ -662,6 +673,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO e2e_unlinked (test_id, issue_id) SELECT id, {issue} FROM e2e_test WHERE project_id = {project};
              INSERT OR IGNORE INTO e2e_settings (project_id, git_ref, directory, install_command, run_args, video, trace, timeout_minutes, updated_at)
                  VALUES ({project}, 'main', '', '', '', 'on', 'on', 30, {at});
+             INSERT INTO e2e_former_account_secret (project_id, name) VALUES ({project}, 'OLD_USER');
              INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at) VALUES ({project}, 'done', 'acme/r', 'main', 'on', 'on', {user}, {at});
              INSERT INTO e2e_job_log (job_id, seq, text) SELECT id, 1, 'log' FROM e2e_job WHERE project_id = {project};
              INSERT INTO e2e_scenario (job_id, position, kind, step, file, title, code) SELECT id, 0, 'regression', 1, 'tests/x.e2e.ts', 't', 'test' FROM e2e_job WHERE project_id = {project};

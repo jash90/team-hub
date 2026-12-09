@@ -7,8 +7,9 @@
 //! secrets: in the test it is the text `the secret NAME` and the param `NAME: secrets.get("NAME")`,
 //! a handle e2e resolves only when it fills a field, so the model reads the name alone and the
 //! reports show `<secret:NAME>`. The run's config registers exactly the secrets the steps name
-//! (`scaffold::for_scenario_run`). A test account's user name stays a plain param: it is no secret
-//! of the run, and registering it would redact it inside the sign-in's own params.
+//! (`scaffold::for_scenario_run`). A test account's login stays a plain param: it is no secret of
+//! the run, and registering it would redact it inside the sign-in's own params. Its password is
+//! the account's own (TEAM-89), which the suite declares as a credential: no secret of the run either.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,11 +76,10 @@ pub struct ResolvedStep {
 }
 
 /// What the generator knows of one of the project's secrets: whether its value is long enough to be
-/// hidden, and which test account's user name it holds, if any. Never the value.
+/// hidden. Never the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretFact {
     pub long_enough: bool,
-    pub username_of: Option<String>,
 }
 
 /// The project's secrets by name, as far as the generator may know them (`SecretFact`).
@@ -89,23 +89,16 @@ pub struct SecretFacts {
 }
 
 impl SecretFacts {
-    /// From the length of each secret's value (in characters) and the project's test accounts.
-    pub fn new(lengths: impl IntoIterator<Item = (String, usize)>, accounts: &[E2eAccount]) -> Self {
-        let by_name = lengths
-            .into_iter()
-            .map(|(name, length)| {
-                let username_of = accounts.iter().find(|account| account.username_secret == name).map(|account| account.name.clone());
-
-                (name, SecretFact { long_enough: length >= MIN_SECRET_CHARS, username_of })
-            })
-            .collect();
+    /// From the length of each secret's value (in characters).
+    pub fn new(lengths: impl IntoIterator<Item = (String, usize)>) -> Self {
+        let by_name = lengths.into_iter().map(|(name, length)| (name, SecretFact { long_enough: length >= MIN_SECRET_CHARS })).collect();
 
         Self { by_name }
     }
 
     /// From the values themselves, which are dropped: only their lengths are kept.
-    pub fn of_values(values: &BTreeMap<String, String>, accounts: &[E2eAccount]) -> Self {
-        Self::new(values.iter().map(|(name, value)| (name.clone(), value.chars().count())), accounts)
+    pub fn of_values(values: &BTreeMap<String, String>) -> Self {
+        Self::new(values.iter().map(|(name, value)| (name.clone(), value.chars().count())))
     }
 
     pub fn get(&self, name: &str) -> Option<&SecretFact> {
@@ -180,10 +173,6 @@ fn checked_secrets(position: usize, names: &[String], secrets: &SecretFacts) -> 
             return Err(format!("The secret {name} has the name a runner gives the organization's model key ({MODEL_KEY_SECRET}): rename it in Project settings → Tests"));
         }
 
-        if let Some(account) = &fact.username_of {
-            return Err(format!("The secret {name} holds the user name of the test account {account}: use the sign-in step for that account instead"));
-        }
-
         if !fact.long_enough {
             return Err(format!(
                 "The secret {name} is shorter than {MIN_SECRET_CHARS} characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests"
@@ -209,15 +198,15 @@ fn params(names: &[String], extra: &[(&str, &str)]) -> Option<String> {
 ///
 /// - an agent step: `agent.act(<its instruction>)`, each `{{NAME}}` in it as `the secret NAME`
 ///   with the param `NAME: secrets.get("NAME")`;
-/// - a sign-in: `credentials.user(<account>)`, and `agent.act` given its user name and password
-///   (the password a handle, the user name a plain string the model and the reports may show).
+/// - a sign-in: `credentials.user(<account>)`, and `agent.act` given its login and password (the
+///   password a handle, the login a plain string the model and the reports may show).
 ///
 /// Every text is a string literal (`ts_string`). Refused: no steps, a step with no instruction, a
-/// sign-in that names no account or one the project does not have or cannot sign in as, or whose text
-/// names a secret called `username` or `password` (its params' own keys), a secret the project does
-/// not have, that is shorter than e2e can hide, that holds an account's user name (the sign-in step is
-/// for that) or that has the model key's name (`MODEL_KEY_SECRET`), and two secrets e2e reads from one
-/// variable (`E2E_SECRET_<NAME>`, the name in capitals), which its config load refuses.
+/// sign-in that names no account, one the project does not have, or one without a login or a password
+/// (an account from before TEAM-89 whose secret was gone), or whose text names a secret called
+/// `username` or `password` (its params' own keys), a secret the project does not have, that is
+/// shorter than e2e can hide or that has the model key's name (`MODEL_KEY_SECRET`), and two secrets
+/// e2e reads from one variable (`E2E_SECRET_<NAME>`, the name in capitals), which its config load refuses.
 pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, accounts: &[E2eAccount]) -> Result<LibraryTest, String> {
     if steps.is_empty() {
         return Err(NO_STEPS.to_string());
@@ -254,12 +243,12 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
                     .iter()
                     .find(|known| known.name == account)
                     .ok_or_else(|| format!("Step {number} signs in as {account}, which is not one of the project's test accounts"))?;
-                let usable = secrets.get(&known.username_secret).is_some() && secrets.get(&known.password_secret).is_some_and(|fact| fact.long_enough);
+                if known.login.trim().is_empty() {
+                    return Err(format!("The test account {account} has no login: a project administrator types it in Project settings → Tests"));
+                }
 
-                if !usable {
-                    return Err(format!(
-                        "The test account {account} needs its user name and its password among the project's secrets, the password at least {MIN_SECRET_CHARS} characters: a project administrator sets them in Project settings → Tests"
-                    ));
+                if !known.has_password {
+                    return Err(format!("The test account {account} has no password: a project administrator types it in Project settings → Tests"));
                 }
 
                 if names.iter().any(|name| name == "username" || name == "password") {
@@ -335,6 +324,7 @@ impl PinnedRunner {
 /// no other. Refused: no app's address, no model key or a month's budget spent, and whatever
 /// `library_test` refuses.
 pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[ResolvedStep], requested_by: Id, on_runner: Option<&PinnedRunner>) -> ApiResult<Id> {
+    crate::settings::migrate_accounts(tx.app(), tx, project_id)?;
     let settings = crate::settings::load(tx, project_id)?;
     let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
@@ -345,7 +335,7 @@ pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[Resolved
         _ => return Err(ApiError::conflict(NO_MODEL)),
     }
 
-    let facts = SecretFacts::of_values(&crate::settings::secret_values(tx.app(), tx, project_id)?, &settings.accounts);
+    let facts = SecretFacts::of_values(&crate::settings::secret_values(tx.app(), tx, project_id)?);
     let test = library_test(name, steps, &facts, &settings.accounts).map_err(ApiError::bad_request)?;
 
     tx.execute(
@@ -520,16 +510,17 @@ mod tests {
     const ADMIN_PASSWORD: &str = "correct horse battery";
 
     fn accounts() -> Vec<E2eAccount> {
-        vec![E2eAccount { name: "admin".into(), username_secret: "ADMIN_USER".into(), password_secret: "ADMIN_PASSWORD".into() }]
+        vec![E2eAccount { name: "admin".into(), login: ADMIN_EMAIL.into(), has_password: true }]
     }
 
+    /// The project's secrets, among them the two the account `admin` named before TEAM-89, which stay.
     fn facts() -> SecretFacts {
         let values: BTreeMap<String, String> = [("CARD", CARD), ("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", ADMIN_PASSWORD), ("PIN", "1234")]
             .into_iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
 
-        SecretFacts::of_values(&values, &accounts())
+        SecretFacts::of_values(&values)
     }
 
     fn act(position: i64, title: &str, instruction: &str) -> ResolvedStep {
@@ -611,10 +602,8 @@ mod tests {
             refused(&[act(1, "Pin", "Type {{PIN}}")]),
             "The secret PIN is shorter than 6 characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests"
         );
-        assert_eq!(
-            refused(&[act(1, "Sign in", "Type {{ADMIN_USER}} as the user name")]),
-            "The secret ADMIN_USER holds the user name of the test account admin: use the sign-in step for that account instead"
-        );
+        // A secret that held an account's user name before TEAM-89 is a secret like any other now.
+        assert_eq!(library_test("x", &[act(1, "Type", "Type {{ADMIN_USER}}")], &facts(), &accounts()).unwrap().secrets, ["ADMIN_USER"]);
         assert_eq!(refused(&[sign_in(1, None)]), "Step 1 signs in, but names no test account");
         assert_eq!(refused(&[sign_in(1, Some("owner"))]), "Step 1 signs in as owner, which is not one of the project's test accounts");
 
@@ -623,12 +612,19 @@ mod tests {
         assert_eq!(refused(&long), "The test of the scenario would take more than 256 KB: split it into shorter scenarios");
         assert!(library_test("x", &long[..100], &facts(), &accounts()).is_ok());
 
-        // An account whose password is not set, or too short to be a password e2e takes.
-        let short: BTreeMap<String, String> = [("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", "abc")].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
+        // An account kept from before TEAM-89 without its login or its password (its secret was gone).
+        let without_login = [E2eAccount { login: " ".into(), ..accounts()[0].clone() }];
         assert_eq!(
-            library_test("x", &[sign_in(1, Some("admin"))], &SecretFacts::of_values(&short, &accounts()), &accounts()).unwrap_err(),
-            "The test account admin needs its user name and its password among the project's secrets, the password at least 6 characters: a project administrator sets them in Project settings → Tests"
+            library_test("x", &[sign_in(1, Some("admin"))], &facts(), &without_login).unwrap_err(),
+            "The test account admin has no login: a project administrator types it in Project settings → Tests"
         );
+        let without_password = [E2eAccount { has_password: false, ..accounts()[0].clone() }];
+        assert_eq!(
+            library_test("x", &[sign_in(1, Some("admin"))], &facts(), &without_password).unwrap_err(),
+            "The test account admin has no password: a project administrator types it in Project settings → Tests"
+        );
+        // Its secrets are no business of the sign-in: an account signs in with neither among them.
+        assert!(library_test("x", &[sign_in(1, Some("admin"))], &SecretFacts::default(), &accounts()).is_ok());
     }
 
     #[test]
@@ -637,7 +633,7 @@ mod tests {
             .into_iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
-        let facts = SecretFacts::of_values(&values, &accounts());
+        let facts = SecretFacts::of_values(&values);
         let refused = |steps: &[ResolvedStep]| library_test("x", steps, &facts, &accounts()).unwrap_err();
 
         // e2e reads each secret from E2E_SECRET_<NAME>, the name in capitals: two names, one variable.
@@ -666,7 +662,7 @@ mod tests {
     fn six_characters_are_counted_as_e2e_counts_them_in_code_points() {
         let values: BTreeMap<String, String> = [("WORD", "zażółć")].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
 
-        assert!(library_test("x", &[act(1, "a", "Type {{WORD}}")], &SecretFacts::of_values(&values, &[]), &[]).is_ok());
+        assert!(library_test("x", &[act(1, "a", "Type {{WORD}}")], &SecretFacts::of_values(&values), &[]).is_ok());
     }
 
     #[test]

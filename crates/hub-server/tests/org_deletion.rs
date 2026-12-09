@@ -540,7 +540,8 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
 
 /// A scenario of the step library uses a step of it by a foreign key without ON DELETE (TEAM-84):
 /// SQLite checks such a key at the end of the statement, so the project's deletion takes the
-/// scenario and the step together, and the job-keyed copies of a run go with the jobs.
+/// scenario and the step together, and the job-keyed copies of a run go with the jobs. The passwords
+/// of the projects' test accounts and the former account secrets go with them too (TEAM-89).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_scenarios_of_the_step_library_and_their_runs_go_with_their_organization() {
     let mut s = scene().await;
@@ -555,10 +556,13 @@ async fn the_scenarios_of_the_step_library_and_their_runs_go_with_their_organiza
         ),
         "INSERT INTO e2e_library_scenario_run (job_id, scenario_id) SELECT max(j.id), max(c.id) FROM e2e_job j, e2e_library_scenario c".to_string(),
         "INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title, status) SELECT max(j.id), 1, max(s.id), 1, 'Pay', 'passed' FROM e2e_job j, e2e_library_step s".to_string(),
+        "INSERT INTO e2e_former_account_secret (project_id, name) SELECT id, 'OLD_USER' FROM project WHERE key = 'OTH'".to_string(),
+        "INSERT INTO secret (name, nonce, sealed, hint, updated_at) SELECT 'e2e-account:' || id || ':admin', x'00', x'00', '', '' FROM project WHERE key = 'OTH'".to_string(),
     ] {
         exec(&s.app, &sql, []);
     }
-    let tables = ["e2e_library_step", "e2e_library_scenario", "e2e_library_scenario_step", "e2e_library_scenario_run", "e2e_library_run_step"];
+    let tables = ["e2e_library_step", "e2e_library_scenario", "e2e_library_scenario_step", "e2e_library_scenario_run", "e2e_library_run_step", "e2e_former_account_secret"];
+    assert_eq!(count(&s.app, "SELECT count(*) FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'", []), 1);
     for table in tables {
         assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table}"), []), 1, "{table}");
     }
@@ -572,6 +576,7 @@ async fn the_scenarios_of_the_step_library_and_their_runs_go_with_their_organiza
     for table in tables {
         assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table}"), []), 0, "{table}");
     }
+    assert_eq!(count(&s.app, "SELECT count(*) FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'", []), 0);
 }
 
 /// The stored name of attachment `id`.

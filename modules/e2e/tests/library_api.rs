@@ -17,9 +17,10 @@ use serde_json::{json, Value};
 const EXPLORATION: &str = include_str!("fixtures/report-explore-findings.json");
 /// A run of the suite: no exploration.
 const SUITE_RUN: &str = include_str!("fixtures/report-real.trimmed.json");
-/// A password of the project, and an account's user name.
+/// A password of the project, and an account's login and password.
 const PASSWORD: &str = "Tajne-Haslo-42";
 const USERNAME: &str = "owner@example.com";
+const OWNER_PASSWORD: &str = "Inne-Haslo-77";
 
 struct Hub {
     app: App,
@@ -29,8 +30,9 @@ struct Hub {
     run_id: i64,
 }
 
-/// Project WEB with two secrets, a test account and the exploration of `EXPLORATION` posted; an
-/// administrator, a member and a viewer.
+/// Project WEB with three secrets, a test account and the exploration of `EXPLORATION` posted; an
+/// administrator, a member and a viewer. The account `owner` named two of the secrets before TEAM-89
+/// and has its own login and password since: the secrets stay, holding the same values.
 async fn hub() -> Hub {
     let app = test_app();
     let admin = person(&app, "Ada Admin", Role::Admin);
@@ -42,11 +44,14 @@ async fn hub() -> Hub {
         .put_json(
             "/projects/WEB/settings",
             json!({
-                "secrets": { "SHOP_PASSWORD": PASSWORD, "OWNER_USER": USERNAME, "OWNER_PASSWORD": "Inne-Haslo-77" },
-                "accounts": [{ "name": "owner", "usernameSecret": "OWNER_USER", "passwordSecret": "OWNER_PASSWORD" }],
+                "secrets": { "SHOP_PASSWORD": PASSWORD, "OWNER_USER": USERNAME, "OWNER_PASSWORD": OWNER_PASSWORD },
             }),
         )
         .await;
+    app.db
+        .write(|tx| Ok(tx.execute(r#"UPDATE e2e_settings SET accounts = '[{"name":"owner","usernameSecret":"OWNER_USER","passwordSecret":"OWNER_PASSWORD"}]'"#, [])?))
+        .unwrap();
+    assert_eq!(hub_mod_e2e::settings::migrate_all_accounts(&app).unwrap(), 1);
 
     let run_id = post_run(&dev, EXPLORATION).await;
 
@@ -204,24 +209,30 @@ async fn a_secret_s_value_is_never_stored_in_a_step_nor_sent_back() {
             "/projects/WEB/library/steps",
             json!({
                 "title": format!("Pay with {PASSWORD}"),
-                "instruction": format!("Sign in as {USERNAME}, type {} and <secret:OWNER_PASSWORD>, then {{{{MISSING}}}} and {{{{OWNER_USER}}}}", PASSWORD.to_uppercase()),
+                "instruction": format!("Sign in as {USERNAME}, type {} and <secret:OWNER_PASSWORD>, then {{{{MISSING}}}} and {{{{OWNER_USER}}}}, then {OWNER_PASSWORD}", PASSWORD.to_uppercase()),
             }),
         )
         .await;
     let step = &created["step"];
     assert_eq!(step["title"], json!("Pay with {{SHOP_PASSWORD}}"));
-    // The user name stays plain: it is no secret to hide (the login step signs in with it).
-    assert_eq!(step["instruction"], json!(format!("Sign in as {USERNAME}, type {{{{SHOP_PASSWORD}}}} and {{{{OWNER_PASSWORD}}}}, then {{{{MISSING}}}} and {{{{OWNER_USER}}}}")));
+    // The login stays plain, though the secret the account named before TEAM-89 still holds it: it is
+    // no secret to hide (the login step signs in with it). The account's password typed in is written
+    // as e2e redacts it, and the login step is suggested.
+    assert_eq!(
+        step["instruction"],
+        json!(format!("Sign in as {USERNAME}, type {{{{SHOP_PASSWORD}}}} and {{{{OWNER_PASSWORD}}}}, then {{{{MISSING}}}} and {{{{OWNER_USER}}}}, then <secret:owner.password>"))
+    );
     assert_eq!(
         created["notices"],
         json!([
             { "kind": "secret_value", "name": "SHOP_PASSWORD", "stepIndex": null },
             { "kind": "secret_marker", "name": "OWNER_PASSWORD", "stepIndex": null },
+            { "kind": "sign_in", "name": "owner", "stepIndex": null },
             { "kind": "unknown_secret", "name": "MISSING", "stepIndex": null },
-            { "kind": "username_secret", "name": "OWNER_USER", "stepIndex": null },
         ])
     );
     assert!(!created.to_string().to_lowercase().contains(&PASSWORD.to_lowercase()), "{created}");
+    assert!(!created.to_string().contains(OWNER_PASSWORD), "{created}");
 
     // A change and a merge from an exploration take it out the same way.
     let id = step["id"].as_i64().unwrap();

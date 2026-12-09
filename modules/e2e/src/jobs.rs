@@ -603,8 +603,9 @@ struct Claim {
     kinds: Option<Vec<String>>,
 }
 
-/// What a runner is handed with a job: how to run the suite, secret values included. The
-/// one place those leave the server.
+/// What a runner is handed with a job: how to run the suite, secret values included, and the
+/// logins and passwords of the project's test accounts as `E2E_USER_<NAME>_*` among them
+/// (`settings::account_variables`). The one place those leave the server.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RunnerSettings {
@@ -811,9 +812,13 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             )?;
             announce(tx, project_id, id, E2eJobState::Claimed)?;
 
+            settings::migrate_accounts(app, tx, project_id)?;
             let mut settings = settings::load(tx, project_id)?;
-            let secrets = settings::secret_values(app, tx, project_id)?;
+            let mut secrets = settings::secret_values(app, tx, project_id)?;
             settings.secret_names = secrets.keys().cloned().collect();
+            // Each test account's login and password (TEAM-89), in the variables e2e reads them
+            // from; over a secret stored with such a name before those names were refused.
+            secrets.extend(settings::account_variables(app, tx, project_id, &settings.accounts)?);
 
             let job = job_by_id(tx, id)?;
             let install_auto = settings.install_command.is_empty();
@@ -842,7 +847,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             if let (E2eJobKind::Scenarios, Some(scaffold)) = (job.kind, &scaffold) {
                 tx.execute(
                     "UPDATE e2e_job SET scaffold_folder = ?1, scaffold_accounts = ?2 WHERE id = ?3",
-                    (&scaffold.folder, serde_json::to_string(&settings.accounts)?, id),
+                    (&scaffold.folder, serde_json::to_string(&settings::to_store(&settings.accounts))?, id),
                 )?;
             }
 

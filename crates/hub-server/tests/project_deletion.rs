@@ -45,6 +45,7 @@ async fn a_deleted_project_leaves_nothing_behind() {
                  INSERT INTO wiki_space (key, name, project_id, created_at, org_id) VALUES ('SECRET', 'Only for the project', {web}, '2026-01-01', 1);
                  INSERT INTO wiki_page (space_id, title, created_at, updated_at) SELECT id, 'Page', '', '' FROM wiki_space WHERE key = 'SECRET';
                  INSERT INTO secret (name, nonce, sealed, hint, updated_at) VALUES ('e2e:{web}:TOKEN', x'00', x'00', '', ''), ('e2e:{web}0:TOKEN', x'00', x'00', '', '');
+                 INSERT INTO secret (name, nonce, sealed, hint, updated_at) VALUES ('e2e-account:{web}:admin', x'00', x'00', '', ''), ('e2e-account:{web}0:admin', x'00', x'00', '', '');
                  INSERT INTO setting (key, value) VALUES ('agents:trust:{web}', '[]');
                  INSERT INTO link (from_kind, from_id, to_kind, to_id, relation, created_at) VALUES ('thing', '1', 'issue', '{issue}', 'x', ''), ('issue', '{issue}', 'thing', '1', 'x', '');"
             ))?;
@@ -87,6 +88,8 @@ async fn a_deleted_project_leaves_nothing_behind() {
     assert!(count(&app, "SELECT count(*) FROM wiki_space") <= pages);
     assert_eq!(count(&app, "SELECT count(*) FROM wiki_fts WHERE rowid NOT IN (SELECT id FROM wiki_page)"), 0);
     assert_eq!(texts(&app, &format!("SELECT name FROM secret WHERE name LIKE 'e2e:{web}%'")), [format!("e2e:{web}0:TOKEN")]);
+    // The passwords of its test accounts go too (TEAM-89); another project's whose id starts the same stay.
+    assert_eq!(texts(&app, &format!("SELECT name FROM secret WHERE name LIKE 'e2e-account:{web}%'")), [format!("e2e-account:{web}0:admin")]);
     assert_eq!(count(&app, &format!("SELECT count(*) FROM setting WHERE key = 'agents:trust:{web}'")), 0);
     assert!(!file.exists());
     assert!(!run_files.exists());

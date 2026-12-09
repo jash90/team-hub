@@ -62,38 +62,32 @@ export function goalProblem(goal: string): string | null {
 }
 
 /**
- * What the session field says: the project's test accounts, which team-hub's own suite signs in as,
- * offered by name when there are any.
+ * What “Start signed in as” offers (TEAM-89): no sign-in, or one of the project's test accounts by
+ * name, the session its setup test saves. Nothing else: no name typed by hand.
+ */
+export function sessionChoices(settings: E2eSettings): { value: string; label: string }[] {
+  return [{ value: '', label: t('no sign-in') }, ...settings.accounts.map((account) => ({ value: account.name, label: account.name }))];
+}
+
+/** The session a choice of `sessionChoices` sends: none, or the account's name. */
+export function sessionOf(choice: string): string | null {
+  return choice === '' ? null : choice;
+}
+
+/**
+ * What the field says under it: how an account's session comes about, and for a project with a
+ * repository, whose suite may be the one that runs, that it has to save the session under the
+ * account's name.
  */
 export function sessionHint(settings: E2eSettings): string {
   const never = t('Never type a password into the goal: the model reads it and the job list shows it.');
+  const repository = hasRepository(settings) ? ` ${t('The session must be saved in the repository’s suite under the account’s name.')}` : '';
 
-  if (settings.accounts.length > 0) {
-    return `${t('Optional: one of the project’s test accounts ({names}), or a session your suite’s setup tests save.', { names: settings.accounts.map((account) => account.name).join(', ') })} ${never}`;
+  if (settings.accounts.length === 0) {
+    return `${t('The project has no test accounts: a project administrator adds them in Project settings → Tests.')} ${never}`;
   }
 
-  return `${t('Optional: the name of a session your suite’s setup tests save, such as owner.')} ${never}`;
-}
-
-/** As long as a session's name may be (`e2e explore --session`). */
-export const SESSION_MAX = 64;
-
-/**
- * Whether a typed session can be sent: none, or the name a setup test of the suite saves it under,
- * which no option can pass for.
- */
-export function sessionProblem(session: string): string | null {
-  const name = session.trim();
-
-  if (name === '') {
-    return null;
-  }
-
-  if (name.length > SESSION_MAX || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
-    return t('A session’s name has letters, digits, “.”, “_” and “-”, at most {count}, and starts with a letter or a digit.', { count: SESSION_MAX });
-  }
-
-  return null;
+  return `${t('A test account’s setup test signs in first.')}${repository} ${never}`;
 }
 
 /**
@@ -172,8 +166,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
   const [busy, run] = useBusy();
   const goalIssue = goalProblem(goal);
-  const sessionIssue = sessionProblem(session);
-  const problem = goalIssue ?? sessionIssue;
+  const problem = goalIssue;
   const { nameable, queueExplores } = explorers(runners.data ?? [], user.id, settings);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
   // Sent once the runners are known, so the job goes where the dialog says it goes.
@@ -195,7 +188,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
         // Only one a member picked, and only with a key to ask it with: left out, the provider's
         // default when a runner takes the job, or the suite's own model without a key.
         model: orgModel ? model : null,
-        session: session.trim() === '' ? null : session.trim(),
+        session: sessionOf(session),
       });
 
       onClose();
@@ -233,24 +226,14 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
             onChange={(event) => setGoal(event.target.value)}
           />
         </Field>
-        <Field
-          label={t('Start signed in as session')}
-          hint={touched && sessionIssue ? sessionIssue : sessionHint(settings)}
-        >
-          <input
-            className="input mono"
-            maxLength={SESSION_MAX}
-            value={session}
-            placeholder={settings.accounts[0]?.name ?? 'owner'}
-            aria-label={t('Start signed in as session')}
-            list="e2e-explore-accounts"
-            onChange={(event) => setSession(event.target.value)}
-          />
-          <datalist id="e2e-explore-accounts">
-            {settings.accounts.map((account) => (
-              <option key={account.name} value={account.name} />
+        <Field label={t('Start signed in as')} hint={sessionHint(settings)}>
+          <select className="input" value={session} aria-label={t('Start signed in as')} onChange={(event) => setSession(event.target.value)}>
+            {sessionChoices(settings).map((choice) => (
+              <option key={choice.value} value={choice.value}>
+                {choice.label}
+              </option>
             ))}
-          </datalist>
+          </select>
         </Field>
         {orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>

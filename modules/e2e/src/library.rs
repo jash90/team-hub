@@ -245,53 +245,88 @@ fn markers(text: &str) -> Vec<(usize, usize, String)> {
     found
 }
 
-/// What the project's secrets are, for a step's text: their names, those an account signs in with
-/// as its user name, and the values that are replaced with their names (without the spaces around
-/// them, `MIN_SECRET_CHARS` or more, longest first, not a user name: a user name stays plain,
-/// `docs/e2e-jobs.md`).
+/// What the project's secrets are, for a step's text: their names, and the values that are replaced
+/// with their names (without the spaces around them, `MIN_SECRET_CHARS` or more, longest first). A
+/// value that is a test account's login is no such value: a login stays plain (`docs/e2e-jobs.md`),
+/// also when a secret still holds it, as the one an account named before TEAM-89 does. The password
+/// of a test account (TEAM-89), which is none of the project's secrets, is looked for too and
+/// written as e2e redacts it, `<secret:NAME.password>`: the login step signs in with it.
 #[derive(Clone, Default)]
 pub struct Secrets {
     pub names: BTreeSet<String>,
-    pub usernames: BTreeSet<String>,
-    /// (NAME, the value in ASCII lowercase, as it is looked for).
-    values: Vec<(String, String)>,
+    /// (what replaces it, the value in ASCII lowercase, as it is looked for).
+    values: Vec<(Hidden, String)>,
+}
+
+/// What a value found in a step's text is written as. Of two equal values, a password comes first:
+/// an account's password kept in a secret before TEAM-89 too is typed by the login step.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Hidden {
+    /// The password of the test account NAME: `<secret:NAME.password>`.
+    Password(String),
+    /// The project's secret NAME: `{{NAME}}`.
+    Secret(String),
+}
+
+impl Hidden {
+    fn written(&self) -> String {
+        match self {
+            Self::Secret(name) => reference(name),
+            Self::Password(account) => format!("<secret:{account}.password>"),
+        }
+    }
 }
 
 /// Names only: a debug print never shows a value.
 impl fmt::Debug for Secrets {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Secrets").field("names", &self.names).field("usernames", &self.usernames).field("values", &self.values.len()).finish()
+        let hidden: Vec<&Hidden> = self.values.iter().map(|(hidden, _)| hidden).collect();
+
+        formatter.debug_struct("Secrets").field("names", &self.names).field("values", &hidden).finish()
     }
 }
 
 impl Secrets {
-    pub fn new(values: impl IntoIterator<Item = (String, String)>, usernames: impl IntoIterator<Item = String>) -> Self {
-        let usernames: BTreeSet<String> = usernames.into_iter().collect();
+    /// From the project's secrets (name, value), its accounts' logins, and its accounts' passwords
+    /// (account, password).
+    pub fn new(
+        values: impl IntoIterator<Item = (String, String)>,
+        logins: impl IntoIterator<Item = String>,
+        passwords: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        let logins: BTreeSet<String> = logins.into_iter().map(|login| login.trim().to_ascii_lowercase()).filter(|login| !login.is_empty()).collect();
         let mut names = BTreeSet::new();
         let mut replaced = Vec::new();
-
-        for (name, value) in values {
+        let mut look_for = |hidden: Hidden, value: &str| {
             // A value saved with a space around it is still found where the text ends or goes on with punctuation.
             let value = value.trim();
 
-            if value.chars().count() >= MIN_SECRET_CHARS && !usernames.contains(&name) {
-                replaced.push((name.clone(), value.to_ascii_lowercase()));
+            if value.chars().count() >= MIN_SECRET_CHARS && !logins.contains(&value.to_ascii_lowercase()) {
+                replaced.push((hidden, value.to_ascii_lowercase()));
             }
+        };
 
+        for (name, value) in values {
+            look_for(Hidden::Secret(name.clone()), &value);
             names.insert(name);
         }
 
-        replaced.sort_by(|(a_name, a), (b_name, b)| b.len().cmp(&a.len()).then_with(|| a_name.cmp(b_name)));
+        for (account, password) in passwords {
+            look_for(Hidden::Password(account), &password);
+        }
 
-        Self { names, usernames, values: replaced }
+        replaced.sort_by(|(a_hidden, a), (b_hidden, b)| b.len().cmp(&a.len()).then_with(|| a_hidden.cmp(b_hidden)));
+
+        Self { names, values: replaced }
     }
 
-    /// The project's secrets: their values decrypted here, and only to be looked for.
+    /// The project's secrets and its accounts' passwords: decrypted here, and only to be looked for.
     pub fn of_project(app: &App, connection: &Connection, project_id: Id) -> ApiResult<Self> {
         let values = settings::secret_values(app, connection, project_id)?;
-        let usernames = settings::load(connection, project_id)?.accounts.into_iter().map(|account| account.username_secret);
+        let logins = settings::load(connection, project_id)?.accounts.into_iter().map(|account| account.login);
+        let passwords = settings::account_passwords(app, connection, project_id)?;
 
-        Ok(Self::new(values, usernames))
+        Ok(Self::new(values, logins, passwords))
     }
 }
 
@@ -307,19 +342,19 @@ fn reference(name: &str) -> String {
     format!("{{{{{name}}}}}")
 }
 
-/// The pieces of `open` with each value of a secret in it replaced with its name, and the names
-/// that replaced one added to `used`. Every place of every value is found first: where two
-/// overlap, both names are written, so no part of either stays.
-fn replace_values<'a>(open: &str, secrets: &'a Secrets, used: &mut BTreeSet<&'a str>) -> Vec<Piece> {
+/// The pieces of `open` with each value of a secret or a password in it replaced with what it is
+/// written as (`Hidden`), and what replaced one added to `used`. Every place of every value is found
+/// first: where two overlap, both are written, so no part of either stays.
+fn replace_values<'a>(open: &str, secrets: &'a Secrets, used: &mut BTreeSet<&'a Hidden>) -> Vec<Piece> {
     let lower = open.to_ascii_lowercase();
-    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    let mut found: Vec<(usize, usize, &Hidden)> = Vec::new();
 
-    for (name, value) in &secrets.values {
+    for (hidden, value) in &secrets.values {
         let step = value.chars().next().map_or(1, char::len_utf8);
         let mut from = 0;
 
         while let Some(at) = lower[from..].find(value.as_str()).map(|at| at + from) {
-            found.push((at, at + value.len(), name.as_str()));
+            found.push((at, at + value.len(), hidden));
             from = at + step;
         }
     }
@@ -351,7 +386,7 @@ fn replace_values<'a>(open: &str, secrets: &'a Secrets, used: &mut BTreeSet<&'a 
         }
 
         pieces.push(Piece::Open(open[at..start].to_string()));
-        pieces.push(Piece::Kept(names.iter().map(|name| reference(name)).collect()));
+        pieces.push(Piece::Kept(names.iter().map(|hidden| hidden.written()).collect()));
         used.extend(names);
         at = end;
     }
@@ -363,8 +398,10 @@ fn replace_values<'a>(open: &str, secrets: &'a Secrets, used: &mut BTreeSet<&'a 
 
 /// A step's text as it is saved: what e2e redacted as `<secret:NAME>` becomes `{{NAME}}`; the
 /// value of a secret of the project becomes `{{NAME}}` too, also where it is written inside
-/// `{{…}}` or `<secret:…>`; and what it should know of the secrets it names. Only the name of a
-/// secret of the project is left unread for values. A notice names a secret, never its value.
+/// `{{…}}` or `<secret:…>`, and a test account's password `<secret:ACCOUNT.password>`, as e2e
+/// redacts it, which a notice tells to sign in with the login step instead; and what it should know
+/// of the secrets it names. Only the name of a secret of the project is left unread for values. A
+/// notice names a secret or an account, never a value.
 pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNoticeKind, String)>) {
     let mut notices: Vec<(E2eLibraryNoticeKind, String)> = Vec::new();
     let mut note = |kind: E2eLibraryNoticeKind, name: &str| {
@@ -431,8 +468,10 @@ pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNotic
         })
         .collect();
 
-    for (name, _) in secrets.values.iter().filter(|(name, _)| used.contains(name.as_str())) {
-        note(E2eLibraryNoticeKind::SecretValue, name);
+    for (hidden, _) in secrets.values.iter().filter(|(hidden, _)| used.contains(hidden)) {
+        if let Hidden::Secret(name) = hidden {
+            note(E2eLibraryNoticeKind::SecretValue, name);
+        }
     }
 
     let names = secret_refs(&saved);
@@ -448,8 +487,6 @@ pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNotic
     for name in names {
         if !secrets.names.contains(&name) {
             note(E2eLibraryNoticeKind::UnknownSecret, &name);
-        } else if secrets.usernames.contains(&name) {
-            note(E2eLibraryNoticeKind::UsernameSecret, &name);
         }
     }
 
@@ -970,6 +1007,8 @@ async fn from_run(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Js
 mod tests {
     use super::*;
 
+    /// The project's secrets, among them the two the account `admin` named before TEAM-89, which stay;
+    /// `admin@example.com` is that account's login now.
     fn secrets() -> Secrets {
         Secrets::new(
             [
@@ -978,7 +1017,8 @@ mod tests {
                 ("PIN".to_string(), "1234".to_string()),
                 ("API_KEY".to_string(), "Tajne-Haslo-42-extra".to_string()),
             ],
-            ["ADMIN_USER".to_string()],
+            [" Admin@Example.com ".to_string()],
+            [],
         )
     }
 
@@ -1042,28 +1082,49 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_value_becomes_its_name_but_not_a_user_name_or_a_short_value() {
+    fn a_secret_value_becomes_its_name_but_not_a_login_or_a_short_value() {
         let (text, notices) = normalise("Sign in as admin@example.com with Tajne-Haslo-42, then tajne-haslo-42-EXTRA, PIN 1234", &secrets());
 
-        // The longer value first; letters in any case; a user name stays plain; a short value is ordinary text.
+        // The longer value first; letters in any case; a login stays plain, though a secret from before
+        // TEAM-89 still holds it; a short value is ordinary text.
         assert_eq!(text, "Sign in as admin@example.com with {{ADMIN_PASSWORD}}, then {{API_KEY}}, PIN 1234");
         assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretValue, "API_KEY".to_string()), (E2eLibraryNoticeKind::SecretValue, "ADMIN_PASSWORD".to_string())]);
         assert!(!text.contains("Tajne"));
     }
 
     #[test]
-    fn names_already_written_stay_and_unknown_or_user_name_secrets_are_noticed() {
+    fn names_already_written_stay_and_unknown_secrets_are_noticed() {
         let (text, notices) = normalise("Type {{ADMIN_PASSWORD}} then {{NOPE}} then {{ADMIN_USER}} then {{ not a name }} {{9X}}", &secrets());
 
         assert_eq!(text, "Type {{ADMIN_PASSWORD}} then {{NOPE}} then {{ADMIN_USER}} then {{ not a name }} {{9X}}");
-        assert_eq!(notices, vec![(E2eLibraryNoticeKind::UnknownSecret, "NOPE".to_string()), (E2eLibraryNoticeKind::UsernameSecret, "ADMIN_USER".to_string())]);
+        // A secret that held an account's user name before TEAM-89 is a secret like any other now.
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::UnknownSecret, "NOPE".to_string())]);
         assert_eq!(secret_refs("{{A}} {{B_2}} {{A}} {{}} {{x y}}"), vec!["A", "B_2"]);
         assert_eq!(secret_refs("{{{C}}} and {{{{D}}"), vec!["C", "D"]);
     }
 
     #[test]
+    fn a_typed_account_password_is_written_as_e2e_redacts_it_and_asks_for_the_login_step() {
+        // The account's password is its own (TEAM-89), none of the project's secrets.
+        let secrets = Secrets::new(
+            [("API_KEY".to_string(), "sk-test-123456".to_string())],
+            ["owner@example.com".to_string()],
+            [("owner".to_string(), "Hunter2-Hunter2".to_string()), ("short".to_string(), "abc".to_string())],
+        );
+        let (text, notices) = normalise("Sign in as owner@example.com with hunter2-HUNTER2, or {{Hunter2-Hunter2}}, then use sk-test-123456 and abc", &secrets);
+
+        assert_eq!(text, "Sign in as owner@example.com with <secret:owner.password>, or <secret:owner.password>, then use {{API_KEY}} and abc");
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretValue, "API_KEY".to_string()), (E2eLibraryNoticeKind::SignIn, "owner".to_string())]);
+        assert!(!secrets.names.contains("owner"), "a password is no secret a step can name");
+        assert!(!format!("{text}{notices:?}{secrets:?}").to_lowercase().contains("hunter2"));
+        // Saved again, it stays as it is.
+        assert_eq!(normalise(&text, &secrets).0, text);
+        assert!(looks_like_sign_in("Start", &text));
+    }
+
+    #[test]
     fn a_value_inside_a_name_already_written_is_left_alone() {
-        let secrets = Secrets::new([("SECRET".to_string(), "SECRET".to_string())], []);
+        let secrets = Secrets::new([("SECRET".to_string(), "SECRET".to_string())], [], []);
         let (text, notices) = normalise("{{SECRET}} and SECRET and <secret:SECRET>", &secrets);
 
         assert_eq!(text, "{{SECRET}} and {{SECRET}} and {{SECRET}}");
@@ -1089,7 +1150,7 @@ mod tests {
     #[test]
     fn a_value_written_as_a_name_or_inside_a_marker_is_replaced_and_never_noticed() {
         // A token shaped like a secret's name: a value, not a name of the project.
-        let secrets = Secrets::new([("GH_TOKEN".to_string(), "ghp_AbC123xyz".to_string()), ("PW".to_string(), "Tajne-Haslo-42".to_string())], []);
+        let secrets = Secrets::new([("GH_TOKEN".to_string(), "ghp_AbC123xyz".to_string()), ("PW".to_string(), "Tajne-Haslo-42".to_string())], [], []);
         let (text, notices) = normalise("Use {{ghp_AbC123xyz}}, <secret:GHP_abc123XYZ>, <secret:admin:Tajne-Haslo-42> and {{GH_TOKEN}}", &secrets);
 
         assert_eq!(text, "Use {{GH_TOKEN}}, {{GH_TOKEN}}, <secret:admin:{{PW}}> and {{GH_TOKEN}}");
@@ -1105,7 +1166,7 @@ mod tests {
 
     #[test]
     fn two_values_that_overlap_leave_no_part_of_either() {
-        let secrets = Secrets::new([("A".to_string(), "abcdefgh".to_string()), ("B".to_string(), "efghijkl".to_string())], []);
+        let secrets = Secrets::new([("A".to_string(), "abcdefgh".to_string()), ("B".to_string(), "efghijkl".to_string())], [], []);
         let (text, notices) = normalise("Type abcdefghijkl, then aaefghijkl", &secrets);
 
         assert_eq!(text, "Type {{A}}{{B}}, then aa{{B}}");
@@ -1114,7 +1175,7 @@ mod tests {
 
     #[test]
     fn a_value_that_starts_in_the_braces_of_another_value_written_as_a_name_is_replaced_too() {
-        let secrets = Secrets::new([("A".to_string(), "abcdefgh".to_string()), ("B".to_string(), "}}xyz12".to_string())], []);
+        let secrets = Secrets::new([("A".to_string(), "abcdefgh".to_string()), ("B".to_string(), "}}xyz12".to_string())], [], []);
         let (text, _) = normalise("Type {{abcdefgh}}xyz12", &secrets);
 
         assert_eq!(text, "Type {{{{A}}{{B}}");
@@ -1123,12 +1184,12 @@ mod tests {
 
     #[test]
     fn a_value_saved_with_spaces_around_it_is_found_at_the_edge_of_a_text() {
-        let secrets = Secrets::new([("PW".to_string(), " Tajne-Haslo-42 ".to_string())], []);
+        let secrets = Secrets::new([("PW".to_string(), " Tajne-Haslo-42 ".to_string())], [], []);
 
         assert_eq!(normalise("Tajne-Haslo-42", &secrets).0, "{{PW}}");
         assert_eq!(normalise("Type Tajne-Haslo-42.", &secrets).0, "Type {{PW}}.");
         // Without its spaces it is too short to be looked for.
-        assert_eq!(normalise("abc12", &Secrets::new([("PIN".to_string(), " abc12 ".to_string())], [])).0, "abc12");
+        assert_eq!(normalise("abc12", &Secrets::new([("PIN".to_string(), " abc12 ".to_string())], [], [])).0, "abc12");
     }
 
     #[test]

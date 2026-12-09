@@ -18,6 +18,7 @@ const APP_URL: &str = "http://127.0.0.1:4173/shop";
 const GOAL: &str = "Explore the cart like a first-time buyer and stop before paying";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PASSWORD: &str = "correct horse battery";
+const LOGIN: &str = "ada@example.test";
 /// What a runner of today says it does.
 const TODAY: [&str; 7] = ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite"];
 /// A runner from before TEAM-24: it explores and verifies, but only in the repository's own suite.
@@ -31,8 +32,8 @@ struct Hub {
     runner: Client,
 }
 
-/// Project WEB with an app to explore and a test account, `admin`, whose user name and password are
-/// two of its secrets; no repository unless `repo`.
+/// Project WEB with an app to explore and a test account, `admin`, with its login and password
+/// (TEAM-89); no repository unless `repo`.
 async fn hub(repo: Option<&str>) -> Hub {
     let host = Arc::new(CodeHost::default());
     let app = test_app_with(host.clone());
@@ -45,8 +46,7 @@ async fn hub(repo: Option<&str>) -> Hub {
             "/projects/WEB/settings",
             json!({
                 "repo": repo, "appUrl": APP_URL,
-                "secrets": { "ADMIN_USER": "ada@example.test", "ADMIN_PASSWORD": PASSWORD },
-                "accounts": [{ "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" }],
+                "accounts": [{ "name": "admin", "login": LOGIN, "password": PASSWORD }],
             }),
         )
         .await;
@@ -114,77 +114,212 @@ fn audit_details(app: &App) -> String {
         .join("\n")
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn test_accounts_name_two_of_the_projects_secrets_each_and_a_secret_an_account_uses_stays() {
-    let Hub { app, admin, dev, .. } = hub(None).await;
+fn texts(app: &App, sql: &str) -> Vec<String> {
+    app.read(|connection| hub_app::db::query_all(connection, sql, [], |row| row.get::<_, String>(0))).expect(sql)
+}
 
+fn exec(app: &App, sql: &str) {
+    app.db.write(|tx| Ok(tx.execute_batch(sql)?)).expect(sql);
+}
+
+fn web_id(app: &App) -> i64 {
+    app.read(|connection| Ok(connection.query_row("SELECT id FROM project WHERE key = 'WEB'", [], |row| row.get(0))?)).unwrap()
+}
+
+/// The names in the core's `secret` table that hold the passwords of WEB's test accounts.
+fn account_keys(app: &App) -> Vec<String> {
+    texts(app, &format!("SELECT name FROM secret WHERE substr(name, 1, length('e2e-account:{0}:')) = 'e2e-account:{0}:' ORDER BY name", web_id(app)))
+}
+
+/// What a runner of today is handed as the job's environment with the claim of the exploration it queues.
+async fn handed_secrets(dev: &Client, runner: &Client) -> Value {
+    let id = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/jobs/claim", claim("cloud", &TODAY)).await;
+    assert_eq!(claimed["job"]["id"], json!(id));
+    runner.post(&format!("/jobs/{id}/finish"), json!({ "error": "done looking" })).await;
+
+    claimed["settings"]["secrets"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_account_has_a_login_people_see_and_a_password_sealed_for_it_apart_from_the_projects_secrets() {
+    let Hub { app, admin, dev, runner, .. } = hub(None).await;
+
+    // The login is shown; the password is not, nor is it one of the project's secrets.
     let settings = dev.get("/projects/WEB/settings").await;
-    assert_eq!(settings["accounts"], json!([{ "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" }]));
-    assert_eq!(settings["secretNames"], json!(["ADMIN_PASSWORD", "ADMIN_USER"]));
-    // The audit log names the accounts and secrets, never a value.
+    assert_eq!(settings["accounts"], json!([{ "name": "admin", "login": LOGIN, "hasPassword": true }]));
+    assert_eq!((settings["secretNames"].clone(), settings["formerAccountSecrets"].clone()), (json!([]), json!([])));
+    assert!(!settings.to_string().contains(PASSWORD), "{settings}");
+    let stored = texts(&app, "SELECT accounts FROM e2e_settings");
+    assert_eq!(stored, [format!(r#"[{{"name":"admin","login":"{LOGIN}"}}]"#)]);
+    assert_eq!(account_keys(&app), [format!("e2e-account:{}:admin", web_id(&app))]);
+    // The audit log names the account's password by the account, never its value.
     let audited = audit_details(&app);
-    assert!(audited.contains("ADMIN_PASSWORD") && !audited.contains(PASSWORD), "{audited}");
+    assert!(!audited.contains(PASSWORD), "{audited}");
+    assert_eq!(texts(&app, "SELECT target_label FROM org_audit WHERE kind = 'secret.set'"), ["account admin"]);
+
+    // The runner gets the login and the password in the variables e2e reads them from.
+    let handed = handed_secrets(&dev, &runner).await;
+    assert_eq!((handed["E2E_USER_ADMIN_USERNAME"].as_str(), handed["E2E_USER_ADMIN_PASSWORD"].as_str()), (Some(LOGIN), Some(PASSWORD)));
 
     // Only an administrator changes them.
-    let none = json!({ "accounts": [] });
-    assert_eq!(dev.refused(Method::PUT, "/projects/WEB/settings", Some(none)).await.0, StatusCode::FORBIDDEN);
+    let (status, _) = dev.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "accounts": [] }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
-    // An account names secrets the project has.
-    let missing = json!({ "accounts": [{ "name": "lead", "usernameSecret": "LEAD_USER", "passwordSecret": "ADMIN_PASSWORD" }] });
-    let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(missing)).await;
-    assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "The test account lead uses the secret LEAD_USER, which this project does not have: add it under Secrets, or pick another"));
-
-    // ...and the save that adds them with it takes both.
-    let together = json!({
-        "secrets": { "LEAD_USER": "lea@example.test", "LEAD_PASSWORD": "another long one" },
-        "accounts": [
-            { "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" },
-            { "name": "team.lead", "usernameSecret": "LEAD_USER", "passwordSecret": "LEAD_PASSWORD" }
-        ],
-    });
-    assert_eq!(admin.put_json("/projects/WEB/settings", together).await["accounts"].as_array().map(Vec::len), Some(2));
-
-    // e2e refuses a password shorter than 6 characters (every command of the suite would fail on its
-    // config), so an account is refused with one: a secret replaced by a short value, or an account
-    // pointed at one. Nothing of that save is kept.
-    for change in [
-        json!({ "secrets": { "LEAD_PASSWORD": "12345" } }),
-        json!({ "secrets": { "PIN": "12345" }, "accounts": [{ "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "PIN" }] }),
+    // A new account needs a login and a password; a password e2e takes, never echoed back.
+    for (lead, why) in [
+        (json!({ "name": "lead", "login": "lea@example.test" }), "Type the password of the test account lead"),
+        (json!({ "name": "lead", "login": " ", "password": "another long one" }), "Type the login of the test account lead"),
+        (json!({ "name": "lead", "login": "lea@example.test", "password": "12345" }), "The password of the test account lead needs at least 6 characters: e2e refuses a shorter one"),
     ] {
-        let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(change)).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
-        assert!(message.contains("needs a password of at least 6 characters in the secret") && !message.contains("12345"), "{message}");
+        let accounts = json!({ "accounts": [{ "name": "admin", "login": LOGIN }, lead] });
+        let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(accounts)).await;
+        assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, why));
     }
-    let kept = dev.get("/projects/WEB/settings").await;
-    assert!(!kept["secretNames"].as_array().unwrap().contains(&json!("PIN")), "{kept}");
-
-    // A secret an account uses cannot be removed: nothing of that save is kept.
-    let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "ref": "develop", "secrets": { "LEAD_USER": null } }))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(message.contains("uses the secret LEAD_USER"), "{message}");
-    let kept = dev.get("/projects/WEB/settings").await;
-    assert!(kept["secretNames"].as_array().unwrap().contains(&json!("LEAD_USER")));
-    assert_ne!(kept["ref"], "develop");
 
     // Names are sessions' names, and never two that e2e takes for one account.
     for (accounts, why) in [
-        (json!([{ "name": "-admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" }]), "cannot name a test account"),
-        (
-            json!([
-                { "name": "svc-a", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" },
-                { "name": "svc_a", "usernameSecret": "LEAD_USER", "passwordSecret": "LEAD_PASSWORD" }
-            ]),
-            "are one account to e2e",
-        ),
+        (json!([{ "name": "-admin", "login": LOGIN, "password": PASSWORD }]), "cannot name a test account"),
+        (json!([{ "name": "svc-a", "login": "a", "password": PASSWORD }, { "name": "svc_a", "login": "b", "password": PASSWORD }]), "are one account to e2e"),
     ] {
         let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "accounts": accounts }))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{why}");
         assert!(message.contains(why), "{message}");
     }
 
-    // Dropping an account frees its secrets.
-    let only_admin = json!({ "accounts": [{ "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "ADMIN_PASSWORD" }], "secrets": { "LEAD_USER": null, "LEAD_PASSWORD": null } });
-    assert_eq!(admin.put_json("/projects/WEB/settings", only_admin).await["secretNames"], json!(["ADMIN_PASSWORD", "ADMIN_USER"]));
+    // An empty password keeps the stored one: its sealed bytes stay as they were, and nothing is audited of it.
+    let sealed = || texts(&app, "SELECT hex(sealed) FROM secret WHERE substr(name, 1, 12) = 'e2e-account:' ORDER BY name");
+    let before = sealed();
+    let kept = admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "admin", "login": "ada.admin@example.test", "password": "" }] })).await;
+    assert_eq!(kept["accounts"], json!([{ "name": "admin", "login": "ada.admin@example.test", "hasPassword": true }]));
+    assert_eq!(sealed(), before);
+    assert_eq!(texts(&app, "SELECT target_label FROM org_audit WHERE kind LIKE 'secret.%' ORDER BY id"), ["account admin"]);
+    // The plain settings' entry shows the login that changed, as the accounts are stored.
+    let changed = texts(&app, "SELECT detail FROM org_audit WHERE kind = 'settings.changed' ORDER BY id DESC LIMIT 1").remove(0);
+    assert!(changed.contains("ada.admin@example.test") && !changed.contains("hasPassword"), "{changed}");
+
+    // A second account, then the two swap names: each password goes with its account.
+    admin
+        .put_json(
+            "/projects/WEB/settings",
+            json!({ "accounts": [{ "name": "admin", "login": LOGIN }, { "name": "lead", "login": "lea@example.test", "password": "another long one" }] }),
+        )
+        .await;
+    let swapped = json!({ "accounts": [
+        { "name": "lead", "login": LOGIN, "previousName": "admin" },
+        { "name": "admin", "login": "lea@example.test", "previousName": "lead" },
+    ] });
+    admin.put_json("/projects/WEB/settings", swapped).await;
+    let handed = handed_secrets(&dev, &runner).await;
+    assert_eq!((handed["E2E_USER_LEAD_USERNAME"].as_str(), handed["E2E_USER_LEAD_PASSWORD"].as_str()), (Some(LOGIN), Some(PASSWORD)));
+    assert_eq!((handed["E2E_USER_ADMIN_USERNAME"].as_str(), handed["E2E_USER_ADMIN_PASSWORD"].as_str()), (Some("lea@example.test"), Some("another long one")));
+
+    // A rename moves the password; a new one replaces it.
+    admin.put_json("/projects/WEB/settings", json!({ "accounts": [{ "name": "owner", "login": LOGIN, "previousName": "lead" }] })).await;
+    let id = web_id(&app);
+    assert_eq!(account_keys(&app), [format!("e2e-account:{id}:owner")]);
+    let handed = handed_secrets(&dev, &runner).await;
+    assert_eq!(handed["E2E_USER_OWNER_PASSWORD"].as_str(), Some(PASSWORD));
+    assert!(handed.get("E2E_USER_ADMIN_PASSWORD").is_none() && handed.get("E2E_USER_LEAD_PASSWORD").is_none(), "{handed}");
+
+    // A secret cannot take the name of an account's variable; one removed goes, and a removed account takes its password.
+    for name in ["E2E_USER_OWNER_PASSWORD", "e2e_user_x"] {
+        let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "secrets": { name: "a long enough value" } }))).await;
+        assert_eq!(
+            (status, message),
+            (StatusCode::BAD_REQUEST, format!("{name} cannot name a secret: a runner gets the login and password of each test account in variables that start with E2E_USER_"))
+        );
+    }
+    admin.put_json("/projects/WEB/settings", json!({ "accounts": [] })).await;
+    assert_eq!(account_keys(&app), Vec::<String>::new());
+    assert_eq!(texts(&app, "SELECT target_label FROM org_audit WHERE kind = 'secret.removed' ORDER BY id").last().map(String::as_str), Some("account owner"));
+
+    // No password ever reached the audit log.
+    let audited = audit_details(&app);
+    assert!(!audited.contains(PASSWORD) && !audited.contains("another long one"), "{audited}");
+}
+
+/// The test accounts of WEB as they were kept before TEAM-89: `admin` names two secrets the project
+/// has, `lead` a user name secret it does not have. Written as the database held them.
+fn legacy_accounts(app: &App) {
+    exec(
+        app,
+        r#"UPDATE e2e_settings SET accounts = '[{"name":"admin","usernameSecret":"ADMIN_USER","passwordSecret":"ADMIN_PASSWORD"},{"name":"lead","usernameSecret":"LEAD_USER","passwordSecret":"LEAD_PASSWORD"}]'"#,
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_that_named_two_secrets_take_their_values_once_and_the_secrets_stay_flagged() {
+    let Hub { app, admin, dev, runner, .. } = hub(None).await;
+    admin.put_json("/projects/WEB/settings", json!({ "accounts": [], "secrets": { "ADMIN_USER": LOGIN, "ADMIN_PASSWORD": PASSWORD, "LEAD_PASSWORD": "another long one" } })).await;
+    legacy_accounts(&app);
+    let audits = || texts(&app, "SELECT kind FROM org_audit").len();
+    let audited = audits();
+
+    // Reading them before writes nothing: the accounts are there, without a login or a password yet.
+    let read = dev.get("/projects/WEB/settings").await;
+    assert_eq!(read["accounts"], json!([{ "name": "admin", "login": "", "hasPassword": false }, { "name": "lead", "login": "", "hasPassword": false }]));
+    assert!(texts(&app, "SELECT accounts FROM e2e_settings")[0].contains("usernameSecret"));
+    assert_eq!(audits(), audited);
+
+    // Once, when the module starts: the login is the user name secret's value, the password a copy.
+    assert_eq!(hub_mod_e2e::settings::migrate_all_accounts(&app).unwrap(), 1);
+    assert_eq!(hub_mod_e2e::settings::migrate_all_accounts(&app).unwrap(), 0, "nothing is left to do");
+    assert_eq!(audits(), audited + 1, "one entry says so");
+    let entry = texts(&app, "SELECT kind || ' ' || coalesce(actor_label, '') || ' ' || detail FROM org_audit ORDER BY id DESC LIMIT 1").remove(0);
+    assert!(entry.starts_with("settings.changed Tests ") && entry.contains("accounts migrated"), "{entry}");
+    assert!(!entry.contains(PASSWORD) && !entry.contains("another long one"), "{entry}");
+
+    let settings = dev.get("/projects/WEB/settings").await;
+    // `lead` keeps its password; its user name secret was gone, so it has no login and cannot sign in.
+    assert_eq!(settings["accounts"], json!([{ "name": "admin", "login": LOGIN, "hasPassword": true }, { "name": "lead", "login": "", "hasPassword": true }]));
+    assert_eq!(texts(&app, "SELECT accounts FROM e2e_settings"), [format!(r#"[{{"name":"admin","login":"{LOGIN}"}},{{"name":"lead","login":""}}]"#)]);
+    // The old secrets stay (a suite in the repository may read them), flagged as former account secrets.
+    assert_eq!(settings["secretNames"], json!(["ADMIN_PASSWORD", "ADMIN_USER", "LEAD_PASSWORD"]));
+    assert_eq!(settings["formerAccountSecrets"], json!(["ADMIN_PASSWORD", "ADMIN_USER", "LEAD_PASSWORD"]));
+
+    // The runner gets the account that can sign in, and the old secrets as before.
+    let handed = handed_secrets(&dev, &runner).await;
+    assert_eq!((handed["E2E_USER_ADMIN_USERNAME"].as_str(), handed["E2E_USER_ADMIN_PASSWORD"].as_str()), (Some(LOGIN), Some(PASSWORD)));
+    assert!(handed.get("E2E_USER_LEAD_USERNAME").is_none() && handed.get("E2E_USER_LEAD_PASSWORD").is_none(), "{handed}");
+    assert_eq!(handed["ADMIN_USER"].as_str(), Some(LOGIN));
+
+    // The form sends the accounts back as they are: `lead` may stay without a login until one is typed.
+    let saved = admin.put_json("/projects/WEB/settings", json!({ "ref": "develop", "accounts": [{ "name": "admin", "login": LOGIN }, { "name": "lead", "login": "" }] })).await;
+    assert_eq!(saved["ref"], "develop");
+    // Removing a former account secret takes its flag with it.
+    let removed = admin.put_json("/projects/WEB/settings", json!({ "secrets": { "ADMIN_USER": null } })).await;
+    assert_eq!(removed["formerAccountSecrets"], json!(["ADMIN_PASSWORD", "LEAD_PASSWORD"]));
+    assert_eq!(texts(&app, "SELECT name FROM e2e_former_account_secret ORDER BY name"), ["ADMIN_PASSWORD", "LEAD_PASSWORD"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_of_the_old_shape_missed_at_start_are_turned_at_a_save_or_a_claim_and_an_odd_entry_is_left_out() {
+    let Hub { app, admin, dev, runner, .. } = hub(None).await;
+    admin.put_json("/projects/WEB/settings", json!({ "accounts": [], "secrets": { "ADMIN_USER": LOGIN, "ADMIN_PASSWORD": PASSWORD } })).await;
+
+    // A claim turns them first, in its own transaction, and hands the account.
+    legacy_accounts(&app);
+    let handed = handed_secrets(&dev, &runner).await;
+    assert_eq!(handed["E2E_USER_ADMIN_PASSWORD"].as_str(), Some(PASSWORD));
+    assert!(!texts(&app, "SELECT accounts FROM e2e_settings")[0].contains("usernameSecret"));
+
+    // So does a save of anything else.
+    exec(&app, &format!("DELETE FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'; DELETE FROM e2e_former_account_secret;"));
+    legacy_accounts(&app);
+    admin.put_json("/projects/WEB/settings", json!({ "ref": "develop" })).await;
+    assert_eq!(dev.get("/projects/WEB/settings").await["accounts"][0], json!({ "name": "admin", "login": LOGIN, "hasPassword": true }));
+
+    // A secret that cannot be opened stops neither the save nor the claim: its account asks for the value.
+    exec(&app, "DELETE FROM secret WHERE substr(name, 1, 12) = 'e2e-account:'; UPDATE secret SET sealed = x'00' WHERE substr(name, -11) = ':ADMIN_USER';");
+    legacy_accounts(&app);
+    admin.put_json("/projects/WEB/settings", json!({ "ref": "main" })).await;
+    assert_eq!(dev.get("/projects/WEB/settings").await["accounts"][0], json!({ "name": "admin", "login": "", "hasPassword": true }));
+
+    // An entry that is neither shape is left out, and the others are still read; reading writes nothing.
+    exec(&app, r#"UPDATE e2e_settings SET accounts = '[{"name":"admin","login":"ada@example.test"},{"name":7},"x"]'"#);
+    assert_eq!(dev.get("/projects/WEB/settings").await["accounts"], json!([{ "name": "admin", "login": LOGIN, "hasPassword": true }]));
+    assert!(texts(&app, "SELECT accounts FROM e2e_settings")[0].contains(r#""x""#));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -218,10 +353,11 @@ async fn a_project_with_only_an_app_explores_on_a_runner_that_makes_its_own_suit
     let paths: Vec<&str> = claimed["scaffold"]["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap()).collect();
     assert_eq!(paths, ["package.json", "e2e.config.ts", "tests/setup/admin.setup.e2e.ts", "README.md", ".gitignore"]);
     let config = claimed["scaffold"]["files"][1]["content"].as_str().unwrap();
-    assert!(config.contains("\"admin\": [process.env.ADMIN_USER, process.env.ADMIN_PASSWORD]"), "{config}");
-    // The secrets go to the runner as the job's environment, as for any job; never into the suite's files.
-    assert_eq!(claimed["settings"]["secrets"]["ADMIN_PASSWORD"], PASSWORD);
-    assert!(!claimed["scaffold"].to_string().contains(PASSWORD));
+    assert!(config.contains("\"admin\": [process.env.E2E_USER_ADMIN_USERNAME, process.env.E2E_USER_ADMIN_PASSWORD]"), "{config}");
+    // The account goes to the runner as the job's environment, as secrets do; never into the suite's files.
+    assert_eq!(claimed["settings"]["secrets"]["E2E_USER_ADMIN_USERNAME"], LOGIN);
+    assert_eq!(claimed["settings"]["secrets"]["E2E_USER_ADMIN_PASSWORD"], PASSWORD);
+    assert!(!claimed["scaffold"].to_string().contains(PASSWORD) && !claimed["scaffold"].to_string().contains(LOGIN));
 
     // Its report becomes a run with no branch or commit.
     runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
@@ -359,7 +495,7 @@ fn app_job(app: &App, state: &str, own_suite: i64) -> i64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_them() {
-    let Hub { host, admin, dev, runner, .. } = hub(Some("acme/shop")).await;
+    let Hub { app, host, admin, dev, runner } = hub(Some("acme/shop")).await;
     let (_, run) = explored(&dev, &runner, Some(COMMIT)).await;
     assert_eq!(dev.get(&format!("/runs/{run}/scenarios")).await["hasRepository"], true);
 
@@ -375,6 +511,12 @@ async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_the
     assert_eq!(claimed["scaffold"]["folder"], "e2e");
     let config = claimed["scaffold"]["files"][1]["content"].as_str().unwrap();
     assert!(config.contains("tests: [\"tests/**/*.e2e.ts\"],"), "the tests' folder is one the config finds: {config}");
+
+    // The job keeps the accounts as they are stored, name and login, never a password (TEAM-89).
+    let kept = texts(&app, &format!("SELECT scaffold_accounts FROM e2e_job WHERE id = {id}"));
+    assert_eq!(kept, [format!(r#"[{{"name":"admin","login":"{LOGIN}"}}]"#)]);
+    // One claimed before TEAM-89 kept the names of the account's secrets: it is read all the same.
+    exec(&app, &format!(r#"UPDATE e2e_job SET scaffold_accounts = '[{{"name":"admin","usernameSecret":"ADMIN_USER","passwordSecret":"ADMIN_PASSWORD"}}]' WHERE id = {id}"#));
 
     // The project's settings change while the job runs: it keeps the suite its runner was handed,
     // in its folder and with its accounts, and its pull request adds that one (TEAM-63).
@@ -421,7 +563,9 @@ async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_the
         paths,
         ["e2e/package.json", "e2e/e2e.config.ts", "e2e/tests/setup/admin.setup.e2e.ts", "e2e/README.md", "e2e/.gitignore", regression.as_str(), repro.as_str()]
     );
-    assert!(request.files.iter().all(|(_, content)| !content.contains(PASSWORD)));
+    assert!(request.files.iter().all(|(_, content)| !content.contains(PASSWORD) && !content.contains(LOGIN)));
+    let config = &request.files.iter().find(|(path, _)| path == "e2e/e2e.config.ts").unwrap().1;
+    assert!(config.contains("\"admin\": [process.env.E2E_USER_ADMIN_USERNAME, process.env.E2E_USER_ADMIN_PASSWORD]"), "{config}");
     assert!(request.body.contains("### A new e2e suite (`e2e`)"), "{}", request.body);
     assert!(request.body.contains("npm install\nnpx e2e-web install chromium\nnpx e2e run"), "{}", request.body);
 }
