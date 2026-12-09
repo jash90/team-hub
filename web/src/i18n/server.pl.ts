@@ -771,6 +771,7 @@ export const exact: Record<string, string> = {
   'The file the app downloaded did not reach team-hub, so it was not compared': 'Plik pobrany przez aplikację nie dotarł do team-hub, więc nie został porównany',
   'The downloaded file is no longer kept, so it was not compared': 'Pobrany plik nie jest już przechowywany, więc nie został porównany',
   'The expected file was deleted, so nothing was compared': 'Plik oczekiwany został usunięty, więc nic nie zostało porównane',
+  'The files could not be compared: reading one of them failed': 'Nie udało się porównać plików: odczyt jednego z nich się nie powiódł',
   // What differs between the downloaded file and the expected one (compare.rs).
   'another format': 'inny format',
   'e2e may have masked secrets in the downloaded text file': 'e2e mógł zamaskować sekrety w pobranym pliku tekstowym',

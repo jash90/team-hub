@@ -39,6 +39,7 @@ const NO_DOWNLOAD: &str = "The app downloaded no file in the run";
 const NOT_UPLOADED: &str = "The file the app downloaded did not reach team-hub, so it was not compared";
 const DOWNLOAD_GONE: &str = "The downloaded file is no longer kept, so it was not compared";
 const EXPECTED_GONE: &str = "The expected file was deleted, so nothing was compared";
+const READER_FAILED: &str = "The files could not be compared: reading one of them failed";
 
 /// Notes the expected file of the run of `job_id` as it is now: test file `expected_file_id`, and
 /// the step that downloads the result, `download_position` (counted from 1).
@@ -187,7 +188,10 @@ fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, V
         _ => return Ok((E2eResultCheckOutcome::Missing, vec![DOWNLOAD_GONE.to_string()], Some(artifact_id))),
     };
     let name = path.rsplit('/').next().unwrap_or(path);
-    let comparison = compare::compare_download(&expected, &actual, name, pending.masked);
+    // The files come from the app under test: a reader that panics on one makes it unreadable, and
+    // never takes the module's background thread down with the check left undecided.
+    let comparison = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compare::compare_download(&expected, &actual, name, pending.masked)))
+        .unwrap_or_else(|_| compare::Comparison::unreadable(READER_FAILED));
     let outcome = match comparison.outcome {
         Outcome::Matches => E2eResultCheckOutcome::Matches,
         Outcome::Differs => E2eResultCheckOutcome::Differs,

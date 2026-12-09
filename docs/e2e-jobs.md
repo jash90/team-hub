@@ -1123,8 +1123,9 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   `e2e.library`. Outcomes:
   - `missing`: no download in the report ("The app downloaded no file in the run"), a download that
     never reached team-hub, or a stored file that is gone;
-  - `unreadable`: a file that is not what its first bytes say, past a limit, or the expected file
-    deleted before the comparison (it keeps its name in the check);
+  - `unreadable`: a file that is not what its first bytes say, past a limit, a reader that fails
+    (a panic in it is caught), or the expected file deleted before the comparison (it keeps its name
+    in the check);
   - `matches` or `differs`, with what differs.
 - **By type** (told by the first bytes, never the name; files of two types differ by that alone,
   "file type: ZIP instead of PDF"; the same bytes always match):

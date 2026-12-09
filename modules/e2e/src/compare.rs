@@ -447,6 +447,25 @@ mod tests {
         assert_eq!(compare(&invoice, &again), Comparison { outcome: Outcome::Matches, differences: Vec::new() });
     }
 
+    /// PDFs as a browser prints them (Chromium's "Print to PDF" of one invoice page, twice, and once
+    /// with another total): subset fonts, as real exports have, not the plain font `pdf` writes.
+    const PRINTED: &[u8] = include_bytes!("../tests/fixtures/expected-result/invoice-printed.pdf");
+    const PRINTED_AGAIN: &[u8] = include_bytes!("../tests/fixtures/expected-result/invoice-printed-again.pdf");
+    const PRINTED_OTHER_TOTAL: &[u8] = include_bytes!("../tests/fixtures/expected-result/invoice-printed-other-total.pdf");
+
+    #[test]
+    fn a_pdf_a_browser_printed_is_read_by_its_text_so_a_reprint_matches_and_another_total_differs() {
+        let pages = pdf_pages(PRINTED).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].contains("Faktura 2026/12/001") && pages[0].contains("120,00"), "{pages:?}");
+
+        assert_ne!(PRINTED, PRINTED_AGAIN, "printed twice, the bytes differ (the dates in it)");
+        assert_eq!(compare(PRINTED, PRINTED_AGAIN).outcome, Outcome::Matches);
+        let other = compare(PRINTED, PRINTED_OTHER_TOTAL);
+        assert_eq!(other.outcome, Outcome::Differs);
+        assert!(other.differences[0].starts_with("page 1: the text differs (expected “") && other.differences[0].contains("120,00") && other.differences[0].contains("130,00"), "{:?}", other.differences);
+    }
+
     #[test]
     fn a_pdf_with_another_number_of_pages_differs_and_its_common_pages_are_still_compared() {
         let expected = pdf(&["Invoice", "Lines", "Total 120.00 PLN"], "x");
