@@ -1305,7 +1305,7 @@ export const patterns: Record<string, string> = {
   "The test file {name} is not among the project's test files: upload it in Project settings → Tests, or pick another":
     'Pliku testowego {name} nie ma wśród plików testowych projektu: wgraj go w Ustawienia projektu → Testy albo wybierz inny',
   // What the runner says when a scenario's test file does not come (apps/desktop/core, TEAM-89).
-  'The test file {name} could not be downloaded: {error}': 'Plik testowy {name} nie został pobrany: {error}',
+  'The test file {name} could not be downloaded: {error}': 'Plik testowy {name} nie został pobrany: {t:error}',
   "The test file {name} that came is not the one team-hub keeps: its size or its SHA-256 differs.":
     'Plik testowy {name}, który przyszedł, nie jest tym, który przechowuje team-hub: różni się rozmiarem albo sumą SHA-256.',
   "\"{name}\" is not a name a test file can have in team-hub's own suite.": '„{name}” nie może być nazwą pliku testowego we własnym zestawie team-hub.',

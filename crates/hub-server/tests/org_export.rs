@@ -790,6 +790,27 @@ async fn the_test_files_of_its_projects_are_in_the_archive_with_their_bytes() {
 }
 
 #[tokio::test]
+async fn no_archive_is_started_while_the_disk_has_no_room_for_its_test_files_too() {
+    let Hub { app, mut admin, free, .. } = hub().await;
+    let web = id(&app, "SELECT id FROM project WHERE key = 'WEB'");
+    let bytes = vec![b'x'; 5000];
+    let folder = app.config.data_dir.join("e2e-test-files").join(web.to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("bigstored0001"), &bytes).unwrap();
+    exec(&app, &format!("INSERT INTO e2e_test_file (project_id, name, mime, size, sha256, stored, created_at) VALUES ({web}, 'fixtures.bin', 'application/octet-stream', {}, 'x', 'bigstored0001', '2026-01-01T00:00:00.000Z')", bytes.len()));
+    // Room for the attachment, but not for the test file the archive copies as well.
+    let needed = 1000 + (WEB_FILE.len() + bytes.len()) as u64;
+    free.store(needed - 1, Ordering::SeqCst);
+    let (status, answer) = admin.send(Method::POST, "/api/org/export", Some(json!({}))).await;
+
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{answer}");
+    assert_eq!(strings(&app, "SELECT state FROM org_export"), Vec::<String>::new());
+
+    free.store(needed, Ordering::SeqCst);
+    export(&mut admin).await;
+}
+
+#[tokio::test]
 async fn an_attachment_with_an_odd_name_is_where_its_row_says() {
     let Hub { app, mut admin, .. } = hub().await;
     let directory = app.config.attachments_dir();

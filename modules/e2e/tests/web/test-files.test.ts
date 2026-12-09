@@ -124,6 +124,6 @@ test('what the server and the runner say of test files reads in Polish', () => {
     'Ten plik testowy wczytują kroki scenariuszy (2): usuń go z każdego z nich, zanim go skasujesz',
   );
   assert.equal(pl.translate('Step 3 uploads a file: pick the test file it uploads'), 'Krok 3 wczytuje plik: wybierz plik testowy, który wczytuje');
-  assert.equal(pl.translate('The test file faktura.pdf could not be downloaded: Test file not found'), 'Plik testowy faktura.pdf nie został pobrany: Test file not found');
+  assert.equal(pl.translate('The test file faktura.pdf could not be downloaded: Test file not found'), 'Plik testowy faktura.pdf nie został pobrany: Nie znaleziono: plik testowy');
   assert.match(pl.translate("The test file faktura.pdf that came is not the one team-hub keeps: its size or its SHA-256 differs."), /^Plik testowy faktura\.pdf, który przyszedł/);
 });

@@ -294,6 +294,11 @@ async fn an_upload_step_needs_one_of_the_projects_files_and_a_run_hands_it_to_a_
     assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await, Value::Null);
     let claimed = runner.post("/jobs/claim", claim("cloud", &TODAY)).await;
     assert_eq!(claimed["job"]["id"], json!(job));
+    // The list of runners says which hand a scenario its test files, which the Run dialog offers by.
+    let known = app.read(|connection| hub_mod_e2e::runners::known(connection, &runner.user, chrono::Utc::now())).unwrap();
+    let takes_files = |id: &str| known.iter().find(|known| known.id == id).unwrap().work[0].what.contains(&"scenario files".to_string());
+    assert!(takes_files("cloud"));
+    assert!(!takes_files("older"), "a runner from before TEAM-89 never hands a scenario its files");
     assert_eq!(claimed["testFiles"], json!([{ "id": file_id, "name": "faktura.pdf", "size": INVOICE.len(), "sha256": sha256(INVOICE) }]));
 
     // The runner that holds it downloads the file; nobody else, and no file the job does not hand over.

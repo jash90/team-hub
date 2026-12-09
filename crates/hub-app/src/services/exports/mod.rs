@@ -8,6 +8,8 @@
 //!   every module's (`Module::org_tables`), switched off or not, read in one snapshot of the
 //!   database, as a JSON array of objects (column → value);
 //! - `files/attachments/<id>/<name>`: the files attached to its issues;
+//! - `files/e2e-test-files/<id>/<name>`: its projects' test files (TEAM-89), and whatever else a
+//!   module keeps on disk with its rows (`Module::org_files`);
 //! - `manifest.json`: what the archive holds, the tables left out and why, and the files that
 //!   were missing on disk.
 //!
@@ -171,15 +173,25 @@ pub fn refuse_deletion_while_running(connection: &Connection, org_id: Id) -> Api
 
 /// An owner asks for an archive of the organization they act in. Answers it as it starts; the
 /// caller hands it to `spawn`. Refused while another is being made, and while the disk holds
-/// less than the room kept for the database once the organization's attachments are copied.
+/// less than the room kept for the database once the organization's attachments and the files
+/// its modules keep (`Module::org_files`) are copied.
 /// The organization's audit log says who asked (`org.exported`).
 pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
     user.require_owner()?;
 
-    let attachment_bytes: i64 = app.read(|connection| {
-        Ok(connection.query_row("SELECT attachment_bytes FROM org_storage WHERE org_id = ?1", [user.org], |row| row.get(0)).optional()?.unwrap_or(0))
+    let file_bytes: u64 = app.read(|connection| {
+        let attachment_bytes: i64 = connection.query_row("SELECT attachment_bytes FROM org_storage WHERE org_id = ?1", [user.org], |row| row.get(0)).optional()?.unwrap_or(0);
+        let mut bytes = u64::try_from(attachment_bytes).unwrap_or(0);
+
+        for module in &app.modules {
+            for (_, disk) in module.org_files(app, connection, user.org)? {
+                bytes = bytes.saturating_add(std::fs::metadata(disk).map_or(0, |metadata| metadata.len()));
+            }
+        }
+
+        Ok(bytes)
     })?;
-    storage::check_disk(&app.config, u64::try_from(attachment_bytes).unwrap_or(0))?;
+    storage::check_disk(&app.config, file_bytes)?;
 
     let mut token = [0u8; 16];
     getrandom::fill(&mut token).map_err(|error| ApiError::internal(format!("random: {error}")))?;
