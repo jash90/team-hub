@@ -26,9 +26,9 @@ here changes them; see [Server runs](#server-runs-are-not-affected).
 
 | Engine ↓ / provider → | Anthropic | z.ai | OpenRouter | OpenAI |
 | :- | :- | :- | :- | :- |
-| **Claude Code** (Claude Agent SDK) | **supported** (today) | **supported** (standard API key) | **supported** (`anthropic/*` models) | **not** |
+| **Claude Code** (Claude Agent SDK) | **supported** (today) | **supported** (standard API key) | **supported** (`anthropic/*` models routed to Anthropic) | **not** |
 | **Codex CLI** (`codex exec`) | **not** | later | later | **supported** (personal key on a shared runner; own login on the desktop) |
-| **Own API loop** (TEAM-38) | not (not needed) | not (not needed) | not (not needed) | not (not needed) |
+| **Own API loop** (TEAM-38) | later (fallback) | later (fallback) | later (fallback) | later (fallback) |
 
 In one line each:
 
@@ -154,12 +154,16 @@ so resume works the same with every provider.
 > "/// Print events to stdout as JSONL." (`--json`) — *source* [codex-rs/exec/src/cli.rs](https://github.com/openai/codex/blob/main/codex-rs/exec/src/cli.rs) `:19`, `:95`
 
 The JSONL events are `thread.started` (with `thread_id`), `turn.started`, `item.started`,
-`item.updated`, `item.completed` and `turn.completed`, whose `usage` carries `input_tokens`,
-`cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`
-(*source* [codex-rs/exec/src/exec_events.rs](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs)).
+`item.updated`, `item.completed`, `turn.completed`, whose `usage` carries `input_tokens`,
+`cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`,
+and two failure events: `turn.failed` ("Indicates that a turn failed with an error", with an
+`error`) and `error` ("Represents an unrecoverable error emitted directly by the event stream")
+(*source* [codex-rs/exec/src/exec_events.rs](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs) `:9-38`).
 They map onto `AgentEvent` (`protocol.rs:87-113`): `thread.started` → `session`, agent
 messages → `assistant`, command and MCP items → `tool`, `turn.completed` → `result` with tokens
-and `cost_usd: None` (it is optional, `protocol.rs:105`).
+and `cost_usd: None` (it is optional, `protocol.rs:105`), `turn.failed` → `result` with
+`ok: false` and the error as its summary, and `error` → `error`. A turn ends on either
+`turn.completed` or `turn.failed`, so the helper must not wait for `turn.completed` alone.
 
 Flags that keep a run from picking up the person's own setup:
 
@@ -205,7 +209,24 @@ not on disk" test must confirm that for `codex exec`.
 
 A ChatGPT sign-in is stored on disk: "/// Persist credentials in CODEX_HOME/auth.json." (the
 default `file` mode), or in the OS keyring with `cli_auth_credentials_store = "keyring"` / `auto`
-— *source* [codex-rs/config/src/types.rs](https://github.com/openai/codex/blob/main/codex-rs/config/src/types.rs).
+— *source* [codex-rs/config/src/types.rs](https://github.com/openai/codex/blob/main/codex-rs/config/src/types.rs) `:152-164`.
+That setting lives in the person's `config.toml`, so `--ignore-user-config` drops it as well:
+the user layer is then an empty table (*source* `config/src/loader/mod.rs:600-607`), the store
+mode falls back to `cfg.cli_auth_credentials_store.unwrap_or_default()`, which is `File`
+(*source* `core/src/config/mod.rs:4904-4909`, `config/defaults.toml:7`), and the auth config is
+built from that mode (*source* `core/src/config/auth_keyring.rs:20-23`). Under
+`--ignore-user-config` Codex therefore looks only for `CODEX_HOME/auth.json` and misses a
+keyring sign-in, unless the mode is passed again: `-c cli_auth_credentials_store=<mode>` is
+still accepted (*source* `utils/cli/src/legacy_fields.rs:11`). This was traced in the source,
+not run.
+
+The endpoint follows the auth mode. With an API key the built-in `openai` provider defaults to
+`https://api.openai.com/v1`; with a ChatGPT sign-in to `CHATGPT_CODEX_BASE_URL`,
+`https://chatgpt.com/backend-api/codex` (*source*
+[codex-rs/model-provider-info/src/lib.rs](https://github.com/openai/codex/blob/main/codex-rs/model-provider-info/src/lib.rs) `:88`, `:491-509`).
+Both are replaced by the `openai_base_url` config key (*source* `core/src/config/mod.rs:4295-4301`),
+so a thread's config leaves it unset, and the user config (dropped by `--ignore-user-config`)
+and an untrusted project config cannot set it.
 
 Another provider is a `[model_providers.<id>]` block with `base_url`, `env_key` and `wire_api`,
 and only one wire is left:
@@ -314,8 +335,8 @@ sandbox (what the SDK gets from `sandbox-exec` / bubblewrap), its own transcript
 resume, and the hub tools as plain function tools. Every guarantee in the table above would be
 code of ours instead of a vendor's, and TEAM-41 would test our sandbox, not theirs.
 
-**Decision.** Not needed: every provider is covered by Claude Code or Codex. It stays the
-fallback if a smoke test in TEAM-36 or TEAM-37 fails.
+**Decision.** Later: not needed now, since every provider is covered by Claude Code or Codex.
+It stays the fallback if a smoke test in TEAM-36 or TEAM-37 fails.
 
 ## The twelve pairs
 
@@ -346,11 +367,14 @@ above and hold for every provider; each pair lists what differs and its evidence
 
 - Which key: "Across supported endpoints, Standard keys use standard API billing, while Coding
   Plan keys use the corresponding plan. Changing the endpoint does not change the key's billing
-  type." — [z.ai: API key management](https://docs.z.ai/devpack/notice/api-key-management).
-  Whether a standard (pay-as-you-go) key is accepted at `/api/anthropic` is not stated: the
-  Claude Code page only tells plan subscribers where to create a key. Standard keys carry no
-  usage restriction like the plan's. **Smoke test of TEAM-36**: a standard key at this address,
-  with tools. If only plan keys work there, this cell becomes an owner decision (below).
+  type." and, right after: "For example, using a Standard API Key in a coding tool does not
+  consume your Coding Plan quota, even if you have a subscription. It may incur pay-as-you-go
+  charges against your account balance." The same page lists `https://api.z.ai/api/anthropic`
+  as the "Anthropic Messages — general endpoint" — [z.ai: API key management](https://docs.z.ai/devpack/notice/api-key-management).
+  So the docs indicate that a standard (pay-as-you-go) key works at this address, billed to the
+  account balance; the Claude Code page itself only tells plan subscribers where to create a
+  key. Standard keys carry no usage restriction like the plan's. What stays undocumented is tool
+  calls on this endpoint (below).
 - Coding Plan keys: the plan's terms say "If the system detects usage through unauthorized or
   unsupported tools (such as SDK-based access or other third-party integrations), some
   subscription benefits may be restricted" and "You shall not use the GLM Coding Plan quota for
@@ -368,7 +392,7 @@ above and hold for every provider; each pair lists what differs and its evidence
 - Limits: `cost_usd` from the SDK is an estimate that does not know GLM ids (see the engine
   section): price on the server with TEAM-10's GLM prices or pass `modelPricing`.
 
-### Claude Code × OpenRouter: supported, for `anthropic/*` models
+### Claude Code × OpenRouter: supported, for `anthropic/*` models routed to Anthropic
 
 - Base URL `https://openrouter.ai/api`, key in `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`
   set to an empty string:
@@ -384,11 +408,25 @@ above and hold for every provider; each pair lists what differs and its evidence
   use." (same page).
 - Models: "Claude Code with OpenRouter is only guaranteed to work with the Anthropic first-party
   provider." and "Claude Code is optimized for Anthropic models and may not work correctly with
-  other providers." (same page). So this pair offers OpenRouter's `anthropic/…` model ids only
-  (the provider layer's default is `anthropic/claude-sonnet-5.5`, `providers/mod.rs:266`);
-  other OpenRouter models are *later*, after a smoke test each. OpenRouter suggests pinning
-  routing to Anthropic with a preset or account setting; that is the person's account, not
-  something a run can set.
+  other providers." (same page). "Provider" there is the upstream host, not the `anthropic/`
+  model namespace: OpenRouter may serve an `anthropic/…` id from another host of the same model,
+  and that is outside its guarantee. The page gives two ways to route to Anthropic, because
+  "Claude Code sends standard Anthropic Messages API payloads without OpenRouter's `provider`
+  object": "Create an OpenRouter Preset with `provider.order: ["anthropic"]` and reference it in
+  your Claude Code model override (for example,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL="@preset/claude-code"`)", which keeps fallbacks to other
+  hosts, or "Restrict to Anthropic only" in the account's provider settings, which "removes
+  non-Anthropic backups for all requests in that account or workspace scope" (same page). A
+  preset can also be added to a model id, `<model>@preset/<slug>`
+  ([OpenRouter: presets](https://openrouter.ai/docs/guides/features/presets)).
+- So the preset or the restriction lives in the person's OpenRouter account, but the run picks
+  the preset through the `ANTHROPIC_DEFAULT_*_MODEL` values it already sets. This pair offers
+  OpenRouter's `anthropic/…` model ids only (the provider layer's default is
+  `anthropic/claude-sonnet-5.5`, `providers/mod.rs:266`), and TEAM-36 takes an optional preset
+  slug with the person's OpenRouter key and sets every alias to `<model>@preset/<slug>`. Without
+  a preset or the account restriction the run still works on paper, but it is outside
+  OpenRouter's guarantee, and the settings hint says so. Other OpenRouter models are *later*,
+  after a smoke test each.
 - Limits: as z.ai for `cost_usd`; OpenRouter bills in its credits ("You are billed using your
   OpenRouter credits", same page).
 
@@ -450,9 +488,17 @@ above and hold for every provider; each pair lists what differs and its evidence
 - Shared runner (key): `CODEX_API_KEY` in the helper's environment only, read before anything
   else (quote in the engine section); a fresh `CODEX_HOME` per thread under the helper's home
   (`threads.rs:323`), holding a `config.toml` without secrets and the sessions for resume.
-- Desktop (sign-in): the person's own `CODEX_HOME`, so their `auth.json` or keyring entry is
-  used, with `--ignore-user-config` and `--ignore-rules` and the thread's settings layered on
-  top (`-c` or a dedicated flag, see the engine section); the shell is denied `~/.codex`.
+- Desktop (sign-in): the person's own `CODEX_HOME`, with `--ignore-user-config` and
+  `--ignore-rules` and the thread's settings layered on top (`-c` or a dedicated flag, see the
+  engine section); the shell is denied `~/.codex`. `--ignore-user-config` also drops the
+  person's `cli_auth_credentials_store` (engine section), so on its own it finds only an
+  `auth.json` sign-in. For a keyring sign-in the helper reads that one key from the person's
+  `config.toml` and passes it again (`-c cli_auth_credentials_store=<mode>`); TEAM-41 checks
+  that a desktop thread signed in through the keyring authenticates.
+- Base URL: with the key, `https://api.openai.com/v1`; with the sign-in,
+  `https://chatgpt.com/backend-api/codex`. Both are Codex's defaults for the auth mode; the
+  thread's config leaves `openai_base_url` unset, and neither the dropped user config nor an
+  untrusted project config can set it (engine section).
 - Confinement: `sandbox_mode = "workspace-write"` with network off, the permission profile of
   the engine section (its read limit is unverified until TEAM-41), `approval_policy = "never"`,
   `web_search = "disabled"`, no `--trust`.
@@ -462,16 +508,18 @@ above and hold for every provider; each pair lists what differs and its evidence
 - Limits: no price in the usage; Codex needs a working sandbox; `.git` read-only (commit through
   the app).
 
-### Own API loop × Anthropic, × z.ai, × OpenRouter, × OpenAI: not (not needed)
+### Own API loop × Anthropic, × z.ai, × OpenRouter, × OpenAI: later (fallback)
 
 - Each would work on paper over the server's provider wires (`providers/mod.rs:101-118`), with
   every confinement built by us ([engine section](#engine-own-api-loop-team-38)). Each provider
-  already has a supported pair above.
+  already has a supported pair above, so none is needed now; each stays the fallback for its
+  provider if that provider's smoke test fails.
 
 ## What the brief asked to settle
 
 - **Does Claude Code (Agent SDK) work against z.ai's and OpenRouter's Anthropic-compatible
-  endpoints with tools?** OpenRouter: documented, with tools, for Anthropic models. z.ai:
+  endpoints with tools?** OpenRouter: documented, with tools, for Anthropic models served by
+  Anthropic itself (a preset in the model ids, or the account restriction). z.ai:
   documented for Claude Code; tool calls are not stated explicitly and are the first smoke test.
   For both: the key goes in `ANTHROPIC_AUTH_TOKEN` (not `ANTHROPIC_API_KEY`), the
   `ANTHROPIC_DEFAULT_*_MODEL` aliases (haiku, sonnet, opus, fable) are mapped, and
@@ -479,7 +527,9 @@ above and hold for every provider; each pair lists what differs and its evidence
 - **Codex CLI.** Headless: `codex exec --json`. Sandbox modes: `read-only`, `workspace-write`
   (network off by default), `danger-full-access`, plus permission profiles for read limits. MCP:
   stdio or HTTP servers from config, pre-approved per server or tool. Resume:
-  `codex exec resume <id>`. Credentials: an OpenAI key from `CODEX_API_KEY` without a file, or a ChatGPT sign-in in `CODEX_HOME/auth.json` (or the keyring).
+  `codex exec resume <id>`. Credentials: an OpenAI key from `CODEX_API_KEY` without a file, or a
+  ChatGPT sign-in in `CODEX_HOME/auth.json` (or the keyring, which `--ignore-user-config` stops
+  finding unless `cli_auth_credentials_store` is passed again).
 - **OpenAI models through Claude Code?** Not with an OpenAI key. Only through OpenRouter's
   Anthropic Skin, which OpenRouter does not guarantee for non-Anthropic models.
 - **Is a new address enough?** For Claude Code: address, key variable, model mapping and the
@@ -505,14 +555,26 @@ Cheapest first, and so that each step is usable on its own:
    read today (`core/src/app.rs:2799-2805`). Engine ids: `claude-code` (absent means this) and
    `codex`.
 2. **TEAM-33**: `engine` and `provider` on `NewRun` (`modules/agents/src/runs.rs:244-259`) and
-   `AgentRun` (`types.rs:118-160`); engines in the `Heartbeat` (`runs.rs:674-692`); matching in
-   `claim` (`runs.rs:855-866`) and in the by-name check (`runs.rs:765-791`). `AgentRun.provider`
-   exists already and means "whom the server asked" (`types.rs:72-73`, `:138-139`): widen it to
-   "whose key pays" for runner runs and rewrite that comment, rather than add a second field.
-   Absent fields mean Claude Code × Anthropic.
+   `AgentRun` (`types.rs:118-160`); engines in the `Heartbeat` (`runs.rs:674-692`), stored on
+   `agent_runner` by the heartbeat upsert (`runs.rs:734-750`, with a migration) and read back
+   where `claim` loads the runner row (`runs.rs:830-832`) and in `pinnable` (`runs.rs:759-765`);
+   matching in `claim` (`runs.rs:855-866`) and in the by-name check `pinnable`
+   (`runs.rs:758-789`). `AgentRun.provider` exists already and means "whom the server asked"
+   (`types.rs:72-73`, `:138-139`): the server writes it when it runs a run itself
+   (`worker.rs:288`), and `hold` clears it, with any model of another provider than Anthropic
+   or any id with a `/`, when a runner claims the run (`runs.rs:1024-1036`), because a run that
+   went back to the queue still carries the server's choice. Widening that column to "whose
+   key pays" would lose a runner run's provider and model at the claim (an OpenRouter
+   `anthropic/…` id has a slash), and `credentials` would then hand over the wrong key or none.
+   So the runner's provider is a field of its own, set only from `NewRun`, which `hold` keeps;
+   `hold` also keeps the model when it belongs to that provider, and clears only what the
+   server chose. Absent fields mean Claude Code × Anthropic.
 3. **TEAM-34**: one personal key per provider next to `anthropic_api_key`
-   (`modules/agents/src/lib.rs:212-219`); the "requester has a key" checks per provider
-   (`runs.rs:695`, `:773`, `:861`); `credentials` hands over only the run's provider key
+   (`modules/agents/src/lib.rs:212-219`) instead of the one key name (`MODEL_KEY`,
+   `runs.rs:695`); the "requester has a key" checks per provider (`runs.rs:773`, `:861`, and on
+   the web launch form `modules/agents/web/runs.tsx:1181-1183`, which looks for
+   `anthropic_api_key` by name); the Anthropic-only messages at `runs.rs:774` and in the runner,
+   `apps/desktop/core/src/app.rs:2445`; `credentials` hands over only the run's provider key
    (`runs.rs:914-926`); the runner keeps it per run (`apps/desktop/core/src/runs.rs:225-228`,
    `app.rs:2438-2448`) and sets the variable the engine and provider need instead of the fixed
    `ANTHROPIC_API_KEY` (`policy.rs:78`, `threads.rs:324-327`, `headless.rs:21`, `:30`, `:196`).
@@ -520,18 +582,22 @@ Cheapest first, and so that each step is usable on its own:
    `StartThread.env` (`protocol.rs:66`, merged at `main.ts:72`) set `ANTHROPIC_BASE_URL`,
    `ANTHROPIC_AUTH_TOKEN`, an empty `ANTHROPIC_API_KEY`, all four `ANTHROPIC_DEFAULT_*_MODEL`
    variables (z.ai's own setup maps three; an unmapped `fable` would reach z.ai as a Claude id) and `ENABLE_TOOL_SEARCH=false` per run; for such a run the runner's own
-   `ANTHROPIC_BASE_URL` (`policy.rs:89`) must not win. Models per provider instead of the fixed
+   `ANTHROPIC_BASE_URL` (`policy.rs:89`) must not win. For OpenRouter, an optional preset slug
+   of the person's, added to every alias as `<model>@preset/<slug>` (see the pair). Models per
+   provider instead of the fixed
    Claude list (`core/src/config.rs:11-12`, `commands.rs:271`). Cost: `modelPricing` or server
    prices (`main.ts:123-135`). Smoke tests first: tools on z.ai, `propose_*` on both.
 5. **TEAM-41**: the shared security tests, written against the contract and run first on
    today's helper, so that TEAM-37 has a target. They include a container without user
-   namespaces (Codex's undocumented failure mode) and "key not on disk" for `codex exec`.
+   namespaces (Codex's undocumented failure mode), "key not on disk" for `codex exec`, and a
+   desktop thread whose Codex sign-in is in the keyring.
 6. **TEAM-37** (Codex × OpenAI): a second helper next to the Agent SDK one, `codex exec --json`
-   per turn; the stdio bridge for hub tools; the permission profile; `.codex` added to
+   per turn, ending a turn on `turn.completed` or `turn.failed`; the stdio bridge for hub tools;
+   the permission profile; `.codex` added to
    `PRIVATE_IN_HOME` (`policy.rs:44-59`); offered only when `sandbox_probe()` passes
    (`policy.rs:139`). Desktop sign-in and shared-runner key as in the pair above.
 7. **TEAM-39**: the picker and defaults, once there is more than one engine and provider to
-   pick; web launch form `modules/agents/web/runs.tsx:1172-1180`, desktop `models` command
+   pick; web launch form `modules/agents/web/runs.tsx:1172-1183`, desktop `models` command
    (`commands.rs:271`).
 8. **TEAM-40**: the cloud runner image gets Codex next to the sidecar
    (`apps/runner/Dockerfile:25-29`, `:54`), keeps bubblewrap (`:40`), and a variable lists the
@@ -564,7 +630,9 @@ These were not settled by the brief or the tickets; this research recommends, th
    TEAM-34 picks one.
 3. **Codex sign-in on the desktop and "the key never on disk".** The sign-in is the person's own
    file (or keyring entry), written by Codex, never by team-hub; the same as the Claude sign-in
-   the desktop app uses today. Recommendation: accept it, deny the thread's shell `~/.codex`, and
+   the desktop app uses today. A keyring entry is found under `--ignore-user-config` only if the
+   helper passes the person's `cli_auth_credentials_store` again (see the pair). Recommendation:
+   accept it, deny the thread's shell `~/.codex`, and
    have the runner announce "Codex (sign-in)" separately from "Codex (key)" only on the desktop,
    which never takes shared runs.
 
