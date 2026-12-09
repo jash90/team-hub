@@ -343,8 +343,10 @@ fn replace_values<'a>(open: &str, secrets: &'a Secrets, used: &mut BTreeSet<&'a 
             next += 1;
         }
 
-        // A value written as a name, `{{VALUE}}`, is the name alone.
-        if names.len() == 1 && start >= at + 2 && open[..start].ends_with("{{") && open[end..].starts_with("}}") {
+        // A value written as a name, `{{VALUE}}`, is the name alone, unless another value starts in the braces.
+        let braces_free = found.get(next).is_none_or(|(following, _, _)| *following >= end + 2);
+
+        if names.len() == 1 && braces_free && start >= at + 2 && open[..start].ends_with("{{") && open[end..].starts_with("}}") {
             (start, end) = (start - 2, end + 2);
         }
 
@@ -1097,6 +1099,15 @@ mod tests {
 
         assert_eq!(text, "Type {{A}}{{B}}, then aa{{B}}");
         assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretValue, "A".to_string()), (E2eLibraryNoticeKind::SecretValue, "B".to_string())]);
+    }
+
+    #[test]
+    fn a_value_that_starts_in_the_braces_of_another_value_written_as_a_name_is_replaced_too() {
+        let secrets = Secrets::new([("A".to_string(), "abcdefgh".to_string()), ("B".to_string(), "}}xyz12".to_string())], []);
+        let (text, _) = normalise("Type {{abcdefgh}}xyz12", &secrets);
+
+        assert_eq!(text, "Type {{{{A}}{{B}}");
+        assert!(!text.contains("abcdefgh") && !text.contains("xyz12"));
     }
 
     #[test]
