@@ -270,11 +270,27 @@ export function evidenceOf(finding: Pick<ExploreFinding, 'artifactId'>, artifact
 
 /**
  * Whether the Tests page has only explorations to show: no run of the suite has arrived (so there is
- * no latest run, and no tests), but an exploration has. Its list is shown then, under the empty
- * state, since there are no tabs to reach it by.
+ * no latest run, and no tests), but an exploration has. The page shows the tabs of `NO_RUN_TABS`
+ * under its empty state either way, the explorations first.
  */
 export function explorationsOnly(page: { latestRun: unknown; runs: { explored: boolean }[] }): boolean {
   return page.latestRun === null && page.runs.some((run) => run.explored);
+}
+
+/**
+ * The tabs of the Tests page of a project with no run of the suite yet: its explorations, the step
+ * library and the scenarios composed of its steps (TEAM-84), there before anything has run. Their
+ * labels are phrases to translate.
+ */
+export const NO_RUN_TABS: { id: string; label: string }[] = [
+  { id: 'explorations', label: 'Explorations' },
+  { id: 'library', label: 'Library' },
+  { id: 'library-scenarios', label: 'Scenarios from steps' },
+];
+
+/** Which of those tabs a stored choice opens: the explorations, unless it is one of the others. */
+export function noRunTab(stored: string): string {
+  return stored === 'library' || stored === 'library-scenarios' ? stored : 'explorations';
 }
 
 /**

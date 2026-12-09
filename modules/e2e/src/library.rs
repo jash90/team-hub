@@ -513,7 +513,8 @@ fn title_from(instruction: &str) -> String {
 
 // ---------- the rows ----------
 
-const STEP_COLUMNS: &str = "s.id, s.kind, s.title, s.instruction, s.version, s.source_run_id, s.source_step_index, s.created_at, s.updated_at, u.name, s.project_id";
+const STEP_COLUMNS: &str = "s.id, s.kind, s.title, s.instruction, s.version, s.source_run_id, s.source_step_index, s.created_at, s.updated_at, u.name, s.project_id,
+     (SELECT count(DISTINCT ss.scenario_id) FROM e2e_library_scenario_step ss WHERE ss.step_id = s.id)";
 
 fn map_step(row: &rusqlite::Row) -> rusqlite::Result<(E2eLibraryStep, Id)> {
     let kind: String = row.get(1)?;
@@ -530,6 +531,7 @@ fn map_step(row: &rusqlite::Row) -> rusqlite::Result<(E2eLibraryStep, Id)> {
             created_at: row.get(7)?,
             updated_at: row.get(8)?,
             updated_by: row.get(9)?,
+            used_in: row.get(11)?,
         },
         row.get(10)?,
     ))
@@ -720,13 +722,22 @@ pub fn update_step(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryStepInp
     })
 }
 
-/// Deletes a step with its versions; the login step is never deleted.
+/// Deletes a step with its versions; the login step is never deleted, nor a step a scenario uses.
 pub fn delete_step(app: &App, user: &AuthUser, id: Id) -> ApiResult<()> {
     app.write(user.actor(), |tx| {
         let (step, project_id) = step_for(tx, user, id, true)?;
 
         if step.kind == E2eLibraryStepKind::SignIn {
             return Err(ApiError::conflict(SIGN_IN_STAYS));
+        }
+
+        // A scenario keeps its steps by their library step: one it uses stays. The runs that
+        // used it keep their own copy of its title (`e2e_library_run_step`).
+        if step.used_in > 0 {
+            return Err(ApiError::conflict(format!(
+                "This step is used in scenarios of the library ({}): take it out of each of them before deleting it",
+                step.used_in
+            )));
         }
 
         tx.execute("DELETE FROM e2e_library_step WHERE id = ?1", [id])?;

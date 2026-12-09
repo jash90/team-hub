@@ -128,6 +128,7 @@ function StepEditor({ projectKey, step, known, onClose }: { projectKey: string; 
     >
       <form id="e2e-library-step-form" className="form" onSubmit={submit}>
         {step?.kind === 'sign_in' && <p className="muted">{t('The login step signs in as the test account a scenario names, with its user name and password.')}</p>}
+        {step && step.usedIn > 0 && <p className="e2e-library-warning">{t('Used in {count} scenarios: a change applies to each of them from its next run.', { count: step.usedIn })}</p>}
         <Field label={t('Title')}>
           <input className="input" value={title} maxLength={200} aria-label={t('Title')} onChange={(event) => setTitle(event.target.value)} />
         </Field>
@@ -189,7 +190,9 @@ function StepRow({ step, known, canEdit, onEdit, onHistory, onDelete }: { step: 
         {step.kind === 'sign_in' && <Tag tone="purple">{t('login step')}</Tag>}
         <strong className="e2e-library-step-title">{step.title}</strong>
         <span className="muted">
-          {[t('version {version}', { version: step.version }), step.updatedBy, timeAgo(step.updatedAt)].filter(Boolean).join(' · ')}
+          {[t('version {version}', { version: step.version }), step.usedIn > 0 ? t('used in {count} scenarios', { count: step.usedIn }) : '', step.updatedBy, timeAgo(step.updatedAt)]
+            .filter(Boolean)
+            .join(' · ')}
         </span>
         <span className="e2e-library-step-actions">
           <Button size="sm" variant="ghost" icon="history" onClick={onHistory}>
@@ -264,7 +267,11 @@ export function LibraryView({ project }: { project: Project }) {
       {deleting && (
         <ConfirmDialog
           title={t('Delete “{title}”?', { title: deleting.title })}
-          body={t('The step and every version of it go from the library.')}
+          body={
+            current(deleting).usedIn > 0
+              ? t('Used in {count} scenarios: take it out of each of them before deleting it.', { count: current(deleting).usedIn })
+              : t('The step and every version of it go from the library.')
+          }
           confirm={t('Delete')}
           danger
           onConfirm={async () => {

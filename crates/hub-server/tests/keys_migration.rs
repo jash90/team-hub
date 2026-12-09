@@ -559,6 +559,18 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "e2e_library_step_by_source_run".to_string(),
         "CREATE INDEX e2e_library_step_by_source_run ON e2e_library_step (source_run_id) WHERE source_run_id IS NOT NULL".to_string(),
     );
+    // Scenarios of the library (TEAM-84): listed by project, found by the steps they use and by
+    // their runs, and the copies of steps of runs found by the step they were.
+    expected.insert("e2e_library_scenario_by_project".to_string(), "CREATE INDEX e2e_library_scenario_by_project ON e2e_library_scenario (project_id, id)".to_string());
+    expected.insert("e2e_library_scenario_step_by_step".to_string(), "CREATE INDEX e2e_library_scenario_step_by_step ON e2e_library_scenario_step (step_id)".to_string());
+    expected.insert(
+        "e2e_library_scenario_run_by_scenario".to_string(),
+        "CREATE INDEX e2e_library_scenario_run_by_scenario ON e2e_library_scenario_run (scenario_id, job_id)".to_string(),
+    );
+    expected.insert(
+        "e2e_library_run_step_by_step".to_string(),
+        "CREATE INDEX e2e_library_run_step_by_step ON e2e_library_run_step (step_id) WHERE step_id IS NOT NULL".to_string(),
+    );
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

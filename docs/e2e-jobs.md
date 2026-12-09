@@ -139,7 +139,8 @@ runner that does not is refused (400 "That runner is from an older desktop app o
 test this project without an e2e suite in its repository…").
 `"scenario-run"` says it runs a scenario composed in team-hub of the steps of the project's library in
 team-hub's own suite ("Running a scenario"): a `scenario-run` job is handed only to a runner that
-names it, which an older one would take for a run of the suite.
+names it, which an older one would take for a run of the suite, and sending one by name to a runner
+that does not name it and `"own-suite"` is refused (400).
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -713,7 +714,9 @@ Tests page, and the save dialog of an exploration's report).
   every word in title or instruction, folded as below) with the project's secret names and
   `canEdit`. `POST /projects/{key}/library/steps` `{ title, instruction }` adds one;
   `GET/PUT/DELETE /library/steps/{id}` reads, changes (a new version, unless the text is the same)
-  and deletes one (with its versions; 409 for the login step); `GET /library/steps/{id}/revisions`
+  and deletes one (with its versions; 409 for the login step, and 409 "This step is used in
+  scenarios of the library (N)…" while a scenario uses it); each step says in `usedIn` how many
+  scenarios use it, which the editor warns of ("Used in N scenarios"); `GET /library/steps/{id}/revisions`
   lists its versions, newest first. Restoring a version is a `PUT` of its text: it becomes the newest.
   A change emits `e2e.library` to the project's open pages.
 - **Duplicates, without a model.** `POST /projects/{key}/library/steps/similar` `[{ title,
@@ -838,10 +841,54 @@ of the app's code or dependencies.
 
 ## Running a scenario
 
-A scenario is composed in team-hub of the steps of the project's library (TEAM-84; the library and
-the scenarios page come in their own changes, which start a run with
-`library_test::start_scenario_run`). It never goes to the repository: a runner runs it in team-hub's
-own suite against the project's app, and its run is reported like any run.
+A scenario is composed in team-hub of the steps of the project's library (TEAM-84), on the
+"Scenarios from steps" tab of the Tests page (`modules/e2e/src/library_scenarios.rs`, the screens
+`modules/e2e/web/library-scenarios.tsx`; the tab is there before anything has run, like the
+explorations and the library). It never goes to the repository: a runner runs it in team-hub's own
+suite against the project's app, and its run is reported like any run.
+
+- **Tables.** `e2e_library_scenario` (name, description, who made and last changed it) and
+  `e2e_library_scenario_step` (`position` 1..n, rewritten whole on every save, the library step and,
+  for the login step, the test `account`). Its `step_id` has no ON DELETE (the default NO ACTION):
+  `library::delete_step` refuses a step a scenario uses, and unlike RESTRICT, NO ACTION is checked at
+  the end of a statement, so deleting the project takes its scenarios and its library together. A
+  run is `e2e_library_scenario_run` (job, scenario) and `e2e_library_run_step`, the copy of the steps
+  when the run started (library step, version, title, account; `step_id` set to NULL when that step
+  is deleted later, the title stays) with each one's result once the report arrives. All four go with
+  the project, the job-keyed two with the job and, when the organization is deleted, with its jobs
+  in batches; all four are in the organization's export. A library holds at most 500 scenarios; a
+  name at most 200 characters and one line, a description at most 2000, at most 200 steps.
+- **Routes.** Who sees the project reads; who edits it writes and runs; a scenario of a project the
+  caller does not see is 404 "Scenario not found". `GET /projects/{key}/library/scenarios` lists the
+  scenarios, newest first, each with its steps (the library step as it is now: kind, title,
+  instruction, version) and its latest run, with the project's test accounts, secret names,
+  `hasAppUrl` and `canEdit`. `POST /projects/{key}/library/scenarios` and `PUT
+  /library/scenarios/{id}` take `{ name, description?, steps: [{ stepId, account? }] }`: every step
+  of the project's library (400 "Step N is not in the library of this project"), the login step with
+  one of the project's test accounts (400 otherwise) and no other step with one (400 "Step N takes
+  no test account…"). `GET/DELETE /library/scenarios/{id}` reads and deletes one (its runs stay with
+  their jobs). `GET /library/scenarios/{id}/code` answers `{ code, secretNames, problem }`: the test
+  the scenario becomes now (`library_test`, from the latest version of each step), or in `problem`
+  the text its run would be refused with; never a value. A change emits `e2e.library`.
+- **A run.** `POST /library/scenarios/{id}/runs` `{ runner? }` answers 201 `{ jobId }`: it takes the
+  latest version of each step (the login step's title names its account in place of `{konto}`),
+  queues the job (`start_scenario_run`, refused as below with nothing left behind), and writes the
+  copy of its steps, each waiting for its result. `runner` sends it to that runner by name
+  (`library_test::PinnedRunner`): one the caller may send work to that announces `scenario-run` and
+  `own-suite`; any other is refused (400 "That runner is from an older desktop app or runner: it
+  cannot run a scenario composed in team-hub…"), since it would never be handed the job. Such a
+  runner is listed with the work "scenario runs" (`GET /api/runners`), which the run dialog offers.
+- **History.** `GET /library/scenarios/{id}/runs` lists the runs, newest first (at most 50): the job's
+  state, error, who started it and on which runner, the run its report became and the result of the
+  scenario's test in it (`runId`, `resultId`, for the links to the report and the player), and each
+  step with its status, start, duration and error. The report is read when it is posted
+  (`routes::post_run` → `library_scenarios::record_step_results`): the result of `tests/scenario.e2e.ts`
+  that is no setup (team-hub's suite also reports the setup of each account it signs in as) gives each
+  step its result (`step_results`); a report without it ran none of them. A step with no result in a
+  job that has ended (cancelled, failed, no report) is `not-run`; while the job is under way it has
+  none (`waiting`).
+- **Not a suite's test.** The scenario's test does not count toward the folder new tests from an
+  exploration go to (`scenarios::default_folder`) unless a run of the suite has it too.
 
 - **The test** (`modules/e2e/src/library_test.rs`, `library_test`). One file,
   `tests/scenario.e2e.ts`, with one test named after the scenario that opens the app and runs each
@@ -903,7 +950,7 @@ own suite against the project's app, and its run is reported like any run.
   step n, with its status (`passed`, `failed`, `blocked`, `timed-out`, `cancelled`), start and
   duration; a step the attempt never reached (an attempt stops at the step that fails) is `not-run`.
   A step that did not pass takes its own error, else that of the first call inside it that failed
-  with one, else the attempt's. The scenarios page keeps them per run.
+  with one, else the attempt's. The scenarios page keeps them per run ("History" above).
 
 ## What the runner does with a job
 

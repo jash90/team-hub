@@ -1,8 +1,8 @@
 //! A scenario composed in team-hub of the steps of the project's library, run on a runner in
-//! team-hub's own suite (TEAM-84, `docs/e2e-jobs.md` → "Running a scenario"). No route starts one
-//! yet: the scenarios page will call `library_test::start_scenario_run`, as these tests do. The
-//! "runner" is this test posting what it would; the organization's model is the stand-in
-//! `ModelKeeper`, playing the part of the agents module.
+//! team-hub's own suite (TEAM-84, `docs/e2e-jobs.md` → "Running a scenario"). The scenarios page
+//! starts one through `library_scenarios` (`tests/library_scenarios_api.rs`); these tests call
+//! `library_test::start_scenario_run` directly. The "runner" is this test posting what it would;
+//! the organization's model is the stand-in `ModelKeeper`, playing the part of the agents module.
 
 mod common;
 
@@ -106,7 +106,7 @@ fn checkout() -> Vec<ResolvedStep> {
 }
 
 fn start(hub: &Hub, name: &str, steps: &[ResolvedStep]) -> ApiResult<Id> {
-    hub.app.write(hub.dev.user.actor(), |tx| start_scenario_run(tx, hub.project_id, name, steps, hub.dev.user.id))
+    hub.app.write(hub.dev.user.actor(), |tx| start_scenario_run(tx, hub.project_id, name, steps, hub.dev.user.id, None))
 }
 
 fn refusal(hub: &Hub, steps: &[ResolvedStep]) -> (StatusCode, String) {

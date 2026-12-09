@@ -748,6 +748,13 @@ export const exact: Record<string, string> = {
   'Only a step that passed is saved to the library': 'Do biblioteki można zapisać tylko krok, który się udał',
   'The login step cannot be deleted; its text can be changed': 'Kroku logowania nie można usunąć; można zmienić jego tekst',
   Step: 'krok',
+  // Scenarios composed of the library's steps (TEAM-84).
+  'A scenario needs a name': 'Scenariusz potrzebuje nazwy',
+  'The name of a scenario is one line of plain text': 'Nazwa scenariusza to jeden wiersz zwykłego tekstu',
+  'The description of a scenario is plain text': 'Opis scenariusza to zwykły tekst',
+  'That runner is from an older desktop app or runner: it cannot run a scenario composed in team-hub. Update it, or leave the job to any runner that fits':
+    'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie uruchomi scenariusza złożonego w team-hub. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  Scenario: 'scenariusz',
   // ---- Scenarios from an exploration (TEAM-30) ----
   'Tests made from an exploration are started from its report, with the steps and findings they are made of':
     'Testy z eksploracji uruchamia się z jej raportu, wybierając kroki i znaleziska, z których powstają',
@@ -1240,6 +1247,16 @@ export const patterns: Record<string, string> = {
   'Step {index} of the exploration did not pass, so it cannot become a regression test': 'Krok {index} eksploracji się nie udał, więc nie może stać się testem regresji',
   'Step {index} of the exploration has no instruction to replay': 'Krok {index} eksploracji nie ma polecenia do odtworzenia',
   'The exploration has no finding {finding}': 'Eksploracja nie ma znaleziska {finding}',
+  // Scenarios composed of the library's steps (TEAM-84).
+  'This step is used in scenarios of the library ({count}): take it out of each of them before deleting it':
+    'Ten krok jest używany w scenariuszach biblioteki ({count}): usuń go z każdego z nich, zanim go skasujesz',
+  'The name of a scenario can be at most {max} characters': 'Nazwa scenariusza może mieć najwyżej {max} znaków',
+  'The description of a scenario can be at most {max} characters': 'Opis scenariusza może mieć najwyżej {max} znaków',
+  'A scenario has at most {max} steps': 'Scenariusz ma najwyżej {max} kroków',
+  'The library of a project holds at most {max} scenarios': 'Biblioteka projektu mieści najwyżej {max} scenariuszy',
+  'Step {position} is not in the library of this project': 'Kroku {position} nie ma w bibliotece tego projektu',
+  'Step {position} signs in: pick the test account it signs in as': 'Krok {position} to logowanie: wybierz konto testowe, na które się loguje',
+  'Step {position} takes no test account: only the login step signs in as one': 'Krok {position} nie przyjmuje konta testowego: na konto loguje tylko krok logowania',
   // Runs of scenarios composed in team-hub (TEAM-84).
   'Step {number} has no instruction for the model': 'Krok {number} nie ma polecenia dla modelu',
   'Step {number} uses the secret {name}, which the project does not have: a project administrator adds it in Project settings → Tests':

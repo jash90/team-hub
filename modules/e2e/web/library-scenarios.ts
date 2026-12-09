@@ -1,0 +1,163 @@
+// Scenarios composed of the steps of a project's library (TEAM-84, `docs/e2e-jobs.md` → "Running a
+// scenario"): the draft the composer edits, the request it saves, what it warns of before a run,
+// the runners a run can be sent to, and how each step of a run went. Pure, so `node --test` checks
+// it (`modules/e2e/tests/web/library-scenarios.test.ts`); the screens are `library-scenarios.tsx`.
+import type { E2eJobState } from '@/bindings/E2eJobState.ts';
+import type { E2eLibraryRunStep } from '@/bindings/E2eLibraryRunStep.ts';
+import type { E2eLibraryRunStepStatus } from '@/bindings/E2eLibraryRunStepStatus.ts';
+import type { E2eLibraryScenario } from '@/bindings/E2eLibraryScenario.ts';
+import type { E2eLibraryScenarioInput } from '@/bindings/E2eLibraryScenarioInput.ts';
+import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
+import type { Runner } from '@/bindings/Runner.ts';
+
+import { secretNamesIn } from './library.ts';
+
+/** What the title of the login step names its account by; a scenario shows the account there. */
+export const ACCOUNT_PLACEHOLDER = '{konto}';
+
+/** A step of the scenario being composed: a step of the library, and the account of a login step. */
+export type DraftStep = { stepId: number; account: string | null };
+
+/** The scenario as the composer edits it. */
+export type Draft = { name: string; description: string; steps: DraftStep[] };
+
+/** A scenario as it is saved, to start editing from. */
+export function draftOf(scenario: Pick<E2eLibraryScenario, 'name' | 'description' | 'steps'>): Draft {
+  return { name: scenario.name, description: scenario.description, steps: scenario.steps.map((step) => ({ stepId: step.stepId, account: step.account })) };
+}
+
+/** What the composer saves (`PUT /library/scenarios/{id}`): every step, in order, a login step with its account. */
+export function inputOf(draft: Draft): E2eLibraryScenarioInput {
+  return {
+    name: draft.name.trim(),
+    description: draft.description.trim(),
+    steps: draft.steps.map((step) => (step.account === null ? { stepId: step.stepId } : { stepId: step.stepId, account: step.account })),
+  };
+}
+
+/** Whether the draft says something the saved scenario does not. */
+export function isChanged(draft: Draft, saved: Draft): boolean {
+  return JSON.stringify(inputOf(draft)) !== JSON.stringify(inputOf(saved));
+}
+
+/** A step of the library added at the end: a login step signs in as the first account, until another is picked. */
+export function added(steps: DraftStep[], step: Pick<E2eLibraryStep, 'id' | 'kind'>, accounts: readonly string[]): DraftStep[] {
+  return [...steps, { stepId: step.id, account: step.kind === 'sign_in' ? (accounts[0] ?? null) : null }];
+}
+
+/** The step at `index` moved one place up (`-1`) or down (`1`); at an end it stays. */
+export function moved(steps: DraftStep[], index: number, by: -1 | 1): DraftStep[] {
+  const to = index + by;
+
+  if (index < 0 || index >= steps.length || to < 0 || to >= steps.length) {
+    return steps;
+  }
+
+  const next = [...steps];
+  [next[index], next[to]] = [next[to], next[index]];
+
+  return next;
+}
+
+export function removed(steps: DraftStep[], index: number): DraftStep[] {
+  return steps.filter((_, at) => at !== index);
+}
+
+export function withAccount(steps: DraftStep[], index: number, account: string): DraftStep[] {
+  return steps.map((step, at) => (at === index ? { ...step, account } : step));
+}
+
+/** A step's title in a scenario: the login step's names the account it signs in as. */
+export function stepTitle(title: string, account: string | null): string {
+  return account ? title.split(ACCOUNT_PLACEHOLDER).join(account) : title;
+}
+
+/** What keeps the draft from being saved, each with its step's number (from 1), in words with `{n}`. */
+export function draftProblems(draft: Draft, library: readonly Pick<E2eLibraryStep, 'id' | 'kind'>[], accounts: readonly string[]): [string, Record<string, string | number>][] {
+  const problems: [string, Record<string, string | number>][] = [];
+
+  if (draft.name.trim() === '') {
+    problems.push(['A scenario needs a name', {}]);
+  }
+
+  draft.steps.forEach((step, index) => {
+    const known = library.find((candidate) => candidate.id === step.stepId);
+    const n = index + 1;
+
+    if (!known) {
+      problems.push(['Step {n} is no longer in the library', { n }]);
+    } else if (known.kind === 'sign_in' && (step.account === null || !accounts.includes(step.account))) {
+      problems.push(['Step {n} signs in: pick the test account it signs in as', { n }]);
+    }
+  });
+
+  return problems;
+}
+
+/** The secrets the steps name that the project does not have: a run with one is refused. */
+export function missingSecrets(draft: Draft, library: readonly Pick<E2eLibraryStep, 'id' | 'title' | 'instruction'>[], known: readonly string[]): string[] {
+  const named = draft.steps.flatMap((step) => {
+    const found = library.find((candidate) => candidate.id === step.stepId);
+
+    return found ? secretNamesIn(`${found.title}\n${found.instruction}`) : [];
+  });
+
+  return [...new Set(named)].filter((name) => !known.includes(name));
+}
+
+/**
+ * Where a run of a scenario can go, of the runners that test the project: those that run
+ * scenarios composed in team-hub (a desktop app or runner from TEAM-84 on), and can be named (one's
+ * own, connected or not, since the job waits; services that are there), and whether a connected
+ * runner that takes jobs from the queue runs them. Any other is never handed such a job.
+ */
+export function scenarioRunners(runners: Runner[], userId: number): { nameable: Runner[]; queueRuns: boolean } {
+  const able = runners.filter((runner) => runner.work.some((work) => work.module === 'e2e' && work.what.includes('scenario runs')));
+
+  return {
+    nameable: able.filter((runner) => runner.userId === userId || (!runner.interactive && runner.online)),
+    queueRuns: able.some((runner) => runner.online && runner.work.some((work) => work.module === 'e2e' && !work.pinnedOnly)),
+  };
+}
+
+/** How a step of a run went, in words: `waiting` while the run has not reported. */
+export const STEP_STATUS_TEXT: Record<E2eLibraryRunStepStatus | 'waiting', string> = {
+  passed: 'passed',
+  failed: 'failed',
+  blocked: 'blocked',
+  'timed-out': 'timed out',
+  cancelled: 'cancelled',
+  'not-run': 'not run',
+  waiting: 'waiting',
+};
+
+export const STEP_STATUS_TONE: Record<E2eLibraryRunStepStatus | 'waiting', 'neutral' | 'blue' | 'green' | 'amber' | 'red'> = {
+  passed: 'green',
+  failed: 'red',
+  blocked: 'amber',
+  'timed-out': 'red',
+  cancelled: 'neutral',
+  'not-run': 'neutral',
+  waiting: 'blue',
+};
+
+export function stepStatus(step: Pick<E2eLibraryRunStep, 'status'>): E2eLibraryRunStepStatus | 'waiting' {
+  return step.status ?? 'waiting';
+}
+
+/** A run as its history shows it, in words. */
+export const RUN_STATE_TEXT: Record<E2eJobState, string> = {
+  queued: 'Waiting for a runner',
+  claimed: 'Taken by a runner',
+  running: 'Running the scenario',
+  succeeded: 'Job finished',
+  failed: 'Job failed',
+  cancelled: 'Job cancelled',
+};
+
+export const RUN_STATE_TONE: Record<E2eJobState, 'neutral' | 'blue' | 'green' | 'red'> = { queued: 'neutral', claimed: 'blue', running: 'blue', succeeded: 'green', failed: 'red', cancelled: 'neutral' };
+
+/** How many steps of a run passed, of all of them. */
+export function passedOf(steps: readonly Pick<E2eLibraryRunStep, 'status'>[]): { passed: number; total: number } {
+  return { passed: steps.filter((step) => step.status === 'passed').length, total: steps.length };
+}

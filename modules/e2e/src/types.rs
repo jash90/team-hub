@@ -1201,6 +1201,9 @@ pub struct E2eLibraryStep {
     pub updated_at: String,
     /// Who saved the latest version; none for the built-in login step as it came.
     pub updated_by: Option<String>,
+    /// How many scenarios of the library use it: a change to it changes each of them, and it is
+    /// not deleted while any does.
+    pub used_in: i64,
 }
 
 /// A project's library (`GET /projects/{key}/library/steps`): its steps, oldest first, the names
@@ -1353,4 +1356,181 @@ pub struct E2eLibraryStepSaved {
 pub struct E2eLibraryFromRun {
     pub saved: Vec<E2eLibraryStepSaved>,
     pub notices: Vec<E2eLibraryNotice>,
+}
+
+// ---------- scenarios composed of the library's steps (TEAM-84) ----------
+
+/// A step of a scenario: a step of the library in its latest version, at `position` (from 1), and
+/// for the login step the test account it signs in as.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioStep {
+    pub position: i64,
+    pub step_id: Id,
+    pub kind: E2eLibraryStepKind,
+    pub title: String,
+    pub instruction: String,
+    pub version: i64,
+    pub account: Option<String>,
+}
+
+/// How a scenario's latest run went, as its list shows it.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioLastRun {
+    pub job_id: Id,
+    pub state: E2eJobState,
+    pub created_at: String,
+}
+
+/// A scenario of a project's library, with its steps in order.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenario {
+    pub id: Id,
+    pub name: String,
+    pub description: String,
+    pub steps: Vec<E2eLibraryScenarioStep>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub updated_by: Option<String>,
+    pub last_run: Option<E2eLibraryScenarioLastRun>,
+}
+
+/// The scenarios of a project's library (`GET /projects/{key}/library/scenarios`), newest first,
+/// with what composing one needs: the names of the project's test accounts and secrets, whether
+/// it has an app to run them on, and whether the viewer may change them.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarios {
+    pub scenarios: Vec<E2eLibraryScenario>,
+    pub accounts: Vec<String>,
+    pub secret_names: Vec<String>,
+    pub has_app_url: bool,
+    pub can_edit: bool,
+}
+
+/// A step of a scenario as it is saved: a step of the library, and the test account of a login step.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioStepInput {
+    pub step_id: Id,
+    #[serde(default)]
+    #[ts(optional)]
+    pub account: Option<String>,
+}
+
+/// A scenario as it is saved (`POST /projects/{key}/library/scenarios`, `PUT /library/scenarios/{id}`):
+/// its name, description and every step, in order.
+#[derive(Debug, Clone, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioInput {
+    pub name: String,
+    #[serde(default)]
+    #[ts(optional)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub steps: Vec<E2eLibraryScenarioStepInput>,
+}
+
+/// The test a scenario becomes as it is saved (`GET /library/scenarios/{id}/code`): its code and
+/// the secrets its steps name, or, when it cannot run, why not (`problem`, the text a run's start
+/// would be refused with). Never a secret's value.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioCode {
+    pub code: Option<String>,
+    pub secret_names: Vec<String>,
+    pub problem: Option<String>,
+}
+
+/// A run of a scenario to start (`POST /library/scenarios/{id}/runs`): on the runner named, or on
+/// any runner that runs scenarios.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioRunInput {
+    #[serde(default)]
+    #[ts(optional)]
+    pub runner: Option<String>,
+}
+
+/// The job a scenario's run was queued as.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioStarted {
+    pub job_id: Id,
+}
+
+/// How a step of a scenario's run went (`library_test::StepStatus`): `not_run` also for every step
+/// of a run that ended without a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
+pub enum E2eLibraryRunStepStatus {
+    Passed,
+    Failed,
+    Blocked,
+    TimedOut,
+    Cancelled,
+    NotRun,
+}
+
+impl E2eLibraryRunStepStatus {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "passed" => Some(Self::Passed),
+            "failed" => Some(Self::Failed),
+            "blocked" => Some(Self::Blocked),
+            "timed-out" => Some(Self::TimedOut),
+            "cancelled" => Some(Self::Cancelled),
+            "not-run" => Some(Self::NotRun),
+            _ => None,
+        }
+    }
+}
+
+/// A step of a scenario's run: the library step and version it ran as, its title and account then,
+/// and how it went; `status` none while the run has not reported.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryRunStep {
+    pub position: i64,
+    pub step_id: Option<Id>,
+    pub step_version: i64,
+    pub title: String,
+    pub account: Option<String>,
+    pub status: Option<E2eLibraryRunStepStatus>,
+    pub started_at: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub error_code: Option<String>,
+    pub error: Option<String>,
+}
+
+/// A run of a scenario (`GET /library/scenarios/{id}/runs`, newest first): its job, the run its
+/// report became and the result of the scenario's test in it (for the links to the report and the
+/// player), and each step.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryScenarioRun {
+    pub job_id: Id,
+    pub state: E2eJobState,
+    pub error: Option<String>,
+    pub requested_by: Option<String>,
+    pub on_runner_name: Option<String>,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+    pub run_id: Option<Id>,
+    pub result_id: Option<Id>,
+    pub steps: Vec<E2eLibraryRunStep>,
 }

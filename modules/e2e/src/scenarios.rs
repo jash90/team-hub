@@ -21,7 +21,7 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::jobs::{self, announce, job_by_id};
-use crate::model::run_by_id;
+use crate::model::{run_by_id, IS_SCENARIO_RUN};
 use crate::report::{self, ParsedResult, ParsedRun};
 use crate::types::{
     E2eAccount, E2eJob, E2eJobKind, E2eJobState, E2eRunScenarios, E2eScenarioFile, E2eScenarioJob, E2eScenarioKind, E2eScenarioPreview, E2eScenarioRequest,
@@ -484,9 +484,19 @@ pub fn checked_folder(text: &str) -> ApiResult<String> {
 
 /// The folder of the suite that holds most of the project's known test files (their files are
 /// written from the suite's folder), the first by name when several hold as many; `tests` when the
-/// project has none. Setups and explorations' virtual file do not count.
+/// project has none. Setups and explorations' virtual file do not count, nor the test of a scenario
+/// composed in team-hub (TEAM-84) that only scenarios' runs had: it is team-hub's own suite's.
 pub fn default_folder(connection: &Connection, project_id: Id) -> ApiResult<String> {
-    let files: Vec<String> = query_all(connection, "SELECT file FROM e2e_test WHERE project_id = ?1 AND file <> 'explore'", [project_id], |row| row.get(0))?;
+    let files: Vec<String> = query_all(
+        connection,
+        &format!(
+            "SELECT t.file FROM e2e_test t WHERE t.project_id = ?1 AND t.file <> 'explore'
+               AND NOT (EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND {IS_SCENARIO_RUN})
+                        AND NOT EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND NOT {IS_SCENARIO_RUN}))"
+        ),
+        [project_id],
+        |row| row.get(0),
+    )?;
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for file in files.iter().filter(|file| !report::is_setup_file(file)) {
