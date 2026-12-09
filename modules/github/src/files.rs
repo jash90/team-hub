@@ -1,0 +1,88 @@
+//! Files team-hub wrote itself, committed on a new branch of a connected repository and opened as a
+//! pull request (`Module::open_files_pull_request`): the e2e tests made from an exploration
+//! (TEAM-30). Through GitHub's Git database, with nothing cloned: a tree on top of the parent's, a
+//! commit of it, a branch at that commit, and the pull request. In the person's name with the
+//! account they linked, else with the GitHub App's installation that reaches the repository.
+
+use hub_app::{ApiError, ApiResult, App, FilesPullRequest, OpenedFilesPullRequest};
+use hub_core::Id;
+use serde_json::{json, Value};
+
+use crate::client::GithubClient;
+use crate::model::project_repos;
+
+/// None when `request.repo` is not one of the project's connected repositories.
+pub fn open(app: &App, project_id: Id, request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
+    let wanted = request.repo.trim();
+    let found = match app.read(|connection| project_repos(connection, project_id)) {
+        Ok(repos) => repos.into_iter().find(|connected| connected.full_name.eq_ignore_ascii_case(wanted))?,
+        Err(error) => return Some(Err(error)),
+    };
+
+    Some(open_in(app, &found, request))
+}
+
+fn open_in(app: &App, repo: &crate::model::GithubRepo, request: &FilesPullRequest) -> ApiResult<OpenedFilesPullRequest> {
+    if request.files.is_empty() {
+        return Err(ApiError::bad_request("A pull request of files needs at least one file"));
+    }
+
+    // The person's own account when they linked one: GitHub refusing it is the answer.
+    let linked = match request.as_user {
+        Some(user_id) => app.user_token(user_id)?.map(|token| (user_id, token.token)),
+        None => None,
+    };
+    let as_user = linked.is_some();
+    let client = match linked {
+        Some((user_id, token)) => GithubClient::for_user(app, user_id, token)?,
+        None => GithubClient::for_repo(app, repo)?,
+    };
+    let full_name = &repo.full_name;
+    let parent = client.get(&format!("/repos/{full_name}/git/commits/{}", request.parent))?;
+    let base_tree = parent["tree"]["sha"].as_str().ok_or_else(|| ApiError::upstream("GitHub did not say which tree the commit has"))?;
+    let entries: Vec<Value> =
+        request.files.iter().map(|(path, text)| json!({ "path": path, "mode": "100644", "type": "blob", "content": text })).collect();
+    let tree = client.request("POST", &format!("/repos/{full_name}/git/trees"), Some(&json!({ "base_tree": base_tree, "tree": entries })))?;
+    let tree_sha = tree["sha"].as_str().ok_or_else(|| ApiError::upstream("GitHub did not say which tree it made"))?;
+    let commit = client.request(
+        "POST",
+        &format!("/repos/{full_name}/git/commits"),
+        Some(&json!({ "message": request.message, "tree": tree_sha, "parents": [request.parent] })),
+    )?;
+    let commit_sha = commit["sha"].as_str().ok_or_else(|| ApiError::upstream("GitHub did not say which commit it made"))?;
+    let branch = make_branch(&client, full_name, commit_sha, &[&request.branch, &request.fallback_branch])?;
+    let base = match request.base.as_deref().map(str::trim).filter(|base| !base.is_empty()) {
+        Some(base) => base.to_string(),
+        None => repo.default_branch.clone(),
+    };
+    let opened = client.request(
+        "POST",
+        &format!("/repos/{full_name}/pulls"),
+        Some(&json!({ "title": request.title, "body": request.body, "head": branch, "base": base, "draft": false })),
+    )?;
+    let number = opened["number"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not say which pull request it opened"))?;
+    let url = opened["html_url"].as_str().map(String::from).unwrap_or_else(|| format!("https://github.com/{full_name}/pull/{number}"));
+
+    Ok(OpenedFilesPullRequest { number, url, branch, as_user })
+}
+
+/// The first of `names` that is free, made at `sha`. GitHub answers 422 for a branch that exists.
+fn make_branch(client: &GithubClient, full_name: &str, sha: &str, names: &[&str]) -> ApiResult<String> {
+    let path = format!("/repos/{full_name}/git/refs");
+
+    for name in names {
+        let answer = client.send_once("POST", &path, Some(&json!({ "ref": format!("refs/heads/{name}"), "sha": sha })))?;
+
+        match answer.status {
+            200..=299 => return Ok(name.to_string()),
+            422 => continue,
+            status => {
+                let message = answer.body.get("message").and_then(Value::as_str).unwrap_or("no details");
+
+                return Err(ApiError::upstream(format!("GitHub answered {status} to POST {path}: {message}")));
+            }
+        }
+    }
+
+    Err(ApiError::conflict(format!("The branches {} exist already in {full_name}", names.join(" and "))))
+}

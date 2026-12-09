@@ -638,15 +638,21 @@ pub struct E2eJob {
     pub run_id: Option<Id>,
     pub error: Option<String>,
     pub cancel_requested: bool,
-    /// What the runner is doing: "cloning", "installing", "running" (or "listing", or "exploring"), "uploading".
+    /// What the runner is doing: "cloning", "installing", "running" (or "listing", "exploring" or
+    /// "verifying"), "uploading".
     pub step: Option<String>,
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// The exploration (its run) a `scenarios` job made its tests from.
+    pub source_run_id: Option<Id>,
+    /// The pull request a `scenarios` job delivered its verified tests in, once it is open.
+    pub pull_request_url: Option<String>,
 }
 
-/// What a job does: run the suite, only list its tests, or explore the app toward a goal with
-/// `e2e explore` (`docs/e2e-jobs.md`).
+/// What a job does: run the suite, only list its tests, explore the app toward a goal with
+/// `e2e explore`, or verify the tests made from an exploration before they go to the repository
+/// as a pull request (`scenarios`, TEAM-30) (`docs/e2e-jobs.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -655,6 +661,7 @@ pub enum E2eJobKind {
     Run,
     List,
     Explore,
+    Scenarios,
 }
 
 impl E2eJobKind {
@@ -663,6 +670,7 @@ impl E2eJobKind {
             Self::Run => "run",
             Self::List => "list",
             Self::Explore => "explore",
+            Self::Scenarios => "scenarios",
         }
     }
 
@@ -671,9 +679,163 @@ impl E2eJobKind {
             "run" => Some(Self::Run),
             "list" => Some(Self::List),
             "explore" => Some(Self::Explore),
+            "scenarios" => Some(Self::Scenarios),
             _ => None,
         }
     }
+
+    /// Its runner is handed the organization's model (TEAM-27): the job's tests or exploration
+    /// take agent steps.
+    pub fn takes_model(self) -> bool {
+        matches!(self, Self::Explore | Self::Scenarios)
+    }
+}
+
+// ---------- scenarios: e2e tests made from an exploration (TEAM-30) ----------
+
+/// What a test made from an exploration checks: that a step which worked still does
+/// (`regression`), or that a finding's defect is there (`repro`, tagged `bugbash`: it fails until
+/// the defect is fixed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum E2eScenarioKind {
+    Regression,
+    Repro,
+}
+
+impl E2eScenarioKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Regression => "regression",
+            Self::Repro => "repro",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "regression" => Some(Self::Regression),
+            "repro" => Some(Self::Repro),
+            _ => None,
+        }
+    }
+}
+
+/// How the verification on a runner went for one test: not yet known, verified (a regression test
+/// passed, a repro test failed by an assertion), or left out of the pull request (`reason` says why).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum E2eScenarioVerdict {
+    Pending,
+    Verified,
+    Rejected,
+}
+
+impl E2eScenarioVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Verified => "verified",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "pending" => Some(Self::Pending),
+            "verified" => Some(Self::Verified),
+            "rejected" => Some(Self::Rejected),
+            _ => None,
+        }
+    }
+}
+
+/// The steps and findings of an exploration a person picked to become tests
+/// (`POST /runs/{id}/scenarios`, and its `/preview`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct E2eScenarioRequest {
+    /// The `index` of each step (one that passed) to make a regression test of.
+    pub steps: Vec<i64>,
+    /// The key of each finding (`E2eFindingIssue.finding`) to make a repro test of.
+    pub findings: Vec<String>,
+    /// The folder of the suite the files go into, relative to the suite's own; the default folder
+    /// (`E2eRunScenarios.defaultFolder`) when left out.
+    #[ts(optional)]
+    pub folder: Option<String>,
+    /// The runner that verifies them; any runner that fits when left out. Not taken by the preview.
+    #[serde(rename = "onRunner")]
+    #[ts(optional)]
+    pub on_runner: Option<String>,
+}
+
+/// A file of tests as team-hub wrote it, its path relative to the suite's folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eScenarioFile {
+    pub path: String,
+    pub content: String,
+}
+
+/// One test made from an exploration, and how its verification went.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eScenarioTest {
+    pub kind: E2eScenarioKind,
+    /// The step of a regression test (its `index`).
+    pub step: Option<i64>,
+    /// The finding of a repro test (its key).
+    pub finding: Option<String>,
+    /// Its file, relative to the suite's folder.
+    pub file: String,
+    pub title: String,
+    pub verdict: E2eScenarioVerdict,
+    /// Why it was left out of the pull request.
+    pub reason: Option<String>,
+}
+
+/// The tests a choice of steps and findings becomes, before anything is started.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eScenarioPreview {
+    pub folder: String,
+    pub files: Vec<E2eScenarioFile>,
+    pub tests: Vec<E2eScenarioTest>,
+}
+
+/// A `scenarios` job of an exploration: its tests, their verdicts, and the pull request.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eScenarioJob {
+    pub job: E2eJob,
+    pub folder: String,
+    pub tests: Vec<E2eScenarioTest>,
+    /// `opening`, `opened`, `failed`, or `none` (no test was verified); none while the job runs.
+    pub pull_request_state: Option<String>,
+    pub pull_request_url: Option<String>,
+    pub pull_request_number: Option<i64>,
+    /// Why no pull request was opened.
+    pub pull_request_error: Option<String>,
+    /// The branch it was opened from.
+    pub pull_request_branch: Option<String>,
+}
+
+/// What an exploration's report shows about its scenarios (`GET /runs/{id}/scenarios`).
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eRunScenarios {
+    /// The folder of the suite holding most of the project's tests, where the files go unless
+    /// another is picked.
+    pub default_folder: String,
+    /// Newest first.
+    pub jobs: Vec<E2eScenarioJob>,
 }
 
 // ---------- branches and the tests found on them ----------

@@ -366,6 +366,40 @@ CREATE TABLE e2e_finding_issue (
 );
 CREATE INDEX e2e_finding_issue_by_issue ON e2e_finding_issue (issue_id);
 "#,
+    // Scenarios: e2e tests made from an exploration, verified on a runner and delivered as a pull
+    // request (TEAM-30, `docs/e2e-jobs.md` → "Scenarios from an exploration").
+    r#"
+-- The exploration (its run) a 'scenarios' job made its tests from; NULL for another kind of job.
+ALTER TABLE e2e_job ADD COLUMN source_run_id INTEGER REFERENCES e2e_run (id) ON DELETE SET NULL;
+-- The folder of the suite the tests go into, relative to the suite's own ('' for the suite's folder).
+ALTER TABLE e2e_job ADD COLUMN scenario_folder TEXT;
+-- The folder of the suite, relative to the repository's root, the runner verified the tests in:
+-- set when it sent their report.
+ALTER TABLE e2e_job ADD COLUMN scenario_suite TEXT;
+-- The pull request of the verified tests: 'opening', 'opened', 'failed', or 'none' (none verified).
+ALTER TABLE e2e_job ADD COLUMN pull_request_state TEXT;
+ALTER TABLE e2e_job ADD COLUMN pull_request_url TEXT;
+ALTER TABLE e2e_job ADD COLUMN pull_request_number INTEGER;
+ALTER TABLE e2e_job ADD COLUMN pull_request_branch TEXT;
+ALTER TABLE e2e_job ADD COLUMN pull_request_error TEXT;
+CREATE INDEX e2e_job_by_source_run ON e2e_job (source_run_id) WHERE source_run_id IS NOT NULL;
+-- One test of a 'scenarios' job, in the order of its files: what it was made from (a step's index
+-- or a finding's key), its file relative to the suite's folder, its title, its code (the test's
+-- block of the file) and how its verification went.
+CREATE TABLE e2e_scenario (
+    job_id INTEGER NOT NULL REFERENCES e2e_job (id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    step INTEGER,
+    finding_key TEXT,
+    file TEXT NOT NULL,
+    title TEXT NOT NULL,
+    code TEXT NOT NULL,
+    verdict TEXT NOT NULL DEFAULT 'pending',
+    reason TEXT,
+    PRIMARY KEY (job_id, position)
+);
+"#,
 ];
 
 #[cfg(test)]

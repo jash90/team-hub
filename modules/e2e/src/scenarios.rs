@@ -1,0 +1,1167 @@
+//! Scenarios from an exploration (TEAM-30, `docs/e2e-jobs.md` → "Scenarios from an exploration"):
+//! the steps of an exploration that worked become regression tests, its findings repro tests
+//! tagged `bugbash`. team-hub writes the files from the record the run keeps (`e2e_run.explore`),
+//! a runner verifies them once (a `scenarios` job: a regression test must pass, a repro test must
+//! fail by an assertion), and the verified ones go to the project's repository as a pull request in
+//! the requester's name. Tests that do not verify are left out, and the job says why.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use hub_app::access::{project_access_by_id, ProjectAccess};
+use hub_app::db::{query_all, query_one};
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, FilesPullRequest, Tx};
+use hub_core::Id;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::jobs::{self, announce, job_by_id};
+use crate::model::run_by_id;
+use crate::report::{self, ParsedResult, ParsedRun};
+use crate::types::{
+    E2eJob, E2eJobKind, E2eJobState, E2eRunScenarios, E2eScenarioFile, E2eScenarioJob, E2eScenarioKind, E2eScenarioPreview, E2eScenarioRequest,
+    E2eScenarioTest, E2eScenarioVerdict, E2eStatus,
+};
+use crate::{runners, settings};
+
+type Reply<T> = ApiResult<Json<T>>;
+
+/// The tag of every test made from an exploration, and the one of a repro test (`docs/explore.mdx`
+/// of the e2e package → "Repro tests": kept out of gating runs with `e2e run --exclude-tag bugbash`).
+pub const EXPLORATION_TAG: &str = "exploration";
+pub const REPRO_TAG: &str = "bugbash";
+/// The most tests one job verifies, and what their files may hold together: the claim carries them.
+pub const MAX_TESTS: usize = 100;
+pub const MAX_FILES_BYTES: usize = 1024 * 1024;
+/// Where the files go when the project has no tests yet: the folder `e2e init` writes its example to.
+const DEFAULT_FOLDER: &str = "tests";
+const MAX_FOLDER_CHARS: usize = 200;
+/// The longest text an agent step of a generated test takes (an exploration's instruction, a step of
+/// a reproduction, an expectation: the record holds at most 2000 characters of each, `e2e`'s
+/// `schema/report-v1.schema.json`), and the longest title.
+const MAX_STEP_CHARS: usize = 2000;
+const MAX_TITLE_CHARS: usize = 200;
+/// The steps of a reproduction a repro test replays, at most.
+const MAX_REPRODUCTION_STEPS: usize = 20;
+/// A report of the verification is a report of a few tests.
+const MAX_REPORT_BYTES: usize = 64 * 1024 * 1024;
+/// e2e's code for an assertion that judged false (`docs/reference/errors.mdx`): the one way a repro
+/// test fails on the defect rather than on something else.
+const ASSERTION_FAILED: &str = "ASSERTION_FAILED";
+
+const NOT_AN_EXPLORATION: &str = "This run is no exploration: tests are made from the steps and findings of an exploration";
+const NOTHING_CHOSEN: &str = "Pick at least one step or finding to make a test of";
+const NOT_INCLUDED: &str = "The run did not include it: its folder may be outside the suite's test files, or a setup test it needs failed";
+const PASSED_REPRO: &str = "It passed, so it does not reproduce the finding";
+const SKIPPED: &str = "It was skipped";
+const FLAKY: &str = "It passed only on a retry";
+const NONE_VERIFIED: &str = "No test was verified, so no pull request was opened";
+const NO_COMMIT: &str = "The runner did not say which commit it verified the tests on, so no pull request was opened";
+const NO_SUITE: &str = "The runner did not say which suite it verified the tests in, so no pull request was opened";
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/runs/{id}/scenarios", get(run_scenarios).post(start))
+        .route("/runs/{id}/scenarios/preview", post(preview))
+        .route("/jobs/{id}/scenarios", get(job_scenarios))
+        .route("/jobs/{id}/scenarios-report", post(post_report).layer(DefaultBodyLimit::max(MAX_REPORT_BYTES)))
+}
+
+// ---------- the generator ----------
+
+/// One test made from an exploration: what it was made from, its file (relative to the suite's
+/// folder), its title, and its block of that file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeneratedTest {
+    pub kind: E2eScenarioKind,
+    pub step: Option<i64>,
+    pub finding: Option<String>,
+    pub file: String,
+    pub title: String,
+    pub code: String,
+}
+
+/// What the head of a generated file says: where its tests come from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Header<'a> {
+    pub run_id: Id,
+    pub project_key: &'a str,
+    /// The day the tests were made, `YYYY-MM-DD`.
+    pub date: &'a str,
+    pub goal: &'a str,
+}
+
+/// The file the tests of one kind made from run `run_id` go into, in `folder` (relative to the
+/// suite's, "" for the suite's own): regression tests and repro tests apart, so that the repro tests
+/// can go once their defects are fixed, and the regression tests stay.
+pub fn file_of(folder: &str, run_id: Id, kind: E2eScenarioKind) -> String {
+    let name = match kind {
+        E2eScenarioKind::Regression => format!("exploration-{run_id}.e2e.ts"),
+        E2eScenarioKind::Repro => format!("exploration-{run_id}.bugbash.e2e.ts"),
+    };
+
+    match folder {
+        "" => name,
+        folder => format!("{folder}/{name}"),
+    }
+}
+
+/// A TypeScript string literal holding `text` as it is: JSON's escaping, which TypeScript reads the
+/// same way, with the two line separators JSON leaves alone escaped too. Whatever a model or a
+/// person wrote stays a string: it can end no literal and start no code.
+pub fn ts_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string()).replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+}
+
+/// `text` on one line, fit for a `//` comment: every line terminator TypeScript knows (`\n`, `\r`,
+/// U+2028, U+2029) and every other control character becomes a space, so nothing after it can
+/// leave the comment. At most `max` characters.
+pub fn comment_text(text: &str, max: usize) -> String {
+    let flat: String = text.chars().map(|character| if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') { ' ' } else { character }).collect();
+    let words: Vec<&str> = flat.split_whitespace().collect();
+    let joined = words.join(" ");
+
+    match joined.chars().count() > max {
+        true => format!("{}…", joined.chars().take(max.saturating_sub(1)).collect::<String>()),
+        false => joined,
+    }
+}
+
+/// Text an agent step takes, from the record: trimmed, without control characters but line breaks,
+/// at most `MAX_STEP_CHARS`. None when nothing is left.
+fn step_text(value: Option<&Value>) -> Option<String> {
+    let text = value.and_then(Value::as_str)?;
+    let kept: String = text.chars().filter(|character| !character.is_control() || *character == '\n').collect();
+    let kept = kept.trim();
+
+    (!kept.is_empty()).then(|| kept.chars().take(MAX_STEP_CHARS).collect())
+}
+
+/// A test's title, from the record: one line, at most `MAX_TITLE_CHARS`; `fallback` when blank.
+fn title_text(value: Option<&Value>, fallback: String) -> String {
+    let title = comment_text(value.and_then(Value::as_str).unwrap_or(""), MAX_TITLE_CHARS);
+
+    match title.is_empty() {
+        true => fallback,
+        false => title,
+    }
+}
+
+/// `title`, or `title (2)`, `(3)`, … when the file has a test of that title already: e2e tells a
+/// file's tests apart by their titles, and so does matching the verdicts to them.
+fn unique_title(taken: &mut HashSet<(String, String)>, file: &str, title: String) -> String {
+    let mut candidate = title.clone();
+    let mut number = 2;
+
+    while !taken.insert((file.to_string(), candidate.clone())) {
+        candidate = format!("{title} ({number})");
+        number += 1;
+    }
+
+    candidate
+}
+
+/// The options of a generated test: the session it starts signed in as (the one the exploration
+/// started with, which a setup test of the suite saves) and its tags.
+fn options(session: Option<&str>, tags: &[&str]) -> String {
+    let tags: Vec<String> = tags.iter().map(|tag| ts_string(tag)).collect();
+
+    match session {
+        Some(session) => format!("{{ session: {}, tags: [{}] }}", ts_string(session), tags.join(", ")),
+        None => format!("{{ tags: [{}] }}", tags.join(", ")),
+    }
+}
+
+/// The page a repro test opens: the finding's `path` when it is a path of the app (`/…`, one line),
+/// else the app's own address.
+fn open_call(path: Option<&str>) -> String {
+    match path.map(str::trim).filter(|path| path.starts_with('/') && !path.starts_with("//") && path.chars().count() <= 2048 && !path.chars().any(char::is_control)) {
+        Some(path) => format!("await app.open({});", ts_string(path)),
+        None => "await app.open();".to_string(),
+    }
+}
+
+/// The steps of `explore` (the record of an exploration) by their `index`.
+fn steps_by_index(explore: &Value) -> HashMap<i64, &Value> {
+    explore.get("steps").and_then(Value::as_array).into_iter().flatten().filter_map(|step| Some((step.get("index")?.as_i64()?, step))).collect()
+}
+
+/// The findings of `explore` by their key (`findings::finding_key`).
+fn findings_by_key(explore: &Value) -> HashMap<String, &Value> {
+    explore
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(position, finding)| Some((crate::findings::finding_key(finding, position)?, finding)))
+        .collect()
+}
+
+/// The tests a choice of steps and findings of the exploration `explore` (run `run_id`) becomes,
+/// regression tests first in the order of the steps, then repro tests in the order of the record's
+/// findings. Each starts at the app's address (`app.open()`: a test opens no page by itself),
+/// signed in as `session` when the exploration was:
+///
+/// - a step that passed: `agent.act(<its instruction>)`, then `agent.assert(<its summary>)` when it
+///   has one. A step is replayed on its own, not after the steps before it: the agent works toward
+///   its instruction from the start page, and a step that cannot stand alone does not verify.
+/// - a finding: `app.open(<its path>)`, its steps to reproduce as `agent.act` calls, and its
+///   expected behaviour as the closing `agent.assert`, tagged `bugbash`.
+///
+/// Every text from the record is a string literal (`ts_string`) or a comment of one line
+/// (`comment_text`). Refused: nothing chosen, more than `MAX_TESTS`, a step the record does not
+/// have or that did not pass, a finding it does not have.
+pub fn generate(explore: &Value, run_id: Id, folder: &str, session: Option<&str>, steps: &[i64], findings: &[String]) -> Result<Vec<GeneratedTest>, String> {
+    let chosen_steps: Vec<i64> = {
+        let mut seen = HashSet::new();
+        steps.iter().copied().filter(|index| seen.insert(*index)).collect()
+    };
+    let chosen_findings: HashSet<&str> = findings.iter().map(String::as_str).collect();
+
+    if chosen_steps.is_empty() && chosen_findings.is_empty() {
+        return Err(NOTHING_CHOSEN.to_string());
+    }
+
+    if chosen_steps.len() + chosen_findings.len() > MAX_TESTS {
+        return Err(format!("At most {MAX_TESTS} tests can be made at once"));
+    }
+
+    let by_index = steps_by_index(explore);
+    let by_key = findings_by_key(explore);
+    let mut taken = HashSet::new();
+    let mut tests = Vec::new();
+    let regression_file = file_of(folder, run_id, E2eScenarioKind::Regression);
+    let repro_file = file_of(folder, run_id, E2eScenarioKind::Repro);
+    let mut ordered_steps = chosen_steps.clone();
+    ordered_steps.sort_unstable();
+
+    for index in ordered_steps {
+        let step = by_index.get(&index).ok_or_else(|| format!("The exploration has no step {index}"))?;
+
+        if step.get("status").and_then(Value::as_str) != Some("passed") {
+            return Err(format!("Step {index} of the exploration did not pass, so it cannot become a regression test"));
+        }
+
+        let instruction = step_text(step.get("instruction")).ok_or_else(|| format!("Step {index} of the exploration has no instruction to replay"))?;
+        let title = unique_title(&mut taken, &regression_file, title_text(step.get("title"), format!("Step {index} of exploration {run_id}")));
+        let assertion = step_text(step.get("summary")).map(|summary| format!("\n  await agent.assert({});", ts_string(&summary))).unwrap_or_default();
+        let code = format!(
+            "test({}, {}, async ({{ app, agent }}) => {{\n  // Step {index} of the exploration.\n  await app.open();\n  await agent.act({});{assertion}\n}});\n",
+            ts_string(&title),
+            options(session, &[EXPLORATION_TAG]),
+            ts_string(&instruction),
+        );
+
+        tests.push(GeneratedTest { kind: E2eScenarioKind::Regression, step: Some(index), finding: None, file: regression_file.clone(), title, code });
+    }
+
+    for key in &chosen_findings {
+        if !by_key.contains_key(*key) {
+            return Err(format!("The exploration has no finding {key}"));
+        }
+    }
+
+    let record_order: Vec<(String, &Value)> = explore
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(position, finding)| Some((crate::findings::finding_key(finding, position)?, finding)))
+        .filter(|(key, _)| chosen_findings.contains(key.as_str()))
+        .collect();
+
+    for (key, finding) in record_order {
+        let title = unique_title(&mut taken, &repro_file, title_text(finding.get("title"), format!("Finding {key} of exploration {run_id}")));
+        let reproduction: Vec<String> = finding
+            .get("reproduction")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|step| step_text(Some(step)))
+            .take(MAX_REPRODUCTION_STEPS)
+            .collect();
+        let expected = match (step_text(finding.get("expected")), step_text(finding.get("actual"))) {
+            (Some(expected), _) => expected,
+            (None, Some(actual)) => format!("It does not happen that: {actual}").chars().take(MAX_STEP_CHARS).collect(),
+            (None, None) => return Err(format!("Finding {key} of the exploration says neither what was expected nor what happened")),
+        };
+        let mut code = format!(
+            "test({}, {}, async ({{ app, agent }}) => {{\n  // Finding {} of the exploration: fails until it is fixed.\n  {}\n",
+            ts_string(&title),
+            options(session, &[REPRO_TAG, EXPLORATION_TAG]),
+            comment_text(&key, 100),
+            open_call(finding.get("path").and_then(Value::as_str)),
+        );
+
+        for step in &reproduction {
+            code.push_str(&format!("  await agent.act({});\n", ts_string(step)));
+        }
+
+        code.push_str(&format!("  await agent.assert({});\n}});\n", ts_string(&expected)));
+
+        tests.push(GeneratedTest { kind: E2eScenarioKind::Repro, step: None, finding: Some(key), file: repro_file.clone(), title, code });
+    }
+
+    Ok(tests)
+}
+
+/// The files `tests` make: one per file they name, in the order they first name it, each with its
+/// header and the tests' blocks in their order. Only the tests given: the pull request is assembled
+/// from the verified ones alone, and a file none of them is in is not there.
+pub fn assemble(header: &Header, tests: &[&GeneratedTest]) -> Vec<E2eScenarioFile> {
+    let mut files: Vec<(String, E2eScenarioKind, Vec<&str>)> = Vec::new();
+
+    for test in tests {
+        match files.iter_mut().find(|(file, _, _)| *file == test.file) {
+            Some((_, _, blocks)) => blocks.push(&test.code),
+            None => files.push((test.file.clone(), test.kind, vec![&test.code])),
+        }
+    }
+
+    files
+        .into_iter()
+        .map(|(path, kind, blocks)| {
+            let about = match kind {
+                E2eScenarioKind::Regression => "// Regression tests: each replays a step of the exploration that worked.".to_string(),
+                E2eScenarioKind::Repro => format!(
+                    "// Repro tests: each fails until its finding is fixed. They are tagged {REPRO_TAG}: keep them out of\n// the runs that gate merges with `e2e run --exclude-tag {REPRO_TAG}`."
+                ),
+            };
+            let content = format!(
+                "// Generated by team-hub from exploration run {} of project {} on {}.\n// Goal: {}\n{about}\n// Each test was verified on a runner before it was proposed.\n\nimport {{ test }} from 'e2e';\n\n{}",
+                header.run_id,
+                comment_text(header.project_key, 40),
+                comment_text(header.date, 10),
+                comment_text(header.goal, 300),
+                blocks.join("\n"),
+            );
+
+            E2eScenarioFile { path, content }
+        })
+        .collect()
+}
+
+// ---------- verdicts ----------
+
+/// How the verification went for one test, from its results in the report (one per target and
+/// agent it ran on): a regression test is verified when every one passed, a repro test when every
+/// one failed with `ASSERTION_FAILED`, the defect it reproduces. Anything else (an infrastructure
+/// error, a step blocked, an assertion that could not judge, a skip) leaves it out.
+pub fn verdict(kind: E2eScenarioKind, results: &[&ParsedResult], run_error: Option<&str>) -> (E2eScenarioVerdict, Option<String>) {
+    if results.is_empty() {
+        return match run_error.map(str::trim).filter(|error| !error.is_empty()) {
+            Some(error) => (E2eScenarioVerdict::Rejected, Some(format!("The run did not include it: {error}"))),
+            None => (E2eScenarioVerdict::Rejected, Some(NOT_INCLUDED.to_string())),
+        };
+    }
+
+    let why = |result: &ParsedResult| {
+        let code = result.error_code.as_deref().unwrap_or("");
+        let message = result.message.as_deref().map(|message| comment_text(message, 300)).unwrap_or_default();
+
+        match (code.is_empty(), message.is_empty()) {
+            (false, false) => format!("{code}: {message}"),
+            (false, true) => code.to_string(),
+            (true, false) => message,
+            (true, true) => "no reason given".to_string(),
+        }
+    };
+
+    for result in results {
+        let rejected = match (kind, result.status) {
+            (_, E2eStatus::Skipped) => Some(SKIPPED.to_string()),
+            (E2eScenarioKind::Regression, E2eStatus::Passed) => None,
+            (E2eScenarioKind::Regression, E2eStatus::Flaky) => Some(FLAKY.to_string()),
+            (E2eScenarioKind::Regression, E2eStatus::Failed) => Some(format!("It did not pass: {}", why(result))),
+            (E2eScenarioKind::Repro, E2eStatus::Passed | E2eStatus::Flaky) => Some(PASSED_REPRO.to_string()),
+            (E2eScenarioKind::Repro, E2eStatus::Failed) if result.error_code.as_deref() == Some(ASSERTION_FAILED) => None,
+            (E2eScenarioKind::Repro, E2eStatus::Failed) => Some(format!("It failed, but not by an assertion, so not on the finding: {}", why(result))),
+        };
+
+        if let Some(reason) = rejected {
+            return (E2eScenarioVerdict::Rejected, Some(reason));
+        }
+    }
+
+    (E2eScenarioVerdict::Verified, None)
+}
+
+// ---------- folders ----------
+
+/// The folder the tests go into as typed: inside the suite's folder, written from it ("" for the
+/// suite's own folder), never out of it or into the output e2e writes.
+pub fn checked_folder(text: &str) -> ApiResult<String> {
+    let folder = settings::checked_directory(text).map_err(|_| ApiError::bad_request("The folder is a folder inside the suite, such as tests or modules/clients"))?;
+
+    if folder.split('/').any(|part| part.starts_with('.')) {
+        return Err(ApiError::bad_request("The folder of the tests cannot be a hidden one, such as .e2e"));
+    }
+
+    // A report names a file in at most 300 characters (`report::MAX_FILE_CHARS`): the file's name fits after it.
+    if folder.chars().count() > MAX_FOLDER_CHARS {
+        return Err(ApiError::bad_request(format!("The folder of the tests can be at most {MAX_FOLDER_CHARS} characters")));
+    }
+
+    Ok(folder)
+}
+
+/// The folder of the suite that holds most of the project's known test files (their files are
+/// written from the suite's folder), the first by name when several hold as many; `tests` when the
+/// project has none. Setups and explorations' virtual file do not count.
+pub fn default_folder(connection: &Connection, project_id: Id) -> ApiResult<String> {
+    let files: Vec<String> = query_all(connection, "SELECT file FROM e2e_test WHERE project_id = ?1 AND file <> 'explore'", [project_id], |row| row.get(0))?;
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for file in files.iter().filter(|file| !report::is_setup_file(file)) {
+        let folder = file.rsplit_once('/').map(|(folder, _)| folder).unwrap_or("");
+
+        if checked_folder(folder).is_ok() {
+            *counts.entry(folder.to_string()).or_default() += 1;
+        }
+    }
+
+    let most = counts.values().copied().max().unwrap_or(0);
+
+    Ok(counts.into_iter().find(|(_, count)| *count == most && most > 0).map(|(folder, _)| folder).unwrap_or_else(|| DEFAULT_FOLDER.to_string()))
+}
+
+// ---------- the exploration a choice is made from ----------
+
+/// An exploration as tests are made from it: its run, project, record, and the job that explored.
+struct Exploration {
+    run_id: Id,
+    project_id: Id,
+    project_key: String,
+    explore: Value,
+    commit: Option<String>,
+    branch: Option<String>,
+    job: Option<E2eJob>,
+}
+
+impl Exploration {
+    fn goal(&self) -> String {
+        self.explore.get("goal").and_then(Value::as_str).unwrap_or("").to_string()
+    }
+
+    /// The session the exploration started signed in as: the tests start signed in as it too.
+    fn session(&self) -> Option<&str> {
+        self.job.as_ref().filter(|job| job.kind == E2eJobKind::Explore).and_then(|job| job.session.as_deref())
+    }
+}
+
+/// The exploration of run `run_id` for `user`, who must see its project (and edit it, with
+/// `edit`): a run of another project they cannot see is not found, and a run that is no
+/// exploration (by the rule the runs list uses, `model::IS_EXPLORATION`) is refused.
+fn exploration(connection: &Connection, user: &AuthUser, run_id: Id, edit: bool) -> ApiResult<(Exploration, ProjectAccess)> {
+    let (run, project_id) = run_by_id(connection, run_id)?.ok_or_else(|| ApiError::not_found("Run"))?;
+    let access = project_access_by_id(connection, user, project_id).map_err(|_| ApiError::not_found("Run"))?;
+
+    if edit {
+        access.require_edit()?;
+    }
+
+    let explore: Option<String> = query_one(connection, "SELECT explore FROM e2e_run WHERE id = ?1", [run_id], |row| row.get(0))?.flatten();
+    let explore = explore.and_then(|text| serde_json::from_str::<Value>(&text).ok()).filter(|_| run.explored).ok_or_else(|| ApiError::bad_request(NOT_AN_EXPLORATION))?;
+    let job = jobs::job_of_run(connection, run_id)?.map(|id| job_by_id(connection, id)).transpose()?;
+
+    Ok((
+        Exploration { run_id, project_id, project_key: access.key.clone(), explore, commit: run.commit.clone(), branch: run.branch.clone(), job },
+        access,
+    ))
+}
+
+/// What a commit's id looks like: a ref that is one names no branch to propose into.
+fn looks_like_commit(text: &str) -> bool {
+    (7..=40).contains(&text.len()) && text.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+/// The folder a request names, checked, or the project's default one.
+fn folder_of(connection: &Connection, project_id: Id, request: &E2eScenarioRequest) -> ApiResult<String> {
+    match request.folder.as_deref() {
+        Some(folder) => checked_folder(folder),
+        None => default_folder(connection, project_id),
+    }
+}
+
+fn generated(exploration: &Exploration, folder: &str, request: &E2eScenarioRequest) -> ApiResult<Vec<GeneratedTest>> {
+    let tests = generate(&exploration.explore, exploration.run_id, folder, exploration.session(), &request.steps, &request.findings).map_err(ApiError::bad_request)?;
+    let header = Header { run_id: exploration.run_id, project_key: &exploration.project_key, date: "0000-00-00", goal: &exploration.goal() };
+    let size: usize = assemble(&header, &tests.iter().collect::<Vec<_>>()).iter().map(|file| file.content.len()).sum();
+
+    if size > MAX_FILES_BYTES {
+        return Err(ApiError::bad_request(format!("The tests would take more than {} KB: pick fewer steps and findings", MAX_FILES_BYTES / 1024)));
+    }
+
+    Ok(tests)
+}
+
+fn as_test(test: &GeneratedTest, verdict: E2eScenarioVerdict, reason: Option<String>) -> E2eScenarioTest {
+    E2eScenarioTest { kind: test.kind, step: test.step, finding: test.finding.clone(), file: test.file.clone(), title: test.title.clone(), verdict, reason }
+}
+
+/// The files and tests a choice would become, for the dialog to show before anything starts.
+pub fn preview_of(app: &App, user: &AuthUser, run_id: Id, request: &E2eScenarioRequest) -> ApiResult<E2eScenarioPreview> {
+    app.read(|connection| {
+        let (exploration, _) = exploration(connection, user, run_id, true)?;
+        let folder = folder_of(connection, exploration.project_id, request)?;
+        let tests = generated(&exploration, &folder, request)?;
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        let header = Header { run_id, project_key: &exploration.project_key, date: &today, goal: &exploration.goal() };
+        let files = assemble(&header, &tests.iter().collect::<Vec<_>>());
+
+        Ok(E2eScenarioPreview { folder, files, tests: tests.iter().map(|test| as_test(test, E2eScenarioVerdict::Pending, None)).collect() })
+    })
+}
+
+/// Queues the `scenarios` job that verifies the tests a choice becomes, on behalf of `user`, who
+/// must be able to edit the project. It checks out the commit the exploration ran on, in the
+/// repository the project tests, and its pull request goes to the branch the exploration was asked
+/// for (the repository's default one when that is not known).
+pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequest) -> ApiResult<E2eScenarioJob> {
+    let (exploration, access) = exploration(tx, user, run_id, true)?;
+    let folder = folder_of(tx, exploration.project_id, request)?;
+    let tests = generated(&exploration, &folder, request)?;
+    let settings = settings::load_with_project_repo(tx.app(), tx, access.id)?;
+    let repo = settings.repo_to_test().map(str::to_string).ok_or_else(|| {
+        ApiError::conflict("This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub")
+    })?;
+    let explored = exploration.job.as_ref();
+    let commit = explored.and_then(|job| job.commit.clone()).or_else(|| exploration.commit.clone());
+    let git_ref = match commit.or_else(|| explored.map(|job| job.git_ref.clone())) {
+        Some(git_ref) => settings::checked_ref(&git_ref)?,
+        None => settings.git_ref.clone(),
+    };
+    // The branch the pull request goes to: the one the exploration was asked for.
+    let branch = explored
+        .and_then(|job| job.branch.clone().or_else(|| Some(job.git_ref.clone()).filter(|git_ref| !looks_like_commit(git_ref))))
+        .or_else(|| exploration.branch.clone().filter(|branch| !looks_like_commit(branch)))
+        .map(|branch| settings::checked_ref(&branch))
+        .transpose()?;
+    // The tests take agent steps: the organization's model, unless its budget for the month is spent.
+    jobs::checked_model(tx, user.org, None)?;
+
+    let on_runner = jobs::tidy(request.on_runner.as_deref(), 200);
+    let on_runner_name = on_runner.as_deref().map(|runner_id| runners::pinnable(tx, user, &access, runner_id)).transpose()?;
+
+    if let Some(runner_id) = on_runner.as_deref() {
+        if !runners::runner_verifies_scenarios(tx, user.org, runner_id)? {
+            return Err(ApiError::bad_request(
+                "That runner is from an older desktop app or runner: it cannot verify tests made from an exploration. Update it, or leave the job to any runner that fits",
+            ));
+        }
+    }
+
+    // Nothing of the verification is uploaded, so nothing is recorded.
+    tx.execute(
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, branch, video, trace, requested_by, on_runner, on_runner_name, created_at, kind, goal, source_run_id, scenario_folder)
+         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        rusqlite::params![
+            access.id,
+            repo,
+            git_ref,
+            branch,
+            user.id,
+            on_runner,
+            on_runner_name,
+            &tx.now,
+            E2eJobKind::Scenarios.as_str(),
+            Some(exploration.goal()).filter(|goal| !goal.trim().is_empty()),
+            run_id,
+            folder
+        ],
+    )?;
+    let job_id = tx.last_insert_rowid();
+    let mut insert = tx.prepare("INSERT INTO e2e_scenario (job_id, position, kind, step, finding_key, file, title, code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+
+    for (position, test) in tests.iter().enumerate() {
+        insert.execute(rusqlite::params![job_id, position as i64, test.kind.as_str(), test.step, test.finding, test.file, test.title, test.code])?;
+    }
+
+    drop(insert);
+    announce(tx, access.id, job_id, E2eJobState::Queued)?;
+
+    scenario_job(tx, job_id)
+}
+
+// ---------- a job's tests ----------
+
+struct StoredTest {
+    test: GeneratedTest,
+    verdict: E2eScenarioVerdict,
+    reason: Option<String>,
+}
+
+fn stored_tests(connection: &Connection, job_id: Id) -> ApiResult<Vec<StoredTest>> {
+    query_all(
+        connection,
+        "SELECT kind, step, finding_key, file, title, code, verdict, reason FROM e2e_scenario WHERE job_id = ?1 ORDER BY position",
+        [job_id],
+        |row| {
+            let (kind, verdict): (String, String) = (row.get(0)?, row.get(6)?);
+
+            Ok(StoredTest {
+                test: GeneratedTest {
+                    kind: E2eScenarioKind::parse(&kind).unwrap_or(E2eScenarioKind::Regression),
+                    step: row.get(1)?,
+                    finding: row.get(2)?,
+                    file: row.get(3)?,
+                    title: row.get(4)?,
+                    code: row.get(5)?,
+                },
+                verdict: E2eScenarioVerdict::parse(&verdict).unwrap_or(E2eScenarioVerdict::Pending),
+                reason: row.get(7)?,
+            })
+        },
+    )
+}
+
+/// The head of the files of job `job`, from the exploration it was made from.
+fn header_of(connection: &Connection, job: &E2eJob) -> ApiResult<(Id, String)> {
+    let run_id = job.source_run_id.ok_or_else(|| ApiError::conflict("This job was made from an exploration that has since been deleted"))?;
+    let explore: Option<String> = query_one(connection, "SELECT explore FROM e2e_run WHERE id = ?1", [run_id], |row| row.get(0))?.flatten();
+    let goal = explore.and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|record| record.get("goal").and_then(Value::as_str).map(str::to_string));
+
+    Ok((run_id, goal.or_else(|| job.goal.clone()).unwrap_or_default()))
+}
+
+fn files_of(connection: &Connection, job: &E2eJob, tests: &[&GeneratedTest]) -> ApiResult<Vec<E2eScenarioFile>> {
+    let (run_id, goal) = header_of(connection, job)?;
+    let date: String = job.created_at.chars().take(10).collect();
+
+    Ok(assemble(&Header { run_id, project_key: &job.project_key, date: &date, goal: &goal }, tests))
+}
+
+/// A `scenarios` job with its tests and the state of its pull request.
+pub fn scenario_job(connection: &Connection, job_id: Id) -> ApiResult<E2eScenarioJob> {
+    let job = job_by_id(connection, job_id)?;
+    let (folder, state, url, number, error, branch): (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>) = connection.query_row(
+        "SELECT scenario_folder, pull_request_state, pull_request_url, pull_request_number, pull_request_error, pull_request_branch FROM e2e_job WHERE id = ?1",
+        [job_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+    )?;
+    let tests = stored_tests(connection, job_id)?.into_iter().map(|stored| as_test(&stored.test, stored.verdict, stored.reason)).collect();
+
+    Ok(E2eScenarioJob {
+        job,
+        folder: folder.unwrap_or_default(),
+        tests,
+        pull_request_state: state,
+        pull_request_url: url,
+        pull_request_number: number,
+        pull_request_error: error,
+        pull_request_branch: branch,
+    })
+}
+
+/// What the runner of a `scenarios` job is handed with it: the files to write into the suite's
+/// folder, each path relative to it, and the folder they are in.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimedScenarios {
+    pub folder: String,
+    pub files: Vec<E2eScenarioFile>,
+}
+
+/// The files of job `job` as its runner writes them: every test, verified or not yet.
+pub fn claimed(connection: &Connection, job: &E2eJob) -> ApiResult<ClaimedScenarios> {
+    let stored = stored_tests(connection, job.id)?;
+    let tests: Vec<&GeneratedTest> = stored.iter().map(|stored| &stored.test).collect();
+    let folder: Option<String> = connection.query_row("SELECT scenario_folder FROM e2e_job WHERE id = ?1", [job.id], |row| row.get(0))?;
+
+    Ok(ClaimedScenarios { folder: folder.unwrap_or_default(), files: files_of(connection, job, &tests)? })
+}
+
+/// Whether the runner of job `job_id` sent the report of the tests it verified.
+pub fn reported(connection: &Connection, job_id: Id) -> ApiResult<bool> {
+    Ok(connection.query_row("SELECT scenario_suite IS NOT NULL FROM e2e_job WHERE id = ?1", [job_id], |row| row.get(0))?)
+}
+
+// ---------- the report of the verification ----------
+
+#[derive(Deserialize)]
+struct ReportOf {
+    /// The folder of the suite the runner verified the tests in, relative to the repository's root.
+    suite: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Verified {
+    verified: usize,
+    rejected: usize,
+}
+
+/// Records the verdict of each test of the job from the report of `e2e run`: by its file and title
+/// (the generated tests are in no describe block, so a result's title is the test's own). The model's
+/// cost is charged as for an exploration (`jobs::charge_model`).
+pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, run: &ParsedRun) -> ApiResult<(usize, usize)> {
+    let held = jobs::for_its_runner(tx, user, job_id)?;
+    jobs::still_open(&held)?;
+
+    if held.job.kind != E2eJobKind::Scenarios {
+        return Err(ApiError::bad_request("Only a job that verifies tests made from an exploration sends their report here"));
+    }
+
+    jobs::heard(tx, job_id)?;
+
+    let suite = settings::checked_directory(suite)?;
+    let stored = stored_tests(tx, job_id)?;
+    let (mut verified, mut rejected) = (0, 0);
+
+    for (position, stored) in stored.iter().enumerate() {
+        let results: Vec<&ParsedResult> = run.results.iter().filter(|result| result.file == stored.test.file && result.title == stored.test.title).collect();
+        let (verdict, reason) = verdict(stored.test.kind, &results, run.error.as_deref());
+
+        match verdict {
+            E2eScenarioVerdict::Verified => verified += 1,
+            _ => rejected += 1,
+        }
+
+        tx.execute("UPDATE e2e_scenario SET verdict = ?1, reason = ?2 WHERE job_id = ?3 AND position = ?4", (verdict.as_str(), reason, job_id, position as i64))?;
+    }
+
+    jobs::charge_model(tx, &held, run)?;
+    tx.execute("UPDATE e2e_job SET scenario_suite = ?1 WHERE id = ?2", (suite, job_id))?;
+    announce(tx, held.project_id, job_id, held.job.state)?;
+
+    Ok((verified, rejected))
+}
+
+async fn post_report(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Query(of): Query<ReportOf>, body: Bytes) -> Reply<Verified> {
+    app.run(move |app| {
+        let run = report::parse_json(&body)?;
+        let suite = of.suite.unwrap_or_default();
+        let (verified, rejected) = app.write(user.actor(), |tx| record_report(tx, &user, id, &suite, &run))?;
+
+        Ok(Verified { verified, rejected })
+    })
+    .await
+    .map(Json)
+}
+
+// ---------- the pull request ----------
+
+/// A repository path: the suite's folder, then the file's path in it.
+fn in_suite(suite: &str, file: &str) -> String {
+    match suite {
+        "" => file.to_string(),
+        suite => format!("{suite}/{file}"),
+    }
+}
+
+/// Text from an exploration or a model, for a pull request's description: GitHub would notify
+/// whoever an `@name` in it names, so no `@` starts a mention.
+fn quiet(text: &str) -> String {
+    comment_text(text, 300).replace('@', "@\u{200b}")
+}
+
+/// What the pull request of job `job` is: its files (the verified tests alone), branch, title and
+/// description. None when no test was verified; an error when what it needs is missing.
+fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id: Id) -> ApiResult<Option<FilesPullRequest>> {
+    let stored = stored_tests(connection, job.id)?;
+    let verified: Vec<&GeneratedTest> = stored.iter().filter(|stored| stored.verdict == E2eScenarioVerdict::Verified).map(|stored| &stored.test).collect();
+
+    if verified.is_empty() {
+        return Ok(None);
+    }
+
+    let suite: Option<String> = connection.query_row("SELECT scenario_suite FROM e2e_job WHERE id = ?1", [job.id], |row| row.get(0))?;
+    let suite = suite.ok_or_else(|| ApiError::conflict(NO_SUITE))?;
+    let parent = job.commit.clone().ok_or_else(|| ApiError::conflict(NO_COMMIT))?;
+    let (run_id, goal) = header_of(connection, job)?;
+    let files: Vec<(String, String)> = files_of(connection, job, &verified)?.into_iter().map(|file| (in_suite(&suite, &file.path), file.content)).collect();
+    let org_id = hub_app::services::orgs::project_org(connection, project_id)?;
+    let issues: HashMap<String, String> = query_all(
+        connection,
+        "SELECT f.finding_key, i.key FROM e2e_finding_issue f JOIN issue i ON i.id = f.issue_id WHERE f.run_id = ?1",
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?
+    .into_iter()
+    .collect();
+    let short_goal = comment_text(&goal, 60);
+    let title = match short_goal.is_empty() {
+        true => format!("e2e scenarios from exploration #{run_id}"),
+        false => format!("e2e scenarios from exploration #{run_id} ({})", short_goal.replace('@', "@\u{200b}")),
+    };
+    let mut body = format!(
+        "Tests team-hub made from [exploration #{run_id}]({}) of project {}, verified on a runner (test job #{}) before this pull request was opened.\n\n",
+        crate::routes::run_url(app, &job.project_key, run_id, org_id),
+        job.project_key,
+        job.id
+    );
+
+    if !goal.trim().is_empty() {
+        body.push_str(&format!("**Goal:** {}\n\n", quiet(&goal)));
+    }
+
+    let section = |kind: E2eScenarioKind| -> Vec<&StoredTest> { stored.iter().filter(|stored| stored.test.kind == kind && stored.verdict == E2eScenarioVerdict::Verified).collect() };
+    let regression = section(E2eScenarioKind::Regression);
+    let repro = section(E2eScenarioKind::Repro);
+
+    if let Some(first) = regression.first() {
+        body.push_str(&format!(
+            "### Regression tests (`{}`)\n\nEach replays a step of the exploration that worked, and passed when it was verified.\n\n",
+            in_suite(&suite, &first.test.file)
+        ));
+
+        for stored in &regression {
+            body.push_str(&format!("- {} (step {})\n", quiet(&stored.test.title), stored.test.step.unwrap_or_default()));
+        }
+
+        body.push('\n');
+    }
+
+    if let Some(first) = repro.first() {
+        body.push_str(&format!(
+            "### Repro tests (`{}`)\n\nEach reproduces a finding of the exploration and failed on an assertion when it was verified: it fails until the finding is fixed. They are tagged `{REPRO_TAG}`; keep them out of the runs that gate merges.\n\n",
+            in_suite(&suite, &first.test.file)
+        ));
+
+        for stored in &repro {
+            let finding = stored.test.finding.as_deref().unwrap_or_default();
+            let issue = issues.get(finding).map(|key| format!(", issue {key}")).unwrap_or_default();
+
+            body.push_str(&format!("- {} (finding {}{issue})\n", quiet(&stored.test.title), quiet(finding)));
+        }
+
+        body.push('\n');
+    }
+
+    let left_out: Vec<&StoredTest> = stored.iter().filter(|stored| stored.verdict != E2eScenarioVerdict::Verified).collect();
+
+    if !left_out.is_empty() {
+        body.push_str("### Left out\n\nThese did not verify, so they are not in this pull request:\n\n");
+
+        for stored in &left_out {
+            body.push_str(&format!("- {}: {}\n", quiet(&stored.test.title), quiet(stored.reason.as_deref().unwrap_or(""))));
+        }
+
+        body.push('\n');
+    }
+
+    let mut shown: Vec<String> = verified.iter().map(|test| test.file.clone()).collect::<HashSet<_>>().into_iter().collect();
+    shown.sort();
+    body.push_str(&format!(
+        "### Running them\n\nIn the suite's folder (`{}`):\n\n```\nnpx e2e run {}\nnpx e2e run --exclude-tag {REPRO_TAG}\n```\n\nThe second is a run that gates merges: it leaves the repro tests out.\n",
+        if suite.is_empty() { "." } else { &suite },
+        shown.join(" ")
+    ));
+
+    Ok(Some(FilesPullRequest {
+        repo: job.repo.clone(),
+        parent,
+        base: job.branch.clone(),
+        branch: format!("team-hub/exploration-{run_id}-scenarios"),
+        fallback_branch: format!("team-hub/exploration-{run_id}-scenarios-{}", job.id),
+        message: format!("Add the e2e tests made from exploration #{run_id} of {}", job.project_key),
+        title: title.chars().take(250).collect(),
+        body: body.chars().take(60_000).collect(),
+        files,
+        as_user: Some(job.requested_by),
+    }))
+}
+
+/// Opens the pull request of the verified tests of `scenarios` job `job_id`, once it has succeeded:
+/// in the name of whoever asked for it when their GitHub account is linked, else as the GitHub App
+/// (`App::open_files_pull_request`). Only once: the job is marked `opening` before GitHub is asked,
+/// so a second call does nothing. What came of it (the pull request, or why there is none) is kept
+/// with the job, and its pages hear of it.
+pub fn deliver(app: &App, job_id: Id) {
+    let actor = || Actor::system("Tests");
+    let planned = app.write(actor(), |tx| {
+        let changed = tx.execute("UPDATE e2e_job SET pull_request_state = 'opening' WHERE id = ?1 AND state = 'succeeded' AND pull_request_state IS NULL", [job_id])?;
+
+        if changed == 0 {
+            return Ok(None);
+        }
+
+        let held = jobs::held(tx, job_id)?;
+        let planned = match pull_request_of(tx, tx.app(), &held.job, held.project_id) {
+            Ok(Some(request)) => Some(request),
+            Ok(None) => {
+                tx.execute("UPDATE e2e_job SET pull_request_state = 'none', pull_request_error = ?1 WHERE id = ?2", (NONE_VERIFIED, job_id))?;
+                None
+            }
+            Err(error) => {
+                tx.execute("UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2", (&error.message, job_id))?;
+                None
+            }
+        };
+
+        announce(tx, held.project_id, job_id, held.job.state)?;
+
+        Ok(planned.map(|request| (held.project_id, held.job.state, request)))
+    });
+
+    let (project_id, state, request) = match planned {
+        Ok(Some(planned)) => planned,
+        Ok(None) => return,
+        Err(error) => {
+            tracing::warn!("the pull request of test job {job_id} could not be planned: {}", error.message);
+            return;
+        }
+    };
+
+    let outcome = app.open_files_pull_request(project_id, &request);
+    let recorded = app.write(actor(), |tx| {
+        match &outcome {
+            Ok(Some(opened)) => tx.execute(
+                "UPDATE e2e_job SET pull_request_state = 'opened', pull_request_url = ?1, pull_request_number = ?2, pull_request_branch = ?3, pull_request_error = NULL WHERE id = ?4",
+                (&opened.url, opened.number, &opened.branch, job_id),
+            )?,
+            Ok(None) => tx.execute(
+                "UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2",
+                (
+                    format!("No GitHub App connection reaches {} in this project, so the verified tests could not be proposed as a pull request", request.repo),
+                    job_id,
+                ),
+            )?,
+            Err(error) => tx.execute("UPDATE e2e_job SET pull_request_state = 'failed', pull_request_error = ?1 WHERE id = ?2", (&error.message, job_id))?,
+        };
+
+        announce(tx, project_id, job_id, state)
+    });
+
+    if let Err(error) = recorded {
+        tracing::warn!("what came of the pull request of test job {job_id} could not be kept: {}", error.message);
+    }
+}
+
+// ---------- routes ----------
+
+/// The scenarios jobs of an exploration, newest first, and the folder their files go into by default.
+pub fn of_run(connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResult<E2eRunScenarios> {
+    let (exploration, _) = exploration(connection, user, run_id, false)?;
+    let ids: Vec<Id> = query_all(connection, "SELECT id FROM e2e_job WHERE source_run_id = ?1 AND kind = 'scenarios' ORDER BY id DESC", [run_id], |row| row.get(0))?;
+    let jobs = ids.into_iter().map(|id| scenario_job(connection, id)).collect::<ApiResult<Vec<_>>>()?;
+
+    Ok(E2eRunScenarios { default_folder: default_folder(connection, exploration.project_id)?, jobs })
+}
+
+async fn run_scenarios(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<E2eRunScenarios> {
+    app.run(move |app| {
+        jobs::fail_stale(app)?;
+
+        app.read(|connection| of_run(connection, &user, id))
+    })
+    .await
+    .map(Json)
+}
+
+async fn preview(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<E2eScenarioRequest>) -> Reply<E2eScenarioPreview> {
+    app.run(move |app| preview_of(app, &user, id, &request)).await.map(Json)
+}
+
+async fn start(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(request): Json<E2eScenarioRequest>) -> Reply<E2eScenarioJob> {
+    app.run(move |app| app.write(user.actor(), |tx| start_job(tx, &user, id, &request))).await.map(Json)
+}
+
+/// A `scenarios` job for whoever sees its project; another kind of job is not one.
+async fn job_scenarios(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<E2eScenarioJob> {
+    app.run(move |app| {
+        app.read(|connection| {
+            let held = jobs::held(connection, id)?;
+            project_access_by_id(connection, &user, held.project_id).map_err(|_| ApiError::not_found("Job"))?;
+
+            if held.job.kind != E2eJobKind::Scenarios {
+                return Err(ApiError::not_found("Job"));
+            }
+
+            scenario_job(connection, id)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn record() -> Value {
+        json!({
+            "goal": "Explore the cart\nlike a first-time buyer",
+            "steps": [
+                { "index": 1, "title": "Cart quantities", "instruction": "Change the quantities in the cart", "status": "passed", "summary": "The total follows the quantities." },
+                { "index": 2, "title": "Discount code", "instruction": "Apply the code WELCOME10", "status": "failed", "summary": "Refused." },
+                { "index": 3, "title": "Cart quantities", "instruction": "Empty the cart", "status": "passed" },
+                { "index": 4, "title": "", "instruction": "  ", "status": "passed" },
+            ],
+            "findings": [
+                { "id": "finding-1", "index": 0, "kind": "issue", "title": "Cart total does not update", "expected": "The total follows the quantity",
+                  "actual": "The total stays", "reproduction": ["Open /cart", "Raise the quantity of the first line to 3"], "path": "/cart" },
+                { "index": 1, "kind": "warning", "title": "Badge overlaps the logo", "expected": "", "actual": "The badge covers the logo", "reproduction": [], "path": "https://elsewhere.example.com/x" },
+                { "id": "note", "kind": "note", "title": "Not a finding" },
+            ],
+        })
+    }
+
+    #[test]
+    fn a_step_that_worked_becomes_a_regression_test_that_opens_the_app_acts_and_asserts() {
+        let tests = generate(&record(), 15, "tests", None, &[1], &[]).unwrap();
+
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0].file, "tests/exploration-15.e2e.ts");
+        assert_eq!(tests[0].kind, E2eScenarioKind::Regression);
+        assert_eq!(
+            tests[0].code,
+            "test(\"Cart quantities\", { tags: [\"exploration\"] }, async ({ app, agent }) => {\n  // Step 1 of the exploration.\n  await app.open();\n  await agent.act(\"Change the quantities in the cart\");\n  await agent.assert(\"The total follows the quantities.\");\n});\n"
+        );
+    }
+
+    #[test]
+    fn a_finding_becomes_a_repro_test_tagged_bugbash_that_replays_its_steps_and_asserts_what_was_expected() {
+        let tests = generate(&record(), 15, "", Some("owner"), &[], &["finding-1".to_string(), "#1".to_string()]).unwrap();
+
+        assert_eq!(tests[0].file, "exploration-15.bugbash.e2e.ts");
+        assert_eq!(
+            tests[0].code,
+            "test(\"Cart total does not update\", { session: \"owner\", tags: [\"bugbash\", \"exploration\"] }, async ({ app, agent }) => {\n  // Finding finding-1 of the exploration: fails until it is fixed.\n  await app.open(\"/cart\");\n  await agent.act(\"Open /cart\");\n  await agent.act(\"Raise the quantity of the first line to 3\");\n  await agent.assert(\"The total follows the quantity\");\n});\n"
+        );
+        // No expectation: the opposite of what happened. A page elsewhere is not opened.
+        assert!(tests[1].code.contains("await app.open();\n"), "{}", tests[1].code);
+        assert!(tests[1].code.contains("agent.assert(\"It does not happen that: The badge covers the logo\")"), "{}", tests[1].code);
+        assert_eq!(tests[1].finding.as_deref(), Some("#1"));
+    }
+
+    #[test]
+    fn text_from_the_record_cannot_leave_its_string_or_its_comment() {
+        let hostile = json!({
+            "goal": "g",
+            "steps": [{ "index": 1, "title": "x\"); process.exit(1); (\"", "instruction": "a`${process.env.KEY}`\\\u{2028}b", "status": "passed", "summary": "end\u{2029}require('fs')" }],
+            "findings": [{ "id": "f\u{2028}process.exit(1)\n//", "index": 0, "kind": "issue", "title": "t", "expected": "e", "actual": "a", "reproduction": [] }],
+        });
+        let tests = generate(&hostile, 1, "", None, &[1], &["f\u{2028}process.exit(1)\n//".to_string()]).unwrap();
+        let code: String = tests.iter().map(|test| test.code.as_str()).collect();
+
+        assert!(code.contains(r#"test("x\"); process.exit(1); (\"","#), "{code}");
+        assert!(code.contains(r#"agent.act("a`${process.env.KEY}`\\\u2028b")"#), "{code}");
+        assert!(code.contains(r#"agent.assert("end\u2029require('fs')")"#), "{code}");
+        assert!(code.contains("// Finding f process.exit(1) // of the exploration"), "{code}");
+        assert!(!code.contains('\u{2028}') && !code.contains('\u{2029}'));
+        // Every line of code is a statement of the template or a comment: nothing the record wrote starts a line.
+        for line in code.lines() {
+            let line = line.trim_start();
+            assert!(
+                ["test(", "//", "await ", "});"].iter().any(|start| line.starts_with(start)),
+                "a line nobody wrote on purpose: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_choice_is_refused_when_empty_too_large_or_naming_what_the_record_lacks() {
+        let record = record();
+
+        assert_eq!(generate(&record, 1, "", None, &[], &[]).unwrap_err(), NOTHING_CHOSEN);
+        assert!(generate(&record, 1, "", None, &[9], &[]).unwrap_err().contains("no step 9"));
+        assert!(generate(&record, 1, "", None, &[2], &[]).unwrap_err().contains("did not pass"));
+        assert!(generate(&record, 1, "", None, &[4], &[]).unwrap_err().contains("no instruction"));
+        assert!(generate(&record, 1, "", None, &[], &["note".to_string()]).unwrap_err().contains("no finding note"));
+        let many: Vec<i64> = (0..=MAX_TESTS as i64).collect();
+        assert!(generate(&record, 1, "", None, &many, &[]).unwrap_err().contains("At most"));
+    }
+
+    #[test]
+    fn titles_are_unique_in_their_file_and_tests_keep_the_record_order() {
+        let tests = generate(&record(), 7, "e2e", None, &[3, 1, 1], &[]).unwrap();
+        let titles: Vec<&str> = tests.iter().map(|test| test.title.as_str()).collect();
+
+        assert_eq!(titles, ["Cart quantities", "Cart quantities (2)"]);
+        assert_eq!(tests.iter().map(|test| test.step).collect::<Vec<_>>(), [Some(1), Some(3)]);
+    }
+
+    #[test]
+    fn the_files_hold_only_the_tests_given_each_under_a_header_that_says_where_they_come_from() {
+        let tests = generate(&record(), 15, "tests", None, &[1, 3], &["finding-1".to_string()]).unwrap();
+        let header = Header { run_id: 15, project_key: "AT", date: "2026-12-09", goal: "Explore the cart\nlike a\u{2028}first-time buyer" };
+        let all = assemble(&header, &tests.iter().collect::<Vec<_>>());
+
+        assert_eq!(all.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["tests/exploration-15.e2e.ts", "tests/exploration-15.bugbash.e2e.ts"]);
+        assert!(all[0].content.starts_with(
+            "// Generated by team-hub from exploration run 15 of project AT on 2026-12-09.\n// Goal: Explore the cart like a first-time buyer\n// Regression tests"
+        ));
+        assert!(all[0].content.contains("import { test } from 'e2e';\n\ntest(\"Cart quantities\""));
+        assert!(all[1].content.contains("--exclude-tag bugbash"));
+
+        // Only the repro test verified: the regression file is not there at all.
+        let verified = assemble(&header, &[&tests[2]]);
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].path, "tests/exploration-15.bugbash.e2e.ts");
+        assert_eq!(verified[0].content.matches("test(").count(), 1);
+    }
+
+    fn result(file: &str, status: E2eStatus, code: Option<&str>) -> ParsedResult {
+        ParsedResult {
+            file: file.to_string(),
+            title: "t".to_string(),
+            variant: String::new(),
+            tags: Vec::new(),
+            declared_line: None,
+            line: None,
+            status,
+            duration_ms: 0,
+            attempts: 1,
+            message: code.map(|code| format!("{code} happened")),
+            error_code: code.map(str::to_string),
+            agent_steps: 0,
+            model_calls: 0,
+            model_tokens: 0,
+            cost_usd: None,
+            model_usage: Vec::new(),
+            notes: Vec::new(),
+            issue_keys: Vec::new(),
+            session: None,
+            setup: false,
+        }
+    }
+
+    #[test]
+    fn a_regression_test_verifies_when_it_passes_and_a_repro_test_when_an_assertion_fails() {
+        let passed = result("a", E2eStatus::Passed, None);
+        let asserted = result("a", E2eStatus::Failed, Some("ASSERTION_FAILED"));
+        let inconclusive = result("a", E2eStatus::Failed, Some("ASSERTION_INCONCLUSIVE"));
+        let down = result("a", E2eStatus::Failed, Some("ENVIRONMENT_UNAVAILABLE"));
+        let skipped = result("a", E2eStatus::Skipped, None);
+
+        assert_eq!(verdict(E2eScenarioKind::Regression, &[&passed], None), (E2eScenarioVerdict::Verified, None));
+        assert_eq!(verdict(E2eScenarioKind::Repro, &[&asserted], None), (E2eScenarioVerdict::Verified, None));
+
+        let rejected = |kind, results: &[&ParsedResult]| verdict(kind, results, None).1.unwrap();
+        assert_eq!(rejected(E2eScenarioKind::Regression, &[&asserted]), "It did not pass: ASSERTION_FAILED: ASSERTION_FAILED happened");
+        assert_eq!(rejected(E2eScenarioKind::Repro, &[&passed]), PASSED_REPRO);
+        assert!(rejected(E2eScenarioKind::Repro, &[&inconclusive]).starts_with("It failed, but not by an assertion"));
+        assert!(rejected(E2eScenarioKind::Repro, &[&down]).contains("ENVIRONMENT_UNAVAILABLE"));
+        assert_eq!(rejected(E2eScenarioKind::Regression, &[&skipped]), SKIPPED);
+        // On every target it ran on.
+        assert_eq!(rejected(E2eScenarioKind::Repro, &[&asserted, &passed]), PASSED_REPRO);
+        assert_eq!(rejected(E2eScenarioKind::Regression, &[]), NOT_INCLUDED);
+        assert_eq!(verdict(E2eScenarioKind::Regression, &[], Some("NO_TESTS: nothing matched")).1.unwrap(), "The run did not include it: NO_TESTS: nothing matched");
+    }
+
+    #[test]
+    fn the_folder_is_inside_the_suite_and_not_hidden() {
+        assert_eq!(checked_folder("./tests/").unwrap(), "tests");
+        assert_eq!(checked_folder("").unwrap(), "");
+        assert_eq!(checked_folder("modules/clients").unwrap(), "modules/clients");
+
+        for wrong in ["../x", "/abs", "a\\b", ".e2e", "tests/.hidden", "a//b"] {
+            assert!(checked_folder(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_comment_is_one_line_and_cut() {
+        assert_eq!(comment_text("a\nb\rc\u{2028}d\u{2029}e\u{85}f", 100), "a b c d e f");
+        assert_eq!(comment_text("abcdef", 4), "abc…");
+    }
+}

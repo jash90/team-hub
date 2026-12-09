@@ -567,6 +567,21 @@ impl App {
         Ok(None)
     }
 
+    /// Commits files on a new branch of one repository connected to the project and opens a pull
+    /// request of it, through the first module switched on for it that can
+    /// (`Module::open_files_pull_request`); `None` when none can.
+    pub fn open_files_pull_request(&self, project_id: Id, request: &crate::module::FilesPullRequest) -> ApiResult<Option<crate::module::OpenedFilesPullRequest>> {
+        let disabled = self.read(|connection| crate::services::project_modules::disabled_modules(connection, project_id))?;
+
+        for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
+            if let Some(opened) = module.open_files_pull_request(self, project_id, request) {
+                return opened.map(Some);
+            }
+        }
+
+        Ok(None)
+    }
+
     /// Whether a module switched on sends the changes made to the knowledge base space
     /// `space_id` back to the system it mirrors (`Module::writes_back`).
     pub fn writes_back(&self, connection: &Connection, space_id: Id) -> ApiResult<bool> {

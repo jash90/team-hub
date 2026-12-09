@@ -1,0 +1,346 @@
+//! Scenarios from an exploration (TEAM-30, `docs/e2e-jobs.md` → "Scenarios from an exploration"):
+//! a member picks steps and findings of an exploration, team-hub writes them as e2e tests, a runner
+//! that verifies scenarios runs them once and sends the report, and the verified tests go to the
+//! repository as a pull request in the requester's name. The "runner" is this test posting what
+//! `e2e run` would write; the code host is the stand-in of `common::CodeHost`.
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::{Method, StatusCode};
+use common::{member, person, project, test_app_with, Client, CodeHost};
+use hub_app::App;
+use hub_core::{ProjectRole, Role};
+use serde_json::{json, Value};
+
+const GOAL: &str = "Explore the cart like a first-time buyer and stop before paying";
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+struct Hub {
+    app: App,
+    host: Arc<CodeHost>,
+    admin: Client,
+    dev: Client,
+    runner: Client,
+    viewer: Client,
+}
+
+async fn hub() -> Hub {
+    let host = Arc::new(CodeHost::default());
+    let app = test_app_with(host.clone());
+    let admin = person(&app, "Ada Admin", Role::Admin);
+    let dev = person(&app, "Daria Dev", Role::Member);
+    let runner = person(&app, "Robert Runner", Role::Member);
+    let viewer = person(&app, "Wanda Viewer", Role::Member);
+    project(&app, &admin, "WEB", false);
+    member(&app, &admin, "WEB", &viewer, ProjectRole::Viewer);
+    admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "appUrl": "http://127.0.0.1:4173/shop" })).await;
+
+    Hub { app, host, admin, dev, runner, viewer }
+}
+
+/// A runner of today: it explores with the organization's model and verifies scenarios.
+fn claim(runner_id: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Cloud runner", "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios"] })
+}
+
+/// What `e2e explore` writes: a step that worked, one that did not, an issue and a warning.
+fn explore_report() -> String {
+    json!({ "schemaVersion": "report-1", "run": {
+        "id": "explore-run-1", "status": "failed", "startedAt": "2026-12-08T10:00:00.000Z", "finishedAt": "2026-12-08T10:04:00.000Z",
+        "runner": { "name": "e2e", "version": "0.26.1" }, "serialGroups": [], "errors": [],
+        "results": [
+            { "id": "a0000000000000000000000000000000", "kind": "setup", "titlePath": ["sign in as the owner"], "file": "setup/owner.setup.e2e.ts", "targetId": "web", "status": "passed", "attempts": [] },
+            { "id": "0123456789abcdef0123456789abcdef", "titlePath": [GOAL], "file": "explore", "targetId": "web", "status": "failed", "attempts": [] }
+        ],
+        "explore": {
+            "goal": GOAL, "budgets": { "maxSteps": 8, "timeoutMs": 600000 }, "ended": "finished", "summary": "The cart total lags.",
+            "steps": [
+                { "index": 1, "title": "Cart quantities", "instruction": "Change the quantities in the cart", "status": "passed",
+                  "summary": "The quantities change.", "startedAt": "2026-12-08T10:00:10.000Z", "durationMs": 19470 },
+                { "index": 2, "title": "Discount code", "instruction": "Apply WELCOME10", "status": "failed", "summary": "Refused.",
+                  "errorCode": "ASSERTION_FAILED", "startedAt": "2026-12-08T10:00:30.000Z", "durationMs": 25000 }
+            ],
+            "findings": [
+                { "id": "finding-1", "index": 0, "step": 1, "kind": "issue", "severity": 4, "title": "Cart total does not update",
+                  "expected": "The total follows the quantity", "actual": "The total stays", "reproduction": ["Open /cart", "Raise the quantity to 3"],
+                  "path": "/cart", "reportedAt": "2026-12-08T10:00:20.000Z" },
+                { "id": "finding-2", "index": 1, "step": 1, "kind": "warning", "severity": 2, "title": "Cart badge overlaps the logo @everyone",
+                  "expected": "The badge sits beside the logo", "actual": "It covers the logo", "reproduction": ["Open /cart"],
+                  "reportedAt": "2026-12-08T10:00:25.000Z" }
+            ]
+        }
+    } })
+    .to_string()
+}
+
+/// An exploration of WEB that started signed in as `owner` on `main`, explored on `COMMIT` and
+/// delivered its report: its run's id.
+async fn explored(dev: &Client, runner: &Client) -> i64 {
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "session": "owner" })).await;
+    let id = job["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/jobs/claim", claim("cloud")).await["job"]["id"], json!(id));
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "exploring", "commit": COMMIT })).await;
+    let (status, posted) = runner.send_raw(Method::POST, &format!("/projects/WEB/runs?job={id}"), Some("application/json"), explore_report().into_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
+
+    posted["run"]["id"].as_i64().unwrap()
+}
+
+/// One result of the report of `e2e run --reporter json`: its file, title, status and the code it
+/// failed with.
+fn result(file: &str, title: &str, status: &str, code: Option<&str>) -> Value {
+    let error = code.map(|code| json!({ "code": code, "message": format!("{code} in the test") }));
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&(file, title), &mut hasher);
+    let id = format!("{:016x}{:016x}", std::hash::Hasher::finish(&hasher), file.len());
+
+    json!({ "id": id, "titlePath": [title], "file": file, "targetId": "web", "status": status,
+            "attempts": [{ "index": 0, "status": status, "durationMs": 900, "steps": [], "error": error }] })
+}
+
+fn run_report(results: Vec<Value>) -> Vec<u8> {
+    json!({ "schemaVersion": "report-1", "run": {
+        "id": "verify-1", "status": "failed", "startedAt": "2026-12-09T10:00:00.000Z", "finishedAt": "2026-12-09T10:02:00.000Z",
+        "runner": { "name": "e2e", "version": "0.26.1" }, "serialGroups": [], "errors": [], "results": results
+    } })
+    .to_string()
+    .into_bytes()
+}
+
+fn opened(host: &CodeHost) -> Vec<hub_app::FilesPullRequest> {
+    host.opened.lock().unwrap().iter().map(|(_, request)| request.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_open_a_pull_request_in_the_requesters_name() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let regression = format!("tests/exploration-{run}.e2e.ts");
+    let repro = format!("tests/exploration-{run}.bugbash.e2e.ts");
+
+    // The report offers the default folder: `tests` while the project has no tests of its own.
+    let scenarios = viewer.get(&format!("/runs/{run}/scenarios")).await;
+    assert_eq!((scenarios["defaultFolder"].as_str(), scenarios["jobs"].clone()), (Some("tests"), json!([])));
+
+    // The preview shows the files before anything starts; the tests start signed in as the exploration did.
+    let choice = json!({ "steps": [1], "findings": ["finding-1", "finding-2"] });
+    let preview = dev.post(&format!("/runs/{run}/scenarios/preview"), choice.clone()).await;
+    assert_eq!(preview["folder"], "tests");
+    let paths: Vec<&str> = preview["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, [regression.as_str(), repro.as_str()]);
+    let regression_text = preview["files"][0]["content"].as_str().unwrap();
+    assert!(regression_text.contains("test(\"Cart quantities\", { session: \"owner\", tags: [\"exploration\"] }"), "{regression_text}");
+    assert!(preview["files"][1]["content"].as_str().unwrap().contains("tags: [\"bugbash\", \"exploration\"]"));
+    assert_eq!(preview["tests"].as_array().unwrap().iter().map(|test| test["verdict"].as_str().unwrap()).collect::<Vec<_>>(), ["pending"; 3]);
+
+    // Starting it queues a scenarios job that checks out the commit the exploration ran on.
+    let started = dev.post(&format!("/runs/{run}/scenarios"), choice).await;
+    let job = &started["job"];
+    let id = job["id"].as_i64().unwrap();
+    assert_eq!(
+        (job["kind"].as_str(), job["state"].as_str(), job["ref"].as_str(), job["branch"].as_str(), job["sourceRunId"].clone()),
+        (Some("scenarios"), Some("queued"), Some(COMMIT), Some("main"), json!(run))
+    );
+
+    // A runner that does not say it verifies scenarios is never handed the job.
+    let older = json!({ "runnerId": "older", "kinds": ["run", "list", "suites", "explore", "org-model"] });
+    assert_eq!(runner.post("/jobs/claim", older).await, Value::Null);
+
+    let claimed = runner.post("/jobs/claim", claim("cloud")).await;
+    assert_eq!(claimed["job"]["id"], json!(id));
+    assert_eq!(claimed["scenarios"]["folder"], "tests");
+    assert_eq!(claimed["scenarios"]["files"].as_array().map(Vec::len), Some(2));
+    assert!(claimed["scenarios"]["files"][1]["content"].as_str().unwrap().contains("Cart total does not update"));
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": COMMIT })).await;
+
+    // The regression test passed; one repro test failed on its assertion, the other passed.
+    let report = run_report(vec![
+        result(&regression, "Cart quantities", "passed", None),
+        result(&repro, "Cart total does not update", "failed", Some("ASSERTION_FAILED")),
+        result(&repro, "Cart badge overlaps the logo @everyone", "passed", None),
+        result("setup/owner.setup.e2e.ts", "sign in as the owner", "passed", None),
+    ]);
+    let (status, verified) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite=e2e"), Some("application/json"), report).await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified, json!({ "verified": 2, "rejected": 1 }));
+    assert!(opened(&host).is_empty(), "nothing is opened before the job ends");
+
+    let done = runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    assert_eq!(done["state"], "succeeded");
+    assert_eq!(done["pullRequestUrl"], "https://github.com/acme/shop/pull/101");
+
+    // One pull request, of the verified tests alone, on the exploration's commit, to its branch, as the requester.
+    let requests = opened(&host);
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!((request.repo.as_str(), request.parent.as_str(), request.base.as_deref()), ("acme/shop", COMMIT, Some("main")));
+    assert_eq!((request.branch.clone(), request.fallback_branch.clone()), (format!("team-hub/exploration-{run}-scenarios"), format!("team-hub/exploration-{run}-scenarios-{id}")));
+    assert_eq!(request.as_user, Some(dev.user.id));
+    let short: String = GOAL.chars().take(59).collect();
+    assert_eq!(request.title, format!("e2e scenarios from exploration #{run} ({short}…)"));
+    let paths: Vec<&str> = request.files.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, [format!("e2e/{regression}"), format!("e2e/{repro}")]);
+    let repro_text = &request.files[1].1;
+    assert!(repro_text.contains("Cart total does not update"));
+    assert!(!repro_text.contains("Cart badge"), "a test that did not verify stays out of its file: {repro_text}");
+    assert!(request.body.contains("### Left out") && request.body.contains("It passed, so it does not reproduce the finding"), "{}", request.body);
+    assert!(!request.body.contains("@everyone"), "no mention reaches GitHub: {}", request.body);
+    assert!(request.body.contains("npx e2e run --exclude-tag bugbash"));
+
+    // The report and the job page show each verdict and the pull request.
+    let shown = viewer.get(&format!("/runs/{run}/scenarios")).await;
+    let shown_job = &shown["jobs"][0];
+    assert_eq!((shown_job["pullRequestState"].as_str(), shown_job["pullRequestNumber"].clone()), (Some("opened"), json!(101)));
+    let verdicts: Vec<(&str, &str)> =
+        shown_job["tests"].as_array().unwrap().iter().map(|test| (test["title"].as_str().unwrap(), test["verdict"].as_str().unwrap())).collect();
+    assert_eq!(verdicts, [("Cart quantities", "verified"), ("Cart total does not update", "verified"), ("Cart badge overlaps the logo @everyone", "rejected")]);
+    assert_eq!(viewer.get(&format!("/jobs/{id}/scenarios")).await["pullRequestBranch"], format!("team-hub/exploration-{run}-scenarios"));
+
+    // Finishing again changes nothing, and opens no second pull request.
+    runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    assert_eq!(opened(&host).len(), 1);
+    let _ = app;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tests_are_made_by_those_who_edit_the_project_from_steps_that_worked_and_findings_of_an_exploration() {
+    let Hub { admin, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let path = format!("/runs/{run}/scenarios");
+
+    assert_eq!(viewer.refused(Method::POST, &path, Some(json!({ "steps": [1] }))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(viewer.refused(Method::POST, &format!("{path}/preview"), Some(json!({ "steps": [1] }))).await.0, StatusCode::FORBIDDEN);
+
+    for (body, said) in [
+        (json!({}), "Pick at least one step or finding"),
+        (json!({ "steps": [2] }), "did not pass"),
+        (json!({ "steps": [7] }), "no step 7"),
+        (json!({ "findings": ["finding-9"] }), "no finding finding-9"),
+        (json!({ "steps": [1], "folder": "../outside" }), "inside the suite"),
+        (json!({ "steps": [1], "folder": ".e2e" }), "hidden"),
+    ] {
+        let (status, message) = dev.refused(Method::POST, &path, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {message}");
+        assert!(message.contains(said), "{body}: {message}");
+    }
+
+    // A run of the suite is no exploration, and a job of this kind is not started as a run is.
+    let suite = admin.post_xml("/projects/WEB/runs", r#"<testsuites><testsuite name="s"><testcase classname="tests/a.e2e.ts" name="a"/></testsuite></testsuites>"#).await;
+    let (status, message) = dev.refused(Method::POST, &format!("/runs/{}/scenarios", suite["run"]["id"]), Some(json!({ "steps": [1] }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("no exploration"), "{message}");
+    let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "scenarios" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("started from its report"), "{message}");
+
+    // A runner sent the job by name has to verify scenarios.
+    runner.post("/jobs/claim", json!({ "runnerId": "old-service", "interactive": false, "kinds": ["run", "explore"] })).await;
+    let (status, message) = dev.refused(Method::POST, &path, Some(json!({ "steps": [1], "onRunner": "old-service" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("cannot verify tests made from an exploration"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_go_where_most_of_the_projects_tests_are_unless_another_folder_is_picked() {
+    let Hub { admin, dev, runner, .. } = hub().await;
+    let suite = run_report(vec![
+        result("modules/clients/list.e2e.ts", "lists", "passed", None),
+        result("modules/clients/add.e2e.ts", "adds", "passed", None),
+        result("tests/smoke.e2e.ts", "opens", "passed", None),
+        result("setup/a.setup.e2e.ts", "s1", "passed", None),
+        result("setup/b.setup.e2e.ts", "s2", "passed", None),
+        result("setup/c.setup.e2e.ts", "s3", "passed", None),
+    ]);
+    let (status, answer) = admin.send_raw(Method::POST, "/projects/WEB/runs", Some("application/json"), suite).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let run = explored(&dev, &runner).await;
+
+    assert_eq!(dev.get(&format!("/runs/{run}/scenarios")).await["defaultFolder"], "modules/clients");
+    let preview = dev.post(&format!("/runs/{run}/scenarios/preview"), json!({ "steps": [1], "folder": "./e2e/flows/" })).await;
+    assert_eq!((preview["folder"].as_str(), preview["files"][0]["path"].as_str()), (Some("e2e/flows"), Some(format!("e2e/flows/exploration-{run}.e2e.ts").as_str())));
+    let preview = dev.post(&format!("/runs/{run}/scenarios/preview"), json!({ "steps": [1], "folder": "" })).await;
+    assert_eq!(preview["files"][0]["path"].as_str(), Some(format!("exploration-{run}.e2e.ts").as_str()));
+}
+
+/// Starts a scenarios job of `run` for `steps` and `findings`, has the runner claim it, and returns its id.
+async fn started(dev: &Client, runner: &Client, run: i64, choice: Value) -> i64 {
+    let id = dev.post(&format!("/runs/{run}/scenarios"), choice).await["job"]["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/jobs/claim", claim("cloud")).await["job"]["id"], json!(id));
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": COMMIT })).await;
+
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tests_that_do_not_verify_are_left_out_with_why_and_none_verified_opens_no_pull_request() {
+    let Hub { host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let id = started(&dev, &runner, run, json!({ "steps": [1], "findings": ["finding-1"] })).await;
+    let repro = format!("tests/exploration-{run}.bugbash.e2e.ts");
+
+    // The regression test is not in the report (the suite's files did not take its folder); the
+    // repro test failed, but the environment was down, which is not the finding.
+    let report = run_report(vec![result(&repro, "Cart total does not update", "failed", Some("ENVIRONMENT_UNAVAILABLE"))]);
+    let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
+
+    let job = viewer.get(&format!("/jobs/{id}/scenarios")).await;
+    assert_eq!((job["pullRequestState"].as_str(), job["pullRequestError"].as_str()), (Some("none"), Some("No test was verified, so no pull request was opened")));
+    let reasons: Vec<&str> = job["tests"].as_array().unwrap().iter().map(|test| test["reason"].as_str().unwrap()).collect();
+    assert!(reasons[0].starts_with("The run did not include it"), "{reasons:?}");
+    assert!(reasons[1].starts_with("It failed, but not by an assertion") && reasons[1].contains("ENVIRONMENT_UNAVAILABLE"), "{reasons:?}");
+    assert!(opened(&host).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_sends_no_report_fails_and_a_code_host_that_refuses_leaves_the_reason_on_the_job() {
+    let Hub { host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+
+    let id = started(&dev, &runner, run, json!({ "steps": [1] })).await;
+    let done = runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    assert_eq!((done["state"].as_str(), done["error"].as_str()), (Some("failed"), Some("the runner finished without sending the report of the tests it verified")));
+    assert_eq!(viewer.get(&format!("/jobs/{id}/scenarios")).await["pullRequestState"], Value::Null);
+
+    // Only the runner that claimed the job sends its report.
+    let id = started(&dev, &runner, run, json!({ "steps": [1] })).await;
+    let report = || run_report(vec![result(&format!("tests/exploration-{run}.e2e.ts"), "Cart quantities", "passed", None)]);
+    let (status, _) = dev.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    *host.refusal.lock().unwrap() = Some("GitHub answered 403 to POST /repos/acme/shop/git/trees: Resource not accessible by integration".to_string());
+    let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
+    let job = viewer.get(&format!("/jobs/{id}/scenarios")).await;
+    assert_eq!(job["pullRequestState"], "failed");
+    assert!(job["pullRequestError"].as_str().unwrap().contains("Resource not accessible"), "{job}");
+    assert_eq!(job["tests"][0]["verdict"], "verified");
+
+    // A report for a job that has ended is refused.
+    let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_requester_without_a_linked_account_gets_the_pull_request_from_the_github_app() {
+    let Hub { host, dev, runner, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    host.unlinked.lock().unwrap().push(dev.user.id);
+
+    let id = started(&dev, &runner, run, json!({ "steps": [1] })).await;
+    let report = run_report(vec![result(&format!("tests/exploration-{run}.e2e.ts"), "Cart quantities", "passed", None)]);
+    runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite="), Some("application/json"), report).await;
+    runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+
+    // The request names the requester; the code host opens it as the App when they linked no account.
+    let requests = opened(&host);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].as_user, Some(dev.user.id));
+    assert_eq!(requests[0].files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [format!("tests/exploration-{run}.e2e.ts")]);
+}

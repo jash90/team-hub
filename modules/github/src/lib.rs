@@ -9,6 +9,7 @@ pub mod branches;
 pub mod client;
 pub mod conversation;
 pub mod drift;
+pub mod files;
 pub mod ingest;
 pub mod link;
 pub mod model;
@@ -247,6 +248,10 @@ impl Module for GithubModule {
 
     fn repository_branches(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryBranches>> {
         branches::list(app, project_id, repo)
+    }
+
+    fn open_files_pull_request(&self, app: &App, project_id: Id, request: &hub_app::FilesPullRequest) -> Option<ApiResult<hub_app::OpenedFilesPullRequest>> {
+        files::open(app, project_id, request)
     }
 
     /// The token of the GitHub account the person linked through the app.
