@@ -288,8 +288,9 @@ fn is_trace_of(path: &str, report_id: &str) -> bool {
     segments.next() == Some(TRACE_PAGE) && segments.next().is_some_and(|directory| directory.ends_with(digest))
 }
 
-/// Everything the session view shows of one result, for a caller who may see its project.
-pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResult<E2eSession> {
+/// Everything the session view shows of one result, for a caller who may see its project; the
+/// links of an issue filed from it lead to `base_url`, the address of this instance.
+pub fn load(connection: &Connection, user: &AuthUser, result_id: Id, base_url: &str) -> ApiResult<E2eSession> {
     let found: Option<(Id, Id, Option<String>, String)> = query_one(
         connection,
         "SELECT e.run_id, r.project_id, e.session, t.tags FROM e2e_result e JOIN e2e_run r ON r.id = e.run_id JOIN e2e_test t ON t.id = e.test_id
@@ -340,6 +341,8 @@ pub fn load(connection: &Connection, user: &AuthUser, result_id: Id) -> ApiResul
         job_active: job.is_some_and(|(_, state)| matches!(state.as_str(), "claimed" | "running")),
         can_edit: access.can_edit(),
         bug_type_id,
+        base_url: base_url.to_string(),
+        org_id: user.org,
     })
 }
 

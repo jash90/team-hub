@@ -21,7 +21,7 @@ import type { WebModule } from '@/modules.ts';
 import { Link, useSearchParams } from '@/router.tsx';
 import { useProject, useStored } from '@/session.tsx';
 
-import { Actions, Message, failureOfTest, testMenu, type Acting } from './actions.tsx';
+import { Actions, Message, failureOfTest, issueLinks, testMenu, type Acting } from './actions.tsx';
 import { JobView, JobsPanel, useJobs, useTestSettings } from './jobs.tsx';
 import { ExplorationList } from './exploration-report.tsx';
 import { explorationsOnly } from './exploration.ts';
@@ -143,7 +143,7 @@ function TestRow({ flow, data, project, act, reload }: { flow: Flow<E2eTest>; da
   const told = flow.setups.find((setup) => setup.status === 'failed') ?? test;
   const [open, setOpen] = useState(false);
   const failed = flow.status === 'failed' || flow.status === 'flaky';
-  const failure = failureOfTest(told);
+  const failure = failureOfTest(told, issueLinks(data));
   const message = told === test ? test.message : told.message && `${splitTitle(told.title).own}: ${told.message}`;
   const hasMore = Boolean(message);
   // The describe titles head the block the row is in; the row shows the test's own.

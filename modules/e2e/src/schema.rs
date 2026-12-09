@@ -416,6 +416,18 @@ ALTER TABLE e2e_job ADD COLUMN own_suite INTEGER NOT NULL DEFAULT 0;
 -- it made from team-hub's scaffold: the pull request adds that suite with them.
 ALTER TABLE e2e_job ADD COLUMN scenario_scaffold INTEGER NOT NULL DEFAULT 0;
 "#,
+    // A 'scenarios' job keeps the scaffold its runner was handed, so that its pull request adds the
+    // suite the tests were verified in, whatever the project's settings say by then (TEAM-63).
+    r#"
+-- The folder of the repository team-hub's own suite went into, and its test accounts as JSON
+-- ([{"name", "usernameSecret", "passwordSecret"}]), as the last claim of the job handed them.
+-- Both are NULL for a job claimed before they were kept: the project's settings stand in.
+ALTER TABLE e2e_job ADD COLUMN scaffold_folder TEXT;
+ALTER TABLE e2e_job ADD COLUMN scaffold_accounts TEXT;
+-- The runner of an exploration or a 'scenarios' job said it found the repository's own suite and
+-- ran in it (TEAM-63): the job shows that the repository has a suite (`jobs::known_suite`).
+ALTER TABLE e2e_job ADD COLUMN repo_suite INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 #[cfg(test)]

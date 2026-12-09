@@ -1466,6 +1466,43 @@ async fn an_exploration_of_a_project_with_only_an_app_runs_in_team_hubs_own_suit
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn handed_team_hubs_suite_an_exploration_runs_in_the_repositorys_own_and_tells_the_server_so() {
+    let (bench, hub, _host) = ready("repo-suite", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    hub.state().e2e.scaffold = scaffold();
+
+    // A test job is handed no scaffold: nothing to say.
+    let run = hub.queue_job(None, None, "on", None);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(run)["state"], "succeeded");
+
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!(done["state"], "succeeded", "{log:#?}");
+    assert!(!log.iter().any(|line| line.starts_with("[runner] No e2e suite in the repository")), "{log:#?}");
+    // Every word from installing on says the repository's suite runs, so the server learns that the
+    // repository has one (TEAM-63); before it was found, nothing said so.
+    let said = |id: i64| -> Vec<(String, bool)> {
+        let path = format!("/jobs/{id}");
+
+        hub.state()
+            .writes
+            .iter()
+            .filter(|(method, to, body)| method == "PATCH" && *to == path && body["step"].is_string())
+            .map(|(_, _, body)| (body["step"].as_str().unwrap().to_string(), body["repoSuite"] == true))
+            .collect()
+    };
+    let steps_said = said(job);
+    assert!(steps_said.iter().any(|(step, repo)| step == "exploring" && *repo), "{steps_said:?}");
+    assert!(steps_said.iter().all(|(step, repo)| *repo == (step != "cloning")), "{steps_said:?}");
+    assert!(said(run).iter().all(|(_, repo)| !repo));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_repository_without_a_suite_is_explored_in_team_hubs_own_suite_and_nothing_of_it_is_installed() {
     let (bench, hub, _host) = laravel("own-laravel").await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);

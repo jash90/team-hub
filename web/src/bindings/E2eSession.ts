@@ -23,4 +23,9 @@ jobId: number | null, jobActive: boolean, canEdit: boolean,
 /**
  * The issue type "Create bug" uses, when the project has one called Bug.
  */
-bugTypeId: number | null, };
+bugTypeId: number | null, 
+/**
+ * The address of this instance and the organization of the project, for the links of an
+ * issue filed from the result (`E2eProjectTests::base_url`, `org_id`).
+ */
+baseUrl: string, orgId: number, };

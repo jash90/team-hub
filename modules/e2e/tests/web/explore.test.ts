@@ -35,7 +35,9 @@ const {
   toggled,
   unfiled,
 } = await import('../../web/exploration.ts');
-const { fileBug, filedText, findingDescription, findingDraft, issueLinks, keepsDialog, onInstance } = await import('../../web/actions.tsx');
+const { bugDescription, failureOfResult, failureOfTest, fileBug, filedText, findingDescription, findingDraft, issueLinks, keepsDialog, onInstance } = await import(
+  '../../web/actions.tsx'
+);
 const { offsetIn, recordingFor } = await import('../../web/player.tsx');
 const { ExplorationReportView, ExplorationRow, StepRow, firstPageKey, olderPages, recordingNote } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -408,6 +410,32 @@ test('a finding shows its screenshot once the runner sent it, and says when it w
 
 /** Where the links of an issue lead: this instance, and the project's organization. */
 const links = { baseUrl: 'https://hub.example.com/', orgId: 1 };
+
+test('a bug filed from a failing test links its run whole, with the organization, from the Tests page and from a run or a session', () => {
+  type Test = Parameters<typeof failureOfTest>[0];
+  type Result = Parameters<typeof failureOfResult>[0];
+  type Run = Parameters<typeof failureOfResult>[1];
+  const failing = { id: 3, title: 'Cart > applies a code', file: 'tests/cart.e2e.ts', line: 12, message: 'Expected 90, got 100', lastRunId: 7, branch: 'main', commit: '0123456789abcdef', issues: [] } as unknown as Test;
+  const expected = [
+    'The end-to-end test **Cart > applies a code** fails.',
+    '',
+    '- File: `tests/cart.e2e.ts:12`',
+    '- Run: [Run 7](https://hub.example.com/p/WEB/tests?run=7&org=1) (branch `main`, commit `0123456`)',
+    '',
+    '```',
+    'Expected 90, got 100',
+    '```',
+  ].join('\n');
+
+  assert.equal(bugDescription(project('member'), failureOfTest(failing, links)), expected);
+
+  const result = { testId: 3, title: 'Cart > applies a code', file: 'tests/cart.e2e.ts', line: 12, message: 'Expected 90, got 100', issues: [], exploration: false } as unknown as Result;
+  const run = { id: 7, branch: 'main', commit: '0123456789abcdef' } as unknown as Run;
+
+  assert.equal(bugDescription(project('member'), failureOfResult(result, run, issueLinks({ baseUrl: 'https://hub.example.com', orgId: 1 }))), expected);
+  // Before the page has its data, the link is the path alone, as it was.
+  assert.match(bugDescription(project('member'), failureOfTest(failing, issueLinks(undefined))), /\[Run 7\]\(\/p\/WEB\/tests\?run=7\) /);
+});
 
 test('a bug filed from a finding says what was expected and what happened, how to get there, where, and links the run and the screenshot', () => {
   const report = reportOf(explored) as Report;

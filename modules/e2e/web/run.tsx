@@ -13,7 +13,7 @@ import { t } from '@/i18n/index.ts';
 import { Link, setParam, useSearchParams } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
-import { failureOfResult, type Acting } from './actions.tsx';
+import { failureOfResult, issueLinks, type Acting } from './actions.tsx';
 import { ExplorationReportView } from './exploration-report.tsx';
 import { canFileBug, reportOf } from './exploration.ts';
 import { CameraIcon, VideoIcon } from './icons.tsx';
@@ -109,7 +109,7 @@ function ResultRow({ flow, run, project, data, act }: { flow: Flow<E2eRunResult>
         <span className="muted e2e-rrow-time">{flow.status === 'skipped' ? t('skipped') : duration(flow.durationMs)}</span>
         {/* An exploration's result is no test: a bug filed from it would link it to the issue, which the server refuses. */}
         {data?.canEdit && flow.status === 'failed' && canFileBug(told, run) && (
-          <Button size="sm" icon="plus" onClick={() => act({ kind: 'bug', failure: failureOfResult(told, run) })}>
+          <Button size="sm" icon="plus" onClick={() => act({ kind: 'bug', failure: failureOfResult(told, run, issueLinks(data)) })}>
             {data.bugTypeId ? t('Create bug') : t('Create issue')}
           </Button>
         )}
