@@ -107,6 +107,14 @@ pub fn engine_helpers_from(variables: impl IntoIterator<Item = (String, String)>
         .collect()
 }
 
+/// Whether `variables` name the default engine's helper, the way `pick` reads them:
+/// `TEAM_HUB_SIDECAR` or `TEAM_HUB_SIDECAR_CLAUDE_CODE`, not blank.
+pub fn default_is_named(variables: impl IntoIterator<Item = (String, String)>) -> bool {
+    let own = variable_for(DEFAULT_ENGINE);
+
+    variables.into_iter().any(|(name, value)| (name == SIDECAR_VARIABLE || name == own) && Helper::from_command_line(&value).is_some())
+}
+
 /// The helper of each engine this runner has, from what it was given and its environment.
 ///
 /// The default engine's: `given`, else `TEAM_HUB_SIDECAR`, else `TEAM_HUB_SIDECAR_CLAUDE_CODE`,
@@ -184,6 +192,15 @@ mod tests {
 
     fn variables(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+    }
+
+    #[test]
+    fn either_variable_of_the_default_engine_names_its_helper() {
+        assert!(default_is_named(variables(&[("TEAM_HUB_SIDECAR", "node main.ts")])));
+        assert!(default_is_named(variables(&[("TEAM_HUB_SIDECAR_CLAUDE_CODE", "node main.ts")])));
+        assert!(!default_is_named(variables(&[("TEAM_HUB_SIDECAR", "  "), ("TEAM_HUB_SIDECAR_CLAUDE_CODE", "")])));
+        // Another engine's helper leaves the default one as it is.
+        assert!(!default_is_named(variables(&[("TEAM_HUB_SIDECAR_CODEX", "node codex.ts")])));
     }
 
     #[test]

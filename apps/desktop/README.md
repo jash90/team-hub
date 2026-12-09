@@ -143,7 +143,7 @@ them on. An installed app fetches them on the person's computer, once:
   runs before the runtime is settled. With the runtime there, nothing needs the network.
 - **Removing it.** Quit the app and delete `agent-runtime/`; the next start fetches it again.
   npm keeps its own copy of what it downloaded in its cache (`npm cache clean --force`).
-- **Not involved.** `TEAM_HUB_SIDECAR` replaces the helper as before, and a run from a source
+- **Not involved.** `TEAM_HUB_SIDECAR` (or `TEAM_HUB_SIDECAR_CLAUDE_CODE`) replaces the helper as before, and a run from a source
   tree with `sidecar/node_modules` uses that. The `hub` command line does not fetch anything;
   it can use what the app fetched: `TEAM_HUB_SIDECAR="node <the app's resources>/sidecar/launch.mjs"`.
 

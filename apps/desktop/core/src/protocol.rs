@@ -174,6 +174,17 @@ mod tests {
     }
 
     #[test]
+    fn a_result_line_with_a_count_that_is_not_a_whole_number_does_not_parse() {
+        // docs/sidecar-protocol.md: the core skips such a line, so the turn ends without a result.
+        let result = |turns: &str| format!(r#"{{"type":"event","event":{{"kind":"result","ok":true,"summary":"Done","cost_usd":0.5,"turns":{turns},"input_tokens":10,"output_tokens":2}}}}"#);
+
+        assert!(serde_json::from_str::<FromSidecar>(&result("3")).is_ok());
+        assert!(serde_json::from_str::<FromSidecar>(&result("null")).is_ok());
+        assert!(serde_json::from_str::<FromSidecar>(&result("3.0")).is_err());
+        assert!(serde_json::from_str::<FromSidecar>(&result("-1")).is_err());
+    }
+
+    #[test]
     fn a_start_message_carries_its_fields_beside_the_type() {
         let start = ToSidecar::Start(Box::new(StartThread {
             engine: None,

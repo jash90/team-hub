@@ -156,6 +156,61 @@ test('the helper ignores what is not a message and ends on stop', async () => {
   assert.ok(code === 0 || signal === 'SIGKILL', `ended with ${code} ${signal}`);
 });
 
+const STOPPED_ENGINE = fileURLToPath(new URL('./fixtures/stopped-engine.ts', import.meta.url));
+
+/** Whether a process is gone, waiting a little for a killed one to be reaped. */
+const gone = async (pid: number) => {
+  for (let tries = 0; tries < 40; tries += 1) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  return false;
+};
+
+test('a stopped turn ends without a result, and what the agent started ends with it', async () => {
+  const child = spawn(process.execPath, [STOPPED_ENGINE], { stdio: ['pipe', 'pipe', 'inherit'], detached: true });
+  const lines: { type: string; event?: { kind: string; detail?: string } }[] = [];
+  const reader = createInterface({ input: child.stdout });
+  const started = new Promise<number>((resolve) => {
+    reader.on('line', (line) => {
+      const message = JSON.parse(line) as (typeof lines)[number];
+
+      lines.push(message);
+
+      if (message.event?.kind === 'tool') {
+        resolve(Number(message.event.detail));
+      }
+    });
+  });
+
+  child.stdin.write(`${JSON.stringify(start())}\n`);
+
+  const agentChild = await started;
+
+  try {
+    child.stdin.write('{"type":"stop"}\n');
+    await once(child, 'close');
+
+    assert.deepEqual(
+      lines.map((line) => line.event?.kind ?? line.type),
+      ['ready', 'tool'],
+    );
+    assert.ok(await gone(agentChild), 'the program the agent started is still running');
+  } finally {
+    try {
+      process.kill(agentChild, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+});
+
 test('a start for another engine is refused in words, and nothing runs', async () => {
   const child = spawn(process.execPath, [MAIN], { stdio: ['pipe', 'pipe', 'inherit'], detached: true });
   const lines: unknown[] = [];

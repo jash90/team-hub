@@ -54,21 +54,26 @@ const failAndExit = (message: string) => {
 };
 
 /** Ends this process and what it started: it leads its own process group. */
+const endGroup = (code: number) => {
+  try {
+    if (process.platform !== 'win32') {
+      process.kill(-process.pid, 'SIGKILL');
+    }
+  } catch {
+    // Not a group leader (started by hand): only this process ends.
+  }
+
+  process.exit(code);
+};
+
+/** Aborts the engine, and ends the group once the turn has wound down or the grace is over. */
 const end = (abort: AbortController, code: number) => {
   abort.abort();
-
-  setTimeout(() => {
-    try {
-      if (process.platform !== 'win32') {
-        process.kill(-process.pid, 'SIGKILL');
-      }
-    } catch {
-      // Not a group leader (started by hand): only this process ends.
-    }
-
-    process.exit(code);
-  }, GRACE_MS).unref();
+  setTimeout(() => endGroup(code), GRACE_MS).unref();
 };
+
+/** Whether an event ends a turn: after `stop` a helper sends none, so the thread ends as stopped. */
+const endsTurn = (event: AgentEvent) => event.kind === 'result' || event.kind === 'error';
 
 /** The request/reply bridge: each request gets the next number, and waits for its reply. */
 const bridge = () => {
@@ -104,7 +109,15 @@ const bridge = () => {
 export const serve = async (engine: Engine) => {
   const abort = new AbortController();
   const { callCore, answer } = bridge();
-  const engineTurn: Turn = { emit: (event) => send({ type: 'event', event }), callCore, signal: abort.signal };
+  const engineTurn: Turn = {
+    emit: (event) => {
+      if (!(abort.signal.aborted && endsTurn(event))) {
+        send({ type: 'event', event });
+      }
+    },
+    callCore,
+    signal: abort.signal,
+  };
   let turn: Promise<void> | undefined;
 
   send({ type: 'ready', protocol: PROTOCOL });
@@ -130,11 +143,10 @@ export const serve = async (engine: Engine) => {
       turn = engine
         .run(message, engineTurn)
         .catch((reason: unknown) => {
-          if (!abort.signal.aborted) {
-            engineTurn.emit({ kind: 'error', message: reason instanceof Error ? reason.message : String(reason) });
-          }
+          engineTurn.emit({ kind: 'error', message: reason instanceof Error ? reason.message : String(reason) });
         })
-        .then(() => process.exit(0));
+        // A stopped turn still ends what the agent started, not only the engine.
+        .then(() => (abort.signal.aborted ? endGroup(0) : process.exit(0)));
     }
 
     if (message.type === 'stop') {

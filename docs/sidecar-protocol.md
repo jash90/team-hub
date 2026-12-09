@@ -87,14 +87,17 @@ helper → core     event session             once, as soon as the engine has a 
 helper → core     event assistant | tool    any number, in the order they happen
 helper → core     request ─┐                any number, at any time during the turn
 core   → helper   reply   ─┘                one per request, possibly out of order
-helper → core     event result | error      exactly one, last
+helper → core     event result | error      exactly one, last (none after stop)
 helper            exits
 ```
 
 `stop` may arrive at any time after `start`. The core sends nothing after `stop` except replies
-already under way. The helper sends nothing after the turn-ending event; whatever it sends within
-the grace period is still read (for example a `tool` event that was in flight) but the turn is
-over.
+already under way. Once a helper has read `stop`, or its standard input has closed, it sends no
+`result` or `error` and just exits: the core then marks the thread `stopped` by itself. A
+turn-ending event the core reads before the helper has ended counts as it would without `stop`:
+a `result` moves the thread to done or waiting, an `error` fails it. The helper sends nothing after
+the turn-ending event; whatever it sends within the grace period is still read (for example a
+`tool` event that was in flight) but the turn is over.
 
 ## Messages from the core (`ToSidecar`)
 
@@ -118,14 +121,15 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 | `denied_tools` | array of strings | Refused whatever else allows them; a deny rule wins over an allow rule. Same syntax. |
 | `sandbox` | object or null | The operating system's sandbox for the thread's shell commands, see [The sandbox](#the-sandbox). Null: this system has no sandbox, and `allowed_tools` then holds no shell unless the person chose otherwise in the settings. |
 | `hub_tools` | array of `HubTool` | The team-hub server's read-only tools this thread may call: `{ "name", "description", "input_schema" }`, the arguments described in JSON Schema. Empty when the runner has no connection to a server. |
-| `commit_tool` | boolean | Offer the `commit_changes` tool: the thread writes files but has no shell to run git in, so the core commits for it. |
+| `commit_tool` | boolean | Offer the `commit_changes` tool: the thread writes files but has no shell to run git in, so the core commits for it. False: do not offer it (the core itself refuses it only for a thread that writes no files). |
 | `env` | object, string → string | Added to the environment of the agent's commands (its shell and the programs it runs): today git settings that keep the sandbox's placeholder files out of commits. |
 
 ### `stop`
 
 `{"type":"stop"}`. Stop working now: end the agent's work and the process, together with
-everything the process started. A helper that is still there after the grace period is killed
-with its whole process group; the thread is then `stopped`, not `failed`.
+everything the process started, **without** a `result` or `error` event (see
+[Ordering](#ordering)). A helper that is still there after the grace period is killed with its
+whole process group; the thread is then `stopped`, not `failed`.
 
 ### `reply`
 
@@ -155,12 +159,15 @@ helper sends it anyway, because a later core may check the version.
 | `session` | `session_id` (string) | Stores it; the next turn of the thread gets it as `resume`. Send it once, as soon as the engine has one. An engine with no sessions sends an id of its own that lets it rebuild the conversation. |
 | `assistant` | `text` (string) | Shows it as something the agent said. Send only non-blank text. |
 | `tool` | `name` (string), `detail` (string) | Shows it as a tool the agent called. `detail` is the input, cut to a readable length (the `claude-code` helper: the JSON of the input, 400 characters). Tools of the tracker are named as the agent sees them (`mcp__team-hub__propose_push`). |
-| `result` | `ok` (bool), `summary` (string), `cost_usd`, `turns`, `input_tokens`, `output_tokens` (each a number or null) | The turn is over. The core records the summary and the usage and moves the thread on: waiting (it asked a question), done, failed (`ok` false: the summary is shown as the error), or queued again (the person said something meanwhile). The usage is the running total of the **session**, as the engine reports it; `input_tokens` counts cached input read and written too. Null when the engine does not know. |
+| `result` | `ok` (bool), `summary` (string), `cost_usd` (any number or null), `turns` (a non-negative whole number or null), `input_tokens`, `output_tokens` (whole numbers or null) | The turn is over. The core records the summary and the usage and moves the thread on: waiting (it asked a question), done, failed (`ok` false: the summary is shown as the error), or queued again (the person said something meanwhile). `cost_usd`, `input_tokens` and `output_tokens` are the running totals of the **session**: the core keeps the larger of the stored and the reported value, and adds the reported one only when it is smaller (a session that started counting again). `input_tokens` counts cached input read and written too. `turns` is the number of model turns taken in **this** turn only: the core adds it up. Null when the engine does not know. |
 | `error` | `message` (string) | The turn failed. The thread fails with this message, written for a person. Use it for anything that keeps the turn from running or finishing: a refused start, a model that cannot be reached, a missing key, a wrong engine. |
 
-Exactly one `result` or `error` ends a turn. A helper that exits without either has crashed: the
+Exactly one `result` or `error` ends a turn, unless the turn was stopped (see
+[Ordering](#ordering)). A helper that exits without either, and was not stopped, has crashed: the
 thread fails with `The agent process ended without a result (exit code N).` and what the helper
-last wrote to standard error.
+last wrote to standard error. A line the core cannot parse is skipped like any other unknown line,
+so a `result` with a field of the wrong type (`"turns": 3.0`, a negative `turns`, a string for a
+number) is lost and counts as a crash; a `request` lost that way is never answered.
 
 ### `request`
 
@@ -169,9 +176,14 @@ one of the tracker's tools by the agent, for the core to answer with a `reply`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `request` | integer | Chosen by the helper: unique within the process (the `claude-code` helper counts from 1). |
+| `request` | non-negative whole number | Chosen by the helper: unique within the process (the `claude-code` helper counts from 1). |
 | `tool` | string | What is called, see below. |
-| `input` | JSON | The tool's arguments as the agent gave them. The core checks them again; a helper need not. |
+| `input` | JSON | The tool's arguments as the agent gave them. |
+
+The limits in the table below are the ones the agent is shown (`hub-tools.ts`), and a helper
+applies them before it relays a call. The core checks less: it refuses a required text that is
+blank or longer than its maximum, and cuts an over-long optional text (`note`, `body`) instead of
+refusing it.
 
 Requests may overlap: the core answers each on its own, in any order. A helper matches replies
 by number and waits for each before it tells the agent the outcome. The `tool` is one of:
@@ -185,7 +197,7 @@ by number and waits for each before it tells the agent the outcome. The `tool` i
 | `propose_subtasks` | `{ "items": [{ "summary": string, "description"?: string }], 1–20 items }` | The same. |
 | `propose_push` | `{ "note"?: string }` | The same. The person sees the branch's commits and diff and pushes, or not. |
 | `propose_pull_request` | `{ "title": string, "body"?: string }` | The same. |
-| `commit_changes` | `{ "message": string, "paths"?: [string] }` (paths relative to the working tree; none: everything changed) | `Committed <short hash> <subject>`. Only when `commit_tool` is true; a thread that only reads is refused. |
+| `commit_changes` | `{ "message": string, "paths"?: [string] }` (paths relative to the working tree; none: everything changed) | `Committed <short hash> <subject>`. Offered only when `commit_tool` is true; the core refuses it for a thread that only reads. |
 
 Any other `tool` is refused with `There is no tool called <tool>`. The descriptions and argument
 shapes the agent is shown for these tools are in `apps/desktop/sidecar/src/hub-tools.ts`
@@ -196,12 +208,15 @@ shapes the agent is shown for these tools are in `apps/desktop/sidecar/src/hub-t
 - **A refused tool call** is a `reply` with `ok: false`; the helper hands the reason to the agent
   as the tool's error and the turn goes on.
 - **A turn that cannot run or finish** ends with an `error` event, then the process exits.
-- **`stop`**: the helper aborts the engine, ends the process and its children (the `claude-code`
-  helper aborts the SDK, waits 1.5 seconds, then kills its own process group). The core waits
-  its grace period for the process to end, then kills the process group itself.
+- **`stop`**: the helper aborts the engine and ends the process and its children, sending no
+  `result` or `error` (the `claude-code` helper aborts the SDK and kills its own process group
+  once the SDK has wound down, or after 1.5 seconds at the latest). The core waits its grace
+  period for the process to end, then kills the process group itself; it also kills the group
+  whenever the helper's output closes. The exit code of a stopped helper is not read.
 - **Standard input closes** (the runner is gone, or crashed): the helper ends itself and
-  everything it started, at once, the same way as for `stop`. No agent may go on working with
-  nobody to receive its proposals. Exit code 1 when a turn was under way, else 0.
+  everything it started, at once, the same way as for `stop`. Nobody is left to kill its group,
+  so the helper does it itself. No agent may go on working with nobody to receive its
+  proposals.
 - **The helper dies** (exits without a turn-ending event, or is killed by something other than
   the core): the thread fails with the exit code and the helper's last standard error lines.
 - **The runner restarts** while a thread works: the helper is gone with it; the thread is marked
@@ -244,7 +259,7 @@ To every helper, whatever its engine:
 A helper for any engine must:
 
 1. **Speak this protocol exactly**: `ready` first; one `start`; events; one `result` or `error`
-   last; then exit. Never write anything but protocol lines to standard output (diagnostics go to
+   last (none once stopped); then exit. Never write anything but protocol lines to standard output (diagnostics go to
    standard error).
 2. **Refuse a start for another engine** with an `error` event (`engine` absent means
    `claude-code`).
@@ -269,14 +284,15 @@ A helper for any engine must:
    or MCP servers, not the repository's (a repository's settings can carry hooks). The
    repository's instructions arrive as text in `rules`.
 9. **Offer the tracker's tools and relay every call** as a `request`: the server's read tools from
-   `hub_tools`, the `propose_*` tools and `ask_question` always, `commit_changes` when
-   `commit_tool` is set. Never call team-hub, or a code host, itself.
+   `hub_tools`, the `propose_*` tools and `ask_question` always, `commit_changes` only when
+   `commit_tool` is set, each with the argument limits of `hub-tools.ts`. Never call team-hub, or
+   a code host, itself.
 10. **Use `model`, `max_turns` and `rules`** (appended to the engine's own instructions), and give
     `env` to the agent's commands.
 11. **Keep the key secret**: read it from its own environment only; never write it to disk, to a
     log, to standard error or into an event.
 12. **End when told**: on `stop` and when standard input closes, end the engine and every process
-    it started, promptly.
+    it started, promptly, and send no `result` or `error`.
 13. **Report usage** in `result` when the engine knows it, null when it does not.
 
 ## Tools and rules
@@ -324,7 +340,10 @@ every helper always got.
   copies only the `.ts` files of `src/` itself, not of folders inside it, when it places the
   helper beside its fetched dependencies.
 - **In any language**: a program that reads and writes these lines is enough; the fake agent
-  (`apps/desktop/core/src/bin/fake_agent.rs`) is a complete example without a model.
+  (`apps/desktop/core/src/bin/fake_agent.rs`) is a complete example of the message flow without a
+  model. It skips one rule: it runs a start for any engine (the core's tests start it as the
+  helper of several), where a real helper refuses a start for another engine (rule 2; see
+  `serve` in `protocol.ts`).
 - **Point a runner at it** with `TEAM_HUB_SIDECAR_<ENGINE>`, and test it the way the core's
   tests drive the fake agent (`apps/desktop/core/tests/engines.rs`); the confinement tests of
   `apps/desktop/sidecar/test/confinement.test.ts` show how to check rules 5 and 6 without a model.
