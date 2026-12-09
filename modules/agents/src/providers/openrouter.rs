@@ -124,9 +124,10 @@ pub fn parse(answer: &Value) -> Vec<Model> {
     answer["data"].as_array().into_iter().flatten().filter_map(model).collect()
 }
 
-fn fetch(api_url: &str) -> Result<Vec<Model>, String> {
-    let config = ureq::Agent::config_builder().timeout_global(Some(FETCH_TIMEOUT)).http_status_as_error(false).build();
-    let agent = ureq::Agent::new_with_config(config);
+/// Only where the instance lets requests go ([`hub_app::Config::outbound`]).
+fn fetch(app: &App, api_url: &str) -> Result<Vec<Model>, String> {
+    let config = ureq::Agent::config_builder().timeout_global(Some(FETCH_TIMEOUT)).http_status_as_error(false);
+    let agent = app.config.outbound.agent(config);
     let url = format!("{}/models", api_url.trim_end_matches('/'));
     let mut response = agent.get(&url).query("supported_parameters", "tools").call().map_err(|error| format!("unreachable: {error}"))?;
     let status = response.status().as_u16();
@@ -227,7 +228,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
     }
 
     // Not under the lock: the request may take a while, and other addresses need not wait.
-    let fetched = fetch(api_url);
+    let fetched = fetch(app, api_url);
     let mut catalogs = lock()?;
     let entry = catalogs.entry(key).or_insert_with(|| Kept::new(Instant::now()));
     entry.fetching = entry.fetching.saturating_sub(1);

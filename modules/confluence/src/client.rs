@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use hub_app::app::get_org_setting;
+use hub_app::outbound::{self, Outbound};
 use hub_app::secrets::get_org_secret;
 use hub_app::services::atlassian::{self, CloudAccess};
 use hub_app::{ApiError, ApiResult, App};
@@ -127,11 +128,11 @@ pub fn reconnect_to_grant(missing: &[&str]) -> ApiError {
 /// a thread that may block, never inside `app.read` or a write.
 pub fn connect(app: &App, org_id: Id) -> ApiResult<Client> {
     match app.read(|connection| reach(connection, &app.config.secret_key, org_id))? {
-        Reach::Server(settings) => Client::new(&settings),
+        Reach::Server(settings) => Client::new(&settings, &app.config.outbound),
         // Without a token of its own, a connection that lacks scopes says so rather than "set
         // the address and token".
         Reach::Token { settings, missing } if !settings.has_token() && !missing.is_empty() => Err(reconnect_to_grant(&missing)),
-        Reach::Token { settings, .. } => Client::new(&settings),
+        Reach::Token { settings, .. } => Client::new(&settings, &app.config.outbound),
         Reach::Atlassian(_) => Client::through_atlassian(app, org_id, &atlassian::access(app, org_id)?),
     }
 }
@@ -260,14 +261,16 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(settings: &Settings) -> ApiResult<Self> {
+    /// Requests go only where `outbound` lets them: never to the server's own network unless the
+    /// operator allows it, whatever address the settings hold.
+    pub fn new(settings: &Settings, outbound: &Outbound) -> ApiResult<Self> {
         let token = settings.token.as_deref().filter(|token| !token.is_empty());
         let (false, Some(token)) = (settings.base_url.is_empty(), token) else {
             return Err(ApiError::conflict(NOT_SET_UP));
         };
         let base = clean_base_url(&settings.base_url)?;
 
-        Ok(Self::at(base.clone(), base, Auth::Fixed(authorization(&settings.email, token))))
+        Ok(Self::at(base.clone(), base, Auth::Fixed(authorization(&settings.email, token)), outbound))
     }
 
     /// Confluence Cloud through the organization's Atlassian connection: the API at
@@ -276,21 +279,18 @@ impl Client {
         let base = clean_base_url(&format!("{}/wiki", atlassian::api_base(app, "confluence", &access.cloud_id)))?;
         let site = format!("{}/wiki", access.site_url.trim().trim_end_matches('/'));
 
-        Ok(Self::at(base, site, Auth::Atlassian { app: app.clone(), org_id, cloud_id: access.cloud_id.clone() }))
+        Ok(Self::at(base, site, Auth::Atlassian { app: app.clone(), org_id, cloud_id: access.cloud_id.clone() }, &app.config.outbound))
     }
 
-    fn at(base: String, site: String, auth: Auth) -> Self {
-        let mut config = ureq::Agent::config_builder()
+    /// Every connection, redirects included, is checked by `outbound`.
+    fn at(base: String, site: String, auth: Auth, outbound: &Outbound) -> Self {
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .https_only(base.starts_with("https://"))
             .timeout_global(Some(TIMEOUT))
             .user_agent("team-hub");
 
-        if is_loopback(&base) {
-            config = config.proxy(None);
-        }
-
-        Self { agent: config.build().new_agent(), base, site, auth }
+        Self { agent: outbound.agent(config), base, site, auth }
     }
 
     /// Where people open Confluence: what page links and an import's stored address are made of.
@@ -338,7 +338,9 @@ impl Client {
     /// one it already took: a change names the version it goes on top of (stale), a page created
     /// takes a title the space then has (a clash), and a page moved to the trash is not found.
     fn exchange(&self, send: impl Fn(&str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> ApiResult<(u16, Value)> {
-        let call = |authorization: &str| send(authorization).map_err(|error| ApiError::upstream(format!("Could not reach Confluence: {error}")));
+        let call = |authorization: &str| {
+            send(authorization).map_err(|error| outbound::refusal(&error).unwrap_or_else(|| ApiError::upstream(format!("Could not reach Confluence: {error}"))))
+        };
         let mut pause = BACKOFF;
         let mut last_status = 0;
         let mut renewed = false;

@@ -548,6 +548,9 @@ export const exact: Record<string, string> = {
   Jira: 'Jira',
   Task: 'Task',
   'The Jira address must start with https://': 'Adres Jiry musi zaczynać się od https://',
+  // Jira, Confluence, the AI provider and GitHub alike.
+  "This address leads to the server's internal network (this machine, a private or a link-local address), so the server does not send requests there; only the administrator of this instance can allow it":
+    'Ten adres prowadzi do wewnętrznej sieci serwera (ten komputer, adres prywatny albo lokalny dla łącza), więc serwer nie wysyła tam żądań; zezwolić na niego może tylko administrator tej instancji',
   'That does not look like a Jira address, e.g. https://example.atlassian.net': 'To nie wygląda na adres Jiry, np. https://example.atlassian.net',
   'Connect the organization to Atlassian Cloud, or set the Jira address and token first':
     'Połącz organizację z Atlassian Cloud albo najpierw ustaw adres i token Jiry',

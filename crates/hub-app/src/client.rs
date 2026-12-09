@@ -71,21 +71,9 @@ fn canonical(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// A public address: none of those [`crate::outbound::is_internal`] keeps requests away from.
 fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64))
-        }
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-
-            !(v6.is_loopback() || v6.is_unspecified() || first & 0xfe00 == 0xfc00 || first & 0xffc0 == 0xfe80)
-        }
-    }
+    !crate::outbound::is_internal(ip)
 }
 
 impl FromRequestParts<App> for ClientIp {

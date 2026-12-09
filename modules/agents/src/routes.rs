@@ -114,6 +114,7 @@ async fn get_settings(State(app): State<App>, user: AuthUser) -> Reply<AgentSett
 async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<SettingsInput>) -> Reply<AgentSettings> {
     user.require_owner()?;
     app.run(move |app| {
+        settings::check_addresses(app, &input)?;
         let catalog = settings::catalog_for_save(app, user.org, &input)?;
         let saved = app.db.write(|tx| {
             let before = audit::Snapshot::take(tx, user.org, "agents")?;

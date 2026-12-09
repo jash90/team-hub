@@ -192,13 +192,20 @@ pub async fn create_manifest(State(app): State<App>, user: AuthUser, Json(input)
             }
         }
 
+        // Checked before the transaction: it may wait for the name to be looked up. The API
+        // address made of it below has the same host.
+        let entered_web = input.web_url.as_deref().filter(|url| !url.trim().is_empty()).map(crate::app::clean_web_url).transpose()?;
+
+        if let Some(web) = &entered_web {
+            app.config.outbound.check_url(web)?;
+        }
+
         app.db.write(|tx| {
             if registration(tx)?.is_some() {
                 return Err(ApiError::conflict("A GitHub App is already registered; remove it before registering another"));
             }
 
-            if let Some(url) = input.web_url.as_deref().filter(|url| !url.trim().is_empty()) {
-                let web = crate::app::clean_web_url(url)?;
+            if let Some(web) = entered_web.clone() {
                 set_setting(tx, crate::app::WEB_URL_SETTING, &web)?;
 
                 // Every call the app makes after this goes to the API address. GitHub Enterprise
@@ -350,7 +357,7 @@ pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): 
                 return Err(ApiError::conflict("A GitHub App is already registered; remove it before registering another"));
             }
 
-            let created = crate::client::GithubClient::new(api_url(app)?, None).request(
+            let created = crate::client::GithubClient::new(api_url(app)?, None, &app.config.outbound).request(
                 "POST",
                 &format!("/app-manifests/{}/conversions", encode(code)),
                 Some(&json!({})),
