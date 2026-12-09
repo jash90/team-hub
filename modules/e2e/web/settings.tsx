@@ -109,7 +109,7 @@ function Accounts({ rows, secrets, disabled, onChange }: { rows: E2eAccount[]; s
       ))}
       {!disabled && (
         <div>
-          <Button size="sm" icon="plus" disabled={secrets.length === 0} title={secrets.length === 0 ? t('Add the secrets with its user name and password first.') : undefined} onClick={() => onChange([...rows, { name: '', usernameSecret: '', passwordSecret: '' }])}>
+          <Button size="sm" icon="plus" disabled={secrets.length === 0} title={secrets.length === 0 ? t('Add the secrets with the account’s user name and password first.') : undefined} onClick={() => onChange([...rows, { name: '', usernameSecret: '', passwordSecret: '' }])}>
             {t('Add account')}
           </Button>
         </div>
@@ -330,7 +330,7 @@ export function TestSettings({ project }: { project: Project }) {
         <div className="e2e-settings-group">
           <span className="field-label">{t('Test accounts')}</span>
           <span className="field-hint">
-            {t('What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first.')}
+            {t('What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first. Only the password stays hidden: the user name shows in reports and traces, and the model reads it.')}
           </span>
           <Accounts rows={accounts} secrets={secretsAfterSave(loaded.secretNames, secrets)} disabled={!admin} onChange={setAccounts} />
         </div>

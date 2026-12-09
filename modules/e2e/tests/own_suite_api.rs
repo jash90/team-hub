@@ -144,6 +144,20 @@ async fn test_accounts_name_two_of_the_projects_secrets_each_and_a_secret_an_acc
     });
     assert_eq!(admin.put_json("/projects/WEB/settings", together).await["accounts"].as_array().map(Vec::len), Some(2));
 
+    // e2e refuses a password shorter than 6 characters (every command of the suite would fail on its
+    // config), so an account is refused with one: a secret replaced by a short value, or an account
+    // pointed at one. Nothing of that save is kept.
+    for change in [
+        json!({ "secrets": { "LEAD_PASSWORD": "12345" } }),
+        json!({ "secrets": { "PIN": "12345" }, "accounts": [{ "name": "admin", "usernameSecret": "ADMIN_USER", "passwordSecret": "PIN" }] }),
+    ] {
+        let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(change)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+        assert!(message.contains("needs a password of at least 6 characters in the secret") && !message.contains("12345"), "{message}");
+    }
+    let kept = dev.get("/projects/WEB/settings").await;
+    assert!(!kept["secretNames"].as_array().unwrap().contains(&json!("PIN")), "{kept}");
+
     // A secret an account uses cannot be removed: nothing of that save is kept.
     let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "ref": "develop", "secrets": { "LEAD_USER": null } }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -244,11 +258,53 @@ async fn an_exploration_of_a_repository_not_known_to_have_a_suite_waits_for_a_ru
     assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await, Value::Null, "after job {explored}");
     dev.post(&format!("/jobs/{}/cancel", next["id"]), json!({})).await;
 
-    // A run of the repository's own suite shows it has one: a runner from before takes the next one.
+    // Nor does a report posted by CI: it names no repository.
     let (status, posted) = dev.send_raw(Method::POST, "/projects/WEB/runs", Some("application/json"), suite_report()).await;
     assert_eq!(status, StatusCode::OK, "{posted}");
+    let next = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await, Value::Null);
+    dev.post(&format!("/jobs/{}/cancel", next["id"]), json!({})).await;
+    assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], true);
+
+    // A run job of the repository that reported its suite's tests shows it has one, even one that
+    // failed afterwards: a runner from before takes the next exploration.
+    let run = dev.post("/projects/WEB/jobs", json!({ "kind": "run" })).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/jobs/claim", claim("cloud", &TODAY)).await["job"]["id"], json!(run));
+    runner.patch(&format!("/jobs/{run}"), json!({ "state": "running", "step": "running", "commit": COMMIT })).await;
+    let (status, posted) = runner.send_raw(Method::POST, &format!("/projects/WEB/runs?job={run}"), Some("application/json"), suite_report()).await;
+    assert_eq!(status, StatusCode::OK, "{posted}");
+    assert_eq!(runner.post(&format!("/jobs/{run}/finish"), json!({ "error": "uploading the videos failed: 507" })).await["state"], "failed");
+    assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], false);
     let second = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
     assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await["job"]["id"], second["id"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suite_known_in_one_repository_says_nothing_of_another_the_project_is_pointed_at() {
+    let Hub { app, admin, dev, runner, .. } = hub(Some("acme/shop")).await;
+
+    // acme/shop has a suite: a runner from before takes its exploration.
+    app_job(&app, "succeeded", 0);
+    assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], false);
+    let first = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await["job"]["id"], first["id"]);
+
+    // The project now tests another repository, with no suite anyone has seen: only a runner that
+    // makes a suite of its own takes its exploration, and a runner from before cannot be named for it.
+    admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/laravel-shop" })).await;
+    assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], true);
+    let second = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(second["repo"], "acme/laravel-shop");
+    assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await, Value::Null);
+    assert_eq!(runner.post("/jobs/claim", claim("cloud", &TODAY)).await["job"]["id"], second["id"]);
+    connect(&runner, "older-service", &BEFORE).await;
+    let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL, "onRunner": "older-service" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{message}");
+    assert!(message.contains("cannot test this project without an e2e suite in its repository"), "{message}");
+
+    // Back on acme/shop (as GitHub writes it, in any case), its suite is known again.
+    admin.put_json("/projects/WEB/settings", json!({ "repo": "Acme/Shop" })).await;
+    assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]

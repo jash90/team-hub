@@ -24,6 +24,7 @@ type E2eSettings = {
   timeoutMinutes: number;       // a job is stopped after this long; default 30, at most 240
   appUrl: string | null;        // the app an exploration opens (see "Exploring the app"); null: no explorations
   accounts: { name: string; usernameSecret: string; passwordSecret: string }[];   // test accounts (see "Without a suite in the repository")
+  mayNeedOwnSuite: boolean;     // read-only: an exploration may need team-hub's own suite (see "Who gets the job")
 };
 // PUT takes the same, with `secrets?: Record<string, string | null>` (null removes one) instead of secretNames;
 // `accounts`, when sent, replaces them all.
@@ -686,21 +687,25 @@ of the app's code or dependencies.
 
 - **The scaffold.** The claim of an `explore` or `scenarios` job carries
   `scaffold: { folder, files: { path, content }[] }` (`modules/e2e/src/scaffold.rs`): the folder of
-  the repository the suite goes into (the project's `directory` when one is set, else `e2e`) and its
+  the repository the suite goes into (the project's `directory` when one is set and none of its parts
+  is hidden or starts with `-`, else `e2e`) and its
   files, each relative to it: `package.json` (pinned `e2e` 0.26.1, `@e2e-dev/web` 0.17.2, `ai`
   7.0.186, `@ai-sdk/anthropic` 4.0.112, `@ai-sdk/openai-compatible` 3.0.97; scripts `e2e` and
   `explore`), `e2e.config.ts`, a setup test per test account in `tests/setup/<name>.setup.e2e.ts`,
   `README.md` (how to run it, the variables it reads, the `bugbash` tag) and `.gitignore`. Nothing
   secret is in them: the config reads the app's address from `APP_URL` (`http://localhost:3000`
   without it, so that it still loads) and each account's user name and password from the variables
-  its secrets are named by, and declares only the accounts whose two values are both there (e2e
-  refuses a config with a password missing). It finds tests in `tests/**/*.e2e.ts`, and in the
-  folder the tests of a `scenarios` job go into when that is another.
+  its secrets are named by, and declares only the accounts whose two values are both there and whose
+  password has at least 6 characters (e2e refuses a config with a password missing or shorter). It
+  finds tests in `tests/**/*.e2e.ts`, and in the folder the tests of a `scenarios` job go into when
+  that is another.
 - **Test accounts.** `accounts` in the settings name two of the project's secrets each, its user
   name and its password; a name is also a session's name (letters, digits, `.`, `_`, `-`, at most 64,
   starting with a letter or a digit), and no two map to the same `E2E_USER_<NAME>_*` variables of
   e2e. An account naming a secret the project does not have is refused (400), so is removing a secret
-  an account uses, and the whole save then keeps nothing. Since `e2e explore --session <name>` starts
+  an account uses, and so is a password shorter than 6 characters (code points; e2e's
+  `MIN_SECRET_LENGTH`, with which every command of the suite would fail on its config); the whole
+  save then keeps nothing. Since `e2e explore --session <name>` starts
   signed in from a setup test that saves that session (`docs/explore.mdx` of the e2e package → "Start
   signed in"), the scaffold has one per account: it opens the app, signs in with one agent step given
   the user name and password (`agent.act` with `params`: the model sees the password only as a handle
@@ -717,15 +722,21 @@ of the app's code or dependencies.
   for (the exploration's, or, for a `scenarios` job, the one its exploration opened) unless the
   project's variables set it; a suite of the repository's own never gets it from the runner, so the
   suite once merged reads it from the project's variables. The accounts' secrets are in the
-  environment as every secret is, masked in the log. An exploration runs `e2e explore` there with
+  environment as every secret is, masked in the log. To e2e only the password is a secret: the user
+  name is a plain string, so it is in the report and trace the runner uploads, and the explorer and
+  the agent steps read it (`docs/reference/security.mdx` of the e2e package). An exploration runs `e2e explore` there with
   `e2e.team-hub-explore.config.ts` over its config, with the organization's model as for any
   exploration (the suite has no model of its own: without the organization's key it stops with e2e's
   `MODEL_UNAVAILABLE`).
 - **Who gets the job.** The server cannot see the checkout, so it marks a job that *may* need the
   suite (`own_suite`): every exploration of a project without a repository, and an exploration or
-  `scenarios` job of a project with nothing that shows its repository has a suite (no listing of its
-  tests, and no test reported from a run that is neither an exploration's nor a setup). Only a runner
-  that names `"own-suite"` claims those. One that finds a suite after all runs it; a repository whose
+  `scenarios` job of a project with nothing that shows the repository it tests has a suite: no listing
+  of its tests, no test reported from a job of it that is neither an exploration's nor a setup, and no
+  job of it that succeeded in the repository's own suite. Each sign counts only for the repository its
+  job checked out, so a project pointed at another repository starts again with none; a report
+  posted without a job (from CI) names no repository and does not count. Only a runner that names
+  `"own-suite"` claims those; the settings say so in `mayNeedOwnSuite`, and "Explore the app" offers
+  and counts only such runners then. One that finds a suite after all runs it; a repository whose
   suite was removed after it was listed still goes to any runner, and fails on one from before.
 - **Scenarios.** They go to the repository as a pull request, so a project without a repository makes
   none (409 "Tests made from an exploration go to the project's repository as a pull request, and

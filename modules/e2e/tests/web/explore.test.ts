@@ -58,6 +58,7 @@ const settings: Settings = {
   timeoutMinutes: 30,
   appUrl: 'https://staging.example.com',
   accounts: [],
+  mayNeedOwnSuite: false,
 };
 const project = (role: string) => ({ id: 1, key: 'WEB', name: 'Web', role }) as unknown as Project;
 

@@ -34,6 +34,9 @@ const MAX_ACCOUNTS: usize = 20;
 /// An account's name is also the name of its session (`e2e explore --session`), so it is one as
 /// the jobs take it (`jobs::checked_session`).
 const MAX_ACCOUNT_CHARS: usize = 64;
+/// The fewest characters (code points) e2e takes for a password: with a shorter one every command
+/// fails on its config (`MIN_SECRET_LENGTH` of `@e2e-dev/core`, `docs/authentication.mdx`).
+const MIN_PASSWORD_CHARS: usize = 6;
 
 pub fn routes() -> Router<App> {
     Router::new().route("/projects/{key}/settings", get(read_settings).put(write_settings))
@@ -83,6 +86,7 @@ fn defaults() -> E2eSettings {
         timeout_minutes: DEFAULT_TIMEOUT_MINUTES,
         app_url: None,
         accounts: Vec::new(),
+        may_need_own_suite: true,
     }
 }
 
@@ -137,6 +141,7 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
                 timeout_minutes: row.get(8)?,
                 app_url: row.get(9)?,
                 accounts: serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default(),
+                may_need_own_suite: true,
             })
         },
     )?;
@@ -160,6 +165,11 @@ pub fn load_with_project_repo(app: &App, connection: &Connection, project_id: Id
 
         settings.project_repo = Some(repository.full_name);
     }
+
+    settings.may_need_own_suite = match settings.repo_to_test() {
+        Some(repo) => !crate::jobs::known_suite(connection, project_id, repo)?,
+        None => true,
+    };
 
     Ok(settings)
 }
@@ -447,6 +457,17 @@ fn save_secrets(app: &App, tx: &Tx, project_id: Id, settings: &E2eSettings, chan
 
     checked_account_secrets(&settings.accounts, &names)?;
 
+    for account in &settings.accounts {
+        let password = get_secret(tx, &app.config.secret_key, &secret_key(project_id, &account.password_secret))?.unwrap_or_default();
+
+        if password.chars().count() < MIN_PASSWORD_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "The test account {} needs a password of at least {MIN_PASSWORD_CHARS} characters in the secret {}: e2e refuses a shorter one",
+                account.name, account.password_secret
+            )));
+        }
+    }
+
     if let Some(twice) = names.iter().find(|name| settings.env.contains_key(*name)) {
         return Err(ApiError::bad_request(format!("{twice} is both a variable and a secret; keep one of them")));
     }
@@ -480,7 +501,7 @@ fn audit_saved(tx: &Tx, access: &ProjectAccess, before: &E2eSettings, after: &E2
         let mut fields = serde_json::to_value(settings)?;
 
         if let Some(fields) = fields.as_object_mut() {
-            for derived in ["projectRepo", "secretNames", "env"] {
+            for derived in ["projectRepo", "secretNames", "env", "mayNeedOwnSuite"] {
                 fields.remove(derived);
             }
         }

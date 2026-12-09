@@ -412,19 +412,19 @@ export const polish: Record<string, string> = {
   App: 'Aplikacja',
   'App to explore': 'Aplikacja do eksplorowania',
   'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it, or team-hub’s own suite when the repository has none or there is no repository. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.':
-    'Adres, który otwiera eksploracja (Testy → Eksploruj aplikację): konfiguracja zestawu testów jest na niego kierowana, a gdy repozytorium go nie ma albo nie ma repozytorium, własny zestaw team-hub. Agent klika swobodnie i może zmieniać dane, więc podaj kopię testową albo stagingową, nie produkcję. Puste: bez eksploracji.',
+    'Adres, który otwiera eksploracja (Testy → Eksploruj aplikację): konfiguracja zestawu testów jest na niego kierowana, a gdy repozytorium nie ma zestawu e2e albo projekt nie ma repozytorium, kierowany jest na niego własny zestaw team-hub. Agent klika swobodnie i może zmieniać dane, więc podaj kopię testową albo stagingową, nie produkcję. Puste: bez eksploracji.',
   'The project has no repository: the runner explores in team-hub’s own suite.': 'Projekt nie ma repozytorium: runner eksploruje we własnym zestawie team-hub.',
   'None: team-hub’s own suite opens the app': 'Brak: aplikację otwiera własny zestaw team-hub',
   'Test accounts': 'Konta testowe',
-  'What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first.':
-    'Tymi kontami loguje się własny zestaw team-hub, gdy repozytorium nie ma zestawu e2e albo nie ma repozytorium: każde wskazuje sekrety z nazwą użytkownika i hasłem. Eksploracja może zacząć zalogowana jako jedno z nich; najpierw loguje się test przygotowawczy.',
+  'What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none: each names the secrets that hold its user name and password. An exploration can start signed in as one; a setup test signs in first. Only the password stays hidden: the user name shows in reports and traces, and the model reads it.':
+    'Tymi kontami loguje się własny zestaw team-hub, gdy repozytorium nie ma zestawu e2e albo nie ma repozytorium: każde wskazuje sekrety z nazwą użytkownika i hasłem. Eksploracja może zacząć zalogowana jako jedno z nich; najpierw loguje się test przygotowawczy. Ukryte pozostaje tylko hasło: nazwa użytkownika jest widoczna w raportach i śladach, a model ją czyta.',
   'Pick a secret': 'Wybierz sekret',
   'Account name': 'Nazwa konta',
   'Secret with the user name of {name}': 'Sekret z nazwą użytkownika konta {name}',
   'Secret with the password of {name}': 'Sekret z hasłem konta {name}',
   'Remove account': 'Usuń konto',
   'Add account': 'Dodaj konto',
-  'Add the secrets with its user name and password first.': 'Najpierw dodaj sekrety z nazwą użytkownika i hasłem.',
+  'Add the secrets with the account’s user name and password first.': 'Najpierw dodaj sekrety z nazwą użytkownika i hasłem.',
   'Scenarios go to the project’s repository as a pull request, and it has none: a project administrator sets it in the project’s test settings.':
     'Scenariusze trafiają do repozytorium projektu jako pull request, a projekt go nie ma: ustawia je administrator projektu w ustawieniach testów.',
   'No app to explore is set for this project.': 'Ten projekt nie ma ustawionej aplikacji do eksplorowania.',

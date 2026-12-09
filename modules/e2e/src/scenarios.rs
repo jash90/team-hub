@@ -630,7 +630,7 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
 
     // Without a suite in the repository the runner verifies the tests in team-hub's own, which opens
     // the app at the address the exploration explored (TEAM-24).
-    let own_suite = !jobs::known_suite(tx, access.id)?;
+    let own_suite = settings.may_need_own_suite;
     let app_url = explored.and_then(|job| job.app_url.clone()).or_else(|| settings.app_url.clone());
 
     if let Some(runner_id) = on_runner.as_deref() {

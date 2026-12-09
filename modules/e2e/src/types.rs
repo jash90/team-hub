@@ -551,6 +551,11 @@ pub struct E2eSettings {
     /// repository"): what team-hub's own suite signs in with, and the sessions an exploration can
     /// start signed in as there.
     pub accounts: Vec<E2eAccount>,
+    /// Whether an exploration or a `scenarios` job may need team-hub's own suite (TEAM-24): the
+    /// project has no repository, or nothing shows that the repository tested has an e2e suite
+    /// (`jobs::known_suite`). Such a job goes only to a runner that makes a suite of its own.
+    #[serde(default)]
+    pub may_need_own_suite: bool,
 }
 
 /// A named test account of a project: the names of two of the project's secrets, one holding its

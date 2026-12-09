@@ -1242,6 +1242,8 @@ export const patterns: Record<string, string> = {
   'The test accounts {first} and {second} are one account to e2e: rename one of them': 'Konta testowe {first} i {second} to dla e2e jedno konto: zmień nazwę jednego z nich',
   'The test account {name} uses the secret {secret}, which this project does not have: add it under Secrets, or pick another':
     'Konto testowe {name} używa sekretu {secret}, którego ten projekt nie ma: dodaj go w Sekretach albo wybierz inny',
+  'The test account {name} needs a password of at least {min} characters in the secret {secret}: e2e refuses a shorter one':
+    'Konto testowe {name} potrzebuje w sekrecie {secret} hasła o długości co najmniej {min} znaków: e2e odrzuca krótsze',
 
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':

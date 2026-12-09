@@ -130,7 +130,8 @@ export function modelWarning(settings: AgentSettings | null): string | null {
 
 /**
  * Whether a runner said it explores an app (a desktop app or runner from explorations on), and, with
- * `ownSuite`, that it makes a suite of its own for a project without a repository (from TEAM-24 on).
+ * `ownSuite`, that it makes a suite of its own for a project without a repository, or whose repository
+ * is not known to have a suite (from TEAM-24 on).
  */
 function explores(runner: Runner, ownSuite: boolean): boolean {
   return runner.work.some((work) => work.module === 'e2e' && work.what.includes('explorations') && (!ownSuite || work.what.includes('own suites')));
@@ -140,10 +141,11 @@ function explores(runner: Runner, ownSuite: boolean): boolean {
  * Where an exploration can go, of the runners that test the project: the ones that explore and
  * can be named (one's own, connected or not, since the job waits; services that are there), and
  * whether a connected runner that takes jobs from the queue explores. A runner that does not
- * explore never takes one, so it is neither offered nor counted.
+ * explore never takes one, so it is neither offered nor counted; nor is one that makes no suite of
+ * its own when the server says the exploration may need one (`settings.mayNeedOwnSuite`).
  */
-export function explorers(runners: Runner[], userId: number, ownSuite = false): { nameable: Runner[]; queueExplores: boolean } {
-  const able = runners.filter((runner) => explores(runner, ownSuite));
+export function explorers(runners: Runner[], userId: number, settings?: Pick<E2eSettings, 'mayNeedOwnSuite'>): { nameable: Runner[]; queueExplores: boolean } {
+  const able = runners.filter((runner) => explores(runner, settings?.mayNeedOwnSuite ?? false));
 
   return {
     nameable: able.filter((runner) => runner.userId === userId || (!runner.interactive && runner.online)),
@@ -172,9 +174,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const goalIssue = goalProblem(goal);
   const sessionIssue = sessionProblem(session);
   const problem = goalIssue ?? sessionIssue;
-  // Without a repository, only a runner that makes a suite of its own can take it.
-  const ownSuite = !hasRepository(settings);
-  const { nameable, queueExplores } = explorers(runners.data ?? [], user.id, ownSuite);
+  const { nameable, queueExplores } = explorers(runners.data ?? [], user.id, settings);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
   // Sent once the runners are known, so the job goes where the dialog says it goes.
   const runnersKnown = runners.data !== undefined || runners.error !== null;
@@ -219,7 +219,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
       <form id="e2e-explore-form" className="form" onSubmit={submit}>
         <p className="muted">
           {t('A runner opens {url} and an AI agent explores it toward your goal, then reports what it found, with the steps to reproduce each finding.', { url: settings.appUrl ?? '' })}
-          {ownSuite && ` ${t('The project has no repository: the runner explores in team-hub’s own suite.')}`}
+          {!hasRepository(settings) && ` ${t('The project has no repository: the runner explores in team-hub’s own suite.')}`}
         </p>
         <Field label={t('Goal')} hint={touched && goalIssue ? goalIssue : t('What to explore and how, in a sentence or a few: a page, a flow, or the whole app. Add limits right here, such as “stop before paying”.')}>
           <textarea

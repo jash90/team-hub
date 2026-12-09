@@ -193,16 +193,22 @@ pub fn project(app: &App, owner: &Client, key: &str, is_private: bool) -> Id {
     app.write(owner.user.actor(), |tx| create_project(tx, &owner.user, &new)).expect("a project").summary.id
 }
 
-/// Gives project `key` a listing of its repository's tests, as a list job would: its explorations
-/// and `scenarios` jobs then go to any runner that explores. Without such a sign of a suite they go
-/// only to a runner that makes a suite of its own (TEAM-24, `jobs::known_suite`).
+/// Gives project `key` a listing of the tests of the repository its settings name, made by a list
+/// job of that repository: its explorations and `scenarios` jobs then go to any runner that
+/// explores. Without such a sign of a suite they go only to a runner that makes a suite of its own
+/// (TEAM-24, `jobs::known_suite`).
 pub fn with_suite(app: &App, key: &str) {
     app.db
         .write(|tx| {
-            Ok(tx.execute(
-                "INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, tests, listed_at)
-                 SELECT id, 'feedfacefeedfacefeedfacefeedfacefeedface', '', 'main', '[]', '2026-12-01T00:00:00.000Z' FROM project WHERE key = ?1",
+            tx.execute(
+                "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind)
+                 SELECT p.id, 'failed', s.repo, 'main', 'on', 'on', 1, '2026-12-01T00:00:00.000Z', 'list' FROM project p JOIN e2e_settings s ON s.project_id = p.id WHERE p.key = ?1",
                 [key],
+            )?;
+            Ok(tx.execute(
+                "INSERT INTO e2e_catalog (project_id, commit_sha, directory, git_ref, job_id, tests, listed_at)
+                 SELECT id, 'feedfacefeedfacefeedfacefeedfacefeedface', '', 'main', ?2, '[]', '2026-12-01T00:00:00.000Z' FROM project WHERE key = ?1",
+                rusqlite::params![key, tx.last_insert_rowid()],
             )?)
         })
         .unwrap();

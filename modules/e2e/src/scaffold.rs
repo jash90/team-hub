@@ -44,10 +44,12 @@ pub fn for_job(project_key: &str, settings: &E2eSettings, tests_folder: &str) ->
 }
 
 /// The folder of the repository the suite goes into: the project's "Directory of the suite" when
-/// one is set (a folder on which the runners then find the suite), else `DEFAULT_FOLDER`.
+/// one is set (a folder on which the runners then find the suite), else `DEFAULT_FOLDER`. So is a
+/// directory the suite cannot go into, one with a part that is hidden or starts with `-` (such as
+/// `.` or `.e2e`): runners refuse such a folder for it, and do not look for suites in a hidden one.
 pub fn folder_of(settings: &E2eSettings) -> String {
     match settings.directory.trim() {
-        "" => DEFAULT_FOLDER.to_string(),
+        directory if directory.is_empty() || directory.split('/').any(|part| part.starts_with(['.', '-'])) => DEFAULT_FOLDER.to_string(),
         directory => directory.to_string(),
     }
 }
@@ -123,9 +125,12 @@ fn config(accounts: &[E2eAccount], tests_folder: &str) -> String {
          {entries}\
          }};\n\
          \n\
-         // An account is declared only with both values: e2e refuses a config with a password missing.\n\
+         // An account is declared only with both values, its password at least 6 characters: e2e refuses a\n\
+         // config with a password missing or shorter.\n\
          const credentials = Object.fromEntries(\n\
-         \x20 Object.entries(accounts).flatMap(([name, [username, password]]) => (username && password ? [[name, {{ username, password }}]] : [])),\n\
+         \x20 Object.entries(accounts).flatMap(([name, [username, password]]) =>\n\
+         \x20   username && password && [...password].length >= 6 ? [[name, {{ username, password }}]] : [],\n\
+         \x20 ),\n\
          );\n\
          \n\
          export default {{\n\
@@ -247,7 +252,8 @@ mod tests {
         assert!(config.contains("app: { url: process.env.APP_URL ?? \"http://localhost:3000\" }"), "{config}");
         assert!(config.contains("  \"admin\": [process.env.ADMIN_USER, process.env.ADMIN_PASSWORD],\n"), "{config}");
         assert!(config.contains("  \"team.lead\": [process.env.LEAD_USER, process.env.LEAD_PASSWORD],\n"), "{config}");
-        assert!(config.contains("(username && password ? [[name, { username, password }]] : [])"), "{config}");
+        // e2e refuses a password shorter than 6 characters (code points) as it refuses a missing one.
+        assert!(config.contains("username && password && [...password].length >= 6 ? [[name, { username, password }]] : [],"), "{config}");
         assert!(config.contains("tests: [\"tests/**/*.e2e.ts\"],"), "{config}");
 
         // A setup test per account saves the session of its name.
@@ -291,10 +297,17 @@ mod tests {
             timeout_minutes: 30,
             app_url: None,
             accounts: Vec::new(),
+            may_need_own_suite: true,
         };
 
         assert_eq!(folder_of(&settings), "e2e");
         settings.directory = "tests/browser".into();
         assert_eq!(folder_of(&settings), "tests/browser");
+
+        // One the runners would refuse for it, or not find a suite in.
+        for directory in [".", ".e2e", "-x", "apps/.x", "apps/-x"] {
+            settings.directory = directory.into();
+            assert_eq!(folder_of(&settings), "e2e", "{directory}");
+        }
     }
 }

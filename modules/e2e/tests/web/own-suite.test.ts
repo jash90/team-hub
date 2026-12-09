@@ -36,6 +36,7 @@ const appOnly: Settings = {
   timeoutMinutes: 30,
   appUrl: 'https://staging.example.com',
   accounts: [{ name: 'admin', usernameSecret: 'ADMIN_USER', passwordSecret: 'ADMIN_PASSWORD' }],
+  mayNeedOwnSuite: true,
 };
 const member = { id: 1, key: 'WEB', name: 'Web', role: 'member' } as unknown as Project;
 
@@ -59,11 +60,20 @@ test('a project with only an app explores: the button is there, and only a runne
   const older = runner('older', ['tests', 'test lists', 'explorations']);
   const today = runner('today', ['tests', 'test lists', 'explorations', 'own suites']);
 
-  // With a repository both explore; without one, the runner from before is neither offered nor counted.
-  assert.deepEqual(explorers([older, today], 1).nameable.map((entry) => entry.id), ['older', 'today']);
-  const own = explorers([older, today], 1, true);
+  // With a repository known to have a suite both explore; without one, the runner from before is
+  // neither offered nor counted.
+  const withSuite = { ...appOnly, projectRepo: 'acme/web', mayNeedOwnSuite: false };
+  assert.deepEqual(explorers([older, today], 1, withSuite).nameable.map((entry) => entry.id), ['older', 'today']);
+  const own = explorers([older, today], 1, appOnly);
   assert.deepEqual([own.nameable.map((entry) => entry.id), own.queueExplores], [['today'], true]);
-  assert.equal(explorers([older], 1, true).queueExplores, false);
+  assert.equal(explorers([older], 1, appOnly).queueExplores, false);
+
+  // So with a repository nothing shows has a suite (the Laravel and Vue app of the ticket): the server
+  // sends that exploration only to a runner that makes a suite of its own, and the dialog follows it.
+  const noSuite = { ...appOnly, projectRepo: 'acme/web', mayNeedOwnSuite: true };
+  assert.equal(hasRepository(noSuite), true);
+  assert.deepEqual(explorers([older, today], 1, noSuite).nameable.map((entry) => entry.id), ['today']);
+  assert.equal(explorers([older], 1, noSuite).queueExplores, false);
 });
 
 test('the session field offers the project’s test accounts by name, and never asks for a password', () => {
@@ -102,7 +112,7 @@ test('“Create scenarios” says why it cannot without a repository, in Polish 
     'Secret with the password of {name}',
     'Remove account',
     'Add account',
-    'Add the secrets with its user name and password first.',
+    'Add the secrets with the account’s user name and password first.',
     'The project has no repository: the runner explores in team-hub’s own suite.',
     'Optional: one of the project’s test accounts ({names}), or a session your suite’s setup tests save.',
     'Optional: the name of a session your suite’s setup tests save, such as owner.',

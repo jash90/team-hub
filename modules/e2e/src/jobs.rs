@@ -206,7 +206,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         ),
     };
     // Only a runner that makes a suite of its own takes an exploration that may need one.
-    let own_suite = new.kind == E2eJobKind::Explore && (repo.is_none() || !known_suite(tx, access.id)?);
+    let own_suite = new.kind == E2eJobKind::Explore && settings.may_need_own_suite;
     // A list job lists every test: what is picked from that list is the filter of the run after it.
     // An exploration runs no tests.
     let filter = match new.kind {
@@ -305,21 +305,25 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     job_by_id(tx, id)
 }
 
-/// Whether anything shows that the project's repository has an e2e suite: a listing of its tests,
-/// a test reported from a run that is neither an exploration's (its virtual file `explore`) nor a
-/// setup (the name of its file, as `report::is_setup_file` tells it), or a job of the repository
-/// that succeeded without a suite of the runner's own (every one from before TEAM-24 did). Without that, an exploration
-/// or a `scenarios` job may need a suite the runner makes itself, and goes only to a runner that can
+/// Whether anything shows that repository `repo` of the project has an e2e suite: a listing of its
+/// tests, a test reported from a job of it that is neither an exploration's (its virtual file
+/// `explore`) nor a setup (the name of its file, as `report::is_setup_file` tells it), or a job of it
+/// that succeeded without a suite of the runner's own (every one from before TEAM-24 did). Each
+/// sign counts only for the repository its job checked out: a project pointed at another
+/// repository knows nothing of that one's suite yet, and a report posted without a job (from CI)
+/// names no repository, so it does not count. Without a sign, an exploration or a `scenarios` job
+/// may need a suite the runner makes itself, and goes only to a runner that can
 /// (`e2e_job.own_suite`). A runner that finds the repository's suite after all runs that one; a
 /// repository whose suite was taken away after it was listed fails on a runner from before TEAM-24
 /// as it did before.
-pub(crate) fn known_suite(connection: &Connection, project_id: Id) -> ApiResult<bool> {
+pub(crate) fn known_suite(connection: &Connection, project_id: Id, repo: &str) -> ApiResult<bool> {
     Ok(connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM e2e_catalog WHERE project_id = ?1)
-             OR EXISTS (SELECT 1 FROM e2e_test WHERE project_id = ?1 AND file <> 'explore'
-                        AND replace(file, rtrim(file, replace(file, '/', '')), '') NOT LIKE '%.setup.%')
-             OR EXISTS (SELECT 1 FROM e2e_job WHERE project_id = ?1 AND state = 'succeeded' AND repo <> '' AND own_suite = 0 AND scenario_scaffold = 0)",
-        [project_id],
+        "SELECT EXISTS (SELECT 1 FROM e2e_catalog c JOIN e2e_job j ON j.id = c.job_id WHERE c.project_id = ?1 AND j.repo = ?2 COLLATE NOCASE)
+             OR EXISTS (SELECT 1 FROM e2e_job j JOIN e2e_result r ON r.run_id = j.run_id JOIN e2e_test t ON t.id = r.test_id
+                        WHERE j.project_id = ?1 AND j.repo = ?2 COLLATE NOCASE AND j.own_suite = 0 AND j.scenario_scaffold = 0 AND t.file <> 'explore'
+                        AND replace(t.file, rtrim(t.file, replace(t.file, '/', '')), '') NOT LIKE '%.setup.%')
+             OR EXISTS (SELECT 1 FROM e2e_job WHERE project_id = ?1 AND state = 'succeeded' AND repo = ?2 COLLATE NOCASE AND own_suite = 0 AND scenario_scaffold = 0)",
+        rusqlite::params![project_id, repo],
         |row| row.get(0),
     )?)
 }

@@ -50,4 +50,10 @@ appUrl: string | null,
  * repository"): what team-hub's own suite signs in with, and the sessions an exploration can
  * start signed in as there.
  */
-accounts: Array<E2eAccount>, };
+accounts: Array<E2eAccount>, 
+/**
+ * Whether an exploration or a `scenarios` job may need team-hub's own suite (TEAM-24): the
+ * project has no repository, or nothing shows that the repository tested has an e2e suite
+ * (`jobs::known_suite`). Such a job goes only to a runner that makes a suite of its own.
+ */
+mayNeedOwnSuite: boolean, };
