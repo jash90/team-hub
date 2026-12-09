@@ -4,12 +4,17 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
-use common::{member, person, person_in, project, test_app, Client};
+use common::{member, person, person_in, project, test_app, test_app_also, Client};
 use hub_app::db::query_one;
 use hub_app::services::issues::{delete_issue, issue_id_by_key};
-use hub_app::{Actor, App};
-use hub_core::{ProjectRole, Role};
+use hub_app::{Actor, ApiError, ApiResult, App, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, Tx};
+use hub_core::{Id, ProjectRole, Role};
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 /// An exploration of six findings, `finding-1` to `finding-6` (`explore_api.rs` reads it too).
@@ -26,7 +31,10 @@ struct Hub {
 
 /// Project WEB with the exploration of `FINDINGS_REPORT` posted, an administrator, a member and a viewer.
 async fn hub() -> Hub {
-    let app = test_app();
+    hub_in(test_app()).await
+}
+
+async fn hub_in(app: App) -> Hub {
     let admin = person(&app, "Ada Admin", Role::Admin);
     let dev = person(&app, "Daria Dev", Role::Member);
     let viewer = person(&app, "Wanda Viewer", Role::Member);
@@ -192,4 +200,98 @@ async fn findings_are_filed_by_those_who_may_edit_the_project_and_only_findings_
     assert_eq!((status, answer["error"]["code"].as_str()), (StatusCode::LOCKED, Some("org_frozen")), "{answer}");
 
     assert_eq!(issue_count(&app), 0, "nothing refused made an issue");
+}
+
+/// Plays the part of the Jira module: the keys of project WEB come from it, so an issue of WEB is
+/// created there before it is here. The first creation waits for a second one to start, a second
+/// at most, so that a second request filing the same finding has its chance to get there too.
+struct Tracker {
+    calls: AtomicI64,
+    created: Mutex<Vec<Value>>,
+    abandoned: Mutex<Vec<i64>>,
+    /// Told of each creation as it starts.
+    started: Mutex<mpsc::Sender<()>>,
+    second: (Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>),
+}
+
+impl Module for Tracker {
+    fn meta(&self) -> ModuleMeta {
+        ModuleMeta { id: "tracker", name: "Tracker", description: "", version: "1", depends_on: &[], default_enabled: true }
+    }
+
+    fn key_source(&self) -> Option<&dyn KeySource> {
+        Some(self)
+    }
+}
+
+impl KeySource for Tracker {
+    fn gives_keys(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
+        Ok(connection.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |row| row.get::<_, String>(0))? == "WEB")
+    }
+
+    fn draft(&self, connection: &Connection, issue_id: Id) -> ApiResult<Value> {
+        Ok(json!({ "summary": connection.query_row("SELECT summary FROM issue WHERE id = ?1", [issue_id], |row| row.get::<_, String>(0))? }))
+    }
+
+    fn create(&self, _app: &App, _actor: &Actor, drafts: &[IssueDraft]) -> ApiResult<Vec<IssueTicket>> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        let _ = self.started.lock().unwrap().send(());
+
+        if call == 0 {
+            let _ = self.second.1.lock().unwrap().recv_timeout(Duration::from_secs(1));
+        } else {
+            let _ = self.second.0.lock().unwrap().send(());
+        }
+
+        let mut created = self.created.lock().unwrap();
+        let tickets = drafts.iter().map(|draft| {
+            created.push(draft.body.clone());
+
+            IssueTicket { number: 100 + created.len() as i64, data: Value::Null }
+        });
+
+        Ok(tickets.collect())
+    }
+
+    fn settle(&self, _tx: &Tx, _issue_id: Id, _ticket: &IssueTicket) -> ApiResult<()> {
+        Ok(())
+    }
+
+    fn abandon(&self, _app: &App, tickets: &[IssueTicket], error: ApiError) -> ApiError {
+        self.abandoned.lock().unwrap().extend(tickets.iter().map(|ticket| ticket.number));
+
+        error
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_requests_filing_one_finding_at_once_where_another_system_gives_the_keys_make_one_issue_there() {
+    let (started, starts) = mpsc::channel();
+    let second = mpsc::channel();
+    let tracker = Arc::new(Tracker {
+        calls: AtomicI64::new(0),
+        created: Mutex::new(Vec::new()),
+        abandoned: Mutex::new(Vec::new()),
+        started: Mutex::new(started),
+        second: (Mutex::new(second.0), Mutex::new(second.1)),
+    });
+    let Hub { app, admin, dev, run_id, .. } = hub_in(test_app_also(tracker.clone())).await;
+    let path = format!("/runs/{run_id}/finding-issues");
+    let one = json!({ "findings": [draft("finding-1", "Cart total does not update")] });
+
+    // Two people at once (or the single dialog and the bulk one): the first has the issue made in
+    // the other system, and not yet linked here, when the second asks.
+    let first = tokio::spawn({
+        let (path, one) = (path.clone(), one.clone());
+        async move { dev.post(&path, one).await }
+    });
+    tokio::task::spawn_blocking(move || starts.recv_timeout(Duration::from_secs(30)).expect("the first request reaches the other system")).await.unwrap();
+    let second = admin.post(&path, one).await;
+    let first = first.await.unwrap();
+
+    assert_eq!(tracker.created.lock().unwrap().len(), 1, "the other system was asked for one issue");
+    assert_eq!(*tracker.abandoned.lock().unwrap(), Vec::<i64>::new());
+    assert_eq!((first["created"].as_array().map(Vec::len), first["failed"].clone()), (Some(1), json!([])), "{first}");
+    assert_eq!((second["created"].clone(), second["skipped"].clone(), second["failed"].clone()), (json!([]), json!(["finding-1"]), json!([])), "{second}");
+    assert_eq!(issue_count(&app), 1);
 }

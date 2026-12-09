@@ -4,6 +4,8 @@
 //! skips those that already have one.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
 
 use hub_app::access::{project_access_by_id, visible_projects};
 use hub_app::db::{query_all, query_one};
@@ -85,9 +87,44 @@ fn editable_run(connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResu
     Ok((project_id, access.key))
 }
 
+/// The findings being filed right now, per database, as (run, finding key). In a project whose
+/// keys another system gives out, `write_creating` creates the issue there before the link is
+/// written here, so two requests filing one finding at once would both create it there; one
+/// waits for the other instead, and then finds the link.
+static FILING: LazyLock<(Mutex<HashSet<(PathBuf, Id, String)>>, Condvar)> = LazyLock::new(|| (Mutex::new(HashSet::new()), Condvar::new()));
+
+/// A finding's turn to be filed; the next request for it waits until this is dropped.
+struct Turn {
+    key: (PathBuf, Id, String),
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (filing, freed) = &*FILING;
+
+        filing.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.key);
+        freed.notify_all();
+    }
+}
+
+fn turn(app: &App, run_id: Id, finding: &str) -> Turn {
+    let key = (app.config.database_path(), run_id, finding.to_string());
+    let (filing, freed) = &*FILING;
+    let mut taken = filing.lock().unwrap_or_else(PoisonError::into_inner);
+
+    while taken.contains(&key) {
+        taken = freed.wait(taken).unwrap_or_else(PoisonError::into_inner);
+    }
+
+    taken.insert(key.clone());
+
+    Turn { key }
+}
+
 /// Files findings of the run's exploration as issues of its project, each linked to its finding
 /// in the transaction that makes it: a finding never gets an issue it is not linked to, and one
-/// that fails leaves the others made. A finding that already has an issue gets no other.
+/// that fails leaves the others made. A finding that already has an issue gets no other, also
+/// when two requests file it at once (`turn`).
 pub fn file_findings(app: &App, user: &AuthUser, run_id: Id, request: &E2eFileFindings) -> ApiResult<E2eFindingIssues> {
     let (project_id, project_key, known) = app.read(|connection| {
         let (project_id, project_key) = editable_run(connection, user, run_id)?;
@@ -141,6 +178,7 @@ pub fn file_findings(app: &App, user: &AuthUser, run_id: Id, request: &E2eFileFi
             continue;
         }
 
+        let _turn = turn(app, run_id, &draft.finding);
         // Run twice in a project whose keys another system gives out: all of it in the transaction.
         let filed = app.write_creating(user.actor(), |tx| {
             editable_run(tx, user, run_id)?;
