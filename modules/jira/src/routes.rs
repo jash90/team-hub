@@ -37,7 +37,7 @@ use crate::link;
 use crate::mapping::{self, Structure};
 use crate::push;
 use crate::types::{
-    JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraFreshness, JiraImportMode, JiraImportRequest, JiraJob,
+    JiraClash, JiraConflict, JiraCsvPreview, JiraCsvProject, JiraCsvRequest, JiraDecision, JiraFreshness, JiraImportMode, JiraImportRequest, JiraJob,
     JiraLocalProject, JiraMapping, JiraPreview, JiraProblem, JiraRemoteProject, JiraSettings, JiraSettingsUpdate, JiraTestResult, JiraWriteBack,
     JiraWriteBackUpdate,
 };
@@ -596,6 +596,40 @@ fn shown(connection: &Connection, field: &str, value: &str) -> ApiResult<String>
     })
 }
 
+/// Jira's issues of a project that wait to be read while an issue made here has their key: the
+/// import leaves out an issue of Jira whose number an issue here has that did not come from Jira
+/// (`Importer::store_issue`), and every read of Jira that leaves one out notes it among what waits
+/// (`jira_pending`), a person's import as well as the worker's or a webhook's. Told by what holds
+/// the key, not by the reason noted, which a later read may word otherwise.
+fn clashes(connection: &Connection, project_id: Id) -> ApiResult<Vec<JiraClash>> {
+    let waiting: Vec<(String, String)> = query_all(
+        connection,
+        "SELECT remote_key, since FROM jira_pending WHERE project_id = ?1",
+        [project_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let mut clashes = Vec::new();
+
+    for (remote_key, since) in waiting {
+        let Some((_, number)) = hub_core::keys::parse_issue_key(&remote_key) else { continue };
+        let here: Option<(String, String)> = query_one(
+            connection,
+            "SELECT i.key, i.summary FROM issue i
+             WHERE i.project_id = ?1 AND i.number = ?2 AND NOT EXISTS (SELECT 1 FROM jira_issue j WHERE j.issue_id = i.id)",
+            (project_id, number),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        if let Some((issue_key, summary)) = here {
+            clashes.push((number, JiraClash { remote_key, issue_key, summary, since }));
+        }
+    }
+
+    clashes.sort_by_key(|(number, _)| *number);
+
+    Ok(clashes.into_iter().map(|(_, clash)| clash).collect())
+}
+
 /// The organization's projects imported from Jira, and what sending their changes there is at.
 fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Vec<JiraWriteBack>> {
     let freshness = write_back::freshness_in(app, connection, org_id)?;
@@ -621,6 +655,7 @@ fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiRes
                     conflicts: Vec::new(),
                     problems: Vec::new(),
                     local_issues: Vec::new(),
+                    clashes: Vec::new(),
                     // Switched off for the project, or the organization is to be deleted: not read.
                     freshness: None,
                 },
@@ -635,6 +670,10 @@ fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiRes
         if project.freshness == Some(JiraFreshness::Never) {
             project.error = None;
         }
+    }
+
+    for (id, project) in projects.iter_mut() {
+        project.clashes = clashes(connection, *id)?;
     }
 
     for (id, project) in projects.iter_mut().filter(|(_, project)| project.on) {

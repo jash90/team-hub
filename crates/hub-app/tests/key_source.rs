@@ -23,6 +23,9 @@ struct Remote {
     settled: Mutex<Vec<(Id, i64)>>,
     abandoned: Mutex<Vec<i64>>,
     heard: Mutex<Vec<String>>,
+    /// Keys of the projects the other system goes on numbering while their issues are only read
+    /// from there (TEAM-85).
+    read_only: Mutex<Vec<String>>,
 }
 
 struct Fake(Arc<Remote>);
@@ -44,6 +47,12 @@ impl Module for Fake {
 impl KeySource for Fake {
     fn gives_keys(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
         Ok(connection.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |row| row.get::<_, String>(0))? == "WEB")
+    }
+
+    fn numbers_elsewhere(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
+        let key: String = connection.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |row| row.get(0))?;
+
+        Ok(self.0.read_only.lock().unwrap().contains(&key))
     }
 
     fn draft(&self, connection: &Connection, issue_id: Id) -> ApiResult<Value> {
@@ -295,4 +304,64 @@ fn issues_of_two_projects_each_get_their_own_number() {
         .unwrap();
 
     assert_eq!(hub.keys(), ["OPS-1", "WEB-100", "OPS-2"]);
+}
+
+fn create(hub: &Hub, project: &str, summary: &str) -> ApiResult<Id> {
+    hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new(project, summary)))
+}
+
+#[test]
+fn a_project_the_other_system_numbers_while_only_read_from_it_numbers_issues_made_here_apart() {
+    let hub = hub();
+
+    hub.remote.read_only.lock().unwrap().push("OPS".into());
+    // The other system's issues came up to OPS-7 (an import raises the sequence to its numbers).
+    hub.app.write(hub.actor(), |tx| Ok(tx.execute("UPDATE project SET issue_seq = 7 WHERE key = 'OPS'", [])?)).unwrap();
+
+    create(&hub, "OPS", "One").unwrap();
+    let last = create(&hub, "OPS", "Two").unwrap();
+    // The newest one is gone: its number is not handed out again, though no issue has it now.
+    hub.app.write(hub.actor(), |tx| issues::delete_issue(tx, last)).unwrap();
+    create(&hub, "OPS", "Three").unwrap();
+
+    assert_eq!(hub_app::SEPARATE_RANGE, 100_000);
+    assert_eq!((hub.keys(), hub.created()), (vec!["OPS-100000".to_string(), "OPS-100002".to_string()], 0));
+}
+
+#[test]
+fn the_separate_range_holds_with_the_module_switched_off_in_the_project_and_without_the_other_system_a_project_counts_on() {
+    let hub = hub();
+
+    hub.remote.read_only.lock().unwrap().push("OPS".into());
+    hub.app
+        .write(hub.actor(), |tx| Ok(tx.execute("INSERT INTO project_module_off (project_id, module_id) SELECT id, 'fake' FROM project WHERE key = 'OPS'", [])?))
+        .unwrap();
+    create(&hub, "OPS", "One").unwrap();
+
+    // No longer numbered there (let go of, say): its own sequence goes on from the range.
+    hub.remote.read_only.lock().unwrap().clear();
+    create(&hub, "OPS", "Two").unwrap();
+
+    assert_eq!(hub.keys(), ["OPS-100000", "OPS-100001"]);
+}
+
+#[test]
+fn the_separate_range_holds_with_the_module_switched_off_for_the_instance() {
+    let hub = hub();
+
+    hub.remote.read_only.lock().unwrap().push("OPS".into());
+    hub.app.set_module_enabled(&hub.actor(), "fake", false).unwrap();
+    create(&hub, "OPS", "One").unwrap();
+
+    assert_eq!(hub.keys(), ["OPS-100000"]);
+}
+
+#[test]
+fn a_project_whose_keys_the_other_system_gives_takes_them_and_one_it_does_not_number_counts_from_one() {
+    let hub = hub();
+
+    create(&hub, "WEB", "Theirs").unwrap();
+    create(&hub, "OPS", "Ours").unwrap();
+
+    assert_eq!(hub.keys(), ["WEB-100", "OPS-1"]);
 }

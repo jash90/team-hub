@@ -14,7 +14,7 @@ pub mod secrets;
 pub mod seed;
 pub mod services;
 
-pub use app::{Actor, App, Event, Tx};
+pub use app::{Actor, App, Event, Tx, SEPARATE_RANGE};
 pub use auth::AuthUser;
 pub use config::Config;
 pub use error::{ApiError, ApiResult};

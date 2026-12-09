@@ -84,6 +84,12 @@ enum Keys {
     Given { waiting: VecDeque<(Id, IssueTicket)>, made: Vec<(Id, Id, IssueTicket)> },
 }
 
+/// The first number of an issue made here in a project whose other system goes on giving out
+/// keys that only come here by reading it (`KeySource::numbers_elsewhere`, TEAM-85): KEY-100000,
+/// then KEY-100001 and so on. It keeps them apart only while the other system's own numbers stay
+/// below it: a project there that reaches it hands out these keys again.
+pub const SEPARATE_RANGE: i64 = 100_000;
+
 const CHANGED_MEANWHILE: &str = "What this was created from changed meanwhile; try again";
 
 impl Deref for Tx<'_> {
@@ -103,7 +109,9 @@ impl Tx<'_> {
     /// a project whose keys come from there.
     pub(crate) fn issue_number(&self, project_id: Id, next: i64) -> ApiResult<i64> {
         if self.app.key_source(self.connection, project_id)?.is_none() {
-            return Ok(next);
+            // `next` follows the project's sequence, which counts the separate range too once an
+            // issue took a number from it: the next one there, never one deleted before.
+            return Ok(if self.app.numbers_elsewhere(self.connection, project_id)? { next.max(SEPARATE_RANGE) } else { next });
         }
 
         match &*self.keys.borrow() {
@@ -355,6 +363,20 @@ impl App {
 
     fn begin<'a>(&'a self, connection: &'a Connection, actor: Actor, now: String, keys: Keys) -> Tx<'a> {
         Tx { app: self, connection, actor, now, events: RefCell::new(Vec::new()), keys: RefCell::new(keys) }
+    }
+
+    /// Whether another system gives out keys of the project's issues that only come here by
+    /// reading it: every module is asked, also one switched off for the instance or the project.
+    fn numbers_elsewhere(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
+        for module in &self.modules {
+            if let Some(source) = module.key_source() {
+                if source.numbers_elsewhere(connection, project_id)? {
+                    return Ok(true);
+                }
+            }
+        }
+
+        Ok(false)
     }
 
     /// The module whose system gives out the keys of the project, if any does.

@@ -477,10 +477,30 @@ pub struct JiraWriteBack {
     pub problems: Vec<JiraProblem>,
     /// Keys of the issues that are only here.
     pub local_issues: Vec<String>,
+    /// Jira's issues a read from there left out because an issue made here has their key
+    /// (TEAM-85), whether the project's changes go to Jira or it only reads Jira, and whoever read
+    /// it: a person's import, the worker, or a delivery of Jira's webhooks.
+    pub clashes: Vec<JiraClash>,
     /// How it is kept in step with Jira; a project that only reads Jira is read all the same.
     /// None while the module is switched off for it, or its organization is to be deleted: it is
     /// not read at all.
     pub freshness: Option<JiraFreshness>,
+}
+
+/// An issue of Jira that is not read because its key is taken here, by an issue that did not
+/// come from Jira. Each read of the project tries it again; it comes once the issue here is gone.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct JiraClash {
+    /// Jira's key of its issue.
+    pub remote_key: String,
+    /// The key of the issue here that has its number.
+    pub issue_key: String,
+    /// The summary of the issue here.
+    pub summary: String,
+    /// Since when Jira's issue waits to be read.
+    pub since: String,
 }
 
 /// A field changed here and in Jira to different values.

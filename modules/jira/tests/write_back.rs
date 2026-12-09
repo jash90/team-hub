@@ -160,9 +160,10 @@ async fn nothing_goes_to_jira_unless_it_is_switched_on() {
     assert_eq!(round(&setup.app, true).await, None);
     assert_eq!(writes(&setup), Vec::<String>::new());
 
-    // A new issue needs no key from Jira.
+    // A new issue needs no key from Jira: it takes one of the separate range, which Jira does not
+    // give (TEAM-85).
     create(&setup, titled("New")).await.unwrap();
-    assert_eq!(summary(&setup.app, "WEB-10"), "New");
+    assert_eq!(summary(&setup.app, "WEB-100000"), "New");
     assert_eq!(writes(&setup), Vec::<String>::new());
 }
 
@@ -823,7 +824,9 @@ async fn an_issue_only_here_stays_here_and_its_key_is_not_given_to_another() {
     let app = &setup.app;
 
     setup.admin.import(json!({ "projectKey": "WEB" })).await;
-    create(&setup, titled("Only here")).await.unwrap();
+    // Made before TEAM-85, with the next of Jira's numbers.
+    let made = create(&setup, titled("Only here")).await.unwrap();
+    common::numbered_the_old_way(app, made, 10);
     switch_on(&setup).await;
     edit(&setup, "WEB-10", &titled("Only here, edited"));
     sent(app).await;
@@ -835,6 +838,104 @@ async fn an_issue_only_here_stays_here_and_its_key_is_not_given_to_another() {
     assert!(error.message.contains("WEB-10"), "{}", error.message);
     assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 7);
     assert_eq!(setup.admin.get("/jira/write-back").await[0]["localIssues"], json!(["WEB-10"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_made_while_the_project_only_read_jira_keeps_its_key_once_changes_go_there_and_new_ones_take_jiras() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    let made = create(&setup, titled("Only here")).await.unwrap();
+
+    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-100000"));
+    assert_eq!(writes(&setup), Vec::<String>::new());
+
+    switch_on(&setup).await;
+    sent(app).await;
+
+    // It stays only here, under its key; Jira gives the next one its own next number.
+    let theirs = create(&setup, titled("New")).await.unwrap();
+
+    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-100000"));
+    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {theirs}")).as_deref(), Some("WEB-10"));
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 8);
+    assert!(setup.fake.with(|upstream| !upstream.issues.iter().any(|issue| issue.key == "WEB-100000")));
+    let listed = setup.admin.get("/jira/write-back").await;
+
+    assert_eq!((listed[0]["localIssues"].clone(), listed[0]["clashes"].clone()), (json!(["WEB-100000"]), json!([])), "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_made_while_the_module_is_switched_off_for_a_project_synced_both_ways_takes_a_key_jira_does_not_give() {
+    let setup = on().await;
+    let app = &setup.app;
+
+    // Jira does not make issues for the project now, and goes on numbering its own.
+    app.db.write(|tx| Ok(tx.execute("INSERT INTO project_module_off (project_id, module_id) SELECT id, 'jira' FROM project WHERE key = 'WEB'", [])?)).unwrap();
+
+    let made = create(&setup, titled("While switched off")).await.unwrap();
+
+    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-100000"));
+    assert_eq!(writes(&setup), Vec::<String>::new());
+
+    // Switched back on: Jira gives the next one its own next number, and nothing stands in its way.
+    app.db.write(|tx| Ok(tx.execute("DELETE FROM project_module_off", [])?)).unwrap();
+
+    let theirs = create(&setup, titled("New")).await.unwrap();
+
+    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {theirs}")).as_deref(), Some("WEB-10"));
+    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-100000"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_numbered_the_old_way_stops_new_ones_though_one_of_the_separate_range_is_there_too() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    let old = create(&setup, titled("Old way")).await.unwrap();
+
+    common::numbered_the_old_way(app, old, 10);
+    create(&setup, titled("Separate range")).await.unwrap();
+    assert_eq!(
+        list(app, "SELECT key FROM issue WHERE id NOT IN (SELECT issue_id FROM jira_issue) ORDER BY number"),
+        ["WEB-10", "WEB-100001"]
+    );
+    switch_on(&setup).await;
+
+    let error = create(&setup, titled("New")).await.unwrap_err();
+
+    assert!(error.message.contains("WEB-10 exists only here") && !error.message.contains("WEB-1000"), "{}", error.message);
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn once_jiras_own_numbers_reach_the_separate_range_an_issue_of_it_only_here_stops_new_ones() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    // Jira's numbers are past the range already: the range keeps nothing apart.
+    setup.fake.with(|upstream| {
+        let mut far = upstream.issue("WEB-9").clone();
+
+        far.key = "WEB-100005".to_string();
+        upstream.issues.push(far);
+    });
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    let made = create(&setup, titled("Only here")).await.unwrap();
+
+    assert_eq!(text(app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-100006"));
+    switch_on(&setup).await;
+
+    // Jira would call the next one WEB-100006.
+    let error = create(&setup, titled("New")).await.unwrap_err();
+
+    assert!(error.message.contains("WEB-100006 exists only here"), "{}", error.message);
+    assert_eq!(setup.fake.with(|upstream| upstream.issues.len()), 8);
 }
 
 #[tokio::test(flavor = "multi_thread")]

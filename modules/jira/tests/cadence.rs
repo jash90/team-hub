@@ -684,3 +684,58 @@ async fn a_read_that_waits_to_start_while_an_import_of_the_project_is_queued_doe
     assert!(!searched_for(&requests, "WEB"), "WEB was read with an import of it queued: {requests:?}");
     assert_eq!(marked(&setup.app), vec!["WEB".to_string()]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_clash_a_delivery_leads_to_shows_in_the_sync_status_without_a_job() {
+    let setup = registered().await;
+    let web = id_of(&setup.app, "WEB");
+    let jobs = number(&setup.app, "SELECT count(*) FROM jira_job");
+    let admin = setup.admin.user.clone();
+
+    // An issue made here before TEAM-85 holds the key Jira gives its next issue, WEB-10.
+    let made = setup
+        .app
+        .write(admin.actor(), |tx| {
+            hub_app::services::issues::create_issue(
+                tx,
+                FIRST_ORG,
+                &hub_core::NewIssue {
+                    project_key: "WEB".to_string(),
+                    fields: hub_core::IssuePatch { summary: Some("Made here".to_string()), ..Default::default() },
+                },
+            )
+        })
+        .unwrap();
+
+    assert_eq!(text(&setup.app, &format!("SELECT key FROM issue WHERE id = {made}")).as_deref(), Some("WEB-100000"));
+    common::numbered_the_old_way(&setup.app, made, 10);
+    setup.fake.with(|upstream| {
+        upstream.issues.push(common::fake::FakeIssue {
+            key: "WEB-10".to_string(),
+            kind: "Story".to_string(),
+            status: "Open".to_string(),
+            summary: "Jira's own".to_string(),
+            priority: Some("Medium".to_string()),
+            created: common::local("04-02T10:00"),
+            updated: common::local("04-02T10:00"),
+            ..Default::default()
+        });
+    });
+
+    // Jira's webhook names it; the worker's next round reads the project, as nobody watches.
+    assert_eq!(deliver(&setup.app, CLOUD_ID, &issue_event("jira:issue_created", "WEB-10")), vec![web]);
+
+    let requests = round_reading(&setup, due_after(&setup.app, Duration::ZERO)).await;
+
+    assert!(searched_for(&requests, "WEB"), "WEB was not read: {requests:?}");
+    assert_eq!(text(&setup.app, "SELECT summary FROM issue WHERE key = 'WEB-10'").as_deref(), Some("Made here"));
+    assert_eq!(number(&setup.app, "SELECT count(*) FROM jira_job"), jobs);
+
+    let listed = setup.admin.get("/jira/write-back").await;
+
+    assert_eq!(
+        listed[0]["clashes"].as_array().map(|clashes| clashes.iter().map(|clash| (clash["remoteKey"].clone(), clash["issueKey"].clone(), clash["summary"].clone())).collect::<Vec<_>>()),
+        Some(vec![(json!("WEB-10"), json!("WEB-10"), json!("Made here"))]),
+        "{listed}"
+    );
+}

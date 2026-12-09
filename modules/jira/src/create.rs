@@ -3,7 +3,7 @@
 
 use hub_app::auth::random_token;
 use hub_app::db::{query_all, query_one};
-use hub_app::{Actor, ApiError, ApiResult, App, IssueDraft, IssueTicket, KeySource, Tx};
+use hub_app::{Actor, ApiError, ApiResult, App, IssueDraft, IssueTicket, KeySource, Tx, SEPARATE_RANGE};
 use hub_core::keys::parse_issue_key;
 use hub_core::{Id, TypeLevel};
 use rusqlite::Connection;
@@ -39,6 +39,15 @@ fn project(connection: &Connection, project_id: Id) -> ApiResult<(String, String
 impl KeySource for JiraKeys {
     fn gives_keys(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
         write_back::is_on(connection, project_id)
+    }
+
+    /// A project tied to Jira whose new issues Jira does not make (TEAM-85): it only reads Jira, or
+    /// its changes go there but the module is switched off for the instance or the project. Jira
+    /// goes on numbering its own issues, and the next of its numbers is not for an issue made here,
+    /// which Jira never hears of. Asked only where Jira does not give the project's keys, so a row
+    /// is enough. A project let go of has none.
+    fn numbers_elsewhere(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
+        Ok(query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get::<_, i64>(0))?.is_some())
     }
 
     /// What Jira is asked to create: what every project's issues have. The rest follows as an
@@ -228,13 +237,18 @@ fn forget(app: &App, reference: &str) -> ApiResult<()> {
 }
 
 /// Jira gives out the next number it has; one that only an issue here has would be taken twice.
+/// Not one of the separate range an issue made while the project only read Jira took (TEAM-85),
+/// as long as Jira's own numbers are below it: Jira gets there only after as many issues.
 fn check_numbers(connection: &Connection, project_id: Id, key: &str) -> ApiResult<()> {
-    let (highest_there, highest_here): (Option<i64>, Option<i64>) = connection.query_row(
-        "SELECT max(CASE WHEN j.issue_id IS NOT NULL THEN i.number END), max(CASE WHEN j.issue_id IS NULL THEN i.number END)
+    let (highest_there, highest_below, highest_here): (Option<i64>, Option<i64>, Option<i64>) = connection.query_row(
+        "SELECT max(CASE WHEN j.issue_id IS NOT NULL THEN i.number END),
+                max(CASE WHEN j.issue_id IS NULL AND i.number < ?2 THEN i.number END),
+                max(CASE WHEN j.issue_id IS NULL THEN i.number END)
          FROM issue i LEFT JOIN jira_issue j ON j.issue_id = i.id WHERE i.project_id = ?1",
-        [project_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        (project_id, SEPARATE_RANGE),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
+    let highest_here = if highest_there.unwrap_or(0) < SEPARATE_RANGE { highest_below } else { highest_here };
 
     match highest_here {
         Some(number) if number > highest_there.unwrap_or(0) => Err(ApiError::conflict(format!(
