@@ -153,14 +153,21 @@ function RunDialog({ project, scenario, onClose }: { project: Project; scenario:
   );
 }
 
-function RunStepRow({ step }: { step: E2eLibraryRunStep }) {
+/** A step of a run, its title leading to the run's player (or its report, when the scenario's result is not there). */
+function RunStepRow({ step, href }: { step: E2eLibraryRunStep; href: string | null }) {
   const status = stepStatus(step);
 
   return (
     <li className="e2e-scenario-run-step">
       <span className="e2e-explore-step-number">{step.position}</span>
       <Tag tone={STEP_STATUS_TONE[status]}>{t(STEP_STATUS_TEXT[status])}</Tag>
-      <span className="e2e-scenario-run-step-title">{step.title}</span>
+      {href ? (
+        <Link href={href} className="e2e-scenario-run-step-title">
+          {step.title}
+        </Link>
+      ) : (
+        <span className="e2e-scenario-run-step-title">{step.title}</span>
+      )}
       {step.durationMs !== null && <span className="muted">{duration(step.durationMs)}</span>}
       {step.error && (
         <span className="e2e-scenario-run-step-error">
@@ -217,7 +224,11 @@ function RunHistory({ project, scenario }: { project: Project; scenario: E2eLibr
                 {run.error && <p className="e2e-library-warning">{translateServer(run.error)}</p>}
                 <ol className="e2e-scenario-run-steps">
                   {run.steps.map((step) => (
-                    <RunStepRow key={step.position} step={step} />
+                    <RunStepRow
+                      key={step.position}
+                      step={step}
+                      href={run.resultId !== null ? sessionPath(project.key, run.resultId) : run.runId !== null ? runPath(project.key, run.runId) : null}
+                    />
                   ))}
                 </ol>
               </li>

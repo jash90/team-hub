@@ -380,6 +380,16 @@ async fn a_run_sent_to_a_runner_waits_for_it_and_copies_its_steps_as_they_were()
     let steps = hub.viewer.get(&format!("/library/scenarios/{id}/runs")).await[0]["steps"].clone();
     assert_eq!((steps[1]["title"].as_str(), steps[1]["stepVersion"].as_i64()), (Some("Pay"), Some(1)));
 
+    // The list of runners says which run scenarios: the one that announces `scenario-run` and
+    // `own-suite`, which the Run dialog offers by this work.
+    hub.runner.post("/jobs/claim", claim("half", &["run", "explore", "org-model", "scenario-run"])).await;
+    let known = hub.app.read(|connection| hub_mod_e2e::runners::known(connection, &hub.runner.user, chrono::Utc::now())).unwrap();
+    let runs_scenarios = |id: &str| known.iter().find(|runner| runner.id == id).unwrap().work[0].what.contains(&"scenario runs".to_string());
+    assert!(runs_scenarios("robert-box"));
+    assert!(!runs_scenarios("half"), "a runner without its own suite never runs one");
+    let (status, body) = start(&hub, id, Some("half")).await;
+    assert_eq!((status, body["error"]["message"].as_str()), (StatusCode::BAD_REQUEST, Some(RUNNER_TOO_OLD)));
+
     // Another runner that runs scenarios is not handed it; the one it was sent to is.
     assert_eq!(hub.runner.post("/jobs/claim", claim("cloud", &TODAY)).await, Value::Null);
     assert_eq!(hub.runner.post("/jobs/claim", claim("robert-box", &TODAY)).await["job"]["id"], json!(job_id));
