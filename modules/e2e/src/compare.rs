@@ -6,7 +6,8 @@
 //! never by its name, and files of two types differ by that alone:
 //!
 //! - PDF: the number of pages, the text of each page, whitespace collapsed, and the images and form
-//!   XObjects each page draws (`Do`), by the digests of their decoded content, whatever their names;
+//!   XObjects each page's resources name (what it can draw with `Do`), by the digests of their
+//!   decoded content, whatever their names;
 //!   metadata (dates, producer, ids) is ignored. Not compared: what a page draws with its own
 //!   operators besides text (lines, shapes, inline images). An encrypted PDF that does not open with
 //!   an empty password, or one that does not parse, cannot be compared.
@@ -19,7 +20,7 @@
 //! - anything else: byte for byte.
 //!
 //! Readings are bounded (`MAX_PDF_PAGES`, `MAX_PDF_STREAM_BYTES`, `MAX_DECODED_PDF_BYTES`,
-//! `MAX_IMAGE_PIXELS`, `MAX_ZIP_ENTRIES`, `MAX_ZIP_DEPTH`, `MAX_UNPACKED_BYTES`), so a file built to
+//! `MAX_DECODED_XOBJECT_BYTES`, `MAX_IMAGE_PIXELS`, `MAX_ZIP_ENTRIES`, `MAX_ZIP_DEPTH`, `MAX_UNPACKED_BYTES`), so a file built to
 //! use up memory is `Unreadable`. One bound is per stream only: the object streams a PDF holds are
 //! decoded as it loads, each up to `MAX_PDF_STREAM_BYTES`, and their number is bounded only by the
 //! file's size. At most `MAX_DIFFERENCES` differences are kept.
@@ -41,8 +42,11 @@ pub const MAX_PDF_STREAM_BYTES: usize = 16 * 1024 * 1024;
 /// How deep forms inside forms are opened to find what they draw.
 const MAX_FORM_DEPTH: usize = 32;
 /// The most bytes decoded from the pages of all the PDFs of one comparison together: their content,
-/// once for each page. The images and forms they draw are decoded within what is left, once each.
+/// once for each page.
 pub const MAX_DECODED_PDF_BYTES: u64 = 500 * 1024 * 1024;
+/// The most bytes decoded from the images and forms the pages of all the PDFs of one comparison
+/// name, each once.
+pub const MAX_DECODED_XOBJECT_BYTES: u64 = 500 * 1024 * 1024;
 /// The largest image compared, in pixels (width times height).
 pub const MAX_IMAGE_PIXELS: u64 = 50_000_000;
 /// How far a channel of a pixel (0 to 255) may be off before the pixel counts as different.
@@ -70,6 +74,7 @@ const MAYBE_MASKED: &str = "e2e may have masked secrets in the downloaded text f
 const ZIP_TOO_LARGE: &str = "the ZIP files unpack to more than 500 MB";
 const ZIP_TOO_DEEP: &str = "ZIP files are nested more than 3 deep";
 const PDF_TOO_LARGE: &str = "the pages of the PDF files decode to more than 500 MB";
+const XOBJECTS_TOO_LARGE: &str = "the images and forms of the PDF files decode to more than 500 MB";
 /// The parts of an OOXML package (`[Content_Types].xml`) that hold its metadata.
 const OOXML_METADATA: [&str; 2] = ["docProps/core.xml", "docProps/app.xml"];
 /// The part of an ODF package (`mimetype`) that holds its metadata.
@@ -150,15 +155,17 @@ impl Kind {
     }
 }
 
-/// What a comparison may still unpack from ZIPs, and decode from the pages of PDFs.
+/// What a comparison may still unpack from ZIPs, decode from the pages of PDFs, and decode from
+/// the images and forms those pages name.
 struct Budget {
     unpacked_left: u64,
     decoded_left: u64,
+    xobjects_left: u64,
 }
 
 impl Budget {
     fn new() -> Self {
-        Self { unpacked_left: MAX_UNPACKED_BYTES, decoded_left: MAX_DECODED_PDF_BYTES }
+        Self { unpacked_left: MAX_UNPACKED_BYTES, decoded_left: MAX_DECODED_PDF_BYTES, xobjects_left: MAX_DECODED_XOBJECT_BYTES }
     }
 
     /// The most bytes the next PDF stream may decode to: what is left, at most `MAX_PDF_STREAM_BYTES`.
@@ -243,7 +250,8 @@ fn collapsed(text: &str) -> String {
 }
 
 /// What is compared of a page of a PDF: its text, whitespace collapsed, and the digests of the
-/// images and forms it draws, sorted, so their names do not count.
+/// images and forms its resources name (what it can draw with `Do`), sorted, so their names do not
+/// count.
 #[derive(Debug, PartialEq, Eq)]
 struct Page {
     text: String,
@@ -291,7 +299,7 @@ fn pdf_pages(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Page>, String> {
         let mut seen = BTreeSet::new();
 
         for resources in page_resources(&document, page_id) {
-            drawn_by(&document, resources, 1, &mut seen, &mut digests, &mut drawn, budget);
+            drawn_by(&document, resources, 1, &mut seen, &mut digests, &mut drawn, budget)?;
         }
 
         drawn.sort_unstable();
@@ -310,11 +318,12 @@ fn page_resources(document: &Document, page_id: ObjectId) -> Vec<&Dictionary> {
 
 /// Adds the digests of the XObjects `resources` names, and of those the forms among them name in
 /// turn, to `drawn`; `seen` keeps a form that names itself from being opened again. A stream is
-/// decoded once for the file (`digests`), within the budget; one that does not decode here (a JPEG's
-/// `DCTDecode`, or past the budget) is taken as it is stored, which is in memory already.
-fn drawn_by(document: &Document, resources: &Dictionary, depth: usize, seen: &mut BTreeSet<ObjectId>, digests: &mut HashMap<ObjectId, [u8; 32]>, drawn: &mut Vec<[u8; 32]>, budget: &mut Budget) {
+/// decoded once for the file (`digests`), up to `MAX_PDF_STREAM_BYTES`, its decoded bytes charged
+/// to the budget. One that does not decode here (a JPEG's `DCTDecode`, or past that size) is taken
+/// as it is stored: either way the digest depends on the stream alone, never on what is left.
+fn drawn_by(document: &Document, resources: &Dictionary, depth: usize, seen: &mut BTreeSet<ObjectId>, digests: &mut HashMap<ObjectId, [u8; 32]>, drawn: &mut Vec<[u8; 32]>, budget: &mut Budget) -> Result<(), String> {
     let Ok(xobjects) = resources.get(b"XObject").and_then(|object| document.dereference(object)).and_then(|(_, object)| object.as_dict()) else {
-        return;
+        return Ok(());
     };
 
     for (_, value) in xobjects.iter() {
@@ -325,13 +334,20 @@ fn drawn_by(document: &Document, resources: &Dictionary, depth: usize, seen: &mu
         }
 
         let Ok(stream) = document.get_object(id).and_then(Object::as_stream) else { continue };
-        let digest = *digests.entry(id).or_insert_with(|| match stream.decompressed_content_with_limit(budget.stream_limit()) {
-            Ok(content) => {
-                budget.decoded(content.len());
-                Sha256::digest(&content).into()
+        let digest = match digests.get(&id) {
+            Some(digest) => *digest,
+            None => {
+                let digest: [u8; 32] = match stream.decompressed_content_with_limit(MAX_PDF_STREAM_BYTES) {
+                    Ok(content) => {
+                        budget.xobjects_left = budget.xobjects_left.checked_sub(content.len() as u64).ok_or_else(|| XOBJECTS_TOO_LARGE.to_string())?;
+                        Sha256::digest(&content).into()
+                    }
+                    Err(_) => Sha256::digest(&stream.content).into(),
+                };
+                digests.insert(id, digest);
+                digest
             }
-            Err(_) => Sha256::digest(&stream.content).into(),
-        });
+        };
 
         drawn.push(digest);
 
@@ -341,9 +357,11 @@ fn drawn_by(document: &Document, resources: &Dictionary, depth: usize, seen: &mu
         }
 
         if let Ok(inner) = stream.dict.get(b"Resources").and_then(|object| document.dereference(object)).and_then(|(_, object)| object.as_dict()) {
-            drawn_by(document, inner, depth + 1, seen, digests, drawn, budget);
+            drawn_by(document, inner, depth + 1, seen, digests, drawn, budget)?;
         }
     }
+
+    Ok(())
 }
 
 /// Where two texts first differ: up to `EXCERPT_CHARS` characters of each from a little before it.
@@ -504,7 +522,7 @@ fn compare_zips(expected: &[u8], actual: &[u8], depth: usize, budget: &mut Budge
 
         match compare_at(expected_content, actual_content, depth + 1, budget) {
             Ok(inner) => differences.extend(inner.into_iter().map(|difference| format!("file {name}: {difference}"))),
-            Err(reason) if reason == ZIP_TOO_LARGE || reason == ZIP_TOO_DEEP || reason == PDF_TOO_LARGE => return Err(reason),
+            Err(reason) if [ZIP_TOO_LARGE, ZIP_TOO_DEEP, PDF_TOO_LARGE, XOBJECTS_TOO_LARGE].contains(&reason.as_str()) => return Err(reason),
             Err(reason) => return Err(format!("file {name}: {reason}")),
         }
     }
@@ -704,6 +722,36 @@ mod tests {
         };
         assert_eq!(compare(&nested(10), &nested(10)).outcome, Outcome::Matches);
         assert_eq!(compare(&nested(10), &nested(200)), differs(&["page 1: the images or forms it draws differ"]));
+
+        // An image is compared decoded: the same pixels stored compressed still match.
+        let square = |compressed: bool| {
+            pdf_drawing("Invoice 1", move |document| {
+                let mut stream = Stream::new(
+                    dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 32, "Height" => 32, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8 },
+                    vec![10; 32 * 32],
+                );
+
+                if compressed {
+                    stream.compress().unwrap();
+                    assert_eq!(stream.dict.get(b"Filter").and_then(Object::as_name).ok(), Some(&b"FlateDecode"[..]));
+                }
+
+                vec![("Im1", document.add_object(stream))]
+            })
+        };
+        assert_eq!(compare(&square(false), &square(true)).outcome, Outcome::Matches);
+    }
+
+    #[test]
+    fn the_images_and_forms_of_pdfs_decode_within_their_own_budget_not_the_pages() {
+        let logo = |grey: u8| pdf_drawing("Invoice 1", move |document| vec![("Im1", image(document, grey))]);
+
+        // One byte each: two bytes are enough, and the pages' budget is not touched.
+        let mut enough = Budget { xobjects_left: 2, ..Budget::new() };
+        assert_eq!(compare_at(&logo(10), &logo(11), 1, &mut enough), Ok(vec!["page 1: the images or forms it draws differ".to_string()]));
+        assert_eq!((enough.xobjects_left, enough.decoded_left < MAX_DECODED_PDF_BYTES), (0, true));
+        let mut short = Budget { xobjects_left: 1, ..Budget::new() };
+        assert_eq!(compare_at(&logo(10), &logo(11), 1, &mut short), Err(XOBJECTS_TOO_LARGE.to_string()));
     }
 
     #[test]

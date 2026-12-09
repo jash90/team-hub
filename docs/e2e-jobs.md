@@ -1144,14 +1144,16 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   - PDF (lopdf): the number of pages ("pages: 2 instead of 3", the pages both have still compared),
     the text of each page, whitespace collapsed ("page N: the text differs (expected "…", got
     "…")", up to 80 characters of each from a little before the first difference), and the images
-    and form XObjects each page draws (`Do`), by the SHA-256 of their decoded content (as stored when
-    it does not decode here, a JPEG), whatever their names, forms opened up to 32 deep ("page N: the
+    and form XObjects each page's resources name (what it can draw with `Do`; pages that share
+    resources share the set), by the SHA-256 of their decoded content (as stored when it does not
+    decode here, a JPEG, or past 16 MB), whatever their names, forms opened up to 32 deep ("page N: the
     images or forms it draws differ"). lopdf reads text only from a page's own content, so a form's
     text counts through its digest. Not compared: what a page draws with its own operators besides
     text (lines, shapes, inline images). Metadata is ignored. One that does not open with an empty
     password is "the PDF is encrypted". At most 2000 pages; each stream, and the content of each
     page, decoded to at most 16 MB; and the pages of all the PDFs of one comparison decode to at most
-    500 MB, a page's content charged for each page (a content stream many pages share too). The
+    500 MB, a page's content charged for each page (a content stream many pages share too); their
+    images and forms, each decoded once, to at most another 500 MB. The
     object streams a PDF holds are decoded as it loads, each to at most 16 MB, and their number is
     bounded only by the file's size.
   - Image (PNG, JPEG, GIF, WebP; any two compared by pixels): the size ("size WxH instead of WxH"),
