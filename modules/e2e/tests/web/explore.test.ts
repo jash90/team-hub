@@ -224,6 +224,9 @@ test('"Create bug" is not offered for the result of an exploration, in a run tha
   assert.equal(canFileBug({ exploration: false }, { explored: true }), false);
   // A run of the suite that also explored: its own tests are filed, the `explore` result is not.
   assert.equal(canFileBug({ exploration: true }, { explored: false }), false);
+  // The run of a scenario composed in team-hub (TEAM-84): its test is none of the suite's.
+  assert.equal(canFileBug({ exploration: false }, { explored: false, scenarioRun: true }), false);
+  assert.equal(canFileBug({ exploration: false }, { explored: false, scenarioRun: false }), true);
 });
 
 test('filing a bug makes the issue, then links the test; a result of an exploration makes none, and a failed link still says what was made', async () => {

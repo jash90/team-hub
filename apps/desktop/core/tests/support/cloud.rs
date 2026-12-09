@@ -199,7 +199,7 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
     let mut answer = json!({ "job": state.e2e.jobs[index], "settings": settings });
 
-    if state.e2e.jobs[index]["kind"] == "explore" || state.e2e.jobs[index]["kind"] == "scenarios" {
+    if ["explore", "scenarios", "scenario-run"].iter().any(|kind| state.e2e.jobs[index]["kind"] == *kind) {
         answer["model"] = state.e2e.model.clone();
 
         if !state.e2e.scaffold.is_null() {
@@ -601,6 +601,21 @@ impl FakeHub {
 
         state.e2e.jobs[index]["repo"] = json!("");
         state.e2e.jobs[index]["ref"] = json!("");
+
+        id
+    }
+
+    /// A run of a scenario composed in team-hub (TEAM-84): no repository, ref or commit, the app's
+    /// address, a video and a trace; its test comes in the scaffold (`state.e2e.scaffold`).
+    pub fn queue_scenario_run_job(&self, app_url: &str) -> i64 {
+        let id = self.queue_job(None, None, "on", None);
+        let mut state = self.state();
+        let index = job_index(&state, id).unwrap();
+
+        state.e2e.jobs[index]["kind"] = json!("scenario-run");
+        state.e2e.jobs[index]["repo"] = json!("");
+        state.e2e.jobs[index]["ref"] = json!("");
+        state.e2e.jobs[index]["appUrl"] = json!(app_url);
 
         id
     }

@@ -99,7 +99,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files } }` (`model` only for an `explore` job: "Exploring the app"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository"; no `credentials` for a job without a `repo`); `null` when there is none |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files } }` (`model` only for an `explore` job: "Exploring the app"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; no `credentials` for a job without a `repo`); `null` when there is none |
 | `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
@@ -137,6 +137,9 @@ or the project has none ("Without a suite in the repository"): an exploration or
 that may need it (`own_suite`) is handed only to a runner that names it, and sending one by name to a
 runner that does not is refused (400 "That runner is from an older desktop app or runner: it cannot
 test this project without an e2e suite in its repository…").
+`"scenario-run"` says it runs a scenario composed in team-hub of the steps of the project's library in
+team-hub's own suite ("Running a scenario"): a `scenario-run` job is handed only to a runner that
+names it, which an older one would take for a run of the suite.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -427,7 +430,12 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   `e2e explore` process has in its environment (not the install command, not the browser's install),
   never from a file; the log masks it, and the config prints which model it took:
   `[runner] Model: <provider> / <model> (the organization's key)` or `(the suite's own model)`, which
-  the runner passes on to the server (`suiteModel`). That process runs the repository's own code:
+  the runner passes on to the server (`suiteModel`). The config also registers the key as one of the run's e2e secrets
+  (`secrets: { ...config.secrets, TEAM_HUB_MODEL_KEY: key }`, merged into the suite's own, left out
+  when it is shorter than e2e's 6 characters): e2e redacts the key variables of the providers it
+  knows, but not a key passed in code (`docs/reference/security.mdx` of the e2e package → "Provider
+  keys"), so a key that showed on a page or in a tool result would otherwise reach the report and the
+  trace as it is (TEAM-84). The same goes for the config of a `scenarios` job and of a scenario's run. That process runs the repository's own code:
   the suite's config (imported by the runner's), its setup tests and fixtures, and whatever e2e
   starts for it. That code can read the key, and send it anywhere, also when the suite brings its
   own model (the key is in the environment before the config decides). Masking covers the log, not
@@ -828,12 +836,81 @@ of the app's code or dependencies.
 - Out of scope: a suite for apps that are not web apps; another engine than `@e2e-dev/web`; the
   browser a project names in `CHROMIUM_EXECUTABLE` (the scaffold's config uses the downloaded one).
 
+## Running a scenario
+
+A scenario is composed in team-hub of the steps of the project's library (TEAM-84; the library and
+the scenarios page come in their own changes, which start a run with
+`library_test::start_scenario_run`). It never goes to the repository: a runner runs it in team-hub's
+own suite against the project's app, and its run is reported like any run.
+
+- **The test** (`modules/e2e/src/library_test.rs`, `library_test`). One file,
+  `tests/scenario.e2e.ts`, with one test named after the scenario that opens the app and runs each
+  step, in the order of its position, as `test.step("<n>. <title>", …)`, `n` counting from 1. An
+  agent step is `agent.act(<instruction>)`. A sign-in step is
+  `const account = credentials.user("<account>"); await agent.act("<instruction>", { params: { username: account.username, password: account.password } })`,
+  its instruction "Sign out if someone is signed in, then sign in with the given user name and
+  password" unless the step says otherwise; a scenario may sign in several times, as different
+  accounts. Every text is a string literal. Refused, with a message the scenarios page shows: no
+  steps, an agent step without an instruction, a sign-in that names no account or one the project
+  does not have, or one whose password secret is missing or shorter than 6 characters.
+- **Secrets.** A step names one of the project's secrets as `{{NAME}}`. In the test that is the text
+  `the secret NAME` and the param `NAME: secrets.get("NAME")`, once per step: a handle e2e resolves
+  only when it types into a field, so the model reads the name alone, and report.json, trace.md, the
+  AI trace and the console show `<secret:NAME>` (`docs/reference/security.mdx` of the e2e package).
+  The generator never sees a value, only what `SecretFacts` knows of each secret: whether it is at
+  least 6 characters (code points; e2e's `MIN_SECRET_LENGTH`) and whether it is a test account's user
+  name. Refused: a secret the project does not have, a shorter one (e2e could not hide it and refuses
+  the config), and an account's user name secret (the sign-in step is for that; to e2e a user name is
+  a plain string, and registering it would redact it inside the sign-in's own params). Not hidden: a
+  secret typed into a plain input shows in screenshots (also the model's) and in the video, as a user
+  name does.
+- **The job** (`kind: "scenario-run"`). `start_scenario_run` refuses a project without an app's
+  address (409), an organization without a model key for its runners or with its month's budget
+  spent (409: every step is an agent step), and whatever the generator refuses (400), and queues
+  nothing then. Otherwise it queues a job with `repo` and `ref` `""`, the app's address, video and
+  trace on, `own_suite`, and keeps with it, in `e2e_job_file`, the test and `secret-names.json`, the
+  JSON list of the secrets its steps name (no value in either). The table goes with the job, the
+  project and the organization, and into the organization's export. `POST /projects/{key}/jobs` with
+  this kind is refused (400). A job goes only to a runner that names `"scenario-run"` and
+  `"own-suite"`, with the organization's model as an exploration's (`"org-model"`); whatever it spent
+  is charged to the monthly cap, and one that ends without a report once at `running` is charged as an
+  exploration that did ("Exploring the app").
+- **The claim** carries `scaffold`: team-hub's own suite for the project's accounts as they are then
+  ("Without a suite in the repository"), with the scenario's test among its files and an
+  `e2e.config.ts` that also registers exactly the secrets the steps name,
+  `secrets: { "NAME": process.env.NAME, … }`, read from the variables the runner fills from the
+  project's secrets. No other secret is registered, and the config of an exploration and of a
+  `scenarios` job stays as it was. A job whose test is gone fails on its claim (409 "The test of this
+  scenario's run is gone…"). A secret removed after the run was started leaves its variable unset, and
+  e2e refuses the config (`INVALID_CONFIG: secret "NAME" must be a non-empty string…`), which the job's
+  error then shows.
+- **The runner** (`apps/desktop/core`) checks out nothing, makes the suite (its allow-list of the
+  suite's files takes `tests/scenario.e2e.ts` and no other test), and with step `running` runs
+  `npx --no -- e2e run tests/scenario.e2e.ts --config e2e.team-hub-scenario-run.config.ts --output .e2e --retries 0 --video=on --trace=on`,
+  that config being the suite's with the organization's model ("Exploring the app"), the key only in
+  that process's environment as `TEAM_HUB_MODEL_KEY` and registered as a secret. One attempt: the
+  steps are reported as they went. It sends the report to `/projects/{key}/runs?job=<id>` with its
+  artifacts, then finishes like a run job; a job that came without the suite or its test fails with
+  "Update team-hub", one that left no report with e2e's line where it printed one.
+- **The run** is listed with the project's runs (`E2eRun.scenarioRun`), but it is never the latest
+  run of the suite, its test is none of the project's tests (no counts, history, catalog status or
+  failing tests for agents) unless a run of the suite has it too, and then the suite's result is the
+  test's. A key in the scenario's name links it to no issue, it cannot be linked by hand (400 "The
+  test of a scenario run in team-hub is no test of the suite and verifies no issue"), and "Create bug"
+  is not offered for it.
+- **The result of each step** (`step_results`): in the last attempt of the test's result, the n-th
+  entry of kind `step` with no `parent` (a `test.step`; calls inside one name it as their `parent`) is
+  step n, with its status (`passed`, `failed`, `blocked`, `timed-out`, `cancelled`), start and
+  duration; a step the attempt never reached (an attempt stops at the step that fails) is `not-run`.
+  A step that did not pass takes its own error, else that of the first call inside it that failed
+  with one, else the attempt's. The scenarios page keeps them per run.
+
 ## What the runner does with a job
 
 1. Clone or fetch `repo`, check `ref` out into a directory of its own; report `commit`. Find
    the suite: the job's `suite`, or the one on the commit ("Finding the suites"); team-hub's own
    where an exploration or `scenarios` job finds none, or has no `repo` ("Without a suite in the
-   repository").
+   repository"), and always for a scenario's run ("Running a scenario").
 2. `installCommand` where the suite's dependencies go, then, in the suite's folder, the browser
    the suite's engine wants (`npx e2e-web install chromium`), with a browser cache that survives
    between jobs.

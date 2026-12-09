@@ -35,6 +35,8 @@ const NO_LIST: &str = "the runner finished without sending the tests it found";
 const NO_EXPLORATION: &str = "the runner finished without sending the report of the exploration";
 const NO_SCENARIOS_REPORT: &str = "the runner finished without sending the report of the tests it verified";
 const SCENARIOS_FROM_REPORT: &str = "Tests made from an exploration are started from its report, with the steps and findings they are made of";
+const SCENARIO_RUN_FROM_SCENARIO: &str = "A scenario is run from the scenario itself, with the steps it is made of";
+const NO_SCENARIO_REPORT: &str = "the runner finished without sending the report of the scenario's run";
 /// The goal of an exploration: what `e2e explore` takes (`docs/reference/cli.mdx`, the `[goal]` of
 /// `e2e explore`; `schema/report-v1.schema.json`, `explore.goal` has at most 2000 characters).
 const MAX_GOAL_CHARS: usize = 2000;
@@ -183,6 +185,10 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         return Err(ApiError::bad_request(SCENARIOS_FROM_REPORT));
     }
 
+    if new.kind == E2eJobKind::ScenarioRun {
+        return Err(ApiError::bad_request(SCENARIO_RUN_FROM_SCENARIO));
+    }
+
     let settings = settings::load_with_project_repo(tx.app(), tx, access.id)?;
     let repo = settings.repo_to_test().map(str::to_string);
 
@@ -211,7 +217,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     // An exploration runs no tests.
     let filter = match new.kind {
         E2eJobKind::Run => tidy(new.filter.as_deref(), 500),
-        E2eJobKind::List | E2eJobKind::Explore | E2eJobKind::Scenarios => None,
+        E2eJobKind::List | E2eJobKind::Explore | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => None,
     };
     let (goal, app_url, model, session) = match new.kind {
         E2eJobKind::Explore => {
@@ -221,7 +227,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
             (Some(goal), Some(app_url), checked_model(tx, user.org, new.model.as_deref())?, session)
         }
-        E2eJobKind::Run | E2eJobKind::List | E2eJobKind::Scenarios => (None, None, None, None),
+        E2eJobKind::Run | E2eJobKind::List | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => (None, None, None, None),
     };
 
     if filter.as_deref().is_some_and(|filter| filter.chars().any(char::is_control)) {
@@ -670,7 +676,8 @@ struct Claimed {
     #[serde(skip_serializing_if = "Option::is_none")]
     scenarios: Option<crate::scenarios::ClaimedScenarios>,
     /// Only for an exploration and a `scenarios` job: team-hub's own suite, which the runner makes
-    /// when it finds no suite in the repository, or has no repository to check out (TEAM-24).
+    /// when it finds no suite in the repository, or has no repository to check out (TEAM-24). For a
+    /// scenario's run (TEAM-84), the suite it always runs in, with the scenario's test among its files.
     #[serde(skip_serializing_if = "Option::is_none")]
     scaffold: Option<crate::scaffold::Scaffold>,
 }
@@ -816,9 +823,17 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             }
 
             let model = if job.kind.takes_model() { Handed::Model(None) } else { Handed::NotTaken };
+            // A scenario's run is handed its test with the suite, and the suite's config registers the
+            // secrets its steps name (TEAM-84); kept apart, as the files of a `scenarios` job are, so
+            // that the claim stands when they are gone and the job ends with the reason below.
+            let mut scenario_run = None;
             let scaffold = match job.kind {
                 E2eJobKind::Explore => Some(crate::scaffold::for_job(&job.project_key, &settings, "tests")),
                 E2eJobKind::Scenarios => Some(crate::scaffold::for_job(&job.project_key, &settings, &crate::scenarios::tests_folder(tx, job.id)?)),
+                E2eJobKind::ScenarioRun => {
+                    scenario_run = Some(crate::library_test::claimed_scaffold(tx, &job, &settings));
+                    None
+                }
                 E2eJobKind::Run | E2eJobKind::List => None,
             };
 
@@ -838,12 +853,18 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                 _ => None,
             };
 
-            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold }, scenarios)))
+            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold }, scenarios, scenario_run)))
         })?;
-        let Some((project_id, mut claimed, scenarios)) = claimed else { return Ok(None) };
+        let Some((project_id, mut claimed, scenarios, scenario_run)) = claimed else { return Ok(None) };
 
-        match scenarios.transpose() {
-            Ok(scenarios) => claimed.scenarios = scenarios,
+        match scenarios.transpose().and_then(|scenarios| Ok((scenarios, scenario_run.transpose()?))) {
+            Ok((scenarios, scenario_run)) => {
+                claimed.scenarios = scenarios;
+
+                if scenario_run.is_some() {
+                    claimed.scaffold = scenario_run;
+                }
+            }
             // Left queued it would come first for every runner on every claim, and keep the jobs
             // after it waiting.
             Err(error) => {
@@ -1089,10 +1110,10 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
 
                 let error = body.as_ref().and_then(|body| tidy(body.error.as_deref(), 4000));
 
-                // A run job, and an exploration, deliver a report; a list job the tests it found; a
-                // `scenarios` job the report of the tests it verified.
+                // A run job, an exploration and a scenario's run deliver a report; a list job the tests
+                // it found; a `scenarios` job the report of the tests it verified.
                 let delivered = match held.job.kind {
-                    E2eJobKind::Run | E2eJobKind::Explore => held.job.run_id.is_some(),
+                    E2eJobKind::Run | E2eJobKind::Explore | E2eJobKind::ScenarioRun => held.job.run_id.is_some(),
                     E2eJobKind::List => crate::catalog::of_job(tx, id)?,
                     E2eJobKind::Scenarios => crate::scenarios::reported(tx, id)?,
                 };
@@ -1101,6 +1122,7 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
                     E2eJobKind::List => NO_LIST,
                     E2eJobKind::Explore => NO_EXPLORATION,
                     E2eJobKind::Scenarios => NO_SCENARIOS_REPORT,
+                    E2eJobKind::ScenarioRun => NO_SCENARIO_REPORT,
                 };
 
                 let (ended, why) = match (held.job.cancel_requested, error, delivered) {
@@ -1136,6 +1158,11 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
         .await?;
 
     Ok(Json(job))
+}
+
+/// What kind of job `id` is, when there is one.
+pub fn kind_of(connection: &Connection, id: Id) -> ApiResult<Option<E2eJobKind>> {
+    Ok(query_one(connection, "SELECT kind FROM e2e_job WHERE id = ?1", [id], |row| row.get::<_, String>(0))?.and_then(|kind| E2eJobKind::parse(&kind)))
 }
 
 /// A job of this project, when it is one.
@@ -1235,13 +1262,14 @@ const UNREPORTED_OUTPUT_TOKENS: i64 = 20_000;
 /// spent the key all the same, and nothing says how much: once it got as far as exploring (or, for
 /// the tests made from one, verifying), it is
 /// charged `UNREPORTED_INPUT_TOKENS` and `UNREPORTED_OUTPUT_TOKENS` at the model's prices, so that
-/// cancelling one does not get around the monthly cap. A model whose prices are not known costs
+/// cancelling one does not get around the monthly cap. So is a scenario's run (TEAM-84) once its
+/// test is running: its steps are agent steps. A model whose prices are not known costs
 /// nothing; a job that was charged for its report (`charge_model`) is not charged again.
 fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
     let unreported: Option<(Id, String, String)> = query_one(
         tx,
         "SELECT project_id, model_provider, model FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
-         AND model_cost_usd IS NULL AND run_id IS NULL AND step IN ('exploring', 'verifying', 'uploading')",
+         AND model_cost_usd IS NULL AND run_id IS NULL AND (step IN ('exploring', 'verifying', 'uploading') OR (step = 'running' AND kind = 'scenario-run'))",
         [job_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;

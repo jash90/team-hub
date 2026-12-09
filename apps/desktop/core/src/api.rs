@@ -112,7 +112,10 @@ impl RunnerIdentity {
             // repository has no e2e suite, or there is no repository, it explores and verifies in a
             // suite of its own made from team-hub's scaffold ("own-suite", TEAM-24, docs/e2e-jobs.md →
             // "Without a suite in the repository"), which an older runner fails for want of a suite.
-            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite"],
+            // And it runs a scenario composed in team-hub in that suite ("scenario-run", TEAM-84,
+            // docs/e2e-jobs.md → "Running a scenario"), which an older runner would take for a run of
+            // the suite.
+            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"],
         });
 
         if let Some(projects) = &self.projects {

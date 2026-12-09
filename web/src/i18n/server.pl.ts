@@ -770,6 +770,23 @@ export const exact: Record<string, string> = {
   'Only a job that verifies tests made from an exploration sends their report here': 'Tutaj raport wysyła tylko zadanie, które sprawdza testy z eksploracji',
   'The suite of the tests is a folder of the repository that is not hidden': 'Zestaw testów to folder repozytorium, który nie jest ukryty',
   'the runner finished without sending the report of the tests it verified': 'runner zakończył pracę, nie przysyłając raportu ze sprawdzonych testów',
+  // ---- Runs of scenarios composed in team-hub of the library's steps (TEAM-84) ----
+  'A scenario needs at least one step to run': 'Scenariusz potrzebuje co najmniej jednego kroku, żeby go uruchomić',
+  'This project has no app to run a scenario on: a project administrator sets its address in Project settings → Tests (App to explore)':
+    'Ten projekt nie ma aplikacji, na której można uruchomić scenariusz: administrator projektu ustawia jej adres w Ustawienia projektu → Testy (Aplikacja do eksplorowania)',
+  'The organization has no model key for explorations in Settings → AI agents, so a scenario cannot run: its steps are agent steps, which need a model':
+    'Organizacja nie ma klucza do modelu dla eksploracji w Ustawienia → Agenci AI, więc scenariusza nie da się uruchomić: jego kroki wykonuje agent, który potrzebuje modelu',
+  "The organization has spent this month's budget for the model, so a scenario cannot run: an owner raises the monthly cap in Settings → AI agents":
+    'Organizacja wydała już tegomiesięczny budżet na model, więc scenariusza nie da się uruchomić: właściciel podnosi miesięczny limit w Ustawienia → Agenci AI',
+  "The test of this scenario's run is gone, so there is nothing to run: start the scenario again":
+    'Test tego uruchomienia scenariusza zniknął, więc nie ma czego uruchomić: uruchom scenariusz jeszcze raz',
+  'A scenario is run from the scenario itself, with the steps it is made of': 'Scenariusz uruchamia się z samego scenariusza, z krokami, z których się składa',
+  "the runner finished without sending the report of the scenario's run": 'runner zakończył pracę, nie przysyłając raportu z uruchomienia scenariusza',
+  'The test of a scenario run in team-hub is no test of the suite and verifies no issue':
+    'Test scenariusza uruchomionego w team-hub nie jest testem zestawu i nie weryfikuje żadnego zgłoszenia',
+  // What the runner says when it cannot run a scenario (apps/desktop/core).
+  "A scenario composed in team-hub runs in team-hub's own suite, and the job came without it. Update team-hub.":
+    'Scenariusz złożony w team-hub uruchamia się we własnym zestawie team-hub, a zadanie przyszło bez niego. Zaktualizuj team-hub.',
   "The run did not include it: its folder may be outside the suite's test files, or a setup test it needs failed":
     'Przebieg go nie objął: jego folder może leżeć poza plikami testów zestawu albo nie przeszedł potrzebny mu test przygotowawczy',
   'It passed, so it does not reproduce the finding': 'Przeszedł, więc nie odtwarza znaleziska',
@@ -1223,6 +1240,25 @@ export const patterns: Record<string, string> = {
   'Step {index} of the exploration did not pass, so it cannot become a regression test': 'Krok {index} eksploracji się nie udał, więc nie może stać się testem regresji',
   'Step {index} of the exploration has no instruction to replay': 'Krok {index} eksploracji nie ma polecenia do odtworzenia',
   'The exploration has no finding {finding}': 'Eksploracja nie ma znaleziska {finding}',
+  // Runs of scenarios composed in team-hub (TEAM-84).
+  'Step {number} has no instruction for the model': 'Krok {number} nie ma polecenia dla modelu',
+  'Step {number} uses the secret {name}, which the project does not have: a project administrator adds it in Project settings → Tests':
+    'Krok {number} używa sekretu {name}, którego projekt nie ma: administrator projektu dodaje go w Ustawienia projektu → Testy',
+  'The secret {name} holds the user name of the test account {account}: use the sign-in step for that account instead':
+    'Sekret {name} przechowuje nazwę użytkownika konta testowego {account}: zamiast tego użyj kroku logowania na to konto',
+  'The secret {name} is shorter than {min} characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests':
+    'Sekret {name} ma mniej niż {min} znaków, więc nie da się go ukryć przed modelem i w raportach: wydłuż go w Ustawienia projektu → Testy',
+  'Step {number} signs in, but names no test account': 'Krok {number} to logowanie, ale nie wskazuje konta testowego',
+  "Step {number} signs in as {account}, which is not one of the project's test accounts": 'Krok {number} loguje się na konto {account}, którego nie ma wśród kont testowych projektu',
+  "The test account {account} needs its user name and its password among the project's secrets, the password at least {min} characters: a project administrator sets them in Project settings → Tests":
+    'Konto testowe {account} potrzebuje nazwy użytkownika i hasła wśród sekretów projektu, hasła o długości co najmniej {min} znaków: administrator projektu ustawia je w Ustawienia projektu → Testy',
+  "The scenario's run left no report at {report} ({command} ended with {how}): {line}":
+    'Uruchomienie scenariusza nie zostawiło raportu w {report} ({command} zakończyło się: {t:how}): {line}',
+  "The scenario's run left no report at {report} ({command} ended with {how}). Its output is in the log.":
+    'Uruchomienie scenariusza nie zostawiło raportu w {report} ({command} zakończyło się: {t:how}). Jego wynik jest w logu.',
+  "team-hub's own suite came without the scenario's test, {file}. Update team-hub.": 'Własny zestaw team-hub przyszedł bez testu scenariusza, {file}. Zaktualizuj team-hub.',
+  "The config of the scenario's run could not be written: {error}": 'Nie udało się zapisać konfiguracji uruchomienia scenariusza: {error}',
+  'The test of the scenario would take more than {size} KB: split it into shorter scenarios': 'Test scenariusza zająłby więcej niż {size} KB: podziel go na krótsze scenariusze',
   'Finding {finding} of the exploration says neither what was expected nor what happened':
     'Znalezisko {finding} eksploracji nie mówi ani, czego oczekiwano, ani, co się stało',
   'The tests would take more than {size} KB: pick fewer steps and findings': 'Testy zajęłyby więcej niż {size} KB: wybierz mniej kroków i znalezisk',

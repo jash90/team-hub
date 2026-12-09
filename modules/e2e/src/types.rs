@@ -147,6 +147,10 @@ pub struct E2eRun {
     /// is listed with the project's runs, but is never its latest run. A run of the suite that
     /// also carries a record of an exploration is not one.
     pub explored: bool,
+    /// The run is that of a scenario composed in team-hub of the steps of the project's library
+    /// (TEAM-84): it is listed with the project's runs, but is never its latest run, its tests are
+    /// none of the project's, and no bug is filed from them.
+    pub scenario_run: bool,
 }
 
 /// An issue a test verifies.
@@ -677,8 +681,9 @@ pub struct E2eJob {
 }
 
 /// What a job does: run the suite, only list its tests, explore the app toward a goal with
-/// `e2e explore`, or verify the tests made from an exploration before they go to the repository
-/// as a pull request (`scenarios`, TEAM-30) (`docs/e2e-jobs.md`).
+/// `e2e explore`, verify the tests made from an exploration before they go to the repository
+/// as a pull request (`scenarios`, TEAM-30), or run a scenario composed in team-hub of the steps of
+/// the project's library in team-hub's own suite (`scenario-run`, TEAM-84) (`docs/e2e-jobs.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -688,6 +693,9 @@ pub enum E2eJobKind {
     List,
     Explore,
     Scenarios,
+    /// Spelled as runners announce it (`kinds` of the claim) and as it is stored.
+    #[serde(rename = "scenario-run")]
+    ScenarioRun,
 }
 
 impl E2eJobKind {
@@ -697,6 +705,7 @@ impl E2eJobKind {
             Self::List => "list",
             Self::Explore => "explore",
             Self::Scenarios => "scenarios",
+            Self::ScenarioRun => "scenario-run",
         }
     }
 
@@ -706,6 +715,7 @@ impl E2eJobKind {
             "list" => Some(Self::List),
             "explore" => Some(Self::Explore),
             "scenarios" => Some(Self::Scenarios),
+            "scenario-run" => Some(Self::ScenarioRun),
             _ => None,
         }
     }
@@ -713,7 +723,7 @@ impl E2eJobKind {
     /// Its runner is handed the organization's model (TEAM-27): the job's tests or exploration
     /// take agent steps.
     pub fn takes_model(self) -> bool {
-        matches!(self, Self::Explore | Self::Scenarios)
+        matches!(self, Self::Explore | Self::Scenarios | Self::ScenarioRun)
     }
 }
 

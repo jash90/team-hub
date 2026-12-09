@@ -29,8 +29,8 @@ pub struct Presence {
     pub version: String,
     /// The kinds of job it can do: "run", "list" since runners list a branch's tests,
     /// "explore" since they explore an app (TEAM-25), and "scenarios" since they verify the tests
-    /// made from an exploration (TEAM-30); and what it does with them ("suites", "org-model",
-    /// "own-suite").
+    /// made from an exploration (TEAM-30), and "scenario-run" since they run a scenario composed in
+    /// team-hub (TEAM-84); and what it does with them ("suites", "org-model", "own-suite").
     pub kinds: Vec<String>,
 }
 
@@ -46,7 +46,7 @@ pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> = kinds
         .unwrap_or_default()
         .into_iter()
-        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite"].contains(&kind.as_str()))
+        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"].contains(&kind.as_str()))
         .collect();
 
     match kinds.is_empty() {

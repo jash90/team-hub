@@ -54,10 +54,11 @@ export function explorationOf(record: Record<string, unknown> | null | undefined
  * Whether "Create bug" is offered for a failed result: the issue it makes is linked to the result's
  * test, which the server refuses for the result of an exploration. Not in a run that explored only,
  * nor for the result under the virtual file `explore` of a run of the suite that also explored
- * (`E2eRunResult.exploration`, which an older server leaves out).
+ * (`E2eRunResult.exploration`, which an older server leaves out), nor in the run of a scenario
+ * composed in team-hub (`E2eRun.scenarioRun`, TEAM-84), whose test is none of the suite's.
  */
-export function canFileBug(result: { exploration?: boolean }, run: { explored: boolean }): boolean {
-  return !run.explored && !result.exploration;
+export function canFileBug(result: { exploration?: boolean }, run: { explored: boolean; scenarioRun?: boolean }): boolean {
+  return !run.explored && !run.scenarioRun && !result.exploration;
 }
 
 /** How a step of an exploration went (`exploreStep.status`). */

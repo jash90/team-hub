@@ -621,4 +621,8 @@ export const polish: Record<string, string> = {
     'Projekt nie ma sekretu {name}: scenariusz z {{{name}}} się nie uruchomi, dopóki go nie będzie',
   '{name} is the user name of a test account: sign in with the login step instead': '{name} to nazwa użytkownika konta testowego: zaloguj się krokiem logowania',
   'This step signs in as {name}: use the login step for that': 'Ten krok loguje jako {name}: użyj do tego kroku logowania',
+  // ---- Runs of scenarios composed in team-hub (TEAM-84) ----
+  'Scenario run #{id}': 'Uruchomienie scenariusza #{id}',
+  'Running the scenario': 'Uruchamianie scenariusza',
+  scenario: 'scenariusz',
 };

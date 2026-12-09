@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::model::{IS_EXPLORATION, TEST_KIND, VERIFIES, VERIFIES_MANUAL};
+use crate::model::{IS_ASIDE, IS_EXPLORATION, TEST_KIND, VERIFIES, VERIFIES_MANUAL};
 use crate::report::{normalize_time, ParsedRun};
 use crate::types::E2eStatus;
 
@@ -112,15 +112,15 @@ fn linked_issues(connection: &Connection, test_id: Id) -> ApiResult<Vec<(Id, boo
 type LastResult = (Id, String, String, i64, i64, Option<String>, Option<String>);
 
 /// The newest run that has a result for the test decides what the test's `last_*` columns say:
-/// the newest run of the suite, when one has; an exploration only for a test no run of the suite
-/// has (the sign-in an exploration started signed in shares with the suite says what the suite
-/// did). A test on several targets takes its worst result there.
+/// the newest run of the suite, when one has; an exploration, or a scenario's run (TEAM-84), only
+/// for a test no run of the suite has (the sign-in an exploration started signed in shares with the
+/// suite says what the suite did). A test on several targets takes its worst result there.
 pub fn refresh_tests(connection: &Connection, test_ids: &[Id]) -> ApiResult<()> {
     let newest = format!(
         "SELECT e.run_id, r.started_at, e.status, e.duration_ms, e.attempts, e.message, e.error_code
          FROM e2e_result e JOIN e2e_run r ON r.id = e.run_id
          WHERE e.test_id = ?1 AND e.run_id = (SELECT e2.run_id FROM e2e_result e2 JOIN e2e_run r ON r.id = e2.run_id WHERE e2.test_id = ?1
-                                              ORDER BY {IS_EXPLORATION}, r.started_at DESC, r.id DESC LIMIT 1)"
+                                              ORDER BY {IS_ASIDE}, r.started_at DESC, r.id DESC LIMIT 1)"
     );
 
     for test_id in test_ids {
@@ -150,7 +150,7 @@ pub fn refresh_tests(connection: &Connection, test_ids: &[Id]) -> ApiResult<()> 
 }
 
 /// Refreshes the tests of a run (`refresh_tests`): once a job ties it, it may turn out to be an
-/// exploration, whose results then give way to the suite's.
+/// exploration or a scenario's run, whose results then give way to the suite's.
 pub fn refresh_run_tests(connection: &Connection, run_id: Id) -> ApiResult<()> {
     let tests: Vec<Id> = query_all(connection, "SELECT DISTINCT test_id FROM e2e_result WHERE run_id = ?1", [run_id], |row| row.get(0))?;
 
@@ -167,7 +167,7 @@ pub fn refresh_explored_tests(app: &hub_app::App) -> ApiResult<usize> {
             &format!(
                 "SELECT t.id FROM e2e_test t JOIN e2e_run r ON r.id = t.last_run_id
                  WHERE r.explore IS NOT NULL AND {IS_EXPLORATION}
-                   AND EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND NOT {IS_EXPLORATION})"
+                   AND EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND NOT {IS_ASIDE})"
             ),
             [],
             |row| row.get::<_, Id>(0),
