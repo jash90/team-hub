@@ -258,8 +258,11 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
     )?;
     let run_id = new_id;
 
-    // A test on several targets is one test: it verifies what any of its results names.
-    let mut tests: BTreeMap<Id, BTreeSet<String>> = BTreeMap::new();
+    // A test on several targets is one test: it verifies what any of its results names. The
+    // sign-in an exploration was started after names nothing there (`ParsedRun::find_issue_keys`),
+    // and keeps the links the suite's runs gave it: `None`.
+    let mut tests: BTreeMap<Id, Option<BTreeSet<String>>> = BTreeMap::new();
+    let explores_only = run.explores_only();
 
     for result in &run.results {
         tx.execute(
@@ -300,7 +303,9 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
             ],
         )?;
 
-        tests.entry(test_id).or_default().extend(result.issue_keys.iter().cloned());
+        if let Some(keys) = tests.entry(test_id).or_insert_with(|| (!(explores_only && result.setup)).then(BTreeSet::new)) {
+            keys.extend(result.issue_keys.iter().cloned());
+        }
     }
 
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
@@ -308,6 +313,7 @@ pub fn store_run(tx: &Tx, poster: Option<&AuthUser>, project_id: Id, run: &Parse
     let mut affected: BTreeSet<Id> = BTreeSet::new();
 
     for (test_id, keys) in &tests {
+        let Some(keys) = keys else { continue };
         let before = linked_issues(tx, *test_id)?;
         let mut named: Vec<Id> = Vec::new();
 

@@ -347,7 +347,7 @@ fn test_issues(connection: &Connection, viewer: &AuthUser, tests: &str, mut para
 /// SQL; a test only explorations ran (the sign-in of one started signed in) is none of the suite's.
 /// Its `last_*` columns come from a run of the suite whenever it has one (`ingest::refresh_tests`),
 /// so only a test whose last run is an exploration is looked up.
-const ANY_SUITE_RESULT: &str = concat!(
+pub(crate) const ANY_SUITE_RESULT: &str = concat!(
     "(CASE WHEN NOT ",
     is_exploration!(),
     " THEN 1 ELSE EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND NOT ",

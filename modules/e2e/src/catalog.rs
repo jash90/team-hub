@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::jobs::{self, NewJob};
+use crate::model::ANY_SUITE_RESULT;
 use crate::report::TITLE_SEPARATOR;
 use crate::types::{E2eCatalog, E2eCatalogState, E2eCatalogTest, E2eJobKind, E2eStatus, E2eSuiteFolder, E2eSuiteFolders};
 use crate::{runners, settings};
@@ -153,11 +154,15 @@ pub fn fold(listing: Listing) -> Vec<E2eCatalogTest> {
     tests
 }
 
-/// Fills in how each test ended the last time a report named it.
+/// Fills in how each test ended the last time a run of the suite named it: a sign-in only
+/// explorations ran has not ended in any (`model::ANY_SUITE_RESULT`).
 fn with_status(connection: &Connection, project_id: Id, mut tests: Vec<E2eCatalogTest>) -> ApiResult<Vec<E2eCatalogTest>> {
     let known: BTreeMap<(String, String), E2eStatus> = query_all(
         connection,
-        "SELECT file, title, last_status FROM e2e_test WHERE project_id = ?1 AND last_status IS NOT NULL",
+        &format!(
+            "SELECT t.file, t.title, t.last_status FROM e2e_test t LEFT JOIN e2e_run r ON r.id = t.last_run_id
+             WHERE t.project_id = ?1 AND t.last_status IS NOT NULL AND {ANY_SUITE_RESULT}"
+        ),
         [project_id],
         |row| Ok(((row.get::<_, String>(0)?, row.get::<_, String>(1)?), row.get::<_, String>(2)?)),
     )?

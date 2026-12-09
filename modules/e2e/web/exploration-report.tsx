@@ -117,10 +117,14 @@ function Screenshot({ evidence, title }: { evidence: Evidence; title: string }) 
 
 /** The issue a finding was filed as: its key, which opens it, and its status. */
 export function FiledIssue({ issue }: { issue: E2eFindingIssue }) {
+  // The words of the toast that filed it, with the key as a link in place of `{key}`.
+  const [before, after = ''] = t('Created {key}').split('{key}');
+
   return (
     <span className="e2e-finding-issue" title={issue.summary}>
-      {`${t('Created')} `}
+      {before}
       <IssueKey issue={issue} done={issue.category === 'done'} />
+      {after}
       <Tag tone={issue.category === 'done' ? 'green' : issue.category === 'in_progress' ? 'blue' : 'neutral'}>{issue.status}</Tag>
     </span>
   );

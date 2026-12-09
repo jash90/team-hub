@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn results_stored_before_setups_were_told_apart_are_setups_by_the_name_of_their_file() {
-        assert!(MIGRATIONS.last().unwrap().contains(SETUP_NAME));
+        assert!(MIGRATIONS.iter().any(|migration| migration.contains(SETUP_NAME)));
 
         let connection = rusqlite::Connection::open_in_memory().unwrap();
         let is_setup = |file: &str| -> bool { connection.query_row(&format!("SELECT {SETUP_NAME} FROM (SELECT ?1 AS file)"), [file], |row| row.get(0)).unwrap() };

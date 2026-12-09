@@ -623,8 +623,9 @@ test('every phrase of explorations has its Polish', () => {
       file,
     );
   }
-  // What the core already translates.
-  const core = ['Cancel', 'No repository is set for this project’s tests.', 'Created', 'Issues'];
+  // What the core already translates. Not its "Created" (`Utworzone`, a column of the issue list):
+  // a filed finding says what the toast that filed it said (`Utworzono {key}`).
+  const core = ['Cancel', 'No repository is set for this project’s tests.', 'Issues'];
 
   assert.deepEqual(
     ours.filter((phrase) => !core.includes(phrase) && !(phrase in polish)),
