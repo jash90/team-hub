@@ -13,9 +13,9 @@
 //! - each answer to a call is a `tool` message with its `tool_call_id`, right after the model's
 //!   message, before anything else; an answer that is an error starts with `Error: `, as the
 //!   API has no flag for it; a note from the server after them is a `user` message;
-//! - `finish_reason` `stop` ends the turn, `tool_calls` asks for the tools, `length` means the
-//!   answer was cut off, `content_filter` (Z.AI's `sensitive`, or a `message.refusal`) that the
-//!   model declined;
+//! - `finish_reason` `stop` ends the turn, `tool_calls` asks for the tools, `length` (and Z.AI's
+//!   `model_context_window_exceeded` and `network_error`) means the answer was cut off,
+//!   `content_filter` (Z.AI's `sensitive`, or a `message.refusal`) that the model declined;
 //! - `usage.prompt_tokens` and `usage.completion_tokens` are what the run is billed for; the
 //!   former includes the tokens read from the prompt cache and written to it
 //!   (`usage.prompt_tokens_details.cached_tokens`, `….cache_write_tokens`), which have prices of
@@ -159,7 +159,9 @@ pub fn reply(value: &Value) -> Reply {
         _ if refused => Stop::Refusal,
         "stop" => Stop::EndTurn,
         "tool_calls" => Stop::ToolUse,
-        "length" => Stop::MaxTokens,
+        // Z.AI also stops when the context window is full, and when its own connection breaks off
+        // the answer: either way what came is not all of it.
+        "length" | "model_context_window_exceeded" | "network_error" => Stop::MaxTokens,
         "content_filter" | "sensitive" => Stop::Refusal,
         _ => Stop::Other,
     };
@@ -461,5 +463,11 @@ mod zai_tests {
 
         let stop = reply(&json!({ "choices": [{ "message": { "content": "" }, "finish_reason": "sensitive" }] })).stop;
         assert_eq!(stop, Stop::Refusal, "Z.AI's word for content it would not write");
+
+        // A full context window or a broken connection cuts the answer off; neither ends the turn.
+        for reason in ["model_context_window_exceeded", "network_error"] {
+            let stop = reply(&json!({ "choices": [{ "message": { "content": "Half an answ" }, "finish_reason": reason }] })).stop;
+            assert_eq!(stop, Stop::MaxTokens, "{reason}");
+        }
     }
 }

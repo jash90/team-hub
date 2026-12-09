@@ -396,7 +396,7 @@ pub enum ReplyPart {
 pub enum Stop {
     EndTurn,
     ToolUse,
-    /// The answer hit its cap and may be cut off in the middle.
+    /// The answer hit its cap (or the provider broke it off) and may be cut off in the middle.
     MaxTokens,
     Refusal,
     Other,

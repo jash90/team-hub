@@ -132,7 +132,7 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 | `GET /runners` | `AgentRunner[]`: the caller's own, and other people's that are online |
 | `GET /settings` | `AgentSettings` (everyone; the keys' hints only for owners) |
 | `PUT /settings` `{ provider?, providers?: [{ id, apiKey?, clearApiKey?, apiUrl?, defaultModel? }], apiKey?, clearApiKey?, apiUrl?, defaultModel?, serverKinds?, monthlyCapUsd? }` | `AgentSettings`; owners. The top-level `apiKey` … `defaultModel` are Anthropic's, as before there were providers. An OpenRouter `defaultModel` must be in its catalog: 400 when it is not, 502 when the catalog cannot be had |
-| `GET /providers/{id}/models` | `AgentModel[]` (everyone): Anthropic's or OpenAI's list, or OpenRouter's catalog; 502 when OpenRouter cannot be reached and no catalog is kept, 404 for an unknown provider |
+| `GET /providers/{id}/models` | `AgentModel[]` (everyone): Anthropic's, OpenAI's or Z.AI's list, or OpenRouter's catalog; 502 when OpenRouter cannot be reached and no catalog is kept, 404 for an unknown provider |
 | `GET /projects/{key}/trust` | `AgentTrust` `{ kinds: ProposalKind[] }` |
 | `PUT /projects/{key}/trust` `{ kinds }` | `AgentTrust`; project administrators |
 
@@ -141,7 +141,7 @@ AgentSettings = {
   // the provider the server asks now:
   keyConfigured: boolean, keyHint: string | null, apiUrl: string,
   defaultModel: string, models: AgentModel[],
-  provider: 'anthropic' | 'openai' | 'openrouter',    // Anthropic until an owner chooses another
+  provider: 'anthropic' | 'openai' | 'openrouter' | 'zai',    // Anthropic until an owner chooses another
   providers: { id, name, keyConfigured, keyHint, apiUrl, defaultModel, models }[],  // each of them
   serverKinds: RunKind[],              // what the server carries out itself
   monthlyCapUsd: number | null, spentThisMonthUsd: number,

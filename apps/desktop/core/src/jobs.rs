@@ -3015,7 +3015,8 @@ mod tests {
         let plain = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&plain));
         assert!(plain.contains("name: \"openrouter\"") && !plain.contains("transformRequestBody"), "{plain}");
 
-        // Z.AI (TEAM-10) too, at its own address (the GLM Coding Plan's, here), with the name it is shown by.
+        // Z.AI (TEAM-10) needs no branch of its own: like any chat provider it is written at its own
+        // address (the GLM Coding Plan's, here), with the name it is shown by. This pins that.
         let zai: JobModel = serde_json::from_value(json!({
             "provider": "zai", "providerName": "Z.AI", "wire": "chat", "apiUrl": "https://api.z.ai/api/coding/paas/v4", "model": "glm-5.4",
             "apiKey": "zai-org-secret.1234", "systemRole": "system", "maxTokensField": "max_tokens",
