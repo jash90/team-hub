@@ -14,6 +14,31 @@ export function catalogSource(provider: AgentProvider | undefined, apiUrl: strin
   return provider !== undefined && hasCatalog(provider) ? `${provider} ${apiUrl ?? ''}` : null;
 }
 
+/** How long the pickers wait before asking for the catalog again while the server fetches it the first time. */
+export const CATALOG_RETRY_MS = 2000;
+
+/** How many times they ask again: the server gives up on a fetch after 20 seconds. */
+const CATALOG_RETRIES = 12;
+
+/**
+ * Reads the catalog with `load`, asking again after a while for as long as the server answers that
+ * it is fetching it for the first time (503 `fetching`), so the pickers get it when that fetch is
+ * done instead of keeping its "try again shortly". Any other failure is thrown at once.
+ */
+export async function readCatalog<T>(load: () => Promise<T>, wait: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms))): Promise<T> {
+  for (let retries = CATALOG_RETRIES; ; retries--) {
+    try {
+      return await load();
+    } catch (error) {
+      if (retries === 0 || (error as { code?: unknown } | null)?.code !== 'fetching') {
+        throw error;
+      }
+
+      await wait(CATALOG_RETRY_MS);
+    }
+  }
+}
+
 /** How many tokens a model reads at once, short: "1M", "1.05M", "200K", "8192". */
 export function contextText(tokens: number): string {
   const short = (value: number) => String(Math.round(value * 100) / 100);

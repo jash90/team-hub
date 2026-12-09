@@ -9,7 +9,7 @@ import { matching } from '../../../../web/src/components/ui/picker-filter.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
 import { pl } from '../../../../web/src/i18n/pl.ts';
-import { catalogSource, contextText, hasCatalog, modelOptions } from '../../web/models.ts';
+import { CATALOG_RETRY_MS, catalogSource, contextText, hasCatalog, modelOptions, readCatalog } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 import { serverSave } from '../../web/server-save.ts';
 
@@ -111,4 +111,42 @@ test('the pickers read OpenRouter\'s catalog again when its address changes', ()
   const hook = source.slice(source.indexOf('export function useProviderModels'), source.indexOf('function money('));
   assert.match(hook, /const source = catalogSource\(provider, apiUrl\);/);
   assert.match(hook, /useRemote\([^\n]*, \[source\]\);/);
+});
+
+test('the pickers ask for OpenRouter\'s catalog again while the server fetches it for the first time', async () => {
+  const fetching = Object.assign(new Error('try again shortly'), { status: 503, code: 'fetching' });
+  const waits: number[] = [];
+  const wait = async (ms: number) => {
+    waits.push(ms);
+  };
+  let answers = 0;
+
+  // TEAM-63: the fetch is done after two "fetching" answers, and the catalog comes in.
+  const catalog = await readCatalog(async () => {
+    answers += 1;
+    if (answers <= 2) {
+      throw fetching;
+    }
+
+    return ['openai/gpt-5'];
+  }, wait);
+  assert.deepEqual(catalog, ['openai/gpt-5']);
+  assert.deepEqual(waits, [CATALOG_RETRY_MS, CATALOG_RETRY_MS]);
+
+  // Another failure (OpenRouter cannot be reached) is shown at once.
+  const unreachable = Object.assign(new Error('unreachable'), { status: 502, code: 'upstream' });
+  waits.length = 0;
+  await assert.rejects(readCatalog(async () => Promise.reject(unreachable), wait), unreachable);
+  assert.deepEqual(waits, []);
+
+  // A fetch that never ends is given up on, and its "try again shortly" shown.
+  let asked = 0;
+  await assert.rejects(
+    readCatalog(async () => {
+      asked += 1;
+      throw fetching;
+    }, wait),
+    fetching,
+  );
+  assert.ok(asked > 1 && waits.length === asked - 1 && waits.length * CATALOG_RETRY_MS >= 20_000, `asked ${asked} times`);
 });
