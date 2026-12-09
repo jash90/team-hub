@@ -93,7 +93,8 @@ helper            exits
 
 `stop` may arrive at any time after `start`. The core sends nothing after `stop` except replies
 already under way. Once a helper has read `stop`, or its standard input has closed, it sends no
-`result` or `error` and just exits: the core then marks the thread `stopped` by itself. A
+`result` or `error` and just exits. After `stop` the core marks the thread `stopped` by itself;
+after its input closed the runner is gone, and the thread is `interrupted` when it restarts. A
 turn-ending event the core reads before the helper has ended counts as it would without `stop`:
 a `result` moves the thread to done or waiting, an `error` fails it. The helper sends nothing after
 the turn-ending event; whatever it sends within the grace period is still read (for example a
@@ -182,8 +183,9 @@ one of the tracker's tools by the agent, for the core to answer with a `reply`.
 
 The limits in the table below are the ones the agent is shown (`hub-tools.ts`), and a helper
 applies them before it relays a call. The core checks less: it refuses a required text that is
-blank or longer than its maximum, and cuts an over-long optional text (`note`, `body`) instead of
-refusing it.
+blank or longer than its maximum (no minimum length otherwise) and a subtask list of no or more
+than 20 items; it cuts an over-long push `note` or pull-request `body` instead of refusing it,
+and takes a subtask's `description` and the commit's `paths` as they come.
 
 Requests may overlap: the core answers each on its own, in any order. A helper matches replies
 by number and waits for each before it tells the agent the outcome. The `tool` is one of:
