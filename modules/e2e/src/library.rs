@@ -500,6 +500,22 @@ pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNotic
     (saved, notices)
 }
 
+/// A text of a report shown to an AI agent (the MCP tools of `explorations`, TEAM-29) with every
+/// value of a secret of the project written as its name, `{{NAME}}`, and every test account's
+/// password as e2e redacts it, `<secret:ACCOUNT.password>`, as a saved step writes them
+/// (`normalise`). What e2e redacted already (`<secret:NAME>`) is a name and stays as it came; a
+/// value shorter than `MIN_SECRET_CHARS`, and an account's login, are not looked for.
+pub fn redact(text: &str, secrets: &Secrets) -> String {
+    let mut used = BTreeSet::new();
+
+    replace_values(text, secrets, &mut used)
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Open(text) | Piece::Kept(text) => text,
+        })
+        .collect()
+}
+
 // ---------- the text of a step ----------
 
 /// A title and an instruction as they are saved: normalised (`normalise`), trimmed and checked.
@@ -1115,6 +1131,23 @@ mod tests {
         assert_eq!(text, "Sign in as admin@example.com with {{ADMIN_PASSWORD}}, then {{API_KEY}}, PIN 1234");
         assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretValue, "API_KEY".to_string()), (E2eLibraryNoticeKind::SecretValue, "ADMIN_PASSWORD".to_string())]);
         assert!(!text.contains("Tajne"));
+    }
+
+    #[test]
+    fn a_text_shown_to_an_agent_names_each_secret_and_password_and_keeps_what_e2e_redacted() {
+        let secrets = Secrets::new(
+            [("SHOP_PASSWORD".to_string(), "Tajne-Haslo-42".to_string()), ("PIN".to_string(), "1234".to_string())],
+            ["admin@example.com".to_string()],
+            [("owner".to_string(), "Inne-Haslo-77".to_string())],
+        );
+        let text = "As admin@example.com type TAJNE-haslo-42, then Inne-Haslo-77, <secret:SHOP_PASSWORD>, {{Tajne-Haslo-42}} and PIN 1234";
+
+        assert_eq!(
+            redact(text, &secrets),
+            "As admin@example.com type {{SHOP_PASSWORD}}, then <secret:owner.password>, <secret:SHOP_PASSWORD>, {{SHOP_PASSWORD}} and PIN 1234"
+        );
+        assert_eq!(redact("Nothing secret here", &secrets), "Nothing secret here");
+        assert_eq!(redact("", &Secrets::default()), "");
     }
 
     #[test]

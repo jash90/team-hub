@@ -548,6 +548,31 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   than the schema's counts what it cannot read as nothing. Anyone who sees the project reads it; for
   another organization the project is not found (404). The Tests page lists them in its
   "Explorations" tab, and under its empty state when the project has received only explorations.
+- **For AI agents** (TEAM-29): two read-only MCP tools (`/api/m/agents/mcp`, beside
+  `get_issue_tests` and `list_failing_tests`) let the next agent start from what earlier
+  explorations found. `list_explorations { projectKey, limit? }` lists the project's explorations
+  newest first (`limit` 1 to 50, 20 unless given; 400 otherwise), each with its `runId`, the `jobId`
+  of the `explore` job that produced it (null for a report posted without one), `startedAt`,
+  `finishedAt` (when the job ended, else the start plus the run's `durationMs`), the run's `status`,
+  the `goal`, the `account` it started signed in as (the job's `session`: a name only), how many
+  `steps` it ran (also those not kept), how many `findings` the record keeps, `findingsNotKept`,
+  and `findingsWithIssue`, how many of them were filed as an issue the caller can see.
+  `get_exploration { projectKey, runId }` (`runId` a number, or text that is one) returns the same
+  fields but the counts, plus `ended`, the agent's `summary`, `trimmed`, every `steps` entry
+  (`index`, `title`, `instruction`, `status`, `summary`, `errorCode`), every finding as the report
+  orders them (`key`, `kind`, `severity`, `title`, `expected`, `actual`, `reproduction`, `path`,
+  `step`, and `issueKey`, the issue it was filed as when the caller sees it), and `librarySteps`,
+  the library steps first saved from its steps (`id`, `kind`, `title`, `version`, `stepIndex`).
+  Both read as the run's page does: whoever sees the project in their own organization (another
+  organization's project, also one of the same key, and a private project the caller is not in,
+  are not found, 404), and nothing in a project that has the e2e module switched off. A run that is
+  not an exploration of that project (one of the suite, one of another project, an unknown id) is
+  "Exploration not found" (404). No secret's value reaches the agent: every text of the record
+  (goal, summary, a step's title, instruction and summary, a finding's texts and path, a library
+  step's title) goes out with each value of the project's secrets written as `{{NAME}}` and each test
+  account's password as `<secret:ACCOUNT.password>`, as a saved library step writes them
+  (`library::redact`); what e2e redacted itself (`<secret:NAME>`) stays a name, and a login stays
+  plain, as it does in a library step.
 - **Organizations**: an exploration is a job of its project; another organization neither sees nor
   claims it, and posts no report to it (404). While an organization is to be deleted, starting one,
   claiming one, changing the app and posting a report are refused (423), as every write is.
