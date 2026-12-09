@@ -232,15 +232,15 @@ export const polish: Record<string, string> = {
   When: 'Kiedy',
   Report: 'Raport',
 
-  // Sending changes to Jira.
-  'Changes from here to Jira': 'Zmiany stąd do Jiry',
+  // Two-way sync with Jira (TEAM-86: named as sync both ways, not as sending).
+  'Sync with Jira': 'Synchronizacja z Jirą',
   'For a project imported from Jira Cloud. Changes in Jira are then read every few minutes, and changes here are sent within seconds. Comments and work logs are added by the account of the token and say who wrote them.':
     'Dla projektu zaimportowanego z Jira Cloud. Zmiany w Jirze są wtedy odczytywane co kilka minut, a zmiany stąd wysyłane w ciągu sekund. Komentarze i wpisy czasu pracy dodaje konto, do którego należy token, z podpisem autora.',
-  'changes go to Jira': 'zmiany trafiają do Jiry',
+  'synced both ways': 'synchronizacja w obie strony',
   'only read from Jira': 'tylko odczyt z Jiry',
   'Synchronise now': 'Synchronizuj teraz',
-  'Stop sending': 'Przestań wysyłać',
-  'Send changes to Jira': 'Wysyłaj zmiany do Jiry',
+  'Read from Jira only': 'Tylko odczyt z Jiry',
+  'Sync both ways': 'Synchronizuj w obie strony',
   'Switched on by': 'Włączone przez',
   'Last read from Jira': 'Ostatni odczyt z Jiry',
   'Waiting to be sent': 'Czeka na wysłanie',
@@ -258,8 +258,8 @@ export const polish: Record<string, string> = {
   'The value stays here. It is sent again once it is changed, or at your word.': 'Wartość zostaje tutaj. Zostanie wysłana ponownie po kolejnej zmianie albo na Twoje polecenie.',
   'Try again': 'Spróbuj ponownie',
   'Only here, and not sent to Jira: {keys}': 'Tylko tutaj, niewysyłane do Jiry: {keys}',
-  'Stop sending changes to Jira?': 'Przestać wysyłać zmiany do Jiry?',
-  'Send changes to Jira?': 'Wysyłać zmiany do Jiry?',
+  'Go back to only reading Jira?': 'Wrócić do samego odczytu z Jiry?',
+  'Sync with Jira both ways?': 'Synchronizować z Jirą w obie strony?',
   'What was not sent yet stays only here. What was sent stays in Jira.': 'To, czego jeszcze nie wysłano, zostanie tylko tutaj. To, co wysłano, zostanie w Jirze.',
   'From now on every change to the issues of {key} is made in Jira too, with the account of the token. New issues get their keys from Jira, so they cannot be created while Jira does not answer. What is only here now stays only here, and nothing deleted here is deleted in Jira.':
     'Od tej chwili każda zmiana w zadaniach projektu {key} trafi też do Jiry, z konta, do którego należy token. Nowe zadania dostaną klucze z Jiry, więc nie da się ich utworzyć, gdy Jira nie odpowiada. To, co teraz jest tylko tutaj, tylko tutaj zostanie, a usunięcie tutaj niczego w Jirze nie usuwa.',
