@@ -207,7 +207,8 @@ fn references(text: &str) -> Vec<(usize, usize, String)> {
                 found.push((open, close + 2, text[open + 2..close].to_string()));
                 from = close + 2;
             }
-            _ => from = open + 2,
+            // `{{{NAME}}}` names NAME, as the web reads it (`secretSegments` of `library.ts`).
+            _ => from = open + 1,
         }
     }
 
@@ -950,6 +951,7 @@ mod tests {
         assert_eq!(text, "Type {{ADMIN_PASSWORD}} then {{NOPE}} then {{ADMIN_USER}} then {{ not a name }} {{9X}}");
         assert_eq!(notices, vec![(E2eLibraryNoticeKind::UnknownSecret, "NOPE".to_string()), (E2eLibraryNoticeKind::UsernameSecret, "ADMIN_USER".to_string())]);
         assert_eq!(secret_refs("{{A}} {{B_2}} {{A}} {{}} {{x y}}"), vec!["A", "B_2"]);
+        assert_eq!(secret_refs("{{{C}}} and {{{{D}}"), vec!["C", "D"]);
     }
 
     #[test]

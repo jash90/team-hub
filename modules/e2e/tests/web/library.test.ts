@@ -130,6 +130,8 @@ test('a step’s secrets are cut out of its text as chips, and the unknown ones 
   assert.deepEqual(secretSegments('Type {{SHOP_PASSWORD}} then {{ x }} and {{9X}}{{PIN}}'), [{ text: 'Type ' }, { secret: 'SHOP_PASSWORD' }, { text: ' then {{ x }} and {{9X}}' }, { secret: 'PIN' }]);
   assert.deepEqual(secretSegments('No secret'), [{ text: 'No secret' }]);
   assert.deepEqual(secretNamesIn('{{A}} {{B}} {{A}}'), ['A', 'B']);
+  // As the server reads them (`library::secret_refs`).
+  assert.deepEqual(secretNamesIn('{{{C}}} and {{{{D}}'), ['C', 'D']);
   assert.deepEqual(unknownSecrets('{{A}} and {{MISSING}}', ['A']), ['MISSING']);
 
   const chips = render(h(SecretText, { text: 'Pay with {{SHOP_PASSWORD}} or {{GONE}}', known: ['SHOP_PASSWORD'] }));

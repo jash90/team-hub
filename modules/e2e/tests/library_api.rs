@@ -183,10 +183,16 @@ async fn a_choice_that_cannot_be_saved_saves_none_of_the_others() {
     assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step WHERE project_id = (SELECT id FROM project WHERE key = 'WEB')"), 1);
     assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), before + 2);
 
-    // A run of the suite is no exploration.
-    let suite = post_run(&dev, SUITE_RUN).await;
-    let (status, message) = dev.refused(Method::POST, &format!("/runs/{suite}/library-steps"), Some(json!([{ "stepIndex": 1, "decision": "new" }]))).await;
-    assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "This run is no exploration: the library takes the steps of an exploration"));
+    // A run of the suite is no exploration, also when it carries the record of one (the framework
+    // explored beside its tests, `model::IS_EXPLORATION`).
+    let mut with_record: Value = serde_json::from_str(SUITE_RUN).unwrap();
+    with_record["run"]["id"] = json!("019b0a3e-2f10-7c41-8a6e-5d7f3c2b0bbb");
+    with_record["run"]["explore"] = serde_json::from_str::<Value>(EXPLORATION).unwrap()["run"]["explore"].clone();
+    for report in [SUITE_RUN.to_string(), with_record.to_string()] {
+        let suite = post_run(&dev, &report).await;
+        let (status, message) = dev.refused(Method::POST, &format!("/runs/{suite}/library-steps"), Some(json!([{ "stepIndex": 1, "decision": "new" }]))).await;
+        assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "This run is no exploration: the library takes the steps of an exploration"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
