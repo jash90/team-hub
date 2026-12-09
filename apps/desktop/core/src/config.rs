@@ -7,7 +7,11 @@ use crate::model::Settings;
 
 pub const DATA_DIR_VARIABLE: &str = "TEAM_HUB_DESKTOP_DIR";
 /// Replaces the helper process, e.g. with the fake agent: the program, then its arguments.
+/// It is the helper of the default engine (`protocol::DEFAULT_ENGINE`).
 pub const SIDECAR_VARIABLE: &str = "TEAM_HUB_SIDECAR";
+/// `TEAM_HUB_SIDECAR_<ENGINE>` names the helper of another engine the same way, e.g.
+/// `TEAM_HUB_SIDECAR_CODEX` for `codex` (docs/sidecar-protocol.md § Picking a helper).
+pub const ENGINE_SIDECAR_PREFIX: &str = "TEAM_HUB_SIDECAR_";
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
 pub const MODELS: [&str; 4] = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"];
 

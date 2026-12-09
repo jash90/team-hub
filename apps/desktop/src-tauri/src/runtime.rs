@@ -8,7 +8,7 @@
 //!         package.json  package-lock.json             copies of the bundled ones
 //!         node_modules/                               what `npm ci` put there
 //!         .complete                                   written last, before the folder gets its name
-//!         helper-<hash of the helper's source>/       main.ts, hub-tools.ts: what Node runs
+//!         helper-<hash of the helper's source>/       main.ts and the other .ts of src/: what Node runs
 //!     <hash>.partial-<pid>/                           an install under way, or one that was interrupted
 //!     state.json                                      "downloading" or "failed", for the launcher's message
 //!     install.log                                     what npm printed the last time

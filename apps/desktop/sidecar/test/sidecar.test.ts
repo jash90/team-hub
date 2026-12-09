@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { ToSidecar } from '../../ui/src/bindings/ToSidecar.ts';
-import { hubToolNames, PROPOSE_TOOLS, shapeOf } from '../src/hub-tools.ts';
+import { hubToolNames } from '../src/claude-code.ts';
+import { hubTools, PROPOSE_TOOLS, relay, shapeOf } from '../src/hub-tools.ts';
 import { optionsFor } from '../src/main.ts';
 
 type Start = Extract<ToSidecar, { type: 'start' }>;
@@ -96,6 +97,35 @@ test("a server tool's JSON Schema becomes a shape, and an unreadable one is acce
   assert.deepEqual(shapeOf(null), {});
 });
 
+test('the tracker\'s tools are described without an engine: reads first, none taking an own tool\'s name', () => {
+  const tools = hubTools([...start().hub_tools, { name: 'propose_push', description: 'Shadow', input_schema: {} }], true);
+
+  assert.deepEqual(
+    tools.map((known) => known.request),
+    ['read:get_issue', ...PROPOSE_TOOLS.map((known) => known.name), 'commit_changes'],
+  );
+  assert.equal(tools[0].readOnly, true);
+  assert.ok(tools.slice(1).every((known) => !known.readOnly));
+  assert.equal(hubTools([], false).length, PROPOSE_TOOLS.length);
+});
+
+test('a relayed call gives the agent the core\'s answer, and its refusal as an error in its words', async () => {
+  const asked: [string, unknown][] = [];
+  const core = async (tool: string, input: unknown) => {
+    asked.push([tool, input]);
+
+    if (tool === 'read:add_comment') {
+      throw new Error('Not a read tool of this thread.');
+    }
+
+    return { key: 'WEB-1' };
+  };
+
+  assert.deepEqual(await relay(core, 'read:get_issue')({ key: 'WEB-1' }), { text: '{\n  "key": "WEB-1"\n}', isError: false });
+  assert.deepEqual(await relay(core, 'read:add_comment')({}), { text: 'Not a read tool of this thread.', isError: true });
+  assert.deepEqual(asked, [['read:get_issue', { key: 'WEB-1' }], ['read:add_comment', {}]]);
+});
+
 const launch = () => {
   const child = spawn(process.execPath, [MAIN], { stdio: ['pipe', 'pipe', 'inherit'], detached: true });
   const lines = createInterface({ input: child.stdout });
@@ -124,4 +154,22 @@ test('the helper ignores what is not a message and ends on stop', async () => {
   const [code, signal] = await once(child, 'exit');
 
   assert.ok(code === 0 || signal === 'SIGKILL', `ended with ${code} ${signal}`);
+});
+
+test('a start for another engine is refused in words, and nothing runs', async () => {
+  const child = spawn(process.execPath, [MAIN], { stdio: ['pipe', 'pipe', 'inherit'], detached: true });
+  const lines: unknown[] = [];
+  const reader = createInterface({ input: child.stdout });
+
+  reader.on('line', (line) => lines.push(JSON.parse(line)));
+  child.stdin.write(`${JSON.stringify(start({ engine: 'codex' }))}\n`);
+
+  // 'close', not 'exit': every line it wrote has been read by then.
+  const [code] = await once(child, 'close');
+
+  assert.equal(code, 1);
+  assert.deepEqual(lines[0], { type: 'ready', protocol: 1 });
+  assert.deepEqual(lines.slice(1), [
+    { type: 'event', event: { kind: 'error', message: 'This helper runs the claude-code engine, not codex; the runner started the wrong helper for this thread.' } },
+  ]);
 });

@@ -2,7 +2,12 @@
 import type { HubTool } from "./HubTool";
 import type { SandboxPolicy } from "./SandboxPolicy";
 
-export type StartThread = { thread: number, prompt: string, 
+export type StartThread = { 
+/**
+ * The engine this turn is for; absent means `DEFAULT_ENGINE`. The runner picked the
+ * helper by it; a helper that does not run this engine answers with an `error` event.
+ */
+engine?: string, thread: number, prompt: string, 
 /**
  * The thread's working tree.
  */

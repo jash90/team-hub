@@ -9,7 +9,9 @@
 //! failure · `[fake:error]` reports an error · `[fake:write-tool]` tries a tool that changes
 //! the tracker · `[fake:subtasks]` proposes subtasks and a status · `[fake:risky]` commits a
 //! CI file and something that looks like a token · `[fake:analyse]` changes nothing ·
-//! `[fake:environment]` and `[fake:permissions]` say what the thread was started with.
+//! `[fake:environment]` and `[fake:permissions]` say what the thread was started with ·
+//! `[fake:engine]` says the engine its start named and the arguments it was started with,
+//! so a test sees which engine's helper ran.
 //! Without a marker it implements: a commit, then proposals to comment, push and open a PR.
 
 use std::io::{BufRead, Write};
@@ -273,6 +275,12 @@ fn work(agent: &mut Agent, start: &StartThread) -> Option<()> {
                 key.chars().rev().take(8).collect::<String>().chars().rev().collect::<String>()
             ));
             result(true, "Listed the environment.");
+        }
+        "engine" => {
+            let arguments: Vec<String> = std::env::args().skip(1).collect();
+
+            say(&format!("Engine: {}; arguments: {}", start.engine.as_deref().unwrap_or("(none)"), arguments.join(" ")));
+            result(true, "Said which engine it runs.");
         }
         "permissions" => {
             let closed = start.sandbox.as_ref().map_or_else(|| "no sandbox".to_string(), |sandbox| sandbox.unreadable.join(" | "));

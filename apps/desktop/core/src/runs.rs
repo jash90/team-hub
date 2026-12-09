@@ -141,6 +141,10 @@ pub struct AgentRun {
     pub on_runner_name: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The engine the run is for (docs/sidecar-protocol.md); none, as from a server that knows
+    /// no engines: the default one. This runner refuses a run for an engine it has no helper for.
+    #[serde(default)]
+    pub engine: Option<String>,
     #[serde(default)]
     pub repo: Option<String>,
     #[serde(default)]

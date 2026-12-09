@@ -20,8 +20,10 @@ src-tauri/   The window: one command that forwards to the core, the tray, notifi
              and the two webviews the window holds (`src/stage.rs`).
 ui/          The app's own interface: threads, decisions, repositories, settings. React, TypeScript,
              Vite. Polish and English, light and dark. The tracker is not here: it is the server's.
-sidecar/     Node helper that runs one agent turn through the Claude Agent SDK, JSON lines on stdin/stdout;
-             launch.mjs starts it from the agent runtime an installed app fetched.
+sidecar/     Node helper that runs one agent turn through the Claude Agent SDK, JSON lines on stdin/stdout
+             (the contract: docs/sidecar-protocol.md); the protocol loop and the tracker's tools are
+             engine-neutral, the SDK engine is claude-code.ts; launch.mjs starts it from the agent
+             runtime an installed app fetched.
 scripts/     The end-to-end check against a real server; the icon generator; the release's version check
              and its check of what was packaged.
 ```
@@ -98,7 +100,8 @@ target/debug/hub tests run WEB --on <runner id>                                 
 
 Environment: `TEAM_HUB_DESKTOP_DIR` moves the app's data; `TEAM_HUB_TOKEN` gives the token for
 one process on a machine without a keychain (it is then stored nowhere); `TEAM_HUB_SIDECAR`
-replaces the helper process (e.g. with `target/debug/hub-fake-agent`).
+replaces the helper process (e.g. with `target/debug/hub-fake-agent`); `TEAM_HUB_SIDECAR_<ENGINE>`
+gives the helper of another agent engine ([`docs/sidecar-protocol.md`](../../docs/sidecar-protocol.md)).
 
 ## The agent runtime of an installed app
 
