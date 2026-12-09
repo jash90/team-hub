@@ -107,6 +107,26 @@ pub fn engine_helpers_from(variables: impl IntoIterator<Item = (String, String)>
         .collect()
 }
 
+/// The helper of each engine this runner has, from what it was given and its environment.
+///
+/// The default engine's: `given`, else `TEAM_HUB_SIDECAR`, else `TEAM_HUB_SIDECAR_CLAUDE_CODE`,
+/// else `bundled()` (the sidecar). Another engine's: its entry in `engines`, else its
+/// `TEAM_HUB_SIDECAR_<ENGINE>`.
+pub fn pick(
+    given: Option<Helper>,
+    engines: BTreeMap<String, Helper>,
+    variables: impl IntoIterator<Item = (String, String)>,
+    bundled: impl FnOnce() -> Helper,
+) -> Helpers {
+    let variables: Vec<(String, String)> = variables.into_iter().collect();
+    let sidecar = variables.iter().find(|(name, _)| name == SIDECAR_VARIABLE).and_then(|(_, value)| Helper::from_command_line(value));
+    let mut named = engine_helpers_from(variables);
+    let own = named.remove(DEFAULT_ENGINE);
+    let default = given.or(sidecar).or(own).unwrap_or_else(bundled);
+
+    named.into_iter().chain(engines).fold(Helpers::new(default), |helpers, (engine, helper)| helpers.with(&engine, helper))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +180,33 @@ mod tests {
         assert_eq!(found.keys().collect::<Vec<_>>(), ["claude-code", "codex"]);
         assert_eq!(found["codex"], Helper::new("node", vec!["/opt/codex/main.ts".into(), "--quiet".into()]));
         assert_eq!(variable_for("claude-code"), "TEAM_HUB_SIDECAR_CLAUDE_CODE");
+    }
+
+    fn variables(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+    }
+
+    #[test]
+    fn the_default_helper_is_the_given_one_then_its_variables_then_the_sidecar() {
+        let all = variables(&[("TEAM_HUB_SIDECAR", "sidecar-variable"), ("TEAM_HUB_SIDECAR_CLAUDE_CODE", "engine-variable")]);
+        let bundled = || named("bundled");
+        let default_of = |helpers: Helpers| helpers.for_engine(None).unwrap().clone();
+
+        assert_eq!(default_of(pick(Some(named("given")), BTreeMap::new(), all.clone(), bundled)), named("given"));
+        assert_eq!(default_of(pick(None, BTreeMap::new(), all.clone(), bundled)), named("sidecar-variable"));
+        assert_eq!(default_of(pick(None, BTreeMap::new(), all[1..].to_vec(), bundled)), named("engine-variable"));
+        assert_eq!(default_of(pick(None, BTreeMap::new(), vec![], bundled)), named("bundled"));
+    }
+
+    #[test]
+    fn another_engine_is_run_by_its_given_helper_then_its_variable() {
+        let all = variables(&[("TEAM_HUB_SIDECAR_CODEX", "codex-variable"), ("TEAM_HUB_SIDECAR_GEMINI", "gemini-variable")]);
+        let given = BTreeMap::from([("codex".to_string(), named("codex-given"))]);
+        let helpers = pick(None, given, all, || named("bundled"));
+
+        assert_eq!(helpers.engines(), ["claude-code", "codex", "gemini"]);
+        assert_eq!(helpers.for_engine(Some("codex")).unwrap(), &named("codex-given"));
+        assert_eq!(helpers.for_engine(Some("gemini")).unwrap(), &named("gemini-variable"));
+        assert_eq!(helpers.for_engine(None).unwrap(), &named("bundled"));
     }
 }

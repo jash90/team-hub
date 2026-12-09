@@ -126,3 +126,44 @@ async fn a_run_for_an_engine_without_a_helper_goes_back_with_the_reason_and_star
     // Not quietly run with Claude Code instead.
     assert!(bench.desktop.run(|core| core.threads()).await.unwrap().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_whose_engine_lost_its_helper_fails_with_the_reason_instead_of_running_elsewhere() {
+    let (bench, hub, _repo) = runner("engine-gone", fake_as("default"), &[("codex", fake_as("codex"))]).await;
+    let run_id = delegate(&hub, "[fake:question]", Some("codex"));
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Waiting).await;
+
+    // The same runner, restarted without a helper for codex.
+    let restarted = TempDir::new("engine-gone-restarted");
+
+    std::fs::create_dir_all(restarted.path().join("state")).unwrap();
+
+    for entry in std::fs::read_dir(bench.data.path().join("state")).unwrap().flatten() {
+        std::fs::copy(entry.path(), restarted.path().join("state").join(entry.file_name())).unwrap();
+    }
+
+    bench.desktop.shutdown().await;
+
+    let mut options = hub_desktop_core::OpenOptions::new(hub_desktop_core::config::Paths::under(restarted.path()), bench.keychain.clone());
+
+    options.helper = Some(fake_as("default"));
+    options.stop_grace = std::time::Duration::from_millis(400);
+    options.sandbox = Some(hub_desktop_core::model::SandboxState::Unavailable);
+    options.github_cli = Some(false);
+
+    let reopened = hub_desktop_core::Desktop::open(options).unwrap();
+
+    reopened.run(|core| Ok(core.reconnect())).await.unwrap();
+    reopened.run(move |core| core.say_to_thread(id, Some("Twenty."))).await.unwrap();
+    assert!(reopened.wait_idle(std::time::Duration::from_secs(10)).await);
+
+    let detail = reopened.run(move |core| core.thread(id)).await.unwrap();
+    let error = detail.events.iter().rev().find(|event| event.kind == EventKind::Error).map(|event| event.text.clone()).unwrap_or_default();
+
+    assert_eq!(detail.thread.state, ThreadState::Failed);
+    assert!(error.starts_with("This thread cannot start: this runner has no helper for the engine \"codex\""), "{error}");
+    // The default helper never ran a turn of it.
+    assert!(!detail.events.iter().any(|event| event.text.starts_with("Continuing.")));
+}

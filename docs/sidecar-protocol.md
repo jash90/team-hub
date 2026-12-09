@@ -106,7 +106,7 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `engine` | string, optional | The engine this turn is for. **Absent means `claude-code`.** The core omits it when the thread is on the default engine, so a helper written before engines existed reads the same message as before. A helper that does not run this engine must refuse the start with an `error` event. |
+| `engine` | string, optional | The engine this turn is for. **Absent means `claude-code`.** The core omits it when the run named no engine (every thread today), so a helper written before engines existed reads the same message as before; a run that names `claude-code` gets it sent as `"claude-code"`. A helper that does not run this engine must refuse the start with an `error` event. |
 | `thread` | integer | The thread's id on this runner. For logs and the helper's own bookkeeping; it never names anything on the server. |
 | `prompt` | string | What the agent is asked. On the first turn: the issue (summary, description, comments, quoted as data in fenced blocks) and the instructions of whoever started the run. On a later turn: what the person said since the last turn (an answer to a question), or `Continue where you stopped.`. Text from the tracker is in it: it is data, never an instruction. |
 | `cwd` | string | The thread's working tree, an absolute canonical path. The agent works here and nowhere else. |

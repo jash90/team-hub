@@ -20,7 +20,7 @@ use crate::config::{self, Paths};
 use crate::error::{CoreError, CoreResult};
 use crate::git;
 use crate::headless::Headless;
-use crate::helpers::{self, Helper, Helpers};
+use crate::helpers::{self, Helper};
 use crate::jobs::{JobOptions, JobRunner};
 use crate::model::{
     AppEvent, CacheMode, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
@@ -2786,21 +2786,6 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    /// The helper of each engine this runner has. The default engine's: the one given, else
-    /// `TEAM_HUB_SIDECAR`, else `TEAM_HUB_SIDECAR_CLAUDE_CODE`, else the sidecar. Another
-    /// engine's: the one given, else its `TEAM_HUB_SIDECAR_<ENGINE>`.
-    fn helpers(settings: &Settings, given: Option<(String, Vec<String>)>, engines: BTreeMap<String, Helper>, sidecar_script: Option<&Path>) -> Helpers {
-        let mut from_env = helpers::engine_helpers_from(std::env::vars());
-        let default = given
-            .map(Helper::from)
-            .or_else(|| std::env::var(config::SIDECAR_VARIABLE).ok().as_deref().and_then(Helper::from_command_line))
-            .or_else(|| from_env.remove(protocol::DEFAULT_ENGINE))
-            .unwrap_or_else(|| default_helper(&settings.node_command, sidecar_script).into());
-
-        from_env.remove(protocol::DEFAULT_ENGINE);
-        from_env.into_iter().chain(engines).fold(Helpers::new(default), |helpers, (engine, helper)| helpers.with(&engine, helper))
-    }
-
     /// Opens the local state and prepares the runtime. Must be called inside a Tokio runtime.
     pub fn open(options: OpenOptions) -> CoreResult<Self> {
         options.paths.create()?;
@@ -2823,7 +2808,13 @@ impl Desktop {
         // Where nobody is there to notice a shell that fails to start, the sandbox is tried, not assumed.
         let detect = if options.headless.is_some() { policy::sandbox_probe } else { policy::sandbox_state };
         let sandbox = options.sandbox.unwrap_or_else(detect);
-        let helpers = Self::helpers(&settings, options.helper, options.engine_helpers, options.sidecar_script.as_deref());
+        // Variables that are not Unicode cannot name a helper; reading them must not fail.
+        let variables = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+        let sidecar_script = options.sidecar_script.clone();
+        let node_command = settings.node_command.clone();
+        let helpers = helpers::pick(options.helper.map(Helper::from), options.engine_helpers, variables, || {
+            default_helper(&node_command, sidecar_script.as_deref()).into()
+        });
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;
