@@ -23,4 +23,10 @@ agentSteps: number, modelCalls: number, modelTokens: number, costUsd: number | n
  * is listed with the project's runs, but is never its latest run. A run of the suite that
  * also carries a record of an exploration is not one.
  */
-explored: boolean, };
+explored: boolean, 
+/**
+ * The run is that of a scenario composed in team-hub of the steps of the project's library
+ * (TEAM-84): it is listed with the project's runs, but is never its latest run, its tests are
+ * none of the project's, and no bug is filed from them.
+ */
+scenarioRun: boolean, };

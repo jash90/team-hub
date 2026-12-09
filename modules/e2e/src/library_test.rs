@@ -1,0 +1,712 @@
+//! A scenario composed in team-hub from the steps of the project's library, as the test a runner
+//! runs (TEAM-84, `docs/e2e-jobs.md` → "Running a scenario"): one file of team-hub's own suite with
+//! one test, each step of the scenario a `test.step` of it, and the results of those steps read
+//! back from the report.
+//!
+//! The generator never sees a secret's value. A step's `{{NAME}}` names one of the project's
+//! secrets: in the test it is the text `the secret NAME` and the param `NAME: secrets.get("NAME")`,
+//! a handle e2e resolves only when it fills a field, so the model reads the name alone and the
+//! reports show `<secret:NAME>`. The run's config registers exactly the secrets the steps name
+//! (`scaffold::for_scenario_run`). A test account's user name stays a plain param: it is no secret
+//! of the run, and registering it would redact it inside the sign-in's own params.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_app::db::query_all;
+use hub_app::{ApiError, ApiResult, Tx};
+use hub_core::Id;
+use rusqlite::Connection;
+use serde::Serialize;
+use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::scaffold::Scaffold;
+use crate::scenarios::{comment_text, cut_bytes, ts_string};
+use crate::types::{E2eAccount, E2eJob, E2eJobState, E2eSettings};
+
+/// The test file of a scenario run, relative to team-hub's own suite: one fixed name, the one the
+/// runner's allow-list of the suite's files takes (`checked_scaffold` of `apps/desktop/core`).
+pub const TEST_FILE: &str = "tests/scenario.e2e.ts";
+/// What the model is asked to do by a step that signs in, unless the library row says otherwise.
+pub const SIGN_IN_INSTRUCTION: &str = "Sign out if someone is signed in, then sign in with the given user name and password";
+/// e2e's shortest secret (`MIN_SECRET_LENGTH` of `@e2e-dev/core`, in code points): a shorter one
+/// cannot be redacted, and the config load refuses it.
+pub const MIN_SECRET_CHARS: usize = 6;
+/// The longest title of a test: e2e takes at most 512 UTF-8 bytes after NFC (`docs/reference/test.mdx`).
+const MAX_TITLE_CHARS: usize = 200;
+const MAX_TITLE_BYTES: usize = 480;
+
+/// The entry of `e2e_job_file` that holds the names of the secrets the steps use, as a JSON list.
+pub const SECRET_NAMES: &str = "secret-names.json";
+/// The largest test a scenario becomes: the runner takes at most 512 KB of team-hub's own suite
+/// (`MAX_SCAFFOLD_BYTES` of `apps/desktop/core`), whose other files take a few.
+pub const MAX_TEST_BYTES: usize = 256 * 1024;
+/// The secret a runner registers the organization's model key as, beside the ones the steps name
+/// (`MODEL_KEY_VARIABLE` of `apps/desktop/core/src/jobs.rs`): a step's secret e2e reads from the same
+/// variable would fail the config load, or be replaced by the key.
+const MODEL_KEY_SECRET: &str = "TEAM_HUB_MODEL_KEY";
+
+const NO_STEPS: &str = "A scenario needs at least one step to run";
+const NO_APP_URL: &str = "This project has no app to run a scenario on: a project administrator sets its address in Project settings → Tests (App to explore)";
+const NO_MODEL: &str = "The organization has no model key for explorations in Settings → AI agents, so a scenario cannot run: its steps are agent steps, which need a model";
+const MODEL_CAP_REACHED: &str = "The organization has spent this month's budget for the model, so a scenario cannot run: an owner raises the monthly cap in Settings → AI agents";
+const FILES_GONE: &str = "The test of this scenario's run is gone, so there is nothing to run: start the scenario again";
+
+/// What a step of a scenario does: an agent step, or a sign-in as one of the project's test accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepKind {
+    Act,
+    SignIn,
+}
+
+/// A step of a scenario as the library holds it when the scenario runs (the latest version of its
+/// library step): where it is in the scenario, its title, what the model is asked to do, and for
+/// a sign-in the test account it signs in as.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedStep {
+    pub position: i64,
+    pub kind: StepKind,
+    pub title: String,
+    pub instruction: String,
+    pub account: Option<String>,
+}
+
+/// What the generator knows of one of the project's secrets: whether its value is long enough to be
+/// hidden, and which test account's user name it holds, if any. Never the value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretFact {
+    pub long_enough: bool,
+    pub username_of: Option<String>,
+}
+
+/// The project's secrets by name, as far as the generator may know them (`SecretFact`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretFacts {
+    by_name: BTreeMap<String, SecretFact>,
+}
+
+impl SecretFacts {
+    /// From the length of each secret's value (in characters) and the project's test accounts.
+    pub fn new(lengths: impl IntoIterator<Item = (String, usize)>, accounts: &[E2eAccount]) -> Self {
+        let by_name = lengths
+            .into_iter()
+            .map(|(name, length)| {
+                let username_of = accounts.iter().find(|account| account.username_secret == name).map(|account| account.name.clone());
+
+                (name, SecretFact { long_enough: length >= MIN_SECRET_CHARS, username_of })
+            })
+            .collect();
+
+        Self { by_name }
+    }
+
+    /// From the values themselves, which are dropped: only their lengths are kept.
+    pub fn of_values(values: &BTreeMap<String, String>, accounts: &[E2eAccount]) -> Self {
+        Self::new(values.iter().map(|(name, value)| (name.clone(), value.chars().count())), accounts)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&SecretFact> {
+        self.by_name.get(name)
+    }
+}
+
+/// The test a scenario becomes: its file (relative to the suite), its code, and the secrets its
+/// steps name, sorted, which the run's config registers and no others.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryTest {
+    pub file: String,
+    pub code: String,
+    pub secrets: Vec<String>,
+}
+
+/// `text` with each `{{NAME}}` (a name of letters, digits and `_`, not starting with a digit) as
+/// `the secret NAME`, and the names in the order they first appear. Anything else between braces
+/// stays as it is.
+pub fn hide_secrets(text: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = text;
+
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let name_len = after.find(|character: char| !(character.is_ascii_alphanumeric() || character == '_')).unwrap_or(after.len());
+        let name = &after[..name_len];
+        let is_name = !name.is_empty() && !name.starts_with(|character: char| character.is_ascii_digit()) && after[name_len..].starts_with("}}");
+
+        if is_name {
+            out.push_str(&rest[..start]);
+            out.push_str("the secret ");
+            out.push_str(name);
+
+            if !names.iter().any(|known| known == name) {
+                names.push(name.to_string());
+            }
+
+            rest = &after[name_len + 2..];
+        } else {
+            // One brace on: `{{{X}}}` is a brace and then `{{X}}`.
+            out.push_str(&rest[..start + 1]);
+            rest = &rest[start + 1..];
+        }
+    }
+
+    out.push_str(rest);
+
+    (out, names)
+}
+
+/// A title of one line in NFC, at most `MAX_TITLE_CHARS` characters and `MAX_TITLE_BYTES` bytes;
+/// `fallback` when blank.
+fn title_of(text: &str, fallback: String) -> String {
+    let title: String = comment_text(text, MAX_TITLE_CHARS).nfc().collect();
+
+    match title.is_empty() {
+        true => fallback,
+        false => cut_bytes(title, MAX_TITLE_BYTES),
+    }
+}
+
+/// Checks that each of `names`, used by step `position`, is a secret the run can hide.
+fn checked_secrets(position: usize, names: &[String], secrets: &SecretFacts) -> Result<(), String> {
+    for name in names {
+        let fact = secrets.get(name).ok_or_else(|| {
+            format!("Step {position} uses the secret {name}, which the project does not have: a project administrator adds it in Project settings → Tests")
+        })?;
+
+        if name.eq_ignore_ascii_case(MODEL_KEY_SECRET) {
+            return Err(format!("The secret {name} has the name a runner gives the organization's model key ({MODEL_KEY_SECRET}): rename it in Project settings → Tests"));
+        }
+
+        if let Some(account) = &fact.username_of {
+            return Err(format!("The secret {name} holds the user name of the test account {account}: use the sign-in step for that account instead"));
+        }
+
+        if !fact.long_enough {
+            return Err(format!(
+                "The secret {name} is shorter than {MIN_SECRET_CHARS} characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// The params of an agent step: each secret `names` holds as a handle, then `extra` as written.
+fn params(names: &[String], extra: &[(&str, &str)]) -> Option<String> {
+    let mut entries: Vec<String> = names.iter().map(|name| format!("{}: secrets.get({})", ts_string(name), ts_string(name))).collect();
+
+    entries.extend(extra.iter().map(|(key, value)| format!("{key}: {value}")));
+
+    (!entries.is_empty()).then(|| format!("{{ params: {{ {} }} }}", entries.join(", ")))
+}
+
+/// The test a scenario named `name` with `steps` becomes, in the order of their `position`: it opens
+/// the app, then runs each step as `test.step("<n>. <title>", …)`, `n` counting the steps from 1
+/// (the number `step_results` gives each one's result):
+///
+/// - an agent step: `agent.act(<its instruction>)`, each `{{NAME}}` in it as `the secret NAME`
+///   with the param `NAME: secrets.get("NAME")`;
+/// - a sign-in: `credentials.user(<account>)`, and `agent.act` given its user name and password
+///   (the password a handle, the user name a plain string the model and the reports may show).
+///
+/// Every text is a string literal (`ts_string`). Refused: no steps, a step with no instruction, a
+/// sign-in that names no account or one the project does not have or cannot sign in as, or whose text
+/// names a secret called `username` or `password` (its params' own keys), a secret the project does
+/// not have, that is shorter than e2e can hide, that holds an account's user name (the sign-in step is
+/// for that) or that has the model key's name (`MODEL_KEY_SECRET`), and two secrets e2e reads from one
+/// variable (`E2E_SECRET_<NAME>`, the name in capitals), which its config load refuses.
+pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, accounts: &[E2eAccount]) -> Result<LibraryTest, String> {
+    if steps.is_empty() {
+        return Err(NO_STEPS.to_string());
+    }
+
+    let mut ordered: Vec<&ResolvedStep> = steps.iter().collect();
+    ordered.sort_by_key(|step| step.position);
+
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    let mut body = String::new();
+
+    for (index, step) in ordered.iter().enumerate() {
+        let number = index + 1;
+        let title = comment_text(&step.title, MAX_TITLE_CHARS);
+        let label = format!("{number}. {}", if title.is_empty() { format!("Step {number}") } else { title });
+        let instruction = match (step.kind, step.instruction.trim()) {
+            (StepKind::SignIn, "") => SIGN_IN_INSTRUCTION,
+            (StepKind::Act, "") => return Err(format!("Step {number} has no instruction for the model")),
+            (_, instruction) => instruction,
+        };
+        let (text, names) = hide_secrets(instruction);
+
+        checked_secrets(number, &names, secrets)?;
+        referenced.extend(names.iter().cloned());
+
+        let inner = match step.kind {
+            StepKind::Act => match params(&names, &[]) {
+                Some(params) => format!("    await agent.act({}, {params});\n", ts_string(&text)),
+                None => format!("    await agent.act({});\n", ts_string(&text)),
+            },
+            StepKind::SignIn => {
+                let account = step.account.as_deref().map(str::trim).filter(|account| !account.is_empty()).ok_or_else(|| format!("Step {number} signs in, but names no test account"))?;
+                let known = accounts
+                    .iter()
+                    .find(|known| known.name == account)
+                    .ok_or_else(|| format!("Step {number} signs in as {account}, which is not one of the project's test accounts"))?;
+                let usable = secrets.get(&known.username_secret).is_some() && secrets.get(&known.password_secret).is_some_and(|fact| fact.long_enough);
+
+                if !usable {
+                    return Err(format!(
+                        "The test account {account} needs its user name and its password among the project's secrets, the password at least {MIN_SECRET_CHARS} characters: a project administrator sets them in Project settings → Tests"
+                    ));
+                }
+
+                if names.iter().any(|name| name == "username" || name == "password") {
+                    return Err(format!("Step {number} signs in: its text cannot name a secret called username or password"));
+                }
+
+                let params = params(&names, &[("username", "account.username"), ("password", "account.password")]).unwrap_or_default();
+
+                format!("    const account = credentials.user({});\n    await agent.act({}, {params});\n", ts_string(account), ts_string(&text))
+            }
+        };
+
+        body.push_str(&format!("\n  await test.step({}, async () => {{\n{inner}  }});\n", ts_string(&label)));
+    }
+
+    let mut variables: BTreeMap<String, &String> = BTreeMap::new();
+
+    for name in &referenced {
+        if let Some(other) = variables.insert(name.to_ascii_uppercase(), name) {
+            return Err(format!("The secrets {other} and {name} are one secret to e2e: rename one of them"));
+        }
+    }
+
+    let code = format!(
+        "// Generated by team-hub for a run of a scenario composed of the steps of the project's library: each\n\
+         // step is a test.step. No secret is written here: secrets.get names one of the project's secrets, which\n\
+         // the runner fills from its environment, and the model sees only its name.\n\
+         import {{ credentials, secrets, test }} from 'e2e';\n\
+         \n\
+         test({}, async ({{ app, agent }}) => {{\n\
+         \x20 await app.open();\n\
+         {body}\
+         }});\n",
+        ts_string(&title_of(name, "Scenario".to_string())),
+    );
+
+    if code.len() > MAX_TEST_BYTES {
+        return Err(format!("The test of the scenario would take more than {} KB: split it into shorter scenarios", MAX_TEST_BYTES / 1024));
+    }
+
+    Ok(LibraryTest { file: TEST_FILE.to_string(), code, secrets: referenced.into_iter().collect() })
+}
+
+// ---------- the job ----------
+
+/// Queues a run of the scenario `name` of the project with `steps`, on behalf of `requested_by`
+/// (the caller has checked they may edit the project): a `scenario-run` job for a runner that runs
+/// it in team-hub's own suite against the project's app, whatever repository the project has (the
+/// job checks nothing out), recording video and a trace, with the organization's model. The test is
+/// written now, from the project's secrets as far as `SecretFacts` knows them, and kept with the job
+/// (`e2e_job_file`) for its claim. Refused: no app's address, no model key or a month's budget
+/// spent, and whatever `library_test` refuses.
+pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[ResolvedStep], requested_by: Id) -> ApiResult<Id> {
+    let settings = crate::settings::load(tx, project_id)?;
+    let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
+    let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
+
+    match tx.app().org_model(tx, org_id)? {
+        Some(org) if org.api_key.is_some() && org.cap_reached => return Err(ApiError::conflict(MODEL_CAP_REACHED)),
+        Some(org) if org.api_key.is_some() => {}
+        _ => return Err(ApiError::conflict(NO_MODEL)),
+    }
+
+    let facts = SecretFacts::of_values(&crate::settings::secret_values(tx.app(), tx, project_id)?, &settings.accounts);
+    let test = library_test(name, steps, &facts, &settings.accounts).map_err(ApiError::bad_request)?;
+
+    tx.execute(
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, app_url, own_suite)
+         VALUES (?1, 'queued', '', '', 'on', 'on', ?2, ?3, ?4, ?5, 1)",
+        rusqlite::params![project_id, requested_by, &tx.now, crate::types::E2eJobKind::ScenarioRun.as_str(), app_url],
+    )?;
+    let job_id = tx.last_insert_rowid();
+    let mut insert = tx.prepare("INSERT INTO e2e_job_file (job_id, path, code) VALUES (?1, ?2, ?3)")?;
+
+    insert.execute((job_id, &test.file, &test.code))?;
+    insert.execute((job_id, SECRET_NAMES, serde_json::to_string(&test.secrets)?))?;
+    crate::jobs::announce(tx, project_id, job_id, E2eJobState::Queued)?;
+
+    Ok(job_id)
+}
+
+/// The files kept with job `job_id` (`e2e_job_file`), by path.
+pub fn job_files(connection: &Connection, job_id: Id) -> ApiResult<BTreeMap<String, String>> {
+    Ok(query_all(connection, "SELECT path, code FROM e2e_job_file WHERE job_id = ?1", [job_id], |row| Ok((row.get(0)?, row.get(1)?)))?.into_iter().collect())
+}
+
+/// What the runner of scenario-run `job` is handed with the claim: team-hub's own suite of the
+/// project's `settings` as they are now (its test accounts), its config registering the secrets the
+/// scenario's steps name, and the scenario's test (`scaffold::for_scenario_run`).
+pub fn claimed_scaffold(connection: &Connection, job: &E2eJob, settings: &E2eSettings) -> ApiResult<Scaffold> {
+    let mut files = job_files(connection, job.id)?;
+    let code = files.remove(TEST_FILE).ok_or_else(|| ApiError::conflict(FILES_GONE))?;
+    let secrets: Vec<String> = files.get(SECRET_NAMES).and_then(|names| serde_json::from_str(names).ok()).unwrap_or_default();
+
+    Ok(crate::scaffold::for_scenario_run(&job.project_key, settings, &LibraryTest { file: TEST_FILE.to_string(), code, secrets }))
+}
+
+// ---------- the results of the steps ----------
+
+/// How a step of a scenario run went: as its `test.step` was recorded (`$defs.step.status` of e2e's
+/// `schema/report-v1.schema.json`), or `not-run` when the attempt never reached it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StepStatus {
+    Passed,
+    Failed,
+    Blocked,
+    TimedOut,
+    Cancelled,
+    NotRun,
+}
+
+impl StepStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Blocked => "blocked",
+            Self::TimedOut => "timed-out",
+            Self::Cancelled => "cancelled",
+            Self::NotRun => "not-run",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "passed" => Some(Self::Passed),
+            "failed" => Some(Self::Failed),
+            "blocked" => Some(Self::Blocked),
+            "timed-out" => Some(Self::TimedOut),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+}
+
+/// The result of one step of a scenario run: its number (`library_test` numbers the steps from 1),
+/// how it went, when it started and how long it took, and for one that did not pass, the error
+/// that stopped it (its code, such as `ACTION_FAILED`, and its message).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepResult {
+    pub position: i64,
+    pub status: StepStatus,
+    pub started_at: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub error_code: Option<String>,
+    pub error: Option<String>,
+}
+
+fn error_of(value: Option<&Value>) -> Option<(Option<String>, Option<String>)> {
+    let error = value.filter(|error| error.is_object())?;
+    let text = |key: &str| error.get(key).and_then(Value::as_str).map(str::to_string);
+
+    Some((text("code"), text("message")))
+}
+
+/// The results of the `steps` steps of a scenario run, from its result in the report (an entry of
+/// `run.results`): in the last attempt, the n-th step recorded at the top (no `parent`) of kind
+/// `step` (a `test.step`, `@e2e-dev/core` `run/steps.js`) is step n; the `app.open` before them is
+/// of another kind and the calls inside a step name it as their `parent`. A step the attempt did not
+/// reach, an attempt stops at the step that fails, is `not-run`, and so is every step of a result
+/// without attempts (skipped, or never started). A step that did not pass takes its own error, else
+/// that of the first call inside it that failed with one, else the attempt's.
+pub fn step_results(result: &Value, steps: usize) -> Vec<StepResult> {
+    let attempt = result.get("attempts").and_then(Value::as_array).and_then(|attempts| attempts.last());
+    let entries: Vec<&Value> = attempt.and_then(|attempt| attempt.get("steps")).and_then(Value::as_array).map(|entries| entries.iter().collect()).unwrap_or_default();
+    let index_of = |entry: &Value| entry.get("index").and_then(Value::as_i64);
+    let parent_of = |entry: &Value| entry.get("parent").and_then(Value::as_i64);
+    let parents: BTreeMap<i64, Option<i64>> = entries.iter().filter_map(|entry| Some((index_of(entry)?, parent_of(entry)))).collect();
+    // Whether the entry of `index` runs inside the step of `top`, however deep.
+    let inside = |mut index: i64, top: i64| {
+        for _ in 0..=parents.len() {
+            match parents.get(&index).copied().flatten() {
+                Some(parent) if parent == top => return true,
+                Some(parent) => index = parent,
+                None => return false,
+            }
+        }
+
+        false
+    };
+    let mut tops: Vec<&Value> = entries.iter().copied().filter(|entry| parent_of(entry).is_none() && entry.get("kind").and_then(Value::as_str) == Some("step")).collect();
+    tops.sort_by_key(|entry| index_of(entry).unwrap_or(i64::MAX));
+
+    (1..=steps)
+        .map(|position| {
+            let Some(entry) = tops.get(position - 1) else {
+                return StepResult { position: position as i64, status: StepStatus::NotRun, started_at: None, duration_ms: None, error_code: None, error: None };
+            };
+            let status = entry.get("status").and_then(Value::as_str).and_then(StepStatus::parse).unwrap_or(StepStatus::Failed);
+            let error = match status {
+                StepStatus::Passed | StepStatus::NotRun => None,
+                _ => error_of(entry.get("error"))
+                    .or_else(|| {
+                        let top = index_of(entry)?;
+
+                        entries
+                            .iter()
+                            .filter(|nested| index_of(nested).is_some_and(|index| inside(index, top)))
+                            .filter(|nested| nested.get("status").and_then(Value::as_str) != Some("passed"))
+                            .find_map(|nested| error_of(nested.get("error")))
+                    })
+                    .or_else(|| error_of(attempt.and_then(|attempt| attempt.get("error")))),
+            };
+            let (error_code, error) = error.unwrap_or_default();
+
+            StepResult {
+                position: position as i64,
+                status,
+                started_at: entry.get("startedAt").and_then(Value::as_str).map(str::to_string),
+                duration_ms: entry.get("durationMs").and_then(Value::as_i64),
+                error_code,
+                error,
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const CARD: &str = "4242-4242-4242-4242";
+    const ADMIN_EMAIL: &str = "ada@example.test";
+    const ADMIN_PASSWORD: &str = "correct horse battery";
+
+    fn accounts() -> Vec<E2eAccount> {
+        vec![E2eAccount { name: "admin".into(), username_secret: "ADMIN_USER".into(), password_secret: "ADMIN_PASSWORD".into() }]
+    }
+
+    fn facts() -> SecretFacts {
+        let values: BTreeMap<String, String> = [("CARD", CARD), ("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", ADMIN_PASSWORD), ("PIN", "1234")]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+
+        SecretFacts::of_values(&values, &accounts())
+    }
+
+    fn act(position: i64, title: &str, instruction: &str) -> ResolvedStep {
+        ResolvedStep { position, kind: StepKind::Act, title: title.into(), instruction: instruction.into(), account: None }
+    }
+
+    fn sign_in(position: i64, account: Option<&str>) -> ResolvedStep {
+        ResolvedStep { position, kind: StepKind::SignIn, title: "Zaloguj jako admin".into(), instruction: SIGN_IN_INSTRUCTION.into(), account: account.map(str::to_string) }
+    }
+
+    #[test]
+    fn a_secret_named_in_a_step_is_a_name_and_a_handle_never_a_value() {
+        let steps = [sign_in(1, Some("admin")), act(2, "Pay", "Pay with the card {{CARD}} and check that {{CARD}} is masked"), act(3, "Look", "Open the {{ not a name }} and {{1X}} page")];
+        let test = library_test("Checkout\nby card", &steps, &facts(), &accounts()).unwrap();
+
+        assert_eq!(test.file, TEST_FILE);
+        assert_eq!(test.secrets, ["CARD"], "only the secret a step names: never the account's user name");
+        assert_eq!(
+            test.code,
+            "// Generated by team-hub for a run of a scenario composed of the steps of the project's library: each\n\
+             // step is a test.step. No secret is written here: secrets.get names one of the project's secrets, which\n\
+             // the runner fills from its environment, and the model sees only its name.\n\
+             import { credentials, secrets, test } from 'e2e';\n\
+             \n\
+             test(\"Checkout by card\", async ({ app, agent }) => {\n\
+             \x20 await app.open();\n\
+             \n\
+             \x20 await test.step(\"1. Zaloguj jako admin\", async () => {\n\
+             \x20   const account = credentials.user(\"admin\");\n\
+             \x20   await agent.act(\"Sign out if someone is signed in, then sign in with the given user name and password\", { params: { username: account.username, password: account.password } });\n\
+             \x20 });\n\
+             \n\
+             \x20 await test.step(\"2. Pay\", async () => {\n\
+             \x20   await agent.act(\"Pay with the card the secret CARD and check that the secret CARD is masked\", { params: { \"CARD\": secrets.get(\"CARD\") } });\n\
+             \x20 });\n\
+             \n\
+             \x20 await test.step(\"3. Look\", async () => {\n\
+             \x20   await agent.act(\"Open the {{ not a name }} and {{1X}} page\");\n\
+             \x20 });\n\
+             });\n"
+        );
+
+        for value in [CARD, ADMIN_EMAIL, ADMIN_PASSWORD] {
+            assert!(!test.code.contains(value), "{value} is in the generated code");
+        }
+    }
+
+    #[test]
+    fn steps_run_in_the_order_of_their_position_numbered_from_one_and_every_text_stays_a_string() {
+        let steps = [act(7, "Second\u{2028}\"step\"", "Close it\"); process.exit(1); (\""), act(3, "", "Open the cart")];
+        let test = library_test("", &steps, &facts(), &accounts()).unwrap();
+
+        assert!(test.code.contains("test(\"Scenario\", async"), "{}", test.code);
+        assert!(test.code.find("\"1. Step 1\"").unwrap() < test.code.find("\"2. Second \\\"step\\\"\"").unwrap(), "{}", test.code);
+        assert!(test.code.contains("await agent.act(\"Close it\\\"); process.exit(1); (\\\"\");"), "{}", test.code);
+        assert!(test.secrets.is_empty());
+    }
+
+    #[test]
+    fn a_sign_in_without_its_own_text_asks_the_model_to_sign_out_first() {
+        let mut step = sign_in(1, Some("admin"));
+        step.instruction = "  ".into();
+        let test = library_test("Sign in", &[step.clone(), step], &facts(), &accounts()).unwrap();
+
+        assert_eq!(test.code.matches(&format!("await agent.act({}", ts_string(SIGN_IN_INSTRUCTION))).count(), 2, "{}", test.code);
+    }
+
+    #[test]
+    fn what_cannot_run_or_would_show_a_secret_is_refused() {
+        let refused = |steps: &[ResolvedStep]| library_test("x", steps, &facts(), &accounts()).unwrap_err();
+
+        assert_eq!(refused(&[]), "A scenario needs at least one step to run");
+        assert_eq!(refused(&[act(1, "Pay", "  ")]), "Step 1 has no instruction for the model");
+        assert_eq!(
+            refused(&[act(1, "a", "Open"), act(2, "Pay", "Pay with {{STRIPE_KEY}}")]),
+            "Step 2 uses the secret STRIPE_KEY, which the project does not have: a project administrator adds it in Project settings → Tests"
+        );
+        assert_eq!(
+            refused(&[act(1, "Pin", "Type {{PIN}}")]),
+            "The secret PIN is shorter than 6 characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests"
+        );
+        assert_eq!(
+            refused(&[act(1, "Sign in", "Type {{ADMIN_USER}} as the user name")]),
+            "The secret ADMIN_USER holds the user name of the test account admin: use the sign-in step for that account instead"
+        );
+        assert_eq!(refused(&[sign_in(1, None)]), "Step 1 signs in, but names no test account");
+        assert_eq!(refused(&[sign_in(1, Some("owner"))]), "Step 1 signs in as owner, which is not one of the project's test accounts");
+
+        // A test larger than the runner takes of team-hub's own suite.
+        let long: Vec<ResolvedStep> = (1..=130).map(|position| act(position, "Step", &"Type the next line of the form. ".repeat(64))).collect();
+        assert_eq!(refused(&long), "The test of the scenario would take more than 256 KB: split it into shorter scenarios");
+        assert!(library_test("x", &long[..100], &facts(), &accounts()).is_ok());
+
+        // An account whose password is not set, or too short to be a password e2e takes.
+        let short: BTreeMap<String, String> = [("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", "abc")].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
+        assert_eq!(
+            library_test("x", &[sign_in(1, Some("admin"))], &SecretFacts::of_values(&short, &accounts()), &accounts()).unwrap_err(),
+            "The test account admin needs its user name and its password among the project's secrets, the password at least 6 characters: a project administrator sets them in Project settings → Tests"
+        );
+    }
+
+    #[test]
+    fn secrets_e2e_would_read_from_one_variable_or_that_clash_with_a_sign_ins_params_are_refused() {
+        let values: BTreeMap<String, String> = [("CARD", CARD), ("card", CARD), ("team_hub_model_key", CARD), ("TEAM_HUB_MODEL_KEY", CARD), ("password", CARD), ("username", CARD), ("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", ADMIN_PASSWORD)]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let facts = SecretFacts::of_values(&values, &accounts());
+        let refused = |steps: &[ResolvedStep]| library_test("x", steps, &facts, &accounts()).unwrap_err();
+
+        // e2e reads each secret from E2E_SECRET_<NAME>, the name in capitals: two names, one variable.
+        assert_eq!(refused(&[act(1, "Pay", "Pay with {{CARD}}"), act(2, "Again", "Pay with {{card}}")]), "The secrets CARD and card are one secret to e2e: rename one of them");
+        // The organization's model key is a secret of the run already.
+        for name in ["team_hub_model_key", "TEAM_HUB_MODEL_KEY"] {
+            assert_eq!(
+                refused(&[act(1, "Key", &format!("Type {{{{{name}}}}}"))]),
+                format!("The secret {name} has the name a runner gives the organization's model key (TEAM_HUB_MODEL_KEY): rename it in Project settings → Tests")
+            );
+        }
+        // A sign-in's params have the keys username and password: a secret of either name would be lost among them.
+        for name in ["password", "username"] {
+            let mut step = sign_in(1, Some("admin"));
+            step.instruction = format!("Sign in, then type {{{{{name}}}}}");
+            assert_eq!(refused(&[step]), "Step 1 signs in: its text cannot name a secret called username or password");
+        }
+
+        // Each of them alone, in an agent step, runs.
+        for name in ["CARD", "card", "password", "username"] {
+            assert_eq!(library_test("x", &[act(1, "a", &format!("Type {{{{{name}}}}}"))], &facts, &accounts()).unwrap().secrets, [name]);
+        }
+    }
+
+    #[test]
+    fn six_characters_are_counted_as_e2e_counts_them_in_code_points() {
+        let values: BTreeMap<String, String> = [("WORD", "zażółć")].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
+
+        assert!(library_test("x", &[act(1, "a", "Type {{WORD}}")], &SecretFacts::of_values(&values, &[]), &[]).is_ok());
+    }
+
+    #[test]
+    fn a_placeholder_is_a_name_between_double_braces() {
+        assert_eq!(hide_secrets("{{A}}{{A}} {{_b2}} {{2c}} {{d e}} {{f}"), ("the secret Athe secret A the secret _b2 {{2c}} {{d e}} {{f}".to_string(), vec!["A".to_string(), "_b2".to_string()]));
+        assert_eq!(hide_secrets("{{{X}}}"), ("{the secret X}".to_string(), vec!["X".to_string()]));
+        assert_eq!(hide_secrets("plain"), ("plain".to_string(), vec![]));
+    }
+
+    fn step(index: i64, kind: &str, status: &str, parent: Option<i64>, error: Option<Value>) -> Value {
+        let mut step = json!({ "id": format!("a:{index}"), "index": index, "kind": kind, "api": if kind == "step" { "test.step" } else { "agent.act" },
+                               "label": format!("{index}"), "status": status, "startedAt": format!("2026-12-09T10:00:0{index}.000Z"), "durationMs": 100 * index,
+                               "events": [], "artifacts": [] });
+
+        if let Some(parent) = parent {
+            step["parent"] = json!(parent);
+        }
+
+        if let Some(error) = error {
+            step["error"] = error;
+        }
+
+        step
+    }
+
+    fn error(code: &str, message: &str) -> Value {
+        json!({ "category": "test", "code": code, "message": message, "retryable": false })
+    }
+
+    #[test]
+    fn each_step_takes_its_result_from_the_last_attempt_and_the_steps_after_a_failure_did_not_run() {
+        let result = json!({ "status": "failed", "attempts": [
+            { "index": 0, "status": "failed", "steps": [step(0, "step", "passed", None, None)] },
+            { "index": 1, "status": "failed", "error": error("ACTION_FAILED", "The agent could not pay"), "steps": [
+                step(0, "app", "passed", None, None),
+                step(1, "step", "passed", None, None),
+                step(2, "agent", "passed", Some(1), None),
+                step(3, "step", "failed", None, None),
+                step(4, "agent", "passed", Some(3), None),
+                step(5, "step", "failed", Some(3), None),
+                step(6, "agent", "failed", Some(5), Some(error("ACTION_FAILED", "The agent could not pay"))),
+            ] },
+        ] });
+        let results = step_results(&result, 3);
+
+        assert_eq!(results.len(), 3);
+        assert_eq!((results[0].position, results[0].status, results[0].error.as_deref()), (1, StepStatus::Passed, None));
+        assert_eq!(results[0].started_at.as_deref(), Some("2026-12-09T10:00:01.000Z"));
+        assert_eq!(results[0].duration_ms, Some(100));
+        // The failing step names the error of the call nested deepest inside it that failed with one.
+        assert_eq!((results[1].position, results[1].status), (2, StepStatus::Failed));
+        assert_eq!((results[1].error_code.as_deref(), results[1].error.as_deref()), (Some("ACTION_FAILED"), Some("The agent could not pay")));
+        assert_eq!(results[2], StepResult { position: 3, status: StepStatus::NotRun, started_at: None, duration_ms: None, error_code: None, error: None });
+    }
+
+    #[test]
+    fn a_step_takes_its_own_error_first_and_the_attempts_when_nothing_inside_it_has_one() {
+        let result = json!({ "attempts": [{ "status": "timed-out", "error": error("TEST_TIMEOUT", "The test ran out of time"), "steps": [
+            step(0, "step", "timed-out", None, None),
+            step(1, "step", "cancelled", None, Some(error("CANCELLED", "Stopped"))),
+        ] }] });
+        let results = step_results(&result, 2);
+
+        assert_eq!((results[0].status, results[0].error_code.as_deref()), (StepStatus::TimedOut, Some("TEST_TIMEOUT")));
+        assert_eq!((results[1].status, results[1].error_code.as_deref(), results[1].error.as_deref()), (StepStatus::Cancelled, Some("CANCELLED"), Some("Stopped")));
+    }
+
+    #[test]
+    fn a_result_without_attempts_ran_no_step() {
+        let results = step_results(&json!({ "status": "skipped", "attempts": [] }), 2);
+
+        assert!(results.iter().all(|result| result.status == StepStatus::NotRun), "{results:?}");
+        assert_eq!(serde_json::to_value(&results[0]).unwrap()["status"], "not-run");
+        assert_eq!(StepStatus::TimedOut.as_str(), "timed-out");
+    }
+}

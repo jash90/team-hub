@@ -64,6 +64,31 @@ macro_rules! is_exploration {
 /// `is_exploration!` for queries: the run aliased `r` was an exploration of the app.
 pub const IS_EXPLORATION: &str = is_exploration!();
 
+/// Whether the run aliased `r` is that of a scenario composed in team-hub of the steps of the
+/// project's library (TEAM-84), as SQL: a `scenario-run` job produced it. Its report brings no
+/// record that tells it, so only the job does; the post that stores it ties the job before it says
+/// what the run's tests are (`routes::post_run`). Served by the index `e2e_job_by_run`.
+macro_rules! is_scenario_run {
+    () => {
+        "EXISTS (SELECT 1 FROM e2e_job sj WHERE sj.run_id = r.id AND sj.kind = 'scenario-run')"
+    };
+}
+
+/// `is_scenario_run!` for queries.
+pub const IS_SCENARIO_RUN: &str = is_scenario_run!();
+
+/// Whether the run aliased `r` is no run of the suite, as SQL: an exploration of the app
+/// (`is_exploration!`) or a scenario's run (`is_scenario_run!`). Neither is the project's latest run,
+/// gives its tests their history or results, or puts a test among the project's tests.
+macro_rules! is_aside {
+    () => {
+        concat!("(", is_exploration!(), " OR ", is_scenario_run!(), ")")
+    };
+}
+
+/// `is_aside!` for queries.
+pub const IS_ASIDE: &str = is_aside!();
+
 /// Whether the test aliased `t` is the result of an exploration, as SQL: its virtual file is
 /// `explore` and the run it was last seen in carries a record of one, whether that run explored
 /// only or also ran the suite. It verifies no issue, so it is never linked to one: a result says
@@ -80,7 +105,9 @@ pub const IS_EXPLORATION_TEST: &str = is_exploration_test!();
 const RUN_COLUMNS: &str = concat!(
     "r.id, p.key, r.name, r.format, r.status, r.branch, r.commit_sha, r.pr_number, r.ci_url, r.runner, r.error, r.started_at,
     r.duration_ms, r.total, r.passed, r.failed, r.flaky, r.skipped, r.agent_steps, r.model_calls, r.model_tokens, r.cost_usd, r.created_by, r.created_at, ",
-    is_exploration!()
+    is_exploration!(),
+    ", ",
+    is_scenario_run!()
 );
 
 fn map_run(row: &Row) -> rusqlite::Result<E2eRun> {
@@ -112,6 +139,7 @@ fn map_run(row: &Row) -> rusqlite::Result<E2eRun> {
         created_by: row.get(22)?,
         created_at: row.get(23)?,
         explored: row.get(24)?,
+        scenario_run: row.get(25)?,
     })
 }
 
@@ -131,7 +159,7 @@ pub fn run_by_id(connection: &Connection, id: Id) -> ApiResult<Option<(E2eRun, I
         connection,
         &format!("SELECT {RUN_COLUMNS}, r.project_id FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.id = ?1"),
         [id],
-        |row| Ok((map_run(row)?, row.get(25)?)),
+        |row| Ok((map_run(row)?, row.get(26)?)),
     )
 }
 
@@ -145,12 +173,12 @@ pub fn project_runs(connection: &Connection, project_id: Id, limit: i64) -> ApiR
     )
 }
 
-/// A project's newest run of its suite: an exploration of the app is no run of its tests.
+/// A project's newest run of its suite: an exploration of the app, or a scenario's run, is no run of its tests.
 pub fn latest_suite_run(connection: &Connection, project_id: Id) -> ApiResult<Option<E2eRun>> {
     query_one(
         connection,
         &format!(
-            "SELECT {RUN_COLUMNS} FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.project_id = ?1 AND NOT {IS_EXPLORATION}
+            "SELECT {RUN_COLUMNS} FROM e2e_run r JOIN project p ON p.id = r.project_id WHERE r.project_id = ?1 AND NOT {IS_ASIDE}
              ORDER BY r.started_at DESC, r.id DESC LIMIT 1"
         ),
         [project_id],
@@ -249,7 +277,7 @@ fn recent_results(connection: &Connection, tests: &str, params: Vec<Value>) -> A
                       FROM e2e_result e
                       WHERE e.test_id IN ({tests})
                         AND e.run_id IN (SELECT r.id FROM e2e_run r WHERE r.project_id IN (SELECT project_id FROM e2e_test WHERE id IN ({tests}))
-                                           AND NOT {IS_EXPLORATION}
+                                           AND NOT {IS_ASIDE}
                                          ORDER BY r.started_at DESC, r.id DESC LIMIT {HISTORY_RUNS})
                       GROUP BY e.test_id, e.run_id) x
                 JOIN e2e_run r ON r.id = x.run_id)
@@ -344,14 +372,14 @@ fn test_issues(connection: &Connection, viewer: &AuthUser, tests: &str, mut para
 }
 
 /// Whether the test aliased `t`, whose last run is aliased `r`, was seen in a run of the suite, as
-/// SQL; a test only explorations ran (the sign-in of one started signed in) is none of the suite's.
-/// Its `last_*` columns come from a run of the suite whenever it has one (`ingest::refresh_tests`),
-/// so only a test whose last run is an exploration is looked up.
+/// SQL; a test only explorations ran (the sign-in of one started signed in), or only scenarios' runs
+/// (TEAM-84), is none of the suite's. Its `last_*` columns come from a run of the suite whenever it
+/// has one (`ingest::refresh_tests`), so only a test whose last run is no run of the suite is looked up.
 pub(crate) const ANY_SUITE_RESULT: &str = concat!(
     "(CASE WHEN NOT ",
-    is_exploration!(),
+    is_aside!(),
     " THEN 1 ELSE EXISTS (SELECT 1 FROM e2e_result se JOIN e2e_run r ON r.id = se.run_id WHERE se.test_id = t.id AND NOT ",
-    is_exploration!(),
+    is_aside!(),
     ") END)"
 );
 
@@ -626,7 +654,10 @@ mod tests {
         assert!(IS_EXPLORATION.contains(&format!("xt.file != '{}'", crate::report::EXPLORE_FILE)));
         assert!(IS_EXPLORATION.contains(&format!("xj.kind = '{}'", crate::types::E2eJobKind::Explore.as_str())));
         assert!(IS_EXPLORATION.contains("xe.setup = 0"));
-        assert!(RUN_COLUMNS.ends_with(IS_EXPLORATION));
+        assert!(RUN_COLUMNS.ends_with(&format!("{IS_EXPLORATION}, {IS_SCENARIO_RUN}")));
+        assert!(IS_SCENARIO_RUN.contains(&format!("sj.kind = '{}'", crate::types::E2eJobKind::ScenarioRun.as_str())));
+        assert_eq!(IS_ASIDE, format!("({IS_EXPLORATION} OR {IS_SCENARIO_RUN})"));
+        assert!(ANY_SUITE_RESULT.contains(IS_ASIDE));
         assert!(IS_EXPLORATION_TEST.contains(&format!("t.file = '{}'", crate::report::EXPLORE_FILE)));
         assert!(RESULT_COLUMNS.ends_with(IS_EXPLORATION_TEST));
     }

@@ -2,7 +2,8 @@
 
 /**
  * What a job does: run the suite, only list its tests, explore the app toward a goal with
- * `e2e explore`, or verify the tests made from an exploration before they go to the repository
- * as a pull request (`scenarios`, TEAM-30) (`docs/e2e-jobs.md`).
+ * `e2e explore`, verify the tests made from an exploration before they go to the repository
+ * as a pull request (`scenarios`, TEAM-30), or run a scenario composed in team-hub of the steps of
+ * the project's library in team-hub's own suite (`scenario-run`, TEAM-84) (`docs/e2e-jobs.md`).
  */
-export type E2eJobKind = "run" | "list" | "explore" | "scenarios";
+export type E2eJobKind = "run" | "list" | "explore" | "scenarios" | "scenario-run";

@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::ingest::{delete_run, delete_test, project_keys, refresh_run_tests, set_manual_link, store_run, RunMeta};
-use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorations, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_EXPLORATION, IS_EXPLORATION_TEST};
+use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorations, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_ASIDE, IS_EXPLORATION, IS_EXPLORATION_TEST, IS_SCENARIO_RUN};
 use crate::types::{
     E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eFileFindings, E2eFindingIssues, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession,
 };
@@ -152,6 +152,18 @@ async fn post_run(
         let mut run = report::parse(&body, content_type.as_deref())?;
         run.find_issue_keys(&projects);
 
+        // The report of a scenario's run (TEAM-84): its test is no test of the suite, so a key in the
+        // scenario's name links it to no issue. Known by its job alone, which is tied after the run
+        // is stored, so asked here.
+        let scenario_run = match of_job.job {
+            Some(job_id) => app.read(|connection| jobs::kind_of(connection, job_id))? == Some(crate::types::E2eJobKind::ScenarioRun),
+            None => false,
+        };
+
+        if scenario_run {
+            run.results.iter_mut().for_each(|result| result.issue_keys.clear());
+        }
+
         let in_body = match run.format {
             "json" => serde_json::from_slice::<WithMeta>(&body).ok().and_then(|document| document.meta),
             _ => None,
@@ -176,6 +188,11 @@ async fn post_run(
                 // Tied to an `explore` job, the run is an exploration, which `store_run` may not have
                 // known: its sign-in gives way to what the suite's runs said of it.
                 if stored.created && run.explore.is_some() && is_exploration_run(tx, stored.run_id)? {
+                    refresh_run_tests(tx, stored.run_id)?;
+                }
+
+                // So does a scenario's run: its results give way to the suite's.
+                if stored.created && scenario_run {
                     refresh_run_tests(tx, stored.run_id)?;
                 }
             }
@@ -280,6 +297,12 @@ fn is_exploration_run(connection: &Connection, run_id: Id) -> ApiResult<bool> {
     Ok(query_one(connection, &format!("SELECT {IS_EXPLORATION} FROM e2e_run r WHERE r.id = ?1"), [run_id], |row| row.get::<_, bool>(0))?.unwrap_or(false))
 }
 
+/// Whether the test was seen in scenarios' runs alone (TEAM-84): its last run is one, which it is
+/// only when no run of the suite has it (`ingest::refresh_tests`). It verifies no issue either.
+fn is_scenario_result(connection: &Connection, test_id: Id) -> ApiResult<bool> {
+    Ok(query_one(connection, &format!("SELECT 1 FROM e2e_test t JOIN e2e_run r ON r.id = t.last_run_id WHERE t.id = ?1 AND {IS_SCENARIO_RUN}"), [test_id], |row| row.get::<_, i64>(0))?.is_some())
+}
+
 /// Whether the test is the result of an exploration (`project_tests` leaves it out): it verifies
 /// no issue, so linking it would count an exploration among an issue's tests. Each of its results
 /// says so (`E2eRunResult.exploration`), for "Create bug" not to make an issue it cannot link.
@@ -294,6 +317,10 @@ async fn set_link(app: App, user: AuthUser, test_id: Id, issue_key: String, link
 
             if linked && is_exploration_result(tx, test_id)? {
                 return Err(ApiError::bad_request("The result of an exploration is no test and verifies no issue"));
+            }
+
+            if linked && is_scenario_result(tx, test_id)? {
+                return Err(ApiError::bad_request("The test of a scenario run in team-hub is no test of the suite and verifies no issue"));
             }
 
             let (issue_id, _) = issue_access(tx, &user, &issue_key)?;
@@ -325,7 +352,7 @@ pub fn issue_panel(connection: &Connection, issue: &IssueRow, viewer: &AuthUser)
     if tests.is_empty() {
         let in_use: Option<Id> = query_one(
             connection,
-            &format!("SELECT r.id FROM e2e_run r WHERE r.project_id = ?1 AND NOT {IS_EXPLORATION} LIMIT 1"),
+            &format!("SELECT r.id FROM e2e_run r WHERE r.project_id = ?1 AND NOT {IS_ASIDE} LIMIT 1"),
             [issue.project_id],
             |row| row.get(0),
         )?;

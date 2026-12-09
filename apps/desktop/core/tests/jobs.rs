@@ -1143,7 +1143,7 @@ async fn a_claim_says_the_runner_can_list_explore_and_take_the_organizations_mod
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite"]));
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"]));
 }
 
 /// A monorepo shaped like accounting-app: the framework declared in the root package.json and
@@ -1462,6 +1462,65 @@ async fn an_exploration_of_a_project_with_only_an_app_runs_in_team_hubs_own_suit
     assert!(runner.run_next(&mut stopped).await.unwrap());
     assert_eq!(hub.job(again)["state"], "succeeded", "{:#?}", hub.job_log(again));
     assert!(!hub.job_log(again).iter().any(|line| line.starts_with("[runner] Installing e2e")));
+}
+
+/// The test of a scenario composed in team-hub, as the server writes it (`hub_mod_e2e::library_test`).
+const SCENARIO_TEST: &str = "import { credentials, secrets, test } from 'e2e';\n\ntest(\"Checkout\", async ({ app, agent }) => {\n  await app.open();\n\n  await test.step(\"1. Pay\", async () => {\n    await agent.act(\"Pay with the secret CARD\", { params: { \"CARD\": secrets.get(\"CARD\") } });\n  });\n});\n";
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scenario_composed_in_team_hub_runs_in_its_own_suite_with_the_organizations_model_and_its_key_hidden() {
+    let (bench, hub, _host) = ready("scenario-run", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    own_suite_ready(&bench, &hub);
+    handed_model(&hub, "messages");
+    // The suite the server hands with it: its config registers the secret the step names, and the test is among its files.
+    let mut handed = scaffold();
+    handed["files"][1]["content"] = json!(format!("{}\n// secrets: {{ \"CARD\": process.env.CARD }}\n", handed["files"][1]["content"].as_str().unwrap()));
+    handed["files"].as_array_mut().unwrap().push(json!({ "path": "tests/scenario.e2e.ts", "content": SCENARIO_TEST }));
+    hub.state().e2e.scaffold = handed;
+    let job = hub.queue_scenario_run_job("http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!((&done["state"], &done["error"]), (&json!("succeeded"), &Value::Null), "{log:#?}");
+    // Nothing is cloned: team-hub's suite is installed, the scenario runs, its report goes to the job's run.
+    assert_eq!(steps(&hub, job), vec!["installing", "running", "uploading"]);
+    assert!(log.iter().any(|line| line == "[runner] Running the scenario tests/scenario.e2e.ts with e2e.team-hub-scenario-run.config.ts (team-hub's own suite)"), "{log:#?}");
+    // Whatever repository the project has: the job checks none out, and says nothing of it.
+    assert!(log.iter().any(|line| line == "[runner] A scenario composed in team-hub runs in team-hub's own e2e suite, which opens the app"), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains("no repository") || line.contains("No e2e suite in the repository")), "{log:#?}");
+    assert!(hub.state().writes.iter().any(|(method, to, _)| method == "POST" && *to == format!("/projects/WEB/runs?job={job}")));
+
+    let run_id = done["runId"].as_i64().unwrap();
+    let seen = hub.state().e2e.reports[&run_id]["seen"].clone();
+    assert_eq!(seen["args"], json!(["run", "tests/scenario.e2e.ts", "--config", "e2e.team-hub-scenario-run.config.ts", "--output", ".e2e", "--retries", "0", "--video=on", "--trace=on"]));
+    assert!(seen["cwd"].as_str().unwrap().ends_with(&format!("/jobs/{job}/suite")), "{seen:#}");
+    // The organization's key only in the process's environment, registered as a secret by the config, masked in the log.
+    assert_eq!(seen["key"], "sk-org-model-key-0001");
+    let config = seen["config"].as_str().unwrap();
+    assert!(config.contains("import config from \"./e2e.config.ts\";") && config.contains("createAnthropic"), "{config}");
+    assert!(config.contains("{ ...config.secrets, TEAM_HUB_MODEL_KEY: key }") && !config.contains("sk-org-model-key-0001"), "{config}");
+    assert!(log.iter().any(|line| line == "model key ***"), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains("sk-org-model-key-0001") || line.contains(ADMIN_PASSWORD)), "{log:#?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scenario_whose_suite_came_without_its_test_fails_and_says_why() {
+    let (bench, hub, _host) = ready("scenario-no-test", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    own_suite_ready(&bench, &hub);
+    handed_model(&hub, "messages");
+    let job = hub.queue_scenario_run_job("http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "failed");
+    assert_eq!(done["error"], "team-hub's own suite came without the scenario's test, tests/scenario.e2e.ts. Update team-hub.");
 }
 
 #[cfg(unix)]

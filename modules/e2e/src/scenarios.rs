@@ -191,7 +191,7 @@ fn title_text(value: Option<&Value>, fallback: String) -> String {
 }
 
 /// `text`, cut to at most `max` UTF-8 bytes on a character's boundary and ended with "…" when cut.
-fn cut_bytes(text: String, max: usize) -> String {
+pub(crate) fn cut_bytes(text: String, max: usize) -> String {
     if text.len() <= max {
         return text;
     }

@@ -50,6 +50,12 @@ pub const EXPLORE_CONFIG: &str = "e2e.team-hub-explore.config.ts";
 /// The config the tests made from an exploration are verified with, written beside the suite's own
 /// (docs/e2e-jobs.md → "Scenarios from an exploration").
 pub const SCENARIOS_CONFIG: &str = "e2e.team-hub-scenarios.config.ts";
+/// The config a scenario composed in team-hub runs with, written beside team-hub's own suite's
+/// (docs/e2e-jobs.md → "Running a scenario").
+pub const SCENARIO_RUN_CONFIG: &str = "e2e.team-hub-scenario-run.config.ts";
+/// The test of a scenario composed in team-hub, among the files of team-hub's own suite: the one name
+/// the server gives it (`hub_mod_e2e::library_test::TEST_FILE`).
+pub const SCENARIO_RUN_FILE: &str = "tests/scenario.e2e.ts";
 /// The files of tests one job verifies, at most, and what they hold together.
 const MAX_SCENARIO_FILES: usize = 16;
 const MAX_SCENARIO_BYTES: usize = 1024 * 1024;
@@ -146,9 +152,15 @@ impl TestJob {
         self.kind == "scenarios"
     }
 
+    /// The job runs a scenario composed in team-hub of the steps of the project's library, in
+    /// team-hub's own suite (`scenario-run`, TEAM-84).
+    pub fn runs_scenario(&self) -> bool {
+        self.kind == "scenario-run"
+    }
+
     /// Its tests or exploration take agent steps: the organization's model goes with it.
     fn takes_model(&self) -> bool {
-        self.explores() || self.verifies_scenarios()
+        self.explores() || self.verifies_scenarios() || self.runs_scenario()
     }
 
     /// It checks a repository out: every job but an exploration of a project with only an app.
@@ -245,8 +257,9 @@ pub struct JobScaffold {
 }
 
 /// What `scaffold` is, checked: a folder of the repository that is neither hidden nor out of it, and
-/// the files team-hub writes there (`package.json`, `e2e.config.ts`, `README.md`, `.gitignore` and
-/// setup tests in `tests/setup`), none twice, not too many nor too large.
+/// the files team-hub writes there (`package.json`, `e2e.config.ts`, `README.md`, `.gitignore`,
+/// setup tests in `tests/setup`, and the test of a scenario's run, `SCENARIO_RUN_FILE`), none twice,
+/// not too many nor too large.
 pub fn checked_scaffold(scaffold: &JobScaffold) -> Result<(&str, Vec<&ScenarioFile>), String> {
     let normal = |path: &str| {
         is_inside_path(path)
@@ -268,7 +281,7 @@ pub fn checked_scaffold(scaffold: &JobScaffold) -> Result<(&str, Vec<&ScenarioFi
 
     for file in &scaffold.files {
         let setup = file.path.strip_prefix("tests/setup/").is_some_and(|name| !name.contains('/') && name.ends_with(".setup.e2e.ts") && normal(name));
-        let known = matches!(file.path.as_str(), "package.json" | "e2e.config.ts" | "README.md" | ".gitignore") || setup;
+        let known = matches!(file.path.as_str(), "package.json" | "e2e.config.ts" | "README.md" | ".gitignore" | SCENARIO_RUN_FILE) || setup;
 
         if !known || !seen.insert(file.path.as_str()) {
             return Err(format!("\"{}\" is not a file of team-hub's own suite.", file.path));
@@ -336,6 +349,15 @@ pub fn scenarios_arguments(job: &TestJob, files: &[&ScenarioFile]) -> Vec<String
     arguments.extend([format!("--video={}", mode(&job.video, "off")), format!("--trace={}", mode(&job.trace, "off"))]);
 
     arguments
+}
+
+/// What `npx` runs for a scenario composed in team-hub (docs/e2e-jobs.md → "Running a scenario"):
+/// `e2e run` of its test alone, with the config that adds the organization's model, one attempt (the
+/// steps of a scenario are reported as they went, not as a retry made them go), and a video and a
+/// trace whatever the job says: a scenario's run always records them. Nothing of the project's run
+/// arguments or filters: the suite is team-hub's own.
+pub fn scenario_run_arguments() -> Vec<String> {
+    owned(&["--no", "--", "e2e", "run", SCENARIO_RUN_FILE, "--config", SCENARIO_RUN_CONFIG, "--output", DEFAULT_OUTPUT, "--retries", "0", "--video=on", "--trace=on"])
 }
 
 /// The files of `wanted` that a listing of the suite (`e2e list --reporter json`) does not name: the
@@ -1114,9 +1136,10 @@ impl JobRunner {
             }
         }
 
-        session.push(match job.has_repository() {
-            true => "[runner] No e2e suite in the repository: team-hub's own suite is made beside the checkout, and nothing of the repository is installed",
-            false => "[runner] The project has no repository: team-hub's own e2e suite opens the app",
+        session.push(match (job.runs_scenario(), job.has_repository()) {
+            (true, _) => "[runner] A scenario composed in team-hub runs in team-hub's own e2e suite, which opens the app",
+            (false, true) => "[runner] No e2e suite in the repository: team-hub's own suite is made beside the checkout, and nothing of the repository is installed",
+            (false, false) => "[runner] The project has no repository: team-hub's own e2e suite opens the app",
         });
 
         // The app it opens, unless the project's variables name another.
@@ -1179,6 +1202,11 @@ impl JobRunner {
             return Err(Failure::because(format!(
                 "This runner runs as root and has no user \"{name}\" to run a repository's code as. Create that user in its image, or name another with RUNNER_JOB_USER."
             )));
+        }
+
+        // A scenario composed in team-hub is a test of team-hub's own suite: nothing to run without it.
+        if job.runs_scenario() && !scaffold.is_some_and(|scaffold| scaffold.files.iter().any(|file| file.path == SCENARIO_RUN_FILE)) {
+            return Err(Failure::because(format!("team-hub's own suite came without the scenario's test, {SCENARIO_RUN_FILE}. Update team-hub.")));
         }
 
         let source = folder.join("src");
@@ -1257,7 +1285,25 @@ impl JobRunner {
             return self.verify_scenarios(job, scenarios, folder, &place, model, owner, session, stop).await;
         }
 
-        let (command, output, arguments) = if job.explores() {
+        let (command, output, arguments) = if job.runs_scenario() {
+            // Always in team-hub's own suite, which holds the scenario's test: its config registers
+            // the secrets the steps name, and this one adds the organization's model to it.
+            if !place.own {
+                return Err(Failure::because("A scenario composed in team-hub runs in team-hub's own suite, and the job came without it. Update team-hub."));
+            }
+
+            self.step(session, "running", false).await?;
+
+            if let Some(model) = model {
+                only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
+            }
+
+            write_below(folder, &place.below, SCENARIO_RUN_CONFIG, scenario_run_config(&place.config, job.id, model).as_bytes(), owner)
+                .map_err(|error| Failure::because(format!("The config of the scenario's run could not be written: {error}")))?;
+            session.push(&format!("[runner] Running the scenario {SCENARIO_RUN_FILE} with {SCENARIO_RUN_CONFIG} (team-hub's own suite)"));
+
+            ("e2e run", DEFAULT_OUTPUT.to_string(), scenario_run_arguments())
+        } else if job.explores() {
             self.step(session, "exploring", false).await?;
 
             let app_url = job.app_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| Failure::because("The job names no address of an app to explore."))?;
@@ -1298,7 +1344,7 @@ impl JobRunner {
         // A report that came with the repository must not pass for this run's.
         let report = suite.join(&output).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);
-        session.watching = job.explores();
+        session.watching = job.explores() || job.runs_scenario();
         let ended = self.exec_with(session, stop, "npx", &arguments, &suite, None, &only_for_it).await;
         session.watching = false;
 
@@ -1974,22 +2020,48 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
 /// from `MODEL_KEY_VARIABLE`: the key itself is never in the file. The config says in the log
 /// which model it took.
 pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64, model: Option<&JobModel>) -> String {
-    team_hub_config(suite_config, Some(app_url), job_id, model)
+    team_hub_config(suite_config, Purpose::Explore(app_url), job_id, model)
 }
 
 /// The config the tests made from an exploration are verified with (docs/e2e-jobs.md → "Scenarios
 /// from an exploration"): the suite's own, as it is, so they run as they will once merged, with the
 /// organization's `model` as for an exploration (`explore_config`) when one went with the job.
 pub fn scenarios_config(suite_config: &str, job_id: i64, model: Option<&JobModel>) -> String {
-    team_hub_config(suite_config, None, job_id, model)
+    team_hub_config(suite_config, Purpose::Scenarios, job_id, model)
 }
 
-/// `explore_config` with `app_url`, `scenarios_config` without.
-fn team_hub_config(suite_config: &str, app_url: Option<&str>, job_id: i64, model: Option<&JobModel>) -> String {
+/// The config a scenario composed in team-hub runs with (docs/e2e-jobs.md → "Running a scenario"):
+/// team-hub's own suite's, as it is (it opens the app from `APP_URL` and registers the secrets the
+/// scenario's steps name), with the organization's `model` as for an exploration (`explore_config`).
+pub fn scenario_run_config(suite_config: &str, job_id: i64, model: Option<&JobModel>) -> String {
+    team_hub_config(suite_config, Purpose::ScenarioRun, job_id, model)
+}
+
+/// What a config of the runner's is for.
+#[derive(Clone, Copy)]
+enum Purpose<'a> {
+    /// An exploration, its first target opening this address.
+    Explore(&'a str),
+    /// The verification of the tests made from an exploration.
+    Scenarios,
+    /// A scenario composed in team-hub.
+    ScenarioRun,
+}
+
+/// `explore_config`, `scenarios_config` and `scenario_run_config`. With the organization's model,
+/// its key is registered as one of the run's secrets (`MODEL_KEY_VARIABLE`), merged into the suite's
+/// own: e2e redacts the key variables of the providers it knows, but not this one, which a key passed
+/// in code is (`docs/reference/security.mdx` → "Provider keys"), so a key that showed on a page or in
+/// a tool result would otherwise reach the report and the trace as it is.
+fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model: Option<&JobModel>) -> String {
     let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
     let base = text(&format!("./{suite_config}"));
-    let mut config = match app_url {
-        Some(app_url) => format!(
+    let app_url = match purpose {
+        Purpose::Explore(app_url) => Some(app_url),
+        Purpose::Scenarios | Purpose::ScenarioRun => None,
+    };
+    let mut config = match purpose {
+        Purpose::Explore(app_url) => format!(
             "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
              // target opening the address the exploration was asked for instead of starting the app itself.\n\
              import config from {base};\n\
@@ -1998,9 +2070,14 @@ fn team_hub_config(suite_config: &str, app_url: Option<&str>, job_id: i64, model
              const [first, ...others] = config.targets;\n",
             text(app_url)
         ),
-        None => format!(
+        Purpose::Scenarios => format!(
             "// Written by the team-hub runner for test job {job_id}, which verifies tests made from an exploration:\n\
              // the suite's own config, with the organization's model where the suite brings none.\n\
+             import config from {base};\n"
+        ),
+        Purpose::ScenarioRun => format!(
+            "// Written by the team-hub runner for test job {job_id}, which runs a scenario composed in team-hub:\n\
+             // team-hub's own suite's config, with the organization's model.\n\
              import config from {base};\n"
         ),
     };
@@ -2081,6 +2158,11 @@ fn team_hub_config(suite_config: &str, app_url: Option<&str>, job_id: i64, model
          \n\
          const agents = suiteHasModel ? config.agents : {{ ...config.agents, default: {{ ...own, model: await organizationModel() }} }};\n\
          \n\
+         // The organization's key is one of the run's secrets, beside the suite's own, so that e2e redacts it\n\
+         // wherever it shows; a value shorter than e2e takes for a secret is left out rather than refused.\n\
+         const key = process.env.{MODEL_KEY_VARIABLE};\n\
+         const secrets = key !== undefined && [...key].length >= 6 ? {{ ...config.secrets, {MODEL_KEY_VARIABLE}: key }} : config.secrets;\n\
+         \n\
          // Once, though every process of the run loads the config.\n\
          if (process.env.TEAM_HUB_MODEL_SAID === undefined) {{\n\
          \x20 process.env.TEAM_HUB_MODEL_SAID = \"1\";\n\
@@ -2090,6 +2172,7 @@ fn team_hub_config(suite_config: &str, app_url: Option<&str>, job_id: i64, model
          export default {{\n\
          \x20 ...config,\n\
          \x20 agents,\n\
+         \x20 ...(secrets === undefined ? {{}} : {{ secrets }}),\n\
          {targets}\
          }};\n"
     ));
@@ -2682,9 +2765,12 @@ fn send_results(
     ended: Option<i32>,
     said: &Said,
 ) -> Result<Vec<String>, String> {
-    let no_report = || match job.explores() {
-        true => no_exploration_report(shown, command, ended, said),
-        false => format!("The suite left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
+    let no_report = || match (job.explores(), job.runs_scenario(), &said.error_line) {
+        (true, _, _) => no_exploration_report(shown, command, ended, said),
+        // Two texts, not one with a tail: e2e's own line is shown as it is, never translated.
+        (false, true, Some(line)) => format!("The scenario's run left no report at {shown} ({command} ended with {}): {line}", exit_text(ended)),
+        (false, true, None) => format!("The scenario's run left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
+        (false, false, _) => format!("The suite left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
     };
     let meta = std::fs::symlink_metadata(report).map_err(|_| no_report())?;
 
@@ -2806,7 +2892,7 @@ mod tests {
             anthropic.contains("const agents = suiteHasModel ? config.agents : { ...config.agents, default: { ...own, model: await organizationModel() } };"),
             "{anthropic}"
         );
-        assert!(anthropic.contains("\n  ...config,\n  agents,\n  targets: ["), "{anthropic}");
+        assert!(anthropic.contains("\n  ...config,\n  agents,\n  ...(secrets === undefined ? {} : { secrets }),\n  targets: ["), "{anthropic}");
         assert!(anthropic.contains("\"[runner] Model: the suite's own model\" : \"[runner] Model: Anthropic / claude-sonnet-5-5 (the organization's key)\""), "{anthropic}");
         assert!(!anthropic.contains("openai-compatible"), "{anthropic}");
 
@@ -3290,6 +3376,15 @@ mod tests {
             assert!(checked_scaffold(&scaffold("e2e", &[OWN_SUITE_CONFIG, wrong])).is_err(), "file {wrong}");
         }
 
+        // The test of a scenario composed in team-hub, by its one name, and no other test file.
+        assert_eq!(checked_scaffold(&scaffold("e2e", &[OWN_SUITE_CONFIG, SCENARIO_RUN_FILE])).unwrap().1.len(), 2);
+
+        for wrong in ["tests/scenario-2.e2e.ts", "scenario.e2e.ts", "tests/x/scenario.e2e.ts", "tests/scenario.e2e.ts/x"] {
+            assert!(checked_scaffold(&scaffold("e2e", &[OWN_SUITE_CONFIG, wrong])).is_err(), "file {wrong}");
+        }
+
+        assert!(checked_scaffold(&scaffold("e2e", &[OWN_SUITE_CONFIG, SCENARIO_RUN_FILE, SCENARIO_RUN_FILE])).is_err());
+
         assert!(checked_scaffold(&scaffold("e2e", &["package.json"])).unwrap_err().contains("without its e2e.config.ts"));
         assert!(checked_scaffold(&scaffold("e2e", &[OWN_SUITE_CONFIG, OWN_SUITE_CONFIG])).is_err());
         assert!(checked_scaffold(&scaffold("e2e", &[])).is_err());
@@ -3331,8 +3426,50 @@ mod tests {
 
         let with_model = scenarios_config("e2e.config.ts", 9, Some(&model("messages")));
         assert!(with_model.contains("createAnthropic") && with_model.contains(MODEL_KEY_VARIABLE), "{with_model}");
-        assert!(with_model.ends_with("export default {\n  ...config,\n  agents,\n};\n"), "{with_model}");
+        assert!(with_model.ends_with("export default {\n  ...config,\n  agents,\n  ...(secrets === undefined ? {} : { secrets }),\n};\n"), "{with_model}");
         assert!(!with_model.contains("targets"), "{with_model}");
+    }
+
+    /// e2e redacts the key variables of the providers it knows, not `TEAM_HUB_MODEL_KEY`
+    /// (`docs/reference/security.mdx` → "Provider keys"): the config registers it as a secret.
+    const KEY_AS_SECRET: &str = "const key = process.env.TEAM_HUB_MODEL_KEY;\nconst secrets = key !== undefined && [...key].length >= 6 ? { ...config.secrets, TEAM_HUB_MODEL_KEY: key } : config.secrets;\n";
+
+    #[test]
+    fn the_organizations_key_is_one_of_the_runs_secrets_beside_the_suites_own() {
+        let configs = [
+            explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("messages"))),
+            scenarios_config("e2e.config.ts", 9, Some(&model("chat"))),
+            scenario_run_config("e2e.config.ts", 11, Some(&model("messages"))),
+        ];
+
+        for config in &configs {
+            assert!(config.contains(KEY_AS_SECRET), "{config}");
+            // The suite's own secrets and credentials stay: the config is spread first, the secrets merged.
+            assert!(config.contains("export default {\n  ...config,\n  agents,\n  ...(secrets === undefined ? {} : { secrets }),\n"), "{config}");
+            assert!(!config.contains("sk-org-secret-1234"), "{config}");
+        }
+
+        // Without the organization's model there is no key to register, and the suite's config is left as it is.
+        for config in [explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, None), scenarios_config("e2e.config.ts", 9, None), scenario_run_config("e2e.config.ts", 11, None)] {
+            assert!(!config.contains("secrets") && !config.contains(MODEL_KEY_VARIABLE), "{config}");
+        }
+    }
+
+    #[test]
+    fn a_scenario_composed_in_team_hub_runs_its_test_alone_once_recorded_with_its_own_config() {
+        assert_eq!(
+            scenario_run_arguments(),
+            ["--no", "--", "e2e", "run", "tests/scenario.e2e.ts", "--config", "e2e.team-hub-scenario-run.config.ts", "--output", ".e2e", "--retries", "0", "--video=on", "--trace=on"]
+        );
+
+        let config = scenario_run_config("e2e.config.ts", 11, Some(&model("messages")));
+        assert!(config.starts_with("// Written by the team-hub runner for test job 11, which runs a scenario composed in team-hub:\n"), "{config}");
+        assert!(config.contains("import config from \"./e2e.config.ts\";\n") && config.contains("createAnthropic"), "{config}");
+        // The suite's config opens the app from APP_URL: no address of the runner's.
+        assert!(!config.contains("targets") && !config.contains("const url"), "{config}");
+
+        let job: TestJob = serde_json::from_value(json!({ "id": 11, "projectKey": "WEB", "repo": "", "ref": "", "kind": "scenario-run" })).unwrap();
+        assert!(job.runs_scenario() && job.takes_model() && !job.has_repository() && !job.explores() && !job.verifies_scenarios());
     }
 
     #[test]

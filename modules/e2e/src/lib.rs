@@ -9,6 +9,7 @@ pub mod findings;
 pub mod ingest;
 pub mod jobs;
 pub mod library;
+pub mod library_test;
 pub mod model;
 pub mod report;
 pub mod routes;
@@ -134,6 +135,7 @@ impl Module for E2eModule {
             OrgTable::of_projects("e2e_job"),
             OrgTable::rows("e2e_job_log", format!("SELECT * FROM e2e_job_log WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             OrgTable::rows("e2e_scenario", format!("SELECT * FROM e2e_scenario WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
+            OrgTable::rows("e2e_job_file", format!("SELECT * FROM e2e_job_file WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             // The files of test runs stay out of the archive; what they were does not.
             OrgTable::rows("e2e_artifact", format!("SELECT id, run_id, path, kind, size, created_at, org_id FROM e2e_artifact WHERE run_id IN ({runs})")),
             OrgTable::rows("e2e_artifact_removed", format!("SELECT * FROM e2e_artifact_removed WHERE run_id IN ({runs})")),
@@ -182,6 +184,7 @@ impl Module for E2eModule {
             ("test run files", "e2e_artifact", "rowid", "run_id", runs_of),
             ("test job log lines", "e2e_job_log", "(job_id, seq)", "job_id", jobs_of),
             ("tests made from explorations", "e2e_scenario", "(job_id, position)", "job_id", jobs_of),
+            ("tests of scenario runs", "e2e_job_file", "(job_id, path)", "job_id", jobs_of),
         ] {
             let columns = key.trim_matches(|c| c == '(' || c == ')');
             let rows = org_deletion::in_batches(app, |tx| {

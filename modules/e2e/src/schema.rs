@@ -467,6 +467,20 @@ CREATE TABLE e2e_library_step_revision (
     UNIQUE (step_id, version)
 );
 "#,
+    // A scenario composed in team-hub of the steps of the project's library runs on a runner in
+    // team-hub's own suite (TEAM-84, `docs/e2e-jobs.md` → "Running a scenario"): the job keeps the
+    // test team-hub wrote for it, handed with each claim, and the names of the secrets its steps use.
+    r#"
+-- A file a 'scenario-run' job hands its runner, by its path relative to team-hub's own suite: the
+-- test of the scenario ('tests/scenario.e2e.ts'), and 'secret-names.json', the JSON list of the
+-- secrets its steps name, which the run's config registers. No secret's value is in either.
+CREATE TABLE e2e_job_file (
+    job_id INTEGER NOT NULL REFERENCES e2e_job (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    code TEXT NOT NULL,
+    PRIMARY KEY (job_id, path)
+);
+"#,
 ];
 
 #[cfg(test)]
