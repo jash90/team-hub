@@ -1389,7 +1389,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
                 </Link>{' '}
                 {taken.summary}
               </td>
-              <td title={formatDateTime(taken.since)}>{timeAgo(taken.since)}</td>
+              <td title={timeAgo(taken.since)}>{formatDateTime(taken.since)}</td>
             </tr>
           ))}
         </MapTable>

@@ -18,11 +18,18 @@ test('the first key of the separate range is the server\'s', () => {
 });
 
 test('a project that only reads Jira says its new issues get keys from the separate range, one synced both ways says Jira gives them', () => {
-  const readOnly = keysNote({ on: false, projectKey: 'PDF' });
+  const readOnly = keysNote({ on: false, projectKey: 'PDF', freshness: 'polling' });
 
   assert.equal(readOnly.values.first, 'PDF-100000');
-  assert.match(readOnly.phrase, /\{first\} up, which Jira does not give/);
-  assert.deepEqual(keysNote({ on: true, projectKey: 'PDF' }), { ok: true, phrase: 'Issues made here get their keys from Jira.', values: {} });
+  // Kept apart only while Jira's own numbers stay below the range: never promised outright.
+  assert.match(readOnly.phrase, /while its own numbers stay below \{first\}/);
+  assert.doesNotMatch(readOnly.phrase, /never/);
+  assert.deepEqual(keysNote({ on: true, projectKey: 'PDF', freshness: 'polling' }), { ok: true, phrase: 'Issues made here get their keys from Jira.', values: {} });
+});
+
+test('a project synced both ways whose module is switched off says its new issues get keys from the separate range', () => {
+  assert.deepEqual(keysNote({ on: true, projectKey: 'PDF', freshness: null }), keysNote({ on: false, projectKey: 'PDF', freshness: null }));
+  assert.equal(keysNote({ on: true, projectKey: 'PDF', freshness: null }).values.first, 'PDF-100000');
 });
 
 test('key clashes are listed only when there are some', () => {
@@ -39,20 +46,28 @@ test('the page lists each clash with Jira\'s key, the issue here and since when,
   const project = page.slice(page.indexOf('function WriteBackProject'));
   const table = project.slice(project.indexOf('{clash && ('), project.indexOf('{project.conflicts.length > 0'));
 
-  // Not inside a block that only a project synced both ways shows.
+  // Not inside a block that only a project synced both ways shows: a direct child of the
+  // project's box, opened by no `{… && (` before it, and with no such test of its own.
+  const before = project.slice(project.indexOf('<div className="jira-write-back">'), project.indexOf('{clash && ('));
+  const depth = (open: RegExp, close: RegExp) => (before.match(open)?.length ?? 0) - (before.match(close)?.length ?? 0);
+
   assert.ok(project.indexOf('{clash && (') > 0 && project.indexOf('{clash && (') < project.indexOf('{project.conflicts.length > 0'));
+  assert.equal(depth(/\{/g, /\}/g), 0, before);
+  assert.equal(depth(/<div\b/g, /<\/div>/g), 1, before);
   assert.doesNotMatch(table, /project\.on/);
 
-  for (const shown of ['taken.remoteKey', 'taken.issueKey', 'taken.summary', 'timeAgo(taken.since)', "t('Key in Jira')", "t('Issue here')", "t('Waiting since')"]) {
+  for (const shown of ['taken.remoteKey', 'taken.issueKey', 'taken.summary', "t('Key in Jira')", "t('Issue here')", "t('Waiting since')"]) {
     assert.ok(table.includes(shown), shown);
   }
+  // "Waiting since" takes a date, not "3 hours ago"; how long ago is the hint.
+  assert.ok(table.includes('<td title={timeAgo(taken.since)}>{formatDateTime(taken.since)}</td>'), table);
 });
 
 test('every phrase about keys and key clashes has Polish', () => {
   const note = clashNote({ clashes: [clash] });
   const phrases = [
-    keysNote({ on: false, projectKey: 'PDF' }).phrase,
-    keysNote({ on: true, projectKey: 'PDF' }).phrase,
+    keysNote({ on: false, projectKey: 'PDF', freshness: 'polling' }).phrase,
+    keysNote({ on: true, projectKey: 'PDF', freshness: 'polling' }).phrase,
     note?.title ?? '',
     note?.lead ?? '',
     'Key in Jira',

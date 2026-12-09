@@ -260,8 +260,8 @@ export const polish: Record<string, string> = {
   'Only here, and not sent to Jira: {keys}': 'Tylko tutaj, niewysyłane do Jiry: {keys}',
   // Keys of issues made here, and keys Jira gave that are taken here (TEAM-85).
   'Issues made here get their keys from Jira.': 'Zadania tworzone tutaj dostają klucze z Jiry.',
-  'Issues made here get keys from {first} up, which Jira does not give, so they never take the key of an issue made in Jira.':
-    'Zadania tworzone tutaj dostają klucze od {first} w górę, których Jira nie nadaje, więc nigdy nie zajmą klucza zadania utworzonego w Jirze.',
+  'Issues made here get keys from {first} up. Jira gives none of them while its own numbers stay below {first}, so they do not take the key of an issue made in Jira.':
+    'Zadania tworzone tutaj dostają klucze od {first} w górę. Jira nie nadaje żadnego z nich, dopóki jej własne numery są niższe niż {first}, więc nie zajmują klucza zadania utworzonego w Jirze.',
   'Not read from Jira: the key is taken here': 'Nieodczytane z Jiry: klucz jest tu zajęty',
   "Jira gave these keys to issues of its own, but an issue made here already has each of them, so they are not read. Each read of Jira tries again; once the issue here is deleted, Jira's comes with the next read.":
     'Jira nadała te klucze własnym zadaniom, ale każdy z nich ma już zadanie utworzone tutaj, więc nie są odczytywane. Każdy odczyt z Jiry próbuje ponownie; gdy zadanie tutaj zostanie usunięte, zadanie z Jiry pojawi się przy następnym odczycie.',

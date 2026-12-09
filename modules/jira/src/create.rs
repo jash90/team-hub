@@ -41,11 +41,13 @@ impl KeySource for JiraKeys {
         write_back::is_on(connection, project_id)
     }
 
-    /// A project tied to Jira whose changes do not go there (TEAM-85): Jira goes on numbering its
-    /// own issues, and the next of its numbers is not for an issue made here, which Jira never
-    /// hears of. A project let go of has no row.
+    /// A project tied to Jira whose new issues Jira does not make (TEAM-85): it only reads Jira, or
+    /// its changes go there but the module is switched off for the instance or the project. Jira
+    /// goes on numbering its own issues, and the next of its numbers is not for an issue made here,
+    /// which Jira never hears of. Asked only where Jira does not give the project's keys, so a row
+    /// is enough. A project let go of has none.
     fn numbers_elsewhere(&self, connection: &Connection, project_id: Id) -> ApiResult<bool> {
-        Ok(query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1 AND write_back = 0", [project_id], |row| row.get::<_, i64>(0))?.is_some())
+        Ok(query_one(connection, "SELECT 1 FROM jira_project WHERE project_id = ?1", [project_id], |row| row.get::<_, i64>(0))?.is_some())
     }
 
     /// What Jira is asked to create: what every project's issues have. The rest follows as an

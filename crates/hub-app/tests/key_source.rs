@@ -318,14 +318,14 @@ fn a_project_the_other_system_numbers_while_only_read_from_it_numbers_issues_mad
     // The other system's issues came up to OPS-7 (an import raises the sequence to its numbers).
     hub.app.write(hub.actor(), |tx| Ok(tx.execute("UPDATE project SET issue_seq = 7 WHERE key = 'OPS'", [])?)).unwrap();
 
-    let first = create(&hub, "OPS", "One").unwrap();
-    create(&hub, "OPS", "Two").unwrap();
-    // Gone: its number is not handed out again.
-    hub.app.write(hub.actor(), |tx| issues::delete_issue(tx, first)).unwrap();
+    create(&hub, "OPS", "One").unwrap();
+    let last = create(&hub, "OPS", "Two").unwrap();
+    // The newest one is gone: its number is not handed out again, though no issue has it now.
+    hub.app.write(hub.actor(), |tx| issues::delete_issue(tx, last)).unwrap();
     create(&hub, "OPS", "Three").unwrap();
 
     assert_eq!(hub_app::SEPARATE_RANGE, 100_000);
-    assert_eq!((hub.keys(), hub.created()), (vec!["OPS-100001".to_string(), "OPS-100002".to_string()], 0));
+    assert_eq!((hub.keys(), hub.created()), (vec!["OPS-100000".to_string(), "OPS-100002".to_string()], 0));
 }
 
 #[test]
@@ -343,6 +343,17 @@ fn the_separate_range_holds_with_the_module_switched_off_in_the_project_and_with
     create(&hub, "OPS", "Two").unwrap();
 
     assert_eq!(hub.keys(), ["OPS-100000", "OPS-100001"]);
+}
+
+#[test]
+fn the_separate_range_holds_with_the_module_switched_off_for_the_instance() {
+    let hub = hub();
+
+    hub.remote.read_only.lock().unwrap().push("OPS".into());
+    hub.app.set_module_enabled(&hub.actor(), "fake", false).unwrap();
+    create(&hub, "OPS", "One").unwrap();
+
+    assert_eq!(hub.keys(), ["OPS-100000"]);
 }
 
 #[test]

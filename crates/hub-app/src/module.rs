@@ -75,11 +75,12 @@ pub trait KeySource: Send + Sync {
     fn gives_keys(&self, connection: &Connection, project_id: Id) -> ApiResult<bool>;
 
     /// Whether the other system goes on giving out keys of this project's issues while those
-    /// made here are not made there (the project only reads it, TEAM-85). An issue made here
-    /// then takes its number from a range the other system's numbers do not reach
-    /// (`SEPARATE_RANGE`), never the next of the other system's, which that system would give
-    /// one of its own. Asked whether the module is switched on or not: a project that has it
-    /// switched off is read again once it is switched back on.
+    /// made here are not made there (the project only reads it, or the module that would have
+    /// it make them is switched off, TEAM-85). An issue made here then takes its number from a
+    /// range the other system's numbers do not reach (`SEPARATE_RANGE`), never the next of the
+    /// other system's, which that system would give one of its own. Asked only where no module
+    /// gives the project's keys (`gives_keys`), and whether the module is switched on or not: a
+    /// project that has it switched off is read again once it is switched back on.
     fn numbers_elsewhere(&self, _connection: &Connection, _project_id: Id) -> ApiResult<bool> {
         Ok(false)
     }

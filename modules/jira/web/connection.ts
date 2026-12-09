@@ -134,14 +134,15 @@ export const SEPARATE_RANGE = 100000;
 
 /**
  * How issues made here in a tied project get their keys (TEAM-85): from Jira while changes go
- * there, otherwise from a range Jira's own numbers do not reach.
+ * there, otherwise from a range Jira's own numbers do not reach while they stay below it. A project
+ * synced both ways whose module is switched off (no `freshness`) does not ask Jira either.
  */
-export function keysNote(project: Pick<JiraWriteBack, 'on' | 'projectKey'>): AtlassianNote {
-  return project.on
+export function keysNote(project: Pick<JiraWriteBack, 'on' | 'projectKey' | 'freshness'>): AtlassianNote {
+  return project.on && project.freshness
     ? { ok: true, phrase: 'Issues made here get their keys from Jira.', values: {} }
     : {
         ok: true,
-        phrase: 'Issues made here get keys from {first} up, which Jira does not give, so they never take the key of an issue made in Jira.',
+        phrase: 'Issues made here get keys from {first} up. Jira gives none of them while its own numbers stay below {first}, so they do not take the key of an issue made in Jira.',
         values: { first: `${project.projectKey}-${SEPARATE_RANGE}` },
       };
 }

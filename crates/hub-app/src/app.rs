@@ -86,7 +86,8 @@ enum Keys {
 
 /// The first number of an issue made here in a project whose other system goes on giving out
 /// keys that only come here by reading it (`KeySource::numbers_elsewhere`, TEAM-85): KEY-100000,
-/// then KEY-100001 and so on. A project there that reaches it would hand out these keys again.
+/// then KEY-100001 and so on. It keeps them apart only while the other system's own numbers stay
+/// below it: a project there that reaches it hands out these keys again.
 pub const SEPARATE_RANGE: i64 = 100_000;
 
 const CHANGED_MEANWHILE: &str = "What this was created from changed meanwhile; try again";

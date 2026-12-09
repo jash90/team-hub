@@ -2857,6 +2857,22 @@ async fn three_waiting() -> (Setup, Vec<(String, String)>) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_an_issue_whose_key_is_taken_here_is_a_clash_not_one_of_jiras_that_waits_for_another_reason() {
+    let (Setup { admin, .. }, _) = three_waiting().await;
+
+    // WEB-5 came from Jira and waits too, but the issue here under its key is that same issue.
+    let listed = admin.get("/jira/write-back").await;
+    let clashes: Vec<(&str, &str)> = listed[0]["clashes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|clash| (clash["remoteKey"].as_str().unwrap(), clash["issueKey"].as_str().unwrap()))
+        .collect();
+
+    assert_eq!(clashes, vec![("WEB-10", "WEB-10")], "{listed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn when_jira_rejects_the_token_no_other_issue_is_read_again_and_what_waits_waits() {
     let (Setup { app, admin, fake, .. }, before) = three_waiting().await;
 
