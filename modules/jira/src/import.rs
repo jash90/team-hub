@@ -14,8 +14,10 @@
 //! which a browser cannot open). A file deleted in Jira later stays here; one deleted here is not
 //! brought again.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Offset, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -44,7 +46,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::client::{self, file_name, Client, SearchCursor, NOT_ANSWERED, PAGE_SIZE};
+use crate::client::{self, file_name, Client, SearchCursor, NOT_ANSWERED, OUT_OF_TIME, PAGE_SIZE};
 use crate::csv::Parsed;
 use crate::jobs;
 use crate::link;
@@ -72,6 +74,20 @@ const GIVEN_UP: i64 = 3;
 const FILE_BYTES_AT_ONCE: usize = 64 * 1024 * 1024;
 /// Why a file did not come when the import was cancelled while it was to be downloaded.
 const CANCELLED: &str = "The import was cancelled";
+
+thread_local! {
+    /// How long a read nobody started (`NO_JOB`: a periodic or webhook read, or the read after a
+    /// change sent to Jira) may spend downloading Jira's files, all of them together. It holds up
+    /// the reads of every other organization meanwhile, and nobody can cancel it. What does not
+    /// come by then comes with a later read (`Fetched::PutOff`).
+    static UNATTENDED_FILE_TIME: Cell<Duration> = const { Cell::new(Duration::from_secs(120)) };
+}
+
+/// Sets `UNATTENDED_FILE_TIME` for the reads run on this thread from now on. For tests.
+#[doc(hidden)]
+pub fn set_unattended_file_time(time: Duration) {
+    UNATTENDED_FILE_TIME.with(|cell| cell.set(time));
+}
 /// Where Atlassian's API gateway serves a Jira site: `…/ex/jira/{cloud id}/rest/…`. A browser
 /// cannot open it, so no link points there.
 const ATLASSIAN_GATEWAY: &str = "https://api.atlassian.com/ex/jira/";
@@ -689,8 +705,11 @@ enum Fetched {
     TooLarge,
     /// More than the organization's storage quota leaves room for.
     NoRoom,
-    /// Jira did not give it: why.
+    /// Jira did not give it: why. Asked again only when Jira changes the issue.
     Failed(String),
+    /// Jira did not answer, or the time for files ran out: why. The issue is read again on its own
+    /// by the next import, which brings the file.
+    PutOff(String),
     /// Not downloaded yet: the files held already took `FILE_BYTES_AT_ONCE`. It comes with a write
     /// of its own, after the issue's (`bring_waiting`).
     Later,
@@ -912,6 +931,13 @@ pub(crate) struct Importer {
     fetched: HashMap<String, Fetched>,
     /// The files put off for a write of their own (`Fetched::Later`), by the number of their issue.
     waiting: HashMap<i64, HashSet<String>>,
+    /// Why Jira is not asked for more files in this read, once it stopped answering, the read was
+    /// cancelled or its time for files ran out (`files_until`).
+    unanswered: Option<String>,
+    /// Until when this read may download Jira's files; no end for one a person started.
+    files_until: Option<Instant>,
+    /// The issues with a file put off for the next import (`Fetched::PutOff`), by number.
+    put_off: HashSet<i64>,
     fields: Fields,
     /// Jira's name (folded) to the name and meaning here.
     type_names: HashMap<String, (String, TypeLevel)>,
@@ -987,6 +1013,10 @@ const NOT_NEWER: &str = "What was imported from Jira may be newer than this file
 
 /// Why an issue whose parent is not here yet waits for the next import.
 const PARENT_MISSING: &str = "its parent is not here yet";
+/// Why an issue with a file Jira did not give in time waits for the next import.
+const FILES_PUT_OFF: &str = "a file of it did not come from Jira yet";
+/// Why a file did not come: what Jira sent was not as large as Jira said the file is.
+const NOT_THE_FILE: &str = "Jira sent something other than the file";
 /// Why the fields of an issue edited here were left as they are.
 const EDITED_HERE: &str = "Edited here after it was imported; the newer version in Jira was not applied";
 
@@ -1024,6 +1054,9 @@ impl Importer {
             api_base: String::new(),
             fetched: HashMap::new(),
             waiting: HashMap::new(),
+            unanswered: None,
+            files_until: None,
+            put_off: HashSet::new(),
             fields,
             type_names: mapping.types.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.level))).collect(),
             status_names: mapping.statuses.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.category))).collect(),
@@ -1062,8 +1095,16 @@ impl Importer {
         };
 
         app.write(Actor::user_via(request.admin.id, LABEL), |tx| importer.structure(tx, request, structure, &mapping))?;
+        importer.start_files();
 
         Ok(importer)
+    }
+
+    /// Starts a read's downloads of Jira's files: Jira is asked again, and a read nobody started
+    /// gets its `UNATTENDED_FILE_TIME`.
+    fn start_files(&mut self) {
+        self.unanswered = None;
+        self.files_until = (self.job_id == jobs::NO_JOB).then(|| Instant::now() + UNATTENDED_FILE_TIME.with(Cell::get));
     }
 
     fn access(&self) -> ProjectAccess {
@@ -2096,8 +2137,15 @@ impl Importer {
                     self.announce(tx, issue.number)?;
                 }
 
+                // The issue went through already: what was put off now has it read again.
+                if self.put_off.remove(&issue.number) {
+                    self.wait(tx, &issue.key, FILES_PUT_OFF, None)?;
+                }
+
                 Ok(brought)
             });
+
+            self.put_off.remove(&issue.number);
 
             self.fetched.clear();
 
@@ -2193,8 +2241,6 @@ impl Importer {
 
         let mut room = app.read(|connection| storage::room(connection, app, self.admin.org))?;
         let mut held = 0;
-        // Once Jira stops answering, it is not asked for the rest: each would wait as long.
-        let mut unanswered: Option<String> = None;
 
         for (index, files) in wanted.iter().enumerate() {
             // One whose size Jira does not say may be as large as a file can be.
@@ -2205,8 +2251,15 @@ impl Importer {
             }
 
             for file in files {
-                if unanswered.is_none() && app.read(|connection| jobs::cancel_requested(connection, self.job_id))? {
-                    unanswered = Some(CANCELLED.to_string());
+                // Once Jira stops answering, it is not asked for the rest: each would wait as long.
+                if self.unanswered.is_none() && app.read(|connection| jobs::cancel_requested(connection, self.job_id))? {
+                    self.unanswered = Some(CANCELLED.to_string());
+                }
+
+                let within = self.files_until.map(|until| until.saturating_duration_since(Instant::now()));
+
+                if self.unanswered.is_none() && within == Some(Duration::ZERO) {
+                    self.unanswered = Some(OUT_OF_TIME.to_string());
                 }
 
                 // One whose size Jira does not say may be as large as a file can be.
@@ -2215,12 +2268,14 @@ impl Importer {
                     Fetched::TooLarge
                 } else if declared(file) as u64 > room {
                     Fetched::NoRoom
-                } else if let Some(message) = &unanswered {
-                    Fetched::Failed(message.clone())
+                } else if let Some(message) = &self.unanswered {
+                    Fetched::PutOff(message.clone())
                 } else if held > 0 && held + estimate > FILE_BYTES_AT_ONCE {
                     Fetched::Later
                 } else {
-                    match client.attachment_content(file, MAX_ATTACHMENT_BYTES) {
+                    match client.attachment_content(file, MAX_ATTACHMENT_BYTES, within) {
+                        // Not the file Jira listed: a login page, say, on a redirect within the site.
+                        Ok(Some(bytes)) if file.size.is_some_and(|size| size != bytes.len() as i64) => Fetched::Failed(NOT_THE_FILE.to_string()),
                         Ok(Some(bytes)) if bytes.len() as u64 > room => Fetched::NoRoom,
                         Ok(Some(bytes)) => {
                             room -= bytes.len() as u64;
@@ -2228,13 +2283,12 @@ impl Importer {
                             Fetched::Bytes(bytes)
                         }
                         Ok(None) => Fetched::TooLarge,
-                        Err(error) => {
-                            if error.code == NOT_ANSWERED {
-                                unanswered = Some(error.message.clone());
-                            }
+                        Err(error) if error.code == NOT_ANSWERED => {
+                            self.unanswered = Some(error.message.clone());
 
-                            Fetched::Failed(error.message)
+                            Fetched::PutOff(error.message)
                         }
+                        Err(error) => Fetched::Failed(error.message),
                     }
                 };
 
@@ -2321,6 +2375,8 @@ impl Importer {
             }
         }
 
+        let put_off = self.put_off.remove(&issue.number);
+
         // Why the issue is not whole, when it is not: what the report says of it, and what the
         // next import is to do.
         //
@@ -2359,6 +2415,7 @@ impl Importer {
         let deferred = self.deferred.len() > marks_deferred;
         let left = match left {
             Left::Nothing if deferred => Left::Again(PARENT_MISSING.to_string()),
+            Left::Nothing if put_off => Left::Again(FILES_PUT_OFF.to_string()),
             left => left,
         };
 
@@ -2445,6 +2502,10 @@ impl Importer {
                 Some(Fetched::TooLarge) => self.note(format!("{}: “{name}” stays in Jira: it is larger than 25 MB", issue.key)),
                 Some(Fetched::NoRoom) => self.note(format!("{}: “{name}” stays in Jira: the organization's storage quota is used up", issue.key)),
                 Some(Fetched::Failed(message)) => self.note(format!("{}: “{name}” stays in Jira: it could not be brought here ({message})", issue.key)),
+                Some(Fetched::PutOff(message)) => {
+                    self.note(format!("{}: “{name}” comes from Jira with a later read: it could not be brought now ({message})", issue.key));
+                    self.put_off.insert(issue.number);
+                }
                 Some(Fetched::Later) => {
                     self.waiting.entry(issue.number).or_default().insert(file.id.clone());
                 }
@@ -2504,15 +2565,16 @@ impl Importer {
     }
 
     /// Puts `section` under the description of an issue in place of the list the import put there
-    /// before, or takes that list away when `section` is empty. Only the list the import wrote is
-    /// replaced, never what a person wrote (`split_files`). A description edited here gets one too:
+    /// before, or takes that list away when `section` is empty. Only the lines the import wrote are
+    /// replaced, never what a person wrote (`split_files`): an item a person added to the list is put
+    /// with the text above it, which is what goes to Jira. A description edited here gets one too:
     /// the list is the import's, and is never sent to Jira nor taken for an edit. The issue counts as
     /// edited here afterwards only if it did before. Says whether the description changed.
     fn place_files(&self, tx: &Tx, id: Id, section: &str) -> ApiResult<bool> {
         let description: String = tx.query_row("SELECT description FROM issue WHERE id = ?1", [id], |row| row.get(0))?;
-        let (text, list) = split_files(&description);
-        let wanted = match (list.is_empty(), section.is_empty()) {
-            (true, true) => return Ok(false),
+        let (text, listed) = split_files(&description);
+        let wanted = match (listed, section.is_empty()) {
+            (false, true) => return Ok(false),
             (_, true) => text.to_string(),
             (_, false) => format!("{text}\n\n{section}").trim().to_string(),
         };
@@ -3448,6 +3510,7 @@ impl Importer {
         let converted = Converted::of(issue);
 
         self.waiting.clear();
+        self.start_files();
         self.fetch_files(app, client, std::slice::from_ref(issue))?;
         self.always = true;
         self.agreed = agreed;

@@ -1091,6 +1091,8 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
         },
         // Server and Data Center: the file is where `content` says, on the site.
         ("GET", ["secure", "attachment", id, _]) => file_content(&mut upstream, id),
+        // Where Jira sends a request it does not let through, on the site: a page, not a file.
+        ("GET", ["login.jsp"]) => ([(header::CONTENT_TYPE, "text/html")], "<html><body>Log in</body></html>").into_response(),
         ("GET", ["rest", "agile", "1.0", rest @ ..]) if upstream.agile => match rest {
             ["board"] => {
                 let wanted = query.get("projectKeyOrId").cloned().unwrap_or_default();

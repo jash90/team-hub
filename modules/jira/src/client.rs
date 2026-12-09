@@ -3,7 +3,7 @@
 //! plain thread or `spawn_blocking`, never from the worker pool.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use base64::Engine;
@@ -40,6 +40,8 @@ const MAX_ANSWER_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_PAGES: usize = 2000;
 
 pub const REJECTED: &str = "Jira rejected the token";
+/// Why a file of Jira's did not come: the time a read may spend on Jira's files ran out.
+pub const OUT_OF_TIME: &str = "the time a read may spend on Jira's files ran out";
 
 pub const NOT_SET_UP: &str = "Connect the organization to Atlassian Cloud, or set the Jira address and token first";
 
@@ -1254,8 +1256,9 @@ impl Client {
     /// address Jira names elsewhere is not asked at all. A redirect is followed only on that address
     /// too: the server the organization named must not have this one fetch, and keep, what it can
     /// reach elsewhere. A body that stops coming counts as Jira not answering: the next would wait
-    /// as long.
-    pub fn attachment_content(&self, file: &RemoteAttachment, limit: usize) -> ApiResult<Option<Vec<u8>>> {
+    /// as long. So does one that would take longer than `within`, when given: the download, its
+    /// redirects and pauses included, ends then.
+    pub fn attachment_content(&self, file: &RemoteAttachment, limit: usize, within: Option<Duration>) -> ApiResult<Option<Vec<u8>>> {
         let (path, query): (String, Vec<(&str, String)>) = if self.cloud {
             (format!("{}/attachment/content/{}", self.api(), percent(&file.id)), vec![("redirect", "false".to_string())])
         } else {
@@ -1276,10 +1279,19 @@ impl Client {
         let mut pause = BACKOFF;
         let mut last_status = 0;
         let mut renewed = false;
+        let until = within.map(|within| Instant::now() + within);
+        // How long the next request may take: no longer than a file may, nor past `until`.
+        let left = || -> ApiResult<Duration> {
+            match until.map(|until| until.saturating_duration_since(Instant::now())) {
+                Some(Duration::ZERO) => Err(not_answered(OUT_OF_TIME)),
+                Some(left) => Ok(left.min(FILE_TIMEOUT)),
+                None => Ok(FILE_TIMEOUT),
+            }
+        };
 
         for attempt in 0..TRIES {
             if attempt > 0 {
-                std::thread::sleep(pause);
+                std::thread::sleep(pause.min(left()?));
                 pause = BACKOFF * 2u32.pow(attempt);
             }
 
@@ -1287,6 +1299,7 @@ impl Client {
                 let mut target = address.clone();
 
                 for hop in 0..=FILE_REDIRECTS {
+                    let timeout = left()?;
                     let request = ureq::http::Request::builder()
                         .method("GET")
                         .uri(&target)
@@ -1297,9 +1310,9 @@ impl Client {
                     let request = self
                         .agent
                         .configure_request(request)
-                        .timeout_global(Some(FILE_TIMEOUT))
-                        .timeout_connect(Some(TIMEOUT))
-                        .timeout_recv_response(Some(TIMEOUT))
+                        .timeout_global(Some(timeout))
+                        .timeout_connect(Some(TIMEOUT.min(timeout)))
+                        .timeout_recv_response(Some(TIMEOUT.min(timeout)))
                         .max_redirects(0)
                         .build();
                     let response = self.agent.run(request).map_err(unreached)?;

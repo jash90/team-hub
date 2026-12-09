@@ -5,6 +5,7 @@ mod common;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use common::{connected, fake, small, Setup, CLOUD_ID, SITE};
 use hub_app::db::{query_all, query_one};
@@ -60,7 +61,7 @@ fn notes(job: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|note| note.as_str().map(String::from))
-        .filter(|note| note.contains("stays in Jira"))
+        .filter(|note| note.contains("stays in Jira") || note.contains("comes from Jira"))
         .collect()
 }
 
@@ -297,6 +298,157 @@ async fn a_download_is_not_sent_on_to_another_address() {
     setup.fake.with(|upstream| upstream.file_redirect = Some("/secure/attachment/100020/spec.pdf".to_string()));
     setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
     assert_eq!(files(app, "WEB-2"), vec![spec()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_jira_does_not_answer_for_comes_with_the_next_read() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    // Jira is busy whenever the file is asked for, four times in a row.
+    setup.fake.with(|upstream| {
+        upstream.meanwhile = Some((
+            "GET /rest/api/3/attachment/content/100020".to_string(),
+            Box::new(|upstream: &mut fake::Upstream| upstream.failures = vec![(503, Some(0)); 4]),
+        ));
+    });
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
+    assert_eq!(
+        notes(&job),
+        vec!["WEB-2: “spec.pdf” comes from Jira with a later read: it could not be brought now (Jira kept answering with status 503; try again later)"
+            .to_string()]
+    );
+    // The mark moves on, and the issue waits to be read again on its own.
+    assert!(text(app, "SELECT cursor FROM jira_project").is_some());
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending WHERE remote_key = 'WEB-2'"), 1);
+
+    // Jira left the issue alone, and a read from the mark brings the file all the same.
+    downloads(&setup);
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+    assert_eq!(downloads(&setup).len(), 1);
+    assert!(!description(app, "WEB-2").contains("Attachments in Jira"));
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_jira_sends_in_place_of_the_file_is_not_kept() {
+    let setup = connected(small(false)).await;
+    let app = &setup.app;
+
+    // As Jira Server sends a request it does not let through: to its login page, on the site.
+    setup.fake.with(|upstream| upstream.file_redirect = Some("/login.jsp?permissionViolation=true".to_string()));
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_item WHERE kind = 'attachment'"), 0);
+    assert_eq!(notes(&job), vec!["WEB-2: “spec.pdf” stays in Jira: it could not be brought here (Jira sent something other than the file)".to_string()]);
+    assert!(description(app, "WEB-2").contains("\n\n## Attachments in Jira\n\n- [spec.pdf]("));
+
+    // Not taken for the file: the next read brings the file itself.
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_read_puts_off_the_files_past_its_time() {
+    let setup = imported_before(true).await;
+    let app = &setup.app;
+
+    switch_on(&setup).await;
+    allow(&setup);
+    sql(app, hub_mod_jira::FILES_FROM_JIRA);
+    downloads(&setup);
+
+    // A read with no time left for files asks Jira for none, and the issue waits for the next.
+    let reading = app.clone();
+    tokio::task::spawn_blocking(move || {
+        hub_mod_jira::set_unattended_file_time(Duration::ZERO);
+        push::round(&reading, &mut HashMap::new(), &|_| true).unwrap();
+        hub_mod_jira::set_unattended_file_time(Duration::from_secs(120));
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(downloads(&setup), Vec::<String>::new());
+    assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending WHERE remote_key = 'WEB-2'"), 1);
+
+    // The next read, with time, brings it.
+    assert_eq!(round(app, true).await, None);
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_a_person_added_to_the_list_of_files_stays() {
+    let setup = connected(small(false)).await;
+    let app = &setup.app;
+
+    setup.fake.with(|upstream| upstream.issue("WEB-2").attachments.push(("big.zip".to_string(), 26 * 1024 * 1024)));
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    let id: Id = count(app, "SELECT id FROM issue WHERE key = 'WEB-2'");
+    let list = format!("## Attachments in Jira\n\n- [big.zip]({}/secure/attachment/100021/big.zip) (26.0 MB)", setup.fake.base_url);
+    let text = "## Goal\n\nA **better** cart\n\n- fast\n- simple";
+
+    assert_eq!(description(app, "WEB-2"), format!("{text}\n\n{list}"));
+    app.write(setup.admin.user.actor(), |tx| {
+        hub_app::services::issues::update_issue(tx, id, &IssuePatch { description: Some(format!("{text}\n\n{list}\n- my note")), ..Default::default() })
+    })
+    .unwrap();
+
+    // Jira left the issue alone: the line stays, put with the text, and the list stays as it was.
+    let kept = format!("{text}\n\n- my note\n\n{list}");
+
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!(description(app, "WEB-2"), kept);
+
+    // Jira changed it, and the edit made here keeps it from being applied: the same.
+    setup.fake.with(|upstream| upstream.retitle("WEB-2", "ada", "Cart, renamed in Jira"));
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(job["report"]["skipped"][0]["key"], "WEB-2", "{job}");
+    assert_eq!(description(app, "WEB-2"), kept);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_changes_going_to_jira_a_line_a_person_added_to_the_list_of_files_goes_to_jira() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    setup.fake.with(|upstream| upstream.issue("WEB-2").attachments.push(("big.zip".to_string(), 26 * 1024 * 1024)));
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    switch_on(&setup).await;
+    writes(&setup);
+
+    let id: Id = count(app, "SELECT id FROM issue WHERE key = 'WEB-2'");
+    let edited = format!("{}\n- my note", description(app, "WEB-2"));
+
+    app.write(setup.admin.user.actor(), |tx| {
+        hub_app::services::issues::update_issue(tx, id, &IssuePatch { description: Some(edited), ..Default::default() })
+    })
+    .unwrap();
+
+    // The person's line goes to Jira; the import's list does not.
+    assert_eq!(round(app, false).await, None);
+    let sent = writes(&setup);
+
+    assert_eq!(sent.iter().map(|(call, _)| call.as_str()).collect::<Vec<_>>(), vec!["PUT /rest/api/3/issue/WEB-2"]);
+    assert!(sent[0].1.to_string().contains("my note"), "{}", sent[0].1);
+    assert!(!sent[0].1.to_string().contains("big.zip"), "{}", sent[0].1);
+
+    // Read back from Jira, it stays here once, with the list of what stays in Jira under it.
+    assert_eq!(round(app, true).await, None);
+    let now = description(app, "WEB-2");
+
+    assert_eq!(now.matches("my note").count(), 1, "{now}");
+    assert!(now.ends_with(&format!("\n\n## Attachments in Jira\n\n- [big.zip]({}/rest/api/3/attachment/content/100021) (26.0 MB)", setup.fake.base_url)), "{now}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

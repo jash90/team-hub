@@ -268,7 +268,7 @@ impl Session {
                 let written = if text.trim().is_empty() {
                     Some(Value::Null)
                 } else {
-                    over(&theirs.description, app.read(|connection| document(connection, self.project_id, text))?)
+                    over(&theirs.description, app.read(|connection| document(connection, self.project_id, &text))?)
                 };
 
                 match written {

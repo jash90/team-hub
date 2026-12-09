@@ -553,6 +553,8 @@ export const exact: Record<string, string> = {
     'Połącz organizację z Atlassian Cloud albo najpierw ustaw adres i token Jiry',
   "The organization's Atlassian connection now reaches another site; start again": 'Połączenie organizacji z Atlassianem prowadzi teraz do innej witryny; zacznij od nowa',
   'Jira rejected the token': 'Jira odrzuciła token',
+  "the time a read may spend on Jira's files ran out": 'skończył się czas, jaki odczyt może poświęcić na pliki z Jiry',
+  'Jira sent something other than the file': 'Jira przysłała coś innego niż plik',
   "Jira refused access; the token's account may not be allowed to see this": 'Jira odmówiła dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
   'The import was cancelled': 'Import został anulowany',
   'Jira has nothing at that address; check the address and the project key': 'Pod tym adresem Jira nic nie ma; sprawdź adres i klucz projektu',
@@ -1167,6 +1169,8 @@ export const patterns: Record<string, string> = {
   "{key}: “{name}” stays in Jira: the organization's storage quota is used up": '{key}: „{name}” zostaje w Jirze: limit miejsca organizacji jest wyczerpany',
   '{key}: “{name}” stays in Jira: the server is short of disk space': '{key}: „{name}” zostaje w Jirze: na serwerze brakuje miejsca na dysku',
   '{key}: “{name}” stays in Jira: it could not be brought here ({error})': '{key}: „{name}” zostaje w Jirze: nie udało się go tu przenieść ({t:error})',
+  '{key}: “{name}” comes from Jira with a later read: it could not be brought now ({error})':
+    '{key}: „{name}” przyjdzie z Jiry przy późniejszym odczycie: teraz nie udało się go przenieść ({t:error})',
   'The issue type “{jiraName}” was not in the mapping; it was added as “{name}”': 'Typu zadania „{jiraName}” nie było w mapowaniu; został dodany jako „{name}”',
   'The type “{name}” already exists here on the {level} level; that level is kept': 'Typ „{name}” już tu istnieje na poziomie „{level}”; ten poziom zostaje',
   "The status “{jiraName}” is not in the project's workflow any more; it was kept for the history, off the board":

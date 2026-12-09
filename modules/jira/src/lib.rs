@@ -36,7 +36,7 @@ use rusqlite::Connection;
 
 use crate::types::JiraIssuePanel;
 
-pub use crate::import::site_link;
+pub use crate::import::{set_unattended_file_time, site_link};
 
 pub struct JiraModule;
 
