@@ -63,6 +63,8 @@ const NOT_INCLUDED: &str = "The run did not include it: its folder may be outsid
 const PASSED_REPRO: &str = "It passed, so it does not reproduce the finding";
 const SKIPPED: &str = "It was skipped";
 const FLAKY: &str = "It passed only on a retry";
+const FAILED_UNSAID: &str = "It did not pass, and no reason was given";
+const REPRO_FAILED_UNSAID: &str = "It failed, but not by an assertion, so not on the finding, and no reason was given";
 const NONE_VERIFIED: &str = "No test was verified, so no pull request was opened";
 const NO_COMMIT: &str = "The runner did not say which commit it verified the tests on, so no pull request was opened";
 const NOT_A_COMMIT: &str = "The runner named no commit's full id as the one it verified the tests on, so no pull request was opened";
@@ -420,15 +422,17 @@ pub fn verdict(kind: E2eScenarioKind, results: &[&ParsedResult], run_error: Opti
         };
     }
 
+    // The reason as the agent or e2e gave it, free text the interface shows as it is; none when
+    // it gave none, which each rejection says in words of its own.
     let why = |result: &ParsedResult| {
         let code = result.error_code.as_deref().unwrap_or("");
         let message = result.message.as_deref().map(|message| comment_text(message, 300)).unwrap_or_default();
 
         match (code.is_empty(), message.is_empty()) {
-            (false, false) => format!("{code}: {message}"),
-            (false, true) => code.to_string(),
-            (true, false) => message,
-            (true, true) => "no reason given".to_string(),
+            (false, false) => Some(format!("{code}: {message}")),
+            (false, true) => Some(code.to_string()),
+            (true, false) => Some(message),
+            (true, true) => None,
         }
     };
 
@@ -437,10 +441,12 @@ pub fn verdict(kind: E2eScenarioKind, results: &[&ParsedResult], run_error: Opti
             (_, E2eStatus::Skipped) => Some(SKIPPED.to_string()),
             (E2eScenarioKind::Regression, E2eStatus::Passed) => None,
             (E2eScenarioKind::Regression, E2eStatus::Flaky) => Some(FLAKY.to_string()),
-            (E2eScenarioKind::Regression, E2eStatus::Failed) => Some(format!("It did not pass: {}", why(result))),
+            (E2eScenarioKind::Regression, E2eStatus::Failed) => Some(why(result).map_or_else(|| FAILED_UNSAID.to_string(), |why| format!("It did not pass: {why}"))),
             (E2eScenarioKind::Repro, E2eStatus::Passed | E2eStatus::Flaky) => Some(PASSED_REPRO.to_string()),
             (E2eScenarioKind::Repro, E2eStatus::Failed) if result.error_code.as_deref() == Some(ASSERTION_FAILED) => None,
-            (E2eScenarioKind::Repro, E2eStatus::Failed) => Some(format!("It failed, but not by an assertion, so not on the finding: {}", why(result))),
+            (E2eScenarioKind::Repro, E2eStatus::Failed) => {
+                Some(why(result).map_or_else(|| REPRO_FAILED_UNSAID.to_string(), |why| format!("It failed, but not by an assertion, so not on the finding: {why}")))
+            }
         };
 
         if let Some(reason) = rejected {
@@ -1075,8 +1081,8 @@ fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
 }
 
 /// The pull request of `scenarios` job `job_id` claimed, in the write that ends the job, as it
-/// succeeds (`jobs::finish_job`): `open` is left to the caller, outside the write, and the job is
-/// answered `opening` without waiting for GitHub.
+/// succeeds (`jobs::finish_job`): the caller hands it to `open_in_background` once the write is
+/// done, and the job is answered `opening` without waiting for GitHub.
 pub fn claim_first(tx: &Tx, job_id: Id) -> ApiResult<Option<Delivery>> {
     claim(tx, job_id, Claim::First)
 }
@@ -1113,6 +1119,16 @@ pub fn open(app: &App, delivery: Delivery) {
         tracing::warn!("what came of the pull request of test job {job_id} could not be kept: {}", error.message);
     }
     // Only now is it no longer being opened (`delivery` is dropped).
+}
+
+/// `open` on a thread of its own, for a request that claimed the pull request: called in the
+/// request's blocking work right after the write that claimed it, never after its `.await`. A
+/// request dropped meanwhile (a runner past its timeout, a closed tab) still runs its blocking work
+/// to the end, so the claim it commits always has someone opening it; else it would stay `opening`
+/// and be taken for cut short, with no retry.
+pub fn open_in_background(app: &App, delivery: Delivery) {
+    let app = app.clone();
+    std::thread::spawn(move || open(&app, delivery));
 }
 
 /// Opens the pull request of the verified tests of `scenarios` job `job_id`, once it has succeeded
@@ -1252,13 +1268,17 @@ async fn job_scenarios(State(app): State<App>, user: AuthUser, Path(id): Path<Id
 /// `POST /jobs/{id}/scenarios/pull-request`: the pull request of a scenarios job opened again
 /// (`claim_again`), answered at once while GitHub is asked in the background.
 async fn open_again(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<E2eScenarioJob> {
-    let (scenarios, delivery) = app.run(move |app| app.write(user.actor(), |tx| claim_again(tx, &user, id))).await?;
+    app.run(move |app| {
+        let (scenarios, delivery) = app.write(user.actor(), |tx| claim_again(tx, &user, id))?;
 
-    if let Some(delivery) = delivery {
-        tokio::task::spawn_blocking(move || open(&app, delivery));
-    }
+        if let Some(delivery) = delivery {
+            open_in_background(app, delivery);
+        }
 
-    Ok(Json(scenarios))
+        Ok(scenarios)
+    })
+    .await
+    .map(Json)
 }
 
 #[cfg(test)]
@@ -1422,6 +1442,10 @@ mod tests {
         assert!(rejected(E2eScenarioKind::Repro, &[&inconclusive]).starts_with("It failed, but not by an assertion"));
         assert!(rejected(E2eScenarioKind::Repro, &[&down]).contains("ENVIRONMENT_UNAVAILABLE"));
         assert_eq!(rejected(E2eScenarioKind::Regression, &[&skipped]), SKIPPED);
+        // Neither a code nor a message: said in words of its own, not as a reason.
+        let unsaid = result("a", E2eStatus::Failed, None);
+        assert_eq!(rejected(E2eScenarioKind::Regression, &[&unsaid]), FAILED_UNSAID);
+        assert_eq!(rejected(E2eScenarioKind::Repro, &[&unsaid]), REPRO_FAILED_UNSAID);
         // On every target it ran on.
         assert_eq!(rejected(E2eScenarioKind::Repro, &[&asserted, &passed]), PASSED_REPRO);
         assert_eq!(rejected(E2eScenarioKind::Regression, &[]), NOT_INCLUDED);

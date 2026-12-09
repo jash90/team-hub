@@ -769,8 +769,9 @@ export const exact: Record<string, string> = {
   'The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there':
     'Pull request mógł już zostać otwarty: poszukaj jego gałęzi w repozytorium, a jeśli jej nie ma, utwórz scenariusze ponownie',
   'no reason given': 'nie podano powodu',
+  'It did not pass, and no reason was given': 'Nie przeszedł, a powodu nie podano',
+  'It failed, but not by an assertion, so not on the finding, and no reason was given': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
   'No suite to run.': 'Brak zestawu do uruchomienia.',
-  '. Its output is in the log.': '. Jego wynik jest w logu.',
   'a signal': 'przerwane sygnałem',
   // What the runner says when it cannot verify the tests (apps/desktop/core).
   'The job names no tests to verify.': 'Zadanie nie wskazuje żadnych testów do sprawdzenia.',
@@ -1202,21 +1203,23 @@ export const patterns: Record<string, string> = {
   'The tests would take more than {size} KB: pick fewer steps and findings': 'Testy zajęłyby więcej niż {size} KB: wybierz mniej kroków i znalezisk',
   'The folder of the tests can be at most {max} characters': 'Folder testów może mieć najwyżej {max} znaków',
   'The run did not include it: {error}': 'Przebieg go nie objął: {error}',
-  'It did not pass: {why}': 'Nie przeszedł: {t:why}',
-  'It failed, but not by an assertion, so not on the finding: {why}': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: {t:why}',
+  'It did not pass: {why}': 'Nie przeszedł: {why}',
+  'It failed, but not by an assertion, so not on the finding: {why}': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: {why}',
   'No GitHub App connection reaches {repo} in this project, so the verified tests could not be proposed as a pull request':
     'Żadne połączenie aplikacji GitHub nie sięga {repo} w tym projekcie, więc sprawdzonych testów nie dało się zaproponować jako pull requesta',
   'The branches {names} exist already in {repo}': 'Gałęzie {names} już istnieją w {repo}',
   // What the runner says when it cannot verify the tests (apps/desktop/core).
   "The suite's test files do not include {files}: pick a folder its config finds tests in.":
     'Pliki testów zestawu nie obejmują {files}: wybierz folder, w którym jego konfiguracja znajduje testy.',
-  'e2e list ended with {how}, so the tests could not be found in the suite.': 'e2e list zakończyło się ({how}), więc nie udało się znaleźć testów w zestawie.',
+  'e2e list ended with {how}, so the tests could not be found in the suite.': 'e2e list zakończyło się ({t:how}), więc nie udało się znaleźć testów w zestawie.',
   'The config of the verification could not be written: {error}': 'Nie udało się zapisać konfiguracji weryfikacji: {error}',
   'The server did not take the report: {error}': 'Serwer nie przyjął raportu: {error}',
   // TEAM-63: why a job of the runner failed (apps/desktop/core).
   'The checkout failed: {error}': 'Pobranie kodu (checkout) nie powiodło się: {error}',
   "Stopped after {minutes} minutes, the project's limit for a job.": 'Zatrzymano po {minutes} min: tyle wynosi limit projektu na jedno zadanie.',
-  'The verification left no report at {report} (e2e run ended with {how}){said}': 'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}){t:said}',
+  'The verification left no report at {report} (e2e run ended with {how}): {line}': 'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}): {line}',
+  'The verification left no report at {report} (e2e run ended with {how}). Its output is in the log.':
+    'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}). Jego wynik jest w logu.',
   'exit code {code}': 'kod wyjścia {code}',
   'This run has no finding {key}': 'Ten przebieg nie ma znaleziska {key}',
   "{model} is not one of the models of {provider}, the organization's provider: pick one of them, or leave the model out for its default":

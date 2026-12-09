@@ -1143,10 +1143,12 @@ impl JobRunner {
             Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT_BYTES => std::fs::read(&report).ok(),
             _ => None,
         };
+        // Two texts, not one with a tail: e2e's own line is shown as it is, never translated.
         let Some(bytes) = bytes else {
-            let said = session.said.clone().map(|line| format!(": {line}")).unwrap_or_else(|| ". Its output is in the log.".to_string());
-
-            return Err(Failure::because(format!("The verification left no report at {shown_report} (e2e run ended with {}){said}", exit_text(ended))));
+            return Err(Failure::because(match session.said.clone() {
+                Some(line) => format!("The verification left no report at {shown_report} (e2e run ended with {}): {line}", exit_text(ended)),
+                None => format!("The verification left no report at {shown_report} (e2e run ended with {}). Its output is in the log.", exit_text(ended)),
+            }));
         };
         let (id, dir) = (job.id, picked.dir.clone());
 

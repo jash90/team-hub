@@ -162,6 +162,45 @@ async fn asked(host: &CodeHost, count: u32) {
     panic!("the code host was not asked for {count} pull requests");
 }
 
+/// Holds the writing connection on a thread of its own, from when this returns until the sender
+/// is dropped: a request's write waits for it, as one would behind a long write.
+fn writer_held(app: &App) -> std::sync::mpsc::Sender<()> {
+    let (holding, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        app.db
+            .write(|_| {
+                holding.send(()).unwrap();
+                let _ = released.recv();
+                Ok(())
+            })
+            .unwrap();
+    });
+    held.recv().unwrap();
+
+    release
+}
+
+/// Sends a request and drops it, unanswered, while its write waits for the writing connection: a
+/// runner past its timeout, or a tab closed. Then lets the write go, and waits until it is done.
+async fn dropped_while_writing(app: &App, client: &Client, path: &str, written: impl Fn(&Value) -> bool, viewer: &Client, id: i64) {
+    let release = writer_held(app);
+    let answered = tokio::time::timeout(std::time::Duration::from_millis(300), client.post(path, json!({}))).await;
+    assert!(answered.is_err(), "the request was answered while the writer was held");
+    drop(release);
+
+    for _ in 0..200 {
+        if written(&viewer.get(&format!("/jobs/{id}/scenarios")).await) {
+            return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("the write of the dropped request {path} never happened");
+}
+
 /// A scenarios job of `run` whose regression test verified, its report sent; the runner has not
 /// finished it yet.
 async fn verified(dev: &Client, runner: &Client, run: i64, file: &str) -> i64 {
@@ -531,6 +570,31 @@ async fn finishing_a_scenarios_job_answers_at_once_while_the_pull_request_is_ope
     hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
     assert_eq!(opened(&host).len(), 1, "exactly one pull request");
     assert_eq!(host.asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// TEAM-63 review: the request that claims the pull request may be dropped after its write began
+/// (the runner's 30-second timeout, a closed tab); the write still commits the claim, and the pull
+/// request is still opened rather than left `opening` until it is taken for cut short.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pull_request_claimed_by_a_request_that_was_dropped_is_still_opened() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+
+    let id = verified(&dev, &runner, run, &format!("tests/exploration-{run}.e2e.ts")).await;
+    dropped_while_writing(&app, &runner, &format!("/jobs/{id}/finish"), |job| job["job"]["state"] == "succeeded", &viewer, id).await;
+    let job = delivered(&viewer, id).await;
+    assert_eq!((job["pullRequestState"].as_str(), job["pullRequestNumber"].clone()), (Some("opened"), json!(101)), "{job}");
+
+    // Opened again by an editor whose tab closed meanwhile.
+    let again = verified(&dev, &runner, run, &format!("tests/exploration-{run}-2.e2e.ts")).await;
+    *host.refusal.lock().unwrap() = Some("GitHub answered 403 to POST /repos/acme/shop/git/trees: Resource not accessible by integration".to_string());
+    runner.post(&format!("/jobs/{again}/finish"), json!({})).await;
+    assert_eq!(delivered(&viewer, again).await["pullRequestState"], "failed");
+    *host.refusal.lock().unwrap() = None;
+    dropped_while_writing(&app, &dev, &format!("/jobs/{again}/scenarios/pull-request"), |job| job["pullRequestState"] != "failed", &viewer, again).await;
+    let job = delivered(&viewer, again).await;
+    assert_eq!(job["pullRequestState"], "opened", "{job}");
+    assert_eq!(opened(&host).len(), 2);
 }
 
 /// TEAM-63: "Ponów pull request". A pull request that failed to open is opened again by someone who

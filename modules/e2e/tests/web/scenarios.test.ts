@@ -133,9 +133,31 @@ test('why a runner\'s job or a test failed comes out in Polish', () => {
     pl.translate('The verification left no report at e2e/.e2e/report.json (e2e run ended with a signal): Error: no config'),
     'Weryfikacja nie zostawiła raportu w e2e/.e2e/report.json (e2e run zakończyło się: przerwane sygnałem): Error: no config',
   );
-  assert.equal(pl.translate('It did not pass: no reason given'), 'Nie przeszedł: nie podano powodu');
+  // e2e's own line, and the agent's reason, are shown as they came: never put through the dictionary.
+  assert.equal(
+    pl.translate('The verification left no report at e2e/.e2e/report.json (e2e run ended with exit code 1): error: e2e.config.ts not found'),
+    'Weryfikacja nie zostawiła raportu w e2e/.e2e/report.json (e2e run zakończyło się: kod wyjścia 1): error: e2e.config.ts not found',
+  );
+  assert.equal(pl.translate('It did not pass, and no reason was given'), 'Nie przeszedł, a powodu nie podano');
   assert.equal(pl.translate('It did not pass: ACTION_FAILED: the turns ran out'), 'Nie przeszedł: ACTION_FAILED: the turns ran out');
-  assert.equal(pl.translate('It failed, but not by an assertion, so not on the finding: no reason given'), 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: nie podano powodu');
+  assert.equal(pl.translate('It did not pass: ASSERTION_FAILED: The cart is empty'), 'Nie przeszedł: ASSERTION_FAILED: The cart is empty');
+  assert.equal(pl.translate('It did not pass: TIMEOUT: Project not found'), 'Nie przeszedł: TIMEOUT: Project not found');
+  assert.equal(
+    pl.translate('It failed, but not by an assertion, so not on the finding: ACTION_FAILED: Save button not found'),
+    'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: ACTION_FAILED: Save button not found',
+  );
+  assert.equal(
+    pl.translate('It failed, but not by an assertion, so not on the finding, and no reason was given'),
+    'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
+  );
+  assert.equal(
+    pl.translate('e2e list ended with exit code 2, so the tests could not be found in the suite.'),
+    'e2e list zakończyło się (kod wyjścia 2), więc nie udało się znaleźć testów w zestawie.',
+  );
+  assert.equal(
+    pl.translate('e2e list ended with a signal, so the tests could not be found in the suite.'),
+    'e2e list zakończyło się (przerwane sygnałem), więc nie udało się znaleźć testów w zestawie.',
+  );
   assert.equal(pl.translate('Only a pull request that failed to open can be opened again'), 'Ponownie można otworzyć tylko pull request, którego nie udało się otworzyć');
   assert.match(
     pl.translate('The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there'),

@@ -990,9 +990,9 @@ struct Finish {
 /// otherwise. A job that has already ended is answered as it ended, so a runner may always
 /// finish what it claimed.
 async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, body: Option<Json<Finish>>) -> Reply<E2eJob> {
-    let (job, delivery) = app
+    let job = app
         .run(move |app| {
-            app.write(user.actor(), |tx| {
+            let (job, delivery) = app.write(user.actor(), |tx| {
                 let held = for_its_runner(tx, &user, id)?;
 
                 if held.job.state.ended() {
@@ -1034,16 +1034,20 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
                 };
 
                 Ok((job_by_id(tx, id)?, delivery))
-            })
+            })?;
+
+            // GitHub is asked in the background, never inside the write nor before the runner is
+            // answered: opening the pull request takes a few calls of up to 20 seconds each, longer
+            // than the runner waits. Handed off here, not after the `.await`, so a runner that stops
+            // waiting cannot leave the claim unopened. `recover_deliveries` marks one the server
+            // stopped in as failed.
+            if let Some(delivery) = delivery {
+                crate::scenarios::open_in_background(app, delivery);
+            }
+
+            Ok(job)
         })
         .await?;
-
-    // GitHub is asked in the background, never inside the write nor before the runner is
-    // answered: opening the pull request takes a few calls of up to 20 seconds each, longer
-    // than the runner waits. `recover_deliveries` marks one the server stopped in as failed.
-    if let Some(delivery) = delivery {
-        tokio::task::spawn_blocking(move || crate::scenarios::open(&app, delivery));
-    }
 
     Ok(Json(job))
 }
