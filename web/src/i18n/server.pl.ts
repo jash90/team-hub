@@ -1160,6 +1160,10 @@ export const patterns: Record<string, string> = {
   'only the first {count} comments came through: {error}': 'udało się pobrać tylko początkowe komentarze ({count}): {t:error}',
   'only the first {count} work logs came through: {error}': 'udało się pobrać tylko początkowe wpisy czasu pracy ({count}): {t:error}',
   'its history is incomplete: {error}': 'historia jest niepełna: {t:error}',
+  '{key}: “{name}” stays in Jira: it is larger than 25 MB': '{key}: „{name}” zostaje w Jirze: ma więcej niż 25 MB',
+  "{key}: “{name}” stays in Jira: the organization's storage quota is used up": '{key}: „{name}” zostaje w Jirze: limit miejsca organizacji jest wyczerpany',
+  '{key}: “{name}” stays in Jira: the server is short of disk space': '{key}: „{name}” zostaje w Jirze: na serwerze brakuje miejsca na dysku',
+  '{key}: “{name}” stays in Jira: it could not be brought here ({error})': '{key}: „{name}” zostaje w Jirze: nie udało się go tu przenieść ({t:error})',
   'The issue type “{jiraName}” was not in the mapping; it was added as “{name}”': 'Typu zadania „{jiraName}” nie było w mapowaniu; został dodany jako „{name}”',
   'The type “{name}” already exists here on the {level} level; that level is kept': 'Typ „{name}” już tu istnieje na poziomie „{level}”; ten poziom zostaje',
   "The status “{jiraName}” is not in the project's workflow any more; it was kept for the history, off the board":

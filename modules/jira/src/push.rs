@@ -113,6 +113,7 @@ impl Session {
         let mut importer = Importer::prepare(app, &request, &structure, known.mapping.as_ref(), fields.clone(), client.site(), true)?;
 
         importer.account = client.account.clone();
+        importer.api_base = client.base().to_string();
 
         let mapping =
             app.read(|connection| stored(connection, request.admin.org, &structure.key))?.and_then(|stored| stored.mapping).unwrap_or_default();
@@ -865,7 +866,7 @@ impl Session {
             });
         };
 
-        self.importer.put(app, &before, HashMap::new(), &[])?;
+        self.importer.put(app, &self.client, &before, HashMap::new(), &[])?;
 
         // What was on its way and is not there did not arrive.
         app.write(Actor::system(LABEL), |tx| {
@@ -982,7 +983,7 @@ impl Session {
             })?;
         }
 
-        self.importer.put(app, after, agreed, &own)
+        self.importer.put(app, &self.client, after, agreed, &own)
     }
 }
 

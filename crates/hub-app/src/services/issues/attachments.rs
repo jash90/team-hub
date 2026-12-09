@@ -15,7 +15,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::history::{record_change, FieldChange};
 use crate::services::{orgs, storage};
 
-const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
+/// The largest file an issue takes, however it comes: uploaded here or brought from Jira.
+pub const MAX_ATTACHMENT_BYTES: usize = 25 * 1024 * 1024;
 
 fn map_attachment(row: &rusqlite::Row) -> rusqlite::Result<Attachment> {
     Ok(Attachment {
@@ -49,6 +50,19 @@ fn safe_filename(name: &str) -> String {
 /// that would take the issue's organization past its storage quota, or leave less free disk than
 /// is kept for the database, is refused before a byte of it is written (`services::storage`).
 pub fn add_attachment(app: &App, tx: &Tx, issue_id: Id, filename: &str, mime: &str, bytes: &[u8]) -> ApiResult<Attachment> {
+    let attachment = store_attachment(app, tx, issue_id, filename, mime, bytes)?;
+    let current = load_current(tx, issue_id)?;
+
+    tx.execute("UPDATE issue SET updated_at = ?1 WHERE id = ?2", (&tx.now, issue_id))?;
+    record_change(tx, issue_id, &FieldChange::text("attachment", None, Some(attachment.filename.clone())))?;
+    tx.emit("issue.updated", Some(current.project_id), Some(issue_id), json!({ "key": current.key, "fields": ["attachments"] }))?;
+
+    Ok(attachment)
+}
+
+/// The same checks and storage as `add_attachment`, for a file an import brings: the issue is
+/// as the other system has it, so its time, history and journal are left to the import.
+pub fn store_attachment(app: &App, tx: &Tx, issue_id: Id, filename: &str, mime: &str, bytes: &[u8]) -> ApiResult<Attachment> {
     if bytes.is_empty() {
         return Err(ApiError::bad_request("The file is empty"));
     }
@@ -72,10 +86,6 @@ pub fn add_attachment(app: &App, tx: &Tx, issue_id: Id, filename: &str, mime: &s
         (issue_id, &filename, mime, bytes.len() as i64, &stored, tx.actor.user_id, &tx.now),
     )?;
     let id = tx.last_insert_rowid();
-
-    tx.execute("UPDATE issue SET updated_at = ?1 WHERE id = ?2", (&tx.now, issue_id))?;
-    record_change(tx, issue_id, &FieldChange::text("attachment", None, Some(filename)))?;
-    tx.emit("issue.updated", Some(current.project_id), Some(issue_id), json!({ "key": current.key, "fields": ["attachments"] }))?;
 
     Ok(tx.query_row(&format!("SELECT {ATTACHMENT_COLUMNS} FROM attachment WHERE id = ?1"), [id], map_attachment)?)
 }

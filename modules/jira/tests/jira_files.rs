@@ -1,0 +1,290 @@
+//! Files attached in Jira become attachments of the issue here (TEAM-87): downloaded with the
+//! organization's connection, counted toward its storage quota, brought once, and never sent back.
+//! One that cannot come stays a link on the Jira site, and the report says why.
+mod common;
+
+use std::collections::HashMap;
+
+use common::{connected, fake, small, Setup, CLOUD_ID, SITE};
+use hub_app::db::{query_all, query_one};
+use hub_app::services::orgs::FIRST_ORG;
+use hub_app::{Actor, App};
+use hub_core::{Id, IssuePatch};
+use hub_mod_jira::push;
+use serde_json::{json, Value};
+
+fn count(app: &App, sql: &str) -> i64 {
+    app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get(0))?)).unwrap()
+}
+
+fn text(app: &App, sql: &str) -> Option<String> {
+    app.read(|connection| query_one(connection, sql, [], |row| row.get(0))).unwrap().flatten()
+}
+
+fn sql(app: &App, statements: &str) {
+    app.write(Actor::system("test"), |tx| Ok(tx.execute_batch(statements)?)).unwrap();
+}
+
+fn description(app: &App, key: &str) -> String {
+    text(app, &format!("SELECT description FROM issue WHERE key = '{key}'")).unwrap_or_default()
+}
+
+/// The attachments of an issue: name, kind, size, and what is on disk.
+fn files(app: &App, key: &str) -> Vec<(String, String, i64, Vec<u8>)> {
+    let rows: Vec<(String, String, i64, String)> = app
+        .read(|connection| {
+            query_all(
+                connection,
+                "SELECT a.filename, a.mime, a.size, a.path FROM attachment a JOIN issue i ON i.id = a.issue_id WHERE i.key = ?1 ORDER BY a.id",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+        })
+        .unwrap();
+
+    rows.into_iter()
+        .map(|(name, mime, size, path)| (name, mime, size, std::fs::read(app.config.attachments_dir().join(path)).unwrap_or_default()))
+        .collect()
+}
+
+/// Downloads of Jira's files asked for since the last call.
+fn downloads(setup: &Setup) -> Vec<String> {
+    setup.fake.take_requests().into_iter().filter(|request| request.contains("/attachment/content/") || request.contains("/secure/attachment/")).collect()
+}
+
+/// What the report says of Jira's files.
+fn notes(job: &Value) -> Vec<String> {
+    job["report"]["unmapped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|note| note.as_str().map(String::from))
+        .filter(|note| note.contains("stays in Jira"))
+        .collect()
+}
+
+fn spec() -> (String, String, i64, Vec<u8>) {
+    ("spec.pdf".to_string(), "application/octet-stream".to_string(), 204_800, fake::file_bytes("spec.pdf", 204_800))
+}
+
+/// A round of the write-back worker; `pulling` also reads Jira.
+async fn round(app: &App, pulling: bool) -> Option<String> {
+    let app = app.clone();
+
+    tokio::task::spawn_blocking(move || {
+        push::round(&app, &mut HashMap::new(), &|_| pulling).unwrap();
+        text(&app, "SELECT write_back_error FROM jira_project")
+    })
+    .await
+    .unwrap()
+}
+
+async fn switch_on(setup: &Setup) {
+    setup.admin.put("/jira/write-back/WEB", json!({ "on": true })).await;
+
+    let jobs = setup.admin.get("/jira/jobs").await;
+    let job = setup.admin.finished(&jobs[0]).await;
+
+    assert_eq!(job["state"], "done", "{job}");
+}
+
+/// The changes Jira was asked for since the last call, with what each said.
+fn writes(setup: &Setup) -> Vec<(String, Value)> {
+    setup.fake.with(|upstream| std::mem::take(&mut upstream.writes)).into_iter().filter(|(call, _)| !call.starts_with("GET")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_attached_in_jira_becomes_an_attachment_here_once() {
+    for cloud in [true, false] {
+        let setup = connected(small(cloud)).await;
+        let app = &setup.app;
+
+        setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+        // The same name, size and bytes, and the issue still dated as Jira dated it.
+        assert_eq!(files(app, "WEB-2"), vec![spec()], "cloud: {cloud}");
+        assert_eq!(downloads(&setup).len(), 1, "cloud: {cloud}");
+        assert_eq!(description(app, "WEB-2"), "## Goal\n\nA **better** cart\n\n- fast\n- simple");
+        assert_eq!(text(app, "SELECT updated_at FROM issue WHERE key = 'WEB-2'").as_deref(), Some("2024-03-08T11:00:00.000Z"));
+        // Known as Jira's from now on.
+        assert_eq!(
+            count(app, "SELECT count(*) FROM jira_item t JOIN attachment a ON a.id = t.local_id WHERE t.kind = 'attachment' AND t.remote_id = '100020'"),
+            1
+        );
+
+        // A second read brings nothing again, and does not even download it.
+        let job = setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+
+        assert_eq!(files(app, "WEB-2").len(), 1);
+        assert_eq!(downloads(&setup), Vec::<String>::new());
+        assert_eq!(notes(&job), Vec::<String>::new());
+
+        // Deleted in Jira, the file stays here: somebody may rely on it.
+        setup.fake.with(|upstream| upstream.issue("WEB-2").attachments.clear());
+        setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+        assert_eq!(files(app, "WEB-2"), vec![spec()]);
+
+        // Deleted here, it is not brought back, nor listed as one that is only in Jira.
+        setup.fake.with(|upstream| upstream.issue("WEB-2").attachments.push(("spec.pdf".to_string(), 204_800)));
+        sql(app, "DELETE FROM attachment");
+        setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+        assert_eq!(files(app, "WEB-2").len(), 0);
+        assert_eq!(downloads(&setup), Vec::<String>::new());
+        assert!(!description(app, "WEB-2").contains("Attachments in Jira"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_larger_than_an_issue_takes_stays_a_link_on_the_site() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    setup.connect_atlassian(FIRST_ORG, CLOUD_ID, SITE, "at-1");
+    setup.fake.with(|upstream| upstream.issue("WEB-2").attachments = vec![("big.zip".to_string(), 26 * 1024 * 1024), ("small.txt".to_string(), 12)]);
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    // The small one came; the large one was not even downloaded.
+    assert_eq!(files(app, "WEB-2").iter().map(|(name, _, size, _)| (name.clone(), *size)).collect::<Vec<_>>(), vec![("small.txt".to_string(), 12)]);
+    assert_eq!(downloads(&setup), vec![format!("GET /ex/jira/{CLOUD_ID}/rest/api/3/attachment/content/100021?redirect=false")]);
+    // Its link opens on the site, not through Atlassian's API gateway.
+    assert!(
+        description(app, "WEB-2").ends_with(&format!("\n\n## Attachments in Jira\n\n- [big.zip]({SITE}/rest/api/3/attachment/content/100020) (26.0 MB)")),
+        "{}",
+        description(app, "WEB-2")
+    );
+    assert!(!description(app, "WEB-2").contains(&setup.fake.base_url));
+    assert_eq!(notes(&job), vec!["WEB-2: “big.zip” stays in Jira: it is larger than 25 MB".to_string()]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_room_in_the_quota_a_file_stays_a_link_and_the_import_goes_on() {
+    let setup = connected(small(true)).await;
+    let app = &setup.app;
+
+    sql(app, &format!("INSERT INTO org_storage (org_id, quota_bytes) VALUES ({FIRST_ORG}, 1000)"));
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(count(app, "SELECT count(*) FROM issue"), 7);
+    assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
+    assert_eq!(downloads(&setup), Vec::<String>::new());
+    assert_eq!(notes(&job), vec!["WEB-2: “spec.pdf” stays in Jira: the organization's storage quota is used up".to_string()]);
+    assert!(description(app, "WEB-2").ends_with(&format!(
+        "\n\n## Attachments in Jira\n\n- [spec.pdf]({}/rest/api/3/attachment/content/100020) (200 KB)",
+        setup.fake.base_url
+    )));
+    // Nothing waits to be read again for it: the project can still be let go of.
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0);
+
+    // With room again, the next read of the issue brings it.
+    sql(app, "UPDATE org_storage SET quota_bytes = NULL");
+    setup.admin.import(json!({ "projectKey": "WEB", "full": true })).await;
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+    assert!(!description(app, "WEB-2").contains("Attachments in Jira"));
+}
+
+/// The small project as an import before TEAM-87 left it: Jira's file only listed under the
+/// description. A download Jira refuses leaves the same; Jira goes on refusing until `allow`.
+async fn imported_before(cloud: bool) -> Setup {
+    let setup = connected(small(cloud)).await;
+
+    setup.fake.with(|upstream| upstream.forbidden.push("attachment".to_string()));
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(
+        notes(&job),
+        vec!["WEB-2: “spec.pdf” stays in Jira: it could not be brought here (Jira refused access; the token's account may not be allowed to see this)"
+            .to_string()]
+    );
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM attachment"), 0);
+    assert!(description(&setup.app, "WEB-2").contains("\n\n## Attachments in Jira\n\n- [spec.pdf]("));
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_pending"), 0);
+
+    setup
+}
+
+fn allow(setup: &Setup) {
+    setup.fake.with(|upstream| upstream.forbidden.clear());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_imported_before_gets_its_files_with_the_next_read() {
+    let setup = imported_before(false).await;
+    let app = &setup.app;
+
+    allow(&setup);
+
+    // Jira left the issue alone: a read from the mark does not see it.
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
+
+    // The migration has the project read whole once, and the file comes, the list goes.
+    assert!(text(app, "SELECT cursor FROM jira_project").is_some());
+    sql(app, hub_mod_jira::FILES_FROM_JIRA);
+    assert_eq!(text(app, "SELECT cursor FROM jira_project"), None);
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+    assert_eq!(description(app, "WEB-2"), "## Goal\n\nA **better** cart\n\n- fast\n- simple");
+    assert_eq!(notes(&job), Vec::<String>::new());
+
+    // Not edited here for it: Jira's next change of the issue is applied.
+    setup.fake.with(|upstream| upstream.retitle("WEB-2", "acc-ada", "Cart, renamed in Jira"));
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    assert_eq!(text(app, "SELECT summary FROM issue WHERE key = 'WEB-2'").as_deref(), Some("Cart, renamed in Jira"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_changes_going_to_jira_a_file_from_jira_is_not_sent_back() {
+    let setup = imported_before(true).await;
+    let app = &setup.app;
+    let id: Id = count(app, "SELECT id FROM issue WHERE key = 'WEB-2'");
+
+    switch_on(&setup).await;
+    assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
+    writes(&setup);
+    allow(&setup);
+    sql(app, hub_mod_jira::FILES_FROM_JIRA);
+
+    // Read from Jira: the file comes, and the list under the description goes, also where the
+    // description kept here is put together with Jira's.
+    assert_eq!(round(app, true).await, None);
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+    assert_eq!(description(app, "WEB-2"), "## Goal\n\nA **better** cart\n\n- fast\n- simple");
+    // Taking the list away is no edit for Jira.
+    assert_eq!(round(app, false).await, None);
+    assert_eq!(writes(&setup), Vec::<(String, Value)>::new());
+
+    // An edit of the issue here goes to Jira; the file does not, nor the description.
+    app.write(setup.admin.user.actor(), |tx| {
+        hub_app::services::issues::update_issue(tx, id, &IssuePatch { summary: Some("Cart, edited here".to_string()), ..Default::default() })
+    })
+    .unwrap();
+    assert_eq!(round(app, false).await, None);
+    assert_eq!(writes(&setup), vec![("PUT /rest/api/3/issue/WEB-2".to_string(), json!({ "fields": { "summary": "Cart, edited here" } }))]);
+    setup.fake.with(|upstream| assert_eq!(upstream.issue("WEB-2").attachments, vec![("spec.pdf".to_string(), 204_800)]));
+    assert_eq!(round(app, true).await, None);
+    assert_eq!(writes(&setup), Vec::<(String, Value)>::new());
+    assert_eq!(files(app, "WEB-2").len(), 1);
+}
+
+#[test]
+fn a_link_through_atlassian_opens_on_the_site() {
+    let api = "https://api.atlassian.com/ex/jira/97223a88";
+    let site = "https://acme.atlassian.net";
+
+    assert_eq!(hub_mod_jira::site_link(&format!("{api}/rest/api/3/attachment/content/10589"), api, site), format!("{site}/rest/api/3/attachment/content/10589"));
+    // A list written before, through the gateway of another cloud id, or read from a file.
+    assert_eq!(
+        hub_mod_jira::site_link("https://api.atlassian.com/ex/jira/other/rest/api/3/attachment/content/7", "", site),
+        format!("{site}/rest/api/3/attachment/content/7")
+    );
+    // Without the site there is no link that opens.
+    assert_eq!(hub_mod_jira::site_link("https://api.atlassian.com/ex/jira/other/rest/api/3/attachment/content/7", "", ""), "");
+    // On the site already, it stays as it is.
+    assert_eq!(hub_mod_jira::site_link(&format!("{site}/secure/attachment/7/a.pdf"), site, site), format!("{site}/secure/attachment/7/a.pdf"));
+    assert_eq!(hub_mod_jira::site_link("https://jira.example.com/secure/attachment/7/a.pdf", "", "https://jira.example.com"), "https://jira.example.com/secure/attachment/7/a.pdf");
+}

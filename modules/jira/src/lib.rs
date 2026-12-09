@@ -36,6 +36,8 @@ use rusqlite::Connection;
 
 use crate::types::JiraIssuePanel;
 
+pub use crate::import::site_link;
+
 pub struct JiraModule;
 
 /// Run once, over what the importer before the versions said their zone left behind. An issue
@@ -435,7 +437,18 @@ UPDATE jira_job SET project_id = coalesce(
     WEBHOOK_TRIES,
     WEBHOOK_URL,
     DELETIONS_OF_EVERY_TIE,
+    FILES_FROM_JIRA,
 ];
+
+/// Files attached in Jira are brought here (TEAM-87). Until then an import only listed them under
+/// the description, with links that may go through Atlassian's API gateway, which no browser opens.
+/// Each project with such a list is read whole once, so that the next read brings its issues'
+/// files, and replaces the list, whether Jira changed an issue since or not. Public for the tests.
+pub const FILES_FROM_JIRA: &str = "
+UPDATE jira_project SET cursor = NULL WHERE project_id IN (
+    SELECT i.project_id FROM issue i JOIN jira_issue j ON j.issue_id = i.id WHERE i.description LIKE '%## Attachments in Jira%'
+);
+";
 
 /// Jira's webhooks (TEAM-57). An organization's one dynamic registration, made through its
 /// Atlassian connection by a later step, which also refreshes it before Jira lets it run out after

@@ -4,6 +4,15 @@
 //!
 //! Each page of issues is fetched on the job's thread (network), converted to Markdown on
 //! the worker pool (computation) and written in one transaction.
+//!
+//! Files attached in Jira (TEAM-87) are downloaded on the job's thread too, before the write, and
+//! become the issue's attachments here: at most `MAX_ATTACHMENT_BYTES` each, counted toward the
+//! organization's storage quota like any file added here. A `jira_item` row (kind `attachment`)
+//! remembers each, so it is brought once and never sent back to Jira. One that is larger, finds no
+//! room, or cannot be downloaded stays in Jira: the report says why, and the description lists it
+//! under `## Attachments in Jira` with a link on the site (never through Atlassian's API gateway,
+//! which a browser cannot open). A file deleted in Jira later stays here; one deleted here is not
+//! brought again.
 
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
@@ -14,12 +23,15 @@ use hub_app::access::ProjectAccess;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::history::FieldChange;
 use hub_app::services::orgs::{members_of, OrgRole};
-use hub_app::services::issues::{import_change, import_comment, import_issue, import_worklog, reindex_issue, ImportedIssue};
+use hub_app::services::issues::{
+    import_change, import_comment, import_issue, import_worklog, reindex_issue, store_attachment, ImportedIssue, MAX_ATTACHMENT_BYTES,
+};
 use hub_app::services::projects::{
     add_component, add_status, add_type, create_project, delete_status, delete_type, update_status, ComponentInput, NewProject, StatusInput,
     TypeInput,
 };
 use hub_app::services::sprints::{create_sprint, SprintInput};
+use hub_app::services::storage;
 use hub_app::services::users::{create_user, update_user, NewUser, UserPatch};
 use hub_app::services::versions::{create_version, VersionInput};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
@@ -39,7 +51,7 @@ use crate::link;
 use crate::mapping::{self, clean_name, default_priority, default_type, fold, guess_category, type_icon, Structure};
 use crate::remote::{self, Fields, Missing, RemoteAttachment, RemoteHistory, RemoteIssue, RemoteSprint, RemoteType, RemoteUser, RemoteVersion};
 use crate::structure::{self, Kind, Remote};
-use crate::synced::{merge, note_conflict, note_conflicts, same_text, snapshot, split_files, Snapshot, Synced};
+use crate::synced::{merge, note_conflict, note_conflicts, same_text, snapshot, split_files, Snapshot, Synced, FILES_HEADING};
 use crate::types::{JiraImportMode, JiraJobState, JiraJobStep, JiraMapping, JiraNote, JiraReport};
 use crate::write_back;
 
@@ -55,6 +67,12 @@ const MAX_NOTES: usize = 500;
 const MAX_REREADS: usize = 500;
 /// After how many imports in a row Jira answered that it no longer has an issue, it is given up.
 const GIVEN_UP: i64 = 3;
+/// How many bytes of Jira's files an import holds at once: a page whose files take more is
+/// written in parts.
+const FILE_BYTES_AT_ONCE: usize = 64 * 1024 * 1024;
+/// Where Atlassian's API gateway serves a Jira site: `…/ex/jira/{cloud id}/rest/…`. A browser
+/// cannot open it, so no link points there.
+const ATLASSIAN_GATEWAY: &str = "https://api.atlassian.com/ex/jira/";
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
@@ -396,6 +414,7 @@ fn run_api(app: &App, request: &Request, connected: Option<&Client>) -> ApiResul
 
     importer.started = client.server_time;
     importer.account = client.account.clone();
+    importer.api_base = client.base().to_string();
     importer.clock = clock;
 
     let mark = (!request.options.full).then(|| known.cursor.as_deref()).flatten().and_then(|cursor| Mark::new(cursor, client.time_zone));
@@ -435,7 +454,7 @@ fn run_api(app: &App, request: &Request, connected: Option<&Client>) -> ApiResul
                 }
             }
 
-            importer.store_page(app, &issues)?;
+            importer.store_fetching(app, client, &issues)?;
         }
 
         if !importer.reread(app, request, client, &fields)? {
@@ -661,6 +680,44 @@ fn fits(level: TypeLevel, parent: TypeLevel) -> bool {
     }
 }
 
+/// What became of a file Jira has that is not here yet, found out before the page is written.
+enum Fetched {
+    Bytes(Vec<u8>),
+    /// Larger than a file an issue takes.
+    TooLarge,
+    /// More than the organization's storage quota leaves room for.
+    NoRoom,
+    /// Jira did not give it: why.
+    Failed(String),
+}
+
+/// Where a link to a file Jira has opens for a person: on the site, `site`, when Jira named it
+/// through the API at `api_base` or through Atlassian's gateway. None, an empty text, when it
+/// would only open through the gateway and the site is not known.
+pub fn site_link(url: &str, api_base: &str, site: &str) -> String {
+    let site = site.trim_end_matches('/');
+    let api_base = api_base.trim_end_matches('/');
+
+    if !api_base.is_empty() && api_base != site {
+        if let Some(rest) = url.strip_prefix(api_base).filter(|rest| rest.starts_with('/')) {
+            return if site.is_empty() { String::new() } else { format!("{site}{rest}") };
+        }
+    }
+
+    match url.strip_prefix(ATLASSIAN_GATEWAY) {
+        Some(rest) => match rest.split_once('/') {
+            Some((_, rest)) if !site.is_empty() && !rest.is_empty() => format!("{site}/{rest}"),
+            _ => String::new(),
+        },
+        None => url.to_string(),
+    }
+}
+
+/// The size Jira says a file has; 0 when it does not say.
+fn declared(file: &RemoteAttachment) -> usize {
+    file.size.and_then(|size| usize::try_from(size).ok()).unwrap_or(0)
+}
+
 fn file_size(bytes: i64) -> String {
     match bytes {
         ..1024 => format!("{bytes} B"),
@@ -843,6 +900,11 @@ pub(crate) struct Importer {
     project_id: Id,
     project_key: String,
     base_url: String,
+    /// Where Jira's API is when that is not the site (through Atlassian): a link Jira gives through
+    /// it is written with the site instead. Empty when unknown.
+    pub(crate) api_base: String,
+    /// Jira's files of the issues about to be written that are not here yet, by Jira's id of each.
+    fetched: HashMap<String, Fetched>,
     fields: Fields,
     /// Jira's name (folded) to the name and meaning here.
     type_names: HashMap<String, (String, TypeLevel)>,
@@ -918,6 +980,8 @@ const NOT_NEWER: &str = "What was imported from Jira may be newer than this file
 
 /// Why an issue whose parent is not here yet waits for the next import.
 const PARENT_MISSING: &str = "its parent is not here yet";
+/// Why the fields of an issue edited here were left as they are.
+const EDITED_HERE: &str = "Edited here after it was imported; the newer version in Jira was not applied";
 
 impl Importer {
     /// Creates or finds the project and gives it what Jira's project has: statuses in
@@ -950,6 +1014,8 @@ impl Importer {
             project_id: 0,
             project_key: key,
             base_url: base_url.trim_end_matches('/').to_string(),
+            api_base: String::new(),
+            fetched: HashMap::new(),
             fields,
             type_names: mapping.types.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.level))).collect(),
             status_names: mapping.statuses.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.category))).collect(),
@@ -1125,7 +1191,7 @@ impl Importer {
         for (key, position) in waiting.iter().zip(0..) {
             if app.read(|connection| jobs::cancel_requested(connection, request.job_id))? {
                 // What was read to here is kept.
-                self.store_page(app, &issues)?;
+                self.store_fetching(app, client, &issues)?;
 
                 return Ok(false);
             }
@@ -1141,7 +1207,7 @@ impl Importer {
                         issues.push(issue);
 
                         if issues.len() == PAGE_SIZE {
-                            self.store_page(app, &std::mem::take(&mut issues))?;
+                            self.store_fetching(app, client, &std::mem::take(&mut issues))?;
                         }
                     }
                     None => self.fail(key, "Jira sent it without a key or a creation date", value["fields"]["updated"].as_str()),
@@ -1184,7 +1250,7 @@ impl Importer {
             }
         }
 
-        self.store_page(app, &issues)?;
+        self.store_fetching(app, client, &issues)?;
 
         Ok(true)
     }
@@ -1960,11 +2026,11 @@ impl Importer {
     fn store_page(&mut self, app: &App, issues: &[RemoteIssue]) -> ApiResult<()> {
         let converted: Vec<Converted> = issues.par_iter().map(Converted::of).collect();
 
-        app.write(Actor::system(LABEL), |tx| {
+        let written = app.write(Actor::system(LABEL), |tx| {
             self.keep(tx)?;
 
             for (issue, converted) in issues.iter().zip(&converted) {
-                self.store_one(tx, issue, converted)?;
+                self.store_one(app, tx, issue, converted)?;
             }
 
             // With the page: an import that stops here finds these issues unchanged the next
@@ -1972,7 +2038,134 @@ impl Importer {
             self.links = self.write_links(tx)?;
 
             jobs::progress(tx, self.job_id, JiraJobStep::Issues, self.total, self.processed, &self.report)
-        })
+        });
+
+        // What was not written is downloaded again by the next read that wants it.
+        self.fetched.clear();
+
+        written
+    }
+
+    /// Writes a page of issues read through `client`, with the files Jira has of them that are not
+    /// here yet, downloaded first: never while the database is held for writing. A page whose files
+    /// would take more than `FILE_BYTES_AT_ONCE` is written in parts.
+    fn store_fetching(&mut self, app: &App, client: &Client, issues: &[RemoteIssue]) -> ApiResult<()> {
+        let mut rest = issues;
+
+        while !rest.is_empty() {
+            let ready = self.fetch_files(app, client, rest)?;
+
+            self.store_page(app, &rest[..ready])?;
+            rest = &rest[ready..];
+        }
+
+        Ok(())
+    }
+
+    /// Downloads the files Jira has of the first of `issues` that are not here yet, as many issues'
+    /// as `FILE_BYTES_AT_ONCE` holds, the first issue's always. Answers how many issues that is.
+    /// What cannot be here is not downloaded at all: a file Jira says is larger than an issue takes,
+    /// or than the organization has room for. Nor is one that may be on its way from here, whose
+    /// answer was lost: the write takes it for what was sent (`arrived`).
+    fn fetch_files(&mut self, app: &App, client: &Client, issues: &[RemoteIssue]) -> ApiResult<usize> {
+        let wanted: Vec<Vec<RemoteAttachment>> = app.read(|connection| {
+            issues
+                .iter()
+                .map(|issue| {
+                    let files: Vec<&RemoteAttachment> = issue.attachments.iter().filter(|file| !file.id.is_empty()).collect();
+
+                    if files.is_empty() {
+                        return Ok(Vec::new());
+                    }
+
+                    let local: Option<Id> = query_one(
+                        connection,
+                        "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+                        (self.project_id, issue.number),
+                        |row| row.get(0),
+                    )?;
+                    let Some(id) = local else { return Ok(files.into_iter().cloned().collect()) };
+                    let known: HashSet<String> =
+                        query_all(connection, "SELECT remote_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment'", [id], |row| row.get(0))?
+                            .into_iter()
+                            .collect();
+                    let sending: Vec<(Id, String)> = query_all(
+                        connection,
+                        "SELECT local_id, remote_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment' AND remote_id LIKE 'sending:%'",
+                        [id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?;
+                    let here: HashMap<Id, (String, i64)> =
+                        query_all(connection, "SELECT id, filename, size FROM attachment WHERE issue_id = ?1", [id], |row| {
+                            Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
+                        })?
+                        .into_iter()
+                        .collect();
+                    let on_its_way = |file: &RemoteAttachment| {
+                        let sent_as = remote::file_fingerprint(&file.filename, file.size.unwrap_or(-1));
+
+                        self.account.is_some()
+                            && sending.iter().any(|(local_id, marker)| {
+                                marker.ends_with(&format!(":{sent_as}"))
+                                    || here.get(local_id).is_some_and(|(filename, size)| {
+                                        file_name(filename) == file.filename && file.size.is_none_or(|known| known == *size)
+                                    })
+                            })
+                    };
+
+                    Ok(files.into_iter().filter(|file| !known.contains(&file.id) && !on_its_way(file)).cloned().collect())
+                })
+                .collect()
+        })?;
+
+        if wanted.iter().all(Vec::is_empty) {
+            return Ok(issues.len());
+        }
+
+        let mut room = app.read(|connection| storage::room(connection, app, self.admin.org))?;
+        let mut held = 0;
+        // Once Jira stops answering, it is not asked for the rest: each would wait as long.
+        let mut unanswered: Option<String> = None;
+
+        for (index, files) in wanted.iter().enumerate() {
+            // One whose size Jira does not say may be as large as a file can be.
+            let coming: usize = files.iter().map(|file| file.size.map_or(MAX_ATTACHMENT_BYTES, |_| declared(file)).min(MAX_ATTACHMENT_BYTES)).sum();
+
+            if index > 0 && held > 0 && held + coming > FILE_BYTES_AT_ONCE {
+                return Ok(index);
+            }
+
+            for file in files {
+                let fetched = if declared(file) > MAX_ATTACHMENT_BYTES {
+                    Fetched::TooLarge
+                } else if declared(file) as u64 > room {
+                    Fetched::NoRoom
+                } else if let Some(message) = &unanswered {
+                    Fetched::Failed(message.clone())
+                } else {
+                    match client.attachment_content(file, MAX_ATTACHMENT_BYTES) {
+                        Ok(Some(bytes)) if bytes.len() as u64 > room => Fetched::NoRoom,
+                        Ok(Some(bytes)) => {
+                            room -= bytes.len() as u64;
+                            held += bytes.len();
+                            Fetched::Bytes(bytes)
+                        }
+                        Ok(None) => Fetched::TooLarge,
+                        Err(error) => {
+                            if error.code == NOT_ANSWERED {
+                                unanswered = Some(error.message.clone());
+                            }
+
+                            Fetched::Failed(error.message)
+                        }
+                    }
+                };
+
+                self.fetched.insert(file.id.clone(), fetched);
+            }
+        }
+
+        Ok(issues.len())
     }
 
     fn marks(&self) -> Marks {
@@ -2015,16 +2208,30 @@ impl Importer {
         }
     }
 
-    fn store_one(&mut self, tx: &Tx, issue: &RemoteIssue, converted: &Converted) -> ApiResult<()> {
+    fn store_one(&mut self, app: &App, tx: &Tx, issue: &RemoteIssue, converted: &Converted) -> ApiResult<()> {
         let marks = self.marks();
         let marks_deferred = marks.deferred;
 
         tx.execute_batch("SAVEPOINT jira_issue")?;
 
-        let outcome = self.store_issue(tx, issue, converted);
+        let mut brought = false;
+        // Jira's files come also to an issue Jira left alone since it was read, and to one edited
+        // here, whose fields are not overwritten: a file is added, never put in place of anything.
+        let outcome = self.store_issue(tx, issue, converted).and_then(|outcome| match outcome {
+            Outcome::Created | Outcome::Updated | Outcome::Unchanged | Outcome::Skipped(EDITED_HERE) => {
+                brought = self.bring_files(app, tx, issue, converted)?;
+
+                Ok(outcome)
+            }
+            outcome => Ok(outcome),
+        });
 
         match &outcome {
             Ok(Outcome::Created | Outcome::Updated) => {
+                tx.execute_batch("RELEASE jira_issue")?;
+                self.announce(tx, issue.number)?;
+            }
+            Ok(_) if brought => {
                 tx.execute_batch("RELEASE jira_issue")?;
                 self.announce(tx, issue.number)?;
             }
@@ -2105,6 +2312,143 @@ impl Importer {
         }
 
         Ok(())
+    }
+
+    /// Brings the files Jira has of an issue just stored that are not here yet, as downloaded before
+    /// the write, and lists under its description those that stay in Jira. Says whether the issue
+    /// changed here.
+    fn bring_files(&mut self, app: &App, tx: &Tx, issue: &RemoteIssue, converted: &Converted) -> ApiResult<bool> {
+        let local: Option<Id> =
+            query_one(tx, "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2", (self.project_id, issue.number), |row| row.get(0))?;
+        let Some(id) = local else { return Ok(false) };
+        let account = self.account.clone().map(|account| RemoteUser { account, ..Default::default() });
+        let known_ids = |tx: &Tx| -> ApiResult<HashSet<String>> {
+            Ok(query_all(tx, "SELECT remote_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment'", [id], |row| row.get(0))?
+                .into_iter()
+                .collect())
+        };
+
+        // Files that went from here, whose answer was lost: they are here already.
+        for file in &issue.attachments {
+            if file.id.is_empty() || known_ids(tx)?.contains(&file.id) {
+                continue;
+            }
+
+            let is_it = |local_id: Id| -> ApiResult<bool> {
+                let known: Option<(String, i64)> =
+                    query_one(tx, "SELECT filename, size FROM attachment WHERE id = ?1", [local_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+                Ok(known.is_some_and(|(filename, size)| file_name(&filename) == file.filename && file.size.is_none_or(|known| known == size)))
+            };
+            let sent_as = remote::file_fingerprint(&file.filename, file.size.unwrap_or(-1));
+
+            self.arrived(tx, id, "attachment", &file.id, account.as_ref(), &sent_as, is_it, None)?;
+        }
+
+        let known = known_ids(tx)?;
+        let mut brought = false;
+
+        for file in issue.attachments.iter().filter(|file| !file.id.is_empty() && !known.contains(&file.id)) {
+            let name = file.filename.clone();
+
+            match self.fetched.remove(&file.id) {
+                Some(Fetched::Bytes(bytes)) => match self.attach(app, tx, id, file, &bytes) {
+                    Ok(()) => brought = true,
+                    Err(error) if error.code == "storage_quota" => {
+                        self.note(format!("{}: “{name}” stays in Jira: the organization's storage quota is used up", issue.key))
+                    }
+                    Err(error) if error.code == "disk_reserve" => {
+                        self.note(format!("{}: “{name}” stays in Jira: the server is short of disk space", issue.key))
+                    }
+                    Err(error) => self.note(format!("{}: “{name}” stays in Jira: it could not be brought here ({})", issue.key, error.message)),
+                },
+                Some(Fetched::TooLarge) => self.note(format!("{}: “{name}” stays in Jira: it is larger than 25 MB", issue.key)),
+                Some(Fetched::NoRoom) => self.note(format!("{}: “{name}” stays in Jira: the organization's storage quota is used up", issue.key)),
+                Some(Fetched::Failed(message)) => self.note(format!("{}: “{name}” stays in Jira: it could not be brought here ({message})", issue.key)),
+                // Not downloaded: read from a file, or Jira's answer came another way.
+                None => {}
+            }
+        }
+
+        // What is here, or was and was deleted here, is not listed.
+        let here = known_ids(tx)?;
+        let left: Vec<&RemoteAttachment> = issue.attachments.iter().filter(|file| !here.contains(&file.id)).collect();
+        let listed = self.place_files(tx, id, &self.files_section(&left), &converted.description)?;
+
+        Ok(brought || listed)
+    }
+
+    /// Stores a file of Jira's as an attachment of the issue, known from then on as Jira's. Checked
+    /// and counted as a file added here (`store_attachment`); the issue's time, history and the
+    /// journal are Jira's, as with everything an import writes.
+    fn attach(&self, app: &App, tx: &Tx, issue_id: Id, file: &RemoteAttachment, bytes: &[u8]) -> ApiResult<()> {
+        let mime = if file.mime.trim().is_empty() { "application/octet-stream" } else { file.mime.trim() };
+        let attachment = store_attachment(app, tx, issue_id, &file.filename, mime, bytes)?;
+
+        tx.execute(
+            "INSERT OR REPLACE INTO jira_item (issue_id, kind, remote_id, local_id) VALUES (?1, 'attachment', ?2, ?3)",
+            (issue_id, &file.id, attachment.id),
+        )?;
+
+        Ok(())
+    }
+
+    /// The list of Jira's files that are not here, as the import puts it under a description:
+    /// each with a link to it on the site, where Jira gave one.
+    fn files_section(&self, files: &[&RemoteAttachment]) -> String {
+        if files.is_empty() {
+            return String::new();
+        }
+
+        let lines: Vec<String> = files
+            .iter()
+            .map(|file| {
+                let size = file.size.map(|bytes| format!(" ({})", file_size(bytes))).unwrap_or_default();
+                let name = file.filename.replace(['[', ']'], "");
+                let url = site_link(&file.url, &self.api_base, &self.base_url);
+
+                if url.is_empty() {
+                    format!("- {name}{size}")
+                } else {
+                    format!("- [{name}]({}){size}", url.replace(' ', "%20").replace(')', "%29"))
+                }
+            })
+            .collect();
+
+        format!("{FILES_HEADING}\n\n{}", lines.join("\n"))
+    }
+
+    /// Puts `section` under the description of an issue in place of the list the import put there
+    /// before, or takes that list away when `section` is empty. Only the list the import wrote is
+    /// replaced, never what a person wrote (`split_files`); a description without one gets one only
+    /// when it is Jira's text (`jira`). The issue counts as edited here afterwards only if it did
+    /// before. Says whether the description changed.
+    fn place_files(&self, tx: &Tx, id: Id, section: &str, jira: &str) -> ApiResult<bool> {
+        let description: String = tx.query_row("SELECT description FROM issue WHERE id = ?1", [id], |row| row.get(0))?;
+        let (text, list) = split_files(&description);
+        let wanted = match (list.is_empty(), section.is_empty()) {
+            (true, true) => return Ok(false),
+            (true, false) if !same_text(text, jira) => return Ok(false),
+            (_, true) => text.to_string(),
+            (_, false) => format!("{text}\n\n{section}").trim().to_string(),
+        };
+
+        if wanted == description {
+            return Ok(false);
+        }
+
+        let stored: Option<String> = query_one(tx, "SELECT fingerprint FROM jira_issue WHERE issue_id = ?1", [id], |row| row.get(0))?;
+        let unedited = stored.is_some_and(|stored| stored == fingerprint(tx, id).unwrap_or_default());
+
+        tx.execute("UPDATE issue SET description = ?1 WHERE id = ?2", (&wanted, id))?;
+
+        if unedited {
+            tx.execute("UPDATE jira_issue SET fingerprint = ?1 WHERE issue_id = ?2", (fingerprint(tx, id)?, id))?;
+        }
+
+        reindex_issue(tx, id)?;
+
+        Ok(true)
     }
 
     /// Whether Jira changed a comment of the issue since it was last read here.
@@ -2416,7 +2760,7 @@ impl Importer {
                 }
 
                 if edited && !overwrite && !self.merging {
-                    return Ok(Outcome::Skipped("Edited here after it was imported; the newer version in Jira was not applied"));
+                    return Ok(Outcome::Skipped(EDITED_HERE));
                 }
             }
             _ => {}
@@ -2492,58 +2836,8 @@ impl Importer {
             self.note(format!("{}: {} story points is outside what an estimate can be here", issue.key, issue.points.unwrap_or_default()));
         }
 
-        let mut description = converted.description.clone();
-
-        if let Some(id) = local {
-            for file in &issue.attachments {
-                let is_it = |local_id: Id| -> ApiResult<bool> {
-                    let known: Option<(String, i64)> =
-                        query_one(tx, "SELECT filename, size FROM attachment WHERE id = ?1", [local_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-
-                    Ok(known.is_some_and(|(filename, size)| file_name(&filename) == file.filename && file.size.is_none_or(|known| known == size)))
-                };
-                let account = self.account.clone().map(|account| RemoteUser { account, ..Default::default() });
-                let known: Option<Id> = query_one(
-                    tx,
-                    "SELECT local_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment' AND remote_id = ?2",
-                    (id, &file.id),
-                    |row| row.get(0),
-                )?;
-
-                if known.is_none() {
-                    let sent_as = remote::file_fingerprint(&file.filename, file.size.unwrap_or(-1));
-
-                    self.arrived(tx, id, "attachment", &file.id, account.as_ref(), &sent_as, is_it, None)?;
-                }
-            }
-        }
-
-        // Files that came from here are here already.
-        let own: HashSet<String> = match local {
-            Some(id) => query_all(tx, "SELECT remote_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment'", [id], |row| row.get(0))?
-                .into_iter()
-                .collect(),
-            None => HashSet::new(),
-        };
-        let attachments: Vec<&RemoteAttachment> = issue.attachments.iter().filter(|file| !own.contains(&file.id)).collect();
-
-        if !attachments.is_empty() {
-            let files: Vec<String> = attachments
-                .iter()
-                .map(|file| {
-                    let size = file.size.map(|bytes| format!(" ({})", file_size(bytes))).unwrap_or_default();
-                    let name = file.filename.replace(['[', ']'], "");
-
-                    if file.url.is_empty() {
-                        format!("- {name}{size}")
-                    } else {
-                        format!("- [{name}]({}){size}", file.url.replace(' ', "%20").replace(')', "%29"))
-                    }
-                })
-                .collect();
-
-            description = format!("{description}\n\n## Attachments in Jira\n\n{}", files.join("\n")).trim().to_string();
-        }
+        // The files Jira has that are not here are listed under it by `bring_files`, afterwards.
+        let description = converted.description.clone();
 
         let summary = issue.summary.split_whitespace().collect::<Vec<_>>().join(" ");
         let imported = ImportedIssue {
@@ -3057,10 +3351,19 @@ impl Importer {
     }
 
     /// Stores one issue as Jira has it now, put together with what is here. `agreed` are values
-    /// just sent to Jira, and `own` the changelog entries that made.
-    pub(crate) fn put(&mut self, app: &App, issue: &RemoteIssue, agreed: HashMap<String, serde_json::Value>, own: &[i64]) -> ApiResult<()> {
+    /// just sent to Jira, and `own` the changelog entries that made. Jira's files of it that are not
+    /// here yet are downloaded through `client` first.
+    pub(crate) fn put(
+        &mut self,
+        app: &App,
+        client: &Client,
+        issue: &RemoteIssue,
+        agreed: HashMap<String, serde_json::Value>,
+        own: &[i64],
+    ) -> ApiResult<()> {
         let converted = Converted::of(issue);
 
+        self.fetch_files(app, client, std::slice::from_ref(issue))?;
         self.always = true;
         self.agreed = agreed;
 
@@ -3077,10 +3380,11 @@ impl Importer {
                 tx.execute("INSERT OR IGNORE INTO jira_pushed_change (issue_id, history_id) VALUES (?1, ?2)", (id, change))?;
             }
 
-            self.store_one(tx, issue, &converted)?;
+            self.store_one(app, tx, issue, &converted)?;
             self.relations(tx)
         });
 
+        self.fetched.clear();
         self.always = false;
         self.agreed.clear();
         self.links.clear();

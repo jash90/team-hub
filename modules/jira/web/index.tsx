@@ -590,7 +590,7 @@ function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: J
   return (
     <SettingsCard
       title={t('Import a project')}
-      lead={t('Brings a project over with its issue keys, history, comments, work logs, links, sprints and versions. Attachments stay in Jira and are linked from the description.')}
+      lead={t("Brings a project over with its issue keys, history, comments, work logs, links, sprints, versions and attachments. Each file of up to 25 MB comes along and counts toward the organization's storage; a larger one stays in Jira and is linked from the description.")}
       action={
         <Button icon="refresh" disabled={busy} onClick={() => void run(async () => setProjects(await api.get<JiraRemoteProject[]>(`${BASE}/projects`)))}>
           {projects ? t('Refresh') : t('Show projects')}

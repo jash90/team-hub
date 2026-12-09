@@ -220,13 +220,10 @@ async fn brings_the_project_over(cloud: bool) {
     assert_eq!(cart.row.version_id, Some(released.id));
     assert_eq!((cart.row.created_at.as_str(), cart.row.updated_at.as_str()), ("2024-02-21T08:00:00.000Z", "2024-03-08T11:00:00.000Z"));
     assert_eq!(text(&app, "SELECT status_since FROM issue WHERE key = 'WEB-2'").as_deref(), Some("2024-03-08T11:00:00.000Z"));
-    assert_eq!(
-        cart.description,
-        format!(
-            "## Goal\n\nA **better** cart\n\n- fast\n- simple\n\n## Attachments in Jira\n\n- [spec.pdf]({}/secure/attachment/100020/spec.pdf) (200 KB)",
-            fake.base_url
-        )
-    );
+    // Jira's file came along (TEAM-87): it is not listed as one that stays in Jira.
+    assert_eq!(cart.description, "## Goal\n\nA **better** cart\n\n- fast\n- simple");
+    assert_eq!(cart.attachments.iter().map(|file| (file.filename.as_str(), file.size)).collect::<Vec<_>>(), vec![("spec.pdf", 204_800)]);
+
     assert_eq!(
         history(&app, "WEB-2"),
         vec![
@@ -277,7 +274,6 @@ async fn brings_the_project_over(cloud: bool) {
         vec![(Some(member.user.id), 90, "2024-03-05T08:00:00.000Z", "Cart endpoints")]
     );
     assert_eq!(cart.spent_minutes, 90);
-    assert!(cart.attachments.is_empty());
 
     // The panel that leads back to the original.
     let panel = &cart.panels["jira"];

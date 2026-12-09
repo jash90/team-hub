@@ -563,9 +563,14 @@ impl Upstream {
 
                 link
             }).collect::<Vec<_>>(),
+            // On Cloud through the API (through Atlassian under its prefix), on Server on the site.
             "attachment": issue.attachments.iter().enumerate().map(|(index, (name, size))| json!({
                 "id": (id * 10 + index as i64).to_string(), "filename": name, "size": size, "mimeType": "application/octet-stream",
-                "content": format!("{}/secure/attachment/{}/{}", self.base_url, id * 10 + index as i64, name),
+                "content": if self.cloud {
+                    format!("{}{}/rest/api/3/attachment/content/{}", self.base_url, self.prefix.as_deref().unwrap_or(""), id * 10 + index as i64)
+                } else {
+                    format!("{}/secure/attachment/{}/{}", self.base_url, id * 10 + index as i64, name)
+                },
             })).collect::<Vec<_>>(),
         });
 
@@ -752,6 +757,28 @@ fn query_of(uri: &Uri) -> HashMap<String, String> {
     };
 
     uri.query().unwrap_or("").split('&').filter_map(|pair| pair.split_once('=')).map(|(name, value)| (decode(name), decode(value))).collect()
+}
+
+/// What a file attached in the fake Jira holds: its name over and over, `size` bytes of it.
+pub fn file_bytes(name: &str, size: i64) -> Vec<u8> {
+    name.bytes().cycle().take(usize::try_from(size).unwrap_or(0)).collect()
+}
+
+/// The content of the file with Jira's id `id` (`(10 000 + number) × 10 + its place on the issue`),
+/// as Jira answers a download: the file itself.
+fn file_content(upstream: &Upstream, id: &str) -> Response {
+    let Ok(id) = id.parse::<i64>() else { return not_found() };
+    let (number, index) = (id / 10 - 10_000, usize::try_from(id % 10).unwrap_or(usize::MAX));
+    let file = upstream
+        .issues
+        .iter()
+        .find(|issue| issue.key.rsplit('-').next().and_then(|digits| digits.parse::<i64>().ok()) == Some(number))
+        .and_then(|issue| issue.attachments.get(index));
+
+    match file {
+        Some((name, size)) => ([(header::CONTENT_TYPE, "application/octet-stream")], file_bytes(name, *size)).into_response(),
+        None => not_found(),
+    }
 }
 
 fn not_found() -> Response {
@@ -1030,6 +1057,8 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
                 Some(_) => (StatusCode::BAD_REQUEST, Json(json!({ "errorMessages": ["The import must ask for its fields and the changelog"] }))).into_response(),
                 None => not_found(),
             },
+            // On Cloud, asked not to be sent elsewhere, it answers with the file itself.
+            ("GET", ["attachment", "content", id]) if query.get("redirect").map(String::as_str) == Some("false") => file_content(&upstream, id),
             ("GET", ["issue", key, what @ ("comment" | "worklog" | "changelog")]) => match upstream.issues.iter().find(|issue| issue.key == *key) {
                 Some(issue) => match *what {
                     "comment" => Json(page(&query, limit, issue.comments.iter().map(|comment| upstream.comment(key, comment)).collect(), "comments")).into_response(),
@@ -1040,6 +1069,8 @@ async fn handle(State(state): State<Arc<Mutex<Upstream>>>, method: Method, uri: 
             },
             _ => not_found(),
         },
+        // Server and Data Center: the file is where `content` says, on the site.
+        ("GET", ["secure", "attachment", id, _]) => file_content(&upstream, id),
         ("GET", ["rest", "agile", "1.0", rest @ ..]) if upstream.agile => match rest {
             ["board"] => {
                 let wanted = query.get("projectKeyOrId").cloned().unwrap_or_default();

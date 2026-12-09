@@ -18,7 +18,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use crate::remote::{
-    self, Fields, RemoteComment, RemoteComponent, RemoteHistory, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion, RemoteWorklog,
+    self, Fields, RemoteAttachment, RemoteComment, RemoteComponent, RemoteHistory, RemoteSprint, RemoteStatus, RemoteType, RemoteUser, RemoteVersion, RemoteWorklog,
 };
 
 pub const BASE_URL_SETTING: &str = "jira:base_url";
@@ -1205,6 +1205,94 @@ impl Client {
         let answer = self.change("POST", &format!("/rest/api/3/issue/{key}/attachments"), payload, true)?;
 
         items(&answer).first().and_then(|file| text_of(&file["id"])).ok_or_else(|| ambiguous("Jira did not say which file it attached"))
+    }
+
+    /// The bytes of a file attached in Jira; none when it holds more than `limit` bytes, whatever
+    /// Jira said of its size. On Cloud through `GET /rest/api/3/attachment/content/{id}` with
+    /// `redirect=false`, which answers with the content itself rather than a redirect to Atlassian's
+    /// media store (https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-attachments/
+    /// "Get attachment content"). Server and Data Center have no such call: their `content` address,
+    /// on the site, is the file. The request is signed only for this client's own address; an
+    /// address Jira names elsewhere is not asked at all. A redirect is followed without the
+    /// `Authorization` header (ureq's `redirect_auth_headers` is `Never` by default).
+    pub fn attachment_content(&self, file: &RemoteAttachment, limit: usize) -> ApiResult<Option<Vec<u8>>> {
+        let (path, query): (String, Vec<(&str, String)>) = if self.cloud {
+            (format!("{}/attachment/content/{}", self.api(), percent(&file.id)), vec![("redirect", "false".to_string())])
+        } else {
+            match file.url.strip_prefix(&self.base).filter(|rest| rest.starts_with('/')) {
+                Some(rest) => (rest.replace(' ', "%20"), Vec::new()),
+                None => (format!("/secure/attachment/{}/{}", percent(&file.id), percent(&file.filename)), Vec::new()),
+            }
+        };
+        let mut address = format!("{}{path}", self.base);
+
+        for (index, (name, value)) in query.iter().enumerate() {
+            address.push(if index == 0 { '?' } else { '&' });
+            address.push_str(name);
+            address.push('=');
+            address.push_str(&percent(value));
+        }
+
+        let mut pause = BACKOFF;
+        let mut last_status = 0;
+        let mut renewed = false;
+
+        for attempt in 0..TRIES {
+            if attempt > 0 {
+                std::thread::sleep(pause);
+                pause = BACKOFF * 2u32.pow(attempt);
+            }
+
+            let sent = |authorization: &str| -> ApiResult<ureq::http::Response<ureq::Body>> {
+                let request = ureq::http::Request::builder()
+                    .method("GET")
+                    .uri(&address)
+                    .header("Authorization", authorization)
+                    .header("Accept", "*/*")
+                    .body(())
+                    .map_err(|error| ApiError::internal(error.to_string()))?;
+
+                self.agent.run(request).map_err(unreached)
+            };
+            let authorization = self.authorization()?;
+            let mut response = sent(&authorization)?;
+
+            if response.status().as_u16() == 401 && !renewed {
+                if let Some(fresh) = self.renewed(&authorization)? {
+                    renewed = true;
+                    response = sent(&fresh)?;
+                }
+            }
+
+            let status = response.status().as_u16();
+
+            match status {
+                200..=299 => {
+                    return match response.body_mut().with_config().limit(limit as u64 + 1).read_to_vec() {
+                        Ok(bytes) if bytes.len() > limit => Ok(None),
+                        Ok(bytes) => Ok(Some(bytes)),
+                        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
+                        Err(error) => Err(unreached(error)),
+                    };
+                }
+                429 | 500..=599 => {
+                    last_status = status;
+
+                    let asked = response
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.trim().parse::<u64>().ok());
+
+                    if let Some(seconds) = asked {
+                        pause = Duration::from_secs(seconds).min(MAX_RETRY_AFTER);
+                    }
+                }
+                other => return self.checked(other, Value::Null).map(|_| None),
+            }
+        }
+
+        Err(not_answered(format!("Jira kept answering with status {last_status}; try again later")))
     }
 
     // ---------- dynamic webhooks (TEAM-57) ----------

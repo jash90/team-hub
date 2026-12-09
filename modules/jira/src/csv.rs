@@ -308,13 +308,12 @@ fn attachment(cell: &str) -> RemoteAttachment {
 
     match parts.as_slice() {
         [_, _, filename, url] => {
-            RemoteAttachment { id: String::new(), filename: filename.trim().to_string(), url: url.trim().to_string(), size: None }
+            RemoteAttachment { filename: filename.trim().to_string(), url: url.trim().to_string(), ..Default::default() }
         }
         _ => RemoteAttachment {
-            id: String::new(),
             filename: cell.rsplit('/').next().unwrap_or(cell).to_string(),
             url: if cell.contains("://") { cell.to_string() } else { String::new() },
-            size: None,
+            ..Default::default()
         },
     }
 }
@@ -702,7 +701,7 @@ Broken row,not a key,,,,,,,,,,,,,,,,,,,,,,,,\r\n";
                 id: String::new(),
                 filename: "spec.pdf".into(),
                 url: "https://jira.example.com/secure/attachment/7/spec.pdf".into(),
-                size: None
+                ..Default::default()
             }
         );
         assert_eq!(parsed.issues[2].created, "2024-03-03T08:00:00.000Z");
