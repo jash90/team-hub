@@ -4,7 +4,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::github::{branch, parameter, public_app, Hub, APP_EVENTS, WEBHOOK_SECRET};
+use common::github::{branch, parameter, public_app, Hub, Throttle, APP_EVENTS, WEBHOOK_SECRET};
 use common::{test_app, Client};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
@@ -1062,4 +1062,44 @@ async fn files_team_hub_wrote_are_committed_on_a_new_branch_and_opened_as_a_pull
 
     // A repository the project does not connect is not this module's to write to.
     assert_eq!(open_files(&hub, files_request("team-hub/x", Some(admin_id), "acme/elsewhere")).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_left_by_an_attempt_github_did_not_take_is_opened_from_when_it_is_tried_again() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.claim(5).await;
+    hub.event("installation", installation(5, "created")).await;
+    let (_, anna_id) = hub.admin.member("Anna Nowak", "anna@example.com").await;
+    assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
+    let admin_id: i64 =
+        hub.app.read(|connection| Ok(connection.query_row("SELECT id FROM user WHERE email = 'admin@example.com'", [], |row| row.get(0))?)).unwrap();
+    let primary = "team-hub/exploration-15-scenarios";
+
+    // The branch is made, then the requester's rate limit is used up as the pull request is asked
+    // for: GitHub took nothing, and a call removing the branch would be held back too.
+    hub.github.state().throttled = vec![("POST /repos/acme/web/pulls".to_string(), Throttle::Exhausted)];
+    let held = open_files(&hub, files_request(primary, Some(admin_id), "acme/web")).await.unwrap_err();
+    assert!(held.starts_with("GitHub's rate limit is used up until"), "{held}");
+    let names = |hub: &Hub| -> Vec<String> {
+        hub.github.state().repository.branches.iter().filter_map(|branch| branch["name"].as_str().map(String::from)).filter(|name| name.starts_with(primary)).collect()
+    };
+    assert_eq!(names(&hub), [primary]);
+
+    // Tried again (by Anna, as the App: the requester's own calls wait for their rate limit): the
+    // branch the first attempt left holds the same files and no pull request, so it is opened
+    // from, with no second branch.
+    hub.github.state().throttled.clear();
+    hub.github.forget_calls();
+    let opened = open_files(&hub, files_request(primary, Some(anna_id), "acme/web")).await.unwrap().unwrap();
+    assert_eq!(opened.branch, primary);
+    assert_eq!(names(&hub), [primary]);
+    let from_it = hub.github.state().repository.pulls.iter().filter(|pull| pull["head"]["ref"] == primary).count();
+    assert_eq!(from_it, 1);
+    let looked_up: Vec<_> = hub.github.calls().into_iter().filter(|call| call.path == "/repos/acme/web/pulls" && call.method == "GET").collect();
+    assert_eq!(looked_up.iter().map(|call| call.query.as_str()).collect::<Vec<_>>(), [format!("head=acme:{primary}&state=all&per_page=1")]);
+
+    // Once a pull request is opened from it, it is not taken again: the next goes on its fallback.
+    let again = open_files(&hub, files_request(primary, Some(anna_id), "acme/web")).await.unwrap().unwrap();
+    assert_eq!(again.branch, format!("{primary}-7"));
 }

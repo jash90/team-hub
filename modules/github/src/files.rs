@@ -54,12 +54,15 @@ fn open_in(app: &App, repo: &crate::model::GithubRepo, request: &FilesPullReques
         Some(&json!({ "message": request.message, "tree": tree_sha, "parents": [request.parent] })),
     )?;
     let commit_sha = commit["sha"].as_str().ok_or_else(|| ApiError::upstream("GitHub did not say which commit it made"))?;
-    let branch = make_branch(&client, full_name, commit_sha, &[&request.branch, &request.fallback_branch])?;
+    let content = Content { commit: commit_sha, tree: tree_sha, parent: &request.parent };
+    let branch = make_branch(&client, full_name, &content, &[&request.branch, &request.fallback_branch])?;
     let base = match request.base.as_deref().map(str::trim).filter(|base| !base.is_empty()) {
         Some(base) => base.to_string(),
         None => repo.default_branch.clone(),
     };
-    // Asked once: a pull request GitHub may have opened is not asked for again.
+    // Asked once: a pull request GitHub may have opened is not asked for again. GitHub not taking
+    // the call (a used-up rate limit, a rejected token) leaves the branch, as no call to remove
+    // it would go through either: the next attempt takes it (`left_behind`).
     let pulls = format!("/repos/{full_name}/pulls");
     let answer = client.send_once("POST", &pulls, Some(&json!({ "title": request.title, "body": request.body, "head": branch, "base": base, "draft": false })))?;
 
@@ -82,34 +85,69 @@ fn open_in(app: &App, repo: &crate::model::GithubRepo, request: &FilesPullReques
     Ok(OpenedFilesPullRequest { number, url, branch, as_user })
 }
 
+/// What a new branch is to hold: `commit`, of `tree` on `parent`.
+struct Content<'a> {
+    commit: &'a str,
+    tree: &'a str,
+    parent: &'a str,
+}
+
 /// What an answer to making a branch means: GitHub answers 422 for a branch that exists, but also
 /// for any other validation it fails, so a 422 is a taken name only when the branch is there.
 #[derive(Debug, PartialEq)]
 enum Made {
     Made,
-    Taken,
+    /// At this commit.
+    Taken(String),
     Refused,
 }
 
-fn made(status: u16, exists: impl FnOnce() -> bool) -> Made {
+fn made(status: u16, head: impl FnOnce() -> Option<String>) -> Made {
     match status {
         200..=299 => Made::Made,
-        422 if exists() => Made::Taken,
+        422 => head().map_or(Made::Refused, Made::Taken),
         _ => Made::Refused,
     }
 }
 
-/// The first of `names` that is free, made at `sha`.
-fn make_branch(client: &GithubClient, full_name: &str, sha: &str, names: &[&str]) -> ApiResult<String> {
+/// Whether `commit`, as GitHub describes it, holds `tree` on `parent` alone.
+fn holds(commit: &Value, tree: &str, parent: &str) -> bool {
+    commit["tree"]["sha"] == tree && commit["parents"].as_array().is_some_and(|parents| parents.len() == 1 && parents[0]["sha"] == parent)
+}
+
+/// Whether the taken branch `name`, at `head`, is one an earlier attempt made for the same files
+/// and left without a pull request: GitHub refused it, or never took the call (a used-up rate
+/// limit, a rejected token), and the branch could not be removed then. GitHub makes a new commit
+/// each time, so it is the same tree on the same parent, not the same commit.
+fn left_behind(client: &GithubClient, full_name: &str, name: &str, head: &str, content: &Content) -> ApiResult<bool> {
+    if !holds(&client.get(&format!("/repos/{full_name}/git/commits/{head}"))?, content.tree, content.parent) {
+        return Ok(false);
+    }
+
+    let owner = full_name.split('/').next().unwrap_or_default();
+    let pulls = client.get(&format!("/repos/{full_name}/pulls?head={owner}:{name}&state=all&per_page=1"))?;
+
+    Ok(pulls.as_array().is_some_and(Vec::is_empty))
+}
+
+/// The first of `names` that is free, made at `content.commit`, or that an earlier attempt left
+/// with these files and no pull request (`left_behind`), taken as it is: trying again neither
+/// leaves that branch behind nor runs out of names.
+fn make_branch(client: &GithubClient, full_name: &str, content: &Content, names: &[&str]) -> ApiResult<String> {
     let path = format!("/repos/{full_name}/git/refs");
 
     for name in names {
-        let answer = client.send_once("POST", &path, Some(&json!({ "ref": format!("refs/heads/{name}"), "sha": sha })))?;
-        let exists = || client.send_once("GET", &format!("/repos/{full_name}/git/ref/heads/{name}"), None).is_ok_and(|found| found.status == 200);
+        let answer = client.send_once("POST", &path, Some(&json!({ "ref": format!("refs/heads/{name}"), "sha": content.commit })))?;
+        let head = || {
+            let found = client.send_once("GET", &format!("/repos/{full_name}/git/ref/heads/{name}"), None).ok().filter(|found| found.status == 200)?;
 
-        match made(answer.status, exists) {
+            found.body["object"]["sha"].as_str().map(String::from)
+        };
+
+        match made(answer.status, head) {
             Made::Made => return Ok(name.to_string()),
-            Made::Taken => continue,
+            Made::Taken(head) if left_behind(client, full_name, name, &head, content)? => return Ok(name.to_string()),
+            Made::Taken(_) => continue,
             Made::Refused => {
                 let status = answer.status;
                 let message = answer.body.get("message").and_then(Value::as_str).unwrap_or("no details");
@@ -136,9 +174,20 @@ mod tests {
     #[test]
     fn a_422_is_a_taken_name_only_when_the_branch_is_there() {
         assert_eq!(made(201, || unreachable!("a branch that was made is not looked for")), Made::Made);
-        assert_eq!(made(422, || true), Made::Taken);
+        assert_eq!(made(422, || Some("c1".to_string())), Made::Taken("c1".to_string()));
         // Validation failed, or the endpoint was spammed: GitHub's own answer is the error.
-        assert_eq!(made(422, || false), Made::Refused);
-        assert_eq!(made(403, || true), Made::Refused);
+        assert_eq!(made(422, || None), Made::Refused);
+        assert_eq!(made(403, || Some("c1".to_string())), Made::Refused);
+    }
+
+    #[test]
+    fn a_commit_holds_the_files_only_with_the_same_tree_on_the_same_parent_alone() {
+        let commit = |tree: &str, parents: &[&str]| json!({ "tree": { "sha": tree }, "parents": parents.iter().map(|sha| json!({ "sha": sha })).collect::<Vec<_>>() });
+
+        assert!(holds(&commit("t", &["p"]), "t", "p"));
+        assert!(!holds(&commit("other", &["p"]), "t", "p"));
+        assert!(!holds(&commit("t", &["other"]), "t", "p"));
+        assert!(!holds(&commit("t", &["p", "q"]), "t", "p"));
+        assert!(!holds(&json!({}), "t", "p"));
     }
 }
