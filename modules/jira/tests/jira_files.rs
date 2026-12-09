@@ -158,6 +158,25 @@ async fn a_file_larger_than_an_issue_takes_stays_a_link_on_the_site() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_file_jira_gives_no_size_of_is_measured_as_it_comes() {
+    let setup = connected(small(false)).await;
+    let app = &setup.app;
+
+    setup.fake.with(|upstream| {
+        upstream.sizeless = true;
+        upstream.issue("WEB-2").attachments = vec![("huge.bin".to_string(), 25 * 1024 * 1024 + 1), ("notes.txt".to_string(), 30)];
+    });
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    // Both were asked for; only what fits came.
+    assert_eq!(downloads(&setup).len(), 2);
+    assert_eq!(files(app, "WEB-2").iter().map(|(name, _, size, _)| (name.clone(), *size)).collect::<Vec<_>>(), vec![("notes.txt".to_string(), 30)]);
+    assert_eq!(notes(&job), vec!["WEB-2: “huge.bin” stays in Jira: it is larger than 25 MB".to_string()]);
+    assert!(description(app, "WEB-2").ends_with(&format!("\n\n## Attachments in Jira\n\n- [huge.bin]({}/secure/attachment/100020/huge.bin)", setup.fake.base_url)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn without_room_in_the_quota_a_file_stays_a_link_and_the_import_goes_on() {
     let setup = connected(small(true)).await;
     let app = &setup.app;
@@ -232,9 +251,39 @@ async fn a_project_imported_before_gets_its_files_with_the_next_read() {
     assert_eq!(notes(&job), Vec::<String>::new());
 
     // Not edited here for it: Jira's next change of the issue is applied.
-    setup.fake.with(|upstream| upstream.retitle("WEB-2", "acc-ada", "Cart, renamed in Jira"));
+    setup.fake.with(|upstream| upstream.retitle("WEB-2", "ada", "Cart, renamed in Jira"));
     setup.admin.import(json!({ "projectKey": "WEB" })).await;
     assert_eq!(text(app, "SELECT summary FROM issue WHERE key = 'WEB-2'").as_deref(), Some("Cart, renamed in Jira"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_edited_here_gets_its_files_and_keeps_what_was_edited() {
+    let setup = imported_before(false).await;
+    let app = &setup.app;
+    let id: Id = count(app, "SELECT id FROM issue WHERE key = 'WEB-2'");
+
+    allow(&setup);
+    app.write(setup.admin.user.actor(), |tx| {
+        hub_app::services::issues::update_issue(tx, id, &IssuePatch { summary: Some("Cart, edited here".to_string()), ..Default::default() })
+    })
+    .unwrap();
+    setup.fake.with(|upstream| upstream.retitle("WEB-2", "ada", "Cart, renamed in Jira"));
+
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    // Jira's change is not applied, but its file is added, and the list the import wrote goes.
+    assert_eq!(job["report"]["skipped"][0]["key"], "WEB-2", "{job}");
+    assert_eq!(text(app, "SELECT summary FROM issue WHERE key = 'WEB-2'").as_deref(), Some("Cart, edited here"));
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+    assert_eq!(description(app, "WEB-2"), "## Goal\n\nA **better** cart\n\n- fast\n- simple");
+
+    // It still counts as edited here: Jira's next change is not applied either.
+    setup.fake.with(|upstream| upstream.retitle("WEB-2", "ada", "Cart, renamed again"));
+    let job = setup.admin.import(json!({ "projectKey": "WEB" })).await;
+
+    assert_eq!(job["report"]["skipped"][0]["key"], "WEB-2", "{job}");
+    assert_eq!(text(app, "SELECT summary FROM issue WHERE key = 'WEB-2'").as_deref(), Some("Cart, edited here"));
+    assert_eq!(files(app, "WEB-2").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -264,7 +313,10 @@ async fn with_changes_going_to_jira_a_file_from_jira_is_not_sent_back() {
     })
     .unwrap();
     assert_eq!(round(app, false).await, None);
-    assert_eq!(writes(&setup), vec![("PUT /rest/api/3/issue/WEB-2".to_string(), json!({ "fields": { "summary": "Cart, edited here" } }))]);
+    let sent = writes(&setup);
+
+    assert_eq!(sent.iter().map(|(call, _)| call.as_str()).collect::<Vec<_>>(), vec!["PUT /rest/api/3/issue/WEB-2"]);
+    assert_eq!(sent[0].1["fields"], json!({ "summary": "Cart, edited here" }));
     setup.fake.with(|upstream| assert_eq!(upstream.issue("WEB-2").attachments, vec![("spec.pdf".to_string(), 204_800)]));
     assert_eq!(round(app, true).await, None);
     assert_eq!(writes(&setup), Vec::<(String, Value)>::new());

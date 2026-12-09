@@ -2084,7 +2084,21 @@ impl Importer {
                         (self.project_id, issue.number),
                         |row| row.get(0),
                     )?;
-                    let Some(id) = local else { return Ok(files.into_iter().cloned().collect()) };
+                    // What the write will not take is not downloaded: an issue deleted here, or
+                    // one that has the key here and did not come from Jira.
+                    let Some(id) = local else {
+                        if structure::is_deleted(connection, self.project_id, &issue.key)? {
+                            return Ok(Vec::new());
+                        }
+
+                        return Ok(files.into_iter().cloned().collect());
+                    };
+                    let from_jira: Option<i64> = query_one(connection, "SELECT 1 FROM jira_issue WHERE issue_id = ?1", [id], |row| row.get(0))?;
+
+                    if from_jira.is_none() {
+                        return Ok(Vec::new());
+                    }
+
                     let known: HashSet<String> =
                         query_all(connection, "SELECT remote_id FROM jira_item WHERE issue_id = ?1 AND kind = 'attachment'", [id], |row| row.get(0))?
                             .into_iter()

@@ -1126,6 +1126,7 @@ export const patterns: Record<string, string> = {
   'Resend did not send the message: HTTP {status}': 'Resend nie wysłał wiadomości: HTTP {status}',
   'Resend did not send the message: {said}': 'Resend nie wysłał wiadomości: {said}',
   'Could not reach Jira: {error}': 'Nie udało się połączyć z Jirą: {error}',
+  'The file broke off while it came from Jira: {error}': 'Pobieranie pliku z Jiry zostało przerwane: {error}',
   'Jira sent an answer that is not JSON ({error}); check the address': 'Jira przysłała odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
   'Jira answered: {message}': 'Jira odpowiedziała: {t:message}',
   'Jira answered with status {status}': 'Jira odpowiedziała kodem {status}',

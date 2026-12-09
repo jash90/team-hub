@@ -301,6 +301,8 @@ pub struct Upstream {
     pub webhook_limit: usize,
     /// A webhook whose JQL filter holds one of these is refused with an error of Jira's.
     pub refused_filters: Vec<String>,
+    /// Files are listed without their size.
+    pub sizeless: bool,
 }
 
 impl Upstream {
@@ -371,6 +373,7 @@ impl Upstream {
             webhooks: Vec::new(),
             webhook_limit: 5,
             refused_filters: Vec::new(),
+            sizeless: false,
         }
     }
 
@@ -565,7 +568,7 @@ impl Upstream {
             }).collect::<Vec<_>>(),
             // On Cloud through the API (through Atlassian under its prefix), on Server on the site.
             "attachment": issue.attachments.iter().enumerate().map(|(index, (name, size))| json!({
-                "id": (id * 10 + index as i64).to_string(), "filename": name, "size": size, "mimeType": "application/octet-stream",
+                "id": (id * 10 + index as i64).to_string(), "filename": name, "size": (!self.sizeless).then_some(size), "mimeType": "application/octet-stream",
                 "content": if self.cloud {
                     format!("{}{}/rest/api/3/attachment/content/{}", self.base_url, self.prefix.as_deref().unwrap_or(""), id * 10 + index as i64)
                 } else {

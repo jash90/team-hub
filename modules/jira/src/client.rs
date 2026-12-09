@@ -30,6 +30,9 @@ const TRIES: u32 = 4;
 const BACKOFF: Duration = Duration::from_millis(300);
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a file of Jira's may take to come, its whole body included (ureq's `timeout_global`
+/// counts the reading of the body too): a file of 25 MB over a slow link takes longer than an answer.
+const FILE_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_ANSWER_BYTES: u64 = 128 * 1024 * 1024;
 /// More pages than any listing has; ends the loop should a server page in circles.
 const MAX_PAGES: usize = 2000;
@@ -1251,6 +1254,7 @@ impl Client {
                     .header("Accept", "*/*")
                     .body(())
                     .map_err(|error| ApiError::internal(error.to_string()))?;
+                let request = self.agent.configure_request(request).timeout_global(Some(FILE_TIMEOUT)).build();
 
                 self.agent.run(request).map_err(unreached)
             };
@@ -1272,7 +1276,8 @@ impl Client {
                         Ok(bytes) if bytes.len() > limit => Ok(None),
                         Ok(bytes) => Ok(Some(bytes)),
                         Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
-                        Err(error) => Err(unreached(error)),
+                        // Jira answered: this file broke off, which says nothing of the next.
+                        Err(error) => Err(ApiError::upstream(format!("The file broke off while it came from Jira: {error}"))),
                     };
                 }
                 429 | 500..=599 => {
