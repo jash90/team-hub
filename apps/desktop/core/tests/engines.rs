@@ -1,0 +1,174 @@
+//! A helper per engine (docs/sidecar-protocol.md § Picking a helper): a run that names no
+//! engine, or `claude-code`, runs on today's helper; a run for another engine runs on that
+//! engine's helper for every turn; a run for an engine this runner has no helper for goes
+//! back to the server with the reason and starts nothing.
+
+mod support;
+
+use std::collections::BTreeMap;
+
+use hub_desktop_core::helpers::Helper;
+use hub_desktop_core::model::{EventKind, ThreadState};
+use serde_json::json;
+use support::{fake_agent, open_with, repo, Bench, FakeHub, TempDir};
+
+/// An engine no shell names a helper for (`TEAM_HUB_SIDECAR_<ENGINE>`): the runner reads the
+/// whole environment, and a developer may well have `TEAM_HUB_SIDECAR_CODEX` set.
+const UNHELPED: &str = "test-engine-without-a-helper";
+
+/// The fake agent, started with arguments that say which engine's helper it stands for.
+fn fake_as(engine: &str) -> (String, Vec<String>) {
+    (fake_agent().0, vec!["--as".to_string(), engine.to_string()])
+}
+
+/// A runner whose default helper and engine helpers are the ones given, connected and mapped.
+async fn runner(label: &str, default: (String, Vec<String>), engines: &[(&str, (String, Vec<String>))]) -> (Bench, FakeHub, support::Repo) {
+    let hub = FakeHub::start().await;
+    let engines: BTreeMap<String, Helper> = engines.iter().map(|(engine, helper)| (engine.to_string(), Helper::from(helper.clone()))).collect();
+    let bench = open_with(TempDir::new(label), move |options| {
+        options.helper = Some(default);
+        options.engine_helpers = engines;
+    });
+    let repo = repo(label);
+
+    bench.connect(&hub).await;
+    bench.map(&repo).await;
+
+    (bench, hub, repo)
+}
+
+/// What the web does when a person delegates an issue, with the engine the run is for.
+fn delegate(hub: &FakeHub, instructions: &str, engine: Option<&str>) -> i64 {
+    let id = hub.delegate("WEB-2", "custom", instructions);
+
+    if let Some(engine) = engine {
+        let mut state = hub.state();
+        let index = state.runs.iter().position(|run| run["id"] == id).unwrap();
+
+        state.runs[index]["engine"] = json!(engine);
+    }
+
+    id
+}
+
+/// The thread made for a run, once the runner has claimed it.
+async fn thread_of(bench: &Bench, run_id: i64) -> i64 {
+    bench.desktop.tick(true).await.unwrap();
+
+    bench.desktop.run(move |core| core.threads()).await.unwrap().into_iter().find(|thread| thread.run_id == Some(run_id)).unwrap().id
+}
+
+async fn said(bench: &Bench, id: i64) -> Vec<String> {
+    let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
+
+    detail.events.into_iter().filter(|event| event.kind == EventKind::Message).map(|event| event.text).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_names_no_engine_runs_on_the_default_helper() {
+    let (bench, hub, _repo) = runner("engine-none", fake_as("default"), &[("codex", fake_as("codex"))]).await;
+    let run_id = delegate(&hub, "[fake:engine]", None);
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Done).await;
+
+    // The start names no engine at all, exactly as before engines existed.
+    assert!(said(&bench, id).await.contains(&"Engine: (none); arguments: --as default".to_string()), "{:?}", said(&bench, id).await);
+    assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_names_claude_code_runs_on_the_same_default_helper() {
+    let (bench, hub, _repo) = runner("engine-claude-code", fake_as("default"), &[("codex", fake_as("codex"))]).await;
+    let run_id = delegate(&hub, "[fake:engine]", Some("claude-code"));
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Done).await;
+
+    assert!(said(&bench, id).await.contains(&"Engine: claude-code; arguments: --as default".to_string()), "{:?}", said(&bench, id).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_for_another_engine_runs_on_that_engines_helper_for_every_turn() {
+    // The default helper cannot even start: a turn that fell back to it would fail.
+    let missing = ("/nonexistent/team-hub-claude-code-helper".to_string(), Vec::new());
+    let (bench, hub, _repo) = runner("engine-codex", missing, &[("codex", fake_as("codex"))]).await;
+    let run_id = delegate(&hub, "[fake:engine]", Some("codex"));
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Done).await;
+
+    assert!(said(&bench, id).await.contains(&"Engine: codex; arguments: --as codex".to_string()), "{:?}", said(&bench, id).await);
+
+    // The turn after a question is started on the same engine's helper.
+    let asking = delegate(&hub, "[fake:question]", Some("codex"));
+    let id = thread_of(&bench, asking).await;
+
+    bench.until_state(id, ThreadState::Waiting).await;
+    hub.answer_on_web(asking, "Twenty.");
+
+    let done = bench.until_state(id, ThreadState::Done).await;
+
+    assert_eq!(done.state, ThreadState::Done);
+    assert!(said(&bench, id).await.contains(&"Continuing. You said: Twenty.".to_string()), "{:?}", said(&bench, id).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_for_an_engine_without_a_helper_goes_back_with_the_reason_and_starts_nothing() {
+    let (bench, hub, _repo) = runner("engine-unknown", fake_as("default"), &[]).await;
+    let run_id = delegate(&hub, "[fake:engine]", Some(UNHELPED));
+
+    bench.desktop.tick(true).await.unwrap();
+
+    let run = hub.run(run_id);
+    let summary = run["run"]["summary"].as_str().unwrap_or_default();
+
+    assert_eq!(run["run"]["state"], "failed");
+    assert!(summary.contains("could not start this run"), "{summary}");
+    assert!(summary.contains(&format!("no helper for the engine \"{UNHELPED}\"")), "{summary}");
+    // Other TEAM_HUB_SIDECAR_<ENGINE> variables of the shell may add engines to the list.
+    assert!(summary.contains("it has: ") && summary.contains("claude-code"), "{summary}");
+    // Not quietly run with Claude Code instead.
+    assert!(bench.desktop.run(|core| core.threads()).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_whose_engine_lost_its_helper_fails_with_the_reason_instead_of_running_elsewhere() {
+    let (bench, hub, _repo) = runner("engine-gone", fake_as("default"), &[(UNHELPED, fake_as(UNHELPED))]).await;
+    let run_id = delegate(&hub, "[fake:question]", Some(UNHELPED));
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Waiting).await;
+
+    // The same runner, restarted without a helper for that engine.
+    let restarted = TempDir::new("engine-gone-restarted");
+
+    std::fs::create_dir_all(restarted.path().join("state")).unwrap();
+
+    for entry in std::fs::read_dir(bench.data.path().join("state")).unwrap().flatten() {
+        std::fs::copy(entry.path(), restarted.path().join("state").join(entry.file_name())).unwrap();
+    }
+
+    bench.desktop.shutdown().await;
+
+    let mut options = hub_desktop_core::OpenOptions::new(hub_desktop_core::config::Paths::under(restarted.path()), bench.keychain.clone());
+
+    options.helper = Some(fake_as("default"));
+    options.stop_grace = std::time::Duration::from_millis(400);
+    options.sandbox = Some(hub_desktop_core::model::SandboxState::Unavailable);
+    options.github_cli = Some(false);
+
+    let reopened = hub_desktop_core::Desktop::open(options).unwrap();
+
+    reopened.run(|core| Ok(core.reconnect())).await.unwrap();
+    reopened.run(move |core| core.say_to_thread(id, Some("Twenty."))).await.unwrap();
+    assert!(reopened.wait_idle(std::time::Duration::from_secs(10)).await);
+
+    let detail = reopened.run(move |core| core.thread(id)).await.unwrap();
+    let error = detail.events.iter().rev().find(|event| event.kind == EventKind::Error).map(|event| event.text.clone()).unwrap_or_default();
+
+    assert_eq!(detail.thread.state, ThreadState::Failed);
+    assert!(error.starts_with(&format!("This thread cannot start: this runner has no helper for the engine \"{UNHELPED}\"")), "{error}");
+    // The default helper never ran a turn of it.
+    assert!(!detail.events.iter().any(|event| event.text.starts_with("Continuing.")));
+}

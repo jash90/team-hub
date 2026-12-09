@@ -10,6 +10,7 @@ pub mod diff;
 pub mod error;
 pub mod git;
 pub mod headless;
+pub mod helpers;
 pub mod jobs;
 pub mod model;
 pub mod policy;

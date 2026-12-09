@@ -71,7 +71,7 @@ const launch = (...args) => {
 const folders = (folder) => (existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name) : []);
 
 // 1. What the installer carries, and what it must not.
-for (const file of ['launch.mjs', 'package.json', 'package-lock.json', join('src', 'main.ts'), join('src', 'hub-tools.ts')]) {
+for (const file of ['launch.mjs', 'package.json', 'package-lock.json', join('src', 'main.ts'), join('src', 'protocol.ts'), join('src', 'hub-tools.ts'), join('src', 'claude-code.ts'), join('src', 'confine.ts')]) {
   if (existsSync(join(sidecar, file))) {
     ok(join(sidecar, file));
   } else {

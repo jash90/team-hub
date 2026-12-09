@@ -1,5 +1,8 @@
 /**
- * Holds a thread's file tools to the folders its allow list names.
+ * Holds a thread's file tools to the folders its allow list names. Part of the `claude-code`
+ * engine (`claude-code.ts`): it is a hook of the Claude Agent SDK, and the `@path` mentions it
+ * breaks are the SDK's. What it guarantees, another engine has to guarantee its own way
+ * (docs/sidecar-protocol.md § What a helper must do).
  *
  * The allow list is the whole of a thread's permissions, and the Agent SDK applies it. Two
  * things the SDK does not do are done here, for threads nobody sits beside (a headless

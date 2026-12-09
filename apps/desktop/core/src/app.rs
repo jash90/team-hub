@@ -20,6 +20,7 @@ use crate::config::{self, Paths};
 use crate::error::{CoreError, CoreResult};
 use crate::git;
 use crate::headless::Headless;
+use crate::helpers::{self, Helper};
 use crate::jobs::{JobOptions, JobRunner};
 use crate::model::{
     AppEvent, CacheMode, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
@@ -50,8 +51,12 @@ const LOST_KEYS: &str = "The runner restarted and no longer holds your keys; sta
 pub struct OpenOptions {
     pub paths: Paths,
     pub keychain: Arc<dyn Keychain>,
-    /// The helper process: the program and its arguments. None: `node` with the sidecar script.
+    /// The helper process of the default engine: the program and its arguments. None: what
+    /// `TEAM_HUB_SIDECAR` names, else `node` with the sidecar script.
     pub helper: Option<(String, Vec<String>)>,
+    /// The helpers of other engines, by engine (they win over `TEAM_HUB_SIDECAR_<ENGINE>`).
+    /// A run whose engine has none here is refused (docs/sidecar-protocol.md).
+    pub engine_helpers: BTreeMap<String, Helper>,
     /// Where the sidecar's `main.ts` is when the app is packaged (its resource folder).
     pub sidecar_script: Option<PathBuf>,
     pub stop_grace: Duration,
@@ -75,6 +80,7 @@ impl OpenOptions {
             paths,
             keychain,
             helper: None,
+            engine_helpers: BTreeMap::new(),
             sidecar_script: None,
             stop_grace: Duration::from_secs(5),
             poll_every: Duration::from_secs(5),
@@ -1076,6 +1082,7 @@ impl Core {
             origin: ThreadOrigin::App,
             run_id: None,
             prompt: policy::first_prompt(new.kind, Some((&view.issue, project)), &key, &view.issue.row.summary, &new.instructions),
+            engine: None,
         };
         let run = self.create_run(&key, new.kind, &seed.instructions, &model, &Self::repo_name(&repo));
         let thread = self.runtime().enqueue(&seed)?;
@@ -1931,6 +1938,10 @@ impl Core {
             return Ok(());
         }
 
+        // A run for an engine this runner has no helper for goes back with the reason, before
+        // anything is cloned or made for it.
+        self.runtime().helper_for(run.engine.as_deref())?;
+
         let (project_key, _) = hub_core::keys::parse_issue_key(&run.issue_key).ok_or_else(|| CoreError::not_possible("the run names no issue"))?;
 
         if let (Some(headless), Some(core)) = (&self.headless, self.this.upgrade()) {
@@ -2003,6 +2014,7 @@ impl Core {
             origin: ThreadOrigin::Delegated,
             run_id: Some(run.id),
             prompt: policy::first_prompt(kind, Some((&issue, project.as_ref())), &issue.row.key, &issue.row.summary, &run.instructions),
+            engine: run.engine.clone().filter(|engine| !engine.trim().is_empty()),
         };
         let thread = self.runtime().enqueue(&seed)?;
 
@@ -2796,15 +2808,13 @@ impl Desktop {
         // Where nobody is there to notice a shell that fails to start, the sandbox is tried, not assumed.
         let detect = if options.headless.is_some() { policy::sandbox_probe } else { policy::sandbox_state };
         let sandbox = options.sandbox.unwrap_or_else(detect);
-        let from_env = std::env::var(config::SIDECAR_VARIABLE)
-            .ok()
-            .map(|line| line.split_whitespace().map(String::from).collect::<Vec<_>>())
-            .filter(|parts| !parts.is_empty());
-        let (program, arguments) = match (options.helper, from_env) {
-            (Some(helper), _) => helper,
-            (None, Some(parts)) => (parts[0].clone(), parts[1..].to_vec()),
-            (None, None) => default_helper(&settings.node_command, options.sidecar_script.as_deref()),
-        };
+        // Variables that are not Unicode cannot name a helper; reading them must not fail.
+        let variables = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+        let sidecar_script = options.sidecar_script.clone();
+        let node_command = settings.node_command.clone();
+        let helpers = helpers::pick(options.helper.map(Helper::from), options.engine_helpers, variables, || {
+            default_helper(&node_command, sidecar_script.as_deref()).into()
+        });
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;
@@ -2818,8 +2828,7 @@ impl Desktop {
             }
         });
         let runtime_config = RuntimeConfig {
-            program,
-            arguments,
+            helpers,
             max_running: settings.max_running as usize,
             max_turns: settings.max_turns,
             stop_grace: options.stop_grace,

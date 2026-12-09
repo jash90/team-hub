@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use hub_desktop_core::config::{self, Paths};
 use hub_desktop_core::model::AppEvent;
 use hub_desktop_core::secrets::OsKeychain;
-use hub_desktop_core::{commands, Desktop, OpenOptions};
+use hub_desktop_core::{commands, helpers, Desktop, OpenOptions};
 use serde_json::Value;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -163,9 +163,10 @@ fn planned(resources: Option<PathBuf>, paths: &Paths) -> Option<runtime::Plan> {
     runtime::Plan::new(&bundled, data).ok().filter(|plan| plan.launcher().is_file())
 }
 
-/// Whether `TEAM_HUB_SIDECAR` replaces the helper, read the way the core reads it.
+/// Whether `TEAM_HUB_SIDECAR` or `TEAM_HUB_SIDECAR_CLAUDE_CODE` replaces the helper, read the
+/// way the core reads them.
 fn helper_is_replaced() -> bool {
-    std::env::var(config::SIDECAR_VARIABLE).is_ok_and(|line| !line.trim().is_empty())
+    helpers::default_is_named(std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))))
 }
 
 /// Whether this program was built from a source tree that is here and has the helper's
@@ -411,7 +412,7 @@ fn main() {
             // paths are known now, whether or not the runtime is there yet. Nothing is
             // written into the app's own folder: on macOS that is the signed bundle,
             // elsewhere it is often not the person's to write to. Without a plan the core
-            // decides: `TEAM_HUB_SIDECAR`, or the source tree it was built from.
+            // decides: `TEAM_HUB_SIDECAR` (or `TEAM_HUB_SIDECAR_CLAUDE_CODE`), or the source tree it was built from.
             if let Some(plan) = &plan {
                 options.helper =
                     Some((node.clone(), vec![plan.launcher().to_string_lossy().into_owned(), plan.script().to_string_lossy().into_owned()]));

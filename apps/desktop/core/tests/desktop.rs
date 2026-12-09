@@ -1386,6 +1386,7 @@ fn a_helper_whose_parent_is_gone_ends_and_takes_its_children_along() {
     let pid = child.id();
     // Built from the core's own types, so the test cannot drift from the protocol.
     let start = serde_json::to_string(&hub_desktop_core::protocol::ToSidecar::Start(Box::new(hub_desktop_core::protocol::StartThread {
+        engine: None,
         thread: 1,
         prompt: "Issue WEB-1: x\n\n[fake:slow]".to_string(),
         cwd: folder.path().to_string_lossy().into_owned(),

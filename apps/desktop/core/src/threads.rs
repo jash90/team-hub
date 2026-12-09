@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, mpsc, watch, Notify};
 
 use crate::error::{CoreError, CoreResult};
 use crate::git;
+use crate::helpers::Helpers;
 use crate::model::{AppEvent, EventKind, SandboxState, Thread, ThreadEvent, ThreadState};
 use crate::policy;
 use crate::protocol::{AgentEvent, FromSidecar, HubTool, SandboxPolicy, StartThread, ToSidecar};
@@ -42,9 +43,8 @@ pub trait Host: Send + Sync + 'static {
 
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
-    /// The helper process: the program and its arguments.
-    pub program: String,
-    pub arguments: Vec<String>,
+    /// The helper process of each engine: the program and its arguments.
+    pub helpers: Helpers,
     pub max_running: usize,
     pub max_turns: u32,
     /// How long a helper gets to end by itself after `stop` or after its result.
@@ -279,6 +279,7 @@ impl Inner {
         }
 
         Ok(StartThread {
+            engine: private.engine.clone(),
             thread: thread.id,
             prompt,
             cwd: cwd.clone(),
@@ -299,12 +300,20 @@ impl Inner {
     }
 
     async fn launch(self: &Arc<Self>, thread_id: i64) -> CoreResult<()> {
+        // Picked before the working tree is made: a thread no helper here can run starts nothing.
+        let engine = self.store.thread_private(thread_id)?.engine;
+        let helper = self
+            .config
+            .helpers
+            .for_engine(engine.as_deref())
+            .map_err(|error| CoreError::not_possible(format!("This thread cannot start: {error}")))?
+            .clone();
         let inner = Arc::clone(self);
         let start = tokio::task::spawn_blocking(move || inner.prepare(thread_id)).await??;
         let own_key = self.host.model_key(&self.store.thread(thread_id)?).map_err(CoreError::not_possible)?;
-        let mut command = Command::new(&self.config.program);
+        let mut command = Command::new(&helper.program);
 
-        command.args(&self.config.arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        command.args(&helper.arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
 
         // The agent and its shell inherit the helper's environment. Beside a person, that is
         // theirs without the app's own token and the usual tokens of code hosts and clouds.
@@ -342,7 +351,7 @@ impl Inner {
 
         let mut child = command
             .spawn()
-            .map_err(|error| CoreError::not_possible(format!("The agent helper could not be started ({}): {error}", self.config.program)))?;
+            .map_err(|error| CoreError::not_possible(format!("The agent helper could not be started ({}): {error}", helper.program)))?;
         let pid = child.id();
         let mut stdin = child.stdin.take().ok_or_else(|| CoreError::not_possible("The agent helper has no input"))?;
         let stdout = child.stdout.take().ok_or_else(|| CoreError::not_possible("The agent helper has no output"))?;
@@ -620,6 +629,11 @@ impl Runtime {
         let inner = Arc::clone(&self.inner);
 
         tokio::spawn(async move { inner.pump().await });
+    }
+
+    /// The helper that runs `engine` here (none: the default engine), or why there is none.
+    pub fn helper_for(&self, engine: Option<&str>) -> CoreResult<&crate::helpers::Helper> {
+        self.inner.config.helpers.for_engine(engine)
     }
 
     /// A new thread, queued. It starts as soon as a slot is free.
