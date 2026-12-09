@@ -17,6 +17,7 @@ import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { modelFact } from './exploration.ts';
 import { BackIcon } from './icons.tsx';
+import { ScenarioFacts } from './scenarios.tsx';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
 
 /** As many lines as the server keeps of a job's log. */
@@ -46,6 +47,13 @@ const EXPLORE_STEPS: [string, string][] = [
   ['exploring', 'Exploring the app'],
   ['uploading', 'Sending the report and recording'],
 ];
+/** The steps of a job that verifies the tests made from an exploration (TEAM-30). */
+const SCENARIOS_STEPS: [string, string][] = [
+  ['cloning', 'Cloning the repository'],
+  ['installing', 'Installing dependencies'],
+  ['verifying', 'Verifying the tests'],
+  ['uploading', 'Sending the report'],
+];
 /** The steps of a job that only lists a branch's tests. */
 const LIST_STEPS: [string, string][] = [
   ['cloning', 'Cloning the repository'],
@@ -65,22 +73,24 @@ export function isActive(job: E2eJob): boolean {
 }
 
 function stepText(step: string): string {
-  const known = [...STEPS, ...LIST_STEPS, ...EXPLORE_STEPS].find(([word]) => word === step);
+  const known = [...STEPS, ...LIST_STEPS, ...EXPLORE_STEPS, ...SCENARIOS_STEPS].find(([word]) => word === step);
 
   return known ? t(known[1]) : step;
 }
 
 function stepsOf(job: E2eJob): [string, string][] {
-  return job.kind === 'list' ? LIST_STEPS : job.kind === 'explore' ? EXPLORE_STEPS : STEPS;
+  return { list: LIST_STEPS, explore: EXPLORE_STEPS, scenarios: SCENARIOS_STEPS, run: STEPS }[job.kind];
 }
 
-/** The job's title: a run of the tests, a list of them, or an exploration. */
+/** The job's title: a run of the tests, a list of them, an exploration, or the verification of the tests made from one. */
 export function jobTitle(job: E2eJob): string {
-  return job.kind === 'list' ? t('Test list #{id}', { id: job.id }) : job.kind === 'explore' ? t('Exploration #{id}', { id: job.id }) : t('Test job #{id}', { id: job.id });
+  const title = { list: 'Test list #{id}', explore: 'Exploration #{id}', scenarios: 'Scenarios #{id}', run: 'Test job #{id}' }[job.kind];
+
+  return t(title, { id: job.id });
 }
 
 export function JobStateTag({ job }: { job: E2eJob }) {
-  const running = job.state === 'running' ? { list: 'Listing the tests', explore: 'Exploring the app', run: STATE_TEXT.running }[job.kind] : null;
+  const running = job.state === 'running' ? { list: 'Listing the tests', explore: 'Exploring the app', scenarios: 'Verifying the tests', run: STATE_TEXT.running }[job.kind] : null;
   const text = running ?? STATE_TEXT[job.state];
 
   return <Tag tone={STATE_TONE[job.state]}>{job.cancelRequested && isActive(job) ? t('Stopping…') : t(text)}</Tag>;
@@ -168,6 +178,7 @@ function JobRow({ job, project, runners }: { job: E2eJob; project: Project; runn
           <strong>#{job.id}</strong>
           {job.kind === 'list' && <Tag tone="neutral">{t('test list')}</Tag>}
           {job.kind === 'explore' && <Tag tone="blue">{t('exploration')}</Tag>}
+          {job.kind === 'scenarios' && <Tag tone="blue">{t('scenarios')}</Tag>}
           <Origin branch={job.branch ?? job.ref} commit={job.commit} />
           {job.goal && (
             <span className="e2e-job-filter" title={job.goal}>
@@ -442,7 +453,7 @@ export function JobView({ id }: { id: number }) {
               <span className="mono">{job.session}</span>
             </Fact>
           )}
-          {job.kind === 'explore' && (
+          {(job.kind === 'explore' || job.kind === 'scenarios') && (
             <Fact label={t('Model')}>{t(...modelFact(job))}</Fact>
           )}
           {job.kind !== 'list' && (
@@ -467,6 +478,8 @@ export function JobView({ id }: { id: number }) {
           )}
         </dl>
       </section>
+
+      {job.kind === 'scenarios' && <ScenarioFacts jobId={job.id} projectId={project.id} projectKey={project.key} />}
 
       <Log detail={detail.data} live={active} />
     </div>

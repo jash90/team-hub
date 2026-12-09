@@ -24,5 +24,7 @@ http-body-util = "0.1"
 mime = "0.3"
 # JUnit XML. A read-only tree with no DTD support, so entity tricks in a posted file do nothing.
 roxmltree = "0.21"
+# Titles of generated tests, in the form e2e registers them (NFC).
+unicode-normalization = "0.1"
 
 [dev-dependencies]

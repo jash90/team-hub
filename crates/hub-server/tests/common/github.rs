@@ -340,6 +340,14 @@ fn router(github: FakeGithub) -> Router {
         )
         .route("/repos/{owner}/{repo}/git/ref/heads/{*branch}", get(read_ref))
         .route("/repos/{owner}/{repo}/git/refs", post(create_ref))
+        // The Git database, as far as committing files team-hub wrote goes: the tree of a commit,
+        // a new tree on top of it, and a commit of that tree.
+        .route(
+            "/repos/{owner}/{repo}/git/commits/{sha}",
+            get(|Path((_, _, sha)): Path<(String, String, String)>| async move { Json(json!({ "sha": sha, "tree": { "sha": format!("tree-of-{sha}") } })) }),
+        )
+        .route("/repos/{owner}/{repo}/git/trees", post(|| async { answer(StatusCode::CREATED, json!({ "sha": "new-tree" })) }))
+        .route("/repos/{owner}/{repo}/git/commits", post(|| async { answer(StatusCode::CREATED, json!({ "sha": "new-commit" })) }))
         .route("/repos/{owner}/{repo}/git/refs/heads/{*branch}", axum::routing::delete(delete_ref))
         .route_layer(middleware::from_fn_with_state(github.clone(), repository_call));
 
@@ -773,6 +781,11 @@ async fn read_ref(State(github): State<FakeGithub>, Path((_, _, name)): Path<(St
 
 async fn create_ref(State(github): State<FakeGithub>, Json(body): Json<Value>) -> Response {
     let name = body["ref"].as_str().unwrap_or("").trim_start_matches("refs/heads/");
+
+    if github.state().repository.branches.iter().any(|known| known["name"] == name) {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Reference already exists" }));
+    }
+
     github.state().repository.branches.push(branch(name, body["sha"].as_str().unwrap_or("")));
 
     answer(StatusCode::CREATED, body)

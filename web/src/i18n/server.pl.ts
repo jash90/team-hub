@@ -735,6 +735,41 @@ export const exact: Record<string, string> = {
   'Pick at least one finding to file': 'Wybierz co najmniej jedno znalezisko do zgłoszenia',
   'Every finding needs a summary': 'Każde znalezisko potrzebuje podsumowania',
   'A finding is filed as an issue of a standard type, not an epic or a subtask': 'Znalezisko zgłasza się jako zadanie zwykłego typu, nie jako epik ani podzadanie',
+  // ---- Scenarios from an exploration (TEAM-30) ----
+  'Tests made from an exploration are started from its report, with the steps and findings they are made of':
+    'Testy z eksploracji uruchamia się z jej raportu, wybierając kroki i znaleziska, z których powstają',
+  'This run is no exploration: tests are made from the steps and findings of an exploration':
+    'Ten przebieg nie jest eksploracją: testy powstają z kroków i znalezisk eksploracji',
+  'Pick at least one step or finding to make a test of': 'Wybierz co najmniej jeden krok albo jedno znalezisko, z którego powstanie test',
+  'The folder is a folder inside the suite, such as tests or modules/clients': 'Folder musi leżeć wewnątrz zestawu, na przykład tests albo modules/clients',
+  'The folder of the tests cannot be a hidden one, such as .e2e': 'Folder testów nie może być ukryty, jak .e2e',
+  'No folder of the tests can start with -': 'Żaden folder testów nie może zaczynać się od -',
+  'That runner is from an older desktop app or runner: it cannot verify tests made from an exploration. Update it, or leave the job to any runner that fits':
+    'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie sprawdzi testów z eksploracji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  'This job was made from an exploration that has since been deleted': 'To zadanie powstało z eksploracji, która została już usunięta',
+  'Only a job that verifies tests made from an exploration sends their report here': 'Tutaj raport wysyła tylko zadanie, które sprawdza testy z eksploracji',
+  'The suite of the tests is a folder of the repository that is not hidden': 'Zestaw testów to folder repozytorium, który nie jest ukryty',
+  'the runner finished without sending the report of the tests it verified': 'runner zakończył pracę, nie przysyłając raportu ze sprawdzonych testów',
+  "The run did not include it: its folder may be outside the suite's test files, or a setup test it needs failed":
+    'Przebieg go nie objął: jego folder może leżeć poza plikami testów zestawu albo nie przeszedł potrzebny mu test przygotowawczy',
+  'It passed, so it does not reproduce the finding': 'Przeszedł, więc nie odtwarza znaleziska',
+  'It was skipped': 'Został pominięty',
+  'It passed only on a retry': 'Przeszedł dopiero przy ponownej próbie',
+  'No test was verified, so no pull request was opened': 'Żaden test nie przeszedł weryfikacji, więc nie otwarto pull requesta',
+  'The runner did not say which commit it verified the tests on, so no pull request was opened':
+    'Runner nie podał, na którym commicie sprawdził testy, więc nie otwarto pull requesta',
+  "The runner named no commit's full id as the one it verified the tests on, so no pull request was opened":
+    'Runner nie podał pełnego identyfikatora commita, na którym sprawdził testy, więc nie otwarto pull requesta',
+  'The runner did not say which suite it verified the tests in, so no pull request was opened':
+    'Runner nie podał, w którym zestawie sprawdził testy, więc nie otwarto pull requesta',
+  'The server stopped while it was opening the pull request: look for its branch in the repository before you start again':
+    'Serwer zatrzymał się w trakcie otwierania pull requesta: zanim zaczniesz od nowa, poszukaj jego gałęzi w repozytorium',
+  // What the runner says when it cannot verify the tests (apps/desktop/core).
+  'The job names no tests to verify.': 'Zadanie nie wskazuje żadnych testów do sprawdzenia.',
+  'A pull request of files needs at least one file': 'Pull request z plikami potrzebuje co najmniej jednego pliku',
+  'GitHub did not say which tree the commit has': 'GitHub nie podał, jakie drzewo ma commit',
+  'GitHub did not say which tree it made': 'GitHub nie podał, jakie drzewo utworzył',
+  'GitHub did not say which commit it made': 'GitHub nie podał, jaki commit utworzył',
   'The address of the app': 'adres aplikacji',
   'The address of the app starts with http:// or https://, for example https://staging.example.com':
     'Adres aplikacji zaczyna się od http:// albo https://, na przykład https://staging.example.com',
@@ -1149,6 +1184,27 @@ export const patterns: Record<string, string> = {
   'The timeout is between 1 and {max} minutes': 'Limit czasu to od 1 do {max} minut',
   'The goal of an exploration can be at most {max} characters': 'Cel eksploracji może mieć najwyżej {max} znaków',
   'At most {max} findings can be filed at once': 'Naraz można zgłosić najwyżej {max} znalezisk',
+  'At most {max} tests can be made at once': 'Naraz można utworzyć najwyżej {max} testów',
+  'The exploration has no step {index}': 'Eksploracja nie ma kroku {index}',
+  'Step {index} of the exploration did not pass, so it cannot become a regression test': 'Krok {index} eksploracji się nie udał, więc nie może stać się testem regresji',
+  'Step {index} of the exploration has no instruction to replay': 'Krok {index} eksploracji nie ma polecenia do odtworzenia',
+  'The exploration has no finding {finding}': 'Eksploracja nie ma znaleziska {finding}',
+  'Finding {finding} of the exploration says neither what was expected nor what happened':
+    'Znalezisko {finding} eksploracji nie mówi ani, czego oczekiwano, ani, co się stało',
+  'The tests would take more than {size} KB: pick fewer steps and findings': 'Testy zajęłyby więcej niż {size} KB: wybierz mniej kroków i znalezisk',
+  'The folder of the tests can be at most {max} characters': 'Folder testów może mieć najwyżej {max} znaków',
+  'The run did not include it: {error}': 'Przebieg go nie objął: {error}',
+  'It did not pass: {why}': 'Nie przeszedł: {why}',
+  'It failed, but not by an assertion, so not on the finding: {why}': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: {why}',
+  'No GitHub App connection reaches {repo} in this project, so the verified tests could not be proposed as a pull request':
+    'Żadne połączenie aplikacji GitHub nie sięga {repo} w tym projekcie, więc sprawdzonych testów nie dało się zaproponować jako pull requesta',
+  'The branches {names} exist already in {repo}': 'Gałęzie {names} już istnieją w {repo}',
+  // What the runner says when it cannot verify the tests (apps/desktop/core).
+  "The suite's test files do not include {files}: pick a folder its config finds tests in.":
+    'Pliki testów zestawu nie obejmują {files}: wybierz folder, w którym jego konfiguracja znajduje testy.',
+  'e2e list ended with {how}, so the tests could not be found in the suite.': 'e2e list zakończyło się ({how}), więc nie udało się znaleźć testów w zestawie.',
+  'The config of the verification could not be written: {error}': 'Nie udało się zapisać konfiguracji weryfikacji: {error}',
+  'The server did not take the report: {error}': 'Serwer nie przyjął raportu: {error}',
   'This run has no finding {key}': 'Ten przebieg nie ma znaleziska {key}',
   "{model} is not one of the models of {provider}, the organization's provider: pick one of them, or leave the model out for its default":
     '{model} nie jest jednym z modeli dostawcy {provider}, którego wybrała organizacja: wybierz jeden z nich albo pomiń model, żeby użyć domyślnego',

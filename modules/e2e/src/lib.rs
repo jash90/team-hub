@@ -12,6 +12,7 @@ pub mod model;
 pub mod report;
 pub mod routes;
 pub mod runners;
+pub mod scenarios;
 pub mod scheduled;
 mod schema;
 mod seed;
@@ -130,6 +131,7 @@ impl Module for E2eModule {
             OrgTable::of_projects("e2e_settings"),
             OrgTable::of_projects("e2e_job"),
             OrgTable::rows("e2e_job_log", format!("SELECT * FROM e2e_job_log WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
+            OrgTable::rows("e2e_scenario", format!("SELECT * FROM e2e_scenario WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             // The files of test runs stay out of the archive; what they were does not.
             OrgTable::rows("e2e_artifact", format!("SELECT id, run_id, path, kind, size, created_at, org_id FROM e2e_artifact WHERE run_id IN ({runs})")),
             OrgTable::rows("e2e_artifact_removed", format!("SELECT * FROM e2e_artifact_removed WHERE run_id IN ({runs})")),
@@ -172,6 +174,7 @@ impl Module for E2eModule {
             ("test results", "e2e_result", "rowid", "run_id", runs_of),
             ("test run files", "e2e_artifact", "rowid", "run_id", runs_of),
             ("test job log lines", "e2e_job_log", "(job_id, seq)", "job_id", jobs_of),
+            ("tests made from explorations", "e2e_scenario", "(job_id, position)", "job_id", jobs_of),
         ] {
             let columns = key.trim_matches(|c| c == '(' || c == ')');
             let rows = org_deletion::in_batches(app, |tx| {
@@ -368,6 +371,10 @@ impl Module for E2eModule {
                 if app.module_enabled("e2e") {
                     if let Err(error) = jobs::fail_stale(&app) {
                         tracing::warn!("could not check for jobs without a runner: {}", error.message);
+                    }
+
+                    if let Err(error) = scenarios::recover_deliveries(&app) {
+                        tracing::warn!("could not open the pull requests of verified tests left behind: {}", error.message);
                     }
 
                     if swept.is_none_or(|at| at.elapsed() > SWEEP_EVERY) {

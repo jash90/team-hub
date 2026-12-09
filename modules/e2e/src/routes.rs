@@ -19,7 +19,7 @@ use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorati
 use crate::types::{
     E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eFileFindings, E2eFindingIssues, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession,
 };
-use crate::{artifacts, branches, catalog, findings, jobs, report, session, settings};
+use crate::{artifacts, branches, catalog, findings, jobs, report, scenarios, session, settings};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -45,6 +45,7 @@ pub fn routes() -> Router<App> {
         .merge(catalog::routes())
         .merge(branches::routes())
         .merge(artifacts::routes())
+        .merge(scenarios::routes())
 }
 
 fn base_url(app: &App) -> &str {
@@ -57,7 +58,7 @@ pub fn ingest_url(app: &App, project_key: &str) -> String {
 
 /// The run's page, naming the organization of its project: project keys are unique only within
 /// an organization, and the link is printed by a CI job for whoever opens it (TEAM-62).
-fn run_url(app: &App, project_key: &str, run_id: Id, org_id: Id) -> String {
+pub(crate) fn run_url(app: &App, project_key: &str, run_id: Id, org_id: Id) -> String {
     format!("{}/p/{project_key}/tests?run={run_id}&org={org_id}", base_url(app))
 }
 

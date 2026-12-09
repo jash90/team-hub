@@ -33,6 +33,8 @@ const RUNNER_GONE: &str = "the runner stopped answering";
 const NO_REPORT: &str = "the runner finished without sending a report";
 const NO_LIST: &str = "the runner finished without sending the tests it found";
 const NO_EXPLORATION: &str = "the runner finished without sending the report of the exploration";
+const NO_SCENARIOS_REPORT: &str = "the runner finished without sending the report of the tests it verified";
+const SCENARIOS_FROM_REPORT: &str = "Tests made from an exploration are started from its report, with the steps and findings they are made of";
 /// The goal of an exploration: what `e2e explore` takes (`docs/reference/cli.mdx`, the `[goal]` of
 /// `e2e explore`; `schema/report-v1.schema.json`, `explore.goal` has at most 2000 characters).
 const MAX_GOAL_CHARS: usize = 2000;
@@ -97,7 +99,7 @@ pub struct NewJob {
 const JOB_COLUMNS: &str =
     "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
     j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch, j.suite, j.goal, j.app_url,
-    j.model, j.model_provider, j.session";
+    j.model, j.model_provider, j.session, j.source_run_id, j.pull_request_url";
 
 fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     let state: String = row.get(2)?;
@@ -131,35 +133,37 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
         created_at: row.get(15)?,
         started_at: row.get(16)?,
         finished_at: row.get(17)?,
+        source_run_id: row.get(28)?,
+        pull_request_url: row.get(29)?,
     })
 }
 
 /// A job with what the routes need to decide about it: its project, and whose token claimed it.
-struct Held {
-    job: E2eJob,
-    project_id: Id,
+pub(crate) struct Held {
+    pub(crate) job: E2eJob,
+    pub(crate) project_id: Id,
     runner_user_id: Option<Id>,
 }
 
-fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
+pub(crate) fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
     query_one(
         connection,
         &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(28)?, runner_user_id: row.get(29)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(30)?, runner_user_id: row.get(31)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
 
-fn job_by_id(connection: &Connection, id: Id) -> ApiResult<E2eJob> {
+pub(crate) fn job_by_id(connection: &Connection, id: Id) -> ApiResult<E2eJob> {
     held(connection, id).map(|held| held.job)
 }
 
-fn announce(tx: &Tx, project_id: Id, job_id: Id, state: E2eJobState) -> ApiResult<()> {
+pub(crate) fn announce(tx: &Tx, project_id: Id, job_id: Id, state: E2eJobState) -> ApiResult<()> {
     tx.emit("e2e.job", Some(project_id), None, json!({ "jobId": job_id, "state": state.as_str() }))
 }
 
-fn tidy(text: Option<&str>, max_chars: usize) -> Option<String> {
+pub(crate) fn tidy(text: Option<&str>, max_chars: usize) -> Option<String> {
     text.map(str::trim).filter(|text| !text.is_empty()).map(|text| text.chars().take(max_chars).collect())
 }
 
@@ -175,6 +179,10 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     let access = project_access(tx, user, project_key)?;
     access.require_edit()?;
 
+    if new.kind == E2eJobKind::Scenarios {
+        return Err(ApiError::bad_request(SCENARIOS_FROM_REPORT));
+    }
+
     let settings = settings::load_with_project_repo(tx.app(), tx, access.id)?;
     let repo = settings.repo_to_test().map(str::to_string).ok_or_else(|| {
         ApiError::conflict("This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub")
@@ -188,7 +196,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     // An exploration runs no tests.
     let filter = match new.kind {
         E2eJobKind::Run => tidy(new.filter.as_deref(), 500),
-        E2eJobKind::List | E2eJobKind::Explore => None,
+        E2eJobKind::List | E2eJobKind::Explore | E2eJobKind::Scenarios => None,
     };
     let (goal, app_url, model, session) = match new.kind {
         E2eJobKind::Explore => {
@@ -198,7 +206,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
             (Some(goal), Some(app_url), checked_model(tx, user.org, new.model.as_deref())?, session)
         }
-        E2eJobKind::Run | E2eJobKind::List => (None, None, None, None),
+        E2eJobKind::Run | E2eJobKind::List | E2eJobKind::Scenarios => (None, None, None, None),
     };
 
     if filter.as_deref().is_some_and(|filter| filter.chars().any(char::is_control)) {
@@ -316,7 +324,7 @@ fn checked_session(text: &str) -> ApiResult<String> {
 /// one of its provider's models, where that list is known, and only when there is a key to ask it
 /// with. None leaves it to the provider's default, or to the suite when there is no key. An
 /// organization that has spent its month's budget starts no exploration with its key.
-fn checked_model(tx: &Tx, org_id: Id, named: Option<&str>) -> ApiResult<Option<String>> {
+pub(crate) fn checked_model(tx: &Tx, org_id: Id, named: Option<&str>) -> ApiResult<Option<String>> {
     let named = tidy(named, 200);
     let Some(org) = tx.app().org_model(tx, org_id)? else {
         return match named {
@@ -345,7 +353,7 @@ fn checked_model(tx: &Tx, org_id: Id, named: Option<&str>) -> ApiResult<Option<S
 }
 
 /// Ends a job: every way a job stops being queued, claimed or running comes through here.
-fn end(tx: &Tx, held: &Held, state: E2eJobState, error: Option<&str>) -> ApiResult<()> {
+pub(crate) fn end(tx: &Tx, held: &Held, state: E2eJobState, error: Option<&str>) -> ApiResult<()> {
     charge_unreported(tx, held.job.id)?;
 
     tx.execute(
@@ -369,7 +377,7 @@ pub fn project_jobs(connection: &Connection, project_id: Id, limit: i64) -> ApiR
     )
 }
 
-fn minutes_ago(minutes: i64) -> String {
+pub(crate) fn minutes_ago(minutes: i64) -> String {
     (Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
@@ -409,7 +417,7 @@ fn visible(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<(Held,
 }
 
 /// The job for the runner that claimed it, while it can still be written to.
-fn for_its_runner(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<Held> {
+pub(crate) fn for_its_runner(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<Held> {
     let (held, access) = visible(tx, user, id)?;
     access.require_edit()?;
 
@@ -420,7 +428,7 @@ fn for_its_runner(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<Held> {
     Ok(held)
 }
 
-fn still_open(held: &Held) -> ApiResult<()> {
+pub(crate) fn still_open(held: &Held) -> ApiResult<()> {
     if held.job.state.ended() {
         return Err(ApiError::conflict(format!("This job has ended ({})", held.job.state.as_str())));
     }
@@ -428,7 +436,7 @@ fn still_open(held: &Held) -> ApiResult<()> {
     Ok(())
 }
 
-fn heard(tx: &Tx, job_id: Id) -> ApiResult<()> {
+pub(crate) fn heard(tx: &Tx, job_id: Id) -> ApiResult<()> {
     tx.execute("UPDATE e2e_job SET heard_at = ?1 WHERE id = ?2", (&tx.now, job_id))?;
 
     Ok(())
@@ -599,24 +607,27 @@ struct Claimed {
     /// Only for a runner nobody sits at: somebody's computer works with their own git sign-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     credentials: Option<Credentials>,
-    /// Only for an exploration: the organization's model and key (TEAM-27), null when none is set;
-    /// the runner then leaves the model to the suite.
-    #[serde(skip_serializing_if = "Handed::is_not_explore")]
+    /// Only for an exploration, and for the tests made from one: the organization's model and key
+    /// (TEAM-27), null when none is set; the runner then leaves the model to the suite.
+    #[serde(skip_serializing_if = "Handed::is_not_taken")]
     model: Handed,
+    /// Only for a `scenarios` job: the files of tests it verifies (TEAM-30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scenarios: Option<crate::scenarios::ClaimedScenarios>,
 }
 
-/// The model an exploration's runner is handed with the job, or that there is none; nothing at
-/// all for another kind of job.
+/// The model the runner of an exploration, or of the tests made from one, is handed with the job,
+/// or that there is none; nothing at all for another kind of job.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Handed {
-    NotExplore,
+    NotTaken,
     Model(Option<RunnerModel>),
 }
 
 impl Handed {
-    fn is_not_explore(&self) -> bool {
-        matches!(self, Self::NotExplore)
+    fn is_not_taken(&self) -> bool {
+        matches!(self, Self::NotTaken)
     }
 }
 
@@ -639,7 +650,7 @@ struct RunnerModel {
     max_tokens_field: Option<&'static str>,
 }
 
-/// The organization's model and key for the exploration `job` that `runner` claimed, when an
+/// The organization's model and key for the exploration (or `scenarios`) `job` that `runner` claimed, when an
 /// owner set a key: written down with the job and in the audit log (the key named, never shown).
 /// A month whose budget is spent hands nothing: the error says so, and the caller ends the job.
 fn hand_model(app: &App, user: &AuthUser, runner: &Presence, project_id: Id, job: &E2eJob) -> ApiResult<Option<RunnerModel>> {
@@ -742,11 +753,28 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                 settings.install_command = settings::DEFAULT_INSTALL.to_string();
             }
 
-            let model = if job.kind == E2eJobKind::Explore { Handed::Model(None) } else { Handed::NotExplore };
+            let model = if job.kind.takes_model() { Handed::Model(None) } else { Handed::NotTaken };
+            // Its files, or why there are none (the exploration it was made from is gone): kept
+            // apart, so that the claim stands and the job can end with the reason below.
+            let scenarios = match job.kind {
+                E2eJobKind::Scenarios => Some(crate::scenarios::claimed(tx, &job)),
+                _ => None,
+            };
 
-            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model })))
+            Ok(Some((project_id, Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None }, scenarios)))
         })?;
-        let Some((project_id, mut claimed)) = claimed else { return Ok(None) };
+        let Some((project_id, mut claimed, scenarios)) = claimed else { return Ok(None) };
+
+        match scenarios.transpose() {
+            Ok(scenarios) => claimed.scenarios = scenarios,
+            // Left queued it would come first for every runner on every claim, and keep the jobs
+            // after it waiting.
+            Err(error) => {
+                app.write(user.actor(), |tx| end(tx, &held(tx, claimed.job.id)?, E2eJobState::Failed, Some(&error.message)))?;
+
+                return Err(error);
+            }
+        }
 
         if !runner.interactive {
             match credentials(app, project_id, &claimed.job, &runner, user.id) {
@@ -763,7 +791,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
         // Once the runner has what it clones with: a key that went with a job that then failed
         // would be in the audit log for nothing. Only to a runner that builds the model: an older
         // one would drop the key, and its job would be charged for a model that never ran.
-        if claimed.job.kind == E2eJobKind::Explore && runners::takes_org_model(&runner.kinds) {
+        if claimed.job.kind.takes_model() && runners::takes_org_model(&runner.kinds) {
             match hand_model(app, &user, &runner, project_id, &claimed.job) {
                 Ok(model) => {
                     claimed.model = Handed::Model(model);
@@ -962,8 +990,8 @@ struct Finish {
 /// otherwise. A job that has already ended is answered as it ended, so a runner may always
 /// finish what it claimed.
 async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, body: Option<Json<Finish>>) -> Reply<E2eJob> {
-    app.run(move |app| {
-        app.write(user.actor(), |tx| {
+    app.run_blocking(move |app| {
+        let job = app.write(user.actor(), |tx| {
             let held = for_its_runner(tx, &user, id)?;
 
             if held.job.state.ended() {
@@ -974,15 +1002,18 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
 
             let error = body.as_ref().and_then(|body| tidy(body.error.as_deref(), 4000));
 
-            // A run job, and an exploration, deliver a report; a list job the tests it found.
+            // A run job, and an exploration, deliver a report; a list job the tests it found; a
+            // `scenarios` job the report of the tests it verified.
             let delivered = match held.job.kind {
                 E2eJobKind::Run | E2eJobKind::Explore => held.job.run_id.is_some(),
                 E2eJobKind::List => crate::catalog::of_job(tx, id)?,
+                E2eJobKind::Scenarios => crate::scenarios::reported(tx, id)?,
             };
             let missing = match held.job.kind {
                 E2eJobKind::Run => NO_REPORT,
                 E2eJobKind::List => NO_LIST,
                 E2eJobKind::Explore => NO_EXPLORATION,
+                E2eJobKind::Scenarios => NO_SCENARIOS_REPORT,
             };
 
             match (held.job.cancel_requested, error, delivered) {
@@ -993,7 +1024,17 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
             }
 
             job_by_id(tx, id)
-        })
+        })?;
+
+        // The verified tests go to the repository once the job has ended, never inside the write:
+        // opening the pull request asks GitHub.
+        if job.kind == E2eJobKind::Scenarios && job.state == E2eJobState::Succeeded {
+            crate::scenarios::deliver(app, job.id);
+
+            return app.read(|connection| job_by_id(connection, id));
+        }
+
+        Ok(job)
     })
     .await
     .map(Json)
@@ -1047,7 +1088,9 @@ pub fn check_report_job(tx: &Tx, user: &AuthUser, job_id: Id, project_id: Id) ->
 pub fn tie_run(tx: &Tx, job_id: Id, run_id: Id, run: &ParsedRun) -> ApiResult<()> {
     let held = held(tx, job_id)?;
 
-    charge_model(tx, &held, run_id, run)?;
+    if let Some(cost) = charge_model(tx, &held, run)? {
+        tx.execute("UPDATE e2e_run SET cost_usd = coalesce(cost_usd, ?1) WHERE id = ?2", (cost, run_id))?;
+    }
 
     tx.execute("UPDATE e2e_job SET run_id = ?1, heard_at = ?2 WHERE id = ?3", (run_id, &tx.now, job_id))?;
     tx.execute(
@@ -1063,11 +1106,11 @@ pub fn tie_run(tx: &Tx, job_id: Id, run_id: Id, run: &ParsedRun) -> ApiResult<()
 /// what a gateway or OpenRouter bills (`readCost` in `@e2e-dev/core`), never a direct call with a
 /// key, so the report's own estimate is used only where the prices are not known. Steps on another
 /// model cost the organization nothing, and so does a job whose runner said the suite's own model
-/// ran (`Patch::suite_model`, which clears `model_provider`). The run shows the cost where its
-/// report gave none.
-fn charge_model(tx: &Tx, held: &Held, run_id: Id, run: &ParsedRun) -> ApiResult<()> {
+/// ran (`Patch::suite_model`, which clears `model_provider`). The cost, when steps on that model
+/// ran, for the run to show where its report gave none.
+pub(crate) fn charge_model(tx: &Tx, held: &Held, run: &ParsedRun) -> ApiResult<Option<f64>> {
     let job = &held.job;
-    let (Some(provider), Some(model)) = (job.model_provider.as_deref(), job.model.as_deref()) else { return Ok(()) };
+    let (Some(provider), Some(model)) = (job.model_provider.as_deref(), job.model.as_deref()) else { return Ok(None) };
     let used: Vec<&ModelUsage> = run.model_usage.iter().filter(|usage| usage.model == model).collect();
     let org_id = hub_app::services::orgs::project_org(tx, held.project_id)?;
     let cost = match tx.app().model_prices(tx, org_id, provider, model)? {
@@ -1078,22 +1121,20 @@ fn charge_model(tx: &Tx, held: &Held, run_id: Id, run: &ParsedRun) -> ApiResult<
 
     tx.execute("UPDATE e2e_job SET model_cost_usd = ?1 WHERE id = ?2", (cost, job.id))?;
 
-    if !used.is_empty() {
-        tx.execute("UPDATE e2e_run SET cost_usd = coalesce(cost_usd, ?1) WHERE id = ?2", (cost, run_id))?;
-    }
-
-    Ok(())
+    Ok((!used.is_empty()).then_some(cost))
 }
 
 /// What an exploration handed the organization's model is taken to have sent and received when it
-/// ends with no report (`charge_unreported`). `e2e explore` has no token budget, only one of steps
-/// (8, each of up to 40 model calls), so this is an estimate of a usual exploration, not a bound.
+/// ends with no report (`charge_unreported`), and so is the verification of the tests made from one.
+/// `e2e explore` has no token budget, only one of steps (8, each of up to 40 model calls), so this
+/// is an estimate of a usual exploration, not a bound.
 const UNREPORTED_INPUT_TOKENS: i64 = 400_000;
 const UNREPORTED_OUTPUT_TOKENS: i64 = 20_000;
 
 /// An exploration whose runner was handed the organization's model and that ends without a report
 /// (cancelled, stopped at the project's limit, its runner gone, e2e or the browser crashed) has
-/// spent the key all the same, and nothing says how much: once it got as far as exploring, it is
+/// spent the key all the same, and nothing says how much: once it got as far as exploring (or, for
+/// the tests made from one, verifying), it is
 /// charged `UNREPORTED_INPUT_TOKENS` and `UNREPORTED_OUTPUT_TOKENS` at the model's prices, so that
 /// cancelling one does not get around the monthly cap. A model whose prices are not known costs
 /// nothing; a job that was charged for its report (`charge_model`) is not charged again.
@@ -1101,7 +1142,7 @@ fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
     let unreported: Option<(Id, String, String)> = query_one(
         tx,
         "SELECT project_id, model_provider, model FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
-         AND model_cost_usd IS NULL AND run_id IS NULL AND step IN ('exploring', 'uploading')",
+         AND model_cost_usd IS NULL AND run_id IS NULL AND step IN ('exploring', 'verifying', 'uploading')",
         [job_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;

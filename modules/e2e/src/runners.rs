@@ -27,9 +27,9 @@ pub struct Presence {
     /// The team's runner: it works on anyone's jobs with that person's own keys.
     pub shared: bool,
     pub version: String,
-    /// The kinds of job it can do: "run", "list" since runners list a branch's tests, and
-    /// "explore" since they explore an app (TEAM-25); and what it does with them ("suites",
-    /// "org-model").
+    /// The kinds of job it can do: "run", "list" since runners list a branch's tests,
+    /// "explore" since they explore an app (TEAM-25), and "scenarios" since they verify the tests
+    /// made from an exploration (TEAM-30); and what it does with them ("suites", "org-model").
     pub kinds: Vec<String>,
 }
 
@@ -40,7 +40,7 @@ pub struct Presence {
 /// starts signed in as the job's session (TEAM-27, `docs/e2e-jobs.md` → "Exploring the app").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> =
-        kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites", "explore", "org-model"].contains(&kind.as_str())).collect();
+        kinds.unwrap_or_default().into_iter().filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios"].contains(&kind.as_str())).collect();
 
     match kinds.is_empty() {
         true => vec!["run".to_string()],
@@ -152,6 +152,17 @@ pub fn takes_org_model(kinds: &[String]) -> bool {
 /// Whether the runner of `org_id` with this id takes the organization's model and a job's session.
 pub fn runner_takes_org_model(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| takes_org_model(&runner.kinds)))
+}
+
+/// Whether a runner verifies the tests made from an exploration (TEAM-30, `docs/e2e-jobs.md` →
+/// "Scenarios from an exploration"). A runner from before would take such a job for a run of the suite.
+pub fn verifies_scenarios(kinds: &[String]) -> bool {
+    kinds.iter().any(|kind| kind == "scenarios")
+}
+
+/// Whether the runner of `org_id` with this id verifies the tests made from an exploration.
+pub fn runner_verifies_scenarios(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| verifies_scenarios(&runner.kinds)))
 }
 
 /// Whether the runner of `org_id` with this id explores.

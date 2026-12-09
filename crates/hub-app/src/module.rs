@@ -139,6 +139,43 @@ pub struct RepositoryBranches {
     pub truncated: bool,
 }
 
+/// Files to commit on top of a commit of a repository connected to a project, on a branch of their
+/// own, and to open as a pull request (`Module::open_files_pull_request`): how team-hub delivers
+/// what it wrote itself, such as the e2e tests made from an exploration (TEAM-30). The branch is
+/// new: it is never one that exists, and never the base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilesPullRequest {
+    /// `owner/name`.
+    pub repo: String,
+    /// The commit the new one goes on top of.
+    pub parent: String,
+    /// The branch the pull request merges into; the repository's default branch when none.
+    pub base: Option<String>,
+    /// The branch to make; `fallback_branch` when it exists already.
+    pub branch: String,
+    pub fallback_branch: String,
+    pub message: String,
+    pub title: String,
+    pub body: String,
+    /// Each file as its path from the repository's root and its text.
+    pub files: Vec<(String, String)>,
+    /// The person in whose name it is opened, with the account they linked; the module's own
+    /// access (the GitHub App) when they have linked none. The code host refusing the person is
+    /// the answer: it is not tried again as the module.
+    pub as_user: Option<Id>,
+}
+
+/// The pull request `Module::open_files_pull_request` opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedFilesPullRequest {
+    pub number: i64,
+    pub url: String,
+    /// The branch it was opened from.
+    pub branch: String,
+    /// It was opened in the person's name (`FilesPullRequest::as_user`), not the module's.
+    pub as_user: bool,
+}
+
 /// The AI model an organization's owner set up in team-hub for its AI work (the agents module's
 /// settings: the provider chosen, its key, address and models), as another module hands it on:
 /// to the runner of an exploration, which needs a model and may find none in the suite (TEAM-27).
@@ -375,6 +412,14 @@ pub trait Module: Send + Sync + 'static {
     /// connects to the project and the module can read them; other modules ask through
     /// `App::repository_branches`. It asks the code host, so it is never called inside a write.
     fn repository_branches(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryBranches>> {
+        None
+    }
+
+    /// Commits `request.files` on a new branch of `request.repo` and opens a pull request of it,
+    /// when that is one of the repositories this module connects to the project; other modules ask
+    /// through `App::open_files_pull_request`. It asks the code host, so it is never called inside
+    /// a write.
+    fn open_files_pull_request(&self, _app: &App, _project_id: Id, _request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
         None
     }
 

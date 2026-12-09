@@ -56,6 +56,15 @@ onRunner: string | null, onRunnerName: string | null, runnerName: string | null,
  */
 runId: number | null, error: string | null, cancelRequested: boolean, 
 /**
- * What the runner is doing: "cloning", "installing", "running" (or "listing", or "exploring"), "uploading".
+ * What the runner is doing: "cloning", "installing", "running" (or "listing", "exploring" or
+ * "verifying"), "uploading".
  */
-step: string | null, createdAt: string, startedAt: string | null, finishedAt: string | null, };
+step: string | null, createdAt: string, startedAt: string | null, finishedAt: string | null, 
+/**
+ * The exploration (its run) a `scenarios` job made its tests from.
+ */
+sourceRunId: number | null, 
+/**
+ * The pull request a `scenarios` job delivered its verified tests in, once it is open.
+ */
+pullRequestUrl: string | null, };

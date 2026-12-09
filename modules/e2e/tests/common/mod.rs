@@ -13,7 +13,8 @@ use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::search::search;
 use hub_app::services::users::{create_token, create_user, NewUser};
 use hub_app::{
-    access, Actor, ApiResult, App, AuthUser, Config, Module, ModuleMeta, RepositoryBranch, RepositoryBranches, RepositoryToken, UserToken,
+    access, Actor, ApiError, ApiResult, App, AuthUser, Config, FilesPullRequest, Module, ModuleMeta, OpenedFilesPullRequest, RepositoryBranch,
+    RepositoryBranches, RepositoryToken, UserToken,
 };
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
@@ -24,10 +25,13 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// Plays the part of the GitHub module: everybody has linked their GitHub account
 /// (`ghu_{user id}`) but the people in `unlinked`, the App reaches every repository of `acme`
-/// (`ghs_{repo}`), and lists the branches of `acme/shop`.
+/// (`ghs_{repo}`), lists the branches of `acme/shop`, and opens pull requests of files in the
+/// repositories of `acme` (`opened` keeps each request), unless `refusal` says why not.
 #[derive(Default)]
 pub struct CodeHost {
     pub unlinked: Mutex<Vec<Id>>,
+    pub opened: Mutex<Vec<(Id, FilesPullRequest)>>,
+    pub refusal: Mutex<Option<String>>,
 }
 
 impl Module for CodeHost {
@@ -47,6 +51,23 @@ impl Module for CodeHost {
 
     fn repository_token(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryToken>> {
         repo.starts_with("acme/").then(|| Ok(RepositoryToken { token: format!("ghs_{repo}"), expires_at: "2030-01-01T01:00:00Z".to_string() }))
+    }
+
+    fn open_files_pull_request(&self, _app: &App, project_id: Id, request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
+        if !request.repo.starts_with("acme/") {
+            return None;
+        }
+
+        if let Some(refusal) = self.refusal.lock().unwrap().clone() {
+            return Some(Err(ApiError::upstream(refusal)));
+        }
+
+        let mut opened = self.opened.lock().unwrap();
+        opened.push((project_id, request.clone()));
+        let number = 100 + opened.len() as i64;
+        let as_user = request.as_user.is_some_and(|user_id| !self.unlinked.lock().unwrap().contains(&user_id));
+
+        Some(Ok(OpenedFilesPullRequest { number, url: format!("https://github.com/{}/pull/{number}", request.repo), branch: request.branch.clone(), as_user }))
     }
 
     fn repository_branches(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryBranches>> {

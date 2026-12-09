@@ -1,0 +1,157 @@
+// Scenarios from an exploration (`modules/e2e/web/scenarios.ts`, `scenarios.tsx`), TEAM-30: what the
+// report offers to make tests of, the request the dialog sends, how a scenarios job is told, and that
+// it leaves "Create issues" on the report as it was.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import { render } from '../../../../web/tests/render.ts';
+
+Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
+
+const { createElement: h } = await import('react');
+const { VERDICT_TEXT, choiceCount, defaultChoice, scenarioRequest, scenarioSources, scenarioState, toggledStep } = await import('../../web/scenarios.ts');
+const { ScenarioJobCard } = await import('../../web/scenarios.tsx');
+const { reportOf } = await import('../../web/exploration.ts');
+const { ExplorationReportView } = await import('../../web/exploration-report.tsx');
+const { polish } = await import('../../web/pl.ts');
+
+const fixture = JSON.parse(readFileSync(new URL('../fixtures/report-explore-findings.json', import.meta.url), 'utf8')) as { run: { explore: unknown } };
+type Report = NonNullable<ReturnType<typeof reportOf>>;
+const report = reportOf(fixture.run.explore) as Report;
+type Card = Parameters<typeof ScenarioJobCard>[0]['scenarios'];
+
+test('the steps that worked and every finding can become tests; the dialog ticks the steps and the issues first', () => {
+  const { steps, findings } = scenarioSources(report);
+
+  assert.deepEqual(
+    steps.map((step) => step.index),
+    [1, 4],
+  );
+  assert.equal(findings.length, 6);
+
+  const choice = defaultChoice(report);
+  assert.deepEqual([...choice.steps], [1, 4]);
+  // Warnings are cosmetic: offered, not ticked.
+  assert.deepEqual([...choice.findings], ['finding-1', 'finding-3', 'finding-5', 'finding-6']);
+  assert.equal(choiceCount(choice), 6);
+
+  // A step without an instruction cannot be replayed.
+  const blank = { ...report, steps: report.steps.map((step) => (step.index === 4 ? { ...step, instruction: '  ' } : step)) };
+  assert.deepEqual(
+    scenarioSources(blank).steps.map((step) => step.index),
+    [1],
+  );
+});
+
+test('the request sends the steps in order, the findings by key and the folder as typed, trimmed', () => {
+  const choice = { steps: toggledStep(new Set([4]), 1), findings: new Set(['finding-3']) };
+
+  assert.deepEqual(scenarioRequest(choice, '  modules/clients '), { steps: [1, 4], findings: ['finding-3'], folder: 'modules/clients' });
+  assert.deepEqual([...toggledStep(new Set([1, 4]), 4)], [1]);
+});
+
+const job = (state: string, extra: Partial<Card> = {}): Card =>
+  ({
+    job: { id: 12, state, error: null, sourceRunId: 15 },
+    folder: 'tests',
+    tests: [
+      { kind: 'regression', step: 1, finding: null, file: 'tests/exploration-15.e2e.ts', title: 'Cart quantities', verdict: 'verified', reason: null },
+      { kind: 'repro', step: null, finding: 'finding-2', file: 'tests/exploration-15.bugbash.e2e.ts', title: 'Badge overlaps', verdict: 'rejected', reason: 'It passed, so it does not reproduce the finding' },
+    ],
+    pullRequestState: null,
+    pullRequestUrl: null,
+    pullRequestNumber: null,
+    pullRequestError: null,
+    pullRequestBranch: null,
+    ...extra,
+  }) as unknown as Card;
+
+test('a scenarios job says it verifies, then how many verified and the pull request, or why there is none', () => {
+  assert.deepEqual(scenarioState(job('queued')), ['Verifying {count} tests on a runner', { count: 2 }]);
+  assert.deepEqual(scenarioState(job('succeeded', { pullRequestState: 'opened', pullRequestNumber: 41 })), [
+    '{verified} of {total} verified · pull request #{number}',
+    { verified: 1, total: 2, number: 41 },
+  ]);
+  assert.deepEqual(scenarioState(job('succeeded', { pullRequestState: 'none' })), ['None of {total} verified: no pull request', { total: 2 }]);
+  assert.deepEqual(scenarioState(job('succeeded', { pullRequestState: 'failed' })), ['{verified} of {total} verified · no pull request', { verified: 1, total: 2 }]);
+  assert.deepEqual(scenarioState(job('failed')), ['The verification failed', {}]);
+
+  const card = render(h(ScenarioJobCard, { scenarios: job('succeeded', { pullRequestState: 'opened', pullRequestNumber: 41, pullRequestUrl: 'https://github.com/acme/shop/pull/41' }), projectKey: 'WEB' }));
+  assert.match(card, /href="\/p\/WEB\/tests\/jobs\/12"/);
+  assert.match(card, /1 of 2 verified · pull request #41/);
+  assert.match(card, /href="https:\/\/github.com\/acme\/shop\/pull\/41"/);
+  assert.match(card, /regression test[\s\S]*Cart quantities[\s\S]*verified/);
+  assert.match(card, /repro test[\s\S]*Badge overlaps[\s\S]*left out[\s\S]*It passed, so it does not reproduce the finding/);
+
+  const refused = render(h(ScenarioJobCard, { scenarios: job('succeeded', { pullRequestState: 'failed', pullRequestError: 'GitHub said no' }), projectKey: 'WEB' }));
+  assert.match(refused, /GitHub said no/);
+  assert.doesNotMatch(refused, /Open the pull request/);
+});
+
+test('a scenarios job says each thing once: "none verified" alone, and on its own page neither its error nor a link to it', () => {
+  const none = render(h(ScenarioJobCard, { scenarios: job('succeeded', { pullRequestState: 'none', pullRequestError: 'No test was verified, so no pull request was opened' }), projectKey: 'WEB' }));
+  assert.match(none, /None of 2 verified: no pull request/);
+  assert.doesNotMatch(none, /No test was verified/);
+
+  const failed = job('failed', { job: { id: 12, state: 'failed', error: 'The suite broke', sourceRunId: 15 } } as unknown as Partial<Card>);
+  const onReport = render(h(ScenarioJobCard, { scenarios: failed, projectKey: 'WEB' }));
+  assert.match(onReport, /The suite broke/);
+  assert.match(onReport, /href="\/p\/WEB\/tests\/jobs\/12"/);
+
+  const onJobPage = render(h(ScenarioJobCard, { scenarios: failed, projectKey: 'WEB', onJobPage: true }));
+  assert.doesNotMatch(onJobPage, /The suite broke/);
+  assert.doesNotMatch(onJobPage, /href="\/p\/WEB\/tests\/jobs\/12"/);
+  assert.match(onJobPage, /The verification failed/);
+});
+
+test('the report keeps "Create issues" as it was and adds the scenarios beside the findings', () => {
+  type Props = Parameters<typeof ExplorationReportView>[0];
+  const run = { id: 15, durationMs: 240000, costUsd: null, explored: true } as unknown as Props['run'];
+  const page = render(
+    h(ExplorationReportView, { report, run, results: [], project: { id: 1, key: 'WEB', name: 'Web', role: 'member' } as unknown as Props['project'], data: { canEdit: true, bugTypeId: 3 } as Props['data'], act: () => undefined }),
+  );
+
+  assert.match(page, /Create issues for all \(6\)/);
+  assert.equal(page.match(/type="checkbox"/g)?.length, 6, 'the findings keep their ticks for issues, and no other');
+  assert.ok(page.indexOf('Findings') < page.indexOf('Scenarios'));
+});
+
+test('a run of the suite that carries an exploration record shows no scenarios: they are made from explorations alone', () => {
+  type Props = Parameters<typeof ExplorationReportView>[0];
+  const run = { id: 16, durationMs: 240000, costUsd: null, explored: false } as unknown as Props['run'];
+  const page = render(
+    h(ExplorationReportView, { report, run, results: [], project: { id: 1, key: 'WEB', name: 'Web', role: 'member' } as unknown as Props['project'], data: { canEdit: true, bugTypeId: 3 } as Props['data'], act: () => undefined }),
+  );
+
+  assert.match(page, /Findings/);
+  assert.doesNotMatch(page, /aria-label="Scenarios"/);
+});
+
+test('every phrase of scenarios has its Polish', () => {
+  const phrases = (file: string) =>
+    [...readFileSync(new URL(`../../web/${file}`, import.meta.url), 'utf8').matchAll(/\bt\('((?:[^'\\]|\\.)*)'/g)].map((match) => match[1].replace(/\\'/g, "'"));
+  const states = ['queued', 'cancelled', 'failed', 'succeeded'].flatMap((state) =>
+    [null, 'opened', 'opening', 'none', 'failed'].map((pullRequestState) => scenarioState(job(state, { pullRequestState } as Partial<Card>))[0]),
+  );
+  const ours = [...phrases('scenarios.tsx'), ...Object.values(VERDICT_TEXT), ...states, 'Scenarios #{id}', 'Verifying the tests', 'Sending the report', 'scenarios'];
+  // What the core or the report already translate.
+  const elsewhere = ['Cancel', 'Step {index}', 'Finding of an exploration'];
+
+  assert.deepEqual(
+    [...new Set(ours)].filter((phrase) => !elsewhere.includes(phrase) && !(phrase in polish)),
+    [],
+  );
+});
+
+test('every class of scenarios has its style: lists, rows and code are laid out, not left to the browser', () => {
+  const source = readFileSync(new URL('../../web/scenarios.tsx', import.meta.url), 'utf8');
+  const styles = readFileSync(new URL('../../web/styles.css', import.meta.url), 'utf8');
+  const used = [...new Set([...source.matchAll(/\be2e-scenario-[a-z-]+/g)].map((match) => match[0]))];
+
+  assert.ok(used.length > 5);
+  assert.deepEqual(
+    used.filter((name) => !new RegExp(`\\.${name}\\b`).test(styles)),
+    [],
+  );
+});
