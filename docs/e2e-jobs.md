@@ -694,7 +694,8 @@ Tests page, and the save dialog of an exploration's report).
   the organization's export. A library holds at most 1000 steps; a title at most 200 characters
   and one line, an instruction at most 2000 (as `exploreStep` of e2e's `schema/report-v1.schema.json`).
 - **The login step.** Every project has one step of kind `sign_in`, made the first time its
-  library is read or written (`library::ensure_sign_in`, a partial unique index keeps it one):
+  library is read or written (`library::ensure_sign_in`, a partial unique index keeps it one; not
+  while the organization is to be deleted and may only be read):
   the title "Zaloguj jako {konto}" for people, the instruction "Sign out if someone is signed in,
   then sign in with the given user name and password" for the model, with a test account's user
   name and password as parameters. Its text can change (as a version) and it keeps its kind; it is
@@ -714,7 +715,8 @@ Tests page, and the save dialog of an exploration's report).
   Texts are folded (lowercase, no diacritics, `ł` as `l`, every run of punctuation and spaces one
   space); the score is the higher of the Jaccard overlap of the titles' words and the Dice
   coefficient of the instructions' character trigrams, and a step is offered from 0.55
-  (`library::SIMILAR_AT_LEAST`).
+  (`library::SIMILAR_AT_LEAST`). A candidate is read up to the longest title and instruction a step
+  can have.
 - **Saving an exploration's steps.** On the report, those who edit the project tick steps that
   passed and have an instruction (a selection of its own, apart from "Create issues" and "Create
   scenarios") and press "Save steps to the library (N)" (all such steps when none is ticked). The
@@ -725,11 +727,19 @@ Tests page, and the save dialog of an exploration's report).
   title?, instruction? }]` reads the steps from the run's `explore` record (the run must be an
   exploration, `model::IS_EXPLORATION`, and each step must have passed) and saves them all in one
   transaction: one that cannot be saved (a target of another project, a merge without its text, a
-  step chosen twice) saves none. It answers `{ saved: [{ stepIndex, decision, stepId }], notices }`.
+  step chosen twice) saves none. A step saved as new whose folded title and instruction are those of
+  a step the library has (one saved earlier in the same request included: an exploration that
+  repeats a step, or two people saving the same exploration at once) is not saved again; that step
+  is used, and its `decision` comes back `existing`. A step without a title gets the first line of
+  its instruction as saved (secrets already named), cut at 200 characters but never inside a
+  `{{NAME}}`. It answers `{ saved: [{ stepIndex, decision, stepId }], notices }`.
 - **Secrets.** A step never holds a secret's value: a secret is named `{{NAME}}` (scenarios, a later
   part of TEAM-84, type it with `secrets.get("NAME")`, so the model sees only the name). Every save (add, change,
   merge, from an exploration) turns e2e's redacted `<secret:NAME>` into `{{NAME}}`, and the value of
-  a project secret (6 characters or more, ASCII letters in any case, longest first) into its name;
+  a project secret (without the spaces around it, 6 characters or more, ASCII letters in any case,
+  every place of every value found first, so two values that overlap are both named) into its name,
+  also where it is written as `{{VALUE}}` or inside `<secret:…>`: only `{{NAME}}` of a secret of the
+  project is left as it is;
   the value of a secret that is some test account's user name stays plain, as user names are
   visible to the model and in reports. An account's password, `<secret:NAME.password>`, is kept as
   it is, with a notice to use the login step. Notices name a secret or an account, never a value:

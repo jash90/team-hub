@@ -31,7 +31,7 @@ const {
   targetsOf,
   unknownSecrets,
 } = await import('../../web/library.ts');
-const { SecretText } = await import('../../web/library.tsx');
+const { SecretText, SecretWarnings } = await import('../../web/library.tsx');
 const { reportOf } = await import('../../web/exploration.ts');
 const { ExplorationReportView } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -138,6 +138,17 @@ test('a step’s secrets are cut out of its text as chips, and the unknown ones 
   assert.match(chips, /<span class="e2e-secret-chip"[^>]*>SHOP_PASSWORD<\/span>/);
   assert.match(chips, /<span class="e2e-secret-chip e2e-secret-chip-unknown"[^>]*>GONE<\/span>/);
   assert.doesNotMatch(chips, /\{\{/);
+});
+
+test('the editor shows as a chip a secret named in the title alone, as well as the one it warns of', () => {
+  const warnings = render(h(SecretWarnings, { title: 'Pay with {{MISSING}}', instruction: 'Walk the checkout', known: ['SHOP_PASSWORD'] }));
+  assert.match(warnings, /<span class="e2e-secret-chip e2e-secret-chip-unknown"[^>]*>MISSING<\/span>/);
+  assert.match(warnings, /MISSING: a scenario with it will not run/);
+  assert.doesNotMatch(warnings, /Walk the checkout/);
+
+  const both = render(h(SecretWarnings, { title: 'Pay with {{SHOP_PASSWORD}}', instruction: 'Type {{PIN}}', known: ['SHOP_PASSWORD'] }));
+  assert.match(both, />SHOP_PASSWORD<\/span>[\s\S]*>PIN<\/span>/);
+  assert.equal(render(h(SecretWarnings, { title: 'Pay', instruction: 'Walk the checkout', known: [] })), '');
 });
 
 test('the search finds steps by all its words, whatever their case and diacritics', () => {

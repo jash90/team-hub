@@ -451,6 +451,8 @@ CREATE TABLE e2e_library_step (
 );
 CREATE INDEX e2e_library_step_by_project ON e2e_library_step (project_id, id);
 CREATE UNIQUE INDEX e2e_library_step_sign_in ON e2e_library_step (project_id) WHERE kind = 'sign_in';
+-- A run deleted sets `source_run_id` of the steps saved from it to NULL: found by this index.
+CREATE INDEX e2e_library_step_by_source_run ON e2e_library_step (source_run_id) WHERE source_run_id IS NOT NULL;
 -- Every version of a library step, the first included, as it was saved and by whom.
 CREATE TABLE e2e_library_step_revision (
     id INTEGER PRIMARY KEY,

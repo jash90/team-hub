@@ -8,12 +8,14 @@
 //! written: its text may change, it is never deleted, and a scenario names the account it signs in as.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::access::{project_access, project_access_by_id};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -102,15 +104,21 @@ fn words(text: &str) -> Vec<String> {
     fold(text).split(' ').filter(|word| !word.is_empty()).map(str::to_string).collect()
 }
 
-/// How many of the words of two titles they share, of all they have (Jaccard); 0 when one has none.
-pub fn word_overlap(a: &str, b: &str) -> f64 {
-    let (a, b): (HashSet<String>, HashSet<String>) = (words(a).into_iter().collect(), words(b).into_iter().collect());
+fn word_set(text: &str) -> HashSet<String> {
+    words(text).into_iter().collect()
+}
 
+fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
 
-    a.intersection(&b).count() as f64 / a.union(&b).count() as f64
+    a.intersection(b).count() as f64 / a.union(b).count() as f64
+}
+
+/// How many of the words of two titles they share, of all they have (Jaccard); 0 when one has none.
+pub fn word_overlap(a: &str, b: &str) -> f64 {
+    jaccard(&word_set(a), &word_set(b))
 }
 
 /// The runs of three characters of a folded text, with a space before and after it.
@@ -238,13 +246,22 @@ fn markers(text: &str) -> Vec<(usize, usize, String)> {
 }
 
 /// What the project's secrets are, for a step's text: their names, those an account signs in with
-/// as its user name, and the values that are replaced with their names (`MIN_SECRET_CHARS` or more,
-/// longest first, not a user name: a user name stays plain, `docs/e2e-jobs.md`).
-#[derive(Debug, Clone, Default)]
+/// as its user name, and the values that are replaced with their names (without the spaces around
+/// them, `MIN_SECRET_CHARS` or more, longest first, not a user name: a user name stays plain,
+/// `docs/e2e-jobs.md`).
+#[derive(Clone, Default)]
 pub struct Secrets {
     pub names: BTreeSet<String>,
     pub usernames: BTreeSet<String>,
+    /// (NAME, the value in ASCII lowercase, as it is looked for).
     values: Vec<(String, String)>,
+}
+
+/// Names only: a debug print never shows a value.
+impl fmt::Debug for Secrets {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Secrets").field("names", &self.names).field("usernames", &self.usernames).field("values", &self.values.len()).finish()
+    }
 }
 
 impl Secrets {
@@ -254,8 +271,11 @@ impl Secrets {
         let mut replaced = Vec::new();
 
         for (name, value) in values {
+            // A value saved with a space around it is still found where the text ends or goes on with punctuation.
+            let value = value.trim();
+
             if value.chars().count() >= MIN_SECRET_CHARS && !usernames.contains(&name) {
-                replaced.push((name.clone(), value));
+                replaced.push((name.clone(), value.to_ascii_lowercase()));
             }
 
             names.insert(name);
@@ -275,23 +295,74 @@ impl Secrets {
     }
 }
 
-/// Where `needle` is in `haystack`, ASCII letters in any case, from byte `from`.
-fn find_any_case(haystack: &str, needle: &str, from: usize) -> Option<usize> {
-    let (haystack, needle) = (haystack.to_ascii_lowercase(), needle.to_ascii_lowercase());
-
-    haystack[from..].find(&needle).map(|at| at + from)
-}
-
 enum Piece {
     /// Text a secret's value may be in.
     Open(String),
-    /// A name already: `{{NAME}}`, or a marker of e2e that is left as it is.
+    /// The name of a secret of the project: `{{NAME}}`.
     Kept(String),
 }
 
+/// `{{NAME}}`.
+fn reference(name: &str) -> String {
+    format!("{{{{{name}}}}}")
+}
+
+/// The pieces of `open` with each value of a secret in it replaced with its name, and the names
+/// that replaced one added to `used`. Every place of every value is found first: where two
+/// overlap, both names are written, so no part of either stays.
+fn replace_values<'a>(open: &str, secrets: &'a Secrets, used: &mut BTreeSet<&'a str>) -> Vec<Piece> {
+    let lower = open.to_ascii_lowercase();
+    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+
+    for (name, value) in &secrets.values {
+        let step = value.chars().next().map_or(1, char::len_utf8);
+        let mut from = 0;
+
+        while let Some(at) = lower[from..].find(value.as_str()).map(|at| at + from) {
+            found.push((at, at + value.len(), name.as_str()));
+            from = at + step;
+        }
+    }
+
+    found.sort_by(|(a_start, a_end, _), (b_start, b_end, _)| a_start.cmp(b_start).then(b_end.cmp(a_end)));
+
+    let mut pieces = Vec::new();
+    let (mut at, mut next) = (0, 0);
+
+    while next < found.len() {
+        let (mut start, mut end, name) = found[next];
+        let mut names = vec![name];
+        next += 1;
+
+        while next < found.len() && found[next].0 < end {
+            if found[next].1 > end {
+                end = found[next].1;
+                names.push(found[next].2);
+            }
+
+            next += 1;
+        }
+
+        // A value written as a name, `{{VALUE}}`, is the name alone.
+        if names.len() == 1 && start >= at + 2 && open[..start].ends_with("{{") && open[end..].starts_with("}}") {
+            (start, end) = (start - 2, end + 2);
+        }
+
+        pieces.push(Piece::Open(open[at..start].to_string()));
+        pieces.push(Piece::Kept(names.iter().map(|name| reference(name)).collect()));
+        used.extend(names);
+        at = end;
+    }
+
+    pieces.push(Piece::Open(open[at..].to_string()));
+
+    pieces
+}
+
 /// A step's text as it is saved: what e2e redacted as `<secret:NAME>` becomes `{{NAME}}`; the
-/// value of a secret of the project becomes `{{NAME}}` too; and what it should know of the secrets
-/// it names. A notice names a secret, never its value.
+/// value of a secret of the project becomes `{{NAME}}` too, also where it is written inside
+/// `{{…}}` or `<secret:…>`; and what it should know of the secrets it names. Only the name of a
+/// secret of the project is left unread for values. A notice names a secret, never its value.
 pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNoticeKind, String)>) {
     let mut notices: Vec<(E2eLibraryNoticeKind, String)> = Vec::new();
     let mut note = |kind: E2eLibraryNoticeKind, name: &str| {
@@ -300,28 +371,32 @@ pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNotic
         }
     };
     let mut pieces: Vec<Piece> = Vec::new();
+    // The names of markers that are no secret of the project: told once the text is saved, if they are still names in it.
+    let mut marked: Vec<String> = Vec::new();
+    let mut open = String::new();
     let mut at = 0;
 
     for (start, end, name) in markers(text) {
-        pieces.push(Piece::Open(text[at..start].to_string()));
+        open.push_str(&text[at..start]);
 
-        if is_secret_name(&name) {
-            pieces.push(Piece::Kept(format!("{{{{{name}}}}}")));
+        if secrets.names.contains(&name) {
+            pieces.push(Piece::Open(std::mem::take(&mut open)));
+            pieces.push(Piece::Kept(reference(&name)));
             note(E2eLibraryNoticeKind::SecretMarker, &name);
+        } else if is_secret_name(&name) {
+            open.push_str(&reference(&name));
+            marked.push(name);
         } else {
-            if let Some(account) = name.strip_suffix(".password").filter(|account| !account.is_empty()) {
-                note(E2eLibraryNoticeKind::SignIn, account);
-            }
-
-            pieces.push(Piece::Kept(text[start..end].to_string()));
+            open.push_str(&text[start..end]);
         }
 
         at = end;
     }
 
-    pieces.push(Piece::Open(text[at..].to_string()));
+    open.push_str(&text[at..]);
+    pieces.push(Piece::Open(open));
 
-    // `{{NAME}}` already written stays as it is.
+    // `{{NAME}}` of a secret of the project stays as it is; any other is read for values.
     let pieces: Vec<Piece> = pieces
         .into_iter()
         .flat_map(|piece| match piece {
@@ -330,7 +405,7 @@ pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNotic
                 let mut split = Vec::new();
                 let mut at = 0;
 
-                for (start, end, _) in references(&open) {
+                for (start, end, _) in references(&open).into_iter().filter(|(_, _, name)| secrets.names.contains(name)) {
                     split.push(Piece::Open(open[at..start].to_string()));
                     split.push(Piece::Kept(open[start..end].to_string()));
                     at = end;
@@ -342,42 +417,33 @@ pub fn normalise(text: &str, secrets: &Secrets) -> (String, Vec<(E2eLibraryNotic
         })
         .collect();
 
-    let mut pieces = pieces;
-
-    for (name, value) in &secrets.values {
-        let mut next = Vec::with_capacity(pieces.len());
-
-        for piece in pieces {
-            let open = match piece {
-                Piece::Open(open) => open,
-                kept => {
-                    next.push(kept);
-                    continue;
-                }
-            };
-            let mut at = 0;
-
-            while let Some(found) = find_any_case(&open, value, at) {
-                next.push(Piece::Open(open[at..found].to_string()));
-                next.push(Piece::Kept(format!("{{{{{name}}}}}")));
-                note(E2eLibraryNoticeKind::SecretValue, name);
-                at = found + value.len();
-            }
-
-            next.push(Piece::Open(open[at..].to_string()));
-        }
-
-        pieces = next;
-    }
-
+    let mut used = BTreeSet::new();
     let saved: String = pieces
         .into_iter()
+        .flat_map(|piece| match piece {
+            Piece::Kept(kept) => vec![Piece::Kept(kept)],
+            Piece::Open(open) => replace_values(&open, secrets, &mut used),
+        })
         .map(|piece| match piece {
             Piece::Open(text) | Piece::Kept(text) => text,
         })
         .collect();
 
-    for name in secret_refs(&saved) {
+    for (name, _) in secrets.values.iter().filter(|(name, _)| used.contains(name.as_str())) {
+        note(E2eLibraryNoticeKind::SecretValue, name);
+    }
+
+    let names = secret_refs(&saved);
+
+    for name in marked.iter().filter(|name| names.contains(name)) {
+        note(E2eLibraryNoticeKind::SecretMarker, name);
+    }
+
+    for account in password_accounts(&saved) {
+        note(E2eLibraryNoticeKind::SignIn, &account);
+    }
+
+    for name in names {
         if !secrets.names.contains(&name) {
             note(E2eLibraryNoticeKind::UnknownSecret, &name);
         } else if secrets.usernames.contains(&name) {
@@ -430,11 +496,17 @@ fn checked(title: &str, instruction: &str, secrets: &Secrets, step_index: Option
     Ok((title, instruction, notices))
 }
 
-/// The title a step of an exploration without one is saved under: the first line of its instruction, cut short.
+/// The title a step of an exploration without one is saved under: the first line of its
+/// instruction as saved (`normalise`d, so that no part of a secret's value is cut into it), cut
+/// short before a `{{NAME}}` the cut would split.
 fn title_from(instruction: &str) -> String {
     let line = instruction.trim().lines().next().unwrap_or("").trim();
+    let Some((cut, _)) = line.char_indices().nth(MAX_TITLE_CHARS) else {
+        return line.to_string();
+    };
+    let cut = references(line).into_iter().find(|(start, end, _)| *start < cut && cut < *end).map_or(cut, |(start, _, _)| start);
 
-    line.chars().take(MAX_TITLE_CHARS).collect()
+    line[..cut].trim_end().to_string()
 }
 
 // ---------- the rows ----------
@@ -509,10 +581,10 @@ fn has_sign_in(connection: &Connection, project_id: Id) -> ApiResult<bool> {
 }
 
 /// Makes the login step for a person who only reads the library, when it is missing. Nothing the
-/// person reads depends on it being written now: an organization that may only be read, say,
-/// lists its library without one.
+/// person reads depends on it being written now: an organization that may only be read (it is to
+/// be deleted, `org_deletion::is_frozen`) lists its library without one.
 fn ensure_sign_in_on_read(app: &App, user: &AuthUser, project_id: Id) {
-    let missing = app.read(|connection| Ok(!has_sign_in(connection, project_id)?)).unwrap_or(false);
+    let missing = app.read(|connection| Ok(!has_sign_in(connection, project_id)? && !org_deletion::is_frozen(connection, user.org)?)).unwrap_or(false);
 
     if missing {
         if let Err(error) = app.write(user.actor(), |tx| ensure_sign_in(tx, project_id)) {
@@ -704,19 +776,23 @@ pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLib
     ensure_sign_in_on_read(app, user, access.id);
     let steps = app.read(|connection| steps_of(connection, access.id))?;
     let (sign_in, steps): (Vec<E2eLibraryStep>, Vec<E2eLibraryStep>) = steps.into_iter().partition(|step| step.kind == E2eLibraryStepKind::SignIn);
+    let titles: Vec<HashSet<String>> = steps.iter().map(|step| word_set(&step.title)).collect();
     let grams: Vec<HashSet<String>> = steps.iter().map(|step| trigrams(&step.instruction)).collect();
+    // A candidate is read as far as a step of the library can be long.
+    let capped = |text: &str, most: usize| -> String { text.chars().take(most).collect() };
     let rounded = |score: f64| (score * 1000.0).round() / 1000.0;
     let as_match = |step: &E2eLibraryStep, score: f64| E2eLibraryMatch { step_id: step.id, title: step.title.clone(), instruction: step.instruction.clone(), score: rounded(score) };
 
     Ok(candidates
         .iter()
         .map(|candidate| {
-            let (title, instruction) = (as_saved(&candidate.title), as_saved(&candidate.instruction));
-            let candidate_grams = trigrams(&instruction);
+            let (raw_title, raw_instruction) = (capped(&candidate.title, MAX_TITLE_CHARS), capped(&candidate.instruction, MAX_INSTRUCTION_CHARS));
+            let (title, instruction) = (as_saved(&raw_title), as_saved(&raw_instruction));
+            let (candidate_words, candidate_grams) = (word_set(&title), trigrams(&instruction));
             let mut scored: Vec<(f64, &E2eLibraryStep)> = steps
                 .iter()
-                .zip(&grams)
-                .map(|(step, step_grams)| (word_overlap(&title, &step.title).max(dice(&candidate_grams, step_grams)), step))
+                .zip(titles.iter().zip(&grams))
+                .map(|(step, (step_words, step_grams))| (jaccard(&candidate_words, step_words).max(dice(&candidate_grams, step_grams)), step))
                 .filter(|(score, _)| *score >= SIMILAR_AT_LEAST)
                 .collect();
             scored.sort_by(|(a, a_step), (b, b_step)| b.total_cmp(a).then(a_step.id.cmp(&b_step.id)));
@@ -725,7 +801,7 @@ pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLib
                 matches: scored.into_iter().take(MAX_MATCHES).map(|(score, step)| as_match(step, score)).collect(),
                 sign_in: sign_in
                     .first()
-                    .filter(|_| looks_like_sign_in(&candidate.title, &candidate.instruction))
+                    .filter(|_| looks_like_sign_in(&raw_title, &raw_instruction))
                     .map(|step| as_match(step, similarity(&title, &instruction, &step.title, &step.instruction))),
             }
         })
@@ -742,7 +818,10 @@ fn text_of<'a>(step: &'a Value, field: &str) -> &'a str {
 }
 
 /// Saves steps of the exploration of run `run_id` to its project's library, each as the person
-/// decided: all of them in one transaction, so one that cannot be saved saves none.
+/// decided: all of them in one transaction, so one that cannot be saved saves none. A step to save
+/// as new that says what a step of the library already says (folded title and instruction alike,
+/// one saved earlier in the same request included) is not saved again: that step is used, and the
+/// answer says `existing`.
 pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibraryStepChoice]) -> ApiResult<E2eLibraryFromRun> {
     if choices.is_empty() {
         return Err(ApiError::bad_request(NOTHING_CHOSEN));
@@ -769,6 +848,8 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
         ensure_sign_in(tx, project_id)?;
 
         let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
+        let said = |title: &str, instruction: &str| (fold(title), fold(instruction));
+        let mut library: Vec<(Id, (String, String))> = steps_of(tx, project_id)?.into_iter().map(|step| (step.id, said(&step.title, &step.instruction))).collect();
         let mut outcome = E2eLibraryFromRun { saved: Vec::new(), notices: Vec::new() };
 
         for choice in choices {
@@ -779,8 +860,8 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
                 return Err(ApiError::bad_request(ONLY_PASSED));
             }
 
-            let step_id = match choice.decision {
-                E2eLibraryDecision::Existing => target_in(tx, project_id, choice.target_step_id)?,
+            let (step_id, decision) = match choice.decision {
+                E2eLibraryDecision::Existing => (target_in(tx, project_id, choice.target_step_id)?, E2eLibraryDecision::Existing),
                 E2eLibraryDecision::Merge => {
                     let target = target_in(tx, project_id, choice.target_step_id)?;
                     let (Some(title), Some(instruction)) = (&choice.title, &choice.instruction) else {
@@ -790,22 +871,35 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
                     change_text(tx, target, &title, &instruction)?;
                     outcome.notices.extend(notices);
 
-                    target
+                    if let Some((_, text)) = library.iter_mut().find(|(id, _)| *id == target) {
+                        *text = said(&title, &instruction);
+                    }
+
+                    (target, E2eLibraryDecision::Merge)
                 }
                 E2eLibraryDecision::New => {
                     let instruction = choice.instruction.as_deref().unwrap_or_else(|| text_of(step, "instruction"));
                     let title = match choice.title.as_deref().unwrap_or_else(|| text_of(step, "title")) {
-                        title if title.trim().is_empty() => title_from(instruction),
+                        title if title.trim().is_empty() => title_from(&normalise(instruction, &secrets).0),
                         title => title.to_string(),
                     };
                     let (title, instruction, notices) = checked(&title, instruction, &secrets, Some(index))?;
-                    outcome.notices.extend(notices);
+                    let text = said(&title, &instruction);
 
-                    insert_step(tx, project_id, E2eLibraryStepKind::Act, &title, &instruction, Some((run_id, index)))?
+                    match library.iter().find(|(_, had)| *had == text) {
+                        Some((id, _)) => (*id, E2eLibraryDecision::Existing),
+                        None => {
+                            outcome.notices.extend(notices);
+                            let id = insert_step(tx, project_id, E2eLibraryStepKind::Act, &title, &instruction, Some((run_id, index)))?;
+                            library.push((id, text));
+
+                            (id, E2eLibraryDecision::New)
+                        }
+                    }
                 }
             };
 
-            outcome.saved.push(E2eLibraryStepSaved { step_index: index, decision: choice.decision, step_id });
+            outcome.saved.push(E2eLibraryStepSaved { step_index: index, decision, step_id });
         }
 
         let ids: Vec<Id> = outcome.saved.iter().map(|saved| saved.step_id).collect();
@@ -977,5 +1071,60 @@ mod tests {
         assert!(checked(&"t".repeat(MAX_TITLE_CHARS + 1), "x", &secrets(), None).is_err());
         assert!(checked("x", &"i".repeat(MAX_INSTRUCTION_CHARS + 1), &secrets(), None).is_err());
         assert_eq!(title_from("  First line of it\nsecond"), "First line of it");
+    }
+
+    #[test]
+    fn a_value_written_as_a_name_or_inside_a_marker_is_replaced_and_never_noticed() {
+        // A token shaped like a secret's name: a value, not a name of the project.
+        let secrets = Secrets::new([("GH_TOKEN".to_string(), "ghp_AbC123xyz".to_string()), ("PW".to_string(), "Tajne-Haslo-42".to_string())], []);
+        let (text, notices) = normalise("Use {{ghp_AbC123xyz}}, <secret:GHP_abc123XYZ>, <secret:admin:Tajne-Haslo-42> and {{GH_TOKEN}}", &secrets);
+
+        assert_eq!(text, "Use {{GH_TOKEN}}, {{GH_TOKEN}}, <secret:admin:{{PW}}> and {{GH_TOKEN}}");
+        // Told longest value first, as every value is.
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretValue, "PW".to_string()), (E2eLibraryNoticeKind::SecretValue, "GH_TOKEN".to_string())]);
+        assert!(!format!("{text}{notices:?}").to_lowercase().contains("ghp_abc123xyz"));
+
+        // A marker of a name the project does not have is still that name, and told as both.
+        let (text, notices) = normalise("Type <secret:GONE>", &secrets);
+        assert_eq!(text, "Type {{GONE}}");
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretMarker, "GONE".to_string()), (E2eLibraryNoticeKind::UnknownSecret, "GONE".to_string())]);
+    }
+
+    #[test]
+    fn two_values_that_overlap_leave_no_part_of_either() {
+        let secrets = Secrets::new([("A".to_string(), "abcdefgh".to_string()), ("B".to_string(), "efghijkl".to_string())], []);
+        let (text, notices) = normalise("Type abcdefghijkl, then aaefghijkl", &secrets);
+
+        assert_eq!(text, "Type {{A}}{{B}}, then aa{{B}}");
+        assert_eq!(notices, vec![(E2eLibraryNoticeKind::SecretValue, "A".to_string()), (E2eLibraryNoticeKind::SecretValue, "B".to_string())]);
+    }
+
+    #[test]
+    fn a_value_saved_with_spaces_around_it_is_found_at_the_edge_of_a_text() {
+        let secrets = Secrets::new([("PW".to_string(), " Tajne-Haslo-42 ".to_string())], []);
+
+        assert_eq!(normalise("Tajne-Haslo-42", &secrets).0, "{{PW}}");
+        assert_eq!(normalise("Type Tajne-Haslo-42.", &secrets).0, "Type {{PW}}.");
+        // Without its spaces it is too short to be looked for.
+        assert_eq!(normalise("abc12", &Secrets::new([("PIN".to_string(), " abc12 ".to_string())], [])).0, "abc12");
+    }
+
+    #[test]
+    fn a_debug_print_of_the_secrets_shows_no_value() {
+        let printed = format!("{:?}", secrets());
+
+        assert!(printed.contains("ADMIN_PASSWORD"), "{printed}");
+        assert!(!printed.to_lowercase().contains("tajne"), "{printed}");
+    }
+
+    #[test]
+    fn a_title_cut_from_an_instruction_does_not_split_a_name() {
+        let (instruction, _) = normalise(&format!("{}Tajne-Haslo-42 and on", "x".repeat(194)), &secrets());
+        let title = title_from(&instruction);
+
+        assert_eq!(title, "x".repeat(194));
+        let short = title_from(&format!("{} {{{{ADMIN_PASSWORD}}}}", "y".repeat(150)));
+        assert!(short.ends_with("{{ADMIN_PASSWORD}}"), "{short}");
+        assert_eq!(title_from(&"z".repeat(MAX_TITLE_CHARS + 5)).chars().count(), MAX_TITLE_CHARS);
     }
 }

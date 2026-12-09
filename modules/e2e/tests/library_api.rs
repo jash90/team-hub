@@ -279,6 +279,73 @@ async fn a_step_saved_as_new_from_an_exploration_names_its_secrets_and_holds_no_
     assert!(!stored_text(&app).to_lowercase().contains(&PASSWORD.to_lowercase()));
 }
 
+/// The exploration of `EXPLORATION` under run id `run`, with steps 1 and 4 (both passed) changed by `change`.
+fn exploration_changed(run: &str, change: impl FnOnce(&mut Value)) -> String {
+    let mut report: Value = serde_json::from_str(EXPLORATION).unwrap();
+    report["run"]["id"] = json!(run);
+    change(&mut report["run"]["explore"]["steps"]);
+
+    report.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_an_exploration_repeats_or_two_people_save_at_once_is_saved_once() {
+    let Hub { app, dev, admin, .. } = hub().await;
+    // Steps 1 and 4 say the same, but for case and punctuation.
+    let run_id = post_run(
+        &dev,
+        &exploration_changed("019b0a3e-2f10-7c41-8a6e-5d7f3c2b0ccc", |steps| {
+            steps[0]["title"] = json!("Open the cart");
+            steps[0]["instruction"] = json!("Open the cart from the header");
+            steps[3]["title"] = json!("open the cart!");
+            steps[3]["instruction"] = json!("Open the cart, from the header.");
+        }),
+    )
+    .await;
+    let save = format!("/runs/{run_id}/library-steps");
+
+    let saved = dev.post(&save, json!([{ "stepIndex": 1, "decision": "new" }, { "stepIndex": 4, "decision": "new" }])).await;
+    let first = saved["saved"][0]["stepId"].as_i64().unwrap();
+    assert_eq!(saved["saved"], json!([{ "stepIndex": 1, "decision": "new", "stepId": first }, { "stepIndex": 4, "decision": "existing", "stepId": first }]));
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step WHERE kind = 'act'"), 1);
+
+    // Another person, whose dialog asked before that save, saves step 1 as new too: it is that step.
+    let again = admin.post(&save, json!([{ "stepIndex": 1, "decision": "new" }])).await;
+    assert_eq!(again["saved"], json!([{ "stepIndex": 1, "decision": "existing", "stepId": first }]));
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step WHERE kind = 'act'"), 1);
+    assert_eq!(count(&app, &format!("SELECT version FROM e2e_library_step WHERE id = {first}")), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_made_from_an_instruction_holds_no_part_of_a_secret_s_value() {
+    let Hub { app, dev, .. } = hub().await;
+    // No title, and the password crosses the 200th character of the instruction's first line.
+    let instruction = format!("{}{PASSWORD} at the checkout", "x".repeat(194));
+    let run_id = post_run(
+        &dev,
+        &exploration_changed("019b0a3e-2f10-7c41-8a6e-5d7f3c2b0ddd", |steps| {
+            steps[0]["title"] = json!("");
+            steps[0]["instruction"] = json!(instruction);
+        }),
+    )
+    .await;
+
+    let saved = dev.post(&format!("/runs/{run_id}/library-steps"), json!([{ "stepIndex": 1, "decision": "new" }])).await;
+    let step = dev.get(&format!("/library/steps/{}", saved["saved"][0]["stepId"])).await;
+    assert_eq!(step["title"], json!("x".repeat(194)));
+    assert_eq!(step["instruction"], json!(format!("{}{{{{SHOP_PASSWORD}}}} at the checkout", "x".repeat(194))));
+    assert!(!stored_text(&app).contains(&PASSWORD[..7]), "a part of the password is stored");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_organization_to_be_deleted_lists_its_library_without_writing_the_login_step() {
+    let Hub { app, dev, .. } = hub().await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1", [])?)).unwrap();
+
+    assert_eq!(kinds(&dev.get("/projects/WEB/library/steps").await), Vec::<String>::new());
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_change_is_a_version_and_an_old_one_comes_back_as_the_newest() {
     let Hub { dev, admin, .. } = hub().await;

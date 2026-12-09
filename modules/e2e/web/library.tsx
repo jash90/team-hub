@@ -70,8 +70,9 @@ export function tellNotices(notices: E2eLibraryNotice[]): void {
   }
 }
 
-/** The warnings of a step's text being written: unknown secrets, and what a secret typed into a plain field shows. */
-function SecretWarnings({ title, instruction, known }: { title: string; instruction: string; known: readonly string[] }) {
+/** The warnings of a step's text being written: the title and instruction that name a secret, with
+ * it as a chip, unknown secrets, and what a secret typed into a plain field shows. */
+export function SecretWarnings({ title, instruction, known }: { title: string; instruction: string; known: readonly string[] }) {
   const text = `${title}\n${instruction}`;
   const unknown = unknownSecrets(text, known);
 
@@ -81,9 +82,13 @@ function SecretWarnings({ title, instruction, known }: { title: string; instruct
 
   return (
     <div className="e2e-library-warnings">
-      <p className="muted">
-        <SecretText text={instruction} known={known} />
-      </p>
+      {[title, instruction]
+        .filter((part) => secretNamesIn(part).length > 0)
+        .map((part, index) => (
+          <p key={index} className="muted">
+            <SecretText text={part} known={known} />
+          </p>
+        ))}
       {unknown.length > 0 && <p className="e2e-library-warning">{t('The project has no secret {names}: a scenario with it will not run until a project administrator adds it.', { names: unknown.join(', ') })}</p>}
       <p className="muted">{t('A secret typed into a plain text field shows in screenshots and the recording.')}</p>
     </div>
