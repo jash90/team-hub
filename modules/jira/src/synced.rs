@@ -93,7 +93,10 @@ impl Synced {
     }
 }
 
-/// A description without the list of files the import puts under it, and that list.
+/// A description without the list of files the import puts under it, and that list. A line that
+/// starts with `- ` added under the list is taken for part of it, and goes when the import puts the
+/// list anew: the import writes lines without a link too (`- name (size)`), so nothing tells such a
+/// line from one a person wrote. Text that is not a list item, below the list, keeps it all theirs.
 pub fn split_files(description: &str) -> (&str, &str) {
     let heading = match description.rfind(FILES_HEADING) {
         Some(0) => 0,

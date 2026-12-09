@@ -554,6 +554,7 @@ export const exact: Record<string, string> = {
   "The organization's Atlassian connection now reaches another site; start again": 'Połączenie organizacji z Atlassianem prowadzi teraz do innej witryny; zacznij od nowa',
   'Jira rejected the token': 'Jira odrzuciła token',
   "Jira refused access; the token's account may not be allowed to see this": 'Jira odmówiła dostępu; konto, do którego należy token, może nie mieć do tego uprawnień',
+  'The import was cancelled': 'Import został anulowany',
   'Jira has nothing at that address; check the address and the project key': 'Pod tym adresem Jira nic nie ma; sprawdź adres i klucz projektu',
   'Jira on the connected Atlassian site does not have that project or issue, or does not show it to the account that connected':
     'Jira na połączonej witrynie Atlassiana nie ma tego projektu ani zadania albo nie pokazuje go kontu, które się połączyło',
@@ -1127,6 +1128,7 @@ export const patterns: Record<string, string> = {
   'Resend did not send the message: {said}': 'Resend nie wysłał wiadomości: {said}',
   'Could not reach Jira: {error}': 'Nie udało się połączyć z Jirą: {error}',
   'The file broke off while it came from Jira: {error}': 'Pobieranie pliku z Jiry zostało przerwane: {error}',
+  'Jira sent the file on to another address: {address}': 'Jira przekierowała pobieranie pliku pod inny adres: {address}',
   'Jira sent an answer that is not JSON ({error}); check the address': 'Jira przysłała odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
   'Jira answered: {message}': 'Jira odpowiedziała: {t:message}',
   'Jira answered with status {status}': 'Jira odpowiedziała kodem {status}',

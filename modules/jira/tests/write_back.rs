@@ -553,10 +553,18 @@ async fn what_was_sent_without_an_answer_is_not_sent_again() {
     // All is well again only once Jira was read.
     assert!(round(app, false).await.is_some());
     there(&setup, "WEB-7", |issue| assert_eq!((issue.comments.len(), issue.worklogs.len(), issue.attachments.len()), (1, 1, 1)));
+    setup.fake.take_requests();
     assert_eq!(round(app, true).await, None);
+    // The file Jira has is the one sent from here: it is not downloaded, nor listed as Jira's.
+    assert_eq!(
+        setup.fake.take_requests().into_iter().filter(|request| request.contains("/attachment/content/")).collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
     in_step(&setup).await;
     assert_eq!(count(app, &format!("SELECT count(*) FROM comment WHERE issue_id = {id}")), 1);
     assert_eq!(count(app, &format!("SELECT count(*) FROM worklog WHERE issue_id = {id}")), 1);
+    assert_eq!(count(app, &format!("SELECT count(*) FROM attachment WHERE issue_id = {id}")), 1);
+    assert_eq!(count(app, &format!("SELECT count(*) FROM issue WHERE id = {id} AND description LIKE '%Attachments in Jira%'")), 0);
     assert_eq!(count(app, "SELECT count(*) FROM jira_item WHERE remote_id LIKE 'sending:%'"), 0);
 
     // An edit can be sent again: it says what there is to be.
