@@ -53,6 +53,9 @@ const OTHER_SITE_NOW: &str = "The organization's Atlassian connection now reache
 /// kept refusing or failing, or could not be reached. Any other request at that moment would
 /// have ended the same way, so an import does not go on to the next issue.
 pub const NOT_ANSWERED: &str = "jira_not_answered";
+/// The code of an error for a file whose body broke off while it came, not for want of time: Jira
+/// answered, and the next file may come.
+pub const BROKE_OFF: &str = "jira_broke_off";
 
 fn not_answered(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, NOT_ANSWERED, message)
@@ -1357,7 +1360,7 @@ impl Client {
                         Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
                         Err(error @ ureq::Error::Timeout(_)) => Err(not_answered(format!("The file broke off while it came from Jira: {error}"))),
                         // Jira answered: this file broke off, which says nothing of the next.
-                        Err(error) => Err(ApiError::upstream(format!("The file broke off while it came from Jira: {error}"))),
+                        Err(error) => Err(ApiError::new(StatusCode::BAD_GATEWAY, BROKE_OFF, format!("The file broke off while it came from Jira: {error}"))),
                     };
                 }
                 429 | 500..=599 => {

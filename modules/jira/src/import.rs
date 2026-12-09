@@ -79,7 +79,7 @@ thread_local! {
     /// How long a read nobody started (`NO_JOB`: a periodic or webhook read, or the read after a
     /// change sent to Jira) may spend downloading Jira's files, all of them together. It holds up
     /// the reads of every other organization meanwhile, and nobody can cancel it. What does not
-    /// come by then comes with a later read (`Fetched::PutOff`).
+    /// come by then comes with a later read (`Fetched::PutOff`). Only the downloads count.
     static UNATTENDED_FILE_TIME: Cell<Duration> = const { Cell::new(Duration::from_secs(120)) };
 }
 
@@ -931,11 +931,12 @@ pub(crate) struct Importer {
     fetched: HashMap<String, Fetched>,
     /// The files put off for a write of their own (`Fetched::Later`), by the number of their issue.
     waiting: HashMap<i64, HashSet<String>>,
-    /// Why Jira is not asked for more files in this read, once it stopped answering, the read was
-    /// cancelled or its time for files ran out (`files_until`).
+    /// Why Jira is not asked for more files, once it stopped answering, the read was cancelled or
+    /// its time for files ran out (`file_time`): for the rest of the page, or of a read nobody
+    /// started.
     unanswered: Option<String>,
-    /// Until when this read may download Jira's files; no end for one a person started.
-    files_until: Option<Instant>,
+    /// How much longer this read may spend downloading Jira's files; no end for one a person started.
+    file_time: Option<Duration>,
     /// The issues with a file put off for the next import (`Fetched::PutOff`), by number.
     put_off: HashSet<i64>,
     fields: Fields,
@@ -1055,7 +1056,7 @@ impl Importer {
             fetched: HashMap::new(),
             waiting: HashMap::new(),
             unanswered: None,
-            files_until: None,
+            file_time: None,
             put_off: HashSet::new(),
             fields,
             type_names: mapping.types.iter().map(|entry| (fold(&entry.jira_name), (entry.name.clone(), entry.level))).collect(),
@@ -1104,7 +1105,7 @@ impl Importer {
     /// gets its `UNATTENDED_FILE_TIME`.
     fn start_files(&mut self) {
         self.unanswered = None;
-        self.files_until = (self.job_id == jobs::NO_JOB).then(|| Instant::now() + UNATTENDED_FILE_TIME.with(Cell::get));
+        self.file_time = (self.job_id == jobs::NO_JOB).then(|| UNATTENDED_FILE_TIME.with(Cell::get));
     }
 
     fn access(&self) -> ProjectAccess {
@@ -2242,6 +2243,11 @@ impl Importer {
         let mut room = app.read(|connection| storage::room(connection, app, self.admin.org))?;
         let mut held = 0;
 
+        // A read a person started asks again with each page: they can cancel it.
+        if self.file_time.is_none() {
+            self.unanswered = None;
+        }
+
         for (index, files) in wanted.iter().enumerate() {
             // One whose size Jira does not say may be as large as a file can be.
             let coming: usize = files.iter().map(|file| file.size.map_or(MAX_ATTACHMENT_BYTES, |_| declared(file)).min(MAX_ATTACHMENT_BYTES)).sum();
@@ -2256,7 +2262,7 @@ impl Importer {
                     self.unanswered = Some(CANCELLED.to_string());
                 }
 
-                let within = self.files_until.map(|until| until.saturating_duration_since(Instant::now()));
+                let within = self.file_time;
 
                 if self.unanswered.is_none() && within == Some(Duration::ZERO) {
                     self.unanswered = Some(OUT_OF_TIME.to_string());
@@ -2273,7 +2279,14 @@ impl Importer {
                 } else if held > 0 && held + estimate > FILE_BYTES_AT_ONCE {
                     Fetched::Later
                 } else {
-                    match client.attachment_content(file, MAX_ATTACHMENT_BYTES, within) {
+                    let started = Instant::now();
+                    let content = client.attachment_content(file, MAX_ATTACHMENT_BYTES, within);
+
+                    if let Some(left) = &mut self.file_time {
+                        *left = left.saturating_sub(started.elapsed());
+                    }
+
+                    match content {
                         // Not the file Jira listed: a login page, say, on a redirect within the site.
                         Ok(Some(bytes)) if file.size.is_some_and(|size| size != bytes.len() as i64) => Fetched::Failed(NOT_THE_FILE.to_string()),
                         Ok(Some(bytes)) if bytes.len() as u64 > room => Fetched::NoRoom,
@@ -2288,6 +2301,8 @@ impl Importer {
 
                             Fetched::PutOff(error.message)
                         }
+                        // This one broke off: the next may come, and this one may next time.
+                        Err(error) if error.code == client::BROKE_OFF => Fetched::PutOff(error.message),
                         Err(error) => Fetched::Failed(error.message),
                     }
                 };

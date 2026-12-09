@@ -81,6 +81,19 @@ async fn round(app: &App, pulling: bool) -> Option<String> {
     .unwrap()
 }
 
+/// A round of the write-back worker that reads Jira, with `time` for downloading Jira's files.
+async fn round_with(app: &App, time: Duration) {
+    let app = app.clone();
+
+    tokio::task::spawn_blocking(move || {
+        hub_mod_jira::set_unattended_file_time(time);
+        push::round(&app, &mut HashMap::new(), &|_| true).unwrap();
+        hub_mod_jira::set_unattended_file_time(Duration::from_secs(120));
+    })
+    .await
+    .unwrap();
+}
+
 async fn switch_on(setup: &Setup) {
     setup.admin.put("/jira/write-back/WEB", json!({ "on": true })).await;
 
@@ -366,16 +379,38 @@ async fn an_unattended_read_puts_off_the_files_past_its_time() {
     downloads(&setup);
 
     // A read with no time left for files asks Jira for none, and the issue waits for the next.
-    let reading = app.clone();
-    tokio::task::spawn_blocking(move || {
-        hub_mod_jira::set_unattended_file_time(Duration::ZERO);
-        push::round(&reading, &mut HashMap::new(), &|_| true).unwrap();
-        hub_mod_jira::set_unattended_file_time(Duration::from_secs(120));
-    })
-    .await
-    .unwrap();
+    round_with(app, Duration::ZERO).await;
 
     assert_eq!(downloads(&setup), Vec::<String>::new());
+    assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending WHERE remote_key = 'WEB-2'"), 1);
+
+    // The next read, with time, brings it.
+    assert_eq!(round(app, true).await, None);
+    assert_eq!(files(app, "WEB-2"), vec![spec()]);
+    assert_eq!(count(app, "SELECT count(*) FROM jira_pending"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unattended_read_stops_a_download_when_its_time_runs_out() {
+    let setup = imported_before(true).await;
+    let app = &setup.app;
+
+    switch_on(&setup).await;
+    allow(&setup);
+    sql(app, hub_mod_jira::FILES_FROM_JIRA);
+    downloads(&setup);
+
+    // The file takes longer to come than the read has left for files.
+    setup.fake.with(|upstream| {
+        upstream.meanwhile = Some((
+            "GET /rest/api/3/attachment/content/100020".to_string(),
+            Box::new(|_: &mut fake::Upstream| std::thread::sleep(Duration::from_millis(1500))),
+        ));
+    });
+    round_with(app, Duration::from_millis(300)).await;
+
+    assert_eq!(downloads(&setup).len(), 1);
     assert_eq!(count(app, "SELECT count(*) FROM attachment"), 0);
     assert_eq!(count(app, "SELECT count(*) FROM jira_pending WHERE remote_key = 'WEB-2'"), 1);
 
