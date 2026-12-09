@@ -1,7 +1,8 @@
 // The report of an exploration (TEAM-28) on its run's page, and the list of a project's past
 // explorations on the Tests page. What the report says comes from the record the run keeps
 // (`E2eRunDetail.explore`, read by `reportOf`); its recording and the findings' screenshots from the
-// session of the exploration's one result (`GET /results/{id}`).
+// session of the exploration's one result (`GET /results/{id}`). Its steps and findings can become e2e
+// tests (TEAM-30, `scenarios.tsx`).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/api.ts';
@@ -41,6 +42,7 @@ import {
 } from './exploration.ts';
 import { Player, offsetIn, recordingFor, recordingsOf, stepAt, type Recording } from './player.tsx';
 import { partsToWatch } from './recordings.ts';
+import { ScenariosPanel } from './scenarios.tsx';
 import { BASE, RunStatusTag, Stat, artifactUrl, duration, isOurs, runPath } from './shared.tsx';
 
 const STEP_TONE: Record<string, 'green' | 'red' | 'amber' | 'neutral'> = { passed: 'green', failed: 'red', blocked: 'amber', exhausted: 'amber' };
@@ -441,6 +443,8 @@ export function ExplorationReportView({
           </ol>
         )}
       </section>
+
+      <ScenariosPanel run={run} report={report} project={project} canEdit={data?.canEdit ?? false} />
     </>
   );
 }

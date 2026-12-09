@@ -102,6 +102,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
 | `POST /jobs/{id}/catalog` `{ suites, pairs }` (see "Finding the suites") | `{ tests }` — only for a `list` job, after its `commit` was sent; at most 16 MB |
+| `POST /jobs/{id}/scenarios-report?suite=<dir>` (the report of `e2e run`, raw JSON) | `{ verified, rejected }` — only for a `scenarios` job (see "Scenarios from an exploration"); at most 64 MB |
 | `POST /jobs/{id}/finish` `{ error? }` | `E2eJob`: `succeeded` when a run is tied to it (a `list` job: when its tests arrived) and no error is given, else `failed` (`cancelled` when a cancel was asked for). A job that has already ended is answered as it ended, so a runner may always finish |
 
 Every claim also says "this runner is here" (`docs/runners.md`): `interactive` (default
@@ -125,6 +126,9 @@ exploration that names a `session` or a `model` is handed only to such a runner,
 to an older runner by name is refused (400 "That runner is from an older desktop app or runner: it
 cannot start signed in or use the organization's model…"), since an older one would drop both and
 explore signed out with the suite's own model. Only such a runner is handed the organization's key.
+`"scenarios"` says it verifies the tests made from an exploration ("Scenarios from an
+exploration"): a `scenarios` job is handed only to a runner that names it, which an older one would
+take for a run of the whole suite, and sending one by name to a runner that does not is refused (400).
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -515,6 +519,120 @@ for a run. Any project with a repository and an app to explore has it; nothing n
 - **Organizations**: an exploration is a job of its project; another organization neither sees nor
   claims it, and posts no report to it (404). While an organization is to be deleted, starting one,
   claiming one, changing the app and posting a report are refused (423), as every write is.
+
+## Scenarios from an exploration
+
+An exploration's steps that worked and its findings can become e2e tests of the suite (TEAM-30):
+team-hub writes them, a runner verifies them once, and those that verify go to the repository as a
+pull request in the requester's name.
+
+- **What becomes a test.** Each step of the record (`run.explore.steps`) whose `status` is `passed`
+  becomes a *regression* test; each finding (kind `issue` or `warning`, by its key as for filing it)
+  a *repro* test. The person picks them on the report ("Create scenarios (N)", for those who may edit
+  the project): the dialog ticks every step that worked and every finding of kind `issue` first, has
+  a selection of its own (the findings' ticks on the report stay for "Create issues"), the folder,
+  and shows the code before anything starts.
+- **The code.** `POST /runs/{id}/scenarios/preview` `{ steps: number[], findings: string[], folder? }`
+  answers `{ folder, files: [{ path, content }], tests }` for an editor of the run's project.
+  Regression tests go to `<folder>/exploration-<run>.e2e.ts`, repro tests to
+  `<folder>/exploration-<run>.bugbash.e2e.ts` (two files: the repro tests can go once their defects
+  are fixed, and `--exclude-tag bugbash` keeps them out of gating runs, the e2e package's
+  `docs/explore.mdx` → "Repro tests"). Each file starts with a comment that names the run, the
+  project, the day and the goal, then `import { test } from 'e2e';` (the framework's own `test`,
+  whatever engine the suite runs). Each test is at the top level (no `describe`), so its result's
+  title is its own; titles are unique in their file (`Title (2)`):
+
+  ```ts
+  test("Cart quantities", { session: "owner", tags: ["exploration"] }, async ({ app, agent }) => {
+    // Step 1 of the exploration.
+    await app.open();
+    await agent.act("Change the quantities in the cart");
+    await agent.assert("The total follows the quantities.");
+  });
+
+  test("Cart total does not update", { session: "owner", tags: ["bugbash", "exploration"] }, async ({ app, agent }) => {
+    // Finding finding-1 of the exploration: fails until it is fixed.
+    await app.open("/cart");
+    await agent.act("Open /cart");
+    await agent.act("Raise the quantity of the first line to 3");
+    await agent.assert("The total follows the quantity");
+  });
+  ```
+
+  A test opens the app first (`app.open()`: a test opens no page by itself), at the finding's `path`
+  when that is a path of the app (`/…`), and starts signed in as the session the exploration started
+  with (`session` of its `explore` job), which a setup test of the suite saves. A regression test
+  replays its step on its own, not after the steps before it: one that cannot stand alone does not
+  verify. A repro test acts out the finding's steps to reproduce (at most 20) and asserts what was
+  expected (when the record says nothing, that what happened does not). Every text from the record
+  is a JSON string literal (with U+2028 and U+2029 escaped too) or a comment of one line, so nothing
+  a model or a person wrote can end a string or a comment and become code.
+  Refused (400): nothing chosen, more than 100 tests, more than 1 MB of files, a step the record does
+  not have or that did not pass, a step without an instruction, a finding it does not have, a run
+  that is no exploration (by the rule the runs list uses, so one started signed in is one), and a
+  folder outside the suite, hidden (`.e2e`), starting with `-`, or longer than 200 characters. A viewer
+  gets 403. The folder is relative to the suite's folder; without one it is the folder that holds most
+  of the project's known test files (setups and explorations do not count), else `tests`.
+- **Starting it.** `POST /runs/{id}/scenarios` `{ steps, findings, folder?, onRunner? }` queues a job of
+  kind `scenarios` and answers `E2eScenarioJob` (`job`, `folder`, `tests` with their `verdict` and
+  `reason`, and the pull request's `pullRequestState`, `pullRequestUrl`, `pullRequestNumber`,
+  `pullRequestBranch`, `pullRequestError`). The job checks out the commit the exploration ran on (its
+  job's `commit`, else the run's), in the repository the project tests, keeps the exploration's run as
+  `sourceRunId` and its goal as `goal`, and the branch the exploration was asked for as `branch` (the
+  pull request's base; the repository's default branch when that is not known). It records nothing
+  (`video` and `trace` are `off`): nothing of the verification is uploaded. `POST /projects/{key}/jobs`
+  does not start one (400). `GET /runs/{id}/scenarios` answers `{ defaultFolder, jobs }` (newest first)
+  to anyone who sees the project, `GET /jobs/{id}/scenarios` one job's.
+- **The model.** The tests take agent steps, so their runner is handed the organization's model as an
+  exploration's is ("Exploring the app" → "The model and its key"): the same owner switch, the same
+  `secret.handed` audit entry, and what its steps cost on that model counts toward the monthly cap,
+  from the report the runner sends; one that ends without a report after it got to `verifying` is
+  charged the same estimate as an exploration. Starting one once the cap is reached is refused (409).
+- **The runner** (steps `cloning`, `installing`, `verifying`, `uploading`) checks out and installs as
+  for a run and finds the suite on the commit. The claim carries
+  `scenarios: { folder, files: [{ path, content }] }`, each `path` relative to the suite's folder; the
+  runner refuses a path that is not a `.e2e.ts` file inside it, hidden or starting with `-`, and more
+  than 16 files or 1 MB. It writes `e2e.team-hub-scenarios.config.ts` beside the suite's config (the
+  suite's own config, with the organization's model where the suite brings none, as an exploration's
+  config builds it, and no other address: the tests run as they will once merged), then each file,
+  making the folders it needs, each opened as itself from the one before (never through a link the
+  repository or its install put there). `npx --no -- e2e list --reporter json` has to list every file
+  (the suite's config finds tests there), else the job fails with "The suite's test files do not
+  include …: pick a folder its config finds tests in." It then runs, in the suite's folder:
+
+  ```
+  npx --no -- e2e run <files> --config e2e.team-hub-scenarios.config.ts --output .e2e --retries 0 --video=off --trace=off
+  ```
+
+  The files alone (the setups their sessions need come along: e2e imports every test file to find
+  them), one attempt each, repro tests included. It sends `.e2e/report.json` to
+  `POST /jobs/{id}/scenarios-report?suite=<the suite's folder>`, takes the files away, and finishes.
+- **Verdicts.** Each test's results are found by its file and title (one result per target and agent
+  it ran on). A regression test is verified when every one *passed*; a repro test when every one
+  *failed* with `ASSERTION_FAILED` (an `agent.assert` judged false, the e2e package's
+  `docs/reference/errors.mdx`): the defect it reproduces. Anything else leaves it out, with why: not
+  in the run ("The run did not include it: …"), skipped, passed only on a retry, did not pass (with
+  e2e's code and message), a repro test that passed, or one that failed some other way (blocked,
+  `ASSERTION_INCONCLUSIVE`, an environment that is down: not the finding). The job succeeds once the
+  report arrived; without one it fails ("the runner finished without sending the report of the tests
+  it verified").
+- **The pull request.** Once the job has succeeded the server opens it (never inside the write that
+  ends the job, and only once: the job is marked `opening` first). The files hold the verified tests
+  alone (a file none of them is in is not there), at their repository paths (the suite's folder the
+  runner named, then the file). Through the GitHub App's Git database (`Module::open_files_pull_request`
+  of the GitHub module): a tree on top of the checked-out commit's, a commit of it with that commit as
+  parent, a branch `team-hub/exploration-<run>-scenarios` (`…-scenarios-<job>` when that exists), and
+  the pull request into the base, titled "e2e scenarios from exploration #<run> (<goal, 60
+  characters>)". It is opened in the requester's name when their GitHub account is linked, else by the
+  App; GitHub refusing the requester is the answer, not tried again as the App. The description names
+  the exploration and the job, lists the regression tests (with their steps) and the repro tests
+  (with their findings and the issues filed from them), what was left out and why, and how to run them
+  (`npx e2e run <files>`, `npx e2e run --exclude-tag bugbash`); an `@` from the record starts no
+  mention. `pullRequestState` is then `opened` (with its URL, number and branch), `none` ("No test was
+  verified, so no pull request was opened"), or `failed` with the reason (no App connection reaches the
+  repository, GitHub refused, the runner named no commit or suite). The report and the job's page show
+  each test's verdict and the pull request.
+- Out of scope: tests that do not verify are not fixed, nor offered again; scenarios on a schedule.
 
 ## What the runner does with a job
 

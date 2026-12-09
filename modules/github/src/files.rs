@@ -79,7 +79,9 @@ fn make_branch(client: &GithubClient, full_name: &str, sha: &str, names: &[&str]
             status => {
                 let message = answer.body.get("message").and_then(Value::as_str).unwrap_or("no details");
 
-                return Err(ApiError::upstream(format!("GitHub answered {status} to POST {path}: {message}")));
+                let method = "POST";
+
+                return Err(ApiError::upstream(format!("GitHub answered {status} to {method} {path}: {message}")));
             }
         }
     }
