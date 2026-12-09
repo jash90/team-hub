@@ -1153,9 +1153,11 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
     password is "the PDF is encrypted". At most 2000 pages; each stream, and the content of each
     page, decoded to at most 16 MB; and the pages of all the PDFs of one comparison decode to at most
     500 MB, a page's content and the `ToUnicode` CMaps of its fonts charged for each page (those
-    many pages share too); their images and forms, each decoded once, to at most another 500 MB; and
-    the pages of all the PDFs of one comparison name at most a million fonts, images and forms,
-    counted for each page and form that names them, with each entry of a font's `/Differences`.
+    many pages share too; a CMap that fails to decode charged what it may have decoded first,
+    up to 16 MB); their images and forms, each decoded once, to at most another 500 MB; the pages of all
+    the PDFs of one comparison name at most a million images and forms, counted for each page and
+    form that names them; and the fonts they name have at most 20 million entries, each font and
+    each entry of its `/Differences`, counted for each page that names it.
     Not bounded in total: as it loads, lopdf decodes a PDF's object streams and cross-reference
     streams, each to at most 16 MB, and their number is bounded only by the file's size, so a PDF
     built for it can still use up memory while it loads.
