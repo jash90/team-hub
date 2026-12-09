@@ -60,7 +60,9 @@ if (args[0] === 'run' && args.includes('--config') && args.some((arg) => arg.end
   }));
   fs.mkdirSync(output, { recursive: true });
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: { id: 'verify-1', status: 'failed', results },
-    seen: { args, config, key: process.env.TEAM_HUB_MODEL_KEY ?? null, cwd: process.cwd() } }));
+    seen: { args, config, key: process.env.TEAM_HUB_MODEL_KEY ?? null, cwd: process.cwd(),
+      // The test files of a scenario's run, as the runner put them into the suite (TEAM-89).
+      fixtures: fs.existsSync('fixtures') ? Object.fromEntries(fs.readdirSync('fixtures').map((name) => [name, fs.readFileSync(path.join('fixtures', name), 'utf8')])) : null } }));
   console.log(`${results.length} tests, report written`);
   process.exit(1);
 }
@@ -1143,7 +1145,7 @@ async fn a_claim_says_the_runner_can_list_explore_and_take_the_organizations_mod
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"]));
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files"]));
 }
 
 /// A monorepo shaped like accounting-app: the framework declared in the root package.json and
@@ -1506,6 +1508,86 @@ async fn a_scenario_composed_in_team_hub_runs_in_its_own_suite_with_the_organiza
     assert!(config.contains("{ ...config.secrets, TEAM_HUB_MODEL_KEY: key }") && !config.contains("sk-org-model-key-0001"), "{config}");
     assert!(log.iter().any(|line| line == "model key ***"), "{log:#?}");
     assert!(!log.iter().any(|line| line.contains("sk-org-model-key-0001") || line.contains(ADMIN_PASSWORD)), "{log:#?}");
+}
+
+/// The suite of a scenario's run as the server hands it, with the scenario's test among its files.
+fn scenario_scaffold() -> Value {
+    let mut handed = scaffold();
+    handed["files"].as_array_mut().unwrap().push(json!({ "path": "tests/scenario.e2e.ts", "content": SCENARIO_TEST }));
+
+    handed
+}
+
+const INVOICE: &str = "%PDF-1.4 an invoice to upload\n";
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_test_files_of_a_scenario_are_downloaded_into_the_fixtures_of_its_suite_before_it_runs() {
+    let (bench, hub, _host) = ready("scenario-files", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    own_suite_ready(&bench, &hub);
+    handed_model(&hub, "messages");
+    hub.state().e2e.scaffold = scenario_scaffold();
+    hub.state().e2e.test_files = json!([
+        { "id": 41, "name": "faktura 2026.pdf", "size": INVOICE.len(), "sha256": hub_desktop_core::jobs::sha256_hex(INVOICE.as_bytes()) },
+        { "id": 42, "name": "orders.csv", "size": 9, "sha256": hub_desktop_core::jobs::sha256_hex(b"id,total\n").to_uppercase() },
+    ]);
+    hub.state().e2e.test_file_bytes = [(41, INVOICE.as_bytes().to_vec()), (42, b"id,total\n".to_vec())].into_iter().collect();
+    let job = hub.queue_scenario_run_job("http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!((&done["state"], &done["error"]), (&json!("succeeded"), &Value::Null), "{log:#?}");
+    assert_eq!(hub.state().e2e.test_file_downloads, vec![(job, 41), (job, 42)]);
+    // Downloaded before the job is said to be running, into `fixtures` of the suite the scenario runs in.
+    assert_eq!(steps(&hub, job), vec!["installing", "running", "uploading"]);
+    let seen = hub.state().e2e.reports[&done["runId"].as_i64().unwrap()]["seen"].clone();
+    assert!(seen["cwd"].as_str().unwrap().ends_with(&format!("/jobs/{job}/suite")), "{seen:#}");
+    assert_eq!(seen["fixtures"], json!({ "faktura 2026.pdf": INVOICE, "orders.csv": "id,total\n" }));
+    assert!(log.iter().any(|line| line == &format!("[runner] Test file fixtures/faktura 2026.pdf ({} bytes) is in team-hub's own suite", INVOICE.len())), "{log:#?}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_file_that_comes_with_other_bytes_or_not_at_all_fails_the_scenario_before_it_runs() {
+    let (bench, hub, _host) = ready("scenario-files-wrong", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    own_suite_ready(&bench, &hub);
+    handed_model(&hub, "messages");
+    hub.state().e2e.scaffold = scenario_scaffold();
+
+    // Other bytes than the claim says: the same size, another SHA-256.
+    hub.state().e2e.test_files = json!([{ "id": 41, "name": "faktura.pdf", "size": INVOICE.len(), "sha256": hub_desktop_core::jobs::sha256_hex(INVOICE.as_bytes()) }]);
+    hub.state().e2e.test_file_bytes = [(41, INVOICE.to_uppercase().into_bytes())].into_iter().collect();
+    let job = hub.queue_scenario_run_job("http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "failed");
+    assert_eq!(done["error"], "The test file faktura.pdf that came is not the one team-hub keeps: its size or its SHA-256 differs.");
+    assert!(!steps(&hub, job).contains(&"running".to_string()), "nothing ran: {:?}", steps(&hub, job));
+    assert!(!hub.state().writes.iter().any(|(method, to, _)| method == "POST" && to.starts_with("/projects/WEB/runs")), "no report");
+
+    // A file the server does not serve.
+    hub.state().e2e.test_file_bytes.clear();
+    let job = hub.queue_scenario_run_job("http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "failed");
+    assert_eq!(done["error"], "The test file faktura.pdf could not be downloaded: Test file not found");
+
+    // A name that would leave the fixtures folder is never written.
+    hub.state().e2e.test_files = json!([{ "id": 41, "name": "../escape.pdf", "size": 1, "sha256": "00" }]);
+    let job = hub.queue_scenario_run_job("http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    assert_eq!(hub.job(job)["error"], "\"../escape.pdf\" is not a name a test file can have in team-hub's own suite.");
 }
 
 #[cfg(unix)]

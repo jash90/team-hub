@@ -571,6 +571,20 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "e2e_library_run_step_by_step".to_string(),
         "CREATE INDEX e2e_library_run_step_by_step ON e2e_library_run_step (step_id) WHERE step_id IS NOT NULL".to_string(),
     );
+    // Test files of a project (TEAM-89): one upload step each, the scenario steps found by the file
+    // they upload, the files of runs found by file, and the running total of the files' bytes,
+    // kept like the artifacts' (their triggers taken word for word as the migration made them).
+    expected.insert("e2e_library_step_upload".to_string(), "CREATE UNIQUE INDEX e2e_library_step_upload ON e2e_library_step (project_id) WHERE kind = 'upload'".to_string());
+    expected.insert(
+        "e2e_library_scenario_step_by_test_file".to_string(),
+        "CREATE INDEX e2e_library_scenario_step_by_test_file ON e2e_library_scenario_step (test_file_id) WHERE test_file_id IS NOT NULL".to_string(),
+    );
+    expected.insert("e2e_job_test_file_by_file".to_string(), "CREATE INDEX e2e_job_test_file_by_file ON e2e_job_test_file (file_id)".to_string());
+    for name in ["e2e_test_file_counted", "e2e_test_file_uncounted", "e2e_test_file_recounted"] {
+        let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
+        assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("e2e_storage"), "{sql}");
+        expected.insert(name.to_string(), sql);
+    }
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));

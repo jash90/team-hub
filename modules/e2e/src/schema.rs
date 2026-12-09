@@ -546,6 +546,63 @@ CREATE TABLE e2e_former_account_secret (
     PRIMARY KEY (project_id, name)
 );
 "#,
+    // Test files (TEAM-89, `docs/e2e-jobs.md` → "Test files"): files a project keeps for its
+    // scenarios, which the built-in upload step of the library uploads on the runner.
+    r#"
+-- A file of a project's tests: its name (also its name under `fixtures/` on the runner), media type,
+-- size and SHA-256 as uploaded, and where its bytes are, under <data>/e2e-test-files/<project id>/<stored>,
+-- a name made here. Its size counts toward the organization's storage quota, kept in `org_id` like
+-- `e2e_artifact`'s. Test files never expire.
+CREATE TABLE e2e_test_file (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    org_id INTEGER REFERENCES organization (id),
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    stored TEXT NOT NULL,
+    uploaded_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, name COLLATE NOCASE)
+);
+CREATE TRIGGER e2e_test_file_counted AFTER INSERT ON e2e_test_file BEGIN
+    UPDATE e2e_test_file SET org_id = (SELECT org_id FROM project WHERE id = NEW.project_id) WHERE id = NEW.id AND org_id IS NULL;
+    INSERT OR IGNORE INTO e2e_storage (org_id) SELECT org_id FROM e2e_test_file WHERE id = NEW.id AND org_id IS NOT NULL;
+    UPDATE e2e_storage SET used_bytes = used_bytes + NEW.size WHERE org_id = (SELECT org_id FROM e2e_test_file WHERE id = NEW.id);
+END;
+CREATE TRIGGER e2e_test_file_uncounted AFTER DELETE ON e2e_test_file WHEN OLD.org_id IS NOT NULL BEGIN
+    UPDATE e2e_storage SET used_bytes = max(0, used_bytes - OLD.size) WHERE org_id = OLD.org_id;
+END;
+-- Filling in `org_id` above starts from NULL and counts nothing here: the insert counted it.
+CREATE TRIGGER e2e_test_file_recounted AFTER UPDATE OF size, org_id ON e2e_test_file WHEN OLD.org_id IS NOT NULL BEGIN
+    UPDATE e2e_storage SET used_bytes = max(0, used_bytes - OLD.size) WHERE org_id = OLD.org_id;
+    INSERT OR IGNORE INTO e2e_storage (org_id) SELECT NEW.org_id WHERE NEW.org_id IS NOT NULL;
+    UPDATE e2e_storage SET used_bytes = used_bytes + NEW.size WHERE org_id = NEW.org_id;
+END;
+-- The project's one built-in upload step (`library::ensure_built_in`), beside its login step:
+-- `e2e_library_step.kind` has no CHECK, so 'upload' is stored as it is.
+CREATE UNIQUE INDEX e2e_library_step_upload ON e2e_library_step (project_id) WHERE kind = 'upload';
+-- The test file the upload step of a scenario uploads. No ON DELETE: a file a scenario uses is not
+-- deleted (`test_files::delete`), and NO ACTION is checked at the end of a statement, so deleting
+-- the project deletes its scenarios and its files together.
+ALTER TABLE e2e_library_scenario_step ADD COLUMN test_file_id INTEGER REFERENCES e2e_test_file (id);
+CREATE INDEX e2e_library_scenario_step_by_test_file ON e2e_library_scenario_step (test_file_id) WHERE test_file_id IS NOT NULL;
+-- The name of the file an upload step of a scenario's run uploaded, as it was when the run started.
+ALTER TABLE e2e_library_run_step ADD COLUMN test_file TEXT;
+-- The test files a 'scenario-run' job hands its runner, as they were when it was queued: the runner
+-- downloads each (`GET /jobs/{id}/test-files/{fileId}`) and checks its size and SHA-256. A file
+-- deleted once the job has ended takes its rows with it; one an open job needs is not deleted.
+CREATE TABLE e2e_job_test_file (
+    job_id INTEGER NOT NULL REFERENCES e2e_job (id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES e2e_test_file (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    PRIMARY KEY (job_id, file_id)
+);
+CREATE INDEX e2e_job_test_file_by_file ON e2e_job_test_file (file_id);
+"#,
 ];
 
 #[cfg(test)]

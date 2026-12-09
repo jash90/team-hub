@@ -10,7 +10,7 @@ use hub_app::access::project_access;
 use hub_app::services::projects::delete_project;
 use hub_app::App;
 use hub_core::{ProjectRole, Role};
-use hub_mod_e2e::library::{SIGN_IN_INSTRUCTION, SIGN_IN_TITLE};
+use hub_mod_e2e::library::{SIGN_IN_INSTRUCTION, SIGN_IN_TITLE, UPLOAD_INSTRUCTION, UPLOAD_TITLE};
 use serde_json::{json, Value};
 
 /// An exploration whose steps 1 and 4 passed, 2 failed, 3 was blocked and 5 ran out of actions.
@@ -96,9 +96,9 @@ async fn steps_of_an_exploration_are_saved_as_decided_and_found_again_as_duplica
     let Hub { app, dev, viewer, run_id, .. } = hub().await;
     let save = format!("/runs/{run_id}/library-steps");
 
-    // Only the login step at first; the step of the exploration that signs in is offered it.
+    // Only the built-in steps at first; the step of the exploration that signs in is offered the login step.
     let library = viewer.get("/projects/WEB/library/steps").await;
-    assert_eq!(kinds(&library), vec!["sign_in"]);
+    assert_eq!(kinds(&library), vec!["sign_in", "upload"]);
     assert_eq!(library["canEdit"], json!(false));
     assert_eq!(library["secretNames"], json!(["OWNER_PASSWORD", "OWNER_USER", "SHOP_PASSWORD"]));
     let login_id = library["steps"][0]["id"].as_i64().unwrap();
@@ -122,7 +122,7 @@ async fn steps_of_an_exploration_are_saved_as_decided_and_found_again_as_duplica
         (json!("act"), json!("Cart quantities"), json!("Change the quantities in the cart and watch the total"), json!(1), json!(run_id), json!(1))
     );
     assert_eq!(cart["updatedBy"], json!("Daria Dev"));
-    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step_revision"), 3);
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step_revision"), 4);
 
     // Looked for again, the same step (worded a little differently) is found, the others are not.
     let similar = dev
@@ -145,7 +145,7 @@ async fn steps_of_an_exploration_are_saved_as_decided_and_found_again_as_duplica
     assert_eq!(merged["saved"][0]["stepId"].as_i64(), Some(ids[0]));
     let cart = dev.get(&format!("/library/steps/{}", ids[0])).await;
     assert_eq!((cart["version"].clone(), cart["instruction"].clone()), (json!(2), json!("Change the quantities in the cart and check the total updates")));
-    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 3);
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 4);
 
     // The login step can be the step used for a step that signs in.
     let used = dev.post(&save, json!([{ "stepIndex": 4, "decision": "existing", "targetStepId": login_id }])).await;
@@ -184,9 +184,9 @@ async fn a_choice_that_cannot_be_saved_saves_none_of_the_others() {
         assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, said));
     }
 
-    // WEB's library holds what it held (its login step), APP's its own two steps.
-    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step WHERE project_id = (SELECT id FROM project WHERE key = 'WEB')"), 1);
-    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), before + 2);
+    // WEB's library holds what it held (its built-in steps), APP's its own three steps.
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step WHERE project_id = (SELECT id FROM project WHERE key = 'WEB')"), 2);
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), before + 3);
 
     // A run of the suite is no exploration, also when it carries the record of one (the framework
     // explored beside its tests, `model::IS_EXPLORATION`).
@@ -401,7 +401,7 @@ async fn each_project_has_one_login_step_that_changes_but_is_never_deleted() {
 
     // Made on the first read, by anyone who sees the library, once.
     for who in [&viewer, &dev, &viewer] {
-        assert_eq!(kinds(&who.get("/projects/WEB/library/steps").await), vec!["sign_in"]);
+        assert_eq!(kinds(&who.get("/projects/WEB/library/steps").await), vec!["sign_in", "upload"]);
     }
     dev.post("/projects/WEB/library/steps/similar", json!([{ "title": "Log in", "instruction": "Log in" }])).await;
     dev.post("/projects/WEB/library/steps", json!({ "title": "Cart", "instruction": "Open the cart" })).await;
@@ -419,10 +419,39 @@ async fn each_project_has_one_login_step_that_changes_but_is_never_deleted() {
     assert_eq!((changed["step"]["kind"].clone(), changed["step"]["version"].clone()), (json!("sign_in"), json!(2)));
     let (status, message) = admin.refused(Method::DELETE, &path, None).await;
     assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "The login step cannot be deleted; its text can be changed"));
-    assert_eq!(kinds(&dev.get("/projects/WEB/library/steps").await), vec!["sign_in", "act", "act"]);
+    assert_eq!(kinds(&dev.get("/projects/WEB/library/steps").await), vec!["sign_in", "upload", "act", "act"]);
     let revisions = dev.get(&format!("{path}/revisions")).await;
     assert_eq!(revisions[1]["author"], Value::Null);
     assert_eq!(revisions[1]["kind"], json!("sign_in"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_project_has_one_upload_step_that_changes_but_is_never_deleted() {
+    let Hub { app, admin, dev, viewer, .. } = hub().await;
+
+    // Made with the login step on the first read, once, also for a library that had only the login step.
+    app.db.write(|tx| Ok(tx.execute_batch("DELETE FROM e2e_library_step")?)).unwrap();
+    viewer.get("/projects/WEB/library/steps").await;
+    app.db.write(|tx| Ok(tx.execute("DELETE FROM e2e_library_step WHERE kind = 'upload'", [])?)).unwrap();
+    for who in [&viewer, &dev] {
+        assert_eq!(kinds(&who.get("/projects/WEB/library/steps").await), vec!["sign_in", "upload"]);
+    }
+    dev.post("/projects/WEB/library/steps", json!({ "title": "Cart", "instruction": "Open the cart" })).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step WHERE kind = 'upload'"), 1);
+
+    let library = viewer.get("/projects/WEB/library/steps").await;
+    let upload = &library["steps"][1];
+    assert_eq!((upload["kind"].clone(), upload["title"].clone(), upload["instruction"].clone()), (json!("upload"), json!(UPLOAD_TITLE), json!(UPLOAD_INSTRUCTION)));
+    assert_eq!(UPLOAD_TITLE, "Wczytaj plik {plik}");
+    assert_eq!(upload["updatedBy"], Value::Null);
+    let path = format!("/library/steps/{}", upload["id"]);
+
+    // Its text changes, as a version; it stays the upload step; it is not deleted.
+    let changed = admin.put_json(&path, json!({ "title": "Wczytaj plik {plik}", "instruction": "Upload the given file into the invoice form" })).await;
+    assert_eq!((changed["step"]["kind"].clone(), changed["step"]["version"].clone()), (json!("upload"), json!(2)));
+    let (status, message) = admin.refused(Method::DELETE, &path, None).await;
+    assert_eq!((status, message.as_str()), (StatusCode::CONFLICT, "The upload step cannot be deleted; its text can be changed"));
+    assert_eq!(dev.get(&format!("{path}/revisions")).await[1]["kind"], json!("upload"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -473,7 +502,7 @@ async fn a_search_finds_steps_by_their_words_whatever_their_diacritics() {
     assert_eq!(titles(dev.get("/projects/WEB/library/steps?q=KOSZYK").await), vec!["Dodaj produkt"]);
     assert_eq!(titles(dev.get("/projects/WEB/library/steps?q=zazolc").await), vec!["Zażółć pole"]);
     assert_eq!(titles(dev.get("/projects/WEB/library/steps?q=order%20open").await), vec!["Order history"]);
-    assert_eq!(dev.get("/projects/WEB/library/steps?q=").await["steps"].as_array().map(Vec::len), Some(4));
+    assert_eq!(dev.get("/projects/WEB/library/steps?q=").await["steps"].as_array().map(Vec::len), Some(5));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -499,7 +528,7 @@ async fn a_library_holds_at_most_a_thousand_steps() {
 async fn a_deleted_project_takes_its_library_with_it() {
     let Hub { app, admin, dev, run_id, .. } = hub().await;
     dev.post(&format!("/runs/{run_id}/library-steps"), json!([{ "stepIndex": 1, "decision": "new" }])).await;
-    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 2);
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 3);
 
     app.write(admin.user.actor(), |tx| {
         let access = project_access(tx, &admin.user, "WEB")?;

@@ -1,6 +1,7 @@
 // Scenarios composed of the steps of a project's library (TEAM-84): the "Scenarios from steps" tab
 // of the Tests page. A scenario is a name, a description and steps of the library in order (the
-// login step with the test account it signs in as), always in their latest version; its test is
+// login step with the test account it signs in as, the upload step with the test file it uploads),
+// always in their latest version; its test is
 // shown as team-hub writes it, a run goes to a runner in team-hub's own suite, and each run keeps
 // the result of each step, linked to the run's report and player.
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
@@ -14,6 +15,7 @@ import type { E2eLibraryScenarioRun } from '@/bindings/E2eLibraryScenarioRun.ts'
 import type { E2eLibraryScenarios } from '@/bindings/E2eLibraryScenarios.ts';
 import type { E2eLibraryScenarioStarted } from '@/bindings/E2eLibraryScenarioStarted.ts';
 import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
+import type { E2eTestFileChoice } from '@/bindings/E2eTestFileChoice.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, toast, useBusy } from '@/components/ui.tsx';
@@ -37,6 +39,7 @@ import {
   inputOf,
   isChanged,
   knownAccount,
+  knownTestFile,
   libraryEvent,
   missingSecrets,
   moved,
@@ -45,7 +48,9 @@ import {
   scenarioRunners,
   stepStatus,
   stepTitle,
+  usesTestFiles,
   withAccount,
+  withTestFile,
   type Draft,
 } from './library-scenarios.ts';
 import { BASE, duration, jobPath, runPath, sessionPath } from './shared.tsx';
@@ -56,7 +61,7 @@ const stepsPath = (projectKey: string) => `${BASE}/projects/${encodeURIComponent
 /** The test the scenario becomes as it is saved, or why it cannot run. */
 function CodePreview({ project, scenario }: { project: Project; scenario: E2eLibraryScenario }) {
   // Read again whenever the scenario or one of its steps changes.
-  const versions = scenario.steps.map((step) => `${step.stepId}:${step.version}:${step.account ?? ''}`).join(',');
+  const versions = scenario.steps.map((step) => `${step.stepId}:${step.version}:${step.account ?? ''}:${step.testFileId ?? ''}`).join(',');
   const code = useRemote(() => api.get<E2eLibraryScenarioCode>(`${BASE}/library/scenarios/${scenario.id}/code`), [scenario.id, scenario.updatedAt, versions], libraryEvent(project.id));
 
   if (!code.data) {
@@ -93,7 +98,8 @@ function RunDialog({ project, scenario, onClose }: { project: Project; scenario:
   // a job: its runner takes only what is sent to it by default.
   const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
   const [busy, run] = useBusy();
-  const { nameable, queueRuns } = scenarioRunners(runners.data ?? [], user.id);
+  const withFiles = usesTestFiles(scenario.steps);
+  const { nameable, queueRuns } = scenarioRunners(runners.data ?? [], user.id, withFiles);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
   const runnersKnown = runners.data !== undefined || runners.error !== null;
 
@@ -145,7 +151,9 @@ function RunDialog({ project, scenario, onClose }: { project: Project; scenario:
         {!pinned && runners.data && !queueRuns && (
           <p className="e2e-hold">
             <Icon name="alert" size={14} />
-            {t('No connected runner that takes jobs from the queue runs scenarios: an up-to-date desktop app or runner does. The job waits until one connects.')}
+            {withFiles
+              ? t('No connected runner that takes jobs from the queue hands a scenario its test files: an up-to-date desktop app or runner does. The job waits until one connects.')
+              : t('No connected runner that takes jobs from the queue runs scenarios: an up-to-date desktop app or runner does. The job waits until one connects.')}
           </p>
         )}
       </form>
@@ -167,6 +175,11 @@ function RunStepRow({ step, href }: { step: E2eLibraryRunStep; href: string | nu
         </Link>
       ) : (
         <span className="e2e-scenario-run-step-title">{step.title}</span>
+      )}
+      {step.testFile && (
+        <span className="muted e2e-scenario-run-step-file" title={t('Test file')}>
+          <Icon name="paperclip" size={12} /> {step.testFile}
+        </span>
       )}
       {step.durationMs !== null && <span className="muted">{duration(step.durationMs)}</span>}
       {step.error && (
@@ -241,7 +254,7 @@ function RunHistory({ project, scenario }: { project: Project; scenario: E2eLibr
 }
 
 /** Steps of the library to add to the scenario, found by a search. */
-function StepPicker({ library, accounts, onAdd }: { library: E2eLibraryStep[]; accounts: readonly string[]; onAdd: (step: E2eLibraryStep) => void }) {
+function StepPicker({ library, accounts, testFiles, onAdd }: { library: E2eLibraryStep[]; accounts: readonly string[]; testFiles: readonly E2eTestFileChoice[]; onAdd: (step: E2eLibraryStep) => void }) {
   const [search, setSearch] = useState('');
   const found = useMemo(() => library.filter((step) => matchesSearch(step, search)), [library, search]);
 
@@ -258,8 +271,9 @@ function StepPicker({ library, accounts, onAdd }: { library: E2eLibraryStep[]; a
           {found.map((step) => (
             <li key={step.id} className="e2e-composer-found-step">
               {step.kind === 'sign_in' && <Tag tone="purple">{t('login step')}</Tag>}
+              {step.kind === 'upload' && <Tag tone="purple">{t('upload step')}</Tag>}
               <span className="e2e-library-step-title">{step.title}</span>
-              <Button size="sm" icon="plus" disabled={step.kind === 'sign_in' && accounts.length === 0} onClick={() => onAdd(step)}>
+              <Button size="sm" icon="plus" disabled={(step.kind === 'sign_in' && accounts.length === 0) || (step.kind === 'upload' && testFiles.length === 0)} onClick={() => onAdd(step)}>
                 {t('Add')}
               </Button>
             </li>
@@ -267,6 +281,7 @@ function StepPicker({ library, accounts, onAdd }: { library: E2eLibraryStep[]; a
         </ul>
       )}
       {accounts.length === 0 && <p className="muted">{t('The project has no test account to sign in as: a project administrator adds one in Project settings → Tests.')}</p>}
+      {testFiles.length === 0 && <p className="muted">{t('The project has no test file to upload: add one in Project settings → Tests (Test files).')}</p>}
     </section>
   );
 }
@@ -279,8 +294,9 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useBusy();
   const { canEdit, accounts, secretNames } = data;
+  const testFiles = data.testFiles ?? [];
   const changed = isChanged(draft, saved);
-  const problems = draftProblems(draft, library, accounts);
+  const problems = draftProblems(draft, library, accounts, testFiles);
   const missing = missingSecrets(draft, library, secretNames);
 
   // This scenario saved, here or elsewhere: the draft starts again from it. A run or another
@@ -316,19 +332,37 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
               const known = library.find((candidate) => candidate.id === step.stepId);
               // An account the project no longer has is shown as none picked, so picking any fires a change.
               const account = knownAccount(step.account, accounts);
+              const file = knownTestFile(step.testFileId, testFiles);
 
               return (
                 <li key={`${index}:${step.stepId}`} className="e2e-composer-step">
                   <header className="e2e-library-step-head">
                     <span className="e2e-explore-step-number">{index + 1}</span>
                     {known?.kind === 'sign_in' && <Tag tone="purple">{t('login step')}</Tag>}
-                    <strong className="e2e-library-step-title">{known ? stepTitle(known.title, step.account) : t('A step no longer in the library')}</strong>
+                    {known?.kind === 'upload' && <Tag tone="purple">{t('upload step')}</Tag>}
+                    <strong className="e2e-library-step-title">{known ? stepTitle(known.title, step.account, file?.name ?? null) : t('A step no longer in the library')}</strong>
                     {known?.kind === 'sign_in' && (
                       <select className="input e2e-composer-account" value={account ?? ''} disabled={!canEdit} aria-label={t('Test account of step {n}', { n: index + 1 })} onChange={(event) => setSteps(withAccount(draft.steps, index, event.target.value))}>
                         {account === null && <option value="">{t('Pick a test account')}</option>}
                         {accounts.map((name) => (
                           <option key={name} value={name}>
                             {name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {known?.kind === 'upload' && (
+                      <select
+                        className="input e2e-composer-file"
+                        value={file?.id ?? ''}
+                        disabled={!canEdit}
+                        aria-label={t('Test file of step {n}', { n: index + 1 })}
+                        onChange={(event) => setSteps(withTestFile(draft.steps, index, Number(event.target.value)))}
+                      >
+                        {file === null && <option value="">{t('Pick a test file')}</option>}
+                        {testFiles.map((choice) => (
+                          <option key={choice.id} value={choice.id}>
+                            {choice.name}
                           </option>
                         ))}
                       </select>
@@ -375,7 +409,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
           </div>
         )}
       </form>
-      {canEdit && <StepPicker library={library} accounts={accounts} onAdd={(step) => setSteps(added(draft.steps, step, accounts))} />}
+      {canEdit && <StepPicker library={library} accounts={accounts} testFiles={testFiles} onAdd={(step) => setSteps(added(draft.steps, step, accounts, testFiles))} />}
       <CodePreview project={project} scenario={scenario} />
       <RunHistory project={project} scenario={scenario} />
       {running && <RunDialog project={project} scenario={scenario} onClose={() => setRunning(false)} />}

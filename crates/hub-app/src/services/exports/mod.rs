@@ -509,7 +509,7 @@ fn write_archive(app: &App, row: &Row, part: &Path) -> ApiResult<u64> {
     let tables = tables(app);
 
     // Every table from one snapshot, so that what one names, another holds.
-    let (counts, organization, attachments) = app.read(|connection| {
+    let (counts, organization, attachments, module_files) = app.read(|connection| {
         let snapshot = connection.unchecked_transaction()?;
         let mut counts = Map::new();
 
@@ -527,7 +527,14 @@ fn write_archive(app: &App, row: &Row, part: &Path) -> ApiResult<u64> {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
 
-        Ok((counts, organization, attachments))
+        // The files the modules keep with their bytes (`Module::org_files`): test files (TEAM-89).
+        let mut module_files: Vec<(String, std::path::PathBuf)> = Vec::new();
+
+        for module in &app.modules {
+            module_files.extend(module.org_files(app, &snapshot, org_id)?);
+        }
+
+        Ok((counts, organization, attachments, module_files))
     })?;
 
     let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored).large_file(true);
@@ -541,6 +548,20 @@ fn write_archive(app: &App, row: &Row, part: &Path) -> ApiResult<u64> {
 
         zip.start_file(format!("files/attachments/{id}/{}", entry_name(filename)), stored).map_err(zip_error)?;
         copy(&mut file, &mut zip)?;
+    }
+
+    let missing_attachments = missing.len();
+    let mut module_count = 0;
+
+    for (path, disk) in &module_files {
+        let Ok(mut file) = File::open(disk) else {
+            missing.push(Value::from(path.clone()));
+            continue;
+        };
+
+        zip.start_file(path.as_str(), stored).map_err(zip_error)?;
+        copy(&mut file, &mut zip)?;
+        module_count += 1;
     }
 
     let left: Map<String, Value> = tables
@@ -557,7 +578,7 @@ fn write_archive(app: &App, row: &Row, part: &Path) -> ApiResult<u64> {
         "createdAt": iso(Utc::now()),
         "tables": counts,
         "leftOut": left,
-        "files": { "attachments": attachments.len() - missing.len(), "missing": missing },
+        "files": { "attachments": attachments.len() - missing_attachments, "moduleFiles": module_count, "missing": missing },
         "notIncluded": "The files of test runs (screenshots, recordings, traces): their rows are in data/e2e_artifact.json, their bytes are not.",
     });
 

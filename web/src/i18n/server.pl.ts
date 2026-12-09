@@ -750,7 +750,18 @@ export const exact: Record<string, string> = {
   'Merging into a step needs the merged title and instruction': 'Scalenie z krokiem wymaga scalonego tytułu i polecenia',
   'Only a step that passed is saved to the library': 'Do biblioteki można zapisać tylko krok, który się udał',
   'The login step cannot be deleted; its text can be changed': 'Kroku logowania nie można usunąć; można zmienić jego tekst',
+  'The upload step cannot be deleted; its text can be changed': 'Kroku wczytania pliku nie można usunąć; można zmienić jego tekst',
   Step: 'krok',
+  // Test files of a project and the upload step (TEAM-89).
+  'A test file needs a name: send it percent-encoded in the x-filename header': 'Plik testowy potrzebuje nazwy: wyślij ją zakodowaną procentowo w nagłówku x-filename',
+  'The name of a test file cannot start with a dot: the runner refuses hidden files': 'Nazwa pliku testowego nie może zaczynać się od kropki: runner odrzuca ukryte pliki',
+  'The name of a test file is a plain file name: no /, \\, .. or control characters': 'Nazwa pliku testowego to zwykła nazwa pliku: bez /, \\, .. ani znaków sterujących',
+  'A test file can be at most 25 MB': 'Plik testowy może mieć najwyżej 25 MB',
+  "A scenario's run that has not ended yet needs this test file: wait until it ends, or cancel it, before deleting the file":
+    'Ten plik testowy jest potrzebny uruchomieniu scenariusza, które jeszcze się nie zakończyło: poczekaj, aż się zakończy, albo je anuluj, zanim usuniesz plik',
+  'Test file': 'plik testowy',
+  'That runner is from an older desktop app or runner: it cannot hand a scenario the test files its upload steps use. Update it, or leave the job to any runner that fits':
+    'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie przekaże scenariuszowi plików testowych, których używają jego kroki wczytania pliku. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   // Scenarios composed of the library's steps (TEAM-84).
   'A scenario needs a name': 'Scenariusz potrzebuje nazwy',
   'The name of a scenario is one line of plain text': 'Nazwa scenariusza to jeden wiersz zwykłego tekstu',
@@ -1268,6 +1279,14 @@ export const patterns: Record<string, string> = {
   'Step {position} is not in the library of this project': 'Kroku {position} nie ma w bibliotece tego projektu',
   'Step {position} signs in: pick the test account it signs in as': 'Krok {position} to logowanie: wybierz konto testowe, na które się loguje',
   'Step {position} takes no test account: only the login step signs in as one': 'Krok {position} nie przyjmuje konta testowego: na konto loguje tylko krok logowania',
+  'Step {position} uploads a file: pick the test file it uploads': 'Krok {position} wczytuje plik: wybierz plik testowy, który wczytuje',
+  "Step {position} uploads a file that is not one of the project's test files": 'Krok {position} wczytuje plik, którego nie ma wśród plików testowych projektu',
+  'Step {position} takes no test file: only the upload step uploads one': 'Krok {position} nie przyjmuje pliku testowego: plik wczytuje tylko krok wczytania pliku',
+  'The name of a test file can be at most {max} characters': 'Nazwa pliku testowego może mieć najwyżej {max} znaków',
+  'The project has a test file named {name} already: delete it first, or upload this one under another name':
+    'Projekt ma już plik testowy o nazwie {name}: najpierw go usuń albo wgraj ten pod inną nazwą',
+  'This test file is uploaded by steps of scenarios ({count}): take it out of each of them before deleting it':
+    'Ten plik testowy wczytują kroki scenariuszy ({count}): usuń go z każdego z nich, zanim go skasujesz',
   // Runs of scenarios composed in team-hub (TEAM-84).
   'Step {number} has no instruction for the model': 'Krok {number} nie ma polecenia dla modelu',
   'Step {number} uses the secret {name}, which the project does not have: a project administrator adds it in Project settings → Tests':
@@ -1280,6 +1299,18 @@ export const patterns: Record<string, string> = {
   'Step {number} signs in: its text cannot name a secret called username or password':
     'Krok {number} to logowanie: jego tekst nie może wskazywać sekretu o nazwie username ani password',
   'Step {number} signs in, but names no test account': 'Krok {number} to logowanie, ale nie wskazuje konta testowego',
+  'Step {number} uploads a file, but names no test file': 'Krok {number} wczytuje plik, ale nie wskazuje pliku testowego',
+  "The test file {name} is not among the project's test files: upload it in Project settings → Tests, or pick another":
+    'Pliku testowego {name} nie ma wśród plików testowych projektu: wgraj go w Ustawienia projektu → Testy albo wybierz inny',
+  // What the runner says when a scenario's test file does not come (apps/desktop/core, TEAM-89).
+  'The test file {name} could not be downloaded: {error}': 'Plik testowy {name} nie został pobrany: {error}',
+  "The test file {name} that came is not the one team-hub keeps: its size or its SHA-256 differs.":
+    'Plik testowy {name}, który przyszedł, nie jest tym, który przechowuje team-hub: różni się rozmiarem albo sumą SHA-256.',
+  "\"{name}\" is not a name a test file can have in team-hub's own suite.": '„{name}” nie może być nazwą pliku testowego we własnym zestawie team-hub.',
+  'The test file {name} could not be written: {error}': 'Nie udało się zapisać pliku testowego {name}: {error}',
+  'The test file {name} takes more than 25 MB, more than a test file may.': 'Plik testowy {name} zajmuje więcej niż 25 MB, a tyle plik testowy mieć nie może.',
+  'The scenario came with {count} test files, more than the {most} a run takes.': 'Scenariusz przyszedł z plikami testowymi w liczbie {count}, a uruchomienie przyjmuje najwyżej {most}.',
+  'The folder of the test files could not be made: {error}': 'Nie udało się utworzyć folderu plików testowych: {error}',
   "Step {number} signs in as {account}, which is not one of the project's test accounts": 'Krok {number} loguje się na konto {account}, którego nie ma wśród kont testowych projektu',
   'The test account {account} has no login: a project administrator types it in Project settings → Tests':
     'Konto testowe {account} nie ma loginu: administrator projektu wpisuje go w Ustawienia projektu → Testy',

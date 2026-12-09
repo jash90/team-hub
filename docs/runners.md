@@ -66,6 +66,11 @@ type RunnerWork = {
                                 // "own suites" for one that names "own-suite": it explores and verifies in team-hub's own suite
                                 // where the repository has none or there is none (TEAM-24, `docs/e2e-jobs.md` → "Without a
                                 // suite in the repository"); such jobs wait for one
+                                // "scenario runs" for one that names "scenario-run" and "own-suite": it runs a scenario composed in
+                                // team-hub (TEAM-84, `docs/e2e-jobs.md` → "Running a scenario"); and "scenario files" for one that
+                                // also names "scenario-files": it downloads the test files a scenario's upload steps use into
+                                // team-hub's own suite (TEAM-89, `docs/e2e-jobs.md` → "Test files"); a scenario with test files
+                                // waits for one
   projects: string[] | null;    // project keys it works for; null: any it may edit
   pinnedOnly: boolean;
   online: boolean; lastSeenAt: string;

@@ -128,6 +128,7 @@ function StepEditor({ projectKey, step, known, onClose }: { projectKey: string; 
     >
       <form id="e2e-library-step-form" className="form" onSubmit={submit}>
         {step?.kind === 'sign_in' && <p className="muted">{t('The login step signs in as the test account a scenario names, with its user name and password.')}</p>}
+        {step?.kind === 'upload' && <p className="muted">{t('The upload step uploads the test file a scenario names; the runner puts it in fixtures/ of the suite, and the agent is told its path.')}</p>}
         {step && step.usedIn > 0 && <p className="e2e-library-warning">{t('Used in {count} scenarios: a change applies to each of them from its next run.', { count: step.usedIn })}</p>}
         <Field label={t('Title')}>
           <input className="input" value={title} maxLength={200} aria-label={t('Title')} onChange={(event) => setTitle(event.target.value)} />
@@ -188,6 +189,7 @@ function StepRow({ step, known, canEdit, onEdit, onHistory, onDelete }: { step: 
     <li className="e2e-library-step">
       <header className="e2e-library-step-head">
         {step.kind === 'sign_in' && <Tag tone="purple">{t('login step')}</Tag>}
+        {step.kind === 'upload' && <Tag tone="purple">{t('upload step')}</Tag>}
         <strong className="e2e-library-step-title">{step.title}</strong>
         <span className="muted">
           {[t('version {version}', { version: step.version }), step.usedIn > 0 ? t('used in {count} scenarios', { count: step.usedIn }) : '', step.updatedBy, timeAgo(step.updatedAt)]
@@ -203,7 +205,7 @@ function StepRow({ step, known, canEdit, onEdit, onHistory, onDelete }: { step: 
               {t('Edit')}
             </Button>
           )}
-          {canEdit && step.kind !== 'sign_in' && (
+          {canEdit && step.kind === 'act' && (
             <Button size="sm" variant="ghost" icon="trash" aria-label={t('Delete “{title}”', { title: step.title })} onClick={onDelete} />
           )}
         </span>

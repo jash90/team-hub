@@ -30,7 +30,8 @@ pub struct Presence {
     /// The kinds of job it can do: "run", "list" since runners list a branch's tests,
     /// "explore" since they explore an app (TEAM-25), and "scenarios" since they verify the tests
     /// made from an exploration (TEAM-30), and "scenario-run" since they run a scenario composed in
-    /// team-hub (TEAM-84); and what it does with them ("suites", "org-model", "own-suite").
+    /// team-hub (TEAM-84); and what it does with them ("suites", "org-model", "own-suite",
+    /// "scenario-files").
     pub kinds: Vec<String>,
 }
 
@@ -41,12 +42,14 @@ pub struct Presence {
 /// starts signed in as the job's session (TEAM-27, `docs/e2e-jobs.md` → "Exploring the app"). Nor
 /// is "own-suite": a runner that finds no suite in the repository, or has no repository to check
 /// out, explores and verifies in a suite of its own made from team-hub's scaffold (TEAM-24,
-/// `docs/e2e-jobs.md` → "Without a suite in the repository").
+/// `docs/e2e-jobs.md` → "Without a suite in the repository"). Nor is "scenario-files": the runner of
+/// a scenario's run downloads the test files its upload steps use (TEAM-89, `docs/e2e-jobs.md` →
+/// "Test files").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> = kinds
         .unwrap_or_default()
         .into_iter()
-        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"].contains(&kind.as_str()))
+        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files"].contains(&kind.as_str()))
         .collect();
 
     match kinds.is_empty() {
@@ -195,6 +198,18 @@ pub fn runner_runs_scenarios(connection: &Connection, org_id: Id, runner_id: &st
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| runs_scenarios(&runner.kinds)))
 }
 
+/// Whether a runner downloads the test files of a scenario's upload steps before it runs the scenario
+/// (TEAM-89): it runs scenarios and names `scenario-files`. A runner from before would run the
+/// scenario without them, and its upload steps would find nothing to upload.
+pub fn takes_scenario_files(kinds: &[String]) -> bool {
+    runs_scenarios(kinds) && kinds.iter().any(|kind| kind == "scenario-files")
+}
+
+/// Whether the runner of `org_id` with this id downloads the test files of a scenario's run.
+pub fn runner_takes_scenario_files(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| takes_scenario_files(&runner.kinds)))
+}
+
 /// Whether the runner of `org_id` with this id explores.
 pub fn runner_explores(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| explores(&runner.kinds)))
@@ -286,6 +301,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
                         .chain(explores(&runner.kinds).then_some("explorations"))
                         .chain(makes_own_suite(&runner.kinds).then_some("own suites"))
                         .chain(runs_scenarios(&runner.kinds).then_some("scenario runs"))
+                        .chain(takes_scenario_files(&runner.kinds).then_some("scenario files"))
                         .map(str::to_string)
                         .collect(),
                     projects: runner.projects,

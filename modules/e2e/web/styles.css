@@ -3200,9 +3200,16 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   overflow-y: auto;
 }
 
-.e2e-composer-account {
+.e2e-composer-account,
+.e2e-composer-file {
   width: auto;
   min-width: 140px;
+}
+
+.e2e-scenario-run-step-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .e2e-composer-actions {
@@ -3241,4 +3248,32 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   flex-basis: 100%;
   color: var(--red);
   overflow-wrap: anywhere;
+}
+
+/* Test files of a project (TEAM-89): Project settings → Tests → Test files. */
+.e2e-test-files {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.e2e-test-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.e2e-test-file-name {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.e2e-test-file-actions {
+  margin-left: auto;
 }

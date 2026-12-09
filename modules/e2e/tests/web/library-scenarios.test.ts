@@ -21,6 +21,7 @@ const {
   inputOf,
   isChanged,
   knownAccount,
+  knownTestFile,
   libraryEvent,
   missingSecrets,
   moved,
@@ -29,7 +30,9 @@ const {
   scenarioRunners,
   stepStatus,
   stepTitle,
+  usesTestFiles,
   withAccount,
+  withTestFile,
 } = await import('../../web/library-scenarios.ts');
 const { NO_RUN_TABS, noRunTab } = await import('../../web/exploration.ts');
 const { ScenarioEditor } = await import('../../web/library-scenarios.tsx');
@@ -93,6 +96,73 @@ test('what keeps a draft from saving, and the secrets a run would miss, are told
   // A secret named in a title counts as one named in an instruction.
   assert.deepEqual(missingSecrets(draft, library, ['CARD']), ['RECEIPT_CODE']);
   assert.deepEqual(missingSecrets(draft, library, ['CARD', 'RECEIPT_CODE']), []);
+});
+
+test('an upload step uploads the first test file until another is picked, and saves the one picked', () => {
+  const upload = { id: 4, kind: 'upload' as const, title: 'Wczytaj plik {plik}', instruction: "Upload the given file into the page's file input" };
+  const files = [
+    { id: 11, name: 'faktura.pdf' },
+    { id: 12, name: 'orders.csv' },
+  ];
+
+  let steps = added([], upload, accounts, files);
+  steps = added(steps, library[1], accounts, files);
+  assert.deepEqual(steps, [{ stepId: 4, account: null, testFileId: 11 }, { stepId: 2, account: null }], 'only the upload step has a file');
+  assert.deepEqual(added([], upload, accounts), [{ stepId: 4, account: null, testFileId: null }], 'a project with no file: none until one is uploaded and picked');
+
+  steps = withTestFile(steps, 0, 12);
+  assert.deepEqual(inputOf({ name: 'Invoice', description: '', steps }), { name: 'Invoice', description: '', steps: [{ stepId: 4, testFileId: 12 }, { stepId: 2 }] });
+
+  // Read back as saved, the draft is the same, and picking another file is a change.
+  const saved = draftOf({
+    name: 'Invoice',
+    description: '',
+    steps: [
+      { position: 1, stepId: 4, kind: 'upload', title: '', instruction: '', version: 1, account: null, testFileId: 12, testFile: 'orders.csv' },
+      { position: 2, stepId: 2, kind: 'act', title: '', instruction: '', version: 1, account: null, testFileId: null, testFile: null },
+    ],
+  });
+  assert.equal(isChanged({ name: 'Invoice', description: '', steps }, saved), false);
+  assert.equal(isChanged({ name: 'Invoice', description: '', steps: withTestFile(steps, 0, 11) }, saved), true);
+
+  // Without a file, or with one the project no longer has, it cannot be saved.
+  const withUpload = [...library, upload];
+  assert.deepEqual(draftProblems({ name: 'Invoice', description: '', steps: [{ stepId: 4, account: null, testFileId: null }, { stepId: 4, account: null, testFileId: 99 }] }, withUpload, accounts, files), [
+    ['Step {n} uploads a file: pick the test file it uploads', { n: 1 }],
+    ['Step {n} uploads a file: pick the test file it uploads', { n: 2 }],
+  ]);
+  assert.deepEqual(draftProblems({ name: 'Invoice', description: '', steps }, withUpload, accounts, files), []);
+  assert.deepEqual(knownTestFile(12, files), files[1]);
+  assert.equal(knownTestFile(99, files), null);
+  assert.equal(knownTestFile(undefined, files), null);
+
+  // Its title names the file; the run goes only to a runner that downloads test files.
+  assert.equal(stepTitle('Wczytaj plik {plik}', null, 'faktura.pdf'), 'Wczytaj plik faktura.pdf');
+  assert.equal(stepTitle('Wczytaj plik {plik}', null), 'Wczytaj plik {plik}');
+  assert.equal(usesTestFiles(saved.steps.map((_, index) => ({ kind: index === 0 ? ('upload' as const) : ('act' as const) }))), true);
+  assert.equal(usesTestFiles([{ kind: 'act' }, { kind: 'sign_in' }]), false);
+  assert.equal(libraryEvent(1)({ projectId: 1, kind: 'e2e.test_file' }), true, 'a file uploaded or deleted changes the picker');
+});
+
+test('a run of a scenario with test files goes only to a runner that downloads them', () => {
+  const runner = (id: string, what: string[]): Runner =>
+    ({
+      id,
+      name: id,
+      userId: 1,
+      interactive: false,
+      shared: false,
+      online: true,
+      lastSeenAt: '2026-12-09T10:00:00Z',
+      version: null,
+      work: [{ module: 'e2e', what, projects: null, pinnedOnly: false, online: true, lastSeenAt: '2026-12-09T10:00:00Z', active: [] }],
+    }) as Runner;
+  const before = runner('before', ['tests', 'own suites', 'scenario runs']);
+  const today = runner('today', ['tests', 'own suites', 'scenario runs', 'scenario files']);
+
+  assert.deepEqual(scenarioRunners([before, today], 1).nameable.map((one) => one.id), ['before', 'today']);
+  assert.deepEqual(scenarioRunners([before, today], 1, true).nameable.map((one) => one.id), ['today']);
+  assert.deepEqual(scenarioRunners([before], 1, true), { nameable: [], queueRuns: false });
 });
 
 test('a login step whose account the project no longer has shows none picked, so picking one is a change', () => {

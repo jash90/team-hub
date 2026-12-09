@@ -8,30 +8,44 @@ import type { E2eLibraryRunStepStatus } from '@/bindings/E2eLibraryRunStepStatus
 import type { E2eLibraryScenario } from '@/bindings/E2eLibraryScenario.ts';
 import type { E2eLibraryScenarioInput } from '@/bindings/E2eLibraryScenarioInput.ts';
 import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
+import type { E2eTestFileChoice } from '@/bindings/E2eTestFileChoice.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 
 import { secretNamesIn } from './library.ts';
 
 /** What the title of the login step names its account by; a scenario shows the account there. */
 export const ACCOUNT_PLACEHOLDER = '{konto}';
+/** What the title of the upload step names its test file by (TEAM-89); a scenario shows the file's name there. */
+export const FILE_PLACEHOLDER = '{plik}';
 
-/** A step of the scenario being composed: a step of the library, and the account of a login step. */
-export type DraftStep = { stepId: number; account: string | null };
+/**
+ * A step of the scenario being composed: a step of the library, the account of a login step, and
+ * the test file an upload step uploads (only an upload step has `testFileId`).
+ */
+export type DraftStep = { stepId: number; account: string | null; testFileId?: number | null };
 
 /** The scenario as the composer edits it. */
 export type Draft = { name: string; description: string; steps: DraftStep[] };
 
 /** A scenario as it is saved, to start editing from. */
 export function draftOf(scenario: Pick<E2eLibraryScenario, 'name' | 'description' | 'steps'>): Draft {
-  return { name: scenario.name, description: scenario.description, steps: scenario.steps.map((step) => ({ stepId: step.stepId, account: step.account })) };
+  return {
+    name: scenario.name,
+    description: scenario.description,
+    steps: scenario.steps.map((step) => (step.kind === 'upload' ? { stepId: step.stepId, account: step.account, testFileId: step.testFileId ?? null } : { stepId: step.stepId, account: step.account })),
+  };
 }
 
-/** What the composer saves (`PUT /library/scenarios/{id}`): every step, in order, a login step with its account. */
+/** What the composer saves (`PUT /library/scenarios/{id}`): every step, in order, a login step with its account, an upload step with its test file. */
 export function inputOf(draft: Draft): E2eLibraryScenarioInput {
   return {
     name: draft.name.trim(),
     description: draft.description.trim(),
-    steps: draft.steps.map((step) => (step.account === null ? { stepId: step.stepId } : { stepId: step.stepId, account: step.account })),
+    steps: draft.steps.map((step) => ({
+      stepId: step.stepId,
+      ...(step.account === null ? {} : { account: step.account }),
+      ...(step.testFileId === undefined || step.testFileId === null ? {} : { testFileId: step.testFileId }),
+    })),
   };
 }
 
@@ -40,8 +54,15 @@ export function isChanged(draft: Draft, saved: Draft): boolean {
   return JSON.stringify(inputOf(draft)) !== JSON.stringify(inputOf(saved));
 }
 
-/** A step of the library added at the end: a login step signs in as the first account, until another is picked. */
-export function added(steps: DraftStep[], step: Pick<E2eLibraryStep, 'id' | 'kind'>, accounts: readonly string[]): DraftStep[] {
+/**
+ * A step of the library added at the end: a login step signs in as the first account, an upload step
+ * uploads the first test file, until another is picked.
+ */
+export function added(steps: DraftStep[], step: Pick<E2eLibraryStep, 'id' | 'kind'>, accounts: readonly string[], files: readonly Pick<E2eTestFileChoice, 'id'>[] = []): DraftStep[] {
+  if (step.kind === 'upload') {
+    return [...steps, { stepId: step.id, account: null, testFileId: files[0]?.id ?? null }];
+  }
+
   return [...steps, { stepId: step.id, account: step.kind === 'sign_in' ? (accounts[0] ?? null) : null }];
 }
 
@@ -67,9 +88,25 @@ export function withAccount(steps: DraftStep[], index: number, account: string):
   return steps.map((step, at) => (at === index ? { ...step, account } : step));
 }
 
-/** A step's title in a scenario: the login step's names the account it signs in as. */
-export function stepTitle(title: string, account: string | null): string {
-  return account ? title.split(ACCOUNT_PLACEHOLDER).join(account) : title;
+export function withTestFile(steps: DraftStep[], index: number, testFileId: number): DraftStep[] {
+  return steps.map((step, at) => (at === index ? { ...step, testFileId } : step));
+}
+
+/** A step's title in a scenario: the login step's names the account it signs in as, the upload step's the file it uploads. */
+export function stepTitle(title: string, account: string | null, file: string | null = null): string {
+  const named = account ? title.split(ACCOUNT_PLACEHOLDER).join(account) : title;
+
+  return file ? named.split(FILE_PLACEHOLDER).join(file) : named;
+}
+
+/** The test file an upload step uploads, when the project still has it; null when none is picked or it is gone. */
+export function knownTestFile(testFileId: number | null | undefined, files: readonly E2eTestFileChoice[]): E2eTestFileChoice | null {
+  return files.find((file) => file.id === testFileId) ?? null;
+}
+
+/** Whether the scenario's upload steps hand its run test files: only a runner that downloads them takes it. */
+export function usesTestFiles(steps: readonly Pick<E2eLibraryScenario['steps'][number], 'kind'>[]): boolean {
+  return steps.some((step) => step.kind === 'upload');
 }
 
 /** The account a login step signs in as, when the project still has it; null when none is picked or it is gone. */
@@ -77,13 +114,18 @@ export function knownAccount(account: string | null, accounts: readonly string[]
   return account !== null && accounts.includes(account) ? account : null;
 }
 
-/** Whether a live event changes the project's scenarios as the composer shows them: the library, a run, or the test settings (accounts, secrets, the app's address). */
+/** Whether a live event changes the project's scenarios as the composer shows them: the library, a run, the test settings (accounts, secrets, the app's address), or a test file. */
 export function libraryEvent(projectId: number): (event: { projectId: number | null; kind: string }) => boolean {
-  return (event) => event.projectId === projectId && (event.kind === 'e2e.library' || event.kind === 'e2e.job' || event.kind === 'e2e.settings');
+  return (event) => event.projectId === projectId && (event.kind === 'e2e.library' || event.kind === 'e2e.job' || event.kind === 'e2e.settings' || event.kind === 'e2e.test_file');
 }
 
 /** What keeps the draft from being saved, each with its step's number (from 1), in words with `{n}`. */
-export function draftProblems(draft: Draft, library: readonly Pick<E2eLibraryStep, 'id' | 'kind'>[], accounts: readonly string[]): [string, Record<string, string | number>][] {
+export function draftProblems(
+  draft: Draft,
+  library: readonly Pick<E2eLibraryStep, 'id' | 'kind'>[],
+  accounts: readonly string[],
+  files: readonly E2eTestFileChoice[] = [],
+): [string, Record<string, string | number>][] {
   const problems: [string, Record<string, string | number>][] = [];
 
   if (draft.name.trim() === '') {
@@ -98,6 +140,8 @@ export function draftProblems(draft: Draft, library: readonly Pick<E2eLibrarySte
       problems.push(['Step {n} is no longer in the library', { n }]);
     } else if (known.kind === 'sign_in' && knownAccount(step.account, accounts) === null) {
       problems.push(['Step {n} signs in: pick the test account it signs in as', { n }]);
+    } else if (known.kind === 'upload' && knownTestFile(step.testFileId, files) === null) {
+      problems.push(['Step {n} uploads a file: pick the test file it uploads', { n }]);
     }
   });
 
@@ -117,12 +161,15 @@ export function missingSecrets(draft: Draft, library: readonly Pick<E2eLibrarySt
 
 /**
  * Where a run of a scenario can go, of the runners that test the project: those that run
- * scenarios composed in team-hub (a desktop app or runner from TEAM-84 on), and can be named (one's
- * own, connected or not, since the job waits; services that are there), and whether a connected
- * runner that takes jobs from the queue runs them. Any other is never handed such a job.
+ * scenarios composed in team-hub (a desktop app or runner from TEAM-84 on), and for a scenario with
+ * test files (`withFiles`) download them (from TEAM-89 on), and can be named (one's own, connected or
+ * not, since the job waits; services that are there), and whether a connected runner that takes
+ * jobs from the queue runs them. Any other is never handed such a job.
  */
-export function scenarioRunners(runners: Runner[], userId: number): { nameable: Runner[]; queueRuns: boolean } {
-  const able = runners.filter((runner) => runner.work.some((work) => work.module === 'e2e' && work.what.includes('scenario runs')));
+export function scenarioRunners(runners: Runner[], userId: number, withFiles = false): { nameable: Runner[]; queueRuns: boolean } {
+  const able = runners.filter((runner) =>
+    runner.work.some((work) => work.module === 'e2e' && work.what.includes('scenario runs') && (!withFiles || work.what.includes('scenario files'))),
+  );
 
   return {
     nameable: able.filter((runner) => runner.userId === userId || (!runner.interactive && runner.online)),

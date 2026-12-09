@@ -1187,6 +1187,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tokio-stream",
@@ -1243,6 +1244,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "hex",
  "http-body-util",
  "hub-app",
  "hub-core",
@@ -1252,6 +1254,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tower",
  "tower-http",

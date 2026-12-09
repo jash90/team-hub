@@ -2,7 +2,7 @@
 import type { E2eLibraryRunStepStatus } from "./E2eLibraryRunStepStatus";
 
 /**
- * A step of a scenario's run: the library step and version it ran as, its title and account then,
- * and how it went; `status` none while the run has not reported.
+ * A step of a scenario's run: the library step and version it ran as, its title, account and test
+ * file then, and how it went; `status` none while the run has not reported.
  */
-export type E2eLibraryRunStep = { position: number, stepId: number | null, stepVersion: number, title: string, account: string | null, status: E2eLibraryRunStepStatus | null, startedAt: string | null, durationMs: number | null, errorCode: string | null, error: string | null, };
+export type E2eLibraryRunStep = { position: number, stepId: number | null, stepVersion: number, title: string, account: string | null, testFile: string | null, status: E2eLibraryRunStepStatus | null, startedAt: string | null, durationMs: number | null, errorCode: string | null, error: string | null, };

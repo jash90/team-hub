@@ -1,7 +1,7 @@
 //! The team-hub server, as the person whose API token this is. Every call blocks, so callers
 //! give it a thread (`tokio::task::spawn_blocking`); nothing here runs on the Rayon pool.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -114,8 +114,10 @@ impl RunnerIdentity {
             // "Without a suite in the repository"), which an older runner fails for want of a suite.
             // And it runs a scenario composed in team-hub in that suite ("scenario-run", TEAM-84,
             // docs/e2e-jobs.md → "Running a scenario"), which an older runner would take for a run of
-            // the suite.
-            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"],
+            // the suite. And it downloads the test files a scenario's upload steps use into that suite
+            // ("scenario-files", TEAM-89, docs/e2e-jobs.md → "Test files"), which an older runner
+            // would leave out, so that its upload steps find nothing to upload.
+            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files"],
         });
 
         if let Some(projects) = &self.projects {
@@ -578,6 +580,28 @@ impl HubClient {
         let answer: Value = Self::finish(request.send(&report[..]))?;
 
         Ok((answer["verified"].as_i64().unwrap_or_default(), answer["rejected"].as_i64().unwrap_or_default()))
+    }
+
+    /// One test file of a scenario's run (TEAM-89), as the job hands it over. At most one byte more
+    /// than `size`, the size the claim gave, is read: a larger answer is caught without being read whole.
+    pub fn test_file(&self, job_id: i64, file_id: i64, size: u64) -> CoreResult<Vec<u8>> {
+        let url = format!("{}{E2E}/jobs/{job_id}/test-files/{file_id}", self.base);
+        let mut response = self.upload_agent.get(url).header("Authorization", self.authorization()).call().map_err(offline)?;
+        let status = response.status().as_u16();
+
+        if !(200..300).contains(&status) {
+            let text = response.body_mut().read_to_string().unwrap_or_default();
+            let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let message = body["error"]["message"].as_str().map(String::from).unwrap_or_else(|| format!("The server answered {status}"));
+            let code = body["error"]["code"].as_str().unwrap_or_default().to_string();
+
+            return Err(CoreError::Api { status, code, message });
+        }
+
+        let mut bytes = Vec::new();
+        response.into_body().into_reader().take(size.saturating_add(1)).read_to_end(&mut bytes).map_err(|error| CoreError::Offline(error.to_string()))?;
+
+        Ok(bytes)
     }
 
     pub fn finish_job(&self, id: i64, error: Option<&str>) -> CoreResult<TestJob> {

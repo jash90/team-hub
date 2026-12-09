@@ -1,6 +1,7 @@
 //! Scenarios composed of the steps of a project's library (TEAM-84, `docs/e2e-jobs.md` → "Running a
 //! scenario"): a name, a description and steps in order, each a step of the library in its latest
-//! version (the login step with the test account it signs in as). A scenario is run on a runner in
+//! version (the login step with the test account it signs in as, the upload step with the test file
+//! it uploads, TEAM-89). A scenario is run on a runner in
 //! team-hub's own suite (`library_test::start_scenario_run`), never sent to the repository; each run
 //! keeps a copy of its steps as they were when it started, and the result of each once the report
 //! arrives.
@@ -25,7 +26,7 @@ use crate::library_test::{library_test, start_scenario_run, step_results, Pinned
 use crate::settings;
 use crate::types::{
     E2eJobState, E2eLibraryRunStep, E2eLibraryRunStepStatus, E2eLibraryScenario, E2eLibraryScenarioCode, E2eLibraryScenarioInput, E2eLibraryScenarioLastRun, E2eLibraryScenarioRun,
-    E2eLibraryScenarioRunInput, E2eLibraryScenarioStarted, E2eLibraryScenarioStep, E2eLibraryScenarios, E2eLibraryStepKind,
+    E2eLibraryScenarioRunInput, E2eLibraryScenarioStarted, E2eLibraryScenarioStep, E2eLibraryScenarios, E2eLibraryStepKind, E2eTestFileChoice,
 };
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -41,6 +42,9 @@ pub const RUNS_SHOWN: i64 = 50;
 /// What the title of the login step names the account it signs in as by: in a scenario, and in the
 /// test and the copy of a run, the account's name stands in its place.
 pub const ACCOUNT_PLACEHOLDER: &str = "{konto}";
+/// What the title of the upload step names the test file it uploads by: in a scenario, and in the
+/// test and the copy of a run, the file's name stands in its place.
+pub const FILE_PLACEHOLDER: &str = "{plik}";
 
 const NO_NAME: &str = "A scenario needs a name";
 const NAME_ONE_LINE: &str = "The name of a scenario is one line of plain text";
@@ -81,11 +85,17 @@ fn scenario_for(connection: &Connection, user: &AuthUser, id: Id, edit: bool) ->
     Ok((scenario, access))
 }
 
-/// The title of a scenario's step: the login step's names its account in place of `{konto}`.
-pub fn step_title(title: &str, account: Option<&str>) -> String {
-    match account {
+/// The title of a scenario's step: the login step's names its account in place of `{konto}`, the
+/// upload step's its test file in place of `{plik}`.
+pub fn step_title(title: &str, account: Option<&str>, file: Option<&str>) -> String {
+    let title = match account {
         Some(account) if !account.is_empty() => title.replace(ACCOUNT_PLACEHOLDER, account),
         _ => title.to_string(),
+    };
+
+    match file {
+        Some(file) if !file.is_empty() => title.replace(FILE_PLACEHOLDER, file),
+        _ => title,
     }
 }
 
@@ -93,8 +103,9 @@ pub fn step_title(title: &str, account: Option<&str>) -> String {
 fn steps_of(connection: &Connection, scenario_id: Id) -> ApiResult<Vec<E2eLibraryScenarioStep>> {
     query_all(
         connection,
-        "SELECT ss.position, s.id, s.kind, s.title, s.instruction, s.version, ss.account
-         FROM e2e_library_scenario_step ss JOIN e2e_library_step s ON s.id = ss.step_id WHERE ss.scenario_id = ?1 ORDER BY ss.position",
+        "SELECT ss.position, s.id, s.kind, s.title, s.instruction, s.version, ss.account, ss.test_file_id, f.name
+         FROM e2e_library_scenario_step ss JOIN e2e_library_step s ON s.id = ss.step_id LEFT JOIN e2e_test_file f ON f.id = ss.test_file_id
+         WHERE ss.scenario_id = ?1 ORDER BY ss.position",
         [scenario_id],
         |row| {
             let kind: String = row.get(2)?;
@@ -107,6 +118,8 @@ fn steps_of(connection: &Connection, scenario_id: Id) -> ApiResult<Vec<E2eLibrar
                 instruction: row.get(4)?,
                 version: row.get(5)?,
                 account: row.get(6)?,
+                test_file_id: row.get(7)?,
+                test_file: row.get(8)?,
             })
         },
     )
@@ -162,10 +175,13 @@ fn is_plain(text: &str, lines: bool) -> bool {
     text.chars().all(|character| !character.is_control() || (lines && matches!(character, '\n' | '\t')))
 }
 
+/// A step of a scenario as it is saved: its library step, the account of a login step, the test file of an upload step.
+type SavedStep = (Id, Option<String>, Option<Id>);
+
 /// The name, description and steps of a scenario of project `project_id` as they are saved: a name
 /// of one line, each step one of the project's library, a login step with one of the project's
-/// test accounts and any other step with none.
-fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioInput) -> ApiResult<(String, String, Vec<(Id, Option<String>)>)> {
+/// test accounts, an upload step with one of its test files, and any other step with neither.
+fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioInput) -> ApiResult<(String, String, Vec<SavedStep>)> {
     let name = input.name.trim().to_string();
     let description = input.description.as_deref().unwrap_or("").trim().to_string();
 
@@ -195,6 +211,7 @@ fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioIn
 
     let kinds: HashMap<Id, String> = query_all(connection, "SELECT id, kind FROM e2e_library_step WHERE project_id = ?1", [project_id], |row| Ok((row.get(0)?, row.get(1)?)))?.into_iter().collect();
     let accounts = settings::load(connection, project_id)?.accounts;
+    let files: Vec<Id> = query_all(connection, "SELECT id FROM e2e_test_file WHERE project_id = ?1", [project_id], |row| row.get(0))?;
     let mut steps = Vec::with_capacity(input.steps.len());
 
     for (index, step) in input.steps.iter().enumerate() {
@@ -208,23 +225,37 @@ fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioIn
                 return Err(ApiError::bad_request(format!("Step {position} signs in as {account}, which is not one of the project's test accounts")));
             }
             (E2eLibraryStepKind::SignIn, Some(account)) => Some(account.to_string()),
-            (E2eLibraryStepKind::Act, Some(_)) => return Err(ApiError::bad_request(format!("Step {position} takes no test account: only the login step signs in as one"))),
-            (E2eLibraryStepKind::Act, None) => None,
+            (E2eLibraryStepKind::Act | E2eLibraryStepKind::Upload, Some(_)) => {
+                return Err(ApiError::bad_request(format!("Step {position} takes no test account: only the login step signs in as one")));
+            }
+            (E2eLibraryStepKind::Act | E2eLibraryStepKind::Upload, None) => None,
         };
 
-        steps.push((step.step_id, account));
+        let file = match (kind, step.test_file_id) {
+            (E2eLibraryStepKind::Upload, None) => return Err(ApiError::bad_request(format!("Step {position} uploads a file: pick the test file it uploads"))),
+            (E2eLibraryStepKind::Upload, Some(file)) if !files.contains(&file) => {
+                return Err(ApiError::bad_request(format!("Step {position} uploads a file that is not one of the project's test files")));
+            }
+            (E2eLibraryStepKind::Upload, Some(file)) => Some(file),
+            (E2eLibraryStepKind::Act | E2eLibraryStepKind::SignIn, Some(_)) => {
+                return Err(ApiError::bad_request(format!("Step {position} takes no test file: only the upload step uploads one")));
+            }
+            (E2eLibraryStepKind::Act | E2eLibraryStepKind::SignIn, None) => None,
+        };
+
+        steps.push((step.step_id, account, file));
     }
 
     Ok((name, description, steps))
 }
 
 /// The steps of a scenario, written again: positions 1..n in the order given.
-fn write_steps(tx: &Tx, scenario_id: Id, steps: &[(Id, Option<String>)]) -> ApiResult<()> {
+fn write_steps(tx: &Tx, scenario_id: Id, steps: &[SavedStep]) -> ApiResult<()> {
     tx.execute("DELETE FROM e2e_library_scenario_step WHERE scenario_id = ?1", [scenario_id])?;
-    let mut insert = tx.prepare("INSERT INTO e2e_library_scenario_step (scenario_id, position, step_id, account) VALUES (?1, ?2, ?3, ?4)")?;
+    let mut insert = tx.prepare("INSERT INTO e2e_library_scenario_step (scenario_id, position, step_id, account, test_file_id) VALUES (?1, ?2, ?3, ?4, ?5)")?;
 
-    for (index, (step_id, account)) in steps.iter().enumerate() {
-        insert.execute(rusqlite::params![scenario_id, index as i64 + 1, step_id, account])?;
+    for (index, (step_id, account, file)) in steps.iter().enumerate() {
+        insert.execute(rusqlite::params![scenario_id, index as i64 + 1, step_id, account, file])?;
     }
 
     Ok(())
@@ -239,10 +270,12 @@ fn resolved(steps: &[E2eLibraryScenarioStep]) -> Vec<ResolvedStep> {
             kind: match step.kind {
                 E2eLibraryStepKind::Act => StepKind::Act,
                 E2eLibraryStepKind::SignIn => StepKind::SignIn,
+                E2eLibraryStepKind::Upload => StepKind::Upload,
             },
-            title: step_title(&step.title, step.account.as_deref()),
+            title: step_title(&step.title, step.account.as_deref(), step.test_file.as_deref()),
             instruction: step.instruction.clone(),
             account: step.account.clone(),
+            file: step.test_file.clone(),
         })
         .collect()
 }
@@ -256,11 +289,15 @@ pub fn scenarios(app: &App, user: &AuthUser, key: &str) -> ApiResult<E2eLibraryS
         let ids: Vec<Id> = query_all(connection, "SELECT id FROM e2e_library_scenario WHERE project_id = ?1 ORDER BY id DESC", [access.id], |row| row.get(0))?;
         let scenarios = ids.into_iter().map(|id| scenario_of(connection, id)).collect::<ApiResult<Vec<_>>>()?;
         let settings = settings::load(connection, access.id)?;
+        let test_files = query_all(connection, "SELECT id, name FROM e2e_test_file WHERE project_id = ?1 ORDER BY name COLLATE NOCASE, id", [access.id], |row| {
+            Ok(E2eTestFileChoice { id: row.get(0)?, name: row.get(1)? })
+        })?;
 
         Ok(E2eLibraryScenarios {
             scenarios,
             accounts: settings.accounts.into_iter().map(|account| account.name).collect(),
             secret_names: settings.secret_names,
+            test_files,
             has_app_url: settings.app_url.is_some(),
             can_edit: access.can_edit(),
         })
@@ -349,10 +386,13 @@ pub fn start_run(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryScenarioR
         let job_id = start_scenario_run(tx, scenario.project_id, &scenario.name, &resolved(&steps), user.id, on_runner.as_ref())?;
 
         tx.execute("INSERT INTO e2e_library_scenario_run (job_id, scenario_id) VALUES (?1, ?2)", (job_id, scenario.id))?;
-        let mut insert = tx.prepare("INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title, account) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+        let mut insert =
+            tx.prepare("INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title, account, test_file) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
 
         for (index, step) in steps.iter().enumerate() {
-            insert.execute(rusqlite::params![job_id, index as i64 + 1, step.step_id, step.version, step_title(&step.title, step.account.as_deref()), step.account])?;
+            let title = step_title(&step.title, step.account.as_deref(), step.test_file.as_deref());
+
+            insert.execute(rusqlite::params![job_id, index as i64 + 1, step.step_id, step.version, title, step.account, step.test_file])?;
         }
 
         announce(tx, scenario.project_id, scenario.id)?;
@@ -398,7 +438,7 @@ pub fn scenario_runs(app: &App, user: &AuthUser, id: Id) -> ApiResult<Vec<E2eLib
 
             run.steps = query_all(
                 connection,
-                "SELECT position, step_id, step_version, title, account, status, started_at, duration_ms, error_code, error FROM e2e_library_run_step WHERE job_id = ?1 ORDER BY position",
+                "SELECT position, step_id, step_version, title, account, status, started_at, duration_ms, error_code, error, test_file FROM e2e_library_run_step WHERE job_id = ?1 ORDER BY position",
                 [run.job_id],
                 |row| {
                     let status: Option<String> = row.get(5)?;
@@ -414,6 +454,7 @@ pub fn scenario_runs(app: &App, user: &AuthUser, id: Id) -> ApiResult<Vec<E2eLib
                         duration_ms: row.get(7)?,
                         error_code: row.get(8)?,
                         error: row.get(9)?,
+                        test_file: row.get(10)?,
                     })
                 },
             )?;
@@ -511,9 +552,17 @@ mod tests {
 
     #[test]
     fn the_login_step_names_its_account_in_place_of_the_placeholder() {
-        assert_eq!(step_title("Zaloguj jako {konto}", Some("admin")), "Zaloguj jako admin");
-        assert_eq!(step_title("Zaloguj jako {konto}", None), "Zaloguj jako {konto}");
-        assert_eq!(step_title("Open the cart", None), "Open the cart");
+        assert_eq!(step_title("Zaloguj jako {konto}", Some("admin"), None), "Zaloguj jako admin");
+        assert_eq!(step_title("Zaloguj jako {konto}", None, None), "Zaloguj jako {konto}");
+        assert_eq!(step_title("Open the cart", None, None), "Open the cart");
+    }
+
+    #[test]
+    fn the_upload_step_names_its_file_in_place_of_the_placeholder() {
+        assert_eq!(step_title("Wczytaj plik {plik}", None, Some("faktura.pdf")), "Wczytaj plik faktura.pdf");
+        assert_eq!(step_title("Wczytaj plik {plik}", None, None), "Wczytaj plik {plik}");
+        // The name is put in once, as it is: a name that looks like the other placeholder stays.
+        assert_eq!(step_title("Wczytaj plik {plik}", None, Some("{konto}.csv")), "Wczytaj plik {konto}.csv");
     }
 
     #[test]
