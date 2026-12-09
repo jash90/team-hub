@@ -749,6 +749,8 @@ export const exact: Record<string, string> = {
   // An app with no e2e suite in its repository, or with no repository (TEAM-24).
   'That runner is from an older desktop app or runner: it cannot test this project without an e2e suite in its repository. Update it, or leave the job to any runner that fits':
     'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie przetestuje tego projektu bez zestawu e2e w repozytorium. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  "team-hub's own suite goes into the folder its job was handed, and the runner named another":
+    'Własny zestaw team-hub trafia do folderu wskazanego w zadaniu, a runner podał inny',
   "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub":
     'Testy z eksploracji trafiają do repozytorium projektu jako pull request, a ten projekt go nie ma: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → GitHub',
   'This job was made from an exploration that has since been deleted': 'To zadanie powstało z eksploracji, która została już usunięta',

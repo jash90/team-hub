@@ -227,7 +227,7 @@ async fn a_project_with_only_an_app_explores_on_a_runner_that_makes_its_own_suit
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_of_a_repository_not_known_to_have_a_suite_waits_for_a_runner_that_makes_one() {
-    let Hub { dev, runner, .. } = hub(Some("acme/shop")).await;
+    let Hub { app, dev, runner, .. } = hub(Some("acme/shop")).await;
 
     let first = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
     assert_eq!((first["repo"].as_str(), first["ref"].as_str()), (Some("acme/shop"), Some("main")));
@@ -238,11 +238,43 @@ async fn an_exploration_of_a_repository_not_known_to_have_a_suite_waits_for_a_ru
     assert_eq!(claimed["credentials"]["githubToken"], "ghs_acme/shop");
     assert_eq!(claimed["scaffold"]["folder"], "e2e");
 
+    // Nor does an exploration that succeeded in team-hub's own suite.
+    let explored = app_job(&app, "succeeded", 1);
+    let next = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await, Value::Null, "after job {explored}");
+    dev.post(&format!("/jobs/{}/cancel", next["id"]), json!({})).await;
+
     // A run of the repository's own suite shows it has one: a runner from before takes the next one.
     let (status, posted) = dev.send_raw(Method::POST, "/projects/WEB/runs", Some("application/json"), suite_report()).await;
     assert_eq!(status, StatusCode::OK, "{posted}");
     let second = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
     assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await["job"]["id"], second["id"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_succeeded_in_the_repositorys_own_suite_shows_it_has_one() {
+    let Hub { app, dev, runner, .. } = hub(Some("acme/shop")).await;
+
+    // As every job that succeeded before TEAM-24 did.
+    app_job(&app, "succeeded", 0);
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(runner.post("/jobs/claim", claim("older", &BEFORE)).await["job"]["id"], job["id"]);
+}
+
+/// An exploration of WEB's repository in the database, in `state`, done in the runner's own suite
+/// (`own_suite` 1) or the repository's (0): its id.
+fn app_job(app: &App, state: &str, own_suite: i64) -> i64 {
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, goal, own_suite)
+                 SELECT id, ?1, 'acme/shop', 'main', 'on', 'on', 1, '2026-12-01T00:00:00.000Z', 'explore', 'Explore', ?2 FROM project WHERE key = 'WEB'",
+                rusqlite::params![state, own_suite],
+            )?;
+
+            Ok(tx.last_insert_rowid())
+        })
+        .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -276,6 +308,13 @@ async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_the
               "status": "failed", "attempts": [{ "index": 0, "status": "failed", "durationMs": 900, "steps": [], "error": { "code": "ASSERTION_FAILED", "message": "the total stays" } }] }
         ]
     } });
+    // Only into the folder the claim handed: the suite's files replace nothing of the repository's elsewhere.
+    for elsewhere in ["", "apps/web"] {
+        let path = format!("/jobs/{id}/scenarios-report?suite={elsewhere}&scaffold=1");
+        let (status, refused) = runner.send_raw(Method::POST, &path, Some("application/json"), report.to_string().into_bytes()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{elsewhere}: {refused}");
+        assert_eq!(refused["error"]["message"], "team-hub's own suite goes into the folder its job was handed, and the runner named another");
+    }
     let (status, verified) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite=e2e&scaffold=1"), Some("application/json"), report.to_string().into_bytes()).await;
     assert_eq!(status, StatusCode::OK, "{verified}");
     assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");

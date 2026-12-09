@@ -108,6 +108,7 @@ if (mode === 'slow') {
     // The config of the suite it runs in, and whether its packages are a link (team-hub's own suite).
     suiteConfig: fs.existsSync('e2e.config.ts') ? fs.readFileSync('e2e.config.ts', 'utf8') : null,
     linkedModules: fs.existsSync('node_modules') && fs.lstatSync('node_modules').isSymbolicLink(),
+    owners: { folder: owner('.'), modules: owner('node_modules') },
     probes: Object.fromEntries((process.env.SUITE_PROBE || '').split(',').filter(Boolean).map((file) => [file, probe(file)])),
   }));
   const artifacts = [
@@ -1525,4 +1526,41 @@ async fn tests_for_a_repository_without_a_suite_are_verified_in_team_hubs_suite_
     let error = hub.job(taken)["error"].as_str().unwrap().to_string();
     assert!(error.contains("it has e2e/README.md, where team-hub's own suite would go"), "{error}");
     assert!(!hub.state().e2e.scenario_reports.contains_key(&taken));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn as_root_team_hubs_own_suite_is_the_jobs_users_and_its_packages_the_runners_which_it_reads_and_cannot_change() {
+    let _turn = AS_NOBODY.lock().await;
+    let user = JobUser::for_runner("nobody");
+    let JobUser::Other { uid, .. } = user.clone() else {
+        eprintln!("skipped: not root, or there is no user called nobody ({user:?})");
+
+        return;
+    };
+    let (bench, hub, _host) = ready("own-as-root", "pass").await;
+    let versions = own_suite_ready(&bench, &hub);
+    // The fake e2e beside the packages, which the job's user runs as it would the real one.
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(versions.join("tools"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    handed_model(&hub, "messages");
+    let (runner, _stop, mut stopped) = job_runner(&bench, user);
+    let job = hub.queue_app_explore_job("Explore the cart", "http://127.0.0.1:4173/shop");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{:#?}", hub.job_log(job));
+    let seen = seen_env(&hub, done["runId"].as_i64().unwrap());
+
+    // It ran as the job's user, in a folder of that user's (where e2e wrote its report), through a link
+    // of that user's to the runner's packages, which it reads and cannot change.
+    assert_eq!(seen["uid"], uid);
+    assert_eq!(seen["owners"], json!({ "folder": uid, "modules": uid }));
+    assert_eq!((&seen["packages"]["read"], &seen["packages"]["planted"]), (&json!("read"), &json!("EACCES")));
+    let packages = hub_desktop_core::jobs::packages_folder(&versions, &hub_desktop_core::jobs::SUITE_PACKAGES);
+    assert!(!packages.join("node_modules/ai/planted.js").exists());
 }

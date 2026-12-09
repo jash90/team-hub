@@ -306,8 +306,9 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 }
 
 /// Whether anything shows that the project's repository has an e2e suite: a listing of its tests,
-/// or a test reported from a run that is neither an exploration's (its virtual file `explore`) nor
-/// a setup (the name of its file, as `report::is_setup_file` tells it). Without that, an exploration
+/// a test reported from a run that is neither an exploration's (its virtual file `explore`) nor a
+/// setup (the name of its file, as `report::is_setup_file` tells it), or a job of the repository
+/// that succeeded without a suite of the runner's own (every one from before TEAM-24 did). Without that, an exploration
 /// or a `scenarios` job may need a suite the runner makes itself, and goes only to a runner that can
 /// (`e2e_job.own_suite`). A runner that finds the repository's suite after all runs that one; a
 /// repository whose suite was taken away after it was listed fails on a runner from before TEAM-24
@@ -316,7 +317,8 @@ pub(crate) fn known_suite(connection: &Connection, project_id: Id) -> ApiResult<
     Ok(connection.query_row(
         "SELECT EXISTS (SELECT 1 FROM e2e_catalog WHERE project_id = ?1)
              OR EXISTS (SELECT 1 FROM e2e_test WHERE project_id = ?1 AND file <> 'explore'
-                        AND replace(file, rtrim(file, replace(file, '/', '')), '') NOT LIKE '%.setup.%')",
+                        AND replace(file, rtrim(file, replace(file, '/', '')), '') NOT LIKE '%.setup.%')
+             OR EXISTS (SELECT 1 FROM e2e_job WHERE project_id = ?1 AND state = 'succeeded' AND repo <> '' AND own_suite = 0 AND scenario_scaffold = 0)",
         [project_id],
         |row| row.get(0),
     )?)

@@ -819,6 +819,13 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
     if suite.split('/').any(|part| part.starts_with('.')) {
         return Err(ApiError::bad_request("The suite of the tests is a folder of the repository that is not hidden"));
     }
+
+    // team-hub's own suite goes only into the folder its claim named (`scaffold::folder_of`): its
+    // package.json, README.md and .gitignore must replace nothing of the repository's elsewhere.
+    if scaffold && suite != crate::scaffold::folder_of(&settings::load(tx, held.project_id)?) {
+        return Err(ApiError::bad_request("team-hub's own suite goes into the folder its job was handed, and the runner named another"));
+    }
+
     let stored = stored_tests(tx, job_id)?;
     let (mut verified, mut rejected) = (0, 0);
 
