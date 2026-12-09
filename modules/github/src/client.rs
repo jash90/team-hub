@@ -738,7 +738,7 @@ impl GithubClient {
 }
 
 /// GitHub's refusal of a call as an error; nothing for a 2xx answer.
-fn refused(method: &str, path: &str, answer: &Answer) -> ApiResult<()> {
+pub(crate) fn refused(method: &str, path: &str, answer: &Answer) -> ApiResult<()> {
     if (200..300).contains(&answer.status) {
         return Ok(());
     }

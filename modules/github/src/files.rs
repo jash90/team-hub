@@ -8,7 +8,7 @@ use hub_app::{ApiError, ApiResult, App, FilesPullRequest, OpenedFilesPullRequest
 use hub_core::Id;
 use serde_json::{json, Value};
 
-use crate::client::GithubClient;
+use crate::client::{refused, GithubClient};
 use crate::model::project_repos;
 
 /// None when `request.repo` is not one of the project's connected repositories.
@@ -55,22 +55,23 @@ fn open_in(app: &App, repo: &crate::model::GithubRepo, request: &FilesPullReques
         Some(base) => base.to_string(),
         None => repo.default_branch.clone(),
     };
-    let opened = client.request(
-        "POST",
-        &format!("/repos/{full_name}/pulls"),
-        Some(&json!({ "title": request.title, "body": request.body, "head": branch, "base": base, "draft": false })),
-    );
-    // No pull request, no branch left behind: a later attempt can take its name again.
-    let opened = match opened {
-        Ok(opened) => opened,
-        Err(error) => {
+    // Asked once: a pull request GitHub may have opened is not asked for again.
+    let pulls = format!("/repos/{full_name}/pulls");
+    let answer = client.send_once("POST", &pulls, Some(&json!({ "title": request.title, "body": request.body, "head": branch, "base": base, "draft": false })))?;
+
+    if let Err(error) = refused("POST", &pulls, &answer) {
+        // Refused outright (a 4xx): no pull request, so no branch left behind, and a later attempt
+        // can take its name. On anything else the pull request may exist, and its branch stays.
+        if (400..500).contains(&answer.status) {
             if let Err(left) = client.send_once("DELETE", &format!("/repos/{full_name}/git/refs/heads/{branch}"), None) {
                 tracing::warn!("the branch {branch} of {full_name} could not be removed: {}", left.message);
             }
-
-            return Err(error);
         }
-    };
+
+        return Err(error);
+    }
+
+    let opened = answer.body;
     let number = opened["number"].as_i64().ok_or_else(|| ApiError::upstream("GitHub did not say which pull request it opened"))?;
     let url = opened["html_url"].as_str().map(String::from).unwrap_or_else(|| format!("https://github.com/{full_name}/pull/{number}"));
 
