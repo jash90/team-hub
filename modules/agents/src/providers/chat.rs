@@ -2,7 +2,7 @@
 //! https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 //!
 //! Chat Completions rather than OpenAI's newer Responses API, because the other providers
-//! (OpenRouter, and Z.AI still to come) speak Chat Completions too, and it has all the runs need: function
+//! (OpenRouter and Z.AI) speak Chat Completions too, and it has all the runs need: function
 //! tools, `tool_calls` in the answer, one `tool` message for each call, `finish_reason` and
 //! `usage`. How it maps:
 //!
@@ -14,13 +14,18 @@
 //!   message, before anything else; an answer that is an error starts with `Error: `, as the
 //!   API has no flag for it; a note from the server after them is a `user` message;
 //! - `finish_reason` `stop` ends the turn, `tool_calls` asks for the tools, `length` means the
-//!   answer was cut off, `content_filter` (or a `message.refusal`) that the model declined;
+//!   answer was cut off, `content_filter` (Z.AI's `sensitive`, or a `message.refusal`) that the
+//!   model declined;
 //! - `usage.prompt_tokens` and `usage.completion_tokens` are what the run is billed for; the
 //!   former includes the tokens read from the prompt cache and written to it
 //!   (`usage.prompt_tokens_details.cached_tokens`, `….cache_write_tokens`), which have prices of
 //!   their own, the latter the tokens the model reasoned with;
 //! - OpenRouter also says what the request cost (`usage.cost`), which is what the run is
-//!   charged rather than a price list's estimate.
+//!   charged rather than a price list's estimate;
+//! - Z.AI's models reason before they answer and return that reasoning as
+//!   `message.reasoning_content`, which goes back with the answer, unchanged, where the dialect
+//!   says so (https://docs.z.ai/guides/capabilities/thinking-mode, "Preserved thinking"); it is
+//!   never shown on the run.
 
 use hub_app::ApiError;
 use serde_json::{json, Value};
@@ -45,7 +50,7 @@ fn tool(spec: &Value) -> Value {
     })
 }
 
-fn push_messages(out: &mut Vec<Value>, message: &Message) {
+fn push_messages(dialect: &ChatDialect, out: &mut Vec<Value>, message: &Message) {
     match message {
         Message::User(parts) => {
             let mut notes = Vec::new();
@@ -65,7 +70,17 @@ fn push_messages(out: &mut Vec<Value>, message: &Message) {
                 out.push(json!({ "role": "user", "content": notes.join("\n\n") }));
             }
         }
-        Message::Assistant(reply) => out.push(reply.echo.clone()),
+        Message::Assistant(reply) => {
+            let mut echo = reply.echo.clone();
+
+            if !dialect.reasoning_content {
+                if let Some(fields) = echo.as_object_mut() {
+                    fields.remove("reasoning_content");
+                }
+            }
+
+            out.push(echo);
+        }
     }
 }
 
@@ -74,7 +89,7 @@ pub fn body(dialect: &ChatDialect, model: &Model, system: &str, tools: &[Value],
     let mut out = vec![json!({ "role": dialect.system_role, "content": system })];
 
     for message in messages {
-        push_messages(&mut out, message);
+        push_messages(dialect, &mut out, message);
     }
 
     let mut body = json!({ "model": model.id, "messages": out });
@@ -115,8 +130,9 @@ fn reported_cost(usage: &Value) -> Option<f64> {
     Some(cost)
 }
 
-/// The answer in the provider-neutral shape. It goes back as an assistant message with its text
-/// and its calls, and nothing else of what the API returns about it.
+/// The answer in the provider-neutral shape. It goes back as an assistant message with its text,
+/// its calls and its reasoning (which [`body`] leaves out for a dialect that takes none back), and
+/// nothing else of what the API returns about it.
 pub fn reply(value: &Value) -> Reply {
     let choice = &value["choices"][0];
     let message = &choice["message"];
@@ -144,7 +160,7 @@ pub fn reply(value: &Value) -> Reply {
         "stop" => Stop::EndTurn,
         "tool_calls" => Stop::ToolUse,
         "length" => Stop::MaxTokens,
-        "content_filter" => Stop::Refusal,
+        "content_filter" | "sensitive" => Stop::Refusal,
         _ => Stop::Other,
     };
     // An assistant message needs its text or its calls; one with neither goes back empty.
@@ -152,6 +168,10 @@ pub fn reply(value: &Value) -> Reply {
 
     if !calls.is_empty() {
         echo["tool_calls"] = Value::Array(calls);
+    }
+
+    if let Some(reasoning) = message["reasoning_content"].as_str().filter(|reasoning| !reasoning.is_empty()) {
+        echo["reasoning_content"] = json!(reasoning);
     }
 
     Reply {
@@ -176,16 +196,35 @@ fn without_keys(message: &str) -> String {
         .join(" ")
 }
 
+/// Z.AI's own codes of a 429 that asking again within a run will not change
+/// (https://docs.z.ai/api-reference/api-code): 1113, no balance left; and the limits of its plans,
+/// which reset hours or days later, an expired plan, a model the plan lacks, or a key for another
+/// kind of plan (1308–1321). Its rate limit (1302) and overload (1305) are waited out. The code
+/// comes as a string or a number; no other provider sends these.
+const ZAI_NO_CREDIT: i64 = 1113;
+const ZAI_PLAN_LIMITS: std::ops::RangeInclusive<i64> = 1308..=1321;
+
+fn zai_code(error: &Value) -> Option<i64> {
+    match &error["code"] {
+        Value::String(code) => code.parse().ok(),
+        code => code.as_i64(),
+    }
+}
+
 /// The answers that are final at once: a rejected key (told without the key), and a 429 that
-/// says the account has no credit left, which will not go away by asking again.
+/// says the account has no credit left, or (Z.AI) that it has reached a limit of its plan, which
+/// will not go away by asking again.
 pub fn final_error(status: u16, value: &Value) -> Option<ApiError> {
     let error = &value["error"];
     let message = without_keys(error["message"].as_str().unwrap_or("no details"));
-    let out_of_credit = [&error["code"], &error["type"]].iter().any(|field| field.as_str() == Some("insufficient_quota"));
+    let code = zai_code(error);
+    let out_of_credit = [&error["code"], &error["type"]].iter().any(|field| field.as_str() == Some("insufficient_quota")) || code == Some(ZAI_NO_CREDIT);
+    let plan_limit = code.is_some_and(|code| ZAI_PLAN_LIMITS.contains(&code));
 
     match status {
         401 | 403 => Some(ApiError::upstream(format!("The model provider rejected the API key ({message})"))),
         429 if out_of_credit => Some(ApiError::upstream(format!("The model provider says the account has no credit left ({message})"))),
+        429 if plan_limit => Some(ApiError::upstream(format!("The model provider says the account has reached a limit of its plan ({message})"))),
         _ => None,
     }
 }
@@ -345,5 +384,82 @@ mod openrouter_tests {
         assert_eq!(body["messages"][0], json!({ "role": "system", "content": "Be careful." }));
         assert_eq!((&body["model"], &body["max_tokens"]), (&json!("anthropic/claude-sonnet-5.5"), &json!(8000)));
         assert!(body.get("max_completion_tokens").is_none() && body.get("reasoning_effort").is_none());
+    }
+}
+
+#[cfg(test)]
+mod zai_tests {
+    use super::*;
+    use crate::providers::{provider, AgentProvider, Wire};
+
+    fn dialect(id: AgentProvider) -> &'static ChatDialect {
+        let Wire::ChatCompletions(dialect) = &provider(id).wire else { panic!("speaks Chat Completions") };
+
+        dialect
+    }
+
+    fn glm() -> Model {
+        Model::from(provider(AgentProvider::Zai).model("glm-5.4").expect("Z.AI's default model"))
+    }
+
+    #[test]
+    fn a_zai_request_has_system_instructions_max_tokens_and_an_effort_glm_takes() {
+        let body = body(dialect(AgentProvider::Zai), &glm(), "Be careful.", &[], &[Message::user("Hi")], 8000);
+
+        assert_eq!(body["messages"][0], json!({ "role": "system", "content": "Be careful." }));
+        assert_eq!((&body["model"], &body["reasoning_effort"]), (&json!("glm-5.4"), &json!("high")));
+        assert_eq!(body["max_tokens"], 16_000, "GLM always reasons, and its reasoning counts against the cap");
+        assert!(body.get("max_completion_tokens").is_none() && body.get("thinking").is_none());
+    }
+
+    #[test]
+    fn zais_reasoning_goes_back_unchanged_with_its_tool_calls_and_never_to_another_provider() {
+        let answer = json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant", "content": "", "reasoning_content": "The user wants Safari fixed; search first.",
+                    "tool_calls": [{ "id": "call_9", "type": "function", "function": { "name": "search_issues", "arguments": "{\"query\":\"safari\"}" } }],
+                },
+                "finish_reason": "tool_calls",
+            }],
+            "usage": { "prompt_tokens": 1200, "completion_tokens": 300, "prompt_tokens_details": { "cached_tokens": 800 } },
+        });
+        let reply = reply(&answer);
+
+        assert_eq!(reply.parts, [ReplyPart::ToolCall { id: "call_9".to_string(), name: "search_issues".to_string(), input: Some(json!({ "query": "safari" })) }], "the reasoning is no part of the run");
+        assert_eq!((reply.input_tokens, reply.cached_tokens, reply.cache_write_tokens, reply.output_tokens), (1200, 800, 0, 300));
+        assert_eq!(reply.reported_cost, None);
+
+        let conversation = [Message::user("Go"), Message::Assistant(reply)];
+        let zai = body(dialect(AgentProvider::Zai), &glm(), "S", &[], &conversation, 100);
+        assert_eq!(
+            zai["messages"][2],
+            json!({ "role": "assistant", "content": null, "reasoning_content": "The user wants Safari fixed; search first.", "tool_calls": answer["choices"][0]["message"]["tool_calls"] })
+        );
+
+        let openai = body(dialect(AgentProvider::OpenAi), &glm(), "S", &[], &conversation, 100);
+        assert!(openai["messages"][2].get("reasoning_content").is_none(), "{}", openai["messages"][2]);
+        let openrouter = body(dialect(AgentProvider::OpenRouter), &glm(), "S", &[], &conversation, 100);
+        assert!(openrouter["messages"][2].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn zais_codes_for_no_balance_and_plan_limits_are_final_and_its_rate_limit_is_not() {
+        let said = |status: u16, code: Value| final_error(status, &json!({ "error": { "code": code, "message": "Z.AI says so" } })).map(|error| error.message);
+
+        for code in [json!("1113"), json!(1113)] {
+            assert_eq!(said(429, code).as_deref(), Some("The model provider says the account has no credit left (Z.AI says so)"));
+        }
+        for code in [json!("1308"), json!("1310"), json!(1316), json!("1321")] {
+            assert_eq!(said(429, code.clone()).as_deref(), Some("The model provider says the account has reached a limit of its plan (Z.AI says so)"), "{code}");
+        }
+        for code in [json!("1302"), json!("1305"), json!(429), json!("1322"), json!("rate_limit_exceeded")] {
+            assert_eq!(said(429, code.clone()), None, "{code} is waited out");
+        }
+        assert_eq!(said(401, json!("1000")).as_deref(), Some("The model provider rejected the API key (Z.AI says so)"));
+        assert_eq!(said(500, json!("1113")), None, "only a 429 says so");
+
+        let stop = reply(&json!({ "choices": [{ "message": { "content": "" }, "finish_reason": "sensitive" }] })).stop;
+        assert_eq!(stop, Stop::Refusal, "Z.AI's word for content it would not write");
     }
 }

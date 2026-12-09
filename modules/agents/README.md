@@ -207,10 +207,11 @@ that saved its choice before `intake` existed has to turn it on. One worker thre
 data `get_issue` and `get_project` return (as the requester), and asks the model
 of the provider the organization chose (`providers/`): Anthropic (`POST {apiUrl}/v1/messages`,
 `anthropic-version: 2026-10-21`, tool use), OpenAI (`POST {apiUrl}/chat/completions` with
-`apiUrl` such as `https://api.openai.com/v1`, Bearer key, function tools) or OpenRouter (the
-same with `https://openrouter.ai/api/v1`, a `system` message and `max_tokens`). Each provider
+`apiUrl` such as `https://api.openai.com/v1`, Bearer key, function tools), OpenRouter (the
+same with `https://openrouter.ai/api/v1`, a `system` message and `max_tokens`) or Z.AI (the same
+with `https://api.z.ai/api/paas/v4`, `reasoning_effort`). Each provider
 has its own key (org secrets `agents.api_key`, `agents.api_key.openai`,
-`agents.api_key.openrouter`), address and default model; a key goes only to its own provider's
+`agents.api_key.openrouter`, `agents.api_key.zai`), address and default model; a key goes only to its own provider's
 address, and only for its own organization's runs. A run that names a model of another provider
 than the chosen one gets the chosen provider's default. The run records `model` and `provider`.
 The model's text
@@ -242,8 +243,21 @@ Requests carry `X-Title: TeamHub`, and `HTTP-Referer` with the instance's addres
 `TEAM_HUB_BASE_URL` is an https one. A runner, whose engine is Claude's, drops a model with a `/`
 in its id when it takes a run, as it drops OpenAI's.
 
-Another provider that speaks Chat Completions (Z.AI) is one more entry in
-`providers::PROVIDERS` with its own `ChatDialect`, key secret, settings and models.
+Z.AI (`providers::ZAI_MODELS`) offers GLM-5.4 (the default), GLM-5.3 and GLM-5.3-Flash, the
+models its GLM Coding Plan may call too; Z.AI documents no list of models to fetch, so they are
+listed in the code with their prices (input, cached input, output; a write to its cache is priced
+as input, as Z.AI reports only reads). They always reason: requests ask `reasoning_effort: high`
+(they take only `low`, `high` and `max`) and double `max_tokens` as on OpenAI, and the model's
+`reasoning_content` goes back, unchanged, with its answer on the next step ("Preserved Thinking",
+on by default from GLM-5.4), never shown on the run. A 429 with Z.AI's code 1113 (no balance) or
+1308–1321 (a limit of its plan reached, an expired plan, a model the plan lacks) is not retried;
+its rate limit (1302) and overload (1305) are. `finish_reason: sensitive` is a refusal. The
+address stays editable: an organization on the GLM Coding Plan sets
+`https://api.z.ai/api/coding/paas/v4`. A runner drops a GLM model when it takes a run, as it
+drops OpenAI's.
+
+A further provider that speaks Chat Completions is one more entry in `providers::PROVIDERS` with
+its own `ChatDialect`, key secret, settings and models.
 
 Some kinds may read the tracker before they propose (`model::read_tools`): `triage` has
 `find_similar_issues` (the run's project, `search::similar`) and `search_issues` (the built-in

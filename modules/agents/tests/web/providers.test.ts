@@ -1,4 +1,4 @@
-// The Polish of the model providers (TEAM-9, OpenRouter TEAM-8): what the server says when a
+// The Polish of the model providers (TEAM-9, OpenRouter TEAM-8, Z.AI TEAM-10): what the server says when a
 // provider refuses a run, and the words of the settings card where an owner chooses the provider;
 // and how OpenRouter's catalog is offered and searched in the pickers.
 import assert from 'node:assert/strict';
@@ -149,4 +149,40 @@ test('the pickers ask for OpenRouter\'s catalog again while the server fetches i
     fetching,
   );
   assert.ok(asked > 1 && waits.length === asked - 1 && waits.length * CATALOG_RETRY_MS >= 20_000, `asked ${asked} times`);
+});
+
+test('Z.AI has a card of its own: where its key is made, its Coding Plan address, and its GLM models without a catalog', () => {
+  const source = readFileSync(new URL('../../web/settings.tsx', import.meta.url), 'utf8');
+  const places = source.slice(source.indexOf('const KEY_PLACES'), source.indexOf('/** The server as an agent'));
+  const zai = places.slice(places.indexOf('  zai: {'));
+
+  assert.match(zai, /where: \(\) => t\('No key is stored\. Create one among the API keys of your Z\.AI account\.'\)/);
+  assert.match(zai, /address: \(\) => t\('For a GLM Coding Plan, set https:\/\/api\.z\.ai\/api\/coding\/paas\/v4;/);
+  // The address field takes the provider's own hint, and the gateway hint for the others.
+  assert.match(source, /hint=\{KEY_PLACES\[active\.id\]\.address\?\.\(\) \?\? t\('Only change this to go through a gateway of your own\. It must be https\.'\)\}/);
+  assert.equal(
+    polish['For a GLM Coding Plan, set https://api.z.ai/api/coding/paas/v4; otherwise only change this to go through a gateway of your own. It must be https.'],
+    'Dla planu GLM Coding Plan ustaw https://api.z.ai/api/coding/paas/v4; poza tym zmień tylko wtedy, gdy ruch ma iść przez własną bramkę. Adres musi zaczynać się od https.',
+  );
+  assert.equal(polish['No key is stored. Create one among the API keys of your Z.AI account.'], 'Nie zapisano klucza. Utwórz go wśród kluczy API swojego konta Z.AI.');
+
+  // Its models are the settings' list, with their prices, never a catalog read live.
+  assert.equal(hasCatalog('zai'), false);
+  assert.equal(catalogSource('zai', 'https://api.z.ai/api/paas/v4'), null);
+  const glm = [
+    { id: 'glm-5.4', name: 'GLM-5.4', inputPrice: 1.4, outputPrice: 4.4, contextLength: null, supportsTools: true },
+    { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', inputPrice: 0.15, outputPrice: 0.5, contextLength: null, supportsTools: true },
+  ];
+  assert.deepEqual(
+    modelOptions(glm, true).map((option) => option.label),
+    ['GLM-5.4 · $1.4 / $4.4', 'GLM-5.3-Flash · $0.15 / $0.5'],
+  );
+});
+
+test('what goes wrong with Z.AI comes out in Polish', () => {
+  assert.equal(
+    server.translate('The model provider says the account has reached a limit of its plan (Weekly/Monthly Limit Exhausted.)'),
+    'Dostawca modelu informuje, że konto osiągnęło limit swojego planu (Weekly/Monthly Limit Exhausted.)',
+  );
+  assert.equal(server.translate('Asking GLM-5.4'), 'Pytam model GLM-5.4');
 });

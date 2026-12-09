@@ -4,4 +4,4 @@
  * Whom the server asks when it carries out a run itself (`providers/`). Runners on people's
  * machines bring their own engine and are not one of these.
  */
-export type AgentProvider = "anthropic" | "openai" | "openrouter";
+export type AgentProvider = "anthropic" | "openai" | "openrouter" | "zai";

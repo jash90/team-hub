@@ -377,7 +377,8 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     `model: { provider, providerName, wire, apiUrl, model, apiKey, systemRole?, maxTokensField? }`:
     `wire` is `messages` (the Anthropic Messages API) or `chat` (OpenAI Chat Completions), and for
     `chat` the provider's role of the instructions and field that caps an answer where they differ
-    from a plain request (OpenAI: `developer`, `max_completion_tokens`). Without a key for
+    from a plain request (OpenAI: `developer`, `max_completion_tokens`; OpenRouter and Z.AI take
+    the plain `system` and `max_tokens`). Without a key for
     explorations, or for a runner that does not name `"org-model"` (it would drop the key, and its
     job would be charged for a model that never ran), `model` is `null`, nothing is in the audit
     log, nothing is charged, and the runner leaves the model to the suite. Only an exploration's claim carries it, so

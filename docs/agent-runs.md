@@ -45,7 +45,7 @@ type AgentRun = {
   runnerId: string | null;     // who carries it out: "server", or a runner's id
   runnerName: string | null;   // "Server", "Desktop · Bartek's MacBook"
   model: string | null;
-  provider: 'anthropic' | 'openai' | null; // whose model the server asked; null for a runner's run
+  provider: 'anthropic' | 'openai' | 'openrouter' | 'zai' | null; // whose model the server asked; null for a runner's run
   repo: string | null;         // "owner/name", for work in code
   branch: string | null;
   pullRequestUrl: string | null;
@@ -147,8 +147,8 @@ nothing and records a `tool` event "Found existing issues" with
 | `POST /runs/{id}/answer` `{ text }` | `AgentRunDetail` (adds an `answer` event; `waiting` → `running`) |
 | `POST /proposals/{id}/decide` `{ approve, note? }` | `AgentRunDetail` (applies the proposal when approved) |
 | `GET /runners` | `AgentRunner[]` the caller may see (their own, and shared ones) |
-| `GET /settings`, `PUT /settings` (owners of the organization) | the model provider the server asks (Anthropic, OpenAI or OpenRouter), and for each provider its key (hint only), address and default model; which run kinds the server carries out. An OpenRouter default model is checked against its catalog (400 when it is not there, 502 when the catalog cannot be had); while another caller fetches the catalog for the first time, the save waits for that fetch. A fetch that times out (20 seconds) gives the save 502, OpenRouter could not be reached; a save still waiting once that fetch's 20 seconds are up fetches the catalog again itself, so a save can take about 40 seconds in all. 503 only when yet another caller has taken that second fetch over |
-| `GET /providers/{id}/models` | `AgentModel[]` `{ id, name, inputPrice, outputPrice, contextLength, supportsTools }` (USD per million tokens) for anyone in the organization: Anthropic's or OpenAI's list, or OpenRouter's catalog of models that call tools, fetched from OpenRouter and kept for six hours; 502 when OpenRouter cannot be reached and none is kept, 503 ("being fetched; try again shortly") while the first fetch is under way |
+| `GET /settings`, `PUT /settings` (owners of the organization) | the model provider the server asks (Anthropic, OpenAI, OpenRouter or Z.AI), and for each provider its key (hint only), address and default model; which run kinds the server carries out. An OpenRouter default model is checked against its catalog (400 when it is not there, 502 when the catalog cannot be had); while another caller fetches the catalog for the first time, the save waits for that fetch. A fetch that times out (20 seconds) gives the save 502, OpenRouter could not be reached; a save still waiting once that fetch's 20 seconds are up fetches the catalog again itself, so a save can take about 40 seconds in all. 503 only when yet another caller has taken that second fetch over |
+| `GET /providers/{id}/models` | `AgentModel[]` `{ id, name, inputPrice, outputPrice, contextLength, supportsTools }` (USD per million tokens) for anyone in the organization: Anthropic's, OpenAI's or Z.AI's list, or OpenRouter's catalog of models that call tools, fetched from OpenRouter and kept for six hours; 502 when OpenRouter cannot be reached and none is kept, 503 ("being fetched; try again shortly") while the first fetch is under way |
 
 ## For runners
 

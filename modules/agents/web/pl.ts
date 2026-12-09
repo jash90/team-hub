@@ -208,6 +208,7 @@ export const polish: Record<string, string> = {
   '{provider} API key': 'Klucz API: {provider}',
   'No key is stored. Create one in the OpenAI dashboard.': 'Nie zapisano klucza. Utwórz go w panelu OpenAI.',
   'No key is stored. Create one in the OpenRouter settings.': 'Nie zapisano klucza. Utwórz go w ustawieniach OpenRouter.',
+  'No key is stored. Create one among the API keys of your Z.AI account.': 'Nie zapisano klucza. Utwórz go wśród kluczy API swojego konta Z.AI.',
   'Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; type to find one by name or id. Prices are per million tokens, input / output, then how many tokens the model reads at once.':
     'Każde zlecenie może wybrać inny. Lista pochodzi z OpenRouter i obejmuje jego modele, które potrafią wywoływać narzędzia; wpisz nazwę albo identyfikator, by znaleźć model. Ceny są za milion tokenów, wejście / wyjście, a dalej liczba tokenów, które model czyta naraz.',
   'A key ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest zaszyfrowany klucz kończący się na {hint}. Zostaw puste, żeby go zachować.',
@@ -223,6 +224,8 @@ export const polish: Record<string, string> = {
   'Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.':
     'Gdy zlecenia z tego miesiąca i eksploracje z kluczem organizacji osiągną ten koszt, serwer nie podejmie kolejnych zleceń, a żadna eksploracja nie dostanie klucza. Puste pole oznacza brak limitu.',
   'Only change this to go through a gateway of your own. It must be https.': 'Zmień tylko wtedy, gdy ruch ma iść przez własną bramkę. Adres musi zaczynać się od https.',
+  'For a GLM Coding Plan, set https://api.z.ai/api/coding/paas/v4; otherwise only change this to go through a gateway of your own. It must be https.':
+    'Dla planu GLM Coding Plan ustaw https://api.z.ai/api/coding/paas/v4; poza tym zmień tylko wtedy, gdy ruch ma iść przez własną bramkę. Adres musi zaczynać się od https.',
   'Key removed': 'Klucz usunięty',
   'Remove key': 'Usuń klucz',
   'Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner on someone’s machine: the TeamHub desktop app, or a coding agent connected as above, which finds its work with the list_my_runs tool. A runner signs in with your API token and takes the runs you delegate, or anyone’s that are marked as shared.':

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 const KEY: &str = "sk-ant-org-model-key-0123456789";
 const OPENAI_KEY: &str = "sk-openai-org-model-key-0123456789";
+const ZAI_KEY: &str = "zai-org-model-key.0123456789";
 const GOAL: &str = "Explore the cart like a first-time buyer and stop before paying";
 
 struct Scene {
@@ -308,6 +309,19 @@ async fn a_job_names_a_model_of_the_chosen_provider_and_the_runner_speaks_that_p
         claimed["model"],
         json!({ "provider": "openai", "providerName": "OpenAI", "wire": "chat", "apiUrl": "https://api.openai.com/v1", "model": "gpt-6-luna",
                 "apiKey": OPENAI_KEY, "systemRole": "developer", "maxTokensField": "max_completion_tokens" })
+    );
+
+    // Z.AI (TEAM-10) speaks plain Chat Completions at its own address, with its GLM models.
+    admin.put("/api/m/agents/settings", json!({ "provider": "zai", "providers": [{ "id": "zai", "apiKey": ZAI_KEY }] })).await;
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "model": "gpt-6-luna" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.starts_with("gpt-6-luna is not one of the models of Z.AI, the organization's provider"), "{message}");
+    explore(&mut dev, json!({ "model": "glm-5.3" })).await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(
+        claimed["model"],
+        json!({ "provider": "zai", "providerName": "Z.AI", "wire": "chat", "apiUrl": "https://api.z.ai/api/paas/v4", "model": "glm-5.3",
+                "apiKey": ZAI_KEY, "systemRole": "system", "maxTokensField": "max_tokens" })
     );
 }
 

@@ -183,7 +183,7 @@ pub struct OpenedFilesPullRequest {
 /// to the runner of an exploration, which needs a model and may find none in the suite (TEAM-27).
 #[derive(Clone, PartialEq)]
 pub struct OrgModel {
-    /// The provider's id (`anthropic`, `openai`).
+    /// The provider's id (`anthropic`, `openai`, `openrouter`, `zai`).
     pub provider: String,
     /// Its name as people read it (`Anthropic`).
     pub provider_name: String,
