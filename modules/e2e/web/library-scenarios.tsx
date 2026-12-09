@@ -17,6 +17,7 @@ import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { hereRunner } from '@/desktop.ts';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -35,6 +36,8 @@ import {
   draftProblems,
   inputOf,
   isChanged,
+  knownAccount,
+  libraryEvent,
   missingSecrets,
   moved,
   passedOf,
@@ -50,16 +53,11 @@ import { BASE, duration, jobPath, runPath, sessionPath } from './shared.tsx';
 const scenariosPath = (projectKey: string) => `${BASE}/projects/${encodeURIComponent(projectKey)}/library/scenarios`;
 const stepsPath = (projectKey: string) => `${BASE}/projects/${encodeURIComponent(projectKey)}/library/steps`;
 
-/** Whether an event changes the library, its scenarios or their runs. */
-function libraryEvent(project: Project) {
-  return (event: { projectId: number | null; kind: string }) => event.projectId === project.id && (event.kind === 'e2e.library' || event.kind === 'e2e.job');
-}
-
 /** The test the scenario becomes as it is saved, or why it cannot run. */
-function CodePreview({ scenario }: { scenario: E2eLibraryScenario }) {
+function CodePreview({ project, scenario }: { project: Project; scenario: E2eLibraryScenario }) {
   // Read again whenever the scenario or one of its steps changes.
   const versions = scenario.steps.map((step) => `${step.stepId}:${step.version}:${step.account ?? ''}`).join(',');
-  const code = useRemote(() => api.get<E2eLibraryScenarioCode>(`${BASE}/library/scenarios/${scenario.id}/code`), [scenario.id, scenario.updatedAt, versions]);
+  const code = useRemote(() => api.get<E2eLibraryScenarioCode>(`${BASE}/library/scenarios/${scenario.id}/code`), [scenario.id, scenario.updatedAt, versions], libraryEvent(project.id));
 
   if (!code.data) {
     return code.error ? <ErrorNote message={code.error} /> : <SkeletonRows rows={3} />;
@@ -91,7 +89,9 @@ function CodePreview({ scenario }: { scenario: E2eLibraryScenario }) {
 function RunDialog({ project, scenario, onClose }: { project: Project; scenario: E2eLibraryScenario; onClose: () => void }) {
   const { user, userById } = useSession();
   const runners = useTestRunners(project);
-  const [onRunner, setOnRunner] = useState<string | null>(null);
+  // Inside the desktop app the computer it runs on comes first, as in the other dialogs that send
+  // a job: its runner takes only what is sent to it by default.
+  const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
   const [busy, run] = useBusy();
   const { nameable, queueRuns } = scenarioRunners(runners.data ?? [], user.id);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
@@ -180,7 +180,7 @@ function RunStepRow({ step, href }: { step: E2eLibraryRunStep; href: string | nu
 
 /** The runs of the scenario, newest first, each step with how it went, linked to the run's report and player. */
 function RunHistory({ project, scenario }: { project: Project; scenario: E2eLibraryScenario }) {
-  const runs = useRemote(() => api.get<E2eLibraryScenarioRun[]>(`${BASE}/library/scenarios/${scenario.id}/runs`), [scenario.id], libraryEvent(project));
+  const runs = useRemote(() => api.get<E2eLibraryScenarioRun[]>(`${BASE}/library/scenarios/${scenario.id}/runs`), [scenario.id], libraryEvent(project.id));
 
   if (!runs.data) {
     return runs.error ? <ErrorNote message={runs.error} /> : <SkeletonRows rows={3} />;
@@ -272,7 +272,7 @@ function StepPicker({ library, accounts, onAdd }: { library: E2eLibraryStep[]; a
 }
 
 /** One scenario: its name, description and steps for those who edit it, its test, its runs. */
-function ScenarioEditor({ project, scenario, data, library, onDeleted }: { project: Project; scenario: E2eLibraryScenario; data: E2eLibraryScenarios; library: E2eLibraryStep[]; onDeleted: () => void }) {
+export function ScenarioEditor({ project, scenario, data, library, onDeleted }: { project: Project; scenario: E2eLibraryScenario; data: E2eLibraryScenarios; library: E2eLibraryStep[]; onDeleted: () => void }) {
   const saved = draftOf(scenario);
   const [draft, setDraft] = useState<Draft>(saved);
   const [running, setRunning] = useState(false);
@@ -314,6 +314,8 @@ function ScenarioEditor({ project, scenario, data, library, onDeleted }: { proje
           <ol className="e2e-composer-steps">
             {draft.steps.map((step, index) => {
               const known = library.find((candidate) => candidate.id === step.stepId);
+              // An account the project no longer has is shown as none picked, so picking any fires a change.
+              const account = knownAccount(step.account, accounts);
 
               return (
                 <li key={`${index}:${step.stepId}`} className="e2e-composer-step">
@@ -322,11 +324,11 @@ function ScenarioEditor({ project, scenario, data, library, onDeleted }: { proje
                     {known?.kind === 'sign_in' && <Tag tone="purple">{t('login step')}</Tag>}
                     <strong className="e2e-library-step-title">{known ? stepTitle(known.title, step.account) : t('A step no longer in the library')}</strong>
                     {known?.kind === 'sign_in' && (
-                      <select className="input e2e-composer-account" value={step.account ?? ''} disabled={!canEdit} aria-label={t('Test account of step {n}', { n: index + 1 })} onChange={(event) => setSteps(withAccount(draft.steps, index, event.target.value))}>
-                        {step.account === null && <option value="">{t('Pick a test account')}</option>}
-                        {accounts.map((account) => (
-                          <option key={account} value={account}>
-                            {account}
+                      <select className="input e2e-composer-account" value={account ?? ''} disabled={!canEdit} aria-label={t('Test account of step {n}', { n: index + 1 })} onChange={(event) => setSteps(withAccount(draft.steps, index, event.target.value))}>
+                        {account === null && <option value="">{t('Pick a test account')}</option>}
+                        {accounts.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
                           </option>
                         ))}
                       </select>
@@ -374,7 +376,7 @@ function ScenarioEditor({ project, scenario, data, library, onDeleted }: { proje
         )}
       </form>
       {canEdit && <StepPicker library={library} accounts={accounts} onAdd={(step) => setSteps(added(draft.steps, step, accounts))} />}
-      <CodePreview scenario={scenario} />
+      <CodePreview project={project} scenario={scenario} />
       <RunHistory project={project} scenario={scenario} />
       {running && <RunDialog project={project} scenario={scenario} onClose={() => setRunning(false)} />}
       {deleting && (
@@ -434,7 +436,7 @@ function NewScenarioDialog({ project, onCreated, onClose }: { project: Project; 
 
 /** The project's scenarios composed of the steps of its library, and the one picked. */
 export function LibraryScenariosView({ project }: { project: Project }) {
-  const live = libraryEvent(project);
+  const live = libraryEvent(project.id);
   const scenarios = useRemote(() => api.get<E2eLibraryScenarios>(scenariosPath(project.key)), [project.key], live);
   const library = useRemote(() => api.get<E2eLibrary>(stepsPath(project.key)), [project.key], live);
   const [picked, setPicked] = useState<number | null>(null);

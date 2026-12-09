@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
-import '../../../../web/tests/render.ts';
+import { render } from '../../../../web/tests/render.ts';
 
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined, location: { reload: () => undefined } });
 
@@ -20,6 +20,8 @@ const {
   draftProblems,
   inputOf,
   isChanged,
+  knownAccount,
+  libraryEvent,
   missingSecrets,
   moved,
   passedOf,
@@ -30,6 +32,9 @@ const {
   withAccount,
 } = await import('../../web/library-scenarios.ts');
 const { NO_RUN_TABS, noRunTab } = await import('../../web/exploration.ts');
+const { ScenarioEditor } = await import('../../web/library-scenarios.tsx');
+const { SessionProvider } = await import('../../../../web/src/session.tsx');
+const { createElement: h } = await import('react');
 const { polish } = await import('../../web/pl.ts');
 const { setLanguage, t, addTranslations } = await import('../../../../web/src/i18n/index.ts');
 
@@ -88,6 +93,43 @@ test('what keeps a draft from saving, and the secrets a run would miss, are told
   // A secret named in a title counts as one named in an instruction.
   assert.deepEqual(missingSecrets(draft, library, ['CARD']), ['RECEIPT_CODE']);
   assert.deepEqual(missingSecrets(draft, library, ['CARD', 'RECEIPT_CODE']), []);
+});
+
+test('a login step whose account the project no longer has shows none picked, so picking one is a change', () => {
+  assert.equal(knownAccount('admin', accounts), 'admin');
+  assert.equal(knownAccount('gone', accounts), null);
+  assert.equal(knownAccount(null, accounts), null);
+
+  // Signed in as an account since removed in Project settings → Tests: the dropdown offers the
+  // placeholder, picked, rather than an account it does not sign in as (React would mark the
+  // first option picked, and picking that one would change nothing).
+  const boot = { user: { id: 1 }, users: [], formerUsers: [], modules: [], projects: [] } as never;
+  const scenario = {
+    id: 5,
+    name: 'Checkout',
+    description: '',
+    steps: [{ position: 1, stepId: 1, kind: 'sign_in' as const, title: 'Zaloguj jako {konto}', instruction: '', version: 1, account: 'gone' }],
+    createdAt: '2026-12-01T10:00:00Z',
+    updatedAt: '2026-12-01T10:00:00Z',
+    updatedBy: null,
+    lastRun: null,
+  };
+  const steps = library.map((step) => ({ ...step, version: 1, sourceRunId: null, sourceStepIndex: null, createdAt: '', updatedAt: '', updatedBy: null, usedIn: 0 }));
+  const html = render(
+    h(SessionProvider, { boot, refresh: async () => undefined }, h(ScenarioEditor, { project: { id: 1, key: 'WEB' } as never, scenario, data: { scenarios: [scenario], accounts: ['admin'], secretNames: [], hasAppUrl: true, canEdit: true }, library: steps, onDeleted: () => undefined })),
+  );
+  const select = html.match(/<select[^>]*e2e-composer-account[^>]*>(.*?)<\/select>/)?.[1] ?? '';
+  assert.match(select, /<option value="" selected="">/);
+  assert.doesNotMatch(select, /<option value="admin" selected/);
+});
+
+test('the scenarios read again when the library, a run or the project’s test settings change', () => {
+  const live = libraryEvent(1);
+  assert.equal(live({ projectId: 1, kind: 'e2e.library' }), true);
+  assert.equal(live({ projectId: 1, kind: 'e2e.job' }), true);
+  assert.equal(live({ projectId: 1, kind: 'e2e.settings' }), true, 'an account, a secret or the app’s address added');
+  assert.equal(live({ projectId: 2, kind: 'e2e.settings' }), false);
+  assert.equal(live({ projectId: 1, kind: 'e2e.run' }), false);
 });
 
 test('the login step names the account it signs in as in its title', () => {

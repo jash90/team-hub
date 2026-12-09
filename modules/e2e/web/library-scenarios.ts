@@ -72,6 +72,16 @@ export function stepTitle(title: string, account: string | null): string {
   return account ? title.split(ACCOUNT_PLACEHOLDER).join(account) : title;
 }
 
+/** The account a login step signs in as, when the project still has it; null when none is picked or it is gone. */
+export function knownAccount(account: string | null, accounts: readonly string[]): string | null {
+  return account !== null && accounts.includes(account) ? account : null;
+}
+
+/** Whether a live event changes the project's scenarios as the composer shows them: the library, a run, or the test settings (accounts, secrets, the app's address). */
+export function libraryEvent(projectId: number): (event: { projectId: number | null; kind: string }) => boolean {
+  return (event) => event.projectId === projectId && (event.kind === 'e2e.library' || event.kind === 'e2e.job' || event.kind === 'e2e.settings');
+}
+
 /** What keeps the draft from being saved, each with its step's number (from 1), in words with `{n}`. */
 export function draftProblems(draft: Draft, library: readonly Pick<E2eLibraryStep, 'id' | 'kind'>[], accounts: readonly string[]): [string, Record<string, string | number>][] {
   const problems: [string, Record<string, string | number>][] = [];
@@ -86,7 +96,7 @@ export function draftProblems(draft: Draft, library: readonly Pick<E2eLibrarySte
 
     if (!known) {
       problems.push(['Step {n} is no longer in the library', { n }]);
-    } else if (known.kind === 'sign_in' && (step.account === null || !accounts.includes(step.account))) {
+    } else if (known.kind === 'sign_in' && knownAccount(step.account, accounts) === null) {
       problems.push(['Step {n} signs in: pick the test account it signs in as', { n }]);
     }
   });
