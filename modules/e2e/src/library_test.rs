@@ -41,6 +41,10 @@ pub const SECRET_NAMES: &str = "secret-names.json";
 /// The largest test a scenario becomes: the runner takes at most 512 KB of team-hub's own suite
 /// (`MAX_SCAFFOLD_BYTES` of `apps/desktop/core`), whose other files take a few.
 pub const MAX_TEST_BYTES: usize = 256 * 1024;
+/// The secret a runner registers the organization's model key as, beside the ones the steps name
+/// (`MODEL_KEY_VARIABLE` of `apps/desktop/core/src/jobs.rs`): a step's secret e2e reads from the same
+/// variable would fail the config load, or be replaced by the key.
+const MODEL_KEY_SECRET: &str = "TEAM_HUB_MODEL_KEY";
 
 const NO_STEPS: &str = "A scenario needs at least one step to run";
 const NO_APP_URL: &str = "This project has no app to run a scenario on: a project administrator sets its address in Project settings → Tests (App to explore)";
@@ -169,6 +173,10 @@ fn checked_secrets(position: usize, names: &[String], secrets: &SecretFacts) -> 
             format!("Step {position} uses the secret {name}, which the project does not have: a project administrator adds it in Project settings → Tests")
         })?;
 
+        if name.eq_ignore_ascii_case(MODEL_KEY_SECRET) {
+            return Err(format!("The secret {name} has the name a runner gives the organization's model key ({MODEL_KEY_SECRET}): rename it in Project settings → Tests"));
+        }
+
         if let Some(account) = &fact.username_of {
             return Err(format!("The secret {name} holds the user name of the test account {account}: use the sign-in step for that account instead"));
         }
@@ -202,9 +210,11 @@ fn params(names: &[String], extra: &[(&str, &str)]) -> Option<String> {
 ///   (the password a handle, the user name a plain string the model and the reports may show).
 ///
 /// Every text is a string literal (`ts_string`). Refused: no steps, a step with no instruction, a
-/// sign-in that names no account or one the project does not have or cannot sign in as, and a secret
-/// the project does not have, that is shorter than e2e can hide, or that holds an account's user
-/// name (the sign-in step is for that).
+/// sign-in that names no account or one the project does not have or cannot sign in as, or whose text
+/// names a secret called `username` or `password` (its params' own keys), a secret the project does
+/// not have, that is shorter than e2e can hide, that holds an account's user name (the sign-in step is
+/// for that) or that has the model key's name (`MODEL_KEY_SECRET`), and two secrets e2e reads from one
+/// variable (`E2E_SECRET_<NAME>`, the name in capitals), which its config load refuses.
 pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, accounts: &[E2eAccount]) -> Result<LibraryTest, String> {
     if steps.is_empty() {
         return Err(NO_STEPS.to_string());
@@ -249,6 +259,10 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
                     ));
                 }
 
+                if names.iter().any(|name| name == "username" || name == "password") {
+                    return Err(format!("Step {number} signs in: its text cannot name a secret called username or password"));
+                }
+
                 let params = params(&names, &[("username", "account.username"), ("password", "account.password")]).unwrap_or_default();
 
                 format!("    const account = credentials.user({});\n    await agent.act({}, {params});\n", ts_string(account), ts_string(&text))
@@ -256,6 +270,14 @@ pub fn library_test(name: &str, steps: &[ResolvedStep], secrets: &SecretFacts, a
         };
 
         body.push_str(&format!("\n  await test.step({}, async () => {{\n{inner}  }});\n", ts_string(&label)));
+    }
+
+    let mut variables: BTreeMap<String, &String> = BTreeMap::new();
+
+    for name in &referenced {
+        if let Some(other) = variables.insert(name.to_ascii_uppercase(), name) {
+            return Err(format!("The secrets {other} and {name} are one secret to e2e: rename one of them"));
+        }
     }
 
     let code = format!(
@@ -574,6 +596,37 @@ mod tests {
             library_test("x", &[sign_in(1, Some("admin"))], &SecretFacts::of_values(&short, &accounts()), &accounts()).unwrap_err(),
             "The test account admin needs its user name and its password among the project's secrets, the password at least 6 characters: a project administrator sets them in Project settings → Tests"
         );
+    }
+
+    #[test]
+    fn secrets_e2e_would_read_from_one_variable_or_that_clash_with_a_sign_ins_params_are_refused() {
+        let values: BTreeMap<String, String> = [("CARD", CARD), ("card", CARD), ("team_hub_model_key", CARD), ("TEAM_HUB_MODEL_KEY", CARD), ("password", CARD), ("username", CARD), ("ADMIN_USER", ADMIN_EMAIL), ("ADMIN_PASSWORD", ADMIN_PASSWORD)]
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        let facts = SecretFacts::of_values(&values, &accounts());
+        let refused = |steps: &[ResolvedStep]| library_test("x", steps, &facts, &accounts()).unwrap_err();
+
+        // e2e reads each secret from E2E_SECRET_<NAME>, the name in capitals: two names, one variable.
+        assert_eq!(refused(&[act(1, "Pay", "Pay with {{CARD}}"), act(2, "Again", "Pay with {{card}}")]), "The secrets CARD and card are one secret to e2e: rename one of them");
+        // The organization's model key is a secret of the run already.
+        for name in ["team_hub_model_key", "TEAM_HUB_MODEL_KEY"] {
+            assert_eq!(
+                refused(&[act(1, "Key", &format!("Type {{{{{name}}}}}"))]),
+                format!("The secret {name} has the name a runner gives the organization's model key (TEAM_HUB_MODEL_KEY): rename it in Project settings → Tests")
+            );
+        }
+        // A sign-in's params have the keys username and password: a secret of either name would be lost among them.
+        for name in ["password", "username"] {
+            let mut step = sign_in(1, Some("admin"));
+            step.instruction = format!("Sign in, then type {{{{{name}}}}}");
+            assert_eq!(refused(&[step]), "Step 1 signs in: its text cannot name a secret called username or password");
+        }
+
+        // Each of them alone, in an agent step, runs.
+        for name in ["CARD", "card", "password", "username"] {
+            assert_eq!(library_test("x", &[act(1, "a", &format!("Type {{{{{name}}}}}"))], &facts, &accounts()).unwrap().secrets, [name]);
+        }
     }
 
     #[test]

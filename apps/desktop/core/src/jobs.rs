@@ -1136,9 +1136,10 @@ impl JobRunner {
             }
         }
 
-        session.push(match job.has_repository() {
-            true => "[runner] No e2e suite in the repository: team-hub's own suite is made beside the checkout, and nothing of the repository is installed",
-            false => "[runner] The project has no repository: team-hub's own e2e suite opens the app",
+        session.push(match (job.runs_scenario(), job.has_repository()) {
+            (true, _) => "[runner] A scenario composed in team-hub runs in team-hub's own e2e suite, which opens the app",
+            (false, true) => "[runner] No e2e suite in the repository: team-hub's own suite is made beside the checkout, and nothing of the repository is installed",
+            (false, false) => "[runner] The project has no repository: team-hub's own e2e suite opens the app",
         });
 
         // The app it opens, unless the project's variables name another.

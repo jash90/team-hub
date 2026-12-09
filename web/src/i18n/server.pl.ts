@@ -1248,6 +1248,11 @@ export const patterns: Record<string, string> = {
     'Sekret {name} przechowuje nazwę użytkownika konta testowego {account}: zamiast tego użyj kroku logowania na to konto',
   'The secret {name} is shorter than {min} characters, so it cannot be hidden from the model and the reports: make it longer in Project settings → Tests':
     'Sekret {name} ma mniej niż {min} znaków, więc nie da się go ukryć przed modelem i w raportach: wydłuż go w Ustawienia projektu → Testy',
+  "The secret {name} has the name a runner gives the organization's model key ({key}): rename it in Project settings → Tests":
+    'Sekret {name} ma nazwę, którą runner nadaje kluczowi modelu organizacji ({key}): zmień ją w Ustawienia projektu → Testy',
+  'The secrets {first} and {second} are one secret to e2e: rename one of them': 'Sekrety {first} i {second} to dla e2e jeden sekret: zmień nazwę jednego z nich',
+  'Step {number} signs in: its text cannot name a secret called username or password':
+    'Krok {number} to logowanie: jego tekst nie może wskazywać sekretu o nazwie username ani password',
   'Step {number} signs in, but names no test account': 'Krok {number} to logowanie, ale nie wskazuje konta testowego',
   "Step {number} signs in as {account}, which is not one of the project's test accounts": 'Krok {number} loguje się na konto {account}, którego nie ma wśród kont testowych projektu',
   "The test account {account} needs its user name and its password among the project's secrets, the password at least {min} characters: a project administrator sets them in Project settings → Tests":

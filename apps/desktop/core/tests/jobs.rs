@@ -1489,6 +1489,9 @@ async fn a_scenario_composed_in_team_hub_runs_in_its_own_suite_with_the_organiza
     // Nothing is cloned: team-hub's suite is installed, the scenario runs, its report goes to the job's run.
     assert_eq!(steps(&hub, job), vec!["installing", "running", "uploading"]);
     assert!(log.iter().any(|line| line == "[runner] Running the scenario tests/scenario.e2e.ts with e2e.team-hub-scenario-run.config.ts (team-hub's own suite)"), "{log:#?}");
+    // Whatever repository the project has: the job checks none out, and says nothing of it.
+    assert!(log.iter().any(|line| line == "[runner] A scenario composed in team-hub runs in team-hub's own e2e suite, which opens the app"), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains("no repository") || line.contains("No e2e suite in the repository")), "{log:#?}");
     assert!(hub.state().writes.iter().any(|(method, to, _)| method == "POST" && *to == format!("/projects/WEB/runs?job={job}")));
 
     let run_id = done["runId"].as_i64().unwrap();
