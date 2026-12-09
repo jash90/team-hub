@@ -1348,14 +1348,14 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
         <p className="jira-preview-title">
           <span className="mono">{project.projectKey}</span> {project.projectName}
         </p>
-        <Tag tone={project.on ? 'green' : 'neutral'}>{project.on ? t('changes go to Jira') : t('only read from Jira')}</Tag>
+        <Tag tone={project.on ? 'green' : 'neutral'}>{project.on ? t('synced both ways') : t('only read from Jira')}</Tag>
         {project.on && (
           <Button size="sm" disabled={busy} onClick={() => act(() => api.post<JiraWriteBack[]>(`${BASE}/write-back/${encodeURIComponent(project.projectKey)}/sync`, {}))}>
             {t('Synchronise now')}
           </Button>
         )}
         <Button size="sm" variant={project.on ? 'danger' : 'default'} disabled={busy} onClick={() => setAsking(true)}>
-          {project.on ? t('Stop sending') : t('Send changes to Jira')}
+          {project.on ? t('Read from Jira only') : t('Sync both ways')}
         </Button>
         {!project.on && (
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => setReleasing(true)}>
@@ -1419,7 +1419,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
       {project.localIssues.length > 0 && <p className="jira-info">{t('Only here, and not sent to Jira: {keys}', { keys: project.localIssues.join(', ') })}</p>}
       {asking && (
         <ConfirmDialog
-          title={project.on ? t('Stop sending changes to Jira?') : t('Send changes to Jira?')}
+          title={project.on ? t('Go back to only reading Jira?') : t('Sync with Jira both ways?')}
           body={
             project.on
               ? t('What was not sent yet stays only here. What was sent stays in Jira.')
@@ -1427,7 +1427,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
                   key: project.projectKey,
                 })
           }
-          confirm={project.on ? t('Stop sending') : t('Send changes to Jira')}
+          confirm={project.on ? t('Read from Jira only') : t('Sync both ways')}
           danger={project.on}
           onConfirm={() => act(() => toSwitch(!project.on))}
           onClose={() => setAsking(false)}
@@ -1461,7 +1461,7 @@ function WriteBack({ round }: { round: unknown }) {
 
   return (
     <SettingsCard
-      title={t('Changes from here to Jira')}
+      title={t('Sync with Jira')}
       lead={t('For a project imported from Jira Cloud. Changes in Jira are then read every few minutes, and changes here are sent within seconds. Comments and work logs are added by the account of the token and say who wrote them.')}
     >
       {list.map((project) => (
