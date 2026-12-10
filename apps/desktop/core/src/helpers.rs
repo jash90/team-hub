@@ -119,7 +119,8 @@ pub fn default_is_named(variables: impl IntoIterator<Item = (String, String)>) -
 ///
 /// The default engine's: `given`, else `TEAM_HUB_SIDECAR`, else `TEAM_HUB_SIDECAR_CLAUDE_CODE`,
 /// else `bundled()` (the sidecar). Another engine's: its entry in `engines`, else its
-/// `TEAM_HUB_SIDECAR_<ENGINE>`.
+/// `TEAM_HUB_SIDECAR_<ENGINE>`. An entry for the default engine in `engines` is left out, as
+/// its variable is: only the order above names the default engine's helper.
 pub fn pick(
     given: Option<Helper>,
     engines: BTreeMap<String, Helper>,
@@ -132,7 +133,9 @@ pub fn pick(
     let own = named.remove(DEFAULT_ENGINE);
     let default = given.or(sidecar).or(own).unwrap_or_else(bundled);
 
-    named.into_iter().chain(engines).fold(Helpers::new(default), |helpers, (engine, helper)| helpers.with(&engine, helper))
+    let others = engines.into_iter().filter(|(engine, _)| engine.trim() != DEFAULT_ENGINE);
+
+    named.into_iter().chain(others).fold(Helpers::new(default), |helpers, (engine, helper)| helpers.with(&engine, helper))
 }
 
 #[cfg(test)]
@@ -213,6 +216,18 @@ mod tests {
         assert_eq!(default_of(pick(None, BTreeMap::new(), all.clone(), bundled)), named("sidecar-variable"));
         assert_eq!(default_of(pick(None, BTreeMap::new(), all[1..].to_vec(), bundled)), named("engine-variable"));
         assert_eq!(default_of(pick(None, BTreeMap::new(), vec![], bundled)), named("bundled"));
+    }
+
+    #[test]
+    fn an_engines_entry_for_the_default_engine_overrides_neither_the_given_helper_nor_the_variable() {
+        let given_for_default = || BTreeMap::from([("claude-code".to_string(), named("engine-entry")), (" claude-code ".to_string(), named("padded-entry"))]);
+        let bundled = || named("bundled");
+        let default_of = |helpers: Helpers| helpers.for_engine(None).unwrap().clone();
+
+        assert_eq!(default_of(pick(Some(named("given")), given_for_default(), vec![], bundled)), named("given"));
+        assert_eq!(default_of(pick(None, given_for_default(), variables(&[("TEAM_HUB_SIDECAR", "sidecar-variable")]), bundled)), named("sidecar-variable"));
+        assert_eq!(default_of(pick(None, given_for_default(), vec![], bundled)), named("bundled"));
+        assert_eq!(pick(None, given_for_default(), vec![], bundled).engines(), ["claude-code"]);
     }
 
     #[test]

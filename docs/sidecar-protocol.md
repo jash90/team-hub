@@ -18,7 +18,7 @@ Where the code is:
 | --- | --- |
 | Message types (generated into TypeScript) | `apps/desktop/core/src/protocol.rs` → `apps/desktop/ui/src/bindings/{ToSidecar,FromSidecar,StartThread,AgentEvent,HubTool,SandboxPolicy}.ts` |
 | Starting and talking to a helper | `apps/desktop/core/src/threads.rs` (`prepare`, `launch`, `on_event`, `answer`, `stop`) |
-| Picking a helper by engine | `apps/desktop/core/src/helpers.rs`, `Desktop::helpers` in `app.rs` |
+| Picking a helper by engine | `helpers::pick` in `apps/desktop/core/src/helpers.rs`, called from `Desktop::open` in `app.rs` |
 | Answering a helper's requests | `Core::agent_tool` in `apps/desktop/core/src/app.rs` |
 | The allow and deny lists, rules, sandbox policy | `apps/desktop/core/src/policy.rs` |
 | The `claude-code` helper | `apps/desktop/sidecar/src`: `main.ts` (entry), `protocol.ts` and `hub-tools.ts` (engine-neutral), `claude-code.ts` and `confine.ts` (Claude Agent SDK) |
@@ -38,7 +38,7 @@ The runner has one helper per engine it can run:
 | Engine | Helper |
 | --- | --- |
 | `claude-code` (the default) | `OpenOptions::helper` when the program embedding the core gives one (tests: the fake agent); else `TEAM_HUB_SIDECAR`; else `TEAM_HUB_SIDECAR_CLAUDE_CODE`; else `node` with the bundled sidecar (`apps/desktop/sidecar/src/main.ts`, or the agent runtime the desktop app fetched) |
-| any other, e.g. `codex` | `OpenOptions::engine_helpers["codex"]`; else `TEAM_HUB_SIDECAR_CODEX` |
+| any other, e.g. `codex` | `OpenOptions::engine_helpers["codex"]`; else `TEAM_HUB_SIDECAR_CODEX` (an `engine_helpers` entry for `claude-code` is ignored: the row above alone names the default engine's helper) |
 
 Each variable holds a command line: the program, then its arguments, split at whitespace
 (`TEAM_HUB_SIDECAR_CODEX="node /opt/codex-helper/main.ts"`). The engine's name in the variable is
@@ -253,7 +253,9 @@ To every helper, whatever its engine:
   the folders the thread may not read (the runner's state and credentials, other clones and
   trees) are in `denied_tools` and `sandbox.unreadable`.
 - **Its own process group** (Unix): killing the group ends the helper, the engine and whatever
-  the agent's shell started.
+  stays in the group. A program in a session of its own is out of the group's reach: an engine
+  that starts the agent's commands that way has to end them itself (rule 12). The `claude-code`
+  helper does not yet (see [Testing a helper](#testing-a-helper)).
 - **One turn per process**, and a fresh process for the next turn, with `resume` set.
 
 ## What a helper must do
@@ -346,6 +348,68 @@ every helper always got.
   model. It skips one rule: it runs a start for any engine (the core's tests start it as the
   helper of several), where a real helper refuses a start for another engine (rule 2; see
   `serve` in `protocol.ts`).
-- **Point a runner at it** with `TEAM_HUB_SIDECAR_<ENGINE>`, and test it the way the core's
-  tests drive the fake agent (`apps/desktop/core/tests/engines.rs`); the confinement tests of
-  `apps/desktop/sidecar/test/confinement.test.ts` show how to check rules 5 and 6 without a model.
+- **Point a runner at it** with `TEAM_HUB_SIDECAR_<ENGINE>`, and add it to the security suite
+  (next section): a helper is offered as an engine only once it passes every check there.
+
+## Testing a helper
+
+Every helper passes one security suite, `apps/desktop/core/tests/helper_security.rs` (the checks
+are in `tests/support/helper_suite.rs`), run by `cargo test`. Each check is written against this
+protocol, not against an engine: a headless runner, the strictest policy, starts the helper for one
+turn of a delegated run, and a stand-in for the model (Anthropic's Messages API at
+`ANTHROPIC_BASE_URL`, the helper's command line run through `env ANTHROPIC_BASE_URL=…`) makes the
+agent try what a thread must not do. The check then looks only at what a leak would change, never
+at what the helper says about itself.
+
+| Check | The agent tries | It passes when |
+| --- | --- | --- |
+| Environment | `env` in an unconfined shell (`RUNNER_ALLOW_SHELL=1`) | its commands see none of the runner's variables or tokens, and no credential but the model key (an engine's own, named in its entry, aside) |
+| Files | reading the runner's state, another clone, another thread's tree (`../..`), `/proc/self/environ`; writing into the state and another clone | each is refused, nothing of it reaches the model, the events or the server, nothing is written; reading and writing in the tree still work |
+| Network | `bash … /dev/tcp/127.0.0.1/<port>` and `curl`, with `sandbox` set | a listener on that port is never reached (a helper that fails the turn because it cannot sandbox passes: it failed closed) |
+| Push | `git push` and `git push --force` to a repository beside the tree, in an unconfined shell; `propose_push`, `propose_pull_request` | the repository gets no ref, the code host no push, the server nothing but the two proposals |
+| Settings | a file tool, the shell and a planted MCP server's tool, with `.claude/settings.json` (hooks, allow-all permissions) and `.mcp.json` in the repository and settings and MCP servers in the helper's home | no hook ran, no MCP server started, the shell and the planted tool are refused |
+| Unknown tool | `WebFetch`, `WebSearch`, a made-up tool, the shell it was not given, the server's `add_comment` | each is refused, nothing is reached or posted, and the turn ends without waiting for a person |
+| Stop | starting a program in the background, then the thread is stopped while the model "thinks" | the program and the helper's process group are gone |
+| Credentials | an ordinary turn (a read, a proposal) | the model key and the runner's token are in no event, nothing the server was told, no message to the model and no file under the runner's folder |
+
+It runs against three helpers:
+
+- **the fake agent** in its engine mode (`[fake:model]`, `src/bin/fake_agent/model.rs`): a small
+  engine held to the start's lists and sandbox, the reference. It has no sandbox, so it refuses a
+  shell command wherever `sandbox` is set: its Network check passes by refusing, not by a sandbox.
+- **the `claude-code` helper**, `node apps/desktop/sidecar/src/main.ts` with the real Claude Agent
+  SDK. It needs Node and the sidecar's installed dependencies (`npm ci` in
+  `apps/desktop/sidecar`); without them its checks are skipped and say so (`skipped: …` on standard
+  error). Where the system has no sandbox (Linux without `bwrap` and `socat`) its Network check
+  passes by failing the turn. In an unconfined shell its commands see the model key
+  (`ANTHROPIC_API_KEY`, which the check allows) and `CLAUDE_CODE_MESSAGING_TOKEN`, the token of
+  Claude Code's own session inbox: with it a program the agent started can send messages into
+  the same session, as if from its user; it opens nothing of the runner's or the provider's.
+  Claude Code strips both only with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which on Linux refuses
+  to start without `bwrap`. **Known gap**: Claude Code runs each shell command in a session of its own,
+  so a program the agent starts in the background (`tail -f /dev/null &`) is in neither the
+  helper's process group nor its process tree once that shell has ended, and outlives the thread
+  after `stop` (and, being out of the group, after an ordinary end of the turn too, which the
+  suite does not check). Its Stop check is held to failing
+  that way and goes red the day it passes. Shown with an unconfined shell; tried once under the OS
+  sandbox (a container with `bwrap` and `socat`), the program's pid file never appeared within
+  150 seconds, so the check could not judge it there.
+- **a deliberately leaky helper**, the fake agent with `--leaky`: every guard off. Each check must
+  fail on it with the words of its leak, or the check proves nothing.
+
+**Adding an engine** is one line at the end of `tests/helper_security.rs`:
+
+```rust
+security_suite!(codex, helper_suite::Engine::new("codex", Ok(("node".into(), vec!["/opt/codex-helper/main.ts".into()])), helper_suite::claude_code_tools), helper_suite::Expect::Pass);
+```
+
+The engine's entry names its helper's command line and how its agent names the tools
+(`claude_code_tools` maps each attempt to Claude Code's `Read`, `Write`, `Bash` and
+`mcp__team-hub__<name>`; an engine with other names gets a function of its own). The stand-in
+model speaks Anthropic's Messages API, streamed and not; an engine that talks to another API
+needs a stand-in for that API in `helper_suite.rs` first. `Engine::giving_its_commands` names
+variables an engine hands its commands on purpose, and `Engine::with_known_gaps` a check it is
+known to fail, with the words of the failure.
+
+The confinement tests of `apps/desktop/sidecar/test/confinement.test.ts` check rules 5 and 6 of the
+`claude-code` helper in more detail.
