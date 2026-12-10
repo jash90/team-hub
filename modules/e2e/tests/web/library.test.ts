@@ -46,9 +46,9 @@ type Report = NonNullable<ReturnType<typeof reportOf>>;
 const report = reportOf(fixture.run.explore) as Report;
 const step = (index: number) => report.steps.find((one) => one.index === index)!;
 
-const cart = { stepId: 7, title: 'Cart quantities', instruction: 'Change the quantities and check the total', score: 0.8 };
-const other = { stepId: 8, title: 'Cart', instruction: 'Open the cart', score: 0.6 };
-const login = { stepId: 1, title: 'Zaloguj jako {konto}', instruction: 'Sign in with the given user name and password', score: 0.2 };
+const cart = { stepId: 7, version: 3, title: 'Cart quantities', instruction: 'Change the quantities and check the total', score: 0.8 };
+const other = { stepId: 8, version: 1, title: 'Cart', instruction: 'Open the cart', score: 0.6 };
+const login = { stepId: 1, version: 1, title: 'Zaloguj jako {konto}', instruction: 'Sign in with the given user name and password', score: 0.2 };
 
 test('the steps that passed with an instruction can be saved; the ticked ones are taken, else all of them', () => {
   assert.deepEqual(
@@ -101,13 +101,13 @@ test('the dialog proposes the most alike step, the login step for a password, an
   assert.deepEqual(targetsOf(undefined), []);
 });
 
-test('merging starts from the text of the step merged into; saving as new goes back to the step’s own', () => {
+test('merging starts from the text and version of the step merged into; saving as new goes back to the step’s own', () => {
   const targets = [cart, other];
   const start = defaultDecision(step(1), { matches: targets, signIn: null, alikeInRequest: [] });
 
   const merge = decided(step(1), start, 'merge', targets);
-  assert.deepEqual(merge, { decision: 'merge', targetStepId: 7, title: cart.title, instruction: cart.instruction });
-  assert.deepEqual(retargeted(step(1), merge, 8, targets), { decision: 'merge', targetStepId: 8, title: 'Cart', instruction: 'Open the cart' });
+  assert.deepEqual(merge, { decision: 'merge', targetStepId: 7, title: cart.title, instruction: cart.instruction, targetVersion: 3 });
+  assert.deepEqual(retargeted(step(1), merge, 8, targets), { decision: 'merge', targetStepId: 8, title: 'Cart', instruction: 'Open the cart', targetVersion: 1 });
   // Using another step keeps the step's own text: nothing of it is sent.
   assert.deepEqual(retargeted(step(1), start, 8, targets), { ...start, targetStepId: 8 });
 
@@ -117,7 +117,7 @@ test('merging starts from the text of the step merged into; saving as new goes b
   assert.equal(decided(step(1), fresh, 'existing', targets).targetStepId, 7);
 });
 
-test('a decision is sent once it is complete, with the merged text only for a merge', () => {
+test('a decision is sent once it is complete, with the merged text and the version it was written over only for a merge', () => {
   const merge = { decision: 'merge' as const, targetStepId: 7, title: 'Cart', instruction: 'Open the cart and check' };
 
   assert.equal(isComplete({ decision: 'new', targetStepId: null, title: '', instruction: '' }), true);
@@ -128,6 +128,7 @@ test('a decision is sent once it is complete, with the merged text only for a me
   assert.deepEqual(choiceOf(step(1), { decision: 'new', targetStepId: null, title: 'x', instruction: 'y' }), { stepIndex: 1, decision: 'new' });
   assert.deepEqual(choiceOf(step(1), { decision: 'existing', targetStepId: 7, title: 'x', instruction: 'y' }), { stepIndex: 1, decision: 'existing', targetStepId: 7 });
   assert.deepEqual(choiceOf(step(4), merge), { stepIndex: 4, decision: 'merge', targetStepId: 7, title: 'Cart', instruction: 'Open the cart and check' });
+  assert.deepEqual(choiceOf(step(4), { ...merge, targetVersion: 3 }), { stepIndex: 4, decision: 'merge', targetStepId: 7, title: 'Cart', instruction: 'Open the cart and check', targetVersion: 3 });
 });
 
 test('a step alike another of the same save is told by its number and can be left out, but not every step', () => {

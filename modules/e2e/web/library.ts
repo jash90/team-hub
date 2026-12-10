@@ -28,8 +28,12 @@ export function stepsToSave(report: ExplorationReport, chosen: ReadonlySet<numbe
 /** `skip` leaves the step out of the save: one of two alike steps of the same save (TEAM-93). */
 export type Decision = 'existing' | 'merge' | 'new' | 'skip';
 
-/** What the person decided for one step of the exploration, and the merged text when merging. */
-export type StepDecision = { decision: Decision; targetStepId: number | null; title: string; instruction: string };
+/**
+ * What the person decided for one step of the exploration, and when merging the merged text and the
+ * version of the step merged into it was written over (`targetVersion`), which the server refuses
+ * once it is no longer the latest.
+ */
+export type StepDecision = { decision: Decision; targetStepId: number | null; title: string; instruction: string; targetVersion?: number };
 
 /** The accounts whose password a text types, as e2e redacts it: `<secret:NAME.password>`. */
 export function passwordAccounts(text: string): string[] {
@@ -76,15 +80,15 @@ export function decided(step: ExploreStep, earlier: StepDecision, decision: Deci
   return { ...withText(step, decision, targetStepId, targets), decision, targetStepId };
 }
 
-/** Another step of the library picked to use or merge into: a merge takes its text. */
+/** Another step of the library picked to use or merge into: a merge takes its text and version. */
 export function retargeted(step: ExploreStep, earlier: StepDecision, targetStepId: number, targets: E2eLibraryMatch[]): StepDecision {
   return { ...withText(step, earlier.decision, targetStepId, targets), decision: earlier.decision, targetStepId };
 }
 
-function withText(step: ExploreStep, decision: Decision, targetStepId: number | null, targets: E2eLibraryMatch[]): { title: string; instruction: string } {
+function withText(step: ExploreStep, decision: Decision, targetStepId: number | null, targets: E2eLibraryMatch[]): Pick<StepDecision, 'title' | 'instruction' | 'targetVersion'> {
   const target = targets.find((candidate) => candidate.stepId === targetStepId);
 
-  return decision === 'merge' && target ? { title: target.title, instruction: target.instruction } : { title: step.title, instruction: step.instruction };
+  return decision === 'merge' && target ? { title: target.title, instruction: target.instruction, targetVersion: target.version } : { title: step.title, instruction: step.instruction };
 }
 
 /** Whether a decision can be sent: a step of the library picked to use or merge into, and a merge with its text. */
@@ -104,7 +108,14 @@ export function choiceOf(step: ExploreStep, decision: StepDecision): E2eLibraryS
     case 'existing':
       return { stepIndex: step.index, decision: 'existing', targetStepId: decision.targetStepId ?? undefined };
     case 'merge':
-      return { stepIndex: step.index, decision: 'merge', targetStepId: decision.targetStepId ?? undefined, title: decision.title, instruction: decision.instruction };
+      return {
+        stepIndex: step.index,
+        decision: 'merge',
+        targetStepId: decision.targetStepId ?? undefined,
+        title: decision.title,
+        instruction: decision.instruction,
+        ...(decision.targetVersion === undefined ? {} : { targetVersion: decision.targetVersion }),
+      };
     default:
       return { stepIndex: step.index, decision: 'new' };
   }

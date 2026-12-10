@@ -454,6 +454,70 @@ async fn shared_wording_is_no_likeness_and_alike_texts_of_one_request_are_told()
     assert!(alike[0]["score"].as_f64().unwrap() >= 0.55);
 }
 
+/// "Change quantity to N" as a candidate or a step: near copies of one another.
+fn quantity(n: i64) -> Value {
+    json!({ "title": format!("Change quantity to {n}"), "instruction": format!("Open the cart and change the quantity of the first item to {n}") })
+}
+
+fn indexes(found: &Value) -> Vec<i64> {
+    found.as_array().unwrap().iter().map(|one| one["index"].as_i64().unwrap()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn near_copies_that_are_most_of_a_small_library_and_its_request_stay_alike() {
+    let Hub { dev, .. } = hub().await;
+
+    // Only the built-in steps, and five near copies looked for: each is like those before it.
+    let similar = dev.post("/projects/WEB/library/steps/similar", json!((3..8).map(quantity).collect::<Vec<_>>())).await;
+    assert_eq!(indexes(&similar[1]["alikeInRequest"]), vec![0], "{similar}");
+    assert_eq!(indexes(&similar[4]["alikeInRequest"]), vec![0, 1, 2], "{similar}");
+    assert!(similar.as_array().unwrap().iter().all(|one| one["matches"] == json!([])));
+
+    // One of them in the library, and four more looked for: each is offered it, and told alike the others.
+    let id = dev.post("/projects/WEB/library/steps", quantity(2)).await["step"]["id"].as_i64().unwrap();
+    let similar = dev.post("/projects/WEB/library/steps/similar", json!((3..7).map(quantity).collect::<Vec<_>>())).await;
+    for one in similar.as_array().unwrap() {
+        assert_eq!(one["matches"].as_array().unwrap().iter().map(|found| found["stepId"].as_i64().unwrap()).collect::<Vec<_>>(), vec![id], "{similar}");
+        assert!(one["matches"][0]["score"].as_f64().unwrap() >= 0.55);
+        assert_eq!(one["matches"][0]["version"], json!(1));
+    }
+    assert_eq!(indexes(&similar[3]["alikeInRequest"]), vec![0, 1, 2], "{similar}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_written_over_an_older_version_is_refused_and_saves_nothing() {
+    let Hub { app, admin, dev, run_id, .. } = hub().await;
+    let save = format!("/runs/{run_id}/library-steps");
+    let id = dev.post("/projects/WEB/library/steps", json!({ "title": "Checkout", "instruction": "Walk the checkout to the payment page" })).await["step"]["id"].as_i64().unwrap();
+    let merge = |step_index: i64, version: Option<i64>, instruction: &str| {
+        let mut choice = json!({ "stepIndex": step_index, "decision": "merge", "targetStepId": id, "title": "Checkout", "instruction": instruction });
+        if let Some(version) = version {
+            choice["targetVersion"] = json!(version);
+        }
+        choice
+    };
+
+    // The dialog offered the step at version 1; the administrator changed it meanwhile.
+    admin.put_json(&format!("/library/steps/{id}"), json!({ "title": "Checkout", "instruction": "Walk the checkout and stop", "version": 1 })).await;
+    let (status, message) = dev.refused(Method::POST, &save, Some(json!([{ "stepIndex": 4, "decision": "new" }, merge(1, Some(1), "Walk the checkout and pay")]))).await;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::CONFLICT, "This step was changed meanwhile and is at version 2 now: read it again and make the change over that version")
+    );
+    let step = dev.get(&format!("/library/steps/{id}")).await;
+    assert_eq!((step["version"].clone(), step["instruction"].clone()), (json!(2), json!("Walk the checkout and stop")));
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 3);
+
+    // Over the latest version it is saved; two merges of one save into the same step are no
+    // change of each other; without a version, over whatever is the latest.
+    let merged = dev.post(&save, json!([merge(1, Some(2), "Walk the checkout and pay"), merge(4, Some(2), "Walk the checkout and pay by card")])).await;
+    assert_eq!(merged["saved"].as_array().map(Vec::len), Some(2), "{merged}");
+    assert_eq!(dev.get(&format!("/library/steps/{id}")).await["version"], json!(4));
+    dev.post(&save, json!([merge(1, None, "Walk the checkout and pay by transfer")])).await;
+    let step = dev.get(&format!("/library/steps/{id}")).await;
+    assert_eq!((step["version"].clone(), step["instruction"].clone()), (json!(5), json!("Walk the checkout and pay by transfer")));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn each_project_has_one_login_step_that_changes_but_is_never_deleted() {
     let Hub { app, admin, dev, viewer, run_id } = hub().await;

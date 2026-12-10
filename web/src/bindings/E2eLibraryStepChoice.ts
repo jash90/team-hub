@@ -5,4 +5,10 @@ import type { E2eLibraryDecision } from "./E2eLibraryDecision";
  * One step of an exploration to save (`POST /runs/{id}/library-steps`). `title` and `instruction`
  * are the merged text of `merge` (both needed), and may change the step's own text for `new`.
  */
-export type E2eLibraryStepChoice = { stepIndex: number, decision: E2eLibraryDecision, targetStepId?: number, title?: string, instruction?: string, };
+export type E2eLibraryStepChoice = { stepIndex: number, decision: E2eLibraryDecision, targetStepId?: number, title?: string, instruction?: string, 
+/**
+ * For a merge: the version of the step merged into that the text was written over (its
+ * `E2eLibraryMatch::version`). Once it is no longer the latest, the save is refused (409);
+ * left out, the text goes over whatever version is the latest.
+ */
+targetVersion?: number, };

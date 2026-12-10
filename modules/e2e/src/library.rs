@@ -4,7 +4,7 @@
 //! letters of the instructions, leaving out the wording most of the project's steps share
 //! (`Boilerplate`, TEAM-93). A step never holds a secret's value: a secret is named `{{NAME}}`,
 //! and the value of one of the project's secrets is replaced with its name on every save. A change
-//! written over a version that is no longer the latest is refused, never saved over the other.
+//! or a merge written over a version that is no longer the latest is refused, never saved over the other.
 //!
 //! Each project has one built-in login step (`sign_in`) and one built-in upload step (`upload`,
 //! TEAM-89), made when the library is first read or written: their text may change, they are never
@@ -52,6 +52,11 @@ pub const MAX_MATCHES: usize = 3;
 /// The fewest texts (steps of the library and texts looked for), besides the two compared, whose
 /// shared wording is told apart as boilerplate (`Boilerplate`).
 pub const MIN_BOILERPLATE_TEXTS: usize = 4;
+/// How alike two texts have to be as they are (`similarity`) to be near copies of each other, which
+/// stay as alike as that whatever the other texts share (`Boilerplate`). Different steps of one
+/// project that share its wording score about 0.6 to 0.7 as they are, a step and its duplicate in
+/// other words about 0.8, and two steps that differ by a number 0.96.
+pub const NEAR_COPY_AT_LEAST: f64 = 0.9;
 /// The fewest characters of a secret whose value is looked for in a step's text: e2e takes no
 /// shorter static secret (`docs/reference/security.mdx` → "Minimum length"), and a shorter value
 /// would be found in ordinary words.
@@ -170,9 +175,12 @@ pub fn similarity(a_title: &str, a_instruction: &str, b_title: &str, b_instructi
 /// and check that the downloaded file …"), which made different steps of one project score 0.6
 /// alike: two texts are compared without the title words and instruction trigrams that more than
 /// half of the other texts at hand share (`Boilerplate::similarity`), so they are alike by what
-/// they say of their own. The two compared are left out of the count: duplicates of one another,
-/// however many of the texts they are, never make their own wording boilerplate. Told only when
-/// `MIN_BOILERPLATE_TEXTS` or more other texts are there: fewer tell nothing of a project's wording.
+/// they say of their own. The two compared are left out of the count, and two near copies of each
+/// other (`NEAR_COPY_AT_LEAST` alike as they are) are compared as they are: near copies, however
+/// many of the texts they are, never make their own wording boilerplate. Variants that differ more
+/// than that and are most of the texts still can: by their words alone they cannot be told from a
+/// project's wording. Told only when `MIN_BOILERPLATE_TEXTS` or more other texts are there: fewer
+/// tell nothing of a project's wording.
 #[derive(Debug, Clone, Default)]
 pub struct Boilerplate {
     /// How many of the texts have each title word, and each instruction trigram.
@@ -229,8 +237,15 @@ impl Boilerplate {
     }
 
     /// `similarity` of the words of the titles and the trigrams of the instructions, as sets, without
-    /// the boilerplate: whole counts, so a score near `SIMILAR_AT_LEAST` comes out the same every time.
+    /// the boilerplate, unless the two are near copies: whole counts, so a score near
+    /// `SIMILAR_AT_LEAST` comes out the same every time.
     fn score(&self, a_words: &HashSet<String>, a_grams: &HashSet<String>, b_words: &HashSet<String>, b_grams: &HashSet<String>) -> f64 {
+        let whole = jaccard(a_words, b_words).max(dice(a_grams, b_grams));
+
+        if whole >= NEAR_COPY_AT_LEAST {
+            return whole;
+        }
+
         let (a, b) = self.without(a_words, b_words, &self.words);
         let titles = jaccard(&a, &b);
         let (a, b) = self.without(a_grams, b_grams, &self.grams);
@@ -848,6 +863,18 @@ fn step_for(connection: &Connection, user: &AuthUser, id: Id, edit: bool) -> Api
     Ok((step, project_id))
 }
 
+/// A text written over `version` of a step that is at version `latest`: refused when it is another
+/// (someone changed the step meanwhile, and their version stays, with every one before it); left
+/// out, it goes over the latest.
+fn over_latest(version: Option<i64>, latest: i64) -> ApiResult<()> {
+    match version {
+        Some(version) if version != latest => Err(ApiError::conflict(format!(
+            "This step was changed meanwhile and is at version {latest} now: read it again and make the change over that version"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// A step of the project's library a step of an exploration is used as or merged into.
 fn target_in(connection: &Connection, project_id: Id, target: Option<Id>) -> ApiResult<Id> {
     let target = target.ok_or_else(|| ApiError::bad_request(NO_TARGET))?;
@@ -906,18 +933,11 @@ pub fn create_step(app: &App, user: &AuthUser, key: &str, input: &E2eLibraryStep
 }
 
 /// A step's new text, as a new version; a built-in step stays what it is. A text written over a
-/// version that is no longer the latest (`input.version`) is refused: someone changed the step
-/// meanwhile, and their version stays, with every one before it.
+/// version that is no longer the latest (`input.version`) is refused (`over_latest`).
 pub fn update_step(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryStepInput) -> ApiResult<E2eLibrarySaved> {
     app.write(user.actor(), |tx| {
         let (step, project_id) = step_for(tx, user, id, true)?;
-
-        if input.version.is_some_and(|version| version != step.version) {
-            return Err(ApiError::conflict(format!(
-                "This step was changed meanwhile and is at version {} now: read it again and make the change over that version",
-                step.version
-            )));
-        }
+        over_latest(input.version, step.version)?;
 
         let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
         let (title, instruction, notices) = checked(&input.title, &input.instruction, &secrets, None)?;
@@ -1010,7 +1030,7 @@ pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLib
     let looked_for: Vec<(HashSet<String>, HashSet<String>)> = saved.iter().map(|(title, instruction)| sets(title, instruction)).collect();
     let score = |a: &(HashSet<String>, HashSet<String>), b: &(HashSet<String>, HashSet<String>)| boilerplate.score(&a.0, &a.1, &b.0, &b.1);
     let rounded = |score: f64| (score * 1000.0).round() / 1000.0;
-    let as_match = |step: &E2eLibraryStep, score: f64| E2eLibraryMatch { step_id: step.id, title: step.title.clone(), instruction: step.instruction.clone(), score: rounded(score) };
+    let as_match = |step: &E2eLibraryStep, score: f64| E2eLibraryMatch { step_id: step.id, version: step.version, title: step.title.clone(), instruction: step.instruction.clone(), score: rounded(score) };
 
     Ok(looked_for
         .iter()
@@ -1050,7 +1070,9 @@ fn text_of<'a>(step: &'a Value, field: &str) -> &'a str {
 /// decided: all of them in one transaction, so one that cannot be saved saves none. A step to save
 /// as new that says what a step of the library already says (folded title and instruction alike,
 /// one saved earlier in the same request included) is not saved again: that step is used, and the
-/// answer says `existing`.
+/// answer says `existing`. A merge written over a version of its step that is no longer the latest
+/// (`target_version`) is refused (`over_latest`); a merge earlier in the same request is no change
+/// of it.
 pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibraryStepChoice]) -> ApiResult<E2eLibraryFromRun> {
     if choices.is_empty() {
         return Err(ApiError::bad_request(NOTHING_CHOSEN));
@@ -1078,7 +1100,9 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
 
         let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
         let said = |title: &str, instruction: &str| (fold(title), fold(instruction));
-        let mut library: Vec<(Id, (String, String))> = steps_of(tx, project_id)?.into_iter().map(|step| (step.id, said(&step.title, &step.instruction))).collect();
+        let steps = steps_of(tx, project_id)?;
+        let versions: HashMap<Id, i64> = steps.iter().map(|step| (step.id, step.version)).collect();
+        let mut library: Vec<(Id, (String, String))> = steps.into_iter().map(|step| (step.id, said(&step.title, &step.instruction))).collect();
         let mut outcome = E2eLibraryFromRun { saved: Vec::new(), notices: Vec::new() };
 
         for choice in choices {
@@ -1093,6 +1117,7 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
                 E2eLibraryDecision::Existing => (target_in(tx, project_id, choice.target_step_id)?, E2eLibraryDecision::Existing),
                 E2eLibraryDecision::Merge => {
                     let target = target_in(tx, project_id, choice.target_step_id)?;
+                    over_latest(choice.target_version, versions.get(&target).copied().unwrap_or_default())?;
                     let (Some(title), Some(instruction)) = (&choice.title, &choice.instruction) else {
                         return Err(ApiError::bad_request(MERGE_NEEDS_TEXT));
                     };
@@ -1290,31 +1315,65 @@ mod tests {
         assert_eq!(same.similarity("", "", "Cart", "Open the cart"), 0.0);
     }
 
-    #[test]
-    fn duplicates_that_are_most_of_the_texts_stay_duplicates() {
-        // A first save: the upload step, one step, and two more of it looked for. They are three of
-        // the four texts, but their wording is no boilerplate of each other.
-        let texts = [
-            ("Wczytaj plik {plik}", "Upload the given file into the page's file input"),
-            ("Change quantity to 3", "Open the cart and change the quantity of the first item to 3"),
-            ("Change quantity to 5", "Open the cart and change the quantity of the first item to 5"),
-            ("Change quantity to 2", "Open the cart and change the quantity of the first item to 2"),
-        ];
-        let boilerplate = Boilerplate::of(texts);
+    /// "Change quantity to N": near copies of one another (0.963 alike as they are).
+    fn quantity(n: usize) -> (String, String) {
+        (format!("Change quantity to {n}"), format!("Open the cart and change the quantity of the first item to {n}"))
+    }
 
-        for (a, b) in [(1, 2), (1, 3), (2, 3)] {
-            let score = boilerplate.similarity(texts[a].0, texts[a].1, texts[b].0, texts[b].1);
-            assert_eq!(score, similarity(texts[a].0, texts[a].1, texts[b].0, texts[b].1));
-            assert!(score >= SIMILAR_AT_LEAST, "{score}");
+    #[test]
+    fn near_copies_that_are_most_of_the_texts_stay_duplicates() {
+        let upload = (UPLOAD_TITLE.to_string(), UPLOAD_INSTRUCTION.to_string());
+        let checkout = ("Checkout".to_string(), "Walk the checkout to the payment page".to_string());
+        let alike = |texts: &[(String, String)], copies: std::ops::Range<usize>| {
+            let boilerplate = Boilerplate::of(texts.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str())));
+
+            for a in copies.clone() {
+                for b in copies.clone().filter(|b| *b != a) {
+                    let score = boilerplate.similarity(&texts[a].0, &texts[a].1, &texts[b].0, &texts[b].1);
+                    assert!(score >= SIMILAR_AT_LEAST, "{} / {}: {score}", texts[a].0, texts[b].0);
+                }
+            }
+
+            boilerplate
+        };
+
+        // A first save: the upload step, one step of the library and four near copies of it looked
+        // for; or five near copies and the upload step alone. The copies are most of the texts, and
+        // what they share is in more than half of the others, but it is no boilerplate of theirs.
+        let mut texts = vec![upload.clone()];
+        texts.extend((2..7).map(quantity));
+        alike(&texts, 1..6);
+        let mut texts = vec![upload.clone()];
+        texts.extend((3..8).map(quantity));
+        alike(&texts, 1..6);
+
+        // Six near copies among two other steps: still alike, and still unlike the others.
+        let mut texts = vec![upload, checkout];
+        texts.extend((2..8).map(quantity));
+        let boilerplate = alike(&texts, 2..8);
+        for (title, instruction) in &texts[2..] {
+            assert!(boilerplate.similarity(title, instruction, &texts[1].0, &texts[1].1) < SIMILAR_AT_LEAST);
         }
 
         // Among the project's other steps too, more of them than the boilerplate is told from.
-        let (library, _) = boilerplate_fixture();
-        let boilerplate = Boilerplate::of(library.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str())).chain(texts));
-        for (a, b) in [(1, 2), (1, 3), (2, 3)] {
-            let score = boilerplate.similarity(texts[a].0, texts[a].1, texts[b].0, texts[b].1);
-            assert!(score >= SIMILAR_AT_LEAST, "{score}");
-        }
+        let (mut library, _) = boilerplate_fixture();
+        let at = library.len();
+        library.extend([2, 3, 5].map(quantity));
+        alike(&library, at..at + 3);
+    }
+
+    #[test]
+    fn the_two_texts_compared_never_count_as_the_others_sharing_a_word() {
+        // Four other texts, so a word is boilerplate when more than two of them have it: "alpha" is
+        // in the two compared and in two others, which is not more than half of the others.
+        let mut texts = vec![("Alpha beta", ""), ("Alpha gamma", ""), ("Alpha one", ""), ("Alpha two", ""), ("Three", ""), ("Four", "")];
+        let boilerplate = Boilerplate::of(texts.iter().copied());
+        assert_eq!(boilerplate.similarity("Alpha beta", "", "Alpha gamma", ""), 1.0 / 3.0);
+
+        // In three others it is boilerplate, and the two share nothing of their own.
+        texts[4] = ("Alpha three", "");
+        let boilerplate = Boilerplate::of(texts.iter().copied());
+        assert_eq!(boilerplate.similarity("Alpha beta", "", "Alpha gamma", ""), 0.0);
     }
 
     #[test]

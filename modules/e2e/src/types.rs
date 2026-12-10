@@ -1331,6 +1331,8 @@ pub struct E2eLibraryCandidate {
 #[ts(export)]
 pub struct E2eLibraryMatch {
     pub step_id: Id,
+    /// The step's version as it was found: a merge into it sends it back (`targetVersion`).
+    pub version: i64,
     pub title: String,
     pub instruction: String,
     pub score: f64,
@@ -1387,6 +1389,12 @@ pub struct E2eLibraryStepChoice {
     #[serde(default)]
     #[ts(optional)]
     pub instruction: Option<String>,
+    /// For a merge: the version of the step merged into that the text was written over (its
+    /// `E2eLibraryMatch::version`). Once it is no longer the latest, the save is refused (409);
+    /// left out, the text goes over whatever version is the latest.
+    #[serde(default)]
+    #[ts(optional)]
+    pub target_version: Option<i64>,
 }
 
 /// The step of the library a step of the exploration went to.

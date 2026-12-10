@@ -768,8 +768,8 @@ Tests page, and the save dialog of an exploration's report).
   lists its versions, newest first. Restoring a version is a `PUT` of its text: it becomes the newest.
   A change emits `e2e.library` to the project's open pages.
 - **Duplicates, without a model.** `POST /projects/{key}/library/steps/similar` `[{ title,
-  instruction }]` answers for each candidate up to three steps `{ stepId, title, instruction,
-  score }`, most alike first, and `signIn`, the login step, when the candidate signs in (the words
+  instruction }]` answers for each candidate up to three steps `{ stepId, version, title,
+  instruction, score }`, most alike first, and `signIn`, the login step, when the candidate signs in (the words
   zaloguj, zalogować, log in, sign in, login, or an account's password `<secret:NAME.password>`).
   Texts are folded (lowercase, no diacritics, `ł` as `l`, every run of punctuation and spaces one
   space); the score is the higher of the Jaccard overlap of the titles' words and the Dice
@@ -777,9 +777,13 @@ Tests page, and the save dialog of an exploration's report).
   (`library::SIMILAR_AT_LEAST`). Both leave out the project's boilerplate (`library::Boilerplate`,
   TEAM-93): the title words and instruction trigrams that more than half of the other texts at hand
   share (the library's steps but the login step, and the candidates of the request, less the two
-  compared, so duplicates never make their own wording boilerplate; told from 4 other texts on),
-  such as "Open the page https://…, upload the sample file, click … and check that the downloaded
-  file …", which made different steps of one project score about 0.6. Where leaving it out would
+  compared; told from 4 other texts on), such as "Open the page https://…, upload the sample file,
+  click … and check that the downloaded file …", which made different steps of one project score
+  about 0.6. Two texts 0.9 alike or more as they are (`library::NEAR_COPY_AT_LEAST`, such as two
+  steps that differ by a number) are near copies and keep that score, so near copies never make
+  their own wording boilerplate, however many of the texts they are; variants that differ more and
+  are most of the texts can still lose their shared wording, as words alone cannot tell them from a
+  project's. Where leaving it out would
   leave a text empty, the whole sets are compared, so a text is always like itself. Each answer also
   holds `alikeInRequest`: up to three candidates before it in the same request that are alike
   (`{ index, score }`, `index` counted from 0 in the request), which saved side by side would be near
@@ -794,10 +798,14 @@ Tests page, and the save dialog of an exploration's report).
   ("Like step N of this save (P% alike)…") and can be left out ("Leave it out": nothing is sent for
   it; the dialog saves at least one step).
   `POST /runs/{id}/library-steps` `[{ stepIndex, decision: existing|merge|new, targetStepId?,
-  title?, instruction? }]` reads the steps from the run's `explore` record (the run must be an
+  title?, instruction?, targetVersion? }]` reads the steps from the run's `explore` record (the run must be an
   exploration, `model::IS_EXPLORATION`, and each step must have passed) and saves them all in one
   transaction: one that cannot be saved (a target of another project, a merge without its text, a
-  step chosen twice) saves none. A step saved as new whose folded title and instruction are those of
+  step chosen twice) saves none. A merge's `targetVersion` is the `version` of the step merged into
+  as `similar` found it, which the dialog sends: once another version is saved meanwhile, the save
+  is refused with the same 409 as a change of the step ("This step was changed meanwhile…"), and
+  nothing of it is kept; a merge earlier in the same request is no change of it, and left out the
+  text goes over the latest. A step saved as new whose folded title and instruction are those of
   a step the library has (one saved earlier in the same request included: an exploration that
   repeats a step, or two people saving the same exploration at once) is not saved again; that step
   is used, and its `decision` comes back `existing`. A step without a title gets the first line of
