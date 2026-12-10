@@ -323,6 +323,10 @@ shared!(
         pub created_at: String,
         pub started_at: Option<String>,
         pub finished_at: Option<String>,
+        /// The engine its run named (TEAM-39 shows it on the thread); none: the default engine.
+        pub engine: Option<String>,
+        /// The provider its run asked the engine to use; none: the engine's own.
+        pub provider: Option<String>,
     }
 );
 

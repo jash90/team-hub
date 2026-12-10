@@ -20,4 +20,9 @@ projects: Array<string> | null,
 /**
  * Takes only what is sent to it by name.
  */
-pinnedOnly: boolean, online: boolean, lastSeenAt: string, active: Array<RunnerActive>, };
+pinnedOnly: boolean, online: boolean, lastSeenAt: string, active: Array<RunnerActive>, 
+/**
+ * What it carries the work out with, as `engine/provider` pairs (agent runs, TEAM-39); empty
+ * for work that has no engines.
+ */
+engines: Array<string>, };

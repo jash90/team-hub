@@ -8,6 +8,8 @@ import type { AgentProposalKind } from '@/bindings/AgentProposalKind.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 import type { AgentRun } from '@/bindings/AgentRun.ts';
 import type { AgentRunChanges } from '@/bindings/AgentRunChanges.ts';
+import type { AgentRunChoice } from '@/bindings/AgentRunChoice.ts';
+import type { AgentRunDefaults } from '@/bindings/AgentRunDefaults.ts';
 import type { AgentRunDetail } from '@/bindings/AgentRunDetail.ts';
 import type { AgentRunEvent } from '@/bindings/AgentRunEvent.ts';
 import type { AgentRunKind } from '@/bindings/AgentRunKind.ts';
@@ -29,7 +31,8 @@ import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { activityOfKind, activityProvider } from './activities.ts';
-import { asksEngine, engineLabel, engineLine, engineProvider, hasModelKey, retryBody } from './engines.ts';
+import { EngineFields, PairReasonNote } from './engine-fields.tsx';
+import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, skippedPhrase, worksOn } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
 
@@ -1095,7 +1098,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
               {t('Repository')}: <code>{run.repo}</code>
             </p>
           )}
-          {/* What a runner carries it out with; read-only until there is a picker (TEAM-39). */}
+          {/* What a runner carries it out with, as picked when the run was ordered (TEAM-39). */}
           {run.runnerId !== 'server' && (asksEngine(run) || run.runnerId !== null || !!run.repo) && (
             <p className="muted">
               {t('Engine')}: {engineLine(run)}
@@ -1222,7 +1225,7 @@ function SentToNote({ run }: { run: AgentRun }) {
 
 export type StartPreset = { kind: AgentRunKind; title: string; instructions?: string; hint: string };
 
-/** Starting a run: what to tell the agent, and with which model or runner. */
+/** Starting a run: what to tell the agent, and with which model or runner; a run in code also with which engine and provider (TEAM-39). */
 export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onStarted }: { issueKey: string; projectKey: string; preset: StartPreset; repo: string; onClose: () => void; onStarted: () => void }) {
   const settings = useAgentSettings();
   const inCode = preset.kind === 'implement' || preset.kind === 'review';
@@ -1240,17 +1243,29 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   // desktop app the computer it runs on comes first, when it takes this work.
   const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
   const [busy, run] = useBusy();
-  const fits = (runners.data ?? []).filter((runner) => runner.kinds.includes(preset.kind) && (runner.projects === null || runner.projects.some((key) => key.toUpperCase() === projectKey)));
+  const fits = (runners.data ?? []).filter((runner) => worksOn(runner, preset.kind, projectKey));
   const able = fits.filter((runner) => runner.online);
-  const usable = able.filter((runner) => !runner.pinnedOnly && (shared || runner.userId === user.id));
+  const usable = able.filter((runner) => !runner.pinnedOnly && (shared || runner.shared || runner.userId === user.id));
   // Who can be named: one's own (connected or not: the run waits), and services that are there.
   const nameable = fits.filter((runner) => runner.userId === user.id || (!runner.interactive && runner.online));
   const chosen = nameable.find((runner) => runner.id === onRunner) ?? null;
-  // The team's runner works with the requester's own key for the run's provider. This dialog has
-  // no engine picker yet (TEAM-39): its run is Claude Code with Anthropic.
-  const asked: Pick<AgentRun, 'engine' | 'provider'> = { engine: 'claude-code', provider: null };
   const keys = useRemote(() => (inCode ? api.get<PersonalKeyState[]>('/api/me/keys') : Promise.resolve([] as PersonalKeyState[])), [inCode]);
-  const needsKey = chosen !== null && chosen.shared && !hasModelKey(keys.data, asked);
+  // The engine and provider (TEAM-39): what the runners offer and the person's keys allow, filled
+  // in from the person's default, else the project's, else Claude Code with Anthropic.
+  const defaults = useRemote(
+    () => (inCode ? api.get<AgentRunDefaults>(`${BASE}/run-defaults?project=${encodeURIComponent(projectKey)}`) : Promise.resolve(null)),
+    [inCode, projectKey],
+  );
+  const pairs = pickablePairs(defaults.data ?? undefined);
+  const options = pairOptions({ pairs, runners: runners.data ?? null, kind: preset.kind, projectKey, userId: user.id, chosen, shared, keys: keys.data });
+  const seeded = seedChoice(defaults.data ?? undefined, options);
+  // The person's own pick; until then, what the defaults fill in.
+  const [picked, setPicked] = useState<AgentRunChoice | null>(null);
+  const choice = picked ?? seeded.choice;
+  const pickedOption = options.find((option) => samePair(option, choice));
+  const blocked = inCode && pickedOption !== undefined && !pickedOption.available;
+  const choiceProvider = settings.data?.providers.find((provider) => provider.id === choice.provider);
+  const choiceModels = useProviderModels(inCode ? choice.provider : undefined, choiceProvider?.apiUrl, choiceProvider?.models ?? []);
   const needsInstructions = preset.kind === 'custom' && !instructions.trim();
 
   function start(): void {
@@ -1262,6 +1277,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
         repo: inCode ? repository : null,
         shared: inCode && shared && !chosen,
         onRunner: inCode ? (chosen?.id ?? null) : null,
+        ...(inCode ? choiceBody(choice) : {}),
       });
       onStarted();
       onClose();
@@ -1275,7 +1291,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" disabled={busy || needsInstructions || needsKey} onClick={start}>
+          <Button variant="primary" icon="play" disabled={busy || needsInstructions || blocked} onClick={start}>
             {t('Start')}
           </Button>
         </>
@@ -1324,13 +1340,40 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
                 )}
               </>
             )}
-            {needsKey && (
-              <p className="agents-hold">
-                <Icon name="alert" size={14} />
-                {t('{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.', { name: chosen.name, provider: providerLabel(engineProvider(asked)) })}{' '}
-                <Link href="/settings/keys">{t('Add it in Settings → My keys')}</Link>
-              </p>
-            )}
+            <div className="agents-engine-pick">
+              <strong>{t('Engine and model')}</strong>
+              {seeded.skipped
+                .filter(() => picked === null)
+                .map((skipped) => (
+                  <p key={skipped.source} className="muted">
+                    {t(skippedPhrase(skipped), { pair: choiceLine(skipped.choice) })}
+                  </p>
+                ))}
+              {!picked && defaults.data && seeded.skipped.length === 0 && defaults.data.source !== 'organization' && (
+                <p className="muted">{defaults.data.source === 'personal' ? t('Filled in from your default.') : t('Filled in from this project’s default.')}</p>
+              )}
+              {defaults.error && <ErrorNote message={defaults.error} />}
+              <EngineFields
+                name="agents-start"
+                pairs={pairs}
+                options={options}
+                value={choice}
+                onChange={setPicked}
+                defaultModel={pairDefaultModel(defaults.data ?? undefined, choice)}
+                models={choiceModels.models}
+                modelsError={choiceModels.error}
+                onRefresh={choiceModels.refresh}
+                refreshing={choiceModels.refreshing}
+                refreshNote={choiceModels.note}
+                disabled={busy}
+              />
+              {blocked && (
+                <p className="agents-hold">
+                  <Icon name="alert" size={14} />
+                  {pickedOption?.reason && <PairReasonNote reason={pickedOption.reason} />}
+                </p>
+              )}
+            </div>
             {chosen && !chosen.online && (
               <p className="agents-hold">
                 <Icon name="alert" size={14} />
@@ -1380,6 +1423,7 @@ export function RunnerLine({ runner, owner }: { runner: AgentRunner; owner: stri
       <span className="agents-runner-kind">{runner.shared ? t('shared service') : runner.id === hereRunner() ? t('this computer') : runner.interactive ? t('computer') : t('service')}</span>
       <span className="muted">
         {owner} · {runner.kinds.map((kind) => t(kind)).join(', ')} · {runner.projects === null ? t('any project') : runner.projects.join(', ')}
+        {runner.engines.length > 0 && ` · ${enginesText(runner.engines)}`}
         {runner.pinnedOnly && ` · ${t('only what is sent to it')}`}
         {!runner.online && ` · ${t('last seen {when}', { when: timeAgo(runner.lastSeenAt) })}`}
       </span>

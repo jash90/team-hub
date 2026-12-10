@@ -300,7 +300,7 @@ export const polish: Record<string, string> = {
   breakdown: 'podział',
   triage: 'triage',
   summarize: 'podsumowanie',
-  '{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.': '„{name}” to runner zespołu i pracuje na Twoim własnym kluczu {provider}, którego jeszcze nie zapisałeś.',
+  '{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.': '„{name}” to runner zespołu i pracuje na Twoim własnym kluczu {provider}, którego jeszcze nie zapisano.',
   'Add it in Settings → My keys': 'Dodaj go w Ustawienia → Moje klucze',
   'shared service': 'wspólna usługa',
   // issues from a description
@@ -346,6 +346,7 @@ export const polish: Record<string, string> = {
   'USD per 1M tokens: input / output': 'USD za 1M tokenów: wejście / wyjście',
   'How many tokens the model reads at once': 'Liczba tokenów, które model czyta naraz',
   'Organization default': 'Domyślny model organizacji',
+  'The runner’s default': 'Domyślny model runnera',
   default: 'domyślny',
   'Search by name, id or vendor': 'Szukaj po nazwie, identyfikatorze lub producencie',
   Vendor: 'Producent',
@@ -371,4 +372,31 @@ export const polish: Record<string, string> = {
   'Prices were refreshed less than a minute ago; try again in a minute': 'Ceny odświeżono mniej niż minutę temu; spróbuj ponownie za minutę',
   'Someone else is refreshing the prices right now; these are the latest kept': 'Ktoś inny właśnie odświeża ceny; to najnowsze zapisane',
   'OpenRouter could not be reached; these are the prices kept from before': 'Nie udało się połączyć z OpenRouter; to ceny zapisane wcześniej',
+  // the engine and provider of a run in code (TEAM-39)
+  'Engine and model': 'Silnik i model',
+  'The program the runner carries the run out with.': 'Program, którym runner wykonuje zlecenie.',
+  'Whose models the engine uses, and whose key pays for them.': 'Czyich modeli używa silnik i czyj klucz za nie płaci.',
+  'Only the models the engine can use with this provider are listed.': 'Na liście są tylko modele, których silnik może użyć u tego dostawcy.',
+  '{name} does not offer {engine} with {provider}.': '„{name}” nie oferuje silnika {engine} z dostawcą {provider}.',
+  'The team’s runner offers it with your own {provider} key, which you have not stored yet.':
+    'Runner zespołu oferuje to z Twoim własnym kluczem {provider}, którego jeszcze nie zapisano.',
+  'Only other people’s runners offer it. Tick “Let anyone’s runner take it, not only mine” to let one of them take it.':
+    'Oferują to tylko runnery innych osób. Zaznacz „Pozwól podjąć je runnerowi dowolnej osoby, nie tylko mojemu”, aby mógł je podjąć któryś z nich.',
+  'No connected runner that works on this project offers {engine} with {provider}.': 'Żaden połączony runner, który pracuje dla tego projektu, nie oferuje silnika {engine} z dostawcą {provider}.',
+  'Your default, {pair}, cannot be picked right now, so the next one is filled in.': 'Twojego domyślnego wyboru ({pair}) nie da się teraz wybrać, więc wpisano następny.',
+  'This project’s default, {pair}, cannot be picked right now, so the next one is filled in.': 'Domyślnego wyboru projektu ({pair}) nie da się teraz wybrać, więc wpisano następny.',
+  'Filled in from your default.': 'Wpisano Twój domyślny wybór.',
+  'Filled in from this project’s default.': 'Wpisano domyślny wybór projektu.',
+  'See the runners': 'Zobacz runnery',
+  'engines: {engines}': 'silniki: {engines}',
+  'Your default for runs in code': 'Twój domyślny wybór dla zleceń w kodzie',
+  'The engine, model provider and model your runs in code start with when you order one. It wins over the project’s default and only fills in the choice, which you can always change before ordering. Without one: the project’s default, else Claude Code with Anthropic.':
+    'Silnik, dostawca modelu i model, od których zaczyna się wybór, gdy zlecasz pracę w kodzie. Wygrywa z domyślnym wyborem projektu i tylko wypełnia wybór, który zawsze możesz zmienić przed zleceniem. Bez niego: domyślny wybór projektu, a bez tego Claude Code z Anthropic.',
+  'Default for runs in code': 'Domyślny wybór dla zleceń w kodzie',
+  'The engine, model provider and model a run in code of this project starts with when it is ordered. A person’s own default wins over it, and either only fills in the choice, which can always be changed before ordering. Without one: Claude Code with Anthropic.':
+    'Silnik, dostawca modelu i model, od których zaczyna się wybór przy zlecaniu pracy w kodzie w tym projekcie. Własny domyślny wybór osoby wygrywa z nim, a każdy z nich tylko wypełnia wybór, który zawsze można zmienić przed zleceniem. Bez niego: Claude Code z Anthropic.',
+  'Set: {pair}': 'Ustawiono: {pair}',
+  'Not set.': 'Nie ustawiono.',
+  'Remove the default': 'Usuń domyślny wybór',
+  'Default removed': 'Usunięto domyślny wybór',
 };

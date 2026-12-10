@@ -61,6 +61,7 @@ export const polish: Record<string, string> = {
   'delegated on the web': 'zlecony w przeglądarce',
   'local only': 'tylko lokalnie',
   'The server has no run for this thread, so the web does not show it.': 'Serwer nie ma zlecenia dla tego wątku, więc nie widać go w przeglądarce.',
+  'The engine and the model provider its run asked for, chosen when it was ordered.': 'Silnik i dostawca modelu, o które prosi zlecenie tego wątku; wybrane przy zlecaniu.',
   '{count} turns': 'tury: {count}',
   Stop: 'Zatrzymaj',
   Resume: 'Wznów',

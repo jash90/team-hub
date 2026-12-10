@@ -17,6 +17,7 @@ pub mod providers;
 mod routes;
 pub mod rpc;
 mod runner_tools;
+pub mod run_defaults;
 pub mod runs;
 mod scheduled;
 mod schema;
@@ -132,15 +133,19 @@ impl Module for AgentsModule {
 
     /// What the project lets agents do by themselves is kept under its id.
     /// Their runners in that organization: a runner works with its person's token, which went with
-    /// the membership, and one called by its id there must not be theirs any more.
+    /// the membership, and one called by its id there must not be theirs any more. Their own
+    /// default for runs in code there goes too (TEAM-39).
     fn member_removed(&self, tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
         tx.execute("DELETE FROM agent_runner WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
 
-        Ok(())
+        run_defaults::forget_person(tx, org_id, user_id)
     }
 
+    /// The project's default for runs in code goes with it too (TEAM-39).
     fn project_deleting(&self, tx: &Tx, project_id: Id) -> ApiResult<()> {
-        proposals::forget_trust(tx, project_id)
+        proposals::forget_trust(tx, project_id)?;
+
+        run_defaults::forget_project(tx, project_id)
     }
 
     /// The runs of an organization that is being deleted (TEAM-63): their transcripts and

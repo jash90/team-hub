@@ -32,6 +32,9 @@ pub struct RunnerWork {
     pub online: bool,
     pub last_seen_at: String,
     pub active: Vec<RunnerActive>,
+    /// What it carries the work out with, as `engine/provider` pairs (agent runs, TEAM-39); empty
+    /// for work that has no engines.
+    pub engines: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -129,6 +132,7 @@ mod tests {
                 online,
                 last_seen_at: seen.into(),
                 active: vec![],
+                engines: vec![],
             }],
         }
     }

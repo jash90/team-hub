@@ -155,6 +155,9 @@ nothing and records a `tool` event "Found existing issues" with
 | `POST /runs/{id}/answer` `{ text }` | `AgentRunDetail` (adds an `answer` event; `waiting` → `running`) |
 | `POST /proposals/{id}/decide` `{ approve, note? }` | `AgentRunDetail` (applies the proposal when approved) |
 | `GET /runners` | `AgentRunner[]` the caller may see (their own, and shared ones) |
+| `GET /run-defaults?project=` | `AgentRunDefaults` `{ personal, project, resolved, source, pairs }` (TEAM-39, see "Defaults for runs in code"): the caller's own default in their organization, the project's (with `project`, a key the caller may see; 404 otherwise), the one that wins and where from (`personal`, `project` or `organization`), and every engine and provider that work together with the model a run for them gets when none is picked |
+| `PUT /run-defaults/personal` `{ engine, provider, model? }` or `null` | `AgentRunDefaults`: the caller's own default in their organization, or none; 400 for a pair that does not work together or a model the engine cannot use with the provider |
+| `PUT /projects/{key}/run-default` `{ engine, provider, model? }` or `null` (administrators of the project) | `AgentRunDefaults` with the project's default, or none; 400 as above |
 | `GET /settings`, `PUT /settings` (owners of the organization) | the model provider the server asks (Anthropic, OpenAI, OpenRouter or Z.AI), and for each provider its key (hint only), address and default model; which run kinds the server carries out. An OpenRouter default model is checked against its catalog (400 when it is not there, 502 when the catalog cannot be had); while another caller fetches the catalog for the first time, the save waits for that fetch. A fetch that times out (20 seconds) gives the save 502, OpenRouter could not be reached; a save still waiting once that fetch's 20 seconds are up fetches the catalog again itself, so a save can take about 40 seconds in all. 503 only when yet another caller has taken that second fetch over |
 | `GET /providers/{id}/models?refresh=` | `AgentModel[]` `{ id, name, inputPrice, outputPrice, contextLength, supportsTools, created, pricesAsOf }` (USD per million tokens; `created` in Unix seconds where OpenRouter says; `pricesAsOf` the day a provider's own prices were written down, or the moment OpenRouter's catalog was fetched) for anyone in the organization: Anthropic's, OpenAI's or Z.AI's list, or OpenRouter's catalog of models that call tools, fetched from OpenRouter and kept for six hours; 502 when OpenRouter cannot be reached and none is kept, 503 ("being fetched; try again shortly") while the first fetch is under way; `refresh=true` has the catalog fetched again (the model picker's "refresh prices", TEAM-11), unless a fetch of that address began less than a minute ago |
 | `POST /providers/{id}/models/refresh` | `AgentModelsRefresh` `{ models, outcome }` for anyone in the organization (TEAM-12): the models as `refresh=true` gives them, and how the refresh went, so the picker can say why the prices did not change: `fetched` (asked now), `throttled` (a fetch of that address began less than a minute ago, so OpenRouter was not asked), `busy` (another reader is fetching it right now; the catalog kept is served), `unreachable` (OpenRouter was asked and could not be had, now or by a fetch that began less than a minute ago, which is not repeated before the minute is out (TEAM-95); the catalog kept is served with 200), or `listed` for a provider without a catalog. 502 and 503 as above when nothing is kept |
@@ -249,6 +252,37 @@ runner, also for Claude Code with Anthropic) has `engineUnserved: true`, and the
 "No runner supports the Codex engine with OpenAI right now", or for a run sent by name to a
 connected runner, that this runner does not announce the engine. It stays queued and is taken as
 soon as such a runner claims.
+
+### Defaults for runs in code (TEAM-39)
+
+The web orders a run in code (`implement`, `review`) with an engine, a provider and a model picked
+in the dialog. The picker offers every pair that works together, and lets one be picked when a
+runner would be offered the run and announces the pair: the runner it is sent to by name, or in the
+queue a connected runner that works on the project and the kind and takes the requester's runs
+(their own, the team's, or anyone's when the run is shared). On the team's runner the requester also
+needs their key for the provider (Settings → My keys). Claude Code with Anthropic can always be
+picked for the queue, where such a run waits for a runner as before. A pair that cannot be picked is
+shown with why. The model list holds what the engine can use with the provider (on Z.AI no Claude
+model, on OpenRouter only `anthropic/…` ones, as the desktop runner checks). Left at its default
+entry, shown as the runner's default with the model it likely gets (`AgentRunPair.defaultModel`:
+the organization's default of the provider when the engine can use it, else the provider's own),
+the run names no model, and the runner chooses it as before: the provider's default, for Anthropic
+the runner's own setting, for Codex the engine's own. A model picked, or named by the default the
+picker started from, is named on the run.
+
+The picker starts with the person's own default, else the project's, else Claude Code with
+Anthropic and the organization's default model, passing over a default that cannot be picked now
+and saying so. A person sets theirs in Settings → AI agents, an administrator of a project the
+project's in its settings (AI agent); each is a settings row of the organization
+(`agent_run_default:user:<id>`, `agent_run_default:project:<id>`), gone with the membership and
+with the project. A default only fills the picker. The server applies none: a run that names no
+engine and no provider is Claude Code with Anthropic, also when the desktop app, a scheduled task or
+Retry orders it. `POST /issues/{key}/runs` checks the pair it is given as above; a queued run whose
+pair no connected runner serves still waits (`engineUnserved`), and one whose requester has no key
+waits for the key.
+
+The Runners page shows each runner's engines with their providers (`RunnerWork.engines`, as
+`engine/provider` pairs), and the desktop app shows the engine and provider of a thread's run.
 
 `provider` on a run the server carried out is still whom the server asked; while the server holds
 a run, and after, that is what it shows. A runner that takes a run keeps the provider the run asked

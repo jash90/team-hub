@@ -1,7 +1,7 @@
 //! The routes of `docs/agent-runs.md`: for people, for runners, and the settings.
 
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use hub_app::access::project_access;
@@ -13,9 +13,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::proposals::{self, Decision, Report, Settlement};
+use crate::run_defaults;
 use crate::runs::{self, Claim, Heartbeat, NewEvent, NewRun, RunFilter, RunPatch, AI_LABEL};
 use crate::settings::{self, SettingsInput};
-use crate::types::{AgentModel, AgentModelsRefresh, AgentProposal, AgentProposalKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunner, AgentSettings, AgentTrust};
+use crate::types::{
+    AgentModel, AgentModelsRefresh, AgentProposal, AgentProposalKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunChoice, AgentRunDefaults, AgentRunDetail,
+    AgentRunner, AgentSettings, AgentTrust,
+};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -41,6 +45,9 @@ pub fn router() -> Router<App> {
         .route("/providers/{id}/models/refresh", post(refresh_provider_models))
         .route("/projects/{key}/trust", get(get_trust).put(put_trust))
         .route("/projects/{key}/runs", post(start_project_run))
+        .route("/run-defaults", get(get_run_defaults))
+        .route("/run-defaults/personal", put(put_personal_run_default))
+        .route("/projects/{key}/run-default", put(put_project_run_default))
 }
 
 /// What a runner does is recorded under the agent's name, so the requester hears about it.
@@ -168,6 +175,38 @@ async fn put_trust(State(app): State<App>, user: AuthUser, Path(key): Path<Strin
             tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))?;
 
             proposals::trust(tx, access.id)
+        })
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+struct DefaultsQuery {
+    /// The project the run is for; absent: the caller's own default alone (their settings).
+    project: Option<String>,
+}
+
+/// What the picker of a run in code starts with (TEAM-39): the caller's default, the project's,
+/// the one that wins, and the pairs there are.
+async fn get_run_defaults(State(app): State<App>, user: AuthUser, Query(query): Query<DefaultsQuery>) -> Reply<AgentRunDefaults> {
+    app.run(move |app| app.read(|connection| run_defaults::defaults(connection, &user, query.project.as_deref()))).await.map(Json)
+}
+
+/// The caller's own default in this organization; `null` clears it.
+async fn put_personal_run_default(State(app): State<App>, user: AuthUser, Json(choice): Json<Option<AgentRunChoice>>) -> Reply<AgentRunDefaults> {
+    app.run(move |app| app.write(user.actor(), |tx| run_defaults::set_personal(tx, &user, choice.as_ref()))).await.map(Json)
+}
+
+/// The project's default, for its administrators; `null` clears it.
+async fn put_project_run_default(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(choice): Json<Option<AgentRunChoice>>) -> Reply<AgentRunDefaults> {
+    app.run(move |app| {
+        app.write(user.actor(), |tx| {
+            let saved = run_defaults::set_project(tx, &user, &key, choice.as_ref())?;
+            let access = project_access(tx, &user, &key)?;
+            tx.emit("project.updated", Some(access.id), None, json!({ "key": access.key }))?;
+
+            Ok(saved)
         })
     })
     .await
