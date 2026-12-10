@@ -54,7 +54,7 @@ test('the refusal and the page’s words are in Polish too', () => {
   for (const phrase of [
     'People’s own runners and the desktop app clone it as the person who runs them, so they can still test it.',
     'Save anyway, for our own runners',
-    'No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect the repository in the project’s GitHub settings, or leave the field empty.',
+    'No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect it to the project through the GitHub App, or leave the field empty.',
   ]) {
     assert.ok(phrase in polish, phrase);
   }

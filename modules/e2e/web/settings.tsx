@@ -68,7 +68,7 @@ export function RepoRefusal({ message, disabled, onKeep }: { message: string; di
 export function RepoUnreachableNote({ repo }: { repo: string }) {
   return (
     <div className="note" role="status">
-      {t('No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect the repository in the project’s GitHub settings, or leave the field empty.', { repo })}
+      {t('No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect it to the project through the GitHub App, or leave the field empty.', { repo })}
     </div>
   );
 }

@@ -278,8 +278,8 @@ export const polish: Record<string, string> = {
   'People’s own runners and the desktop app clone it as the person who runs them, so they can still test it.':
     'Własne runnery ludzi i aplikacja desktopowa klonują je jako osoba, która je uruchamia, więc nadal mogą je testować.',
   'Save anyway, for our own runners': 'Zapisz mimo to, dla naszych własnych runnerów',
-  'No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect the repository in the project’s GitHub settings, or leave the field empty.':
-    'Żadna instalacja aplikacji GitHub organizacji nie sięga do {repo}: wspólny runner nie może go sklonować, mogą to zrobić tylko własne runnery ludzi i aplikacja desktopowa. Połącz repozytorium w ustawieniach GitHub projektu albo zostaw pole puste.',
+  'No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect it to the project through the GitHub App, or leave the field empty.':
+    'Żadna instalacja aplikacji GitHub organizacji nie sięga do {repo}: wspólny runner nie może go sklonować, mogą to zrobić tylko własne runnery ludzi i aplikacja desktopowa. Połącz je z projektem przez aplikację GitHub albo zostaw pole puste.',
   'What a job runs unless it names another. Empty: the repository’s default branch.':
     'To, co jest testowane, jeśli przy uruchomieniu nie wskazano inaczej. Puste: domyślna gałąź repozytorium.',
   'Directory of the suite': 'Katalog testów',
