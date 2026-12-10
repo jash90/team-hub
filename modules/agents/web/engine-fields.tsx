@@ -4,8 +4,9 @@ import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 import type { AgentRunChoice } from '@/bindings/AgentRunChoice.ts';
 import { ErrorNote, Field } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
+import { Link } from '@/router.tsx';
 
-import { engineLabel, engineModels, samePair, type PairOption } from './engines.ts';
+import { engineLabel, engineModels, samePair, type PairOption, type PairReason } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { providerLabel } from './models.ts';
 
@@ -50,8 +51,12 @@ export function EngineFields({ pairs, options, value, onChange, defaultModel, mo
 
   return (
     <>
-      <Field label={t('Engine')} hint={t('The program the runner carries the run out with.')}>
-        <div className="agents-engines" role="radiogroup" aria-label={t('Engine')}>
+      {/* Not a Field: its <label> would wrap the radios, so a click on the caption picked the first one. */}
+      <div className="field">
+        <span className="field-label" id={`${name}-engine-label`}>
+          {t('Engine')}
+        </span>
+        <div className="agents-engines" role="radiogroup" aria-labelledby={`${name}-engine-label`} aria-describedby={`${name}-engine-hint`}>
           {engines.map((engine) => (
             <label key={engine} className="agents-where">
               <input type="radio" name={`${name}-engine`} checked={value.engine === engine} disabled={disabled} onChange={() => pickEngine(engine)} />
@@ -61,31 +66,46 @@ export function EngineFields({ pairs, options, value, onChange, defaultModel, mo
             </label>
           ))}
         </div>
-      </Field>
-      <Field label={t('Model provider')} hint={t('Whose models the engine uses, and whose key pays for them.')}>
-        <div className="agents-engines" role="radiogroup" aria-label={t('Model provider')}>
+        <span className="field-hint" id={`${name}-engine-hint`}>
+          {t('The program the runner carries the run out with.')}
+        </span>
+      </div>
+      <div className="field">
+        <span className="field-label" id={`${name}-provider-label`}>
+          {t('Model provider')}
+        </span>
+        <div className="agents-engines" role="radiogroup" aria-labelledby={`${name}-provider-label`} aria-describedby={`${name}-provider-hint`}>
           {providers.map(({ engine, provider }) => {
             const option = optionOf(engine, provider);
             const blocked = option !== undefined && !option.available;
+            const picked = value.provider === provider;
 
             return (
               <label key={provider} className={blocked ? 'agents-where agents-where-off' : 'agents-where'}>
                 <input
                   type="radio"
                   name={`${name}-provider`}
-                  checked={value.provider === provider}
-                  disabled={disabled || (blocked && value.provider !== provider)}
+                  checked={picked}
+                  disabled={disabled || (blocked && !picked)}
                   onChange={() => onChange({ engine, provider, model: null })}
                 />
                 <span>
                   <strong>{providerLabel(provider)}</strong>
-                  {option?.reason && <span className="muted">{t(option.reason.phrase, option.reason.values)}</span>}
+                  {/* The reason of the pair picked is given under the picker, by whoever holds the run back. */}
+                  {option?.reason && !picked && (
+                    <span className="muted">
+                      <PairReasonNote reason={option.reason} />
+                    </span>
+                  )}
                 </span>
               </label>
             );
           })}
         </div>
-      </Field>
+        <span className="field-hint" id={`${name}-provider-hint`}>
+          {t('Whose models the engine uses, and whose key pays for them.')}
+        </span>
+      </div>
       <Field label={t('Model')} hint={t('Only the models the engine can use with this provider are listed.')}>
         <ModelPicker
           provider={value.provider}
@@ -101,6 +121,27 @@ export function EngineFields({ pairs, options, value, onChange, defaultModel, mo
         />
         {modelsError && <ErrorNote message={modelsError} />}
       </Field>
+    </>
+  );
+}
+
+/** Why a pair cannot be picked now, with the link to where it is put right. */
+export function PairReasonNote({ reason }: { reason: PairReason }) {
+  return (
+    <>
+      {t(reason.phrase, reason.values)}
+      {reason.fix === 'keys' && (
+        <>
+          {' '}
+          <Link href="/settings/keys">{t('Add it in Settings → My keys')}</Link>
+        </>
+      )}
+      {reason.fix === 'runners' && (
+        <>
+          {' '}
+          <Link href="/runners">{t('See the runners')}</Link>
+        </>
+      )}
     </>
   );
 }

@@ -300,7 +300,7 @@ export const polish: Record<string, string> = {
   breakdown: 'podział',
   triage: 'triage',
   summarize: 'podsumowanie',
-  '{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.': '„{name}” to runner zespołu i pracuje na Twoim własnym kluczu {provider}, którego jeszcze nie zapisałeś.',
+  '{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.': '„{name}” to runner zespołu i pracuje na Twoim własnym kluczu {provider}, którego jeszcze nie zapisano.',
   'Add it in Settings → My keys': 'Dodaj go w Ustawienia → Moje klucze',
   'shared service': 'wspólna usługa',
   // issues from a description
@@ -376,7 +376,7 @@ export const polish: Record<string, string> = {
   'The program the runner carries the run out with.': 'Program, którym runner wykonuje zlecenie.',
   'Whose models the engine uses, and whose key pays for them.': 'Czyich modeli używa silnik i czyj klucz za nie płaci.',
   'Only the models the engine can use with this provider are listed.': 'Na liście są tylko modele, których silnik może użyć u tego dostawcy.',
-  '{name} does not offer {engine} with {provider}.': '{name} nie oferuje silnika {engine} z dostawcą {provider}.',
+  '{name} does not offer {engine} with {provider}.': '„{name}” nie oferuje silnika {engine} z dostawcą {provider}.',
   'The team’s runner offers it with your own {provider} key, which you have not stored yet.':
     'Runner zespołu oferuje to z Twoim własnym kluczem {provider}, którego jeszcze nie zapisano.',
   'Only other people’s runners offer it. Tick “Let anyone’s runner take it, not only mine” to let one of them take it.':

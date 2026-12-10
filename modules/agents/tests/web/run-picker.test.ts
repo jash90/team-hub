@@ -247,6 +247,58 @@ test('the dialog shows a pair that cannot be picked greyed out with the reason, 
   assert.equal((markup.match(/type="radio"[^>]*disabled=""/g) ?? []).length, 2, markup);
 });
 
+/** The picker's markup for the choice shown, with `options` deciding what can be picked. */
+function pickerMarkup(value: typeof FALLBACK_CHOICE, list: PairOption[]): string {
+  return render(
+    h(EngineFields, { name: 'test', pairs: pickablePairs(defaults), options: list, value, onChange: () => undefined, defaultModel: undefined, models: [], modelsError: null }),
+  );
+}
+
+test('a pair that cannot be picked carries the link to where it is put right', () => {
+  // The team's runner offers Z.AI, but the person's key is missing: the way to Settings → My keys.
+  assert.match(pickerMarkup(FALLBACK_CHOICE, options({ runners: [cloud], keys: keys('anthropic_api_key') })), /href="\/settings\/keys"[^>]*>Add it in Settings → My keys</);
+  // No connected runner offers it: the way to the runners.
+  assert.match(pickerMarkup(FALLBACK_CHOICE, options()), /href="\/runners"[^>]*>See the runners</);
+});
+
+test('the reason of the pair picked is not given twice: the dialog gives it under the picker', () => {
+  // Only Z.AI is held back: the person has every other key.
+  const blocked = options({ runners: [cloud], keys: keys('anthropic_api_key', 'openrouter_api_key', 'openai_api_key') });
+
+  assert.equal(of(blocked, 'claude-code', 'zai').available, false);
+  assert.match(pickerMarkup(FALLBACK_CHOICE, blocked), /Z\.AI key, which you have not stored yet/);
+  assert.doesNotMatch(pickerMarkup(zaiChoice, blocked), /which you have not stored yet/);
+  // The other pairs that cannot be picked still give theirs.
+  assert.match(pickerMarkup(zaiChoice, options()), /No connected runner that works on this project offers Claude Code with OpenRouter\./);
+});
+
+test('the engine and provider radios sit in no outer label, and each group is named by its caption', () => {
+  const markup = pickerMarkup(FALLBACK_CHOICE, options({ runners: [cloud], keys: keys('anthropic_api_key') }));
+  let depth = 0;
+  let deepest = 0;
+
+  // A label in a label ties the first radio to both, so a click on the caption picked it.
+  for (const tag of markup.matchAll(/<(\/?)label\b/g)) {
+    depth += tag[1] ? -1 : 1;
+    deepest = Math.max(deepest, depth);
+  }
+
+  assert.equal(deepest, 1, markup);
+
+  const groups = [...markup.matchAll(/role="radiogroup"[^>]*aria-labelledby="([^"]+)"[^>]*aria-describedby="([^"]+)"/g)];
+  assert.equal(groups.length, 2, markup);
+
+  for (const [, labelledBy, describedBy] of groups) {
+    assert.match(markup, new RegExp(`id="${labelledBy}"`));
+    assert.match(markup, new RegExp(`id="${describedBy}"`));
+  }
+
+  assert.match(markup, /id="test-engine-label"[^>]*>Engine</);
+  assert.match(markup, /id="test-provider-label"[^>]*>Model provider</);
+  // The model keeps its own field.
+  assert.match(markup, /class="field-label">Model</);
+});
+
 test('the Runners page names the engines each runner announced', () => {
   assert.deepEqual(pairsAsEngines(['claude-code/anthropic', 'claude-code/zai', 'codex/openai', 'own-loop/anthropic', 'codex/mistral']), [
     { engine: 'claude-code', providers: ['anthropic', 'zai'] },
@@ -288,6 +340,13 @@ test('every phrase of the picker and of the defaults has its Polish, with the sa
   for (const phrase of phrases) {
     assert.ok(polish[phrase], `no Polish for ${phrase}`);
     assert.deepEqual(holes(polish[phrase]), holes(phrase), phrase);
+  }
+
+  // A runner's name is quoted, as in the other phrases that name it, and a key not stored yet is said one way.
+  assert.ok(polish['{name} does not offer {engine} with {provider}.'].startsWith('„{name}”'));
+
+  for (const phrase of ['{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.', 'The team’s runner offers it with your own {provider} key, which you have not stored yet.']) {
+    assert.match(polish[phrase], /którego jeszcze nie zapisano\.$/, phrase);
   }
 
   // The checkbox the reason names is the one the dialog shows.

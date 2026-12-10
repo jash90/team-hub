@@ -31,7 +31,7 @@ import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { activityOfKind, activityProvider } from './activities.ts';
-import { EngineFields } from './engine-fields.tsx';
+import { EngineFields, PairReasonNote } from './engine-fields.tsx';
 import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, skippedPhrase, worksOn } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
@@ -1370,9 +1370,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
               {blocked && (
                 <p className="agents-hold">
                   <Icon name="alert" size={14} />
-                  {pickedOption?.reason && t(pickedOption.reason.phrase, pickedOption.reason.values)}{' '}
-                  {pickedOption?.reason?.fix === 'keys' && <Link href="/settings/keys">{t('Add it in Settings → My keys')}</Link>}
-                  {pickedOption?.reason?.fix === 'runners' && <Link href="/runners">{t('See the runners')}</Link>}
+                  {pickedOption?.reason && <PairReasonNote reason={pickedOption.reason} />}
                 </p>
               )}
             </div>

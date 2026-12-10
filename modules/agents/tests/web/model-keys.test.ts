@@ -61,7 +61,7 @@ test('the launch form names the provider whose key is missing, in Polish', () =>
   assert.ok(source.includes(`phrase: '${missing}'`));
   assert.equal(
     polish[missing].replace('{name}', 'Cloud').replace('{provider}', 'Anthropic'),
-    '„Cloud” to runner zespołu i pracuje na Twoim własnym kluczu Anthropic, którego jeszcze nie zapisałeś.',
+    '„Cloud” to runner zespołu i pracuje na Twoim własnym kluczu Anthropic, którego jeszcze nie zapisano.',
   );
 });
 
