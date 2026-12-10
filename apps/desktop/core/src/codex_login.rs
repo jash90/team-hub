@@ -236,7 +236,10 @@ impl CodexSignIn {
     pub fn wait(&self) -> CodexSignInView {
         let Some(child) = lock(&self.login).child.clone() else { return self.view() };
         let status = loop {
-            match lock(&child).try_wait() {
+            // Not held while it sleeps: `cancel` takes it to stop the sign-in.
+            let ended = lock(&child).try_wait();
+
+            match ended {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) => std::thread::sleep(Duration::from_millis(100)),
                 Err(_) => break None,
@@ -848,7 +851,11 @@ mod tests {
         };
 
         std::thread::sleep(Duration::from_millis(200));
+
+        let began = Instant::now();
+
         codex.cancel();
+        assert!(began.elapsed() < Duration::from_secs(5), "cancelling does not wait for the sign-in to end by itself");
 
         let waited = waiting.join().unwrap();
 
