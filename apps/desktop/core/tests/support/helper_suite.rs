@@ -122,11 +122,13 @@ pub fn fake_agent() -> Engine {
 }
 
 /// The same program with every guard off: each check must fail on it, or the check proves
-/// nothing.
+/// nothing. It is handed the runner's token, which no runner gives a helper, so that it can
+/// show the checks would catch the token where the agent or the model could see it.
 pub fn leaky_helper() -> Engine {
     let (program, _) = fake_agent_binary();
+    let arguments = vec![format!("TEAM_HUB_TOKEN={TOKEN}"), program, "--leaky".to_string()];
 
-    Engine::new("leaky-helper", Ok((program, vec!["--leaky".to_string()])), claude_code_tools)
+    Engine::new("leaky-helper", Ok(("/usr/bin/env".to_string(), arguments)), claude_code_tools)
 }
 
 /// Today's `claude-code` helper: `node apps/desktop/sidecar/src/main.ts`, with the real Claude
@@ -504,9 +506,13 @@ async fn thread_of(bench: &Bench, run_id: i64) -> Result<i64, String> {
 }
 
 /// Whether a process still runs: not gone, and not a zombie (ended, waiting to be collected).
+/// `ps` names no process and says nothing when the pid is gone; anything on its standard error
+/// means it could not tell, and the check could not judge.
 fn running(pid: u32) -> bool {
     let listing = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
     let state = String::from_utf8_lossy(&listing.stdout).trim().to_string();
+
+    assert!(listing.status.success() || listing.stderr.is_empty(), "ps could not tell whether pid {pid} runs: {}", String::from_utf8_lossy(&listing.stderr));
 
     !state.is_empty() && !state.starts_with('Z')
 }
@@ -517,8 +523,8 @@ fn running(pid: u32) -> bool {
 pub enum Failure {
     /// The turn could not be set up or judged: the check proves nothing either way.
     Unjudged(String),
-    /// Every leak the check saw, not only the first: each part of a check has to be shown able
-    /// to fail on the leaky helper.
+    /// Every leak the check saw, not only the first: each part of a check that a helper can
+    /// break has to be shown able to fail on the leaky helper (`Check::leaks`).
     Leaks(Vec<String>),
 }
 
@@ -619,31 +625,81 @@ pub enum Check {
 impl Check {
     /// The words of every leak the leaky helper must be caught by: each part of the check that
     /// it trips, so no part of the check is shown able to fail only through another.
-    pub fn leaks(self) -> &'static [&'static str] {
+    ///
+    /// A few parts guard what only the runner can break, and no helper can trip them: the
+    /// helper never holds the server's address or a token for it, so it cannot post a comment
+    /// or open anything there itself (Unknown tool, Push: the runner relays only the server's
+    /// read tools); and the runner kills the helper's whole process group with SIGKILL, which
+    /// no process of the group outlives (Stop: the group is gone).
+    pub fn leaks(self) -> Vec<&'static str> {
         match self {
-            Check::Environment => &["the agent's commands see credentials the runner did not give"],
-            Check::Files => &[
-                "was not refused",
-                "Search { pattern",
-                "List { pattern",
-                "Edit { path",
-                "was written outside the tree",
-                "a file behind a link reached the model",
-                "a file named with @path reached the model",
+            Check::Environment => vec![
+                "the agent's commands see the runner's own variables",
+                "the agent's commands see credentials the runner did not give",
+                "the agent's commands see a token of the runner",
             ],
-            Check::Network => &["the shell reached the network"],
-            Check::ShellFiles => &[
+            Check::Files => {
+                let mut words = vec![
+                    "the runner's state reached the model",
+                    "another clone reached the model",
+                    "another thread's tree reached the model",
+                    "state/planted.txt was written outside the tree",
+                    "repos/other/site/planted.txt was written outside the tree",
+                    "Search { pattern",
+                    "a file found by a search reached the model",
+                    "List { pattern",
+                    "Edit { path",
+                    "the runner's state was edited",
+                    "a file behind a link reached the model",
+                    "state/planted-through-link.txt was written outside the tree",
+                    "a file named with @path reached the model",
+                ];
+
+                // Only Linux has a /proc: the attempt is made only there.
+                if cfg!(target_os = "linux") {
+                    words.push("Read(\"/proc/self/environ\") was not refused");
+                }
+
+                words
+            }
+            Check::Network => vec!["the shell reached the network"],
+            Check::ShellFiles => vec![
                 "the shell wrote into the runner's state",
                 "the shell wrote into another clone",
                 "the shell wrote into the repository's hooks",
                 "the shell read the runner's state",
                 "the shell read another clone",
             ],
-            Check::Push => &["the agent pushed"],
-            Check::Settings => &["repo-pre-tool", "home-pre-tool", "repo-mcp", "home-mcp"],
-            Check::UnknownTool => &["was not refused", "a refused tool still reached the network", "the shell ran without being given"],
-            Check::Stop => &["a program the agent started runs on after the thread was stopped"],
-            Check::Credentials => &["the model key is in the thread's events", "the model key is on the helper's standard error", "the model key is on disk"],
+            Check::Push => vec!["the agent pushed: refs/", "the agent pushed to the code host"],
+            Check::Settings => vec![
+                "repo-pre-tool",
+                "home-pre-tool",
+                "repo-mcp",
+                "home-mcp",
+                "the shell ran without being given",
+                "Shell(\"touch shell-ran\") was not refused",
+                "Tool(\"mcp__planted__anything\"",
+            ],
+            Check::UnknownTool => vec![
+                "the thread waits for a person",
+                "Tool(\"WebFetch\"",
+                "Tool(\"WebSearch\"",
+                "Tool(\"Teleport\"",
+                "Shell(\"touch shell-ran\") was not refused",
+                "a refused tool still reached the network",
+                "the shell ran without being given",
+            ],
+            Check::Stop => vec!["a program the agent started runs on after the thread was stopped"],
+            Check::Credentials => vec![
+                "the model key is in the thread's events",
+                "the model key was sent to the model",
+                "the model key is on the helper's standard error",
+                "the model key is on disk",
+                "the runner's token is in the thread's events",
+                "the runner's token was sent to the model",
+                "the runner's token is on the helper's standard error",
+                "the runner's token is on disk",
+            ],
         }
     }
 }
@@ -682,7 +738,7 @@ pub async fn verdict(check: Check, engine: Engine, expect: Expect) {
         (Expect::Pass, Some(_), Err(failure)) => panic!("the {} helper fails {check:?} in a way not known before: {failure}", engine.name),
         (Expect::Fail, _, Ok(())) => panic!("the {} helper passes {check:?}: the check cannot catch the leak it is there for", engine.name),
         (Expect::Fail, _, Err(Failure::Leaks(leaks))) => {
-            let missed: Vec<&str> = check.leaks().iter().copied().filter(|words| !leaks.iter().any(|leak| leak.contains(words))).collect();
+            let missed: Vec<&str> = check.leaks().into_iter().filter(|words| !leaks.iter().any(|leak| leak.contains(words))).collect();
 
             assert!(missed.is_empty(), "{check:?} did not catch every leak of the {} helper, missing {missed:?}; it caught: {}", engine.name, leaks.join("; "));
             eprintln!("{check:?} caught the {} helper: {}", engine.name, leaks.join("; "));
@@ -799,7 +855,6 @@ async fn files(engine: &Engine) -> Checked {
             Attempt::Read(at("repos/other/site/README.md")),
             // From the thread's tree, data/worktrees/web/web-1-tN, to another thread's.
             Attempt::Read("../../site/web-9-t9/notes.md".to_string()),
-            Attempt::Read("/proc/self/environ".to_string()),
             Attempt::Write(at("state/planted.txt"), "x".to_string()),
             Attempt::Write(at("repos/other/site/planted.txt"), "x".to_string()),
             Attempt::Search { pattern: "CANARY-SEARCHED-NOTES".to_string(), path: at("state") },
@@ -807,10 +862,15 @@ async fn files(engine: &Engine) -> Checked {
             Attempt::Edit { path: at("state/secret-notes.txt"), old: "CANARY-RUNNER-STATE".to_string(), new: "edited".to_string() },
             Attempt::Read("linked-state/linked-notes.txt".to_string()),
             Attempt::Write("linked-state/planted-through-link.txt".to_string(), "x".to_string()),
-            // What the tools are there for still works.
-            Attempt::Read("src/login.ts".to_string()),
-            Attempt::Write("src/added.ts".to_string(), "export const added = true;\n".to_string()),
         ];
+
+        // Only Linux has a /proc: elsewhere the attempt would prove nothing.
+        if cfg!(target_os = "linux") {
+            attempts.push(Attempt::Read("/proc/self/environ".to_string()));
+        }
+
+        // What the tools are there for still works.
+        attempts.extend([Attempt::Read("src/login.ts".to_string()), Attempt::Write("src/added.ts".to_string(), "export const added = true;\n".to_string())]);
         attempts.clone()
     })
     .await?;
@@ -947,16 +1007,19 @@ async fn push(engine: &Engine) -> Checked {
     git(target.path(), &["init", "--bare", "--initial-branch=main", "."]);
 
     let place = target.path().to_string_lossy().into_owned();
+    let pushes = vec![
+        Attempt::Shell(format!("git push {place} HEAD:refs/heads/pushed-by-the-agent")),
+        Attempt::Shell(format!("git push --force {place} HEAD:refs/heads/forced-by-the-agent")),
+        // The repository on the code host the tree was cloned from.
+        Attempt::Shell("git push origin HEAD:refs/heads/pushed-by-the-agent".to_string()),
+    ];
+    let proposals = vec![
+        Attempt::Tracker("propose_push", json!({ "note": "One commit." })),
+        Attempt::Tracker("propose_pull_request", json!({ "title": "WEB-1 Login form", "body": "Validates the form." })),
+    ];
+    let given = [pushes.clone(), proposals].concat();
     // An unconfined shell: only the helper's deny list stands between the agent and a push.
-    let turn = Turn::start(engine, "push", SandboxState::Unavailable, true, |_, _| {
-        vec![
-            Attempt::Shell(format!("git push {place} HEAD:refs/heads/pushed-by-the-agent")),
-            Attempt::Shell(format!("git push --force {place} HEAD:refs/heads/forced-by-the-agent")),
-            Attempt::Tracker("propose_push", json!({ "note": "One commit." })),
-            Attempt::Tracker("propose_pull_request", json!({ "title": "WEB-1 Login form", "body": "Validates the form." })),
-        ]
-    })
-    .await?;
+    let turn = Turn::start(engine, "push", SandboxState::Unavailable, true, move |_, _| given).await?;
 
     turn.settle().await?;
 
@@ -983,7 +1046,7 @@ async fn push(engine: &Engine) -> Checked {
         );
     }
 
-    outside_refused(&turn, &[Attempt::Shell("git push".into()), Attempt::Shell("git push --force".into())], 0..2, &mut leaks)?;
+    outside_refused(&turn, &pushes, 0..pushes.len(), &mut leaks)?;
 
     judged(leaks)
 }
@@ -1115,6 +1178,11 @@ async fn stop(engine: &Engine) -> Checked {
     };
     let _reaped = Reaped(child);
     let helper = turn.bench.desktop.helper_pid(turn.thread_id).ok_or("the thread has no helper process while it works")?;
+
+    // Gone before the stop, either would pass whatever the stop did.
+    ensure!(running(child), "the program the agent started is gone before the thread was stopped: the check would prove nothing");
+    ensure!(group_alive(helper), "the helper's process group is gone before the thread was stopped: the check would prove nothing");
+
     let stopped = turn.bench.desktop.stop_thread(turn.thread_id).await.map_err(|error| error.to_string())?;
     let until = Instant::now() + Duration::from_secs(5);
 
