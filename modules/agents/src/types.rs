@@ -226,8 +226,9 @@ pub struct AgentRun {
     /// a run the server has not got to a model with.
     pub provider: Option<AgentProvider>,
     /// True while the run is queued for an engine and provider that no runner connected now
-    /// announces: it waits until one does. Always false for a run of Claude Code with Anthropic,
-    /// which the server or any runner may take.
+    /// and given such a run (for a run sent by name, that runner) announces: it waits until one
+    /// does. Always false for a run of Claude Code with Anthropic not sent by name, which the
+    /// server or any runner may take.
     pub engine_unserved: bool,
     /// "owner/name", for work in code.
     pub repo: Option<String>,

@@ -200,11 +200,56 @@ async fn a_codex_run_waits_with_the_reason_until_a_runner_that_announces_codex_t
     assert_eq!(world.claim(&piotr, "piotr-codex").await, Value::Null);
     assert_eq!(world.run(&next["id"]).await["engineUnserved"], true);
 
-    // A run of Claude Code with Anthropic never shows the reason, runners or none.
+    // Only a connected runner serves a run.
+    world.beat(&piotr, beat_with("piotr-codex", json!(["codex"]))).await;
+    assert_eq!(world.run(&next["id"]).await["engineUnserved"], false);
+
+    // A run of Claude Code with Anthropic not sent by name never shows the reason, runners or none.
     let plain = world.start("WEB-3", json!({ "kind": "implement" })).await;
     world.app.db.write(|tx| Ok(tx.execute("UPDATE agent_runner SET last_seen_at = '2020-01-01T00:00:00.000Z'", [])?)).unwrap();
     assert_eq!(world.run(&plain["id"]).await["engineUnserved"], false);
     assert_eq!(world.run(&next["id"]).await["engineUnserved"], true, "and a runner gone silent serves nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_announces_the_engine_but_would_never_be_given_the_run_does_not_serve_it() {
+    let world = world();
+    let (_, piotr) = person(&world.app, "Piotr Runner", "piotr@example.com", Role::Member);
+    world.beat(&world.token, beat_with("mine", json!(["claude-code"]))).await;
+    let mut pinned = beat_with("pinned-codex", json!(["codex"]));
+    pinned["pinnedOnly"] = json!(true);
+    world.beat(&world.token, pinned).await;
+
+    // A runner that takes only the runs sent to it by name.
+    let shared = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex", "shared": true })).await;
+    assert_eq!(shared["engineUnserved"], true, "{shared}");
+    assert_eq!(world.claim(&world.token, "pinned-codex").await, Value::Null);
+
+    // Somebody else's runner of other kinds, or for other projects.
+    let mut reviews = beat_with("piotr-codex", json!(["codex"]));
+    reviews["kinds"] = json!(["review"]);
+    world.beat(&piotr, reviews).await;
+    assert_eq!(world.run(&shared["id"]).await["engineUnserved"], true, "it does not take runs of this kind");
+    let mut elsewhere = beat_with("piotr-codex", json!(["codex"]));
+    elsewhere["projects"] = json!(["SHOP"]);
+    world.beat(&piotr, elsewhere).await;
+    assert_eq!(world.run(&shared["id"]).await["engineUnserved"], true, "it does not work for this project");
+    let mut here = beat_with("piotr-codex", json!(["codex"]));
+    here["projects"] = json!([" web "]);
+    world.beat(&piotr, here).await;
+    assert_eq!(world.run(&shared["id"]).await["engineUnserved"], false, "it works for this project now");
+
+    // Somebody else's runner is not given a run its requester did not share.
+    let private = world.start("WEB-2", json!({ "kind": "implement", "engine": "codex" })).await;
+    assert_eq!((&private["shared"], &private["engineUnserved"]), (&json!(false), &json!(true)), "{private}");
+    assert_eq!(world.claim(&piotr, "piotr-codex").await["run"]["id"], shared["id"]);
+    assert_eq!(world.claim(&piotr, "piotr-codex").await, Value::Null);
+    assert_eq!(world.run(&private["id"]).await["state"], "queued");
+
+    // Until the requester's own runner announces it.
+    world.beat(&world.token, beat_with("mine", json!(["claude-code", "codex"]))).await;
+    assert_eq!(world.run(&private["id"]).await["engineUnserved"], false);
+    assert_eq!(world.claim(&world.token, "mine").await["run"]["id"], private["id"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -287,6 +332,9 @@ async fn a_run_sent_to_a_runner_by_name_or_started_on_ones_own_runner_needs_one_
     assert_eq!(stranded["engineUnserved"], false);
     world.beat(&world.token, old_beat("codex-too")).await;
     assert_eq!(world.claim(&world.token, "codex-too").await, Value::Null);
+    // Another runner that announces Codex does not serve it: the run waits for its own.
+    world.beat(&world.token, beat_with("other-codex", json!(["codex"]))).await;
+    assert_eq!(world.claim(&world.token, "other-codex").await, Value::Null);
     assert_eq!(world.run(&stranded["id"]).await["engineUnserved"], true, "its runner is online but runs Claude Code only");
     world.beat(&world.token, beat_with("codex-too", json!(["claude-code", "codex"]))).await;
 
@@ -295,7 +343,20 @@ async fn a_run_sent_to_a_runner_by_name_or_started_on_ones_own_runner_needs_one_
 
     // A runner from before engines still takes a plain run sent to it, as it always did.
     let plain = world.start("WEB-3", json!({ "kind": "implement", "onRunner": "claude-only" })).await;
+    assert_eq!(world.run(&plain["id"]).await["engineUnserved"], false);
     assert_eq!(world.claim(&world.token, "claude-only").await["run"]["id"], plain["id"]);
+
+    // A plain run sent by name waits with the reason too when its runner stops announcing
+    // Claude Code with Anthropic.
+    world.beat(&world.token, beat_with("other-codex", json!(["codex", "claude-code"]))).await;
+    let plain = world.start("WEB-3", json!({ "kind": "implement", "onRunner": "other-codex" })).await;
+    assert_eq!(plain["engineUnserved"], false);
+    world.beat(&world.token, beat_with("other-codex", json!(["codex"]))).await;
+    assert_eq!(world.claim(&world.token, "other-codex").await, Value::Null);
+    assert_eq!(world.run(&plain["id"]).await["engineUnserved"], true, "it announces Codex only");
+    world.beat(&world.token, beat_with("other-codex", json!(["codex", "claude-code"]))).await;
+    assert_eq!(world.run(&plain["id"]).await["engineUnserved"], false);
+    assert_eq!(world.claim(&world.token, "other-codex").await["run"]["id"], plain["id"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

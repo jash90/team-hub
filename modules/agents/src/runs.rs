@@ -44,14 +44,19 @@ const SELECT: &str =
         coalesce((SELECT n.interactive FROM agent_runner n WHERE n.id = r.runner_id AND n.org_id = p.org_id), 1),
         EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key, r.provider,
         r.engine, r.engine_provider,
-        CASE WHEN r.state = 'queued' AND (r.engine != 'claude-code' OR r.engine_provider IS NOT NULL) THEN NOT EXISTS (
+        CASE WHEN r.state = 'queued' AND (r.on_runner IS NOT NULL OR r.engine != 'claude-code' OR r.engine_provider IS NOT NULL) THEN NOT EXISTS (
             SELECT 1 FROM agent_runner n, json_each(coalesce(n.engines, '[\"claude-code/anthropic\"]')) e
-            WHERE n.org_id = p.org_id AND (r.on_runner IS NULL OR n.id = r.on_runner)
+            WHERE n.org_id = p.org_id
               AND n.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-120 seconds')
               AND e.value = r.engine || '/' || coalesce(r.engine_provider, 'anthropic')
+              AND (n.id = r.on_runner OR (r.on_runner IS NULL AND NOT n.pinned_only AND (n.shared OR n.user_id = r.requested_by OR r.shared)
+                AND EXISTS (SELECT 1 FROM json_each(n.kinds) k WHERE k.value = r.kind)
+                AND (coalesce(json_array_length(n.projects), 0) = 0 OR EXISTS (SELECT 1 FROM json_each(n.projects) j WHERE trim(j.value) = p.key COLLATE NOCASE))))
         ) ELSE 0 END
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
-// `SELECT` counts a runner as connected for `ONLINE_FOR_SECONDS`, written out there.
+// `SELECT` counts a runner as connected for `ONLINE_FOR_SECONDS`, written out there, and as
+// serving a run only when `claim` would hand it the run: sent to it by name, or offered to it
+// (`offered` there) with a kind and a project it announced.
 const _: () = assert!(ONLINE_FOR_SECONDS == 120);
 
 /// The pair a runner from before engines runs, and a run that asks for none: Claude Code with

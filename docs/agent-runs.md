@@ -51,7 +51,8 @@ type AgentRun = {
   engine: Engine;              // 'claude-code' for a run that asked for none
   provider: Provider | null;   // the server's run: whom the server asked; else the provider the run
                                // asked its engine to use; null: none asked (Claude Code: Anthropic)
-  engineUnserved: boolean;     // queued for an engine and provider no connected runner announces
+  engineUnserved: boolean;     // queued for an engine and provider that no connected runner it
+                               // would be given to announces
   repo: string | null;         // "owner/name", for work in code
   branch: string | null;
   pullRequestUrl: string | null;
@@ -236,7 +237,9 @@ Every way a queued run is taken checks the pair:
   `list_my_runs` lists the others with `takeable: false`, and taking one answers with the reason.
 
 A queued run for an engine and provider that no runner connected now announces (seen in the last
-two minutes; for a run sent by name, that runner) has `engineUnserved: true`, and the web says
+two minutes) among those a claim would hand it to (not one that takes only runs sent to it by name,
+somebody else's for a run not shared, one of other kinds or projects; for a run sent by name, that
+runner, also for Claude Code with Anthropic) has `engineUnserved: true`, and the web says
 "No runner supports the Codex engine with OpenAI right now", or for a run sent by name to a
 connected runner, that this runner does not announce the engine. It stays queued and is taken as
 soon as such a runner claims.
