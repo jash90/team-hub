@@ -74,6 +74,29 @@ async fn eventually(what: &str, runner: &Runner, holds: impl Fn() -> bool) {
     panic!("never: {what}\n{:#?}", runner.lines.lock().unwrap());
 }
 
+/// The keeper of a turn is `hub-runner` itself, executed again (`process_tree`, TEAM-98): the
+/// entry that makes it one runs before `main`, and is in the binary. Given the keeper's variable
+/// without being a keeper the core executed, the runner leaves at once instead of starting up.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_runner_binary_holds_the_keepers_entry() {
+    let mut runner = start(&[("TEAM_HUB_KEEPER".to_string(), "1 1 0".to_string())]);
+    let asked = Instant::now();
+
+    while runner.child.try_wait().unwrap().is_none() {
+        if asked.elapsed() > Duration::from_secs(5) {
+            let _ = runner.child.kill();
+
+            panic!("the runner started up as itself: {:#?}", runner.lines.lock().unwrap());
+        }
+
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert_eq!(runner.child.wait().unwrap().code(), Some(1));
+    assert!(runner.lines.lock().unwrap().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_half_configured_runner_stays_up_says_what_is_missing_and_leaves_when_asked() {
     let runner =

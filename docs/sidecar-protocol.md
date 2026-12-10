@@ -96,6 +96,18 @@ the keeper's group if the keeper has not ended within 5 seconds. A cgroup per th
 the same, but a runner container usually gets `/sys/fs/cgroup` read-only, and the desktop app
 has none of its own to give; a subreaper needs no privilege.
 
+The keeper is not a copy of the core for the length of the turn (TEAM-98): right after it has
+forked the helper it executes the core's own binary again (`/proc/self/exe`, named
+`team-hub-keeper`, with nothing in its environment but `TEAM_HUB_KEEPER=<core> <helper>
+<report>` and the core's own `LD_LIBRARY_PATH`, if it has one, for the loader). An entry that every binary with the core runs before `main` (`KEEPER_ENTRY`, an
+`.init_array` function, so the test binaries and the desktop app have it as well as
+`hub-runner`) sees that variable and runs the keeper, never `main`; a process given the
+variable that is not a keeper the core executed exits with 1. Where the exec fails (no
+`/proc`), the fork goes on as the keeper. The keeper never writes a core dump: it is not
+dumpable (`PR_SET_DUMPABLE` 0, which also stops a dump to a `core_pattern` program such as
+apport or systemd-coredump) and its core size limit is 0, so a helper that dies of SIGSEGV or
+SIGABRT still ends the keeper by the same signal, and the turn is reported as killed.
+
 What it does not cover: a process with the runner's own user can kill the keeper (the agent of
 an unconfined shell, `RUNNER_ALLOW_SHELL=1`, can: the leaky helper of the security suite does),
 and what is below it then goes to the system. Whether the OS sandbox keeps the agent's shell

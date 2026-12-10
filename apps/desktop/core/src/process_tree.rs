@@ -13,9 +13,17 @@
 //! it, collects them, and exits with the helper's own status. The helper still leads a process
 //! group of its own, which the core also kills, as before.
 //!
-//! The keeper is a fork of a process with many threads that never executes another program, so
-//! from the fork on it uses nothing but system calls on memory of its own stack: no allocation,
-//! no lock, no formatting, nothing that can panic.
+//! The keeper starts as a fork of a process with many threads, so from the fork on it uses
+//! nothing but system calls on memory of its own stack: no allocation, no lock, no formatting,
+//! nothing that can panic. Right after it has forked the helper it executes the binary it was
+//! forked from once more (`/proc/self/exe`), as a keeper only (TEAM-98): an entry that runs
+//! before `main` in every binary with the core (`KEEPER_ENTRY`) takes the new image over and
+//! never lets it reach `main`, so a running turn does not hold a copy-on-write snapshot of the
+//! core's memory. Where that exec fails (no `/proc`), the fork goes on as the keeper itself.
+//!
+//! The keeper never writes a core dump: it is not dumpable and its core size limit is 0. A
+//! helper that dies of SIGSEGV or SIGABRT still ends its keeper by the same signal, so the core
+//! reports the turn as killed, as it would without a keeper.
 //!
 //! macOS has no subreaper: there the helper's process group is killed and nothing more; a
 //! program in a session of its own outlives the turn (a documented known gap).
@@ -115,13 +123,34 @@ fn keep_the_tree_for(command: &mut tokio::process::Command, core: libc::pid_t) -
     let (read, write) = unsafe { (std::os::fd::OwnedFd::from_raw_fd(ends[0]), std::os::fd::OwnedFd::from_raw_fd(ends[1])) };
     let report = ends[1];
 
+    // The keeper executes this binary again and relies on `KEEPER_ENTRY` there. Naming the entry
+    // here links it into every binary that can start a keeper, whatever the linker drops.
+    std::hint::black_box(&KEEPER_ENTRY);
+
+    // The keeper's image is started by the same loader as the core's: a library path the core
+    // was given (an AppImage, a packaged build) is handed on, made here, before the fork.
+    let library_path = std::env::var_os("LD_LIBRARY_PATH").and_then(|path| {
+        let mut entry = b"LD_LIBRARY_PATH=".to_vec();
+
+        entry.extend_from_slice(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()));
+        std::ffi::CString::new(entry).ok()
+    });
+
     // SAFETY: `keeper::split` keeps to what may run after a fork of a multithreaded process.
     unsafe {
-        command.pre_exec(move || keeper::split(core, report));
+        command.pre_exec(move || keeper::split(core, report, library_path.as_deref()));
     }
 
     Ok(Keeper { read, write: Some(write) })
 }
+
+/// Run by the C runtime before `main` (and before the test harness's own `main`) in every
+/// process image of a binary that can start a keeper: it returns at once, unless the image is
+/// a keeper the core executed (`keeper::KEEPER_VARIABLE` set), which it never returns from.
+#[cfg(target_os = "linux")]
+#[used]
+#[link_section = ".init_array"]
+static KEEPER_ENTRY: extern "C" fn() = keeper::entry;
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn keep_the_tree(_command: &mut tokio::process::Command) -> std::io::Result<Keeper> {
@@ -163,6 +192,11 @@ mod keeper {
     /// How long the keeper sleeps when no signal comes: it then looks again (has the core gone?).
     const PAUSE_NANOS: libc::c_long = 50_000_000;
     const NAME: &[u8; 16] = b"team-hub-keeper\0";
+    /// The one variable of a keeper's environment: `<core> <helper> <report>`, the pids of the
+    /// core and of the helper, and the descriptor of the core's pipe for the helper's pid.
+    pub(super) const KEEPER_VARIABLE: &[u8; 16] = b"TEAM_HUB_KEEPER\0";
+    /// The program a keeper executes: the binary its process was forked from.
+    const THIS_BINARY: &[u8; 15] = b"/proc/self/exe\0";
 
     fn errno() -> c_int {
         // SAFETY: the location of this thread's errno is always valid.
@@ -175,7 +209,7 @@ mod keeper {
     /// # Safety
     /// Only in a `pre_exec` closure: the process is a fresh fork. `report` is the writing end of
     /// the core's pipe for the helper's pid.
-    pub(super) unsafe fn split(core: pid_t, report: c_int) -> std::io::Result<()> {
+    pub(super) unsafe fn split(core: pid_t, report: c_int, library_path: Option<&std::ffi::CStr>) -> std::io::Result<()> {
         let mut waited: libc::sigset_t = std::mem::zeroed();
         let mut before: libc::sigset_t = std::mem::zeroed();
 
@@ -216,18 +250,127 @@ mod keeper {
             return Ok(());
         }
 
-        keep(core, helper, report, &waited)
+        // Every file but the report goes: the helper's standard input and output (the core
+        // must see them close when the helper ends), the spawn's own pipe, and any descriptor of
+        // the core's other work. The report stays open across the exec, to be written there.
+        close_every_file_but(report);
+        libc::fcntl(report, libc::F_SETFD, 0);
+        become_a_keeper_of_its_own(core, helper, report, library_path);
+
+        keep(core, helper, report)
     }
 
-    /// The keeper's life: reports the helper, lets go of every file, then waits for the helper's
-    /// end, the core's SIGTERM or the core's own end; from the first of these on it kills every
-    /// child it has, round after round (a killed process's children become its children), and
-    /// once the core asked or is gone and nothing is left, it exits as the helper did.
-    unsafe fn keep(core: pid_t, helper: pid_t, report: c_int, waited: &libc::sigset_t) -> ! {
+    /// Executes this binary again as a keeper only, whose `entry` calls `keep` with the same
+    /// three numbers. Returns only if the exec failed; the process then still is the fork.
+    unsafe fn become_a_keeper_of_its_own(core: pid_t, helper: pid_t, report: c_int, library_path: Option<&std::ffi::CStr>) {
+        let variable = Path::new()
+            .text(&KEEPER_VARIABLE[..KEEPER_VARIABLE.len() - 1])
+            .text(b"=")
+            .number(core)
+            .text(b" ")
+            .number(helper)
+            .text(b" ")
+            .number(report);
+        // Nothing of the core's environment (its key, say): only what the keeper needs, and the
+        // library path the loader may need to start the binary.
+        let arguments: [*const libc::c_char; 2] = [NAME.as_ptr().cast(), std::ptr::null()];
+        let environment: [*const libc::c_char; 3] = [variable.as_ptr(), library_path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr), std::ptr::null()];
+
+        libc::execve(THIS_BINARY.as_ptr().cast(), arguments.as_ptr(), environment.as_ptr());
+    }
+
+    /// Runs before `main` in every process image of a binary with the core (`KEEPER_ENTRY`).
+    /// Returns at once where `KEEPER_VARIABLE` is not set; where it is, the image is a keeper and
+    /// never reaches `main`.
+    pub(super) extern "C" fn entry() {
+        // SAFETY: before `main`, in the image's one thread; `getenv` reads the environment the
+        // image was given, and everything else is a system call on memory of this stack.
+        unsafe {
+            let value = libc::getenv(KEEPER_VARIABLE.as_ptr().cast());
+
+            if value.is_null() {
+                return;
+            }
+
+            let mut numbers = [0 as pid_t; 3];
+            let mut count = 0;
+            let mut number: i64 = -1;
+            let mut at = value;
+
+            loop {
+                let byte = *at as u8;
+
+                if byte.is_ascii_digit() {
+                    number = number.max(0).saturating_mul(10).saturating_add(i64::from(byte - b'0'));
+                } else {
+                    if number >= 0 {
+                        if let Some(slot) = numbers.get_mut(count) {
+                            *slot = number.min(i64::from(pid_t::MAX)) as pid_t;
+                        }
+
+                        count += 1;
+                        number = -1;
+                    }
+
+                    if byte == 0 {
+                        break;
+                    }
+                }
+
+                at = at.add(1);
+            }
+
+            let [core, helper, report] = numbers;
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+
+            // Only the keeper the core executed has the helper as its child and the report open:
+            // any other process given the variable leaves without running its program.
+            if count != 3
+                || helper <= 0
+                || libc::waitid(libc::P_PID, helper as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) != 0
+                || libc::fcntl(report, libc::F_GETFD) < 0
+            {
+                libc::_exit(1);
+            }
+
+            keep(core, helper, report)
+        }
+    }
+
+    /// The keeper gives no core dump, whatever ends it: a helper that dies of SIGSEGV or
+    /// SIGABRT ends its keeper by the same signal (`exit_as`). Not dumpable stops a dump to a
+    /// program as well (`core_pattern` of `|apport` or `|systemd-coredump`), which the size
+    /// limit alone does not; the limit stays for a fork whose exec failed all the same.
+    /// Only in the keeper, after the helper's fork: the helper and its commands keep theirs.
+    unsafe fn stop_core_dumps() {
+        let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+
+        libc::setrlimit(libc::RLIMIT_CORE, &none);
+        libc::prctl(libc::PR_SET_DUMPABLE, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong);
+    }
+
+    /// The keeper's life: reports the helper, then waits for the helper's end, the core's
+    /// SIGTERM or the core's own end; from the first of these on it kills every child it has,
+    /// round after round (a killed process's children become its children), and once the core
+    /// asked or is gone and nothing is left, it exits as the helper did. `report` is the one
+    /// file still open; the subreaper and the blocked SIGCHLD and SIGTERM come through an exec.
+    unsafe fn keep(core: pid_t, helper: pid_t, report: c_int) -> ! {
+        // An exec names the process after its file: the name comes back before the core,
+        // reading the report, can look for it.
+        libc::prctl(libc::PR_SET_NAME, NAME.as_ptr() as c_ulong, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong);
+        stop_core_dumps();
+
+        let mut waited: libc::sigset_t = std::mem::zeroed();
+
+        libc::sigemptyset(&mut waited);
+        libc::sigaddset(&mut waited, libc::SIGCHLD);
+        libc::sigaddset(&mut waited, libc::SIGTERM);
+        libc::sigprocmask(libc::SIG_BLOCK, &waited, null_mut());
+
         let said = (helper as u32).to_ne_bytes();
 
         libc::write(report, said.as_ptr().cast(), said.len());
-        close_every_file();
+        libc::close(report);
 
         // Signals a person or a terminal sends do not end the keeper: it would leave the turn's
         // processes to the system. (SIGCHLD and SIGTERM stay blocked, and are waited for.)
@@ -321,7 +464,7 @@ mod keeper {
             // waits for the keeper's exit to say the turn is over.
             let wait = if released || ending { &short } else { &pause };
 
-            if libc::sigtimedwait(waited, null_mut(), wait) == libc::SIGTERM {
+            if libc::sigtimedwait(&waited, null_mut(), wait) == libc::SIGTERM {
                 ending = true;
             }
         }
@@ -352,7 +495,8 @@ mod keeper {
         libc::waitid(libc::P_PID, helper as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) == 0 && info.si_pid() == helper
     }
 
-    /// Exits the way the helper did: with its exit code, or killed by its signal.
+    /// Exits the way the helper did: with its exit code, or killed by its signal (without a
+    /// core dump, `stop_core_dumps`).
     unsafe fn exit_as(status: Option<c_int>) -> ! {
         match status {
             Some(status) if libc::WIFEXITED(status) => libc::_exit(libc::WEXITSTATUS(status)),
@@ -371,23 +515,25 @@ mod keeper {
         }
     }
 
-    /// Lets go of every file the fork brought along: the helper's standard input and output
-    /// (the core must see them close when the helper ends), the core's pipe to the spawn, and
-    /// any descriptor of the core's other work.
-    unsafe fn close_every_file() {
-        if libc::syscall(libc::SYS_close_range, 0 as libc::c_uint, libc::c_uint::MAX, 0 as libc::c_uint) == 0 {
+    /// Lets go of every file the fork brought along but `kept`.
+    unsafe fn close_every_file_but(kept: c_int) {
+        let below = kept <= 0 || libc::syscall(libc::SYS_close_range, 0 as libc::c_uint, (kept - 1) as libc::c_uint, 0 as libc::c_uint) == 0;
+        let above = libc::syscall(libc::SYS_close_range, (kept + 1) as libc::c_uint, libc::c_uint::MAX, 0 as libc::c_uint) == 0;
+
+        if below && above {
             return;
         }
 
         let mut limit: libc::rlimit = std::mem::zeroed();
         let highest = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 { limit.rlim_cur.min(65_536) as c_int } else { 1024 };
 
-        for descriptor in 0..highest {
+        for descriptor in (0..highest).filter(|descriptor| *descriptor != kept) {
             libc::close(descriptor);
         }
     }
 
-    /// A path built on the stack, ended by a NUL for the system calls.
+    /// A path (or the keeper's environment variable) built on the stack, ended by a NUL for the
+    /// system calls.
     struct Path {
         bytes: [u8; 64],
         length: usize,
@@ -632,6 +778,33 @@ mod keeper {
         }
 
         #[test]
+        fn a_keeper_is_not_dumpable_and_may_write_no_core() {
+            // SAFETY: the child of the fork calls only system calls, then `_exit`.
+            unsafe {
+                let child = libc::fork();
+
+                assert!(child >= 0);
+
+                if child == 0 {
+                    stop_core_dumps();
+
+                    let mut limit: libc::rlimit = std::mem::zeroed();
+                    let limited = libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0 && limit.rlim_cur == 0 && limit.rlim_max == 0;
+                    let dumpable = libc::prctl(libc::PR_GET_DUMPABLE, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong, 0 as c_ulong);
+
+                    libc::_exit(if !limited { 2 } else if dumpable != 0 { 3 } else { 0 });
+                }
+
+                let mut status = 0;
+
+                assert_eq!(libc::waitpid(child, &mut status, 0), child);
+                // 2: the core size limit is not 0; 3: the process is still dumpable.
+                assert!(libc::WIFEXITED(status));
+                assert_eq!(libc::WEXITSTATUS(status), 0);
+            }
+        }
+
+        #[test]
         fn the_parent_of_this_process_is_read_from_proc() {
             // SAFETY: getpid and getppid have no preconditions.
             let (me, parent) = unsafe { (libc::getpid(), libc::getppid()) };
@@ -718,12 +891,30 @@ mod tests {
         stdout: tokio::process::ChildStdout,
     }
 
+    /// The soft and the hard limit of a process's core size, as `/proc/<pid>/limits` shows them.
+    fn core_limits(pid: u32) -> (String, String) {
+        let limits = std::fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+        let line = limits.lines().find_map(|line| line.strip_prefix("Max core file size")).unwrap();
+        let mut fields = line.split_whitespace();
+
+        (fields.next().unwrap().to_string(), fields.next().unwrap().to_string())
+    }
+
     /// A helper (a shell running `script`) under a keeper, as `threads.rs` starts one, read
     /// until it says `ready`.
     async fn under_a_keeper(script: &str) -> Started {
+        under_a_keeper_in(script, None).await
+    }
+
+    /// `under_a_keeper`, with the keeper and the helper working in `folder`.
+    async fn under_a_keeper_in(script: &str, folder: Option<&std::path::Path>) -> Started {
         let mut command = tokio::process::Command::new("sh");
 
         command.args(["-c", script]).stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).process_group(0);
+
+        if let Some(folder) = folder {
+            command.current_dir(folder);
+        }
 
         let keeper = keep_the_tree(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
@@ -762,6 +953,73 @@ mod tests {
         assert!(!running(started.helper));
         // The helper was killed with SIGKILL, and the keeper ends the way the helper did.
         assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL));
+    }
+
+    #[tokio::test]
+    async fn the_keeper_runs_as_a_program_of_its_own_and_not_as_a_copy_of_the_core() {
+        let mut started = under_a_keeper("echo ready; exec sleep 300").await;
+        // The arguments change only with an exec: a fork of the core would show the core's.
+        let arguments = std::fs::read(format!("/proc/{}/cmdline", started.keeper)).unwrap();
+
+        assert_eq!(arguments, format!("{KEEPER_NAME}\0").into_bytes(), "the keeper is still a copy of the core: {}", String::from_utf8_lossy(&arguments));
+        // The exec names the process after its file: the keeper gives itself its name again
+        // before it reports the helper.
+        assert_eq!(std::fs::read_to_string(format!("/proc/{}/comm", started.keeper)).unwrap().trim(), KEEPER_NAME);
+        assert_eq!(parent(started.helper), started.keeper);
+        // Only the keeper gives up its core dumps: the helper keeps the core's limit.
+        assert_eq!(core_limits(started.helper), core_limits(std::process::id()));
+
+        end(started.keeper, started.helper);
+
+        let status = tokio::time::timeout(KEEPER_WAIT, started.child.wait()).await.unwrap().unwrap();
+
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL));
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_dies_of_sigabrt_ends_its_keeper_by_that_signal_and_no_core_is_written() {
+        let folder = std::env::temp_dir().join(format!("team-hub-keeper-core-{}", std::process::id()));
+
+        std::fs::create_dir_all(&folder).unwrap();
+
+        // The helper gives no core of its own (`ulimit -c 0`): what is checked is its keeper's.
+        let mut started = under_a_keeper_in("ulimit -c 0; echo ready; read line; kill -ABRT $$", Some(&folder)).await;
+
+        assert_eq!(core_limits(started.keeper), ("0".to_string(), "0".to_string()), "the keeper may still write a core");
+
+        // The helper reads a line, then aborts.
+        let mut stdin = started.child.stdin.take().unwrap();
+
+        tokio::io::AsyncWriteExt::write_all(&mut stdin, b"go\n").await.unwrap();
+        assert!(gone_within(started.helper, Duration::from_secs(5)).await, "the helper did not abort");
+
+        end(started.keeper, started.helper);
+
+        let status = tokio::time::timeout(KEEPER_WAIT, started.child.wait()).await.unwrap().unwrap();
+        let cores: Vec<_> = std::fs::read_dir(&folder).unwrap().filter_map(Result::ok).map(|entry| entry.file_name()).collect();
+
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        // The core sees the turn killed by the helper's own signal, as without a keeper.
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGABRT));
+        assert!(!std::os::unix::process::ExitStatusExt::core_dumped(&status), "the keeper dumped core");
+        assert!(cores.is_empty(), "a core was written: {cores:?}");
+    }
+
+    #[test]
+    fn a_process_given_the_keepers_variable_that_is_no_keeper_leaves_without_running_its_program() {
+        // This test binary, listing its tests unless the entry before `main` stops it: pid 1 is
+        // not its child, so it is not a keeper the core executed.
+        let variable = std::str::from_utf8(&keeper::KEEPER_VARIABLE[..keeper::KEEPER_VARIABLE.len() - 1]).unwrap();
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .env(variable, "1 1 0")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        assert_eq!(ran.status.code(), Some(1), "{}", String::from_utf8_lossy(&ran.stdout));
+        assert!(ran.stdout.is_empty(), "the program ran: {}", String::from_utf8_lossy(&ran.stdout));
     }
 
     #[tokio::test]
