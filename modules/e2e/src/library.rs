@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{get, post};
@@ -181,13 +182,182 @@ pub fn similarity(a_title: &str, a_instruction: &str, b_title: &str, b_instructi
 /// than that and are most of the texts still can: by their words alone they cannot be told from a
 /// project's wording. Told only when `MIN_BOILERPLATE_TEXTS` or more other texts are there: fewer
 /// tell nothing of a project's wording.
+///
+/// Scoring a pair allocates nothing (TEAM-101): each text is made once into the sorted ids of its
+/// title words and instruction trigrams, each with its `Wording` (`Boilerplate::text`), so a pair
+/// is one walk along both. A request at the caps compares 1000 steps with 200 texts and the texts
+/// with each other.
 #[derive(Debug, Clone, Default)]
 pub struct Boilerplate {
     /// How many of the texts have each title word, and each instruction trigram.
-    words: HashMap<String, usize>,
-    grams: HashMap<String, usize>,
+    words: Counted,
+    grams: Counted,
     /// How many texts there are.
     texts: usize,
+}
+
+/// Tokens (title words, or instruction trigrams) by id, and how many of the texts have each.
+#[derive(Debug, Clone, Default)]
+struct Counted {
+    ids: HashMap<String, u32>,
+    counts: Vec<usize>,
+}
+
+impl Counted {
+    /// The id of `token`, a new one (had by no text) when it was never seen.
+    fn id(&mut self, token: String) -> u32 {
+        let next = self.counts.len() as u32;
+        let id = *self.ids.entry(token).or_insert(next);
+
+        if id == next {
+            self.counts.push(0);
+        }
+
+        id
+    }
+}
+
+/// Whether a token of a text compared is wording of its own or the project's, by how many of the
+/// other texts have it: the project's when more than half of them do. Whether the other text
+/// compared has it too changes how many others do by one, so a token can be the text's own only
+/// when both texts have it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wording {
+    /// The text's own, whichever the other text.
+    Own,
+    /// The text's own when the other text has it too, else the project's.
+    OwnWhenShared,
+    /// The project's, whichever the other text.
+    Project,
+}
+
+/// The tokens of a text: their ids, ascending, each with its `Wording`, and how many are `Own`.
+#[derive(Debug, Clone, Default)]
+struct Tokens {
+    ids: Vec<(u32, Wording)>,
+    own: usize,
+}
+
+/// What two texts' tokens have in common: how many each has, how many both have, and the same of
+/// their wording of their own.
+#[derive(Debug, Clone, Copy, Default)]
+struct Overlap {
+    a: usize,
+    b: usize,
+    both: usize,
+    own_a: usize,
+    own_b: usize,
+    own_both: usize,
+}
+
+impl Tokens {
+    /// One walk along both, allocating nothing.
+    fn overlap(&self, other: &Tokens) -> Overlap {
+        let (mut both, mut own_both, mut shared_when_both) = (0, 0, 0);
+        let (mut at, mut other_at) = (0, 0);
+
+        while at < self.ids.len() && other_at < other.ids.len() {
+            let (id, wording) = self.ids[at];
+            let other_id = other.ids[other_at].0;
+
+            if id < other_id {
+                at += 1;
+            } else if other_id < id {
+                other_at += 1;
+            } else {
+                both += 1;
+                match wording {
+                    Wording::Own => own_both += 1,
+                    Wording::OwnWhenShared => shared_when_both += 1,
+                    Wording::Project => {}
+                }
+                at += 1;
+                other_at += 1;
+            }
+        }
+
+        Overlap {
+            a: self.ids.len(),
+            b: other.ids.len(),
+            both,
+            own_a: self.own + shared_when_both,
+            own_b: other.own + shared_when_both,
+            own_both: own_both + shared_when_both,
+        }
+    }
+}
+
+impl Overlap {
+    /// (each one's, both's) without the project's wording; as they are when either would be left
+    /// with nothing, so a text of boilerplate alone is still like itself.
+    fn own(&self) -> (usize, usize, usize) {
+        match self.own_a == 0 || self.own_b == 0 {
+            true => (self.a, self.b, self.both),
+            false => (self.own_a, self.own_b, self.own_both),
+        }
+    }
+
+    fn whole(&self) -> (usize, usize, usize) {
+        (self.a, self.b, self.both)
+    }
+}
+
+/// `jaccard` of two sets of `a` and `b` items that share `both`.
+fn jaccard_of((a, b, both): (usize, usize, usize)) -> f64 {
+    if a == 0 || b == 0 {
+        return 0.0;
+    }
+
+    both as f64 / (a + b - both) as f64
+}
+
+/// `dice` of two sets of `a` and `b` items that share `both`.
+fn dice_of((a, b, both): (usize, usize, usize)) -> f64 {
+    if a == 0 || b == 0 {
+        return 0.0;
+    }
+
+    2.0 * both as f64 / (a + b) as f64
+}
+
+/// The wording of a token that `count` of `texts` have, the text compared among them: the other
+/// texts are all but the two compared, and too few of them (under `MIN_BOILERPLATE_TEXTS`) tell
+/// nothing of a project's wording.
+fn wording(texts: usize, count: usize) -> Wording {
+    let others = texts.saturating_sub(2);
+
+    // Other texts that have it: all that do but this one, and but the other compared when it has
+    // it too.
+    if others < MIN_BOILERPLATE_TEXTS || 2 * count.saturating_sub(1) <= others {
+        Wording::Own
+    } else if 2 * count.saturating_sub(2) > others {
+        Wording::Project
+    } else {
+        Wording::OwnWhenShared
+    }
+}
+
+/// `tokens` of a text as ids of `counted` (of `texts` texts), ascending, each with its wording.
+fn tokens(texts: usize, counted: &mut Counted, tokens: HashSet<String>) -> Tokens {
+    let mut ids: Vec<(u32, Wording)> = tokens
+        .into_iter()
+        .map(|token| {
+            let id = counted.id(token);
+
+            (id, wording(texts, counted.counts[id as usize]))
+        })
+        .collect();
+    ids.sort_unstable_by_key(|(id, _)| *id);
+    let own = ids.iter().filter(|(_, wording)| *wording == Wording::Own).count();
+
+    Tokens { ids, own }
+}
+
+/// A text as `Boilerplate` scores it (`Boilerplate::text`).
+#[derive(Debug, Clone, Default)]
+pub struct ScoredText {
+    words: Tokens,
+    grams: Tokens,
 }
 
 impl Boilerplate {
@@ -200,62 +370,44 @@ impl Boilerplate {
             counted.texts += 1;
 
             for word in word_set(title) {
-                *counted.words.entry(word).or_default() += 1;
+                let id = counted.words.id(word);
+                counted.words.counts[id as usize] += 1;
             }
 
             for gram in trigrams(instruction) {
-                *counted.grams.entry(gram).or_default() += 1;
+                let id = counted.grams.id(gram);
+                counted.grams.counts[id as usize] += 1;
             }
         }
 
         counted
     }
 
-    /// The two sets without what more than half of the other texts share (by `counts`, less the two
-    /// themselves); as they are when there are too few other texts, or when either would be left
-    /// empty, so a text of boilerplate alone is still like itself.
-    fn without<'a>(&self, a: &'a HashSet<String>, b: &'a HashSet<String>, counts: &HashMap<String, usize>) -> (HashSet<&'a String>, HashSet<&'a String>) {
-        let others = self.texts.saturating_sub(2);
-        let whole = || -> (HashSet<&'a String>, HashSet<&'a String>) { (a.iter().collect(), b.iter().collect()) };
-
-        if others < MIN_BOILERPLATE_TEXTS {
-            return whole();
-        }
-
-        let shared = |token: &String| {
-            let elsewhere = counts.get(token).copied().unwrap_or(0).saturating_sub(usize::from(a.contains(token)) + usize::from(b.contains(token)));
-
-            2 * elsewhere > others
-        };
-        let (own_a, own_b): (HashSet<&String>, HashSet<&String>) = (a.iter().filter(|token| !shared(*token)).collect(), b.iter().filter(|token| !shared(*token)).collect());
-
-        if own_a.is_empty() || own_b.is_empty() {
-            whole()
-        } else {
-            (own_a, own_b)
-        }
+    /// A text made ready to be scored against others (`score`), once. A token no text counted had
+    /// gets an id of its own, which no other text shares unless it has that token too.
+    pub fn text(&mut self, title: &str, instruction: &str) -> ScoredText {
+        ScoredText { words: tokens(self.texts, &mut self.words, word_set(title)), grams: tokens(self.texts, &mut self.grams, trigrams(instruction)) }
     }
 
     /// `similarity` of the words of the titles and the trigrams of the instructions, as sets, without
     /// the boilerplate, unless the two are near copies: whole counts, so a score near
-    /// `SIMILAR_AT_LEAST` comes out the same every time.
-    fn score(&self, a_words: &HashSet<String>, a_grams: &HashSet<String>, b_words: &HashSet<String>, b_grams: &HashSet<String>) -> f64 {
-        let whole = jaccard(a_words, b_words).max(dice(a_grams, b_grams));
+    /// `SIMILAR_AT_LEAST` comes out the same every time. Allocates nothing.
+    pub fn score(&self, a: &ScoredText, b: &ScoredText) -> f64 {
+        let (words, grams) = (a.words.overlap(&b.words), a.grams.overlap(&b.grams));
+        let whole = jaccard_of(words.whole()).max(dice_of(grams.whole()));
 
         if whole >= NEAR_COPY_AT_LEAST {
             return whole;
         }
 
-        let (a, b) = self.without(a_words, b_words, &self.words);
-        let titles = jaccard(&a, &b);
-        let (a, b) = self.without(a_grams, b_grams, &self.grams);
-
-        titles.max(dice(&a, &b))
+        jaccard_of(words.own()).max(dice_of(grams.own()))
     }
 
     /// How alike two of the texts are, from 0 to 1, as `similarity` tells it but without the boilerplate.
-    pub fn similarity(&self, a_title: &str, a_instruction: &str, b_title: &str, b_instruction: &str) -> f64 {
-        self.score(&word_set(a_title), &trigrams(a_instruction), &word_set(b_title), &trigrams(b_instruction))
+    pub fn similarity(&mut self, a_title: &str, a_instruction: &str, b_title: &str, b_instruction: &str) -> f64 {
+        let (a, b) = (self.text(a_title, a_instruction), self.text(b_title, b_instruction));
+
+        self.score(&a, &b)
     }
 }
 
@@ -365,7 +517,7 @@ pub struct Secrets {
 
 /// What a value found in a step's text is written as. Of two equal values, a password comes first:
 /// an account's password kept in a secret before TEAM-89 too is typed by the login step.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Hidden {
     /// The password of the test account NAME: `<secret:NAME.password>`.
     Password(String),
@@ -473,6 +625,16 @@ impl Secrets {
         }
 
         found
+    }
+
+    /// What tells these secrets from others, for a result kept while they stay the same
+    /// (`metrics::project_findings`): a hash of their names and values, never the values.
+    pub fn fingerprint(&self) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.names.hash(&mut hasher);
+        self.values.hash(&mut hasher);
+
+        hasher.finish()
     }
 
     /// The project's secrets and its accounts' passwords: decrypted here, and only to be looked for.
@@ -1026,11 +1188,12 @@ pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLib
     let capped = |text: &str, most: usize| -> String { text.chars().take(most).collect() };
     let raw: Vec<(String, String)> = candidates.iter().map(|candidate| (capped(&candidate.title, MAX_TITLE_CHARS), capped(&candidate.instruction, MAX_INSTRUCTION_CHARS))).collect();
     let saved: Vec<(String, String)> = raw.iter().map(|(title, instruction)| (as_saved(title), as_saved(instruction))).collect();
-    let boilerplate = Boilerplate::of(steps.iter().map(|step| (step.title.as_str(), step.instruction.as_str())).chain(saved.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str()))));
-    let sets = |title: &str, instruction: &str| (word_set(title), trigrams(instruction));
-    let library: Vec<(HashSet<String>, HashSet<String>)> = steps.iter().map(|step| sets(&step.title, &step.instruction)).collect();
-    let looked_for: Vec<(HashSet<String>, HashSet<String>)> = saved.iter().map(|(title, instruction)| sets(title, instruction)).collect();
-    let score = |a: &(HashSet<String>, HashSet<String>), b: &(HashSet<String>, HashSet<String>)| boilerplate.score(&a.0, &a.1, &b.0, &b.1);
+    let mut boilerplate =
+        Boilerplate::of(steps.iter().map(|step| (step.title.as_str(), step.instruction.as_str())).chain(saved.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str()))));
+    // Each text made ready once, so scoring each pair allocates nothing.
+    let library: Vec<ScoredText> = steps.iter().map(|step| boilerplate.text(&step.title, &step.instruction)).collect();
+    let looked_for: Vec<ScoredText> = saved.iter().map(|(title, instruction)| boilerplate.text(title, instruction)).collect();
+    let score = |a: &ScoredText, b: &ScoredText| boilerplate.score(a, b);
     let rounded = |score: f64| (score * 1000.0).round() / 1000.0;
     let as_match = |step: &E2eLibraryStep, score: f64| E2eLibraryMatch { step_id: step.id, version: step.version, title: step.title.clone(), instruction: step.instruction.clone(), score: rounded(score) };
 
@@ -1280,7 +1443,7 @@ mod tests {
         let (different, duplicate, near) = (text("different"), text("duplicate"), text("nearDuplicateOfDifferent"));
         let duplicate_of = fixture["duplicate"]["of"].as_u64().unwrap() as usize;
         let looked_for = [&different, &duplicate, &near];
-        let boilerplate = Boilerplate::of(library.iter().chain(looked_for).map(|(title, instruction)| (title.as_str(), instruction.as_str())));
+        let mut boilerplate = Boilerplate::of(library.iter().chain(looked_for).map(|(title, instruction)| (title.as_str(), instruction.as_str())));
 
         // Compared as they are, the shared wording makes the new step a duplicate of every step (0.62 to 0.69).
         for (title, instruction) in &library {
@@ -1311,7 +1474,7 @@ mod tests {
     #[test]
     fn too_few_texts_tell_no_boilerplate_and_a_text_of_boilerplate_alone_is_still_like_itself() {
         let texts = [("Cart", "Open the cart"), ("Checkout", "Walk the checkout to the payment page"), ("Order history", "Open the order history")];
-        let few = Boilerplate::of(texts);
+        let mut few = Boilerplate::of(texts);
 
         for (a_title, a_instruction) in texts {
             for (b_title, b_instruction) in texts {
@@ -1320,7 +1483,7 @@ mod tests {
         }
 
         // Every text the same: all of it is boilerplate, and two copies are still duplicates, never 0/0.
-        let same = Boilerplate::of([("Cart", "Open the cart"); MIN_BOILERPLATE_TEXTS + 2]);
+        let mut same = Boilerplate::of([("Cart", "Open the cart"); MIN_BOILERPLATE_TEXTS + 2]);
         assert_eq!(same.similarity("Cart", "Open the cart", "Cart", "Open the cart"), 1.0);
         assert_eq!(same.similarity("", "", "Cart", "Open the cart"), 0.0);
     }
@@ -1335,7 +1498,7 @@ mod tests {
         let upload = (UPLOAD_TITLE.to_string(), UPLOAD_INSTRUCTION.to_string());
         let checkout = ("Checkout".to_string(), "Walk the checkout to the payment page".to_string());
         let alike = |texts: &[(String, String)], copies: std::ops::Range<usize>| {
-            let boilerplate = Boilerplate::of(texts.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str())));
+            let mut boilerplate = Boilerplate::of(texts.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str())));
 
             for a in copies.clone() {
                 for b in copies.clone().filter(|b| *b != a) {
@@ -1360,7 +1523,7 @@ mod tests {
         // Six near copies among two other steps: still alike, and still unlike the others.
         let mut texts = vec![upload, checkout];
         texts.extend((2..8).map(quantity));
-        let boilerplate = alike(&texts, 2..8);
+        let mut boilerplate = alike(&texts, 2..8);
         for (title, instruction) in &texts[2..] {
             assert!(boilerplate.similarity(title, instruction, &texts[1].0, &texts[1].1) < SIMILAR_AT_LEAST);
         }
@@ -1377,12 +1540,12 @@ mod tests {
         // Four other texts, so a word is boilerplate when more than two of them have it: "alpha" is
         // in the two compared and in two others, which is not more than half of the others.
         let mut texts = vec![("Alpha beta", ""), ("Alpha gamma", ""), ("Alpha one", ""), ("Alpha two", ""), ("Three", ""), ("Four", "")];
-        let boilerplate = Boilerplate::of(texts.iter().copied());
+        let mut boilerplate = Boilerplate::of(texts.iter().copied());
         assert_eq!(boilerplate.similarity("Alpha beta", "", "Alpha gamma", ""), 1.0 / 3.0);
 
         // In three others it is boilerplate, and the two share nothing of their own.
         texts[4] = ("Alpha three", "");
-        let boilerplate = Boilerplate::of(texts.iter().copied());
+        let mut boilerplate = Boilerplate::of(texts.iter().copied());
         assert_eq!(boilerplate.similarity("Alpha beta", "", "Alpha gamma", ""), 0.0);
     }
 
@@ -1562,5 +1725,94 @@ mod tests {
         let short = title_from(&format!("{} {{{{ADMIN_PASSWORD}}}}", "y".repeat(150)));
         assert!(short.ends_with("{{ADMIN_PASSWORD}}"), "{short}");
         assert_eq!(title_from(&"z".repeat(MAX_TITLE_CHARS + 5)).chars().count(), MAX_TITLE_CHARS);
+    }
+
+    /// How the scoring of TEAM-93 scored two texts, before each text was made ready once (four new
+    /// sets per pair), and which of its ways out it took: (score, near copies, too few other texts,
+    /// a side left with nothing). What `Boilerplate::score` must give, to the bit.
+    fn reference_score(boilerplate: &Boilerplate, a: (&str, &str), b: (&str, &str)) -> (f64, bool, bool, bool) {
+        let count = |counted: &Counted, token: &String| counted.ids.get(token).map_or(0, |id| counted.counts[*id as usize]);
+        let mut fell_back = false;
+        let mut without = |a: &HashSet<String>, b: &HashSet<String>, counted: &Counted| -> (HashSet<String>, HashSet<String>) {
+            let others = boilerplate.texts.saturating_sub(2);
+            if others < MIN_BOILERPLATE_TEXTS {
+                return (a.clone(), b.clone());
+            }
+            let shared = |token: &String| 2 * count(counted, token).saturating_sub(usize::from(a.contains(token)) + usize::from(b.contains(token))) > others;
+            let (own_a, own_b): (HashSet<String>, HashSet<String>) = (a.iter().filter(|token| !shared(token)).cloned().collect(), b.iter().filter(|token| !shared(token)).cloned().collect());
+            if own_a.is_empty() || own_b.is_empty() {
+                fell_back = true;
+                (a.clone(), b.clone())
+            } else {
+                (own_a, own_b)
+            }
+        };
+        let (a_words, a_grams, b_words, b_grams) = (word_set(a.0), trigrams(a.1), word_set(b.0), trigrams(b.1));
+        let whole = jaccard(&a_words, &b_words).max(dice(&a_grams, &b_grams));
+        let few = boilerplate.texts.saturating_sub(2) < MIN_BOILERPLATE_TEXTS;
+        if whole >= NEAR_COPY_AT_LEAST {
+            return (whole, true, few, false);
+        }
+        let (own_a, own_b) = without(&a_words, &b_words, &boilerplate.words);
+        let titles = jaccard(&own_a, &own_b);
+        let (own_a, own_b) = without(&a_grams, &b_grams, &boilerplate.grams);
+        let score = titles.max(dice(&own_a, &own_b));
+
+        (score, false, few, fell_back)
+    }
+
+    #[test]
+    fn texts_made_ready_once_score_to_the_bit_as_four_sets_per_pair_did() {
+        // A project's wording, a few words of its own, near copies, blank parts and repeats, in sets
+        // of 2 to 13 texts, so every way out of the scoring is taken.
+        let wording = ["open the page https://shop.example.com/", "upload the sample file", "click save", "check that the downloaded file", "wait for the toast", "in the admin panel"];
+        let own = ["cart", "checkout", "invoice", "quantity", "coupon", "orders", "profile", "language", "zażółć", "report", "csv", "pdf"];
+        let mut seed: u64 = 101;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % below
+        };
+        let (mut pairs, mut near, mut few, mut fell_back, mut told) = (0, 0, 0, 0, 0);
+
+        for round in 0..120 {
+            let size = 2 + round % 12;
+            let mut texts: Vec<(String, String)> = Vec::new();
+            for _ in 0..size {
+                let text = match next(6) {
+                    0 if !texts.is_empty() => texts[next(texts.len())].clone(),
+                    1 => quantity(next(9)),
+                    2 => (String::new(), wording[next(wording.len())].to_string()),
+                    _ => {
+                        let title = (0..1 + next(3)).map(|_| own[next(own.len())]).collect::<Vec<_>>().join(" ");
+                        let mut instruction: Vec<&str> = (0..next(4)).map(|_| wording[next(wording.len())]).collect();
+                        instruction.extend((0..next(3)).map(|_| own[next(own.len())]));
+                        (title, instruction.join(", "))
+                    }
+                };
+                texts.push(text);
+            }
+            let mut boilerplate = Boilerplate::of(texts.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str())));
+            let ready: Vec<ScoredText> = texts.iter().map(|(title, instruction)| boilerplate.text(title, instruction)).collect();
+
+            for a in 0..texts.len() {
+                for b in 0..texts.len() {
+                    let (expected, was_near, too_few, emptied) = reference_score(&boilerplate, (&texts[a].0, &texts[a].1), (&texts[b].0, &texts[b].1));
+                    let score = boilerplate.score(&ready[a], &ready[b]);
+                    assert_eq!(score.to_bits(), expected.to_bits(), "{:?} / {:?}: {score} against {expected}", texts[a], texts[b]);
+                    pairs += 1;
+                    near += usize::from(was_near);
+                    few += usize::from(too_few && !was_near);
+                    fell_back += usize::from(emptied);
+                    told += usize::from(!was_near && !too_few && !emptied);
+                }
+            }
+        }
+
+        assert!(near > 0 && few > 0 && fell_back > 0 && told > 0, "{pairs} pairs: {near} near copies, {few} with too few others, {fell_back} emptied, {told} told apart");
+
+        // A text no text counted had is scored as before too, by its own tokens.
+        let mut boilerplate = Boilerplate::of([("Cart", "Open the cart"); 7]);
+        let (expected, ..) = reference_score(&boilerplate, ("Brand new words", "Nothing like the rest"), ("Cart words", "Open the cart, nothing like it"));
+        assert_eq!(boilerplate.similarity("Brand new words", "Nothing like the rest", "Cart words", "Open the cart, nothing like it").to_bits(), expected.to_bits());
     }
 }

@@ -258,3 +258,37 @@ async fn a_project_nothing_is_known_of_yet_hands_no_brief_and_a_new_claim_makes_
     assert_eq!(stored_brief(&app, first), again["brief"].as_str().map(str::to_string));
     let _ = admin;
 }
+
+/// Made in the claim's write transaction, the brief reads each record's `$.findings` alone
+/// (TEAM-101): never the rest of a record, which holds up to 2 MB of steps and summaries.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_brief_reads_only_the_findings_of_each_record() {
+    let Hub { app, dev, .. } = hub().await;
+    let run = exploration(&dev, "/projects/WEB/runs", "deep", "2026-12-08T10:00:00.000Z", |_| {}).await;
+    let marker = "only-in-a-step-summary";
+    // Steps nested deeper than a whole record could be read as JSON in the server (128 levels):
+    // only SQLite, reading the findings out of it, goes through them.
+    app.db
+        .write(|tx| {
+            let record: String = tx.query_row("SELECT explore FROM e2e_run WHERE id = ?1", [run], |row| row.get(0))?;
+            let mut record: Value = serde_json::from_str(&record).unwrap();
+            let mut deep = json!({ "summary": marker });
+            for _ in 0..200 {
+                deep = json!([deep]);
+            }
+            record["steps"] = deep;
+            tx.execute("UPDATE e2e_run SET explore = ?1 WHERE id = ?2", (record.to_string(), run))?;
+            Ok(())
+        })
+        .unwrap();
+    let project_id: i64 = app.read(|connection| Ok(connection.query_row("SELECT project_id FROM e2e_run WHERE id = ?1", [run], |row| row.get(0))?)).unwrap();
+
+    let findings = app.read(|connection| hub_mod_e2e::brief::recent_findings(connection, project_id)).unwrap();
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].as_array().map(Vec::len), Some(6), "{findings:?}");
+    assert!(!findings[0].to_string().contains(marker), "{findings:?}");
+
+    let brief = app.read(|connection| hub_mod_e2e::brief::for_project(&app, connection, project_id)).unwrap().expect("a brief");
+    assert!(brief.contains("- Cart total does not update (at /cart)"), "{brief}");
+    assert!(!brief.contains(marker), "{brief}");
+}

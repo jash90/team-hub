@@ -6,8 +6,20 @@
 //! each as one line, secrets named, never cut, case aside), so a finding the brief told the agent
 //! about and that it reported again counts as repeated. "Earlier" is by when the runs started
 //! (`started_at`, then id), as the lists order them, whatever order their reports arrived in, and
-//! covers every earlier exploration of the project. Counted from the records on each read: a run
-//! posted late, or deleted, changes the counts of the runs after it.
+//! covers every earlier exploration of the project: a run posted late, or deleted, changes the counts
+//! of the runs after it.
+//!
+//! Counted once and kept (TEAM-101), not on each read: the list and the trend of the Tests page are
+//! asked for together and again on every live event of the module, and counting reads the findings
+//! of every exploration the project ever had. Each read still asks which explorations the project
+//! has (`Stamp`: each one's id, start, when it was stored and the report's run id, in the order
+//! counted, none of its record) and what its secrets are (`Secrets::fingerprint`), and counts anew
+//! when either changed since: a run posted, posted late, deleted or told an exploration (its job tied
+//! to it), a secret or a test account's password set. A run's record never changes once stored
+//! (`ingest::store_run` writes it only with the run), so the stamp leaves it out. Kept in the
+//! server's memory per database and project, for at most `MAX_KEPT_PROJECTS` projects. Requests that
+//! find a project's counts out of date at the same time (the list and the trend after a run is
+//! posted) count them once: the others wait for that count and use it when their stamp is its.
 //!
 //! Each finding a record keeps (of kind `issue` or `warning`) is new or repeated, so the two add up
 //! to its findings: one without a title, which nothing can match, is new, and so is one the same run
@@ -23,6 +35,9 @@
 //! report's figure can leave the provider's charge out.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::hash::Hash;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use hub_app::db::query_all;
 use hub_app::{ApiResult, App};
@@ -30,7 +45,7 @@ use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::brief::{finding_identity, is_finding, known_finding};
+use crate::brief::{finding_identity, is_finding, known_finding, RUN_FINDINGS};
 use crate::library::Secrets;
 use crate::model::IS_EXPLORATION;
 use crate::types::E2eExploration;
@@ -82,21 +97,107 @@ pub fn classify(runs: &[(Id, Value)], secrets: &Secrets) -> HashMap<Id, RunFindi
     classified
 }
 
-/// The findings of every exploration of project `project_id`, new or repeated.
-pub fn project_findings(app: &App, connection: &Connection, project_id: Id) -> ApiResult<HashMap<Id, RunFindings>> {
-    let secrets = Secrets::of_project(app, connection, project_id)?;
-    let runs: Vec<(Id, Option<String>)> = query_all(
-        connection,
-        &format!(
-            "SELECT r.id, CASE json_type(r.explore, '$.findings') WHEN 'array' THEN json_extract(r.explore, '$.findings') END
-             FROM e2e_run r WHERE r.project_id = ?1 AND {IS_EXPLORATION} ORDER BY r.started_at, r.id"
-        ),
-        [project_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    let runs: Vec<(Id, Value)> = runs.into_iter().map(|(id, findings)| (id, findings.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null))).collect();
+/// The most projects whose counts are kept at once; past it, all kept are dropped and counted anew
+/// when next asked for.
+pub const MAX_KEPT_PROJECTS: usize = 256;
 
-    Ok(classify(&runs, &secrets))
+/// What the counts of a project's explorations were counted from: each exploration (its id, when it
+/// started, when it was stored, the report's run id), in the order counted, and the project's
+/// secrets (`Secrets::fingerprint`). Counts kept are used while it stays the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    runs: Vec<StampedRun>,
+    secrets: u64,
+}
+
+type StampedRun = (Id, String, String, Option<String>);
+
+/// The counts of a project's explorations, and what they were counted from.
+struct Kept {
+    stamp: Stamp,
+    findings: Arc<HashMap<Id, RunFindings>>,
+}
+
+/// A project's counts, if counted yet, behind the lock a request holds while it counts them anew.
+type Slot = Arc<Mutex<Option<Kept>>>;
+
+/// Keyed by the database too, so two applications in one process (tests) never share one, as
+/// `CATALOGS` of the agents module.
+static KEPT: LazyLock<Mutex<HashMap<(PathBuf, Id), Slot>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The explorations of project `project_id` in the order they are counted (`started_at`, then id),
+/// as `Stamp` names them, with `columns` after them (none: "").
+fn stamped_runs<T>(connection: &Connection, project_id: Id, columns: &str, rest: impl Fn(&rusqlite::Row) -> rusqlite::Result<T>) -> ApiResult<Vec<(StampedRun, T)>> {
+    query_all(
+        connection,
+        &format!("SELECT r.id, r.started_at, r.created_at, r.external_id{columns} FROM e2e_run r WHERE r.project_id = ?1 AND {IS_EXPLORATION} ORDER BY r.started_at, r.id"),
+        [project_id],
+        |row| Ok(((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?), rest(row)?)),
+    )
+}
+
+/// The findings of every exploration of project `project_id`, new or repeated: as last counted
+/// while the project's explorations and secrets are what they were then (`Stamp`), else counted
+/// now, and kept.
+pub fn project_findings(app: &App, connection: &Connection, project_id: Id) -> ApiResult<Arc<HashMap<Id, RunFindings>>> {
+    let secrets = Secrets::of_project(app, connection, project_id)?;
+    let key = (app.config.database_path(), project_id);
+    let stamp = Stamp { runs: stamped_runs(connection, project_id, "", |_| Ok(()))?.into_iter().map(|(run, ())| run).collect(), secrets: secrets.fingerprint() };
+
+    kept_or_counted(&KEPT, key, &stamp, MAX_KEPT_PROJECTS, || {
+        // Stamped from the rows counted, not from those asked about above: a run stored in between
+        // is counted under a stamp that has it.
+        let rows = stamped_runs(connection, project_id, &format!(", {RUN_FINDINGS}"), |row| row.get::<_, Option<String>>(4))?;
+        let counted = Stamp { runs: rows.iter().map(|(run, _)| run.clone()).collect(), secrets: stamp.secrets };
+        let runs: Vec<(Id, Value)> = rows.into_iter().map(|((id, ..), findings)| (id, findings.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null))).collect();
+
+        Ok((counted, classify(&runs, &secrets)))
+    })
+}
+
+/// The counts kept under `key` (among at most `most` kept) while counted from `stamp`, else those
+/// `count` gives (with what they were counted from), then kept. The key's lock is held while
+/// counting, so requests asking at the same time wait for one count instead of each counting.
+/// A lock poisoned by a count that panicked still holds whole counts, checked against the stamp.
+fn kept_or_counted<K: Eq + Hash>(
+    slots: &Mutex<HashMap<K, Slot>>,
+    key: K,
+    stamp: &Stamp,
+    most: usize,
+    count: impl FnOnce() -> ApiResult<(Stamp, HashMap<Id, RunFindings>)>,
+) -> ApiResult<Arc<HashMap<Id, RunFindings>>> {
+    let slot = {
+        let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+        match slots.get(&key) {
+            Some(slot) => slot.clone(),
+            None => {
+                let slot = Slot::default();
+                keep(&mut slots, key, slot.clone(), most);
+                slot
+            }
+        }
+    };
+    let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if let Some(kept) = kept.as_ref().filter(|kept| &kept.stamp == stamp) {
+        return Ok(kept.findings.clone());
+    }
+
+    let (stamp, findings) = count()?;
+    let findings = Arc::new(findings);
+    *kept = Some(Kept { stamp, findings: findings.clone() });
+
+    Ok(findings)
+}
+
+/// Keeps `value` under `key` among at most `most` kept: when another key would be one too many, all
+/// kept before are dropped first.
+fn keep<K: Eq + Hash, V>(kept: &mut HashMap<K, V>, key: K, value: V, most: usize) {
+    if kept.len() >= most && !kept.contains_key(&key) {
+        kept.clear();
+    }
+
+    kept.insert(key, value);
 }
 
 /// Fills in the new and repeated findings of `explorations` of project `project_id`.
@@ -180,6 +281,59 @@ mod tests {
         );
 
         assert_eq!(classified[&2], RunFindings { new: 1, repeated: 0, repeated_at: vec![false] });
+    }
+
+    #[test]
+    fn at_most_so_many_projects_are_kept_and_one_too_many_drops_those_kept_before() {
+        let mut kept = HashMap::new();
+        for project in 0..3 {
+            keep(&mut kept, project, "counted", 3);
+        }
+        // Counted anew for a project already kept: the others stay.
+        keep(&mut kept, 2, "counted anew", 3);
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[&2], "counted anew");
+
+        // A fourth project: the three kept before are dropped.
+        keep(&mut kept, 3, "counted", 3);
+        assert_eq!(kept, HashMap::from([(3, "counted")]));
+    }
+
+    #[test]
+    fn requests_finding_the_counts_out_of_date_at_the_same_time_count_them_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Barrier;
+        use std::time::Duration;
+
+        let slots: Mutex<HashMap<&str, Slot>> = Mutex::new(HashMap::new());
+        let stamp = Stamp { runs: vec![(1, "2026-12-08T10:00:00.000Z".into(), "2026-12-08T10:05:00.000Z".into(), None)], secrets: 0 };
+        let counts = AtomicUsize::new(0);
+        let count = |stamp: &Stamp| -> ApiResult<(Stamp, HashMap<Id, RunFindings>)> {
+            counts.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            Ok((stamp.clone(), HashMap::from([(1, RunFindings { new: 1, repeated: 0, repeated_at: vec![false] })])))
+        };
+        let together = Barrier::new(4);
+
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let asking: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        together.wait();
+                        kept_or_counted(&slots, "WEB", &stamp, MAX_KEPT_PROJECTS, || count(&stamp)).unwrap()
+                    })
+                })
+                .collect();
+            asking.into_iter().map(|asked| asked.join().unwrap()).collect()
+        });
+
+        assert_eq!(counts.load(Ordering::SeqCst), 1, "the others waited for the one count");
+        assert!(found.iter().all(|findings| Arc::ptr_eq(findings, &found[0])));
+
+        // Asked with another stamp (a run posted since), counted anew.
+        let later = Stamp { secrets: 1, ..stamp.clone() };
+        kept_or_counted(&slots, "WEB", &later, MAX_KEPT_PROJECTS, || count(&later)).unwrap();
+        assert_eq!(counts.load(Ordering::SeqCst), 2);
     }
 
     #[test]
