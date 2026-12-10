@@ -357,7 +357,7 @@ pub fn get(app: &App, connection: &Connection, user: &AuthUser, arguments: &Valu
     };
     let record: Value = serde_json::from_str(&record).unwrap_or(Value::Null);
     let secrets = Secrets::of_project(app, connection, access.id)?;
-    let counts = project_findings(app, connection, access.id)?.remove(&run_id).unwrap_or_default();
+    let counts = project_findings(app, connection, access.id)?.get(&run_id).cloned().unwrap_or_default();
 
     let issues: Vec<(String, String)> = finding_issues(connection, user, run_id)?.into_iter().map(|issue| (issue.finding, issue.key)).collect();
     let library_steps = query_all(

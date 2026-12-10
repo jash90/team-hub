@@ -684,7 +684,9 @@ discovered again, and a finding already reported is not reported again.
   runner went quiet makes it anew. The claim of an exploration carries it as `brief`, beside `job`,
   only to a runner that names `"explore-brief"`; the job keeps it as handed (`e2e_job.brief`), and
   `GET /runs/{id}` answers it as `brief` for the run the job produced (null for a run posted without
-  a job, or a job handed none). It is in no answer about the job (the job, the list, events).
+  a job, or a job handed none). It is in no answer about the job (the job, the list, events). Made
+  in the claim's write transaction, it reads of each exploration only the findings of its record
+  (`$.findings`, read out by SQLite, TEAM-101), never the rest of a record of up to 2 MB.
 - **Never in the goal.** The runner puts it in the config it explores with, after the suite's own
   instructions of its default agent: `agents.default.system`, of which e2e says "How the acting agent
   should work, appended to the built-in rules. Only the act loop reads it." (`docs/reference/config.mdx`
@@ -731,8 +733,12 @@ exploration in the list, the trend and the MCP tools says
   order their reports arrived in, and covers every earlier exploration of the project, not only the
   20 the brief reads nor those on a page. The two add up to the kept findings: one without a title,
   which nothing can match, is new, and so is one a run reported twice that no earlier run had;
-  findings a record over 2 MB did not keep are neither. They are counted from the records on each
-  read, so a run posted late, or deleted, changes the counts of those after it.
+  findings a record over 2 MB did not keep are neither. A run posted late, or deleted, changes the
+  counts of those after it. Counted once and kept in the server's memory (TEAM-101), per project, while
+  its explorations (which runs, when each started and was stored, the report's run id) and its
+  secrets stay the same, and counted anew on the first read after either changed: the list and the
+  trend are asked for together and again on every live event of the module, and counting reads the
+  findings of every exploration the project ever had. A run's record never changes once stored.
 
 ## Scenarios from an exploration
 
@@ -940,7 +946,11 @@ Tests page, and the save dialog of an exploration's report).
   leave a text empty, the whole sets are compared, so a text is always like itself. Each answer also
   holds `alikeInRequest`: up to three candidates before it in the same request that are alike
   (`{ index, score }`, `index` counted from 0 in the request), which saved side by side would be near
-  duplicates. A candidate is read up to the longest title and instruction a step can have.
+  duplicates. A candidate is read up to the longest title and instruction a step can have. Each
+  text is made ready once, into the sorted ids of its words and trigrams, each marked as its own
+  wording, the project's, or its own only when the other text has it too (TEAM-101), so scoring a
+  pair is one walk along both and allocates nothing: a request at the caps (1000 steps, 200
+  candidates) scores about 220,000 pairs on one blocking thread.
 - **Saving an exploration's steps.** On the report, those who edit the project tick steps that
   passed and have an instruction (a selection of its own, apart from "Create issues" and "Create
   scenarios") and press "Save steps to the library (N)" (all such steps when none is ticked). The

@@ -10,9 +10,11 @@ use axum::http::{Method, StatusCode};
 use common::{connect_repo, member, person, person_in, project, test_app, with_suite, Client};
 use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
-use hub_mod_e2e::metrics::{MAX_TREND, TREND_SHOWN};
+use hub_mod_e2e::metrics::{project_findings, RunFindings, MAX_TREND, TREND_SHOWN};
 use hub_mod_e2e::E2eModule;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// An exploration of five steps and six findings, `finding-1` to `finding-6`.
 const EXPLORATION: &str = include_str!("fixtures/report-explore-findings.json");
@@ -205,4 +207,71 @@ async fn the_trend_is_the_newest_explorations_oldest_first_for_whoever_sees_the_
     exploration(&admin, "/projects/SEC/runs", "sec-run", "2026-12-08T12:00:00.000Z", None).await;
     assert_eq!(viewer.send(Method::GET, "/projects/SEC/explorations/trend", None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(admin.get("/projects/SEC/explorations/trend").await["explorations"].as_array().unwrap().len(), 1);
+}
+
+/// Counted once and kept (TEAM-101): read again, the counts are those kept, until the project's
+/// explorations or its secrets change: a run posted, posted late or deleted, a run stored again
+/// under a deleted one's id, a secret set. Another project's stay kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_are_kept_until_the_projects_explorations_or_secrets_change() {
+    let Hub { app, admin, dev, viewer } = hub().await;
+    let project_id = |key: &str| -> i64 { app.read(|connection| Ok(connection.query_row("SELECT id FROM project WHERE key = ?1", [key], |row| row.get(0))?)).unwrap() };
+    let (web, other) = (project_id("WEB"), project_id("APP"));
+    let counted = |project: i64| -> Arc<HashMap<i64, RunFindings>> { app.read(|connection| project_findings(&app, connection, project)).unwrap() };
+    let of = |counts: &Arc<HashMap<i64, RunFindings>>, run: i64| (counts[&run].new, counts[&run].repeated);
+
+    let first = exploration(&dev, "/projects/WEB/runs", "first", "2026-12-08T10:00:00.000Z", None).await;
+    let second =
+        exploration(&dev, "/projects/WEB/runs", "second", "2026-12-08T11:00:00.000Z", Some(json!([finding("s-1", "issue", "Login fails with Tajne-Haslo-42", None)]))).await;
+    exploration(&dev, "/projects/APP/runs", "app", "2026-12-08T09:00:00.000Z", None).await;
+
+    let kept = counted(web);
+    assert_eq!((of(&kept, first), of(&kept, second)), ((6, 0), (1, 0)));
+    assert!(Arc::ptr_eq(&kept, &counted(web)), "read again, the counts are those kept");
+    // The list and the trend read them from what is kept too.
+    viewer.get("/projects/WEB/explorations").await;
+    viewer.get("/projects/WEB/explorations/trend").await;
+    assert!(Arc::ptr_eq(&kept, &counted(web)));
+    let other_kept = counted(other);
+
+    // A new exploration is counted.
+    let third = exploration(
+        &dev,
+        "/projects/WEB/runs",
+        "third",
+        "2026-12-08T12:00:00.000Z",
+        Some(json!([finding("t-1", "issue", "Login fails with {{SHOP_PASSWORD}}", None), finding("t-2", "issue", "Cart total does not update", Some("/cart"))])),
+    )
+    .await;
+    let after_new = counted(web);
+    assert!(!Arc::ptr_eq(&kept, &after_new));
+    assert_eq!(of(&after_new, third), (1, 1));
+    // Another project's stay kept.
+    assert!(Arc::ptr_eq(&other_kept, &counted(other)));
+
+    // A secret set: the value and its name are one finding now.
+    admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/web", "appUrl": APP_URL, "secrets": { "SHOP_PASSWORD": "Tajne-Haslo-42" } })).await;
+    let with_secret = counted(web);
+    assert!(!Arc::ptr_eq(&after_new, &with_secret));
+    assert_eq!(of(&with_secret, third), (0, 2));
+    assert!(Arc::ptr_eq(&with_secret, &counted(web)));
+
+    // A run posted late, started before all: the first one's finding it shares is repeated there.
+    let earliest =
+        exploration(&dev, "/projects/WEB/runs", "earliest", "2026-12-08T08:00:00.000Z", Some(json!([finding("e-1", "issue", "Cart total does not update", Some("/cart"))]))).await;
+    let late = counted(web);
+    assert_eq!((of(&late, earliest), of(&late, first)), ((1, 0), (5, 1)));
+
+    // Deleted, it no longer counts.
+    admin.delete(&format!("/runs/{earliest}")).await;
+    let deleted = counted(web);
+    assert!(!deleted.contains_key(&earliest));
+    assert_eq!(of(&deleted, first), (6, 0));
+
+    // Another run stored under the deleted one's id, started when it did, is not taken for it.
+    let again = exploration(&dev, "/projects/WEB/runs", "again", "2026-12-08T08:00:00.000Z", Some(json!([finding("a-1", "issue", "Search ignores accents", None)]))).await;
+    assert_eq!(again, earliest, "the id of the newest run is given again once it is deleted");
+    let stored_again = counted(web);
+    assert_eq!((of(&stored_again, again), of(&stored_again, first)), ((1, 0), (6, 0)));
+    assert_eq!(counts(&viewer.get("/projects/WEB/explorations").await, "explorations", "id"), vec![(third, 0, 2), (second, 1, 0), (first, 6, 0), (again, 1, 0)]);
 }

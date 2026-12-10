@@ -10,7 +10,9 @@
 //!   (`stale.rs`) is named with `STALE_NOTE`: the path may be broken.
 //! - **Known findings**: the findings of the project's explorations (`e2e_run.explore`), newest run
 //!   first and in the order its report lists them (`report::finding_rank`), each once by its title
-//!   and path, with the instruction not to report them again unless their behaviour changed.
+//!   and path, with the instruction not to report them again unless their behaviour changed. Only
+//!   each record's `$.findings` is read (`RUN_FINDINGS`, TEAM-101): the brief is made in the claim's
+//!   write transaction, and a record holds up to 2 MB.
 //!
 //! At most `MAX_BRIEF_CHARS` characters: each part takes what fits, newest and most relevant first,
 //! and says how many of its items it left out. Every item is one line of at most `MAX_ITEM_CHARS`,
@@ -78,24 +80,36 @@ pub fn for_project(app: &App, connection: &Connection, project_id: Id) -> ApiRes
         [project_id],
         |row| Ok(KnownStep { title: row.get(0)?, stale: row.get(1)? }),
     )?;
-    let records: Vec<String> = query_all(
+
+    Ok(compose(&steps, &known_findings(&recent_findings(connection, project_id)?), &secrets))
+}
+
+/// The findings of the run aliased `r`, as SQL: its record's `$.findings` when that is a list, read
+/// out of the record by SQLite, so the rest of a record (up to 2 MB of steps and summaries) never
+/// reaches the server's memory; NULL for a run without a record, or with one that is not JSON.
+pub const RUN_FINDINGS: &str = "CASE WHEN json_valid(r.explore) THEN CASE json_type(r.explore, '$.findings') WHEN 'array' THEN json_extract(r.explore, '$.findings') END END";
+
+/// The findings of each of the `MAX_RUNS` newest explorations of project `project_id`, newest
+/// first: its record's `$.findings` alone (`RUN_FINDINGS`), as a list; an empty one for a run
+/// whose record has none. Made in the claim's write transaction (`jobs::claim_job`), so it reads
+/// as little of each record as it can.
+pub fn recent_findings(connection: &Connection, project_id: Id) -> ApiResult<Vec<Value>> {
+    let findings: Vec<Option<String>> = query_all(
         connection,
-        &format!("SELECT r.explore FROM e2e_run r WHERE r.project_id = ?1 AND {IS_EXPLORATION} ORDER BY r.started_at DESC, r.id DESC LIMIT ?2"),
+        &format!("SELECT {RUN_FINDINGS} FROM e2e_run r WHERE r.project_id = ?1 AND {IS_EXPLORATION} ORDER BY r.started_at DESC, r.id DESC LIMIT ?2"),
         (project_id, MAX_RUNS),
         |row| row.get(0),
     )?;
-    let records: Vec<Value> = records.iter().filter_map(|record| serde_json::from_str(record).ok()).collect();
 
-    Ok(compose(&steps, &known_findings(&records), &secrets))
+    Ok(findings.into_iter().map(|findings| findings.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_else(|| Value::Array(Vec::new()))).collect())
 }
 
-/// The findings of `records` (newest first), each in the order its report lists them: only those
-/// of kind `issue` or `warning` with a title, as the record keeps them.
-pub fn known_findings(records: &[Value]) -> Vec<KnownFinding> {
-    records
-        .iter()
-        .flat_map(|record| {
-            let mut findings: Vec<&Value> = record["findings"].as_array().into_iter().flatten().filter(|finding| is_finding(finding)).collect();
+/// The findings of runs (each run's `$.findings`, newest run first), each run's in the order its
+/// report lists them: only those of kind `issue` or `warning` with a title, as the record keeps them.
+pub fn known_findings(runs: &[Value]) -> Vec<KnownFinding> {
+    runs.iter()
+        .flat_map(|findings| {
+            let mut findings: Vec<&Value> = findings.as_array().into_iter().flatten().filter(|finding| is_finding(finding)).collect();
             findings.sort_by_key(|finding| finding_rank(finding));
 
             findings.into_iter().filter_map(known_finding).collect::<Vec<_>>()
@@ -346,17 +360,17 @@ mod tests {
 
     #[test]
     fn findings_are_read_newest_run_first_issues_before_warnings_and_only_those_with_a_kind_and_a_title() {
-        let newer = json!({ "findings": [
+        let newer = json!([
             { "kind": "warning", "severity": 5, "title": "Newer warning" },
             { "kind": "issue", "severity": 2, "title": "Newer minor issue", "path": "/a" },
             { "kind": "issue", "severity": 4, "title": "Newer major issue", "path": " " },
             { "kind": "note", "title": "Not a finding" },
             { "kind": "issue", "title": "  " },
-        ]});
-        let older = json!({ "findings": [{ "kind": "issue", "severity": 5, "title": "Older issue", "path": "/b" }] });
+        ]);
+        let older = json!([{ "kind": "issue", "severity": 5, "title": "Older issue", "path": "/b" }]);
 
         assert_eq!(
-            known_findings(&[newer, json!({ "findings": "not a list" }), older]),
+            known_findings(&[newer, json!("not a list"), older]),
             vec![finding("Newer major issue", None), finding("Newer minor issue", Some("/a")), finding("Newer warning", None), finding("Older issue", Some("/b"))]
         );
     }
